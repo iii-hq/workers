@@ -7,13 +7,53 @@
   padding: 0;
   list-style: none;
 }
-/* "#6", its word, then the title and its line; Open at the end of a failed one. */
+/* Canvas Ov6: "#6", its word, the title and its line, the stages, the time, the action; one grid for the heads too. */
 [data-iii-ui='iii-cloud'] .iii-cloud-dep {
   display: grid;
-  grid-template-columns: 28px 104px minmax(0, 1fr) 190px 96px 56px;
+  grid-template-columns: 48px 150px minmax(0, 1fr) 160px 110px 64px;
   align-items: center;
   column-gap: 12px;
-  padding: 11px 16px;
+  /* The board's 60 is its content box: 76 with the padding. */
+  box-sizing: border-box;
+  min-height: 76px;
+  padding: 8px 20px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dephead {
+  min-height: 40px;
+  padding-block: 0;
+  border-bottom: 1px solid var(--color-edge);
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dephead > :nth-child(5) {
+  text-align: right;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-deptable {
+  overflow: hidden;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-deptable .iii-cloud-deps {
+  border-bottom: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-deptable .iii-cloud-depfoot {
+  min-height: 0;
+  padding: 12px 20px;
+  border-top: 0;
+  font-size: 13px;
+}
+/* The stages on a track, to one scale, as one bar (not the overview's separate marks). */
+[data-iii-ui='iii-cloud'] .iii-cloud-dep-bar .iii-cloud-sbar {
+  gap: 0;
+  overflow: hidden;
+  border-radius: var(--radius-full);
+  background: var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dep-bar .iii-cloud-sbar-part {
+  min-width: 2px;
+  border-radius: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dep-bar .iii-cloud-sbar .iii-cloud-sbar-part[data-state='done'] {
+  background: var(--color-ink-ghost);
 }
 /* The deployment going: a surface under its row. */
 [data-iii-ui='iii-cloud'] .iii-cloud-dep[data-going] {
@@ -29,23 +69,23 @@
   text-align: right;
   white-space: nowrap;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-dep[data-going] .iii-cloud-dep-time,
-[data-iii-ui='iii-cloud'] .iii-cloud-dep:not([data-past]) .iii-cloud-dnum {
+/* The number: the one going in 500, the live one in 600, the rest plain. */
+[data-iii-ui='iii-cloud'] .iii-cloud-dep[data-going] .iii-cloud-dnum {
   font-weight: 500;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-dep[data-past] .iii-cloud-dep-time,
-[data-iii-ui='iii-cloud'] .iii-cloud-dep[data-past] .iii-cloud-dnum {
-  color: var(--color-ink-faint);
+[data-iii-ui='iii-cloud'] .iii-cloud-dep[data-live] .iii-cloud-dnum {
+  font-weight: 600;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dep > .iii-cloud-linkbtn {
-  justify-self: end;
+  justify-self: start;
   font-size: 13px;
+  font-weight: 500;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dep > .iii-cloud-linkbtn:disabled {
   color: var(--color-ink-faint);
   cursor: default;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-dep + .iii-cloud-dep {
+[data-iii-ui='iii-cloud'] li.iii-cloud-dep + li.iii-cloud-dep {
   border-top: 1px solid var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dep-text {
@@ -54,9 +94,11 @@
   min-width: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dep-title {
+  overflow: hidden;
   font-size: 13px;
   line-height: 16px;
-  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dep-text {
   gap: 2px;
@@ -65,7 +107,7 @@
   line-height: 16px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dnum {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--color-ink);
 }
 /* The number leads the title only on a phone, where its own column is gone. */
@@ -100,6 +142,11 @@
   [data-iii-ui='iii-cloud'] .iii-cloud-dep-title {
     font-size: 14px;
     font-weight: 500;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  [data-iii-ui='iii-cloud'] .iii-cloud-dephead {
+    display: none;
   }
   [data-iii-ui='iii-cloud'] .iii-cloud-dep > .iii-cloud-dep-text {
     grid-area: text;
@@ -126,7 +173,13 @@
 /* Centred in the pane, as the board (the body's own rule only caps the width). */
 [data-iii-ui='iii-cloud'] .iii-cloud-failure {
   gap: 14px;
-  margin-inline: auto;
+}
+/* A deployment's record (canvas Ov6): its title row leads with the back link on the title's line, in the place's width. */
+[data-iii-ui='iii-cloud'] .iii-cloud-placehead:has(> .iii-cloud-backlink) {
+  padding: 24px 24px 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-placehead > .iii-cloud-backlink {
+  align-self: center;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-failure .iii-cloud-h {
   line-height: 1.4;
@@ -329,4 +382,20 @@
   font-size: 12px;
   font-weight: 400;
   color: var(--color-ink);
+}
+
+/* A failed deployment's ways on, in the record's head or the phone's bottom bar. */
+[data-iii-ui='iii-cloud'] .iii-cloud-fail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-recbar > .iii-cloud-fail-actions {
+  flex-direction: column;
+  align-items: stretch;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-recbar > .iii-cloud-fail-actions > button {
+  width: 100%;
 }

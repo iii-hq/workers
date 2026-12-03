@@ -135,7 +135,9 @@ export const CollapsibleCardContent = (p: P) => {
   return <section data-state={f.open ? 'open' : 'closed'} aria-hidden={!f.open} {...(strip(p).rest as object)} />
 }
 export const Chip = ({ tone, ...p }: P) => <span data-chip data-tone={tone as string} {...(strip(p).rest as object)} />
-export const StatusDot = ({ tone, pulse }: P) => <span data-dot={tone as string} data-pulse={pulse ? '' : undefined} />
+export const StatusDot = ({ tone, pulse, ...p }: P) => (
+  <span data-dot={tone as string} data-pulse={pulse ? '' : undefined} data-ring={p['data-ring'] as string} />
+)
 export const StatusBar = ({ end, children }: P) => (
   <footer>
     {children}
@@ -156,15 +158,17 @@ export const StatusPanel = ({ variant, headline, detail, action, className }: P)
     {action as ReactNode}
   </div>
 )
-export const EmptyState = ({ title, description, action }: P) => (
+export const EmptyState = ({ title, description, action, actions }: P) => (
   <div data-empty>
     <b>{title as ReactNode}</b>
     <span>{description as ReactNode}</span>
-    {action ? (
-      <button type="button" onClick={(action as { onClick: () => void }).onClick}>
-        {(action as { label: string }).label}
-      </button>
-    ) : null}
+    {[...((actions as { label: string; onClick: () => void }[] | undefined) ?? []), ...(action ? [action] : [])].map(
+      (a) => (
+        <button type="button" key={(a as { label: string }).label} onClick={(a as { onClick: () => void }).onClick}>
+          {(a as { label: string }).label}
+        </button>
+      ),
+    )}
   </div>
 )
 export const Button = ({ variant, size, asChild, children, ...p }: P) =>
@@ -212,9 +216,9 @@ export const Select = ({ value, options, groups, onChange, ...p }: P) => {
     </select>
   )
 }
-export const Checkbox = ({ label, checked, onChange }: P) => (
+export const Checkbox = ({ label, checked, onChange, disabled }: P) => (
   <label>
-    <input type="checkbox" checked={!!checked} onChange={onChange as never} />
+    <input type="checkbox" checked={!!checked} disabled={!!disabled} onChange={onChange as never} />
     {label as ReactNode}
   </label>
 )
@@ -458,3 +462,5 @@ export const DirectoryPicker = ({ value, onChange, emptyLabel, triggerAppearance
     onChange={(e) => cb(onChange)(e.target.value)}
   />
 )
+export const Switch = ({ className: _c, ...p }: P) => <input type="checkbox" {...(strip(p).rest as object)} />
+export const TerminalCommandLine = ({ command }: P) => <code data-command>{command as string}</code>

@@ -2,11 +2,14 @@
 // environment that is not production). It asks one thing first: how far to go. Production stays the person's.
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Dialog, DialogContent, DialogDescription, DialogTitle } from '@iii-dev/console-ui'
+import { Bot } from 'lucide-react'
 import { useState } from 'react'
-import { useLaunch } from './asked'
+import { isLaunching, setLaunch, useLaunch } from './asked'
+import { retryPayload } from './CheckStage'
 import { handOff } from './handoff'
+import { hubOf, useActions } from './hub'
 import { recommendedMode } from './model'
-import type { AutoMode, Status } from './types'
+import type { AutoMode, Check, Status } from './types'
 
 const CHOICES: Record<AutoMode, { label: string; what: string }> = {
   test: {
@@ -21,17 +24,38 @@ const CHOICES: Record<AutoMode, { label: string; what: string }> = {
 
 export function AutoButton({ host, status }: { host: Host; status: Status }) {
   const [asking, setAsking] = useState(false)
+  const actions = useActions(host)
   const launching = useLaunch()?.kind === 'launching'
   const best = recommendedMode(status)
   const order: AutoMode[] = best === 'test' ? ['test', 'production'] : ['production', 'test']
-  const pick = (mode: AutoMode) => {
+  const pick = async (mode: AutoMode) => {
+    // A second click while the first is going would hand off twice.
+    if (isLaunching()) return
     setAsking(false)
+    let from = status
+    // The whole way starts from a check of the environment (the worker refuses it without one). A new environment has
+    // none yet (canvas Ov18): read iii cloud's plan for it here, the run is the agent's first step. Through the hub, as
+    // Check now: the compose file the person picked, the wait a check gets, and its refusal kept for the page.
+    const envId = status.project?.environment?.id ?? ''
+    if (status.check?.environment_id !== envId) {
+      setLaunch({ kind: 'launching' })
+      const check = await actions.call<Check>('check', 'iii-cloud::check', {
+        ...retryPayload(host, status),
+        run: false,
+      })
+      const refused = check ? null : hubOf(host).checkError(envId)
+      // The hand-off below sets its own launch, and refuses while one is going.
+      setLaunch(refused ? { kind: 'refused', error: refused } : null)
+      if (!check) return
+      from = { ...status, check }
+    }
     // The click path: the chat opens in front with the message ready, so the person picks the model and sends it.
-    void handOff(host, status, 'auto', undefined, undefined, undefined, { mode })
+    void handOff(host, from, 'auto', undefined, undefined, undefined, { mode })
   }
   return (
     <>
       <Button variant="secondary" disabled={!host.chat?.compose || launching} onClick={() => setAsking(true)}>
+        <Bot aria-hidden />
         Do it for me
       </Button>
       <Dialog open={asking} onOpenChange={setAsking}>

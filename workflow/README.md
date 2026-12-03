@@ -133,6 +133,7 @@ for each moved key.
 | `default_functions` | everything except `workflow::*`, `configuration::*`, `approval::*`, `harness::hook::*` and `harness::send` | Dispatch policy of every node without `functions`. From an agent turn it is narrowed to what the caller session may call; see **The node policy** below. |
 | `idempotency_key`, `notify` | none | See [Getting the result back](#getting-the-result-back-dont-poll). |
 | `title` | the call's description | Display title of the run, returned by `workflow::list` and `workflow::status`. Trimmed and cut to 80 characters; blank counts as omitted. When an agent omits it, the pre-call hook fills it from the description the agent gave its `workflow::start` call. A repeated `idempotency_key` returns the original run with its original title. |
+| `max_total_tokens`, `max_cost_usd` | none | A ceiling on the tokens (an integer, at least 1) or the US dollars (a number above 0) that every node session of the run and its sub-agents may spend; see [Run budget](#run-budget). |
 
 | Node key | Default | Meaning |
 |---|---|---|
@@ -408,6 +409,49 @@ without repeating calls that already returned, and to deliver its result.
 - An older harness, which reports no `failure` on `harness::status`, makes
   every failed turn fail the node.
 
+## Run budget
+
+`max_total_tokens` and `max_cost_usd` cap the whole run, every node session and
+its sub-agents, with one harness budget ledger, `wf:<run_id>`. Without them a
+run behaves as before.
+
+- Every opening send of a node session joins the ledger with the run's limits
+  in `options.budget_ledger`: each fanout copy, loop pass and timeout refire,
+  and a probe that re-sends. A function node and a skipped node spend nothing.
+  A sub-agent inherits its parent's ledger, and a correction or continue
+  message goes into a session that already has it. The harness accepts that
+  option from the workflow worker only, so an agent cannot leave its cap.
+- The harness checks the ledger before each generation and reserves its worst
+  case, the context plus the model's maximum output, then charges what it
+  used. Parallel nodes reserve at once, so a run can stop well before `used`
+  reaches the limit: give it room for `max_concurrency` × (context + maximum
+  output), or lower `max_concurrency`. A failed provider call keeps its
+  reservation. With `max_cost_usd`, a node whose model has no pricing fails.
+- A node whose turn ends on the budget (`failure.code`
+  `harness.budget_exceeded` on `harness::status`) fails with
+  `run budget exceeded: <the harness's text>`, even with a wake armed or
+  `on_error: "continue"`. The run then stops its remaining nodes, as
+  `workflow::stop` does, and fails with a `result_error` that names the
+  limits, what the ledger used of each, and the node:
+  `run budget exceeded: max_total_tokens 200000 (used 187344); node
+  'review#2': generation requires up to 24000 tokens, but only 12656 remain in
+  the shared 200000-token budget`. `(used …)` is left out when the ledger
+  cannot be read. A node that delivered its result before its turn hit the
+  budget settles `done`; the next generation of any node stops the run.
+- In such a run no node may call `workflow::start` or `harness::send`: both
+  are added to every node's `deny`, whatever its `functions` allows, since a
+  nested run or a session it sends to would spend outside the ledger.
+- `workflow::start` asks the harness for budget ledgers first
+  (`harness::budget::delete` of `wf:probe`) and refuses a capped run when the
+  harness lacks them or does not take the join from this worker: an older
+  harness would ignore the option. The worker must run under the name
+  `workflow`.
+- `workflow::status` returns the limits and the ledger in `budget`. The ledger
+  stays until the sweep collects the run, 24 h after it ends, and is deleted
+  with it.
+- A repeated `idempotency_key` returns the original run with its original
+  limits.
+
 ## Conditional nodes
 
 `when` runs a node only when a condition on another node's JSON result holds:
@@ -544,7 +588,8 @@ condition on a field of its JSON result holds, as a do-while:
 
 `workflow::status { run_id, details? }` returns `run_id`, `status`, `title`
 (when the run has one), `paused: true` (while [paused](#workflowpause-workflowresume-and-workflowskip)), `nodes` (uid → state), `node_errors`, `node_results`, `result`, `result_error`,
-`created_at`, `updated_at`, `phases` and `usage`.
+`created_at`, `updated_at`, `phases`, `usage` and, for a run with a
+[budget](#run-budget), `budget`.
 
 - `nodes` also lists the nodes that have not started as `pending`. An
   unexpanded fanout appears once under its node id; a fanout over an empty
@@ -586,6 +631,18 @@ condition on a field of its JSON result holds, as a do-while:
   as `≥`; a running attempt whose turns have all settled can read as complete. A session tree that keeps generating after its attempt ended
   (a sub-agent still running, a stop that has not landed yet) is counted as it
   stood then.
+- `budget`, only for a run started with `max_total_tokens` or `max_cost_usd`:
+  the limits, and the run ledger read live from `harness::budget::get` (5 s
+  timeout), with or without `details`:
+  `{"max_total_tokens": 200000, "max_cost_usd": 1.5, "tokens": {"total":
+  200000, "used": 187344, "reserved": 0, "remaining": 12656}, "cost_usd":
+  {"total": 1.5, "used": 0.92, "reserved": 0.0, "remaining": 0.58}}`.
+  `reserved` is held by generations in flight, `remaining` is `total - used -
+  reserved` (at least 0), and `total` and `remaining` are `null` for a
+  dimension without a limit. `tokens` and `cost_usd` are left out before the
+  first node send and when the read fails. The ledger counts every generation
+  of the node sessions' trees, so it can differ from `usage`, which is read
+  when an attempt ends.
 
 With `details: true` it adds `node_details` for at most 100 uids (running
 first, then pending, failed, cancelled, done, skipped; within each, by uid with a
@@ -760,6 +817,12 @@ only its own runs. The console's Workflow section calls it.
 - **Node usage covers the current attempt.** A refired node's `usage` in
   `node_details` covers its newest `@r<n>` session tree only; the run's
   `usage` counts every attempt.
+- **A run budget errs toward stopping early.** A generation a harness restart
+  interrupts keeps its reservation, and parallel nodes reserve their worst
+  case at once (see [Run budget](#run-budget)). A sub-agent that alone hits
+  the budget fails; its node fails at its own next generation, or at its
+  `timeout_ms` refire when it stays parked. A message sent into a node session
+  after the sweep collected its run fails with `harness.budget_unavailable`.
 - **Stopping an idle caller.** Stopping an idle caller cancels the running
   nodes, but consumers of `on_error: continue` nodes still fire. Use
   `workflow::stop` to end the run.

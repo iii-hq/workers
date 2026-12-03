@@ -16,10 +16,10 @@ export type Route =
   /** Home, the projects on this machine: where the page opens once one is known, and the way to open or add one. */
   | { at: 'start' }
   /**
-   * First time: sign in, then confirm what the page read (folder, project, environment, compose file).
-   * `adding`: Start's "Add a project": the steps read `status.candidate`, and nothing is selected before
-   * Continue. `newProject`: confirm opens with the new cloud project form. `open`: the row that starts open
-   * (Home's "No environment yet" opens `env`); `path` and `cp` read that folder for that cloud project on arrival.
+   * First time and Add a project: sign in, then the flow (pick the folder, review, create). `adding`: Start's
+   * "Add a project": the flow reads `status.candidate`, and nothing is selected before its button. `newProject`: the
+   * review opens with the new cloud project form. `open`: the review row that starts open (Home's "No environment
+   * yet" opens `env`); `path` and `cp` read that folder for that cloud project on arrival.
    */
   | {
       at: 'setup'
@@ -36,6 +36,8 @@ export type Route =
   | { at: 'env'; env: string; deploy?: string; note?: string; newEnv?: boolean | string; propose?: Proposed }
   /** The environment's secrets and variables. */
   | { at: 'secrets'; env: string }
+  /** The environment's deployments, newest first; a row opens its record (`env` with `deploy`). */
+  | { at: 'deployments'; env: string }
   /** The environment's lines, as filtered (`LogsFilter`); `trace` is the lines of one trace id. */
   | ({ at: 'logs'; env: string } & LogsFilter)
 
@@ -52,7 +54,7 @@ export const LOG_PERIODS = ['live', '1h', '24h', '3d', '7d'] as const
 /**
  * What the Logs page asks iii cloud for. `level` is "this level and above"; `deploy` a deployment id; `period` a
  * shortcut ending now (`live`: since the serving deployment went live), `since` / `until` a window of their own
- * (a bar of the histogram, "Lines around it"). No period: 3 days, or 7 with a deploy or a trace.
+ * (a bar of the histogram, "Lines around it"). No period: 7 days, all that iii cloud keeps.
  */
 export type LogsFilter = {
   q?: string
@@ -124,6 +126,8 @@ export function routeFromContext(ctx: unknown): Route | null {
       }
     case 'secrets':
       return { at: 'secrets', env: str(c.env) ?? '' }
+    case 'deployments':
+      return { at: 'deployments', env: str(c.env) ?? '' }
     case 'logs':
       return {
         at: 'logs',
@@ -208,13 +212,16 @@ export function pathOf(r: Route, s: Status, narrow = false): PathItem[] {
       const n = s.deploys.find((d) => d.id === r.deploy)?.number
       return [projects, env(r.env), { label: n ? `Deployment #${n}` : 'Deployment' }]
     }
+    case 'deployments': {
+      return [projects, env(r.env), { label: 'Deployments' }]
+    }
     case 'deploy': {
       // A failed deployment's page is its record: "Deployment #68", on a phone too.
       const failed = s.deploys.find((d) => d.id === r.deploy && (d.outcome === 'failed' || d.outcome === 'no_route'))
       if (failed) return [projects, env(r.env), { label: `Deployment #${failed.number}` }]
       // A phone's bar names only the place, so it carries the environment: "Deploy to dev".
       const name = p?.environments.find((e) => e.id === r.env)?.name
-      return [projects, env(r.env), { label: narrow && name ? `Deploy to ${name}` : 'Deploy' }]
+      return [projects, env(r.env), { label: narrow && name ? `Deploy to ${name}` : 'Check' }]
     }
     case 'secrets':
       return [projects, env(r.env), { label: 'Secrets and variables' }]

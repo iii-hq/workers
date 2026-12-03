@@ -91,6 +91,43 @@ pub struct StatusRequest {
     pub refresh: Option<bool>,
 }
 
+/// `iii-cloud::folders` input.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FoldersRequest {
+    /// Absolute, or starting with `~/`. Default: the folder that holds the project in use, else
+    /// `~/workspaces`, else the home folder.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// The folders of one folder on this machine, to pick a project from.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Folders {
+    /// Absolute.
+    pub path: String,
+    /// The folder above, absolute; null at the home folder (nothing above it is listed).
+    pub parent: Option<String>,
+    /// Sorted by name, hidden ones left out, at most 300.
+    pub folders: Vec<Folder>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Folder {
+    pub name: String,
+    /// Absolute.
+    pub path: String,
+    /// The top folder of a git repository.
+    pub git: bool,
+    /// A linked worktree (its `.git` is a file): a copy of another folder's repository, such as the
+    /// agent's copies this worker makes.
+    pub worktree: bool,
+    /// `owner/repo` when its origin remote is on GitHub (iii cloud builds only from GitHub).
+    pub repository: Option<String>,
+    /// The branch checked out; null when detached or not git.
+    pub branch: Option<String>,
+}
+
 /// `iii-cloud::project::resolve` input.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1396,7 +1433,8 @@ pub struct Run {
     pub not_covered: Vec<String>,
     pub log_tail: Vec<String>,
     pub error: Option<RunError>,
-    /// A passed run of an earlier check answered this one: nothing ran again.
+    /// A run of an earlier check answered this one (passed, or failed and not run since):
+    /// nothing ran again.
     #[serde(default)]
     pub reused: bool,
     /// The workers stage has gone a minute with no new worker: who it waits for.
@@ -1443,6 +1481,10 @@ pub struct Check {
     pub problems: Vec<Problem>,
     pub run: Option<Run>,
     pub ready: bool,
+    /// `is_deployable`: the plan accepts it and no check here blocks it, the run-only ones
+    /// aside. Kept in step with `ready`, so the page never recomputes it.
+    #[serde(default)]
+    pub deployable: bool,
     pub report: String,
     /// The compose file it was checked with, from the repository root. When it
     /// is not the environment's, deploying this check switches the environment to it.
@@ -1725,6 +1767,10 @@ pub struct Status {
     pub project: Option<Project>,
     /// The selected environment's latest check.
     pub check: Option<Check>,
+    /// The latest check was made for a source the copy is no longer on (another branch,
+    /// folder or file picked since): Deploy refuses it (`SOURCE_CHANGED`) until the next check.
+    #[serde(default)]
+    pub check_stale: bool,
     /// Every kept check in short, of every environment, newest first (the
     /// latest 20, and the ones a merge, hand-off, pull request or deploy points at).
     #[serde(default)]
@@ -1856,6 +1902,26 @@ pub struct Alert {
     pub detail: String,
     /// When it began (RFC 3339).
     pub at: String,
+}
+
+/// `iii-cloud::site::preview` input: the environment in use.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SitePreviewRequest {
+    pub environment_id: String,
+}
+
+/// `iii-cloud::site::preview` output: what the environment's address answers, read once.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SitePreview {
+    pub url: String,
+    /// The HTTP status, after redirects.
+    pub status: u16,
+    /// The page lets another page frame it: no X-Frame-Options, and no `frame-ancestors` but `*`.
+    pub framable: bool,
+    pub title: Option<String>,
+    /// The page's `og:image`, as an absolute URL.
+    pub image: Option<String>,
 }
 
 /// `iii-cloud::alerts` input: none.

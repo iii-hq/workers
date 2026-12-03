@@ -111,6 +111,7 @@ fn new_record(def_input: Value) -> WorkflowRunRecord {
         result: None,
         result_error: None,
         notify: None,
+        budget: None,
         caller_session_id: None,
         caller_fs_root: None,
         title: None,
@@ -2158,4 +2159,42 @@ fn skip_refuses_what_it_cannot_skip() {
         refused(&record, "read#0"),
         "node 'read#0' has already finished (done)"
     );
+}
+
+/// A fanout copy whose turn ended on the run budget (MOT-6023) ends a capped
+/// run at once, even when its node tolerates failures; without a ceiling the
+/// same failure is tolerated and the run waits for the other copy.
+#[test]
+fn a_budget_failure_ends_a_capped_run() {
+    let mut def = three_node_def();
+    def.nodes.get_mut("read").unwrap().on_error = workflow::types::OnError::Continue;
+    let mut record = new_record(json!({"topic": "rust"}));
+    record.budget = Some(workflow::budget::RunBudget {
+        max_total_tokens: Some(1000),
+        max_cost_usd: None,
+    });
+    let mut results: BTreeMap<String, Value> = BTreeMap::new();
+    drive_step(&def, &mut record, &results);
+    complete(
+        &mut record,
+        &mut results,
+        "plan",
+        json!({"docs": ["x", "y"]}),
+    );
+    let fired = drive_step(&def, &mut record, &results);
+    assert!(matches!(&fired, TickDecision::Fire(u) if u == &["read#0", "read#1"]));
+
+    let cp = record.nodes.get_mut("read#0").unwrap();
+    cp.state = NodeState::Failed;
+    cp.result_error = Some(format!(
+        "{}generation requires up to 600 tokens, but only 400 remain in the shared \
+         1000-token budget",
+        workflow::budget::EXCEEDED_PREFIX
+    ));
+    assert!(matches!(
+        decide(&def, &record),
+        TickDecision::Finalize(RunStatus::Failed)
+    ));
+    record.budget = None;
+    assert!(matches!(decide(&def, &record), TickDecision::Park));
 }

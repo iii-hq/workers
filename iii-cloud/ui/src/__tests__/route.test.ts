@@ -121,7 +121,8 @@ describe('pathOf', () => {
       'registry · dev→env:e-dev',
       'Deployment #6',
     ])
-    expect(path({ at: 'deploy', env: 'e-dev' })).toEqual(['Home→start', 'registry · dev→env:e-dev', 'Deploy'])
+    expect(path({ at: 'deploy', env: 'e-dev' })).toEqual(['Home→start', 'registry · dev→env:e-dev', 'Check'])
+    expect(path({ at: 'deployments', env: 'e-dev' })).toEqual(['Home→start', 'registry · dev→env:e-dev', 'Deployments'])
     expect(path({ at: 'secrets', env: 'e-dev' })).toEqual([
       'Home→start',
       'registry · dev→env:e-dev',

@@ -38,6 +38,7 @@ fn a_check(id: &str, commit: &str, run: Option<Run>) -> Check {
         problems: vec![],
         run,
         ready: false,
+        deployable: false,
         report: String::new(),
         manifest: None,
         handoff_id: None,
@@ -74,7 +75,7 @@ async fn setup() -> (Harness, MockServer, Repo, PathBuf) {
     let ws = PathBuf::from(p.workspace.unwrap().path);
     h.ctx
         .store
-        .update(|s| s.put_check(a_check("chk", "abc", None)));
+        .update(|s| s.put_check_for(a_check("chk", "abc", None), true));
     (h, server, repo, ws)
 }
 
@@ -826,9 +827,9 @@ async fn after_a_restart_mid_run_the_paths_are_not_called_the_agents_own() {
             left_redacted: false,
         };
         c.run = Some(run);
-        s.put_check(c);
+        s.put_check_for(c, true);
     });
-    iii_cloud::run::recover(&h.ctx).await;
+    support::recover(&h.ctx).await;
     let detail = |c: &Check| {
         c.problems
             .iter()

@@ -544,32 +544,34 @@ struct Exec {
     wrote_before: Option<std::collections::BTreeMap<String, String>>,
 }
 
-/// Start a run for a stored check. One at a time per workspace.
-pub async fn start(ctx: &Arc<Ctx>, check_id: String) -> Res<Run> {
-    let sel = selected(ctx)?;
-    let until = Instant::now() + call_wait(ctx);
-    start_with(ctx, check_id, sel, None, until).await
-}
-
-/// `RUN_BUSY`: the run `running` goes, and the call may not take its place.
-fn busy_error(ctx: &Ctx, running: &str) -> CloudError {
-    let since = ctx
-        .store
-        .read(|s| {
-            s.checks
+/// `RUN_BUSY`: the run `running` goes, and the call may not take its place. The message names
+/// the environment and since when; the run's id goes in `fix`, for an agent to wait on.
+pub fn busy_error(ctx: &Ctx, running: &str, env_id: &str) -> CloudError {
+    let (since, env) = ctx.store.read(|s| {
+        let since = s
+            .checks
+            .iter()
+            .filter_map(|c| c.run.as_ref())
+            .find(|r| r.id == running)
+            .map(|r| r.started_at.clone());
+        let env = s.project.as_ref().and_then(|p| {
+            p.environments
                 .iter()
-                .filter_map(|c| c.run.as_ref())
-                .find(|r| r.id == running)
-                .map(|r| r.started_at.clone())
-        })
-        .map(|t| local_clock(&t))
-        .unwrap_or_else(|| local_clock(&now()));
+                .find(|e| e.id == env_id)
+                .map(|e| e.name.clone())
+        });
+        (since, env)
+    });
+    let since = local_clock(&since.unwrap_or_else(now));
+    let of = env.map(|e| format!(" of {e}")).unwrap_or_default();
+    // The person reads the environment; an agent waits on the run by its id (`fix`).
     CloudError::new(
         "RUN_BUSY",
-        format!(
-            "A local run (run {running}) is going since {since}. Wait for it, or stop it on the page."
-        ),
+        format!("A local run{of} is going since {since}: stop it, or wait for it to end."),
     )
+    .with_fix(Some(format!(
+        "Commit your fix, then wait on `iii-cloud::on-change` kind `run` with id {running} and `terminal`, with an expiry."
+    )))
 }
 
 /// What `start_with` would answer `RUN_BUSY` to, asked before the call stores anything.
@@ -579,7 +581,7 @@ pub fn refuse_if_busy(ctx: &Ctx, sel: &crate::check::Selected, key: Option<Strin
     match runs.get(&slot) {
         Some(a) if *a.cancel.borrow() => Ok(()),
         Some(a) if key.is_some() && a.key == key && a.env_id == sel.env.id => Ok(()),
-        Some(a) => Err(busy_error(ctx, &a.id)),
+        Some(a) => Err(busy_error(ctx, &a.id, &a.env_id)),
         None => Ok(()),
     }
 }
@@ -636,7 +638,7 @@ pub async fn start_with(
                 }
                 // Told to stop: the call waits for its teardown, then takes the slot.
                 Some(a) if *a.cancel.borrow() => Err((a.id.clone(), a.done.clone(), true)),
-                Some(a) => return Err(busy_error(ctx, &a.id)),
+                Some(a) => return Err(busy_error(ctx, &a.id, &a.env_id)),
                 None => {
                     let id = new_id();
                     let (cancel_tx, cancel_rx) = watch::channel(false);
@@ -794,13 +796,8 @@ fn local_clock(rfc3339: &str) -> String {
         .unwrap_or_else(|_| rfc3339.to_string())
 }
 
-/// Stop the local run going for the selected environment's workspace, and answer
-/// the run as it ended (`failed`, `RUN_CANCELLED`). `NO_RUN` when none is going.
-pub async fn cancel(ctx: &Arc<Ctx>) -> Res<Run> {
-    cancel_run(ctx, None).await
-}
-
-/// `cancel`, for the run the page shows: the one `run_id` names, or else any run going in the
+/// Stop a local run and answer it as it ended (`failed`, `RUN_CANCELLED`; `NO_RUN` when none
+/// goes): the one `run_id` names, or else any run going in the
 /// selected folder or for the selected environment (a hand-off's run goes in its own worktree,
 /// and two environments may share a folder).
 pub async fn cancel_run(ctx: &Arc<Ctx>, run_id: Option<&str>) -> Res<Run> {
@@ -2680,12 +2677,6 @@ fn write_run_files(file: &Path, files: &RunFiles) {
 
 /// The containers earlier runs left, with the `run.json` that names them.
 pub struct Stale(Vec<(PathBuf, Vec<String>)>);
-
-/// `recover_runs` and `clean_stale` one after the other.
-pub async fn recover(ctx: &Arc<Ctx>) {
-    let stale = recover_runs(ctx).await;
-    clean_stale(stale).await;
-}
 
 /// Remove the containers earlier runs left (their names carry the run id, so this
 /// cannot touch a run of this process). Each removal has a timeout; one that could

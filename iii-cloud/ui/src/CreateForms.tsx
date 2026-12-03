@@ -1,8 +1,8 @@
-// The fields of the confirm screen's Project and Environment rows when the choice is "New project" or "New
+// The fields of the review's Project and First environment rows when the choice is "New project" or "New
 // environment", and the calls that make them. Nothing is created here: the confirm button does it, in order.
 
-import { Checkbox, Input, ListItem, Select, Selector } from '@iii-dev/console-ui'
-import { Circle, CircleDot } from 'lucide-react'
+import { Input, Select, Selector, Switch } from '@iii-dev/console-ui'
+import { type Choice as ChoiceItem, Choices } from './AddReview'
 import { composeFile, deployWay, plainDetail, plainMessage, pullRequestWay } from './model'
 import { Mono, Notice } from './parts'
 import type { CloudProjectChoice, WorkerError } from './types'
@@ -49,6 +49,7 @@ export function NewProjectFields({
   value,
   onChange,
   branch = 'main',
+  narrow,
 }: {
   /** The Project row asks for the team; the Environment row for the first environment. */
   part: 'team' | 'env'
@@ -57,6 +58,8 @@ export function NewProjectFields({
   onChange: (v: NewProject) => void
   /** The branch the project deploys from. */
   branch?: string
+  /** A phone (canvas Ov19): no production switch, a short note. */
+  narrow?: boolean
 }) {
   if (part === 'team' && teams.length < 2) return null
   const badEnv = value.env.trim() !== '' && !validName(value.env.trim())
@@ -77,29 +80,35 @@ export function NewProjectFields({
         : null}
       {part === 'env' ? (
         <>
-          {field(
-            'iii-cloud-np-env',
-            'Name',
-            <>
-              <Input
-                id="iii-cloud-np-env"
-                value={value.env}
-                onChange={(env) => onChange({ ...value, env })}
-                aria-invalid={badEnv || undefined}
-                aria-describedby="iii-cloud-np-env-hint"
-              />
-              <span id="iii-cloud-np-env-hint" className="iii-cloud-psmall">
-                Lowercase letters, digits and hyphens, at most 30.
+          <div className="iii-cloud-add-envrow">
+            <Input
+              id="iii-cloud-np-env"
+              className="iii-cloud-add-envname"
+              aria-label="First environment"
+              value={value.env}
+              onChange={(env) => onChange({ ...value, env })}
+              aria-invalid={badEnv || undefined}
+              aria-describedby="iii-cloud-np-env-hint"
+            />
+            {narrow ? null : (
+              <span className="iii-cloud-add-switch">
+                <Switch
+                  aria-label="Production"
+                  checked={value.production}
+                  onChange={(e) => onChange({ ...value, production: e.target.checked })}
+                />
+                Production
               </span>
-            </>,
-          )}
-          <Checkbox
-            label="Production environment"
-            checked={value.production}
-            onChange={(e) => onChange({ ...value, production: e.target.checked })}
-          />
-          <p className="iii-cloud-desc">
-            {value.production ? pullRequestWay(branch) : 'Not production: you confirm each deploy here.'}
+            )}
+          </div>
+          <p id="iii-cloud-np-env-hint" className="iii-cloud-desc iii-cloud-add-hint">
+            {badEnv
+              ? 'Lowercase letters, digits and hyphens, at most 30.'
+              : value.production
+                ? pullRequestWay(branch)
+                : narrow
+                  ? 'Not production: your agent can deploy it after the check.'
+                  : 'Not production: after the check passes, your agent can deploy it for you. Add production later with New environment.'}
           </p>
         </>
       ) : null}
@@ -121,7 +130,6 @@ export const createProject = (call: Call, path: string, manifest: string, v: New
 export const validName = (n: string) => n.length <= 30 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(n)
 /** The "Start empty" choice: environment ids are UUIDs, so it never names one. */
 const START_EMPTY = 'start-empty'
-type Choice = { value: string; label: string; description: string }
 
 /** A new environment's own choices: its name, the branch it deploys from, where its settings come from and, when picked, its compose file. */
 export type NewEnv = { name: string; branch: string; copy: string; manifest?: string }
@@ -135,51 +143,6 @@ function copySources(project: CloudProjectChoice, copyFrom: { id: string; name: 
 
 /** The new environment can be created: a name iii cloud accepts and a branch. */
 export const newEnvReady = (v: NewEnv) => v.name.trim() !== '' && validName(v.name.trim()) && v.branch.trim() !== ''
-
-/** Radio rows: one Tab stop, the arrows move the choice. */
-function Choices({
-  labelledBy,
-  value,
-  options,
-  onChange,
-}: {
-  labelledBy: string
-  value: string
-  options: Choice[]
-  onChange: (v: string) => void
-}) {
-  const STEP: Record<string, number> = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }
-  const move = (e: React.KeyboardEvent<HTMLElement>, at: number) => {
-    const step = STEP[e.key]
-    if (!step) return
-    e.preventDefault()
-    const next = (at + step + options.length) % options.length
-    onChange(options[next].value)
-    e.currentTarget.parentElement?.querySelectorAll<HTMLElement>('[role=radio]')[next]?.focus()
-  }
-  return (
-    <div className="iii-cloud-ne-choices" role="radiogroup" aria-labelledby={labelledBy}>
-      {options.map((o, i) => {
-        const on = o.value === value
-        return (
-          <ListItem
-            key={o.value}
-            role="radio"
-            aria-checked={on}
-            // A framed card, an ink border when chosen (`aria-checked`): `selected` would add aria-pressed.
-            className="iii-cloud-choice"
-            tabIndex={on ? 0 : -1}
-            leading={on ? <CircleDot /> : <Circle />}
-            label={o.label}
-            description={o.description}
-            onClick={() => onChange(o.value)}
-            onKeyDown={(e) => move(e, i)}
-          />
-        )
-      })}
-    </div>
-  )
-}
 
 export function NewEnvironmentFields({
   project,
@@ -220,9 +183,9 @@ export function NewEnvironmentFields({
     : way.way === 'assisted' && way.own
       ? `Its first checked deploy gives it its own branch, ${way.own}. ${b} is never pushed.`
       : `A deploy sends the checked commit to ${b}. A push to ${b} from anywhere else deploys without the check.`
-  const choices: Choice[] = [
+  const choices: ChoiceItem[] = [
     ...sources.map((e) => ({
-      value: e.id,
+      id: e.id,
       label: e.name,
       description: prod.has(e.id)
         ? 'copies production secrets'
@@ -230,7 +193,7 @@ export function NewEnvironmentFields({
           ? 'recommended for a trial'
           : 'copies its settings and secrets',
     })),
-    { value: START_EMPTY, label: 'Start empty', description: 'you set everything' },
+    { id: START_EMPTY, label: 'Start empty', description: 'you set everything' },
   ]
   return (
     <fieldset className="iii-cloud-form iii-cloud-ne-form" aria-label="New environment in iii cloud">
@@ -308,14 +271,12 @@ export function NewEnvironmentFields({
       )}
       {sources.length > 0 ? (
         <div className="iii-cloud-formrow">
-          <span id="iii-cloud-ne-copy" className="iii-cloud-lbl">
-            Copy settings and secrets from
-          </span>
+          <span className="iii-cloud-lbl">Copy settings and secrets from</span>
           <Choices
-            labelledBy="iii-cloud-ne-copy"
+            label="Copy settings and secrets from"
             value={value.copy || sources[0].id}
-            options={choices}
-            onChange={(copy) => onChange({ ...value, copy })}
+            items={choices}
+            onPick={(copy) => onChange({ ...value, copy })}
           />
         </div>
       ) : null}

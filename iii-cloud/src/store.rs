@@ -213,11 +213,6 @@ impl State {
             .insert(env_id.to_string(), file.to_string());
     }
 
-    /// Record `check` as the latest and keep it in the history.
-    pub fn put_check(&mut self, check: Check) {
-        self.put_check_for(check, true);
-    }
-
     /// Keep a check in the history; it is also the environment's latest when `latest`.
     /// A check something still points at (a merge, a hand-off, an open PR, a
     /// deploy of its commit) is never dropped by the cap.

@@ -87,6 +87,11 @@ pub struct StatusResponse {
     /// `node_details` was cut at 100 nodes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub details_truncated: bool,
+    /// Only for a run started with `max_total_tokens` or `max_cost_usd`: the
+    /// limits and, once a node was sent, the run ledger's `total`, `used`,
+    /// `reserved` and `remaining` tokens and US dollars, read live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<crate::budget::BudgetStatus>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -381,6 +386,7 @@ pub(crate) fn build_status(
         usage,
         node_details,
         details_truncated,
+        budget: None,
     }
 }
 
@@ -554,14 +560,17 @@ pub async fn handle(
     } else {
         BTreeMap::new()
     };
+    let budget = match &record.budget {
+        Some(budget) => Some(crate::budget::status(
+            budget,
+            crate::budget::read(deps, &record.run_id).await,
+        )),
+        None => None,
+    };
     // Read after the live reads, so elapsed is as of the reply.
-    Ok(Some(build_status(
-        record,
-        def.as_ref(),
-        &live,
-        req.details,
-        deps.now_ms(),
-    )))
+    let mut status = build_status(record, def.as_ref(), &live, req.details, deps.now_ms());
+    status.budget = budget;
+    Ok(Some(status))
 }
 
 // ---------------------------------------------------------------------------
@@ -591,6 +600,7 @@ mod tests {
             usage: Usage::default(),
             node_details: BTreeMap::new(),
             details_truncated: false,
+            budget: None,
         }
     }
 
@@ -631,6 +641,13 @@ mod tests {
             },
         );
         resp.details_truncated = true;
+        resp.paused = true;
+        resp.budget = Some(crate::budget::BudgetStatus {
+            max_total_tokens: Some(1000),
+            max_cost_usd: None,
+            tokens: None,
+            cost_usd: None,
+        });
 
         let serialized = serde_json::to_string(&resp).expect("serialize StatusResponse");
         let decoded: StatusResponse =
@@ -647,6 +664,8 @@ mod tests {
         assert_eq!(decoded.phases, resp.phases);
         assert_eq!(decoded.node_details, resp.node_details);
         assert!(decoded.details_truncated);
+        assert_eq!(decoded.budget, resp.budget);
+        assert!(decoded.paused, "paused serializes beside budget");
     }
 
     #[test]
@@ -660,6 +679,7 @@ mod tests {
             "phases",
             "node_details",
             "details_truncated",
+            "budget",
             "paused",
         ] {
             assert!(serialized.get(key).is_none(), "{key} omitted when empty");

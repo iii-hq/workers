@@ -134,6 +134,23 @@ pub struct ResponseLanguage {
     pub name: String,
 }
 
+/// A budget ledger several root sessions share, keyed by an opaque id (the
+/// workflow worker sends `wf:<run id>`). Created by the first send that names
+/// it; its limits are frozen then.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BudgetLedger {
+    /// 1 to 128 characters.
+    pub id: String,
+    /// Input-plus-output token cap shared by every session on the ledger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_total_tokens: Option<u64>,
+    /// USD cap shared by every session on the ledger; every model used must
+    /// advertise catalog pricing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd: Option<f64>,
+}
+
 /// Per-send options frozen onto the turn record when it is created; they
 /// apply unchanged until the turn ends (a merged send never changes them,
 /// except to adopt a first `response_language`).
@@ -173,6 +190,11 @@ pub struct TurnOptions {
     /// bookkeeping populated by `harness::send` and inherited by sub-agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_root_session_id: Option<String>,
+    /// Shared run ledger this session (and every sub-agent it spawns) also
+    /// charges, joined by the workflow worker's first send. Fixed for the
+    /// session's life.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_ledger: Option<BudgetLedger>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<ThinkingLevel>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -724,6 +746,7 @@ pub(crate) mod tests {
                 max_total_tokens: None,
                 max_cost_usd: None,
                 budget_root_session_id: None,
+                budget_ledger: None,
                 thinking_level: None,
                 provider_options: None,
                 output: OutputContract::Text,

@@ -16,11 +16,10 @@ import {
 } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Check, ChevronDown, ChevronUp, Circle, CircleCheck, CircleDot, Copy, TriangleAlert, X } from 'lucide-react'
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from 'react'
 import { type Cloud, cloudWrite, useCloud } from './api'
 import { clock, useLaunch } from './asked'
 import {
-  ActionBar,
   ActionError,
   CheckStage,
   checkPayload,
@@ -34,7 +33,7 @@ import {
 import { useMembers } from './EnvDeploys'
 import { useDeployments } from './EnvOverview'
 import { FailureCard } from './FailureCard'
-import { ENDED, type LogLine, useDeploymentEvents } from './follow'
+import { ENDED, type LogLine, useDeploymentEvents, useMachinesStream } from './follow'
 import { handOff } from './handoff'
 import { hubOf, useActions, useCheckError, useLocked } from './hub'
 import { logsQuery, plain } from './loglines'
@@ -74,7 +73,9 @@ import {
   type WentLive,
 } from './model'
 import {
+  ActionBar,
   Fresh,
+  InShell,
   LinkButton,
   Mono,
   NewTabHint,
@@ -133,6 +134,7 @@ function Choice({ line, children }: { line: string; children: ReactNode }) {
 
 /** Deploying from this page: one header, then the body the state asks for. */
 export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteAt<'deploy'>>) {
+  const inShell = useContext(InShell)
   const act = useActions(host)
   const env = route.env
   const state = envState(status, env)
@@ -164,6 +166,8 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
     (state === 'selected' ? status.problems?.find((p) => p.code === 'ENVIRONMENT_DELETED') : undefined)
 
   let body: ReactNode
+  // The check is a place of its own (board Ov9): its head is its title, full width.
+  let checkPlace = false
   if (gone) {
     body = <Deleted host={host} status={status} problem={gone} />
   } else if (state === 'unknown') {
@@ -219,6 +223,7 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
       />
     )
   } else {
+    checkPlace = true
     body = (
       <CheckStage
         host={host}
@@ -248,17 +253,19 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
 
   return (
     <PageMain className="iii-cloud-main">
-      <PathBar
-        path={pathOf(route, status, narrow)}
-        host={host}
-        status={status}
-        route={route}
-        go={go}
-        narrow={narrow}
-        rule
-        end={<Fresh host={host} status={status} narrow={narrow} />}
-      />
-      <div className="iii-cloud-body iii-cloud-scroll">
+      {inShell && checkPlace ? null : (
+        <PathBar
+          path={pathOf(route, status, narrow)}
+          host={host}
+          status={status}
+          route={route}
+          go={go}
+          narrow={narrow}
+          rule
+          end={inShell ? undefined : <Fresh host={host} status={status} narrow={narrow} />}
+        />
+      )}
+      <div className={`iii-cloud-body iii-cloud-scroll${checkPlace ? ' iii-cloud-place iii-cloud-checkplace' : ''}`}>
         <div className="iii-cloud-depcol">
           {/* One polite live region that stays mounted: the deployment's Live and Failed are announced here. */}
           <div className="iii-cloud-sr" role="status" aria-live="polite">
@@ -369,27 +376,29 @@ function ChangePanel({
   const serving = servingNamed(status, envId, feed.data?.deployments)
 
   const start = async () => {
+    // A local run going for this environment would refuse the copy's move (`RUN_BUSY`): it stops first. The worker finds
+    // the run itself.
+    const going = status.check?.environment_id === envId && status.check.run?.status === 'running'
+    if (going) {
+      const cancelled = await act.call('cancel', 'iii-cloud::check::cancel', {})
+      if (cancelled === null) return
+    }
     // The agent works in the copy this replaces: it stops first, and its commits stay where they are. A step that
     // fails ends it there, with its error on screen: nothing replaces a copy the agent still works in.
     if (status.agent && ['starting', 'working', 'waiting_for_you', 'waiting', 'stalled'].includes(status.agent.state)) {
       const stopped = await act.call('stop', 'iii-cloud::handoff::stop', { id: status.agent.handoff_id })
       if (stopped === null) return
     }
-    const used = await act.call(
-      'use',
-      'iii-cloud::project::use',
-      {
-        path: p.path,
-        environment_id: envId,
-        mode: p.workspace?.mode ?? 'worktree',
-        // Production goes through a pull request: its check starts from the environment, never the checkout.
-        from: env.production ? 'environment' : 'checkout',
-        ...(chosen?.ref ? { source: chosen.ref.name } : {}),
-      },
-      { changesSource: true },
-    )
+    const used = await act.call('use', 'iii-cloud::project::use', {
+      path: p.path,
+      environment_id: envId,
+      mode: p.workspace?.mode ?? 'worktree',
+      // Production goes through a pull request: its check starts from the environment, never the checkout.
+      from: env.production ? 'environment' : 'checkout',
+      ...(chosen?.ref ? { source: chosen.ref.name } : {}),
+    })
     if (used === null) return
-    // The old check stays stale until another one exists, and a retry after a refusal checks the file picked here.
+    // The worker marks the old check stale (`check_stale`); a retry after a refusal checks the file picked here.
     hubOf(host).setPickedManifest(envId, pick)
     onClose()
     void act.call('check', 'iii-cloud::check', checkPayload(status, pick))
@@ -418,7 +427,7 @@ function ChangePanel({
               Code
             </span>
             <fieldset className="iii-cloud-cs-fieldset">
-              <legend className="iii-cloud-cs-sr">Code</legend>
+              <legend className="iii-cloud-sr">Code</legend>
               {sources && chosen ? (
                 <List role="radiogroup" aria-label="Code" className="iii-cloud-cs-choices">
                   {sources.map((o) => (
@@ -461,7 +470,7 @@ function ChangePanel({
               Compose file
             </span>
             <fieldset className="iii-cloud-cs-fieldset">
-              <legend className="iii-cloud-cs-sr">Compose file</legend>
+              <legend className="iii-cloud-sr">Compose file</legend>
               {better ? (
                 <p className="iii-cloud-cs-sub">
                   {env.name} runs a file that looks like a test file. To change that, pick <Mono>{better.path}</Mono>{' '}
@@ -1064,11 +1073,14 @@ function Follow({
   const logs = { lines: events.lines }
   const health = useCloud<Health>(host, status, envId, watching ? '/health' : null)
   const { refetch: readHealth } = health
+  // The last events land before iii cloud's health lists the new workers ready: a machines snapshot reads it again,
+  // as the overview's watch does, so a deploy that went live never shows "0 of 7 up".
+  const stream = useMachinesStream(host, envId, watching)
   useEffect(() => {
-    if (!events.marks) return
+    if (!events.marks && !stream.snapshots) return
     const t = setTimeout(readHealth, 300)
     return () => clearTimeout(t)
-  }, [events.marks, readHealth])
+  }, [events.marks, stream.snapshots, readHealth])
   const machines = useCloud<Machines>(host, status, envId, watching ? '/machines' : null)
   const env = status.project?.environment
   const address = env?.url ?? null
@@ -1332,7 +1344,7 @@ function Follow({
                   {stageSays(r, d, env.name, deployOrigin(status, d).from === 'machine')}
                 </span>
                 {held && r.tone === 'alert' && d.error && stageKeyOf(d.error.stage) === r.key ? (
-                  <span className="iii-cloud-cs-sreason">{d.error.hint || failureWords(d.error)}</span>
+                  <span className="iii-cloud-sreason">{d.error.hint || failureWords(d.error)}</span>
                 ) : null}
                 <span className="iii-cloud-cs-state">
                   {r.key === 'plan' && r.tone === 'ok' ? clock(d.created_at) : r.time}
