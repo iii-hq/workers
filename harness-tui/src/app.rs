@@ -564,6 +564,23 @@ fn rejected_edit(
     }
 }
 
+/// The message an answered question sends: one `header: answer` line per
+/// question.
+fn answers_message(ask: &AskState) -> String {
+    ask.questions
+        .iter()
+        .zip(&ask.answers)
+        .map(|(q, a)| format!("{}: {a}", q.header))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The `msg-` id (the `idempotency_key`) a message goes out with: the key
+/// of the failed send it retries, else a new one.
+fn outgoing_message_id(key: Option<String>) -> String {
+    key.unwrap_or_else(|| format!("msg-{}", Uuid::new_v4()))
+}
+
 fn err(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
@@ -1722,7 +1739,7 @@ impl App {
         let fresh = self.outbox.is_unsent(&session_id) || (is_current && self.fresh);
         // A retry of a failed message keeps its key, so the engine can tell
         // it is the same message if the first try did reach it.
-        let message_id = key.unwrap_or_else(|| format!("msg-{}", Uuid::new_v4()));
+        let message_id = outgoing_message_id(key);
         if is_current {
             self.pending_user = Some((format!("e_idem_{message_id}"), text.clone()));
             self.scroll = 0;
@@ -2414,13 +2431,7 @@ impl App {
             return;
         };
         self.dismissed_asks.insert(ask.call_id.clone());
-        let message = ask
-            .questions
-            .iter()
-            .zip(&ask.answers)
-            .map(|(q, a)| format!("{}: {a}", q.header))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let message = answers_message(&ask);
         // Generated text: it never reuses a failed draft's key.
         self.send_text(message, None);
     }
@@ -3396,18 +3407,36 @@ mod tests {
     }
 
     #[test]
-    fn a_generated_answer_never_takes_the_draft_key() {
+    fn a_generated_answer_gets_its_own_id_and_the_draft_keeps_msg_1() {
         let mut field = Field::default();
         let mut composer = Composer::default();
         // "Stack: Rust" failed to send and came back as the draft.
         field.restore_failed(&mut composer, "s", "Stack: Rust", "msg-1");
-        // A question is answered with "Rust": the generated message is
-        // "Stack: Rust" too, and goes out without the draft's key
-        // (record_answer passes none), leaving the key with the draft.
-        field.begin_answer(&mut composer, "Rust");
-        field.end_answer(&mut composer);
-        let draft = draft_key(&mut field, Some("s"), &composer.text());
-        assert_eq!(draft, Some("msg-1".to_string()));
+        // The question "Stack" is answered "Rust": the outgoing path
+        // builds the message, and as record_answer passes no key, the
+        // message id is minted.
+        let mut ask = AskState::new(
+            "c1".to_string(),
+            vec![AskQuestion {
+                header: "Stack".to_string(),
+                question: "Which stack?".to_string(),
+                multi_select: false,
+                options: Vec::new(),
+            }],
+        );
+        ask.answers.push("Rust".to_string());
+        let message = answers_message(&ask);
+        let generated = outgoing_message_id(None);
+        // The restored draft, submitted unchanged, still goes out as msg-1.
+        let draft = outgoing_message_id(draft_key(&mut field, Some("s"), &composer.text()));
+        assert_eq!(
+            (
+                message.as_str(),
+                generated != "msg-1" && generated.starts_with("msg-"),
+                draft.as_str()
+            ),
+            ("Stack: Rust", true, "msg-1")
+        );
     }
 
     #[test]
