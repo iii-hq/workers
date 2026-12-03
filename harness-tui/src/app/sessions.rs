@@ -23,13 +23,12 @@ struct Effective {
     epoch: u64,
 }
 
-/// The last meta event of a session (only the fields it carried), and when
-/// it arrived.
+/// What meta events wrote for a session, field by field, and when.
 #[derive(Debug, Default)]
 struct LiveMeta {
-    title: Option<String>,
-    metadata: Option<Value>,
-    epoch: u64,
+    /// Each field with the epoch of the event that last wrote it.
+    title: Option<(String, u64)>,
+    metadata: Option<(Value, u64)>,
 }
 
 #[derive(Debug, Default)]
@@ -146,13 +145,13 @@ impl SessionBook {
             return false;
         }
         self.epoch += 1;
+        let epoch = self.epoch;
         let live = self.meta.entry(session_id.to_string()).or_default();
-        live.epoch = self.epoch;
-        if title.is_some() {
-            live.title.clone_from(&title);
+        if let Some(title) = &title {
+            live.title = Some((title.clone(), epoch));
         }
-        if metadata.is_some() {
-            live.metadata.clone_from(&metadata);
+        if let Some(metadata) = &metadata {
+            live.metadata = Some((metadata.clone(), epoch));
         }
         let Some(row) = self.rows.iter_mut().find(|s| s.session_id == session_id) else {
             return true;
@@ -195,11 +194,13 @@ impl SessionBook {
                     );
                 }
             }
-            if let Some(live) = self.meta.get(&meta.session_id).filter(|l| l.epoch > epoch) {
-                if let Some(title) = &live.title {
+            if let Some(live) = self.meta.get(&meta.session_id) {
+                // Each field on its own: an event newer than the read for
+                // one of them says nothing about the other.
+                if let Some((title, _)) = live.title.as_ref().filter(|(_, at)| *at > epoch) {
                     meta.title.clone_from(title);
                 }
-                if let Some(metadata) = &live.metadata {
+                if let Some((metadata, _)) = live.metadata.as_ref().filter(|(_, at)| *at > epoch) {
                     meta.metadata.clone_from(metadata);
                 }
             }
@@ -325,6 +326,33 @@ mod tests {
         assert_eq!(
             (during.as_deref(), after.as_deref()),
             (Some("new"), Some("newer"))
+        );
+    }
+
+    #[test]
+    fn title_and_metadata_are_guarded_by_their_own_epochs() {
+        let mut book = SessionBook::default();
+        let row = |title: &str, project: &str| SessionMeta {
+            title: title.to_string(),
+            metadata: serde_json::json!({ "project": project }),
+            ..meta("a", "idle")
+        };
+        book.list_reply(vec![row("old", "old")], book.epoch());
+        // The title changes before a read goes out, the metadata after.
+        book.meta_event("a", Some("renamed".to_string()), None);
+        let read = book.epoch();
+        book.meta_event("a", None, Some(serde_json::json!({ "project": "moved" })));
+        // The read saw the rename but not the move.
+        book.list_reply(vec![row("renamed by the engine", "old")], read);
+        let a = book
+            .row("a")
+            .map(|s| (s.title.clone(), s.metadata["project"].clone()));
+        assert_eq!(
+            a,
+            Some((
+                "renamed by the engine".to_string(),
+                serde_json::json!("moved")
+            ))
         );
     }
 
