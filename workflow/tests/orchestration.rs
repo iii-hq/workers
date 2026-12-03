@@ -1819,7 +1819,7 @@ fn a_function_node_of_a_loop_is_not_skipped() {
 fn a_loop_finds_in_parallel_until_a_pass_finds_nothing_new() {
     let def = start_def(json!({"nodes": {
         "find": {"fanout": ["security", "performance", "api"],
-                 "task": "Find problems from the angle in fanout_item. \
+                 "task": "Find problems from the angle in `input`. \
                           loop_previous.value.known.value lists what earlier passes found.",
                  "schema": {"type": "array"}},
         "flat": {"reads": "find", "call": {"function_id": "fp::flatten", "at": "/input"}},

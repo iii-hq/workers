@@ -376,7 +376,7 @@ ones:
 ```jsonc
 {"nodes": {
    "find":   {"fanout": ["security", "performance", "api"],
-              "task": "Find problems from the angle in fanout_item, each {\"id\", \"text\"}. loop_previous.value.known.value lists what earlier passes found.",
+              "task": "Find problems from the angle in `input`, each {\"id\", \"text\"}. loop_previous.value.known.value lists what earlier passes found.",
               "schema": {"type": "array"}},
    "flat":   {"reads": "find", "call": {"function_id": "fp::flatten", "at": "/input"}},
    "uniq":   {"reads": "flat.value", "call": {"function_id": "fp::uniqBy", "args": {"path": "/id"}, "at": "/input"}},
@@ -938,15 +938,17 @@ only its own runs. The console's Workflow section calls it.
   the work it leaves behind plus `loop_previous` and, for a body node,
   `own_previous`. A loop ends without an error when its repeats run out (at
   most 100 after the first pass), when the condition reads a missing field or
-  a value of another type, when its `stall` stop fires, or when a pass would
-  push the run past 50,000 materialized nodes. Put the loop node in `output`,
-  or read it from a later node: a last result that still meets `while` means
-  the loop gave up (the repeats ran out, `stall` ended it, or a node of the
-  last pass failed; see `failed_nodes`), any other value means the condition
-  stopped holding, and the pass count is the number of `<id>#it<k>` uids in
-  `nodes`, plus one. `while` compares one field with one operator, and
-  `stall` looks back one pass at a time; anything else is the loop node's
-  judgement, written into its result.
+  a value of another type, when its `stall` stop fires, or when the next
+  pass's nodes, before its fanouts expand, would push the run past 50,000
+  materialized nodes. A body fanout that would push it past fails instead,
+  which fails the run unless that node has `on_error: "continue"`. Put the
+  loop node in `output`, or read it from a later node: a last result that
+  still meets `while` means the loop gave up (the repeats ran out, `stall`
+  ended it, or a node of the last pass failed; see `failed_nodes`), any other
+  value means the condition stopped holding, and the pass count is the number
+  of `<id>#it<k>` uids in `nodes`, plus one. `while` compares one field with
+  one operator, and `stall` looks back one pass at a time; anything else is
+  the loop node's judgement, written into its result.
   Say in the `task` of each node of the loop how to use `loop_previous` (for
   example: fix every finding in it), and in a body node that answers with the
   work itself, to build on `own_previous`. A body node may fan out, again in

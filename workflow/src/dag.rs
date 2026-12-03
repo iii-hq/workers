@@ -490,8 +490,8 @@ pub fn expand_ready_fanouts(
 /// The node or fanout group `uid`, whose dependencies are settled, does not run:
 /// its `when` does not hold on the producer's result (none counts as not
 /// holding), its fanout walks a skipped node, or it passes on the skip of a node
-/// it depends on (`skip_if_read_skipped`, implied on a function node: a transform
-/// cannot take `null`). Pure.
+/// it depends on (`skip_if_read_skipped`, implied on a function node outside a
+/// loop: a transform cannot take `null`). Pure.
 fn skips(
     def: &WorkflowDef,
     record: &WorkflowRunRecord,
@@ -522,7 +522,7 @@ fn skips(
         .is_some_and(|over| skipped(over.split('.').next().unwrap_or(over)));
     when_fails
         || over_skipped
-        || ((node.skip_if_read_skipped || node.call.is_some())
+        || ((node.skip_if_read_skipped || (node.call.is_some() && !groups.contains_key(id)))
             && node.depends_on.iter().any(|d| skipped(d)))
 }
 
@@ -2936,6 +2936,28 @@ mod tests {
             "while holds, yet the loop ended"
         );
         assert_eq!(quiescence(&d, &r), RunStatus::Completed);
+    }
+
+    /// A function node of a loop is not skipped (a pass is all or none), fanout or
+    /// not: its copies read the skipped outside node's `null`.
+    #[test]
+    fn a_function_fanout_of_a_loop_reading_a_skipped_outside_node_expands() {
+        let d = gated_def(
+            json!({
+                "src": {},
+                "f": {"input": {"from": "node:src"}, "depends_on": ["src"],
+                      "fanout": {"items": [1, 2]}, "call": {"function_id": "fp::size"}},
+                "v": {"input": {"from": "node:f"}, "depends_on": ["f"],
+                      "loop": {"body": ["f"], "while": {"field": "verdict", "equals": "reject"},
+                               "max_repeats": 3}}
+            }),
+            json!("node:v"),
+        );
+        let mut r = record();
+        r.nodes.insert("src".into(), skipped_checkpoint());
+        materialize(&d, &mut r, &BTreeMap::new());
+        assert!(!r.nodes.contains_key("f"), "the group is not skipped");
+        assert_eq!(fanned_uids(&r, "f"), ["f#0", "f#1"]);
     }
 
     #[test]
