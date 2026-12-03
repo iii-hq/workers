@@ -106,7 +106,7 @@ describe('Home (boards Ov12, Ov13)', () => {
     await board('home')
     await settle()
     const recent = el.querySelector('[role=region][aria-label="Recent deployments"]')
-    const items = [...(recent?.querySelectorAll('.iii-cloud-start-item') ?? [])].map((x) => x.textContent)
+    const items = [...(recent?.querySelectorAll('.iii-cloud-listrow') ?? [])].map((x) => x.textContent)
     expect(items.length).toBe(4)
     expect(items[0]).toMatch(/^#13 · billing · dev/)
     expect(recent?.querySelector('a[href="https://cloud.iii.dev"]')?.textContent).toBe('iii cloud (opens in a new tab)')

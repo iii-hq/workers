@@ -15,6 +15,7 @@ import {
 } from '@iii-dev/console-ui'
 import {
   ArrowLeft,
+  ChevronRight,
   CircleAlert,
   CircleCheck,
   ExternalLink,
@@ -151,6 +152,63 @@ export function StatePill({ state }: { state: { label: string; tone: Tone } }) {
   )
 }
 
+/** A square mark on the surface (a project's initial, a folder's icon): `lg` is 40, else 32. */
+export function Tile({ mark, size, children }: { mark?: string; size?: 'lg'; children?: ReactNode }) {
+  return (
+    <span className="iii-cloud-tile" data-size={size} data-mark={mark} aria-hidden>
+      {children}
+    </span>
+  )
+}
+
+/**
+ * One row of a list, the recipe of the Home's side lists, Add a project's lists and the folder browser: a `lead`
+ * (a dot, a Tile, an icon), the `name` with its `sub` line under it, what the row `end`s with, and a chevron when
+ * it opens something. With `onClick` the whole row is its button; without, `end` may hold its own. `size` is the
+ * padding: the Home's 12 (default), Add's lists 14 (`lg`), the folder browser's 8 (`sm`). A hairline divides the
+ * rows of a `.iii-cloud-listrows` parent.
+ */
+export function ListRow({
+  lead,
+  name,
+  sub,
+  end,
+  chevron,
+  size,
+  onClick,
+  disabled,
+}: {
+  lead?: ReactNode
+  name: ReactNode
+  sub?: ReactNode
+  end?: ReactNode
+  chevron?: boolean
+  size?: 'lg' | 'sm'
+  onClick?: () => void
+  disabled?: boolean
+}) {
+  const body = (
+    <>
+      {lead}
+      <span className="iii-cloud-listrow-text">
+        <span className="iii-cloud-listrow-name">{name}</span>
+        {sub ? <span className="iii-cloud-desc iii-cloud-listrow-sub">{sub}</span> : null}
+      </span>
+      {end}
+      {chevron ? <ChevronRight className="iii-cloud-chev" aria-hidden /> : null}
+    </>
+  )
+  return onClick ? (
+    <button type="button" className="iii-cloud-listrow" data-size={size} disabled={disabled} onClick={onClick}>
+      {body}
+    </button>
+  ) : (
+    <div className="iii-cloud-listrow" data-size={size}>
+      {body}
+    </div>
+  )
+}
+
 /**
  * A card with a header: the title (`onTitle` makes it a link), its `count` beside it, a right-hand `note`
  * (faint) and `end` (an action); then the body (`flush`: a list or table fills it). The look of "You",
@@ -159,6 +217,7 @@ export function StatePill({ state }: { state: { label: string; tone: Tone } }) {
 export function SectionCard({
   title,
   count,
+  afterTitle,
   note,
   onTitle,
   end,
@@ -167,6 +226,8 @@ export function SectionCard({
 }: {
   title: string
   count?: number
+  /** Faint words right after the title ("6 found"). */
+  afterTitle?: ReactNode
   note?: ReactNode
   onTitle?: () => void
   end?: ReactNode
@@ -185,6 +246,7 @@ export function SectionCard({
             <span>{title}</span>
           )}
           {count != null ? <span className="iii-cloud-count">{count}</span> : null}
+          {afterTitle ? <span className="iii-cloud-desc">{afterTitle}</span> : null}
         </span>
         {note || end ? (
           <span className="iii-cloud-panel-end">

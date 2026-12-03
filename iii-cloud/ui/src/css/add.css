@@ -239,38 +239,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-add-browserlist {
-  margin: 0;
-  padding: 4px;
-  list-style: none;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add-browserlist button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 8px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: none;
-  color: var(--color-ink);
-  font: inherit;
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add-browserlist button:hover {
-  background: var(--color-surface-hover);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add-browserlist svg {
-  flex-shrink: 0;
-  width: 14px;
-  height: 14px;
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add-browserlist button svg:last-child {
-  margin-left: auto;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-add-browsernote {
   padding: 12px;
 }
@@ -287,80 +255,17 @@
 }
 
 /* A list of folders or projects: a row is an icon, a name with its line, and what it is */
-[data-iii-ui='iii-cloud'] .iii-cloud-add-list {
+[data-iii-ui='iii-cloud'] .iii-cloud-add-browserlist {
   margin: 0;
-  padding: 0;
+  padding: 4px;
   list-style: none;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-add-row {
-  border-top: 1px solid var(--color-edge);
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-listrow[data-size='lg'] {
+  flex-wrap: wrap;
+  padding: 12px 16px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-add-rowmain {
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  width: 100%;
-  padding: 14px 20px;
-  border: 0;
-  background: none;
-  color: var(--color-ink);
-  font: inherit;
-  text-align: left;
-}
-[data-iii-ui='iii-cloud'] button.iii-cloud-add-rowmain {
-  cursor: pointer;
-}
-[data-iii-ui='iii-cloud'] button.iii-cloud-add-rowmain:hover:not(:disabled) {
-  background: var(--color-surface-hover);
-}
-[data-iii-ui='iii-cloud'] button.iii-cloud-add-rowmain:focus-visible {
-  outline: 2px solid var(--color-rule-focus);
-  outline-offset: -2px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add-row[data-dim] {
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add-row[data-dim] .iii-cloud-add-rowmain {
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add-ico {
-  box-sizing: border-box;
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add-ico svg {
-  width: 16px;
-  height: 16px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add-rowtext {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add-rowname {
-  font-size: 14px;
-  font-weight: 500;
-  overflow-wrap: anywhere;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add-rowsub {
-  font-size: 13px;
-  line-height: 18px;
-  color: var(--color-ink-faint);
-  overflow-wrap: anywhere;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add-rowsub .iii-cloud-mono {
-  font-size: 12px;
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-listrow[data-size='lg'] > :is(.iii-cloud-add-where, button) {
+  margin-left: 46px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-where {
   display: inline-flex;
@@ -379,20 +284,6 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-where[data-kind='machine'] svg {
   color: var(--color-ok);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add-chev {
-  flex-shrink: 0;
-  width: 14px;
-  height: 14px;
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-rowmain {
-  flex-wrap: wrap;
-  padding: 12px 16px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-rowmain > .iii-cloud-add-where,
-[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-rowmain > button {
-  margin-left: 46px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-empty {
   display: flex;

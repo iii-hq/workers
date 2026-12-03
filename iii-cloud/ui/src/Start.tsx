@@ -34,12 +34,14 @@ import {
   ErrorPanel,
   Fresh,
   LinkButton,
+  ListRow,
   Mono,
   moving,
   NewTabHint,
   Notice,
   Spinner,
   StaleNotice,
+  Tile,
   useNow,
   useSwitch,
 } from './parts'
@@ -558,7 +560,7 @@ function PlaceRow({
           <span role="cell" className="iii-cloud-home-last">
             {meta}
           </span>
-          <ChevronRight className="iii-cloud-home-chev" aria-hidden />
+          <ChevronRight className="iii-cloud-chev" aria-hidden />
         </div>
       )
       // biome-ignore-end lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: the home list is a CSS-grid table; native table elements would change its layout
@@ -573,11 +575,7 @@ function PlaceRow({
       {readers}
       {/* The card's head, as iii cloud's project cards: the mark, the name over its folder. */}
       <div role="row" className="iii-cloud-home-project">
-        <span
-          className="iii-cloud-home-mark"
-          data-mark={(name.split('/').pop() ?? name).slice(0, 1).toLowerCase()}
-          aria-hidden
-        />
+        <Tile size="lg" mark={(name.split('/').pop() ?? name).slice(0, 1).toLowerCase()} />
         <span className="iii-cloud-home-id">
           <span role="rowheader" className="iii-cloud-home-name">
             {name}
@@ -863,22 +861,17 @@ export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start
         <span>Needs you</span>
         <span className="iii-cloud-start-badge">{needs.length}</span>
       </PanelHeader>
-      <div className="iii-cloud-start-list">
+      <div className="iii-cloud-listrows">
         {needs.map((n) => (
-          <button
+          <ListRow
             key={`${n.place}/${n.env}/${n.label}`}
-            type="button"
-            className="iii-cloud-start-item"
+            lead={<Dot tone={n.tone} />}
+            name={whereOf(n)}
+            sub={`${n.word === 'Needs you' ? '' : `${n.word}. `}${n.detail}`}
+            end={<span className="iii-cloud-listrow-act">{n.label}</span>}
             disabled={n.off}
             onClick={n.onClick}
-          >
-            <Dot tone={n.tone} />
-            <span className="iii-cloud-start-text">
-              <span className="iii-cloud-start-what">{whereOf(n)}</span>
-              <span className="iii-cloud-desc">{`${n.word === 'Needs you' ? '' : `${n.word}. `}${n.detail}`}</span>
-            </span>
-            <span className="iii-cloud-start-act">{n.label}</span>
-          </button>
+          />
         ))}
       </div>
     </Panel>
@@ -943,8 +936,8 @@ export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start
                     <span className="iii-cloud-home-addicon">
                       <Plus aria-hidden />
                     </span>
-                    <span className="iii-cloud-start-text">
-                      <span className="iii-cloud-start-what">Add a project</span>
+                    <span className="iii-cloud-listrow-text">
+                      <span className="iii-cloud-listrow-name">Add a project</span>
                       <span className="iii-cloud-desc">Put another folder of this machine on iii cloud.</span>
                     </span>
                   </button>
@@ -967,17 +960,16 @@ export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start
                       <NewTabHint />
                     </a>
                   </PanelHeader>
-                  <div className="iii-cloud-start-list">
+                  <div className="iii-cloud-listrows">
                     {recent.map(({ d, at }) => {
                       const st = deployState(d)
                       return (
-                        <div key={d.id} className="iii-cloud-start-item">
-                          <Dot tone={st.tone} />
-                          <span className="iii-cloud-start-text">
-                            <span className="iii-cloud-start-what">{`#${d.number} · ${at}`}</span>
-                            <span className="iii-cloud-desc">{`${st.label} · ${when(d.created_at)}`}</span>
-                          </span>
-                        </div>
+                        <ListRow
+                          key={d.id}
+                          lead={<Dot tone={st.tone} />}
+                          name={`#${d.number} · ${at}`}
+                          sub={`${st.label} · ${when(d.created_at)}`}
+                        />
                       )
                     })}
                   </div>

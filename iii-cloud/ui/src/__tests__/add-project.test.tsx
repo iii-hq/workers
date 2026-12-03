@@ -529,8 +529,8 @@ describe('step 1: a folder on this machine (Ov14)', () => {
     expect(text()).toContain('Git folders in ~/workspaces')
     expect(text()).toContain('4 found')
     const row = (name: string) =>
-      [...el.querySelectorAll('.iii-cloud-add-row')].find(
-        (r) => r.querySelector('.iii-cloud-add-rowname')?.textContent === name,
+      [...el.querySelectorAll('.iii-cloud-listrow-item')].find(
+        (r) => r.querySelector('.iii-cloud-listrow-name')?.textContent === name,
       )
     expect(row('notes-app')?.textContent).toContain('Not on iii cloud yet')
     expect(row('notes-app')?.textContent).toContain('~/workspaces/notes-app iii-hq/notes-app · main')
@@ -583,7 +583,9 @@ describe('step 1: a folder on this machine (Ov14)', () => {
     )
     await click(btn('Browse'))
     expect(text()).toContain('docs')
-    await click([...el.querySelectorAll('.iii-cloud-add-browserlist button')].find((b) => b.textContent === 'docs'))
+    await click(
+      [...el.querySelectorAll('.iii-cloud-add-browserlist .iii-cloud-listrow')].find((b) => b.textContent === 'docs'),
+    )
     expect(el.querySelector('.iii-cloud-add-browserpath')?.textContent).toBe('~/workspaces/docs')
     expect(text()).toContain('No folders in here.')
     await click(el.querySelector('button[aria-label="Up one folder"]'))
@@ -641,7 +643,7 @@ describe('step 1: a folder on this machine (Ov14)', () => {
       }),
     )
     await click(
-      [...el.querySelectorAll('.iii-cloud-add-row button')].find((b) => b.textContent?.startsWith('notes-app')),
+      [...el.querySelectorAll('.iii-cloud-listrow-item button')].find((b) => b.textContent?.startsWith('notes-app')),
     )
     expect(of(h, 'iii-cloud::project::resolve')).toEqual([{ path: `${dir}/notes-app` }])
     expect(stepOf()).toBe('Add a project, step 2 of 3')
@@ -670,7 +672,7 @@ describe('step 1: a folder on this machine (Ov14)', () => {
       }),
     )
     await click(
-      [...el.querySelectorAll('.iii-cloud-add-row button')].find((b) => b.textContent?.startsWith('notes-app')),
+      [...el.querySelectorAll('.iii-cloud-listrow-item button')].find((b) => b.textContent?.startsWith('notes-app')),
     )
     expect(text()).toContain('This is the copy your agent works in.')
     expect(stepOf()).toBe('Add a project, step 1 of 3')
@@ -732,8 +734,8 @@ describe('step 1: a project in iii cloud (Ov15)', () => {
   const tab = async () =>
     click([...el.querySelectorAll('[role=tab]')].find((t) => t.textContent === 'A project in iii cloud'))
   const rowOf = (name: string) =>
-    [...el.querySelectorAll('.iii-cloud-add-row')].find(
-      (r) => r.querySelector('.iii-cloud-add-rowname')?.textContent === name,
+    [...el.querySelectorAll('.iii-cloud-listrow-item')].find(
+      (r) => r.querySelector('.iii-cloud-listrow-name')?.textContent === name,
     )
 
   it('lists the projects of the teams, those on this machine with their folder, the others with Choose its folder', async () => {

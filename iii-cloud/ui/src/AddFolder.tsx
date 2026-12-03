@@ -18,16 +18,20 @@ type Account = ReturnType<typeof useAccountProjects>
 const label = (p: Listed) => p.repository || p.name
 
 /**
- * What iii cloud and this machine know of a folder: on this machine already, in iii cloud (a project of a team is
- * built from its repository), not on iii cloud yet, or not on GitHub at all. Nothing is said about iii cloud
- * while the projects are being read or a team's read failed: that is not "not on iii cloud".
+ * What iii cloud and this machine know of a folder, and where it sorts (Ov14 groups them in this order): not on
+ * iii cloud yet (0), in iii cloud, a project of a team being built from its repository (1), on this machine
+ * already (2), not on GitHub at all (3). Nothing is said about iii cloud while the projects are being read or a
+ * team's read failed: that is not "not on iii cloud".
  */
 function folderState(f: { path: string; repository: string | null }, places: Place[], account: Account) {
-  if (places.some((p) => p.path === f.path)) return <Where kind="machine">On this machine</Where>
-  if (!f.repository) return <Where kind="plain">Not on GitHub</Where>
+  if (places.some((p) => p.path === f.path)) return { rank: 2, where: <Where kind="machine">On this machine</Where> }
+  if (!f.repository) return { rank: 3, where: <Where kind="plain">Not on GitHub</Where> }
   const there = account.projects.find((p) => p.repository === f.repository)
-  if (there) return <Where kind="cloud">{`In iii cloud · team ${there.team.name}`}</Where>
-  return account.loaded && !account.failed.length ? <Where kind="plain">Not on iii cloud yet</Where> : null
+  if (there) return { rank: 1, where: <Where kind="cloud">{`In iii cloud · team ${there.team.name}`}</Where> }
+  return {
+    rank: 0,
+    where: account.loaded && !account.failed.length ? <Where kind="plain">Not on iii cloud yet</Where> : null,
+  }
 }
 
 /** A folder of this machine (Ov14): the git folders under the path, each with where it stands. */
@@ -50,7 +54,9 @@ export function FolderStep({
   const [listed, setListed] = useState('')
   const { data, error, loading, refetch } = useFolders(host, listed)
   const where = typed ?? (data ? `${tilde(data.path)}/` : '')
-  const git = data?.folders.filter((f) => f.git && !f.worktree) ?? []
+  const git = (data?.folders.filter((f) => f.git && !f.worktree) ?? [])
+    .map((f) => ({ f, ...folderState(f, places, account) }))
+    .sort((a, b) => a.rank - b.rank || a.f.name.localeCompare(b.f.name))
   const here = data ? tilde(data.path) : listed || '…'
   return (
     <>
@@ -77,7 +83,7 @@ export function FolderStep({
       ) : (
         <SectionCard
           title={`Git folders in ${here}`}
-          note={data ? `${git.length} found` : undefined}
+          afterTitle={data ? `${git.length} found` : undefined}
           flush
           end={
             <IconButton label="Read the folders again" variant="ghost" onClick={refetch}>
@@ -88,8 +94,8 @@ export function FolderStep({
           {loading && !data ? (
             <Skeleton className="iii-cloud-add-skel" />
           ) : git.length ? (
-            <ul className="iii-cloud-add-list">
-              {git.map((f) => (
+            <ul className="iii-cloud-listrows">
+              {git.map(({ f, rank, where: state }) => (
                 <AddRow
                   key={f.path}
                   name={f.name}
@@ -99,8 +105,9 @@ export function FolderStep({
                       {f.repository ? ` ${f.repository}${f.branch ? ` · ${f.branch}` : ''}` : ' no GitHub remote'}
                     </>
                   }
-                  end={reading === f.path ? <Spinner /> : folderState(f, places, account)}
-                  dim={!f.repository}
+                  end={reading === f.path ? <Spinner /> : state}
+                  dim={rank === 3}
+                  chevron={rank !== 2}
                   busy={!!reading}
                   onPick={f.repository ? () => onPick(f.path) : undefined}
                 />
@@ -216,7 +223,7 @@ export function CloudStep({
         {!account.loaded ? (
           <Skeleton className="iii-cloud-add-skel" />
         ) : shown.length ? (
-          <ul className="iii-cloud-add-list">
+          <ul className="iii-cloud-listrows">
             {shown.map((p) => {
               const place = places.find((pl) => pl.cp === p.id)
               return (

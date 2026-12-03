@@ -3,10 +3,11 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, IconButton, Input, SegmentedControl, Skeleton } from '@iii-dev/console-ui'
-import { ArrowLeft, ArrowUp, Check, ChevronRight, Cloud, Folder, FolderGit2 } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Check, Cloud, Folder, FolderGit2 } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { useFolders } from './AddProject'
 import { plainMessage, tilde } from './model'
+import { ListRow, Tile } from './parts'
 
 export type AddStep = 1 | 2 | 3
 const STEPS = ['Folder', 'Review', 'Check']
@@ -141,11 +142,13 @@ function FolderBrowser({ host, from, onChoose }: { host: Host; from: string; onC
         <ul className="iii-cloud-add-browserlist">
           {data.folders.map((f) => (
             <li key={f.path}>
-              <button type="button" onClick={() => setAt(f.path)}>
-                {f.git ? <FolderGit2 aria-hidden /> : <Folder aria-hidden />}
-                {f.name}
-                <ChevronRight aria-hidden />
-              </button>
+              <ListRow
+                size="sm"
+                lead={f.git ? <FolderGit2 aria-hidden /> : <Folder aria-hidden />}
+                name={f.name}
+                chevron
+                onClick={() => setAt(f.path)}
+              />
             </li>
           ))}
         </ul>
@@ -222,15 +225,16 @@ export function Where({ kind, children }: { kind: 'machine' | 'cloud' | 'plain';
 }
 
 /**
- * One row of a list of Add a project: the icon, the name with its line under it, and at the end what it is
- * (`end`). With `onPick` the whole row is its button and a chevron closes it; without, `end` may hold its own
- * button. `children` open under the row (the folder of a project).
+ * One row of a list of Add a project: a ListRow with the folder tile. With `onPick` the whole row is its button
+ * (`chevron` closes it, on by default); without, `end` may hold its own button. `children` open under the row (the
+ * folder of a project). A `dim` row is faint whole.
  */
 export function AddRow({
   name,
   sub,
   end,
   onPick,
+  chevron = true,
   busy,
   dim,
   children,
@@ -239,32 +243,27 @@ export function AddRow({
   sub?: ReactNode
   end?: ReactNode
   onPick?: () => void
+  chevron?: boolean
   busy?: boolean
   dim?: boolean
   children?: ReactNode
 }) {
-  const inner = (
-    <>
-      <span className="iii-cloud-add-ico" aria-hidden>
-        <FolderGit2 />
-      </span>
-      <span className="iii-cloud-add-rowtext">
-        <span className="iii-cloud-add-rowname">{name}</span>
-        {sub ? <span className="iii-cloud-add-rowsub">{sub}</span> : null}
-      </span>
-      {end}
-      {onPick ? <ChevronRight className="iii-cloud-add-chev" aria-hidden /> : null}
-    </>
-  )
   return (
-    <li className="iii-cloud-add-row" data-dim={dim ? '' : undefined}>
-      {onPick ? (
-        <button type="button" className="iii-cloud-add-rowmain" disabled={busy} onClick={onPick}>
-          {inner}
-        </button>
-      ) : (
-        <div className="iii-cloud-add-rowmain">{inner}</div>
-      )}
+    <li className="iii-cloud-listrow-item" data-dim={dim ? '' : undefined}>
+      <ListRow
+        size="lg"
+        lead={
+          <Tile>
+            <FolderGit2 />
+          </Tile>
+        }
+        name={name}
+        sub={sub}
+        end={end}
+        chevron={!!onPick && chevron}
+        onClick={onPick}
+        disabled={busy}
+      />
       {children}
     </li>
   )
