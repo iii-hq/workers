@@ -294,7 +294,7 @@ pub async fn invoke(
     caller_holds_session_lock: bool,
     caller: Option<CallerModel<'_>>,
 ) -> ResultData {
-    if agent_call_forbidden(function_id) {
+    if agent_call_forbidden(function_id) || is_harness_event(function_id) {
         return call::denied_result(function_id);
     }
     // A control this harness answers itself, named in another namespace, would
@@ -421,6 +421,20 @@ pub fn is_locally_intercepted(
         || matches!(function_id, OBSERVE_ID | UNOBSERVE_ID)
 }
 
+/// A harness-hosted event, hook or internal trigger target (`harness::on-timer`,
+/// `harness::on-session-deleted`, `harness::hook::on-pre-call`, ...). Its
+/// handler trusts its input, and an agent call carries the harness worker's
+/// authority, so a direct call would forge the event for every session that
+/// reacts to it (a forged timer fires other sessions' wakes). Agents may
+/// observe these; they never call them.
+fn is_harness_event(function_id: &str) -> bool {
+    function_id.starts_with("harness::")
+        && function_id
+            .rsplit("::")
+            .next()
+            .is_some_and(|segment| segment.starts_with("on-"))
+}
+
 /// Agent calls carry the harness worker's authority. Private state accessors
 /// do not check their caller, so neither those nor credential-management RPCs
 /// may be reached by agents, even with `allow = ["*"]`. Namespace claims are
@@ -435,6 +449,10 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::state::CLAIM_NAMESPACE_ID
         || function_id == crate::bindings::OBSERVERS_DISPOSE_ID
         || function_id == crate::functions::EDIT_QUEUED_ID
+        // Console controls that name any session: removing another session's
+        // queued message, or disposing a whole session tree's observers.
+        || function_id == crate::functions::UNQUEUE_ID
+        || function_id == crate::functions::TEARDOWN_ID
         // `harness::function::call` takes the session lock a running step
         // already holds: an agent calling it for its own session deadlocks,
         // and recursive pipeline invocation is never an agent need.
@@ -2890,6 +2908,9 @@ pub(crate) mod tests {
         // send a stored secret, and a sign-in mints a credential.
         "mcp-client::servers::approve",
         "mcp-client::login::start",
+        // Console controls that take any session's id.
+        crate::functions::UNQUEUE_ID,
+        crate::functions::TEARDOWN_ID,
     ];
 
     pub(crate) fn disconnected_deps() -> Deps {
@@ -2904,6 +2925,51 @@ pub(crate) mod tests {
             crate::events::TurnEvents::register(&iii),
             crate::hooks::HookRegistry::register(&iii),
         )
+    }
+
+    /// A harness event's handler trusts its input: a direct agent call would
+    /// forge it for every session (a forged timer fires their wakes, a forged
+    /// session deletion drops another session's bindings).
+    #[tokio::test]
+    async fn harness_events_are_never_called_directly() {
+        let deps = disconnected_deps();
+        let engine = deps.engine().await;
+        let policy = policy_allowing(&["*"]);
+        for id in [
+            crate::timer::ON_TIMER_FN,
+            "harness::on-turn-completed",
+            "harness::on-session-deleted",
+            "harness::on-session-tree-deletion",
+            "harness::hook::on-post-turn",
+            "harness::projects::on-changed",
+            "harness::on-engine-change",
+            "harness::on-compose-operation",
+            "harness::on-config-change",
+        ] {
+            let result = tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                invoke(
+                    &deps,
+                    &engine,
+                    &policy,
+                    id,
+                    None,
+                    &json!({ "scheduled_at": 1 }),
+                    "owner",
+                    false,
+                    None,
+                ),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{id} escaped the agent guard"));
+            assert!(result.is_error, "{id} must be denied");
+            assert_eq!(result.details["error"], "policy_denied", "{id}");
+        }
+        // Not every id with an `on-` in it is an event.
+        assert!(!is_harness_event("harness::delete-session-tree"));
+        assert!(!is_harness_event("shell::on-job-finished"));
+        // Observing the timer stays allowed: the guard is on calls only.
+        assert!(!agent_call_forbidden(crate::timer::ON_TIMER_FN));
     }
 
     #[tokio::test]
