@@ -1280,7 +1280,8 @@
   width: 16px;
   height: 16px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-ovcols:has(> .iii-cloud-envside:empty) {
+[data-iii-ui='iii-cloud'] .iii-cloud-ovcols:has(> .iii-cloud-envside:empty),
+[data-iii-ui='iii-cloud'] .iii-cloud-ovcols:not(:has(> .iii-cloud-panel)) {
   grid-template-columns: minmax(0, 1fr);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-ovhead-line svg {

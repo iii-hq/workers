@@ -7,7 +7,7 @@ import { valueName, needsYou as youOf } from '../findings'
 import { agent, apiPath, base, check, DEPLOY_BASE, ENV, pr, problems, ready, request, T } from '../fixtures/base'
 import { DEV, devDeploys } from '../fixtures/deploys'
 import { NEW_SHA } from '../fixtures/manage'
-import { envPageStatus } from '../fixtures/overview'
+import { boards, envPageStatus } from '../fixtures/overview'
 import { hubOf } from '../hub'
 import { appFile, withAppFile } from '../model'
 import { secretsNote } from '../parts'
@@ -574,6 +574,17 @@ describe('the environment page', () => {
     expect(el.querySelector('.iii-cloud-ovhead-line')?.textContent).toContain('Not deployed yet')
     await click(btn('Check now'))
     expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(true)
+  })
+
+  it('the only environment: Data is the row by itself, with no Other environments beside it (no empty half)', async () => {
+    const b = boards['env-page']
+    const solo: Status = { ...b.status, project: { ...b.status.project!, environments: [DEV] } }
+    await mount(solo, ctx(b.context), cloudAnswers(b.cloud))
+    await settle()
+    const row = el.querySelector('.iii-cloud-ovcols')
+    expect(row?.querySelector('[aria-label="Data"]')).toBeTruthy()
+    // manage.css gives the row the full width when no panel (Other environments) is a child of it.
+    expect(row?.querySelector(':scope > .iii-cloud-panel')).toBeNull()
   })
 
   it('Do it for me on a new environment reads its plan first: the whole way starts from a check (Ov18)', async () => {
