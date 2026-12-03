@@ -1,6 +1,7 @@
 //! `harness::spawn` — spawn a sub-agent in a child session (harness.md §
-//! Sub-agents). Fire-and-forget: the caller gets the child's ids immediately
-//! and never its result. Designed to be called by the model through
+//! Sub-agents). Returns the child's ids immediately; a spawn from a turn
+//! first arms the parent's child report (`child_report`), which wakes the
+//! parent when the child ends. Designed to be called by the model through
 //! `agent_call`; the dispatch layer records the child linkage on a `Done`
 //! checkpoint (creation count, status, stop cascade).
 

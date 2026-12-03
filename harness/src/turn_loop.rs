@@ -2632,8 +2632,9 @@ async fn finish_step(
             };
 
             // harness::spawn is fire-and-forget: seed a child and return its
-            // ids immediately (never invoke a target, never park). The child's
-            // result reaches consumers only through observers and state.
+            // ids immediately (never invoke a target, never park).
+            // spawn_from_turn arms the parent's child report first; the
+            // child's end reaches the parent through it.
             // Guard failures skip post_call.
             if call.function_id == crate::functions::SPAWN_ID && namespace == implicit {
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);

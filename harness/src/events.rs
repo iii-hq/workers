@@ -293,16 +293,16 @@ impl TurnEvents {
             iii,
             ON_TURN_STARTED_FN,
             "A harness turn began executing (first loop step). For UIs and infrastructure only: \
-             agents cannot observe it. To wait on a sub-agent, observe `state::on-changed` on \
-             the key its task writes.",
+             agents cannot observe it. A sub-agent's end reaches its spawning session \
+             as a `[notification] child …` wake.",
             schema_value::<TurnStartedEvent>(),
         );
         register_event(
             iii,
             ON_TURN_COMPLETED_FN,
             "A harness turn reached a terminal status (completed/cancelled/failed). For UIs and \
-             infrastructure only: agents cannot observe it. To wait on a sub-agent, observe \
-             `state::on-changed` on the key its task writes.",
+             infrastructure only: agents cannot observe it. A sub-agent's end reaches its spawning \
+             session as a `[notification] child …` wake.",
             schema_value::<TurnCompletedEvent>(),
         );
         for id in [ON_ASK_FN, ON_ASK_SETTLED_FN] {

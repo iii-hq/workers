@@ -7,8 +7,9 @@ here is built into the platform — it is all in the prompt, which is the point.
 - Work goes DOWN as direct `harness::spawn` calls. No event starts an agent.
 - Each child fetches one file, analyses it, writes one database row, and stops.
   It knows nothing about the other children, the barrier, or the coordinator.
-- Work comes UP only as writes. The coordinator learns about them through the
-  one observer it armed, gated by `state::barrier` so it wakes **once** when
+- Work comes UP only as writes (a child that fails or hits max_turns also wakes
+  its parent with `[notification] child ended: …`). The coordinator learns about
+  them through the one observer it armed, gated by `state::barrier` so it wakes **once** when
   every file has landed — not once per file.
 
 ## Why a state key AND a database row

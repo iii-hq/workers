@@ -1,10 +1,10 @@
 //! Sub-agent spawning (harness.md § Sub-agents). A child is an ordinary
 //! harness run in a child session, seeded through the same CAS as
-//! `harness::send`. Spawning is fire-and-forget: the caller gets the child's
-//! ids immediately and never its result — delegation flows one way, downward,
-//! and outcomes come back only through the state the child writes and the
-//! `harness::on-turn-completed` event its finalize emits. The `ParentLink` is
-//! kept for event filters and console nesting, not for result delivery.
+//! `harness::send`. A spawn returns the child's ids at once. An in-turn spawn
+//! first arms a harness-owned once wake for the parent (`child_report`), so
+//! the child's end wakes the parent with its final reply, or only with a
+//! failure when the parent armed its own wake in that turn. The `ParentLink`
+//! serves event filters, console nesting and the stop cascade.
 
 use std::collections::BTreeMap;
 

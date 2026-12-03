@@ -62,10 +62,9 @@ and hand it this same discipline in its task.
 
 Your observers wake you with the medium's events. On each wake you hold the
 full control plane again: read the medium, judge progress, respawn a failed
-item, extend the deadline, or finish. Worker failures reach you through the
-medium (an `error` status the worker managed to record) or through your
-deadline catching the silence — nothing is injected into your session on a
-worker's behalf. `harness::status { session_id: <child> }` answers a direct
+item, extend the deadline, or finish. A worker that ends failed or at its turn
+limit also wakes you with `[notification] child ended: …`; any other silence is
+caught by your deadline. `harness::status { session_id: <child> }` answers a direct
 health question about a specific worker.
 
 ## 5. Tear down

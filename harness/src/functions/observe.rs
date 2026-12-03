@@ -1139,16 +1139,17 @@ fn compose_note(notes: Vec<String>, can_unobserve: bool) -> Option<String> {
 
 /// Turn events (and every other harness function but the timer; the post-turn
 /// validator is handled before this guard) are not agent-observable in ANY
-/// shape: child outcomes reach a parent through the medium the children
-/// write, never through an observer on their turns. Runs before target
+/// shape: a child's end reaches its parent through the harness-owned
+/// `harness::child-report` wake, never through an observer on its turns. Runs before target
 /// resolution, so wake, call, and would-be spawn shapes all hit it.
 fn reject_forbidden_source(function_id: &str) -> Result<(), HarnessError> {
     if subscriptions::is_forbidden_source(function_id) {
         return Err(HarnessError::InvalidRequest(format!(
             "cannot observe harness function `{function_id}`: turn events are not \
              agent-observable. Watch what the work WRITES instead — observe the state keys or \
-             database rows the tasks update (omit `target` for a wake). To wait on a child, \
-             arm this BEFORE `harness::spawn`: `harness::observe {{ \"function_id\": \
+             database rows the tasks update (omit `target` for a wake). A spawned child's end \
+             already wakes you; to wait on what a child writes, arm this BEFORE \
+             `harness::spawn`: `harness::observe {{ \"function_id\": \
              \"state::on-changed\", \"filters\": {{ \"input.scope\": {{ \"$eq\": \"<scope>\" }}, \
              \"input.key\": {{ \"$eq\": \"<key the child writes>\" }} }} }}`. An agent observes only \
              `{}`, and `{}` with a validator `target` scoped to its own session or to \
@@ -2128,9 +2129,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// Turn events are not agent-observable in ANY shape — child outcomes
-    /// flow through the medium children write, never through an observer on
-    /// their turns. The guard runs before target resolution, so wake, call,
+    /// Turn events are not agent-observable in ANY shape — a child's end
+    /// reaches its parent through the harness-owned `harness::child-report`
+    /// wake, never through an observer on its turns. The guard runs before target resolution, so wake, call,
     /// and would-be spawn shapes all hit it. The timer is the one exception.
     #[test]
     fn turn_events_are_not_observable_in_any_shape() {
@@ -2139,9 +2140,11 @@ pub(crate) mod tests {
             crate::events::ON_TURN_COMPLETED_FN,
             crate::hooks::ON_PRE_GENERATE_FN,
             "harness::notify_agent",
+            "harness::child-report",
         ] {
             let err = reject_forbidden_source(id).unwrap_err().to_string();
             assert!(err.contains("not agent-observable"), "{id}: {err}");
+            assert!(err.contains("already wakes you"), "{id}: {err}");
             assert!(
                 err.contains("observe the state keys"),
                 "{id} must point at the medium instead: {err}"

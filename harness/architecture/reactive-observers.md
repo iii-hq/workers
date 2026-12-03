@@ -77,8 +77,9 @@ function's worker rejecting the args (`INVALID_CRON_EXPRESSION`,
 
 Two refusals of its own. **Harness functions are not agent-observable**, apart
 from `harness::on-timer` and the session's own post-turn validator: a session
-notified of its own turn ending would wake itself forever, and child outcomes
-belong in the medium the children write, so observe what the work *writes*.
+notified of its own turn ending would wake itself forever, and a child's end
+reaches its parent through the harness's own child report, so observe what the
+work *writes*.
 And **a call target is never `harness::*`**: an observer wakes its owner or
 calls a plain function, and never starts an agent.
 
@@ -175,7 +176,7 @@ identical observe in the same session returns the standing observer instead of
 a twin. You receive your own session's and your sub-agents' calls of what you
 observe, and other workers' calls; another session's own calls never reach you
 (a `publish` excepted), though a worker relaying them is that worker's call.
-Cap: 64 live observers per session. Removal is
+Cap: 64 live observers per session, child reports included. Removal is
 `harness::unobserve { id }`, owner-scoped. A sub-agent (a leaf) may arm wakes
 for itself but may not create call observers, and every leaf wake carries a
 deadline.

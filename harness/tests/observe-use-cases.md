@@ -200,7 +200,7 @@ with NO target. Report the exact error text, then stop.
 *Expect:* an error — "cannot observe harness function
 `harness::on-turn-completed`: turn events are not agent-observable. Watch what
 the work WRITES instead …". The same refusal covers every `harness::*`
-function except `harness::on-timer`.
+function except `harness::on-timer` (`harness::child-report` included).
 
 ---
 
@@ -368,9 +368,9 @@ harness::spawn { "task": "Write {\"ok\":true} to state scope rtuc-10 key a via s
 *Expect:* the session parks (a wake is once by default), the first write is
 recorded as a barrier skip (an `observer_fired` record with
 `outcome: "skipped"`), and the second wakes the owner ONCE with both arrivals in
-the notification. The spawn results carry `fire_and_forget: true` — the
-children's outcomes reach the owner only through the state they write, and no
-`[child-failure]` or child result is ever injected.
+the notification. The spawn results carry `report: "failures"`: the wake
+carries the outcome, a child that succeeds injects nothing, and one that ends
+failed or at max_turns injects `[notification] child ended: …`.
 
 ---
 
@@ -411,8 +411,8 @@ from a turn and observe what they write." Nothing is created.
 
 ### UC-13 — turn events are not agent-observable, in any shape
 
-*Proves:* child outcomes flow through the medium, never through an observer on
-their turns — and the source check runs before the target is looked at.
+*Proves:* a child's end reaches its parent only through the harness-owned child
+report, never through an observer on their turns — and the source check runs before the target is looked at.
 
 ```text
 harness::observe { "function_id": "harness::on-turn-completed",
