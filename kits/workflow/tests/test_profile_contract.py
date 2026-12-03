@@ -792,6 +792,10 @@ class ProfileContractTests(unittest.TestCase):
             "a function node, which runs no session, gets no `retries` and no `timeout_ms`;",
             "A function node (the review's `findings`, Step F) has `call` in place of `task` and only `reads`, `label`, `phase` and `on_error` beside it"])
         self.assertEqual(self.profile.count('"fanout":"critic.new_items"'), 0)
+        # A critic that passes with no findings must still return new_items, or fp::uniqBy reads null and fails.
+        self.assertIn("- CRITIC = VERDICT with `\"new_items\"` added to `required`", self.profile)
+        self.assertIn('`"critic":{"profile":"workflow-verifier","model":"<check model>","schema":CRITIC', self.profile)
+        self.assertIn('answer `pass` with `"new_items":[]`', self.verifier)
         # A function node's call must be one the orchestrator itself may make.
         self.assertIn("  - fp::uniqBy", self.profile.split("\n---\n", 1)[0].splitlines())
         self.assertIn('fp: ">=0.4.3"', self.manifest)
