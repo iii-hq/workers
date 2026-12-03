@@ -1,0 +1,180 @@
+//! The probe: start the agent once in an empty folder, learn what it
+//! advertises, and stop it. It leaves one empty session in the agent's
+//! history, which is why it never runs on a timer.
+
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::time::{Instant, timeout, timeout_at};
+
+use crate::cache::{AgentCache, ProbeStatus};
+use crate::config::AgentEntry;
+use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
+use crate::rpc::Inbound;
+
+const MAX_DETAIL_CHARS: usize = 200;
+
+pub struct ProbeTimings {
+    pub initialize: Duration,
+    pub session_new: Duration,
+    /// How long to wait for a `usage_update` that tells the context window.
+    pub usage_wait: Duration,
+    pub close: Duration,
+    pub stop_grace: Duration,
+}
+
+impl Default for ProbeTimings {
+    fn default() -> Self {
+        ProbeTimings {
+            initialize: Duration::from_secs(30),
+            session_new: Duration::from_secs(30),
+            usage_wait: Duration::from_secs(2),
+            close: Duration::from_secs(5),
+            stop_grace: process::STOP_GRACE,
+        }
+    }
+}
+
+pub fn initialize_params() -> Value {
+    json!({
+        "protocolVersion": 1,
+        "clientCapabilities": {
+            "fs": {"readTextFile": false, "writeTextFile": false},
+            "terminal": false,
+        },
+        "clientInfo": {"name": "iii-acp-client", "version": env!("CARGO_PKG_VERSION")},
+    })
+}
+
+enum Failure {
+    SignIn,
+    Other(String),
+}
+
+pub async fn probe(entry: &AgentEntry, timings: &ProbeTimings) -> AgentCache {
+    let mut cache = AgentCache::new(&entry.fingerprint());
+    let (status, detail) = match tempfile::tempdir() {
+        Ok(tmp) => run(entry, timings, tmp.path(), &mut cache).await,
+        Err(e) => (
+            ProbeStatus::Failed,
+            Some(format!("could not make a temporary folder: {e}")),
+        ),
+    };
+    cache.status = status;
+    cache.detail = detail.map(|d| match status {
+        ProbeStatus::Failed => d.chars().take(MAX_DETAIL_CHARS).collect(),
+        _ => d,
+    });
+    cache.probed_at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    cache
+}
+
+async fn run(
+    entry: &AgentEntry,
+    timings: &ProbeTimings,
+    cwd: &Path,
+    cache: &mut AgentCache,
+) -> (ProbeStatus, Option<String>) {
+    let spec = SpawnSpec {
+        command: &entry.command,
+        args: &entry.args,
+        env: &entry.env,
+        cwd,
+    };
+    let (mut agent, mut inbound) = match process::spawn(&spec) {
+        Ok(started) => started,
+        Err(SpawnError::NotFound(_)) => {
+            let detail = format!("`{}` was not found on the worker's PATH", entry.command);
+            return (ProbeStatus::Install, Some(detail));
+        }
+        Err(SpawnError::Failed(e)) => return (ProbeStatus::Failed, Some(e)),
+    };
+    let outcome = talk(&agent, &mut inbound, timings, cwd, cache).await;
+    let result = match outcome {
+        Ok(()) => (ProbeStatus::Ready, None),
+        Err(Failure::SignIn) => (ProbeStatus::SignIn, Some(cache.sign_in_detail())),
+        Err(Failure::Other(error)) => {
+            if agent.rpc.is_closed() {
+                // It most likely exited: let its last stderr lines arrive.
+                let _ = timeout(timings.stop_grace, agent.wait()).await;
+            }
+            let tail = agent.stderr_tail(1);
+            let detail = match tail.trim() {
+                "" => error,
+                last => format!("{error}: {last}"),
+            };
+            (ProbeStatus::Failed, Some(detail))
+        }
+    };
+    agent.stop(timings.stop_grace).await;
+    result
+}
+
+/// The ACP exchange; the caller owns starting and stopping the process.
+async fn talk(
+    agent: &AgentProcess,
+    inbound: &mut UnboundedReceiver<Inbound>,
+    timings: &ProbeTimings,
+    cwd: &Path,
+    cache: &mut AgentCache,
+) -> Result<(), Failure> {
+    let init = call(agent, "initialize", initialize_params(), timings.initialize).await?;
+    cache.absorb_initialize(&init);
+    let params = json!({"cwd": cwd, "mcpServers": []});
+    let session = call(agent, "session/new", params, timings.session_new).await?;
+    cache.absorb_session(&session);
+    let Some(session_id) = session.get("sessionId").and_then(Value::as_str) else {
+        return Err(Failure::Other(
+            "session/new answered without a sessionId".into(),
+        ));
+    };
+
+    let deadline = Instant::now() + timings.usage_wait;
+    while cache.context_size.is_none() {
+        let Ok(Some(message)) = timeout_at(deadline, inbound.recv()).await else {
+            break;
+        };
+        match message {
+            Inbound::Notification { method, params } if method == "session/update" => {
+                cache.absorb_update(&params["update"]);
+            }
+            Inbound::Request { id, .. } => {
+                // The only request that reaches here is a permission request.
+                let _ = agent
+                    .rpc
+                    .respond(id, Ok(json!({"outcome": {"outcome": "cancelled"}})));
+            }
+            Inbound::Notification { .. } => {}
+        }
+    }
+
+    if cache.caps.close {
+        let params = json!({"sessionId": session_id});
+        call(agent, "session/close", params, timings.close).await?;
+    }
+    Ok(())
+}
+
+async fn call(
+    agent: &AgentProcess,
+    method: &str,
+    params: Value,
+    limit: Duration,
+) -> Result<Value, Failure> {
+    match timeout(limit, agent.rpc.request(method, params)).await {
+        Ok(Ok(result)) => Ok(result),
+        Ok(Err(e)) if e.is_auth_required() => Err(Failure::SignIn),
+        Ok(Err(e)) => Err(Failure::Other(format!("{method} failed: {e}"))),
+        Err(_) => {
+            let mut error = format!("{method} got no answer in {}s", limit.as_secs_f32());
+            if agent.rpc.dropped_frames() > 0 {
+                error.push_str("; the agent wrote output that is not ACP");
+            }
+            Err(Failure::Other(error))
+        }
+    }
+}
