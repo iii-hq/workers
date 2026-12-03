@@ -33,7 +33,7 @@ import {
 import { useMembers } from './EnvDeploys'
 import { useDeployments } from './EnvOverview'
 import { FailureCard } from './FailureCard'
-import { ENDED, type LogLine, useDeploymentEvents } from './follow'
+import { ENDED, type LogLine, useDeploymentEvents, useMachinesStream } from './follow'
 import { handOff } from './handoff'
 import { hubOf, useActions, useCheckError, useLocked } from './hub'
 import { logsQuery, plain } from './loglines'
@@ -1073,11 +1073,14 @@ function Follow({
   const logs = { lines: events.lines }
   const health = useCloud<Health>(host, status, envId, watching ? '/health' : null)
   const { refetch: readHealth } = health
+  // The last events land before iii cloud's health lists the new workers ready: a machines snapshot reads it again,
+  // as the overview's watch does, so a deploy that went live never shows "0 of 7 up".
+  const stream = useMachinesStream(host, envId, watching)
   useEffect(() => {
-    if (!events.marks) return
+    if (!events.marks && !stream.snapshots) return
     const t = setTimeout(readHealth, 300)
     return () => clearTimeout(t)
-  }, [events.marks, readHealth])
+  }, [events.marks, stream.snapshots, readHealth])
   const machines = useCloud<Machines>(host, status, envId, watching ? '/machines' : null)
   const env = status.project?.environment
   const address = env?.url ?? null

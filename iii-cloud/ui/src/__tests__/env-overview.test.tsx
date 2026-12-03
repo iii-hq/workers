@@ -40,6 +40,8 @@ const dev = (over: Partial<Status> = {}, folder: Partial<Folder> = {}): Status =
   project: { ...envPageStatus.project!, checkout: { ...envPageStatus.project!.checkout, ...folder } },
 })
 const clean = { not_served: [], changed_files: [] }
+/** Up to date: dev serves the folder's head. */
+const atHead = { id: LIVE.id, sha: NEW_SHA }
 const next = (s: Status, over: Parameters<typeof nextAction>[2] = {}): Next =>
   nextAction(s, DEV.id, { live, now: Date.now(), ...over })
 const deploy = (n: number, over: Partial<Deploy> = {}): Deploy => ({
@@ -200,7 +202,7 @@ describe('the next-action card: one state for each combination of Env2', () => {
   })
 
   it('secret-like files are not counted and never advised, but said by number; templates and certificates count', () => {
-    const n = (files: string[]) => next(dev({}, { not_served: [], changed_files: files }), {})
+    const n = (files: string[]) => next(dev({}, { not_served: [], changed_files: files }), { live: atHead })
     expect(n(['.env', 'api/id_rsa', 'a.ts']).detail).toBe(
       'dev serves feat/search-rank at 2be71d0, its newest commit. 1 uncommitted change stays in your folder: commit to deploy it. 2 look like secrets and stay on this machine.',
     )
@@ -215,11 +217,17 @@ describe('the next-action card: one state for each combination of Env2', () => {
   })
 
   it('up to date: no action, and it says a commit is what deploys', () => {
-    const n = next(dev({}, clean))
+    const n = next(dev({}, clean), { live: atHead })
     expect(n).toMatchObject({ state: 'current', wait: false })
     expect(n.action).toBeUndefined()
     expect(n.title).toBe('Nothing new to deploy to dev')
     expect(n.detail).toBe('dev serves feat/search-rank at 2be71d0, its newest commit. Commit a change to deploy it.')
+  })
+
+  it("up to date with the agent's fixes live: it names what serves, not the folder's head as newest", () => {
+    const n = next(dev({}, clean), { live: { id: 'c7', sha: 'dd997f4'.padEnd(40, '0') } })
+    expect(n.state).toBe('current')
+    expect(n.detail).toBe('dev serves dd997f4, which has feat/search-rank at 2be71d0. Commit a change to deploy it.')
   })
 
   it('not deployed yet where a pull request deploys: Open pull request #n, a link, with who merges it', () => {

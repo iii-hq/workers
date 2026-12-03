@@ -62,10 +62,11 @@ describe('the status', () => {
 })
 
 describe('a deployment on screen', () => {
-  it('follows its events: the lines come as they happen, the health is read once and again at a stage or the end', async () => {
+  it('follows its events and machines: the lines come as they happen, the health is read once and again at a stage, a machines snapshot or the end', async () => {
     const h = await board('deploy-follow-running')
     expect(h.calls.filter((c) => c.id === 'iii-cloud::stream::follow').map((c) => c.payload)).toMatchObject([
       { kind: 'deployment', deployment_id: 'dep-6', environment_id: RUNNING_DEV.id },
+      { kind: 'machines', environment_id: RUNNING_DEV.id },
     ])
     expect(text()).toContain('applying migration 0008_trgm.sql · done')
     expect(text()).not.toContain('replaying the dump')
@@ -89,16 +90,20 @@ describe('a deployment on screen', () => {
     // Nothing else reads it: no timer.
     await wait(400)
     expect(healthReads(h, RUNNING_DEV.id)).toBe(before + 1)
+    // The workers came up after the last event: iii cloud's machines snapshot reads it again.
+    await pushEvent(h, { kind: 'machines' }, { type: 'snapshot', at: 'x', machines: { groups: [] } })
+    await wait(400)
+    expect(healthReads(h, RUNNING_DEV.id)).toBe(before + 2)
   })
 
   it('leaving the screen closes the follow', async () => {
     const h = await board('deploy-follow-running')
-    const id = h.calls.find((c) => c.id === 'iii-cloud::stream::follow')?.payload?.follow_id
+    const ids = h.calls
+      .filter((c) => c.id === 'iii-cloud::stream::follow')
+      .map((c) => ({ follow_id: c.payload?.follow_id }))
     await act(async () => el.parentElement?.replaceChildren())
     await act(async () => (await import('./util')).root.render(null))
-    expect(h.calls.filter((c) => c.id === 'iii-cloud::stream::unfollow').map((c) => c.payload)).toEqual([
-      { follow_id: id },
-    ])
+    expect(h.calls.filter((c) => c.id === 'iii-cloud::stream::unfollow').map((c) => c.payload)).toEqual(ids)
   })
 })
 

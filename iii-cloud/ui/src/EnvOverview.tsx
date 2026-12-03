@@ -506,7 +506,12 @@ export function nextAction(
     wait: false,
     primary: false,
     title: `Nothing new to deploy to ${name}`,
-    detail: `${name} serves ${branch ?? 'your branch'}${p ? ` at ${sha7(p.checkout.head)}` : ''}, its newest commit.${files ? ` ${stays(files)}: commit to deploy ${files === 1 ? 'it' : 'them'}.` : ' Commit a change to deploy it.'}${secrets ? ` ${secrets}` : ''}`,
+    // A deploy of the agent's copy serves more than the folder's head (its fixes): say what serves, not the head.
+    detail: `${
+      p && !sameCommit(live.sha, p.checkout.head)
+        ? `${name} serves ${sha7(live.sha)}, which has ${branch} at ${sha7(p.checkout.head)}.`
+        : `${name} serves ${branch ?? 'your branch'}${p ? ` at ${sha7(p.checkout.head)}` : ''}, its newest commit.`
+    }${files ? ` ${stays(files)}: commit to deploy ${files === 1 ? 'it' : 'them'}.` : ' Commit a change to deploy it.'}${secrets ? ` ${secrets}` : ''}`,
   }
 }
 
