@@ -1521,3 +1521,72 @@ async fn use_is_refused_while_a_local_run_of_the_environment_goes() {
     h.ctx.runs.lock().unwrap().clear();
     use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
 }
+
+#[tokio::test]
+async fn folders_lists_a_home_folder_with_each_repository_read() {
+    use iii_cloud::project::folders_under;
+    let h = support::harness(
+        "http://cloud.test",
+        std::sync::Arc::new(support::Fake::default()),
+    );
+    let home = tempfile::tempdir().unwrap();
+    let ws = home.path().join("workspaces");
+    for (name, remote) in [
+        ("b-repo", Some("git@github.com:acme/b-repo.git")),
+        ("A-lab", Some("https://gitlab.com/acme/lab.git")),
+        ("scratch", None),
+    ] {
+        let dir = ws.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        if let Some(url) = remote {
+            git(&dir, &["remote", "add", "origin", url]);
+        }
+    }
+    std::fs::create_dir_all(ws.join("notes")).unwrap();
+    std::fs::create_dir_all(ws.join(".cache")).unwrap();
+    // A linked worktree of b-repo: a copy, marked so.
+    git(
+        &ws.join("b-repo"),
+        &["commit", "-q", "--allow-empty", "-m", "x"],
+    );
+    git(&ws.join("b-repo"), &["worktree", "add", "-q", "../b-copy"]);
+    let req = |path: Option<&str>| FoldersRequest {
+        path: path.map(str::to_string),
+    };
+    // No project in use: ~/workspaces.
+    let list = folders_under(&h.ctx, home.path(), req(None)).await.unwrap();
+    let home_path = home.path().canonicalize().unwrap();
+    assert_eq!(list.path, home_path.join("workspaces").to_string_lossy());
+    assert_eq!(list.parent.as_deref(), Some(&*home_path.to_string_lossy()));
+    let rows: Vec<_> = list
+        .folders
+        .iter()
+        .map(|f| (f.name.as_str(), f.git, f.worktree, f.repository.as_deref()))
+        .collect();
+    // By name, hidden ones out; only a GitHub origin names a repository.
+    assert_eq!(
+        rows,
+        vec![
+            ("A-lab", true, false, None),
+            ("b-copy", true, true, Some("acme/b-repo")),
+            ("b-repo", true, false, Some("acme/b-repo")),
+            ("notes", false, false, None),
+            ("scratch", true, false, None),
+        ]
+    );
+    assert_eq!(list.folders[2].branch.as_deref(), Some("main"));
+    assert!(!list.folders[2].worktree);
+    // The home folder itself has nothing above it; outside home is refused.
+    let top = folders_under(&h.ctx, home.path(), req(Some("~")))
+        .await
+        .unwrap();
+    assert_eq!(top.parent, None);
+    assert_eq!(top.folders.len(), 1);
+    for outside in ["/", "~/../", "/nowhere/at/all"] {
+        let err = folders_under(&h.ctx, home.path(), req(Some(outside)))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "INVALID_REQUEST", "{outside}");
+    }
+}

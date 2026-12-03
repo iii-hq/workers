@@ -91,6 +91,43 @@ pub struct StatusRequest {
     pub refresh: Option<bool>,
 }
 
+/// `iii-cloud::folders` input.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FoldersRequest {
+    /// Absolute, or starting with `~/`. Default: the folder that holds the project in use, else
+    /// `~/workspaces`, else the home folder.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// The folders of one folder on this machine, to pick a project from.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Folders {
+    /// Absolute.
+    pub path: String,
+    /// The folder above, absolute; null at the home folder (nothing above it is listed).
+    pub parent: Option<String>,
+    /// Sorted by name, hidden ones left out, at most 300.
+    pub folders: Vec<Folder>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Folder {
+    pub name: String,
+    /// Absolute.
+    pub path: String,
+    /// The top folder of a git repository.
+    pub git: bool,
+    /// A linked worktree (its `.git` is a file): a copy of another folder's repository, such as the
+    /// agent's copies this worker makes.
+    pub worktree: bool,
+    /// `owner/repo` when its origin remote is on GitHub (iii cloud builds only from GitHub).
+    pub repository: Option<String>,
+    /// The branch checked out; null when detached or not git.
+    pub branch: Option<String>,
+}
+
 /// `iii-cloud::project::resolve` input.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
