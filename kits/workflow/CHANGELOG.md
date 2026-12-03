@@ -6,6 +6,14 @@
 - **Each wave takes only the tickets the budget left fits.** The orchestrator divides the tokens left by what a ticket has cost in this session so far (300,000 until its first wave ends), and a wave takes at most that many tickets, still at most `concurrency`. A round starts only when one more ticket fits; otherwise the run finishes with the budget stop instead of starting work it cannot finish.
 - **`+500k` sets the token budget.** A message that starts or ends with `+500k` or `+2M` sets `budget_tokens` to 500,000 or 2,000,000, as if you typed it on the `args:` line; an `args:` line that sets `budget_tokens` wins. After a budget stop, `continue +500k` buys 500,000 more tokens instead of a whole budget.
 - The kit needs workflow 0.3.13 (the run ceiling) and harness 1.11.6 (the budget ledger the ceiling spends from).
+## 0.1.26
+
+- **A light card sets its own effort.** Its code node runs as `workflow-impl` with `"effort":"low"`. The hidden `workflow-impl-low` profile is removed, and an installed copy is no longer used. The kit now needs harness 1.11.5, where a node's effort wins over its profile's.
+- **A rerun reuses what finished.** When a model failure leaves a design run without a plan, or a review without its refuters, the kit sends the run again with `from_run`. The workflow worker reuses every node that finished and runs the lost ones on the next model, with the nodes that read them. The kit no longer copies finished results into the rerun's input. In a review every refuter runs again, since they share one node.
+- **The review drops a repeated finding before it is refuted.** A function node, `fp::uniqBy` by title, keeps one finding per title, so a repeated one costs no refuter. The kit now needs fp 0.4.3.
+- **Pause and resume.** Say pause and the running run starts no new node, and no next run starts. Say resume to go on.
+- **Skip.** Skip a ticket, or a node by its label: its nodes in the running run end `skipped`, and the ticket ends unfinished until you drag it to To do. A batch's check is never skipped.
+- **A node waiting for your approval is named, not stopped.** The run's deadline no longer stops a paused run or one whose node waits on an approval hold. The agent names the node and the call it waits on (`waiting_approval`, `pending_calls`) and waits again. The kit now needs workflow 0.3.13.
 
 ## 0.1.25
 

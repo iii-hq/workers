@@ -140,7 +140,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_manifest_raises_the_worker_floors(self):
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.1.27", 'workflow: ">=0.3.13"', "harness: ^1.11.6",
+                          ["version: 0.1.27", 'workflow: ">=0.3.13"', "harness: ^1.11.6", 'fp: ">=0.4.3"',
                            'iii-directory: ">=1.3.14"', "kanban: ^0.2.7"])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
@@ -307,31 +307,29 @@ class ProfileContractTests(unittest.TestCase):
         self.assertEqual(self.readme.count("<run ticket> <what changed>"), 0)
         self.assertEqual(self.readme.count("so the control plane links the pull request"), 0)
 
-    def test_a_failed_model_reruns_only_its_failed_nodes_once(self):
+    def test_a_failed_model_reruns_from_the_failed_run(self):
         self.assertHasAll(self.profile, [
             "a node on one ends in `node_errors` with an error that names a usage limit, a failed sign-in (`authentication needs attention`, `auth_expired`, `provider <id> not configured`, `Sign in again`) or a refused or unknown model",
             "**A failed model's nodes run again, alone.**",
-            "never start the whole run again",
-            "Start one run of only the nodes whose error put a model in `skip_models` (an error that names a usage limit, a failed sign-in or a refused or unknown model; on a model that failed every node on it, any error but `cancelled` or `node_timeout`) and every node that reads a node of the rerun",
-            "A rerun node with neither `reads` nor `fanout` (the `baseline`) receives that `input` too",
-            "with the failed run's label + `-2`",
-            "A rerun node whose `reads` name only nodes outside the rerun drops its `reads`: their results are the run's `input`",
-            "(one id: the result as is; several ids: an object keyed by id)",
-            'each read once with `workflow::node-result {"run_id":"<the failed run>","node_uid":"<id>"}`',
-            "and its task stays as it was",
-            "A fanout node runs only those copies",
+            "send the failed run's request again with three changes: the failed run's label + `-2`; `\"from_run\":\"<the failed run's id>\"`;",
+            "on each node that did not finish (a fanout node: one of its copies did not) and each node after one (it reads one through `reads` or `fanout`, directly or through another node), where a pinned tier still passes none.",
+            "Every other node keeps the `model` it ran on: the worker reuses only a node that finished and is unchanged",
             "The pointer's `active` for it has the kind of the run it replaces",
+            "its result holds every output node, the reused ones included.",
             "It is that run's one rerun",
-            "start its rerun (A failed model's nodes run again, Models: label `plan-2`",
-            "start its rerun before you read the review (A failed model's nodes run again, Models: label `review-2`, only those refuters, each over its finding)",
-            "`output` and, in a rerun only, `input` (Models)"])
+            "start its rerun (A failed model's nodes run again, Models: label `plan-2`; its `baseline`, when `reused_nodes` does not list it, ran again",
+            "start its rerun before you read the review (A failed model's nodes run again, Models: label `review-2`: the critic and `findings` are reused, and every refuter runs again)",
+            "`output` and, in a rerun only, `from_run` (Models)"])
         # Each rerun is one rule in Models, pointed to from Step A.7 and the review.
         self.assertEqual(self.profile.count("**A failed model's nodes run again, alone.**"), 1)
         self.assertEqual(self.profile.count("(A failed model's nodes run again, Models:"), 2)
-        for gone in ("start the design run once more", "which you never set"):
+        for gone in ("start the design run once more", "which you never set", "in a rerun only, `input`",
+                     "drops its `reads`", 'workflow::node-result {"run_id":"<the failed run>"', "only those refuters",
+                     "gets the run's `input`"):
             self.assertEqual(self.profile.count(gone), 0, gone)
-        self.assertIn("runs only those nodes once more, on the next model", self.readme)
-        self.assertEqual(self.readme.count("runs once more before the orchestrator plans"), 0)
+        self.assertIn("starts once more from the lost run (`from_run`): the workflow worker reuses every node that finished", self.readme)
+        for gone in ("runs once more before the orchestrator plans", "each gets the finished results it read as its input"):
+            self.assertEqual(self.readme.count(gone), 0, gone)
 
     def test_each_node_runs_on_the_stage_its_job_needs(self):
         slots = dict(re.findall(
@@ -540,13 +538,13 @@ class ProfileContractTests(unittest.TestCase):
             "Families: `anthropic` (providers `claude-code` and `anthropic`) and `openai` (providers `openai-codex` and `openai`); a provider not named here is its own family.",
             "and the check runs on the family the code model is not of (a light card's code, on the `work` model, may share it)",
             "Under `models=mixed` a light card's code or solo node runs on the `work` model at `low` effort instead, until a retry or the last round.",
-            "and `workflow-impl-low`, the implementer at `low` for a light card)."])
+            "(planner, verifier and implementer `high`, worker `medium`), and a light card's code node sets `low` itself."])
 
-    def test_the_low_effort_implementer_only_lowers_the_effort(self):
-        head, body = (KIT / "agents/workflow-impl-low.md").read_text().split("---\n", 2)[1:]
-        self.assertEqual(body.strip(), "")
-        self.assertHasAll(head.splitlines(), ["extends: workflow-impl", "hidden: true", "reasoning_effort: low"])
-        self.assertNotIn("model:", head)
+    def test_a_light_card_sets_low_effort_and_no_low_profile_remains(self):
+        self.assertFalse((KIT / "agents/workflow-impl-low.md").exists())
+        named = [str(path.relative_to(KIT)) for path in KIT.rglob("*") if path.suffix in (".md", ".yaml")
+                 and path.name != "CHANGELOG.md" and "workflow-impl-low" in path.read_text()]
+        self.assertEqual(named, [])
         efforts = {path.name: re.findall(r"^reasoning_effort: *(\S+)$", path.read_text(), re.M)
                    for path in (KIT / "agents").glob("*.md")}
         self.assertEqual({name: found for name, found in efforts.items()
@@ -560,7 +558,8 @@ class ProfileContractTests(unittest.TestCase):
             "**Mixed models** (models=mixed; with any other value, skip this paragraph). Your row is the `mixed` row while its cells hold ids of two families (the models file names them) that the stage rule above could pick, and still once a failed sign-in has skipped one family's ids (A failed model is skipped); otherwise your provider's row, as models=auto.",
             "the listed `<check model>` is the first id of the check cell that the stage rule could pick and whose family is not the family of `<code model>`, else the cell's first such id.",
             "Write R's `Routing` bullet (Step A.4) with the Models bullet, and rewrite it wherever you rewrite that one.",
-            'Also call `directory::agents::get {"id":"workflow-impl-low"}` once: when it answers with a null `model`, `work_model` is empty and `<work model>` is listed, each card of the dev flow gets a tier (Step C, Routing); otherwise none does, and the bullet says why.'])
+            "When `workflow-impl` has no pin, `work_model` is empty and `<work model>` is listed, each card of the dev flow gets a tier (Step C, Routing); otherwise none does, and the bullet says why."])
+        self.assertEqual(self.profile.count('directory::agents::get {"id":"workflow-impl-low"}'), 0)
         self.assertEqual(self.profile.count("<vote model>"), 0)  # the second vote stays on the check model
         self.assertLess(self.profile.index("**Auto model**"), self.profile.index("**Mixed models**"))
         self.assertLess(self.profile.index("**Mixed models**"), self.profile.index("**It gets one round.**"))
@@ -572,12 +571,13 @@ class ProfileContractTests(unittest.TestCase):
     def test_a_light_card_codes_on_the_work_model_at_low_effort_for_one_round(self):
         self.assertHasAll(self.profile, [
             "a code node keeps `<code model>`, but a light card's `<k>-code` node or solo `batch-work` (Step C, Routing), when the card has no `Hard` bullet, is a node on the listed work model:",
-            'it passes `<work model>` and `"profile":"workflow-impl-low"`, and `"profile":"workflow-impl"` again whenever this rule gives it another model.',
+            'it passes `<work model>` and `"effort":"low"`, and no `effort` whenever this rule gives it another model.',
             "With no listed work model, a light card runs as a standard one.",
-            "A pass the check loop repeats inside that run is no retry: it keeps `<work model>` and `workflow-impl-low` (a node keeps its model for its run), and the next round's `Retry:` line moves the card to `<code model>`.",
-            "a node that changes files never runs on the auto model"])
-        # The templates keep the full implementer; only this rule swaps the profile.
-        self.assertEqual(self.profile.count('"profile":"workflow-impl-low"'), 1)
+            "A pass the check loop repeats inside that run is no retry: it keeps `<work model>` and its low effort (a node keeps its model and effort for its run), and the next round's `Retry:` line moves the card to `<code model>`.",
+            "a node that changes files never runs on the auto model",
+            "`effort` on a light card's code node (Models)"])
+        # The templates set no effort; only this rule lowers it.
+        self.assertEqual(self.profile.count('"effort":"low"'), 1)
 
     def test_the_routing_judge_call_names_no_provider_and_asks_one_question_per_signal(self):
         at = self.profile.index("**Routing** (models=mixed, dev flow).")
@@ -614,14 +614,14 @@ class ProfileContractTests(unittest.TestCase):
         self.assertHasAll(self.profile, [
             "   - **Routing:** <anthropic + openai | one family: <family> (<why>)>; check on <family>; tiers: <pending | off (<why>) | <n> light, <n> standard, <n> hard, by <judge | orchestrator (<why>) | judge and orchestrator>>",
             "The `Routing` bullet is written only with models=mixed (Models: Mixed models).",
-            "(`plain flow`, `workflow-impl is pinned`, `work_model is set`, `no workflow-impl-low`, `no listed work model`)",
+            "(`plain flow`, `workflow-impl is pinned`, `work_model is set`, `no listed work model`)",
             "It reads `tiers: pending` until the first Routing (Step C), which rewrites it after each card check",
             "With the board off, the plan message carries it as one line `Routing: …`."])
         self.assertLess(self.profile.index("   - **Models:**"), self.profile.index("   - **Routing:**"))
 
     def test_readme_and_changelog_describe_mixed_models(self):
         self.assertHasAll(self.readme, [
-            "## Mixed models", "`workflow-impl-low`", "through `judge::evaluate` with no provider named",
+            "## Mixed models", "at low effort (the node's own `effort`)", "through `judge::evaluate` with no provider named",
             "at most 600 characters per card", "it never marks hard, which the planner and the card check already do",
             "listed is not signed in",
             "In 0.1.20 a card's complexity changes only the model and effort of a light card's code; the family split is by stage.",
@@ -780,6 +780,62 @@ class ProfileContractTests(unittest.TestCase):
         self.assertIn("\n## 0.1.24\n\n- **The planner is read-only in fact.**", changelog)
         self.assertNotRegex(changelog.split("\n## 0.1.23", 1)[0], r"\b(MOT|KAN)-\d")
 
+    def test_the_review_drops_repeated_findings_in_a_function_node(self):
+        review = self.profile[self.profile.index("**Review** (label `review`): three nodes."):]
+        start = review.index('"findings":') + len('"findings":')
+        self.assertEqual(json.JSONDecoder().raw_decode(review[start:])[0], {
+            "reads": "critic.new_items", "call": {"function_id": "fp::uniqBy", "args": {"path": "/title"}},
+            "label": "review:findings", "phase": "review", "on_error": "continue"})
+        self.assertHasAll(review, ['"fanout":"findings.value"', 'with `"output":["critic","findings","refute"]`.',
+                                   "one verdict per item of `findings.value`, in order:"])
+        self.assertHasAll(self.profile, [
+            "a function node, which runs no session, gets no `retries` and no `timeout_ms`;",
+            "A function node (the review's `findings`, Step F) has `call` in place of `task` and only `reads`, `label`, `phase` and `on_error` beside it"])
+        self.assertEqual(self.profile.count('"fanout":"critic.new_items"'), 0)
+        # A function node's call must be one the orchestrator itself may make.
+        self.assertIn("  - fp::uniqBy", self.profile.split("\n---\n", 1)[0].splitlines())
+        self.assertIn('fp: ">=0.4.3"', self.manifest)
+
+    def test_the_person_can_pause_resume_and_skip(self):
+        head = self.profile.split("\n---\n", 1)[0].splitlines()
+        self.assertHasAll(head, ["  - workflow::pause", "  - workflow::resume", "  - workflow::skip"])
+        self.assertIn("workflow::*", self.dl)  # nodes never pause, resume or skip
+        self.assertHasAll(self.profile, [
+            "**Pause, resume, skip** (the person asks, in any words or language):",
+            '- Pause: `workflow::pause {"run_id":"<active.run_id>"}` when `active.run_id` names a run you have not read, then write `active` as you read it plus `"paused":true`',
+            '- Resume: when `active.run_id` names a run you have not read, `workflow::resume {"run_id":"<active.run_id>"}`, `harness::unobserve {"id":"<active.timer>"}` and the backstop of Runs again',
+            "Otherwise write `active` without `paused` and go on where the Pause gate held the work.",
+            # A refused call (the run ended) never strands the flag: a pause still holds the next start, a resume still clears it.
+            '`"paused":true`, also when the pause is refused (the run has ended: the gate still holds the next start)',
+            "`active` without `paused` and with the new backstop as `timer`, also when the resume is refused (the run has ended), and end the turn.",
+            '- Skip: one `workflow::skip {"run_id":"<active.run_id>","node":"<id>"}` per node. For a ticket, skip `<k>-check` and then `<k>-work`, or `<k>-code`.',
+            "Never skip a node of a batch, solo or check-only run (`batch-work`, `batch-check`, `batch-vote`): its check settles every card of the batch.",
+            "Pause gate: before every `workflow::start`, when the pointer's `active` holds `\"paused\":true`, start nothing: reply `paused: say resume to go on` and end the turn.",
+            "plus `\"paused\":true` while the person's pause holds (Step G, Pause, resume, skip)",
+            "A node the person skipped (Step G, Pause, resume, skip) is `skipped`, with no result and no error: before the tables below, its ticket goes to `backlog`, `unfinished`",
+            "and a pause, resume or skip as Pause, resume, skip says.",
+            "except the answer to your own card, `continue`, a resume (Pause, resume, skip), or when its first"])
+        # The gate sits beside the budget gate, before any step that starts a run.
+        self.assertLess(self.profile.index("Pause gate:"), self.profile.index("## Runs"))
+        self.assertIn("- Type `pause` to hold the run", self.readme)
+
+    def test_a_deadline_stops_no_paused_run_and_names_a_node_waiting_for_approval(self):
+        deadline = next(line for line in self.profile.splitlines() if line.startswith("- **Deadline:**"))
+        self.assertHasAll(deadline, [
+            'Otherwise first `workflow::status {"run_id":…,"details":true}`: when it reads `"paused":true`, or a node of its `node_details` reads `"waiting_approval":true`, stop nothing:',
+            "arm the backstop of Runs again, write `active` with its id as `timer`",
+            "`<its label> waits for your approval of <the function_id of each of its pending_calls>`"])
+        self.assertLess(deadline.index("stop nothing"), deadline.index("workflow::stop"))
+        self.assertIn('A question about what is running also reads `workflow::status {"run_id":"<active.run_id>","details":true}` once and names each node waiting for approval', self.profile)
+        self.assertIn("A node call that waits for a person holds the node: it does not time out", self.readme)
+        self.assertEqual(self.readme.count("`node_timeout` at its deadline"), 0)
+
+    def test_changelog_describes_0126(self):
+        changelog = (KIT / "CHANGELOG.md").read_text()
+        self.assertIn("\n## 0.1.26\n\n- **A light card sets its own effort.**", changelog)
+        top = changelog.split("\n## 0.1.25", 1)[0]
+        self.assertHasAll(top, ["`from_run`", "`fp::uniqBy`", "`waiting_approval`", "**Pause and resume.**", "**Skip.**"])
+        self.assertNotRegex(top, r"\b(MOT|KAN)-\d")
     def test_a_message_that_says_plus_500k_sets_the_token_budget(self):
         self.assertHasAll(self.profile, [
             "starts or ends with `+<n>k` or `+<n>M` types budget_tokens",
