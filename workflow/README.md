@@ -645,7 +645,8 @@ only its own runs. The console's Workflow section calls it.
 - `workflow::pause { run_id }` returns `{ run_id, paused: true }`. While a run
   is paused its tick starts no new node: no agent node, no function node, no
   refire. Running nodes finish and settle as usual, and their timeouts keep
-  counting. An attempt whose session the tick already reserved still goes
+  counting: a node that times out with a retry left has its session stopped
+  at once and its refire waits for `workflow::resume`. An attempt whose session the tick already reserved still goes
   out (its probe or send retry). A paused run still ends: it completes or
   fails once its nodes settle, and `workflow::stop` still cancels it.
 - `workflow::resume { run_id }` returns `{ run_id, paused: false }` and ticks
@@ -679,7 +680,8 @@ only its own runs. The console's Workflow section calls it.
   '<id>' has no unfinished copy`).
 - Like `workflow::stop`, they check no caller: whoever may call
   `workflow::stop` on a run may call them, and node sessions are denied
-  `workflow::*` by default. `workflow::status` shows `paused`.
+  `workflow::*` by default. `workflow::status` shows `paused` until the run
+  ends.
 
 ## Limits
 
@@ -700,7 +702,10 @@ only its own runs. The console's Workflow section calls it.
   can still wake; nothing retries the stop or the disposal for a refired,
   timed-out, skipped or settled submitted node; only `workflow::stop` gets a
   second pass when the run finalizes. A skipped node's session that wakes
-  that way runs once more, and its output is ignored. A node stopped from outside while it holds armed wakes
+  that way runs once more, and its output is ignored. The node's new state is
+  written before its stop, so a worker that exits between the two leaves that
+  session unstopped: it runs its current turn out and keeps its wakes, and its
+  output is ignored. A node stopped from outside while it holds armed wakes
   settles only when its wakes retire or at its `timeout_ms`, unless it had
   submitted. A submitted one settles at once from its turn's status: done if the
   turn had completed, cancelled if the stop cancelled a running turn.

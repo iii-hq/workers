@@ -367,7 +367,8 @@ pub(crate) fn build_status(
     StatusResponse {
         run_id: record.run_id,
         status: record.status,
-        paused: record.paused,
+        // The flag stays stored when a paused run ends; a finished run is not held.
+        paused: record.paused && !record.status.is_terminal(),
         title: record.title,
         nodes,
         node_errors,
@@ -713,8 +714,12 @@ mod tests {
 
         let mut rec = record(json!({}));
         rec.paused = true;
-        let resp = build_status(rec, Some(&def()), &BTreeMap::new(), false, 100);
+        let resp = build_status(rec.clone(), Some(&def()), &BTreeMap::new(), false, 100);
         assert_eq!(serde_json::to_value(&resp).unwrap()["paused"], json!(true));
+
+        rec.status = RunStatus::Completed;
+        let resp = build_status(rec, Some(&def()), &BTreeMap::new(), false, 100);
+        assert!(!resp.paused, "a run that ended while paused is not held");
     }
 
     #[test]

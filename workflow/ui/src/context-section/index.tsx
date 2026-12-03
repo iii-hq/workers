@@ -248,7 +248,8 @@ function WorkflowRunItem({
         ariaLabel={`${run.title} (${run.status})`}
         aria-expanded={open}
         onActivate={onToggle}
-        description={<Line error={runControl.refused ?? run.error} text={runFacts(run)} />}
+        // A refusal is about the live run; the run's own error wins once it ends.
+        description={<Line error={run.error ?? (run.live ? runControl.refused : undefined)} text={runFacts(run)} />}
         meta={<WorkflowStatus mark={runMark(run, now)} />}
         actions={
           run.live ? (

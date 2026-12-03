@@ -695,6 +695,12 @@ describe('the Workflow section', () => {
     expect(runRow('r_kit')?.querySelector('.wf-ctx-alert')?.textContent).toBe(
       "workflow::skip: node 'design-minimal' has already finished (done)",
     )
+
+    // The run then fails: its own error replaces the stale refusal.
+    RUNS.r_kit = { ...KIT, status: 'failed', result_error: 'node plan failed' }
+    await render({ open: false })
+    await render({ open: true })
+    expect(runRow('r_kit')?.querySelector('.wf-ctx-alert')?.textContent).toBe('node plan failed')
   })
 
   it('offers no control on a finished run or a run of one node', async () => {
