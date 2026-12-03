@@ -57,8 +57,8 @@ pub struct WorkerConfig {
 
     /// Also ask the user's own captured session to save, with `memory::save`,
     /// a verified finding that a later session needs and that its messages
-    /// do not state (extraction reads messages, not tool output). Off,
-    /// extraction is the only writer in a captured session.
+    /// do not state (extraction reads messages, not tool output). Off, the
+    /// header does not ask for agent notes; a save stays allowed either way.
     #[serde(default)]
     pub agent_notes_in_captured: bool,
 
