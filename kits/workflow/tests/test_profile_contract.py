@@ -140,7 +140,8 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_manifest_raises_the_worker_floors(self):
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.1.25", "harness: ^1.11.4", 'iii-directory: ">=1.3.14"', "kanban: ^0.2.7"])
+                          ["version: 0.1.27", 'workflow: ">=0.3.13"', "harness: ^1.11.6",
+                           'iii-directory: ">=1.3.14"', "kanban: ^0.2.7"])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
         self.assertHasAll(self.readme, [f"`{function}`" for function in NEW_FUNCTIONS])
@@ -778,6 +779,45 @@ class ProfileContractTests(unittest.TestCase):
         changelog = (KIT / "CHANGELOG.md").read_text()
         self.assertIn("\n## 0.1.24\n\n- **The planner is read-only in fact.**", changelog)
         self.assertNotRegex(changelog.split("\n## 0.1.23", 1)[0], r"\b(MOT|KAN)-\d")
+
+    def test_a_message_that_says_plus_500k_sets_the_token_budget(self):
+        self.assertHasAll(self.profile, [
+            "starts or ends with `+<n>k` or `+<n>M` types budget_tokens",
+            "`+500k` = `budget_tokens=500000`", "`+2M` = `budget_tokens=2000000`",
+            "unless its `args:` line sets budget_tokens",
+            "`continue +500k` buys 500000 tokens"])
+        self.assertHasAll(self.readme, ["`+500k` or `+2M` at the start or end of your message"])
+
+    def test_each_wave_takes_only_the_tickets_the_budget_left_fits(self):
+        self.assertHasAll(self.profile, [
+            "Budget left: L = budget_tokens − Tok",
+            "Ticket estimate E = (Tok − T0) ÷ D", "E = 300000",
+            "F = L ÷ E, rounded down",
+            "In one reply: the budget gate, then F (Names and rules): this wave takes at most F of the ready tickets, and F = 0 goes to Step F."])
+
+    def test_no_round_starts_when_one_more_ticket_does_not_fit(self):
+        self.assertHasAll(self.profile, [
+            "the budget is spent, or budget_tokens is set and L < E while R still has a `todo` subtask or a batch awaiting repair"])
+        self.assertEqual(self.profile.count("Tok ≥ budget_tokens"), 0)
+
+    def test_every_start_carries_the_budget_left_as_its_ceiling(self):
+        self.assertHasAll(self.profile, [
+            '- passes the ceiling while a budget is set: `"max_total_tokens":<L, at least 1>`',
+            '`"max_cost_usd":<L$, at least 0.01>` when L$ is known',
+            "the ceiling's `max_total_tokens` and `max_cost_usd`",
+            '"max_concurrency":4,"max_total_tokens":<L>,'])
+
+    def test_a_run_stopped_at_its_ceiling_finishes_and_skips_no_model(self):
+        self.assertHasAll(self.profile, [
+            "**Run stopped at its ceiling:** its `result_error`, or a `node_errors` entry, starts `run budget exceeded`",
+            "or a run of this round stopped at its ceiling (Step D)",
+            "An error that starts `run budget exceeded` is the run's ceiling, never a model's failure: it skips no model."])
+
+    def test_readme_and_changelog_describe_0127(self):
+        self.assertHasAll(self.readme, ["harness 1.11.6 or newer", "workflow 0.3.13 or newer"])
+        changelog = (KIT / "CHANGELOG.md").read_text()
+        self.assertIn("\n## 0.1.27\n\n- **A run stops at the budget left.**", changelog)
+        self.assertNotRegex(changelog.split("\n## 0.1.25", 1)[0], r"\b(MOT|KAN)-\d")
 
 
 if __name__ == "__main__":

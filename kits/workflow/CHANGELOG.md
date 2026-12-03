@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.27
+
+- **A run stops at the budget left.** The orchestrator checked `budget_tokens` and `budget_usd` only before it started a run, so a wave started just under the budget ran to its end, however much it spent. Every run it starts now carries the budget left as its ceiling: `max_total_tokens`, and `max_cost_usd` when the cost is known. The workflow worker stops the run when its nodes have spent it. The orchestrator reads that run as a stopped one, starts nothing more and finishes with the budget stop: unfinished tickets stay for a resume or `continue`, integrated cards end unverified, and no model is skipped for it.
+- **Each wave takes only the tickets the budget left fits.** The orchestrator divides the tokens left by what a ticket has cost in this session so far (300,000 until its first wave ends), and a wave takes at most that many tickets, still at most `concurrency`. A round starts only when one more ticket fits; otherwise the run finishes with the budget stop instead of starting work it cannot finish.
+- **`+500k` sets the token budget.** A message that starts or ends with `+500k` or `+2M` sets `budget_tokens` to 500,000 or 2,000,000, as if you typed it on the `args:` line; an `args:` line that sets `budget_tokens` wins. After a budget stop, `continue +500k` buys 500,000 more tokens instead of a whole budget.
+- The kit needs workflow 0.3.13 (the run ceiling) and harness 1.11.6 (the budget ledger the ceiling spends from).
+
 ## 0.1.25
 
 - **A run's wake reads its title, not its id.** In the chat, the observer row a finished workflow run fired read `workflow r_2746898a9abb4778b5fa59206a2a2bc6`: the wake's `label`, which the agent matches notifications by. The workflow worker's `next` observe now carries an `action` built from the run's title (`Workflow finished: <title>`, or `Workflow finished` for an untitled run), and so does the wake a resume arms for a run it adopts. Every start the orchestrator makes now passes a `title` in the board's words (the card's title, `Validation of` its cards, `Branch review`), so the row reads `Workflow finished: <title>`. Before, its starts had no `title`: the worker filled one from the call's description only when the provider sent one, so most runs were untitled. The label is unchanged.
