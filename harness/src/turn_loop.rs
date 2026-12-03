@@ -1476,6 +1476,12 @@ async fn generate_step(
     {
         crate::budget::ReserveOutcome::Unlimited => None,
         crate::budget::ReserveOutcome::Reserved(reservation) => Some(reservation),
+        crate::budget::ReserveOutcome::Cancelled => {
+            record.abort = true;
+            return finalize_cancelled(deps, &session, &mut record, "cancelled")
+                .await
+                .map(PreparedStep::Finished);
+        }
         crate::budget::ReserveOutcome::Rejected(rejection) => {
             let failure = match &rejection {
                 crate::budget::BudgetRejection::Exceeded(_) => BUDGET_EXCEEDED_FAILURE,
