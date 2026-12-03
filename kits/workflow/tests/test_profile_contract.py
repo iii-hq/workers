@@ -349,7 +349,7 @@ class ProfileContractTests(unittest.TestCase):
             "- `plan_model`: the model of the design and plan nodes and of a stalled batch's repair; empty = the listed model, else your own.",
             "one with no `read` cell its `work` cell",
             # Refute and explore nodes no longer share the plan node's model.
-            "A plan stands when explore or refute nodes failed (they read `null`): nothing runs again",
+            "A plan stands when explore, refute or judge nodes failed (they read `null`): nothing runs again",
             "when the failure just put a model of this run's nodes in `skip_models` (Models: the `<plan model>`, or the `<check model>` of its refute nodes or the `<read model>` of its explore nodes)"])
 
         table = (KIT / "agents/workflow-models.md").read_text()
@@ -794,6 +794,9 @@ class ProfileContractTests(unittest.TestCase):
             "With `votes` other than `1` there is no rerun: a lost refuter's votes are left out of `tally`."])
         self.assertHasAll(self.verifier, ["**Every finding** (the task says `The input holds the review`)",
                                           "`<n>:pass`, `<n>:fail` or `<n>:unsure`"])
+        # The refuters' `when` reads the critic's verdict, so a `pass` must mean no findings.
+        self.assertIn("Answer `pass` when `new_items` is empty, else `fail`.", self.verifier)
+        self.assertNotIn("With nothing missing, answer `pass`", self.verifier)
 
     def test_the_vote_pattern_takes_only_numbered_verdicts(self):
         votes = json.loads(self.profile.split("- VOTES = `", 1)[1].split("`", 1)[0])
@@ -815,7 +818,9 @@ class ProfileContractTests(unittest.TestCase):
             self.assertEqual(node["on_error"], "continue", node_id)  # a failed transform must not fail the run
             self.assertIn(node["call"]["function_id"], allowed, node_id)
         self.assertEqual(nodes["pick"]["call"], {"function_id": "fp::nth", "args": {"n": -1}})
-        self.assertIn("every node but `rank` and `pick` with", self.profile)
+        # The worker refuses `filesystem_root` on a function node, so it is part of the exemption.
+        self.assertIn('every node but `rank` and `pick` with `"retries":0`, `"on_error":"continue"`, '
+                      '`"read_only":true` and, in the dev flow, `"filesystem_root":"<W>"`:', self.profile)
 
     def test_judges_score_the_panel_and_a_function_node_picks_the_top(self):
         self.assertHasAll(self.profile, [
