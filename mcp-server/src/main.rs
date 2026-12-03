@@ -24,8 +24,6 @@ use iii_mcp_server::rbac_guard::{self, Decision};
 use iii_mcp_server::sessions::Sessions;
 use iii_mcp_server::{config, functions, manifest};
 
-use crate::config::McpConfig;
-
 #[derive(Parser, Debug)]
 #[command(
     name = "mcp-server",
@@ -78,8 +76,8 @@ async fn run() -> Result<()> {
     let cfg = match config::load_config(&cli.config) {
         Ok(c) => c,
         Err(e) => {
-            tracing::warn!(error = %e, path = %cli.config, "failed to load config, using defaults");
-            McpConfig::default()
+            eprintln!("mcp-server: {} is not a valid config: {e}", cli.config);
+            std::process::exit(1);
         }
     };
     let cfg = Arc::new(cfg);
@@ -119,7 +117,11 @@ async fn run() -> Result<()> {
             Arc::new(rbac_guard::RbacMode::InterfaceOnly),
         );
         functions::register_all(&iii, &ctx);
-        let routes = functions::Routes::new(iii.clone(), cfg.api_path.clone());
+        let routes = functions::Routes::new(
+            iii.clone(),
+            cfg.api_path.clone(),
+            cfg.middleware_function_ids.clone(),
+        );
         functions::register_reload_target(&iii, &ctx, routes);
         tokio::signal::ctrl_c().await?;
         iii.shutdown_async().await;
@@ -171,7 +173,7 @@ async fn run() -> Result<()> {
     .await
     .map_err(|e| e.to_string());
     let public = http_guard::parse_flag(std::env::var(http_guard::PUBLIC_HTTP_ENV).ok().as_deref());
-    match http_guard::decide(status, public, &cfg.api_path) {
+    match http_guard::decide(status, public, &cfg.api_path, &cfg.middleware_function_ids) {
         http_guard::Bind::Refuse(message) => {
             eprintln!("{message}");
             iii.shutdown_async().await;
@@ -201,7 +203,11 @@ async fn run() -> Result<()> {
     // is active (see `watch_http_reloads`), so no rebind goes unseen while
     // they are up; each reload re-checks the bind and withdraws or restores
     // them.
-    let routes = functions::Routes::new(iii.clone(), cfg.api_path.clone());
+    let routes = functions::Routes::new(
+        iii.clone(),
+        cfg.api_path.clone(),
+        cfg.middleware_function_ids.clone(),
+    );
     let _reloads = functions::watch_http_reloads(&iii, &ctx, routes.clone());
 
     // Idle-session sweep: once a minute, end the sessions idle longer than
