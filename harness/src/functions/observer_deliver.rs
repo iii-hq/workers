@@ -589,9 +589,10 @@ fn notification_text(binding: &Binding, event: &Value) -> String {
         ),
         other => {
             let out = render_bounded(other, WAKE_TEXT_MAX);
-            // Not `out != *other`: Value == String compares a JSON string.
-            let full = other.to_string();
-            let shortened = out != full;
+            // Only the plain char cut needs the hint: shed arrays stay valid
+            // JSON (the ADE parses it) and carry their own omitted markers.
+            let shortened =
+                out.len() < other.to_string().len() && serde_json::from_str::<Value>(&out).is_err();
             (out, shortened)
         }
     };
@@ -600,7 +601,7 @@ fn notification_text(binding: &Binding, event: &Value) -> String {
         None => format!("[notification] {summary}"),
     };
     if shortened {
-        format!("{text}\n{}", shortened_hint(binding))
+        format!("{text}\n{}", shortened_hint(binding, event))
     } else {
         text
     }
@@ -608,16 +609,32 @@ fn notification_text(binding: &Binding, event: &Value) -> String {
 
 /// Appended to a wake whose event did not fit: agents answered from the
 /// preview instead of reading the rest, so say plainly where the rest lives.
-fn shortened_hint(binding: &Binding) -> String {
-    let source = binding
+/// The cut may drop `scope`, so the exact read comes from the event or the
+/// binding's filters, not from the preview.
+fn shortened_hint(binding: &Binding, event: &Value) -> String {
+    let is_state = binding
         .source
         .as_ref()
-        .map(|s| format!(" (`{}`)", s.function_id))
-        .unwrap_or_default();
+        .is_some_and(|s| s.function_id == crate::bindings::STATE_ON_CHANGED_FN);
+    let (ev_scope, ev_key) = fired::event_state_watch(event);
+    let (b_scope, b_key) = binding.state_watch();
+    let read = match (is_state, ev_scope.or(b_scope), ev_key.or(b_key)) {
+        (true, Some(scope), Some(key)) => {
+            format!(
+                "with `state::get` {}",
+                json!({ "scope": scope, "key": key })
+            )
+        }
+        _ => match binding.source_text() {
+            Some(source) => {
+                format!("from its source ({source}) with the matching read function")
+            }
+            None => "from its source with the matching read function".to_string(),
+        },
+    };
     format!(
         "[shortened: this notification shows only part of the event. Before answering anything \
-         about the value, read it in full from its source{source} with the matching read \
-         function — e.g. `state::get` on the same scope and key for `state::on-changed`.]"
+         about the value, read it in full {read}.]"
     )
 }
 
@@ -1025,7 +1042,7 @@ mod tests {
             head.chars().count(),
             "[notification] ".len() + WAKE_TEXT_MAX + " …(truncated)".chars().count()
         );
-        assert_eq!(hint, shortened_hint(&b));
+        assert_eq!(hint, shortened_hint(&b, &big));
     }
 
     /// Prevents: a woken agent answering from a cut preview. Every shortened
@@ -1034,18 +1051,29 @@ mod tests {
     #[test]
     fn notification_text_tells_how_to_read_a_shortened_event() {
         let b = wake_binding("state::on-changed");
-        let long = json!({ "new_value": "y".repeat(20_000) });
+        // Keys print sorted, so the char cut drops `scope`: the hint names it.
+        let long = json!({ "key": "facts", "new_value": "y".repeat(20_000), "scope": "run" });
         let text = notification_text(&b, &long);
         let hint = text.lines().last().unwrap();
         assert!(hint.contains("only part of the event"), "{hint}");
-        assert!(hint.contains("(`state::on-changed`)"), "{hint}");
-        assert!(hint.contains("`state::get`"), "{hint}");
-        let text = notification_text(&b, &Value::String("z".repeat(WAKE_TEXT_MAX + 1)));
-        assert!(text.ends_with(&shortened_hint(&b)), "{text}");
+        assert!(
+            hint.contains(r#"`state::get` {"key":"facts","scope":"run"}"#),
+            "{hint}"
+        );
+
+        let other = wake_binding("cron::tick");
+        let text = notification_text(&other, &Value::String("z".repeat(WAKE_TEXT_MAX + 1)));
+        assert!(
+            text.ends_with(&shortened_hint(&other, &Value::Null)),
+            "{text}"
+        );
+        assert!(text.contains("(`cron::tick`)"), "{text}");
+        assert!(!text.contains("state::get"), "{text}");
 
         assert!(!notification_text(&b, &json!({ "new_value": "short" })).contains("[shortened"));
+        // Shed arrays stay one parseable JSON line: no hint.
         let rows = notification_text(&wake_binding("database::on-row-changed"), &row_event(400));
-        assert!(rows.contains("[shortened"), "{rows}");
+        assert!(!rows.contains("[shortened"), "{rows}");
     }
 
     fn row_event(rows: usize) -> Value {
@@ -1060,8 +1088,6 @@ mod tests {
 
     fn wake_json(text: &str) -> Value {
         let json = text.strip_prefix("[notification] ").expect("wake prefix");
-        // The shortened hint, when present, is its own line after the JSON.
-        let json = json.split('\n').next().unwrap();
         serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}: {json}"))
     }
 
@@ -1098,8 +1124,7 @@ mod tests {
     fn notification_text_shrinks_returning_to_parseable_json() {
         let b = wake_binding("database::on-row-changed");
         let text = notification_text(&b, &row_event(400));
-        let head = text.lines().next().unwrap();
-        assert!(head.chars().count() <= WAKE_TEXT_MAX + "[notification] ".len());
+        assert!(text.chars().count() <= WAKE_TEXT_MAX + "[notification] ".len());
         let event = wake_json(&text);
         let returning = event["returning"].as_array().unwrap();
         assert_eq!(
