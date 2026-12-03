@@ -1176,11 +1176,15 @@
 
 /* Workers: a card per machine group, with its state, its machines and a chip per worker. */
 [data-iii-ui='iii-cloud'] .iii-cloud-wgroups {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  align-items: start;
+  /* The tiles share the row and grow into its end (a lone group takes the card, its chips wrapping in a line);
+     the ones in a row are as tall as the tallest. */
+  display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-wgroups > .iii-cloud-wgroup {
+  flex: 1 1 240px;
 }
 /* Canvas Ov1: the card a step off the panel, its name 14/600, its machines 13 faint, chips in the panel's own colour. */
 [data-iii-ui='iii-cloud'] .iii-cloud-wgroup {
@@ -1276,7 +1280,8 @@
   width: 16px;
   height: 16px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-ovcols:has(> .iii-cloud-envside:empty) {
+[data-iii-ui='iii-cloud'] .iii-cloud-ovcols:has(> .iii-cloud-envside:empty),
+[data-iii-ui='iii-cloud'] .iii-cloud-ovcols:not(:has(> .iii-cloud-panel)) {
   grid-template-columns: minmax(0, 1fr);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-ovhead-line svg {

@@ -158,15 +158,17 @@ export const StatusPanel = ({ variant, headline, detail, action, className }: P)
     {action as ReactNode}
   </div>
 )
-export const EmptyState = ({ title, description, action }: P) => (
+export const EmptyState = ({ title, description, action, actions }: P) => (
   <div data-empty>
     <b>{title as ReactNode}</b>
     <span>{description as ReactNode}</span>
-    {action ? (
-      <button type="button" onClick={(action as { onClick: () => void }).onClick}>
-        {(action as { label: string }).label}
-      </button>
-    ) : null}
+    {[...((actions as { label: string; onClick: () => void }[] | undefined) ?? []), ...(action ? [action] : [])].map(
+      (a) => (
+        <button type="button" key={(a as { label: string }).label} onClick={(a as { onClick: () => void }).onClick}>
+          {(a as { label: string }).label}
+        </button>
+      ),
+    )}
   </div>
 )
 export const Button = ({ variant, size, asChild, children, ...p }: P) =>

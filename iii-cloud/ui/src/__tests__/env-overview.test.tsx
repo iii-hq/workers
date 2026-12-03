@@ -7,7 +7,7 @@ import { valueName, needsYou as youOf } from '../findings'
 import { agent, apiPath, base, check, DEPLOY_BASE, ENV, pr, problems, ready, request, T } from '../fixtures/base'
 import { DEV, devDeploys } from '../fixtures/deploys'
 import { NEW_SHA } from '../fixtures/manage'
-import { envPageStatus } from '../fixtures/overview'
+import { boards, envPageStatus } from '../fixtures/overview'
 import { hubOf } from '../hub'
 import { appFile, withAppFile } from '../model'
 import { secretsNote } from '../parts'
@@ -576,6 +576,17 @@ describe('the environment page', () => {
     expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(true)
   })
 
+  it('the only environment: Data is the row by itself, with no Other environments beside it (no empty half)', async () => {
+    const b = boards['env-page']
+    const solo: Status = { ...b.status, project: { ...b.status.project!, environments: [DEV] } }
+    await mount(solo, ctx(b.context), cloudAnswers(b.cloud))
+    await settle()
+    const row = el.querySelector('.iii-cloud-ovcols')
+    expect(row?.querySelector('[aria-label="Data"]')).toBeTruthy()
+    // manage.css gives the row the full width when no panel (Other environments) is a child of it.
+    expect(row?.querySelector(':scope > .iii-cloud-panel')).toBeNull()
+  })
+
   it('Do it for me on a new environment reads its plan first: the whole way starts from a check (Ov18)', async () => {
     const e = { ...ENV, name: 'test', production: false, manifest: null, url: null }
     const s: Status = {
@@ -954,5 +965,52 @@ describe('Activity (canvas Ov5)', () => {
     await click(btn('Try again'))
     await settle()
     expect(panel()?.textContent).toContain('Nothing here yet')
+  })
+})
+
+describe('"Do it for me" on the Next card: every state, while no agent is at work', () => {
+  const page = boards['env-page']
+  const here = (s: Status) => mount(s, ctx(page.context), cloudAnswers(page.cloud ?? {}))
+  const states = async (s: Status) => {
+    await here(s)
+    await settle()
+    return [card()?.getAttribute('data-state'), !!btn('Do it for me')] as const
+  }
+
+  it('beside the deploy action, and the only action of a state with none (current)', async () => {
+    expect(await states(dev())).toEqual(['deploy', true])
+    expect(card()?.querySelector('.iii-cloud-next-actions')?.textContent).toContain('Deploy to dev')
+    expect(await states(dev({}, clean))).toEqual(['current', true])
+    expect(card()?.querySelectorAll('button')).toHaveLength(1)
+  })
+
+  it('beside the link of a pull request, and on a state with no deployment', async () => {
+    const s: Status = { ...base, deploys: [], check: null, pr: { ...pr, number: 170 } }
+    await mount(s, ctx({ at: 'env', env: ENV.id }), cloudAnswers({ [apiPath('/deployments')]: { deployments: [] } }))
+    await settle()
+    expect(card()?.getAttribute('data-state')).toBe('pull-request')
+    expect(card()?.querySelector('a')?.textContent).toContain('Open pull request #170')
+    expect(btn('Do it for me')).toBeTruthy()
+  })
+
+  it('on a blocked branch, but not on the "Also" card of another state', async () => {
+    await board('env-blocked')
+    await settle()
+    expect(card()?.getAttribute('data-state')).toBe('blocked')
+    expect(btn('Do it for me')).toBeTruthy()
+  })
+
+  it('not while an agent is at work, asks or waits: the card already leads to it', async () => {
+    for (const a of ['working', 'waiting_for_you', 'waiting', 'stalled'] as const)
+      expect((await states(dev({ agent: agent(a) })))[1]).toBe(false)
+  })
+
+  it('on a failed deployment too, once, beside "Ask your agent to fix it"', async () => {
+    await board('env-failed')
+    await settle()
+    expect(card()?.getAttribute('data-state')).toBe('failed')
+    expect(card()?.querySelectorAll('button')).toHaveLength(4)
+    expect(btn('Do it for me')).toBeTruthy()
+    expect(btn('Ask your agent to fix it')).toBeTruthy()
   })
 })

@@ -44,9 +44,9 @@ import { canOpenChat, chatOf, handOff, openAgentChat } from './handoff'
 import { hubOf, useActions, useCheckError, useChecking, useLocked } from './hub'
 import { type Mark, MarkIcon } from './marks'
 import {
-  ACTIVE_AGENT,
   activeSameKind,
   agentAsks,
+  agentOn,
   agentScope,
   agentWorking,
   appFile,
@@ -184,7 +184,6 @@ const planMs = (c: Check) => {
   const ran = r && !r.reused && r.finished_at ? Date.parse(r.finished_at) - Date.parse(r.started_at) : 0
   return ran > 0 && ran < c.duration_ms ? c.duration_ms - ran : c.duration_ms
 }
-const agentOn = (s: Status) => !!s.agent && ACTIVE_AGENT.includes(s.agent.state)
 
 /**
  * The failed deployment a deploy-fix agent is on: the one its hand-off names (`handoff_brief.deploy`), else the
@@ -1363,6 +1362,13 @@ export function CheckStage(props: CheckStageProps) {
   useEffect(() => () => clearAnnouncement(), [envId])
 
   if (!c && !running) {
+    // Nothing checked yet: the same row as the checked screen's, "Do it for me" beside the (locked) Deploy.
+    const idle = (
+      <span className="iii-cloud-row">
+        {agentOn(s) ? null : <AutoButton host={host} status={s} />}
+        <PageAction onClick={() => undefined} disabled>{`Deploy to ${env}`}</PageAction>
+      </span>
+    )
     return (
       <div className="iii-cloud-cs" data-place="" data-narrow={narrow ? '' : undefined}>
         <Announcer />
@@ -1374,13 +1380,7 @@ export function CheckStage(props: CheckStageProps) {
               <p className="iii-cloud-cs-sub iii-cloud-cs-reason">{UNLOCKS}</p>
             </>
           }
-          actions={
-            narrow ? null : (
-              <span className="iii-cloud-row">
-                <PageAction onClick={() => undefined} disabled>{`Deploy to ${env}`}</PageAction>
-              </span>
-            )
-          }
+          actions={narrow ? null : idle}
         />
         {panel}
         {shownError ? <ActionError host={host} status={s} error={shownError} checkAgain={checkAgain} go={go} /> : null}
@@ -1394,11 +1394,7 @@ export function CheckStage(props: CheckStageProps) {
             </Button>
           }
         />
-        <ActionBar
-          narrow={narrow}
-          action={<PageAction onClick={() => undefined} disabled>{`Deploy to ${env}`}</PageAction>}
-          note={UNLOCKS}
-        />
+        <ActionBar narrow={narrow} action={idle} note={UNLOCKS} />
       </div>
     )
   }
@@ -2146,10 +2142,10 @@ export function CheckStage(props: CheckStageProps) {
   const floating = !!bar && ['working', 'starting', 'asks', 'waiting', 'stalled'].includes(bar.phase)
   const floatBar = floating ? bar : null
 
-  // The whole way, while no agent is on (a passed check too: it asks how far to go before anything is sent): beside "Check again", the most visible place.
+  // The whole way, while no agent is on (with or without a check: it asks how far to go before anything is sent): beside "Check again", the most visible place.
   const doItForMe = floating ? (
     <OnItButton small={small} onSmall={setSmall} />
-  ) : c && !agentOn(s) && host.chat?.compose ? (
+  ) : !agentOn(s) ? (
     <AutoButton host={host} status={s} />
   ) : null
   const action = (
@@ -2698,14 +2694,14 @@ export function CheckStage(props: CheckStageProps) {
     )
   ) : null
 
-  // The way it ran, as one quiet line: each step opens in the pane beside the findings.
-  const quietTime = (t: string) => t.replace(/^(?:done|passed) · /, '')
+  // The way it ran, as a card under the head: each step opens in the pane beside the findings.
   const pipe = [
     ...cards.map((k) => ({
       id: k.id,
       name: k.name,
       mark: k.mark,
-      text: quietTime(k.state),
+      // A plan that found problems did not "pass": its time alone, beside the red mark.
+      text: k.mark === 'ok' ? k.state : k.state.replace(/^done · /, ''),
       detail: `${k.sub}${k.state ? ` · ${k.state}` : ''}`,
       on: sel === `stage:${k.id}`,
       linked: selRow?.stage === k.id,
@@ -2773,7 +2769,7 @@ export function CheckStage(props: CheckStageProps) {
         lines={
           <>
             {sub}
-            {note ? <p className="iii-cloud-cs-sub iii-cloud-cs-reason">{note}</p> : null}
+            {note && !narrow ? <p className="iii-cloud-cs-sub iii-cloud-cs-reason">{note}</p> : null}
           </>
         }
         actions={narrow ? null : action}
@@ -2881,7 +2877,6 @@ export function CheckStage(props: CheckStageProps) {
       {editing ? (
         <ValuesDialog
           only={editing}
-          describe="Set them from a file, type them, leave them empty on purpose, or skip the optional ones: iii cloud does not deploy without the required ones. A name iii cloud already has is only fixed on this machine."
           host={host}
           status={s}
           narrow={narrow}

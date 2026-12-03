@@ -32,6 +32,7 @@ import { handOff } from './handoff'
 import { LOCKED_WHY, useActions, useLocked } from './hub'
 import {
   agentAsks,
+  agentOn,
   agentWorking,
   barLeft,
   barParts,
@@ -594,6 +595,10 @@ export function NextCard({
     go({ at: 'deploy', env: envId })
   }
   const variant = next.primary ? 'primary' : 'secondary'
+  // "Do it for me" in every state of the Next card while no agent is at work. A failed deployment's buttons
+  // (FailedActions) carry it beside "Ask your agent to fix it"; the "Also" card only shows what else blocks.
+  const auto =
+    label === 'Next' && next.state !== 'failed' && !agentOn(status) ? <AutoButton host={host} status={status} /> : null
   const stage = going ? going.stages.find((x) => x.status === 'in_progress' || x.status === 'running') : undefined
   const [Icon, mark] = next.first ? ([Play] as const) : NEXT_ICON[next.state]
   // Canvas Ov4: the header, then one row (a round icon, the title and its line, the buttons at the right).
@@ -640,28 +645,23 @@ export function NextCard({
             {LOCKED_WHY}
           </p>
         ) : null}
-        {buttons ? (
-          <div className="iii-cloud-next-actions">{buttons}</div>
-        ) : act?.kind === 'link' ? (
-          <Button variant={variant} asChild>
-            <a href={act.href} target="_blank" rel="noreferrer">
-              {act.label}
-              <NewTabHint />
-            </a>
-          </Button>
-        ) : act ? (
-          next.first ? (
-            <div className="iii-cloud-next-actions">
-              <AutoButton host={host} status={status} />
-              <Button variant={variant} disabled={blocked} onClick={press}>
-                {act.label}
-              </Button>
-            </div>
-          ) : (
-            <Button variant={variant} disabled={blocked} onClick={press}>
-              {act.label}
-            </Button>
-          )
+        {buttons || act || auto ? (
+          <div className="iii-cloud-next-actions">
+            {auto}
+            {buttons ??
+              (act?.kind === 'link' ? (
+                <Button variant={variant} asChild>
+                  <a href={act.href} target="_blank" rel="noreferrer">
+                    {act.label}
+                    <NewTabHint />
+                  </a>
+                </Button>
+              ) : act ? (
+                <Button variant={variant} disabled={blocked} onClick={press}>
+                  {act.label}
+                </Button>
+              ) : null)}
+          </div>
         ) : null}
       </div>
       {going ? (

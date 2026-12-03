@@ -764,14 +764,18 @@
   gap: 8px;
 }
 
-/* The way it ran: a step, a short rule, a step; done ones ticked, the next one an empty ring. */
+/* The way it ran (Ov9): a card, a step (22 mark, name 14/600 over its mono 12 time), a rule that grows, a step.
+   The rule after a done step is green; a phone stacks the steps and drops the rules. */
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin: 2px 0 0;
-  padding: 0;
+  gap: 12px 20px;
+  margin: 0;
+  padding: 16px 24px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+  background: var(--color-panel-raised);
   list-style: none;
   font-size: 12px;
   color: var(--color-ink-faint);
@@ -779,34 +783,52 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe > li {
   display: inline-flex;
 }
-/* On a phone the steps wrap and a rule would be left alone at a line's end: they are told apart by the gap. */
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-pipe {
-  column-gap: 16px;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 12px 16px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-pipe-rule {
   display: none;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-rule {
-  width: 24px;
-  height: 1px;
+  flex: 1;
+  min-width: 40px;
+  height: 2px;
   background: var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-pipe-rule[data-done] {
+  background: var(--color-ok);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-step {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 2px 6px;
-  margin: -2px -6px;
+  gap: 12px;
+  padding: 4px 8px;
+  margin: -4px -8px;
   border: 0;
   border-radius: var(--radius-sm);
   background: none;
   color: var(--color-ink-faint);
   font: inherit;
+  text-align: left;
   white-space: nowrap;
   cursor: pointer;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-pipe-step .iii-cloud-mark {
+  width: 22px;
+  height: 22px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-pipe-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-name {
   color: var(--color-ink);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-step:hover {
   background: var(--color-surface-hover);
@@ -820,7 +842,8 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-pipe-time {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 16px;
 }
 
 /* The cards of the place take the one card skin (shell.css, .iii-cloud-place). */
