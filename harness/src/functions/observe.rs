@@ -854,9 +854,7 @@ async fn handle(
             req.function_id
         )));
     }
-    // The router makes every session's model call to a provider as its own
-    // call, transcript and all, so no session's stamp tells them apart.
-    if req.function_id.starts_with("provider::") {
+    if crate::bindings::is_unobservable_source(&req.function_id) {
         return Err(HarnessError::InvalidRequest(format!(
             "`{}` is not observable: the router relays every session's model call to it",
             req.function_id

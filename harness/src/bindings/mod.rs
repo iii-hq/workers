@@ -506,6 +506,13 @@ impl Binding {
     }
 }
 
+/// A provider is never a source: the router makes every session's model call
+/// to it as its own call, transcript and all, so no session stamp tells the
+/// calls apart.
+pub fn is_unobservable_source(function_id: &str) -> bool {
+    function_id.starts_with("provider::")
+}
+
 /// The state worker's change event.
 pub const STATE_ON_CHANGED_FN: &str = "state::on-changed";
 

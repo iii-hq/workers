@@ -356,16 +356,22 @@ pub async fn handle(
         return Ok(stopped);
     }
 
-    // A record that predates the spawn-target removal must never dispatch:
-    // retire it on both sides and tell the owner what to observe instead.
-    // The startup sweep mass-retires these; this is the race backstop for a
+    // A record that may no longer run (a spawn target, a provider source) must
+    // never dispatch: retire it on both sides and tell the owner why. The
+    // startup sweep mass-retires these; this is the race backstop for a
     // delivery already in flight.
-    if binding.target.function_id == crate::functions::SPAWN_ID {
-        crate::bindings::gc::retire_stale_spawn_binding(deps, &binding).await;
-        return Ok(DeliverResult::stopped(
-            "stale-spawn-target",
-            "spawn bindings were removed; the binding was retired and its owner notified",
-        ));
+    if let Some(why) = crate::bindings::gc::Retirement::of(&binding) {
+        crate::bindings::gc::retire_binding(deps, &binding, why).await;
+        return Ok(match why {
+            crate::bindings::gc::Retirement::SpawnTarget => DeliverResult::stopped(
+                "stale-spawn-target",
+                "spawn bindings were removed; the binding was retired and its owner notified",
+            ),
+            crate::bindings::gc::Retirement::ProviderSource => DeliverResult::stopped(
+                "provider-source",
+                "a provider is not observable; the binding was retired and its owner notified",
+            ),
+        });
     }
 
     let now = AgentMessage::now_ms();

@@ -1064,3 +1064,54 @@ async fn a_late_on_ready_observer_receives_the_ready_event_alone_in_its_own_shap
     consumer.shutdown_async().await;
     host.shutdown_async().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stored_provider_binding_is_retired_by_its_first_delivery() {
+    let Some(engine) = isolated_engine().await else {
+        eprintln!("skipping: iii engine is unavailable");
+        return;
+    };
+    let stack = Stack::default();
+    let stub = register_worker(&engine.url, worker_options("stack"));
+    stack.register(&stub);
+    stub.wait_until_registered(Duration::from_secs(5))
+        .await
+        .expect("stack registered");
+    // The router stands in: it calls a provider as its own, unstamped call.
+    let router = register_worker(&engine.url, worker_options("llm-router"));
+    router.register_function(
+        "provider::demo::stream",
+        RegisterFunction::new(|input: Value| Ok::<Value, iii_sdk::Error>(input)),
+    );
+    router
+        .wait_until_registered(Duration::from_secs(5))
+        .await
+        .expect("router registered");
+    let deps = harness_connection(&engine).await;
+    store_turn(&stack, "s_b", None);
+    // A record from before providers were refused as a source.
+    let binding = owned_binding("sub_provider", "provider::demo::stream", "s_b");
+    observe(&deps, &stack, &binding).await;
+
+    router
+        .call(CallRequest::new(
+            "provider::demo::stream",
+            json!({ "messages": "another session's transcript" }),
+        ))
+        .await
+        .expect("provider call");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !stack.get("harness_binding", "sub_provider").is_null() {
+        assert!(
+            Instant::now() < deadline,
+            "the provider binding was not retired"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(stack.sink().is_empty(), "{:?}", stack.sink());
+
+    router.shutdown_async().await;
+    deps.iii.shutdown_async().await;
+    stub.shutdown_async().await;
+}

@@ -91,9 +91,11 @@ another namespace is told apart. Limits: a call another worker relays
 delivers, and so is the state worker's `state::on-changed` for the harness's
 own public `harness_turn` writes (the same records `state::get` reads). A
 provider (`provider::*`), to which the router relays every session's model
-call, is refused as a source. A second harness under a different worker name
-is another worker, so its unstamped internal calls deliver. Any callee, and any observer that
-captures `metadata`, sees the calling session's id. An observer created before
+call, is refused as a source; a stored binding on one is retired, with a
+notice to its owner, at boot or on its first delivery. A second harness under
+a different worker name is another worker, so its unstamped internal calls
+deliver. Any callee, and any observer that captures `metadata`, sees the
+calling session's id. An observer created before
 the stamp was captured drops its own session's calls until the boot replay
 observes it again from its record with the new capture.
 
