@@ -21,20 +21,29 @@ pub(crate) enum ComposerOwner {
     Answer,
 }
 
+/// The `msg-` id of a draft given back after a failed send, with its text
+/// and the conversation it was sent to.
+#[derive(Debug)]
+struct DraftKey {
+    session: String,
+    text: String,
+    message_id: String,
+}
+
 /// A queued edit in progress, and the draft it set aside.
 #[derive(Debug)]
 struct QueuedEdit {
     id: String,
     session: Option<String>,
     draft: String,
-    draft_key: Option<(String, String)>,
+    draft_key: Option<DraftKey>,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct Field {
     edit: Option<QueuedEdit>,
     /// The text and `msg-` id of a draft given back after a failed send.
-    draft_key: Option<(String, String)>,
+    draft_key: Option<DraftKey>,
 }
 
 /// A composer holding `text`, with no undo history.
@@ -114,8 +123,11 @@ impl Field {
 
     /// The key a submission of `text` sends with, if it is the draft of a
     /// failed send sent again unchanged. Taken either way.
-    pub(crate) fn take_key(&mut self, text: &str) -> Option<String> {
-        retry_key(self.draft_key.take(), text)
+    pub(crate) fn take_key(&mut self, session_id: &str, text: &str) -> Option<String> {
+        // The key belongs to the conversation the failed send went to: the
+        // same text sent to another one is another message.
+        let key = self.draft_key.take().filter(|k| k.session == session_id)?;
+        retry_key(Some((key.text, key.message_id)), text)
     }
 
     /// Whether text given back to `same_session`'s conversation (a failed
@@ -127,9 +139,19 @@ impl Field {
     }
 
     /// A failed send's text comes back as the draft, keeping its key.
-    pub(crate) fn restore_failed(&mut self, composer: &mut Composer, text: &str, message_id: &str) {
+    pub(crate) fn restore_failed(
+        &mut self,
+        composer: &mut Composer,
+        session_id: &str,
+        text: &str,
+        message_id: &str,
+    ) {
         *composer = fresh(text);
-        self.draft_key = Some((text.to_string(), message_id.to_string()));
+        self.draft_key = Some(DraftKey {
+            session: session_id.to_string(),
+            text: text.to_string(),
+            message_id: message_id.to_string(),
+        });
     }
 }
 
@@ -177,22 +199,31 @@ mod tests {
     fn ctrl_c_on_a_restored_draft_drops_its_retry_key() {
         let mut field = Field::default();
         let mut composer = Composer::default();
-        field.restore_failed(&mut composer, "hi", "msg-1");
+        field.restore_failed(&mut composer, "s", "hi", "msg-1");
         field.discard_draft(&mut composer);
-        assert_eq!(field.take_key("hi"), None);
+        assert_eq!(field.take_key("s", "hi"), None);
     }
 
     #[test]
     fn a_retry_key_survives_an_edit_and_an_unchanged_resend() {
         let mut field = Field::default();
         let mut composer = Composer::default();
-        field.restore_failed(&mut composer, "hi", "msg-1");
+        field.restore_failed(&mut composer, "s", "hi", "msg-1");
         field.begin_edit(&mut composer, "held-1".to_string(), None, "queued");
         field.end_edit(&mut composer);
         assert_eq!(
-            (composer.text(), field.take_key("hi")),
+            (composer.text(), field.take_key("s", "hi")),
             ("hi".to_string(), Some("msg-1".to_string()))
         );
+    }
+
+    #[test]
+    fn a_retry_key_stays_with_its_conversation() {
+        let mut field = Field::default();
+        let mut composer = Composer::default();
+        field.restore_failed(&mut composer, "a", "hi", "msg-1");
+        // The person switches to conversation b and sends the same text.
+        assert_eq!(field.take_key("b", "hi"), None);
     }
 
     #[test]

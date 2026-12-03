@@ -1452,8 +1452,6 @@ impl App {
     }
 
     fn send_text(&mut self, text: String) {
-        // The draft of a failed send, sent again unchanged, keeps its key.
-        let key = self.field.take_key(&text);
         let session_id = match &self.current {
             Some(id) => id.clone(),
             None => {
@@ -1475,6 +1473,9 @@ impl App {
                 id
             }
         };
+        // The draft of a failed send to this conversation, sent again
+        // unchanged, keeps its key.
+        let key = self.field.take_key(&session_id, &text);
         // No message reaches a new conversation before its chosen mode: while
         // that is pending it waits here, in order, behind the first one. A
         // recorded choice also holds it while approval-gate is not known to
@@ -2808,7 +2809,7 @@ impl App {
                 {
                     // Sent again unchanged, it reuses this key.
                     self.field
-                        .restore_failed(&mut self.composer, &text, message_id);
+                        .restore_failed(&mut self.composer, &session_id, &text, message_id);
                     self.notify(format!("Send failed: {e}"), Tone::Error);
                 } else {
                     self.remember(text);
