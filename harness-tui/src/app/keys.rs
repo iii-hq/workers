@@ -1046,6 +1046,7 @@ impl App {
             "q" | "q!" | "qa" | "qa!" | "quit" | "exit" | "wq" | "x" => self.should_quit = true,
             "new" | "enew" => self.new_chat(),
             "sessions" | "ls" => self.open_sessions(),
+            "permissions" | "perm" if rest == "off" => self.clear_permission_choice(),
             "permissions" | "perm" => match PERMISSION_MODES.iter().find(|m| **m == rest) {
                 Some(&"full") => {
                     self.popup = Some(Popup::Confirm {

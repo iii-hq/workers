@@ -164,6 +164,15 @@ impl Outbox {
         self.editing = None;
     }
 
+    /// Sessions with messages held.
+    pub(crate) fn sessions(&self) -> Vec<String> {
+        self.held
+            .iter()
+            .filter(|(_, queue)| !queue.is_empty())
+            .map(|(session_id, _)| session_id.clone())
+            .collect()
+    }
+
     pub(crate) fn held(&self, session_id: &str) -> &[Held] {
         self.held.get(session_id).map_or(&[], Vec::as_slice)
     }

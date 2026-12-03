@@ -17,6 +17,38 @@
 
 use std::collections::{HashMap, HashSet};
 
+/// Whether approval-gate runs on the engine, as far as the app knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Gate {
+    /// Discovery has not answered yet.
+    #[default]
+    Pending,
+    Present,
+    /// Not installed, or discovery failed.
+    Absent,
+}
+
+/// What a message to a session does about the session's recorded choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModeGate {
+    /// No recorded choice: it goes out at once.
+    Send,
+    /// The gate runs: the choice is written first and the message waits
+    /// for its confirmation.
+    Write,
+    /// The choice cannot be applied yet (discovery pending) or at all (no
+    /// gate): the message stays held, never sent under another mode.
+    Hold,
+}
+
+pub(crate) fn mode_gate(chosen: bool, gate: Gate) -> ModeGate {
+    match (chosen, gate) {
+        (false, _) => ModeGate::Send,
+        (true, Gate::Present) => ModeGate::Write,
+        (true, _) => ModeGate::Hold,
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct ModeWrites {
     seq: u64,
@@ -186,6 +218,14 @@ impl ModeWrites {
         self.latest.get(session_id) == Some(&seq)
     }
 
+    /// `:perm off`: the session's recorded choice is dropped, so its
+    /// messages no longer wait for a mode.
+    pub(crate) fn clear_choice(&mut self, session_id: &str) {
+        self.chosen.remove(session_id);
+        self.needed.remove(session_id);
+        self.queued.remove(session_id);
+    }
+
     /// The session is gone.
     pub(crate) fn forget(&mut self, session_id: &str) {
         self.latest.remove(session_id);
@@ -202,7 +242,38 @@ impl ModeWrites {
 
 #[cfg(test)]
 mod tests {
-    use super::ModeWrites;
+    use super::{Gate, ModeGate, ModeWrites, mode_gate};
+
+    #[test]
+    fn a_recorded_choice_holds_its_send_until_the_gate_is_known() {
+        let gates = [Gate::Pending, Gate::Present, Gate::Absent];
+        assert_eq!(
+            (
+                gates.map(|gate| mode_gate(true, gate)),
+                gates.map(|gate| mode_gate(false, gate))
+            ),
+            (
+                [ModeGate::Hold, ModeGate::Write, ModeGate::Hold],
+                [ModeGate::Send, ModeGate::Send, ModeGate::Send]
+            )
+        );
+    }
+
+    #[test]
+    fn perm_off_releases_a_session_held_for_a_mode_without_a_gate() {
+        let mut writes = ModeWrites::default();
+        writes.pick("s", "auto");
+        let before = mode_gate(writes.needs_mode("s"), Gate::Absent);
+        writes.clear_choice("s");
+        assert_eq!(
+            (
+                before,
+                mode_gate(writes.needs_mode("s"), Gate::Absent),
+                writes.ready("s")
+            ),
+            (ModeGate::Hold, ModeGate::Send, Some(true))
+        );
+    }
 
     /// What the status line shows after a confirmation, as `App` decides it.
     fn confirm(writes: &ModeWrites, shown: &mut Option<String>, seq: u64, mode: &str) {

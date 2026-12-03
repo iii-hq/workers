@@ -18,7 +18,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
 use self::field::Field;
-use self::modes::ModeWrites;
+use self::modes::{Gate, ModeGate, ModeWrites, mode_gate};
 use self::outbox::{HELD_PREFIX, Held, Outbox};
 use self::sessions::SessionBook;
 use crate::composer::Composer;
@@ -407,7 +407,8 @@ pub struct App {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub agent: String,
-    approval_gate: bool,
+    /// Whether approval-gate runs, once discovery answered.
+    gate: Gate,
 
     pub popup: Option<Popup>,
     pub suggest: Option<Suggest>,
@@ -578,7 +579,7 @@ impl App {
             model: config.model.clone(),
             effort: None,
             agent: config.agent.clone(),
-            approval_gate: false,
+            gate: Gate::Pending,
             popup: None,
             suggest: None,
             ask: None,
@@ -657,7 +658,7 @@ impl App {
 
     /// Whether approval-gate runs on this engine.
     pub fn approval_gate(&self) -> bool {
-        self.approval_gate
+        self.gate == Gate::Present
     }
 
     pub fn current_meta(&self) -> Option<&SessionMeta> {
@@ -908,7 +909,7 @@ impl App {
     }
 
     fn load_settings(&mut self) {
-        if !self.approval_gate {
+        if !self.approval_gate() {
             return;
         }
         let Some(session_id) = self.current.clone() else {
@@ -1028,7 +1029,7 @@ impl App {
 
     /// Shift-Tab: the next approval-gate mode for this conversation.
     pub(crate) fn cycle_permission(&mut self) {
-        if !self.approval_gate {
+        if !self.approval_gate() {
             self.notify("Permission modes need the approval-gate worker", Tone::Warn);
             return;
         }
@@ -1151,7 +1152,7 @@ impl App {
     /// and replayed over the snapshot, so a call created or resolved while
     /// the read runs is neither lost nor brought back.
     fn load_approvals(&mut self) {
-        if !self.approval_gate {
+        if !self.approval_gate() {
             return;
         }
         self.approvals_gen += 1;
@@ -1475,10 +1476,14 @@ impl App {
             }
         };
         // No message reaches a new conversation before its chosen mode: while
-        // that is pending it waits here, in order, behind the first one.
-        if self
-            .outbox
-            .must_hold(&session_id, self.mode_writes.busy(&session_id))
+        // that is pending it waits here, in order, behind the first one. A
+        // recorded choice also holds it while approval-gate is not known to
+        // run (discovery pending, or not installed).
+        let gate = mode_gate(self.mode_writes.needs_mode(&session_id), self.gate);
+        if gate == ModeGate::Hold
+            || self
+                .outbox
+                .must_hold(&session_id, self.mode_writes.busy(&session_id))
         {
             self.outbox.hold(&session_id, text, key);
             // Submitting is the person acting on a stalled queue: try again.
@@ -1486,10 +1491,21 @@ impl App {
             self.drain(&session_id);
             let waiting = self.outbox.held(&session_id).len();
             if waiting > 0 {
-                self.notify(
-                    format!("Held until the permission mode is set ({waiting} waiting · ↑ edits)"),
-                    Tone::Info,
-                );
+                let notice = match (gate, self.gate) {
+                    (ModeGate::Hold, Gate::Pending) => format!(
+                        "Held until approval-gate is found: the chosen mode needs it ({waiting} waiting)"
+                    ),
+                    (ModeGate::Hold, _) => format!(
+                        "approval-gate is not installed; {} cannot be applied ({waiting} held · :perm off sends without it)",
+                        self.mode_writes
+                            .chosen(&session_id)
+                            .unwrap_or("the chosen mode")
+                    ),
+                    _ => format!(
+                        "Held until the permission mode is set ({waiting} waiting · ↑ edits)"
+                    ),
+                };
+                self.notify(notice, Tone::Info);
             }
             return;
         }
@@ -1558,6 +1574,10 @@ impl App {
 
     /// Send the session's next held message when nothing holds it back.
     fn drain(&mut self, session_id: &str) {
+        // A recorded choice that cannot be applied yet keeps them all held.
+        if mode_gate(self.mode_writes.needs_mode(session_id), self.gate) == ModeGate::Hold {
+            return;
+        }
         if let Some(held) = self
             .outbox
             .next(session_id, self.mode_writes.busy(session_id))
@@ -1566,10 +1586,63 @@ impl App {
         }
     }
 
+    /// Approval-gate discovery answered: messages held for a recorded choice
+    /// go out (through the mode write) when the gate runs, and stay held,
+    /// with a notice, when it does not.
+    fn gate_answered(&mut self) {
+        for session_id in self.outbox.sessions() {
+            match mode_gate(self.mode_writes.needs_mode(&session_id), self.gate) {
+                ModeGate::Hold => {
+                    let mode = self
+                        .mode_writes
+                        .chosen(&session_id)
+                        .unwrap_or("the chosen mode")
+                        .to_string();
+                    self.notify(
+                        format!(
+                            "approval-gate is not installed; {mode} cannot be applied (:perm off sends without it)"
+                        ),
+                        Tone::Warn,
+                    );
+                }
+                ModeGate::Write | ModeGate::Send => self.drain(&session_id),
+            }
+        }
+    }
+
+    /// `:perm off`: drop the recorded choice of the conversation shown (or
+    /// of the next one), so messages held for it go out without it.
+    pub(crate) fn clear_permission_choice(&mut self) {
+        self.pending_mode = None;
+        let Some(session_id) = self.current.clone() else {
+            self.permission_mode = None;
+            self.notify("Permission choice cleared", Tone::Info);
+            return;
+        };
+        if !self.mode_writes.needs_mode(&session_id) {
+            self.notify("No permission choice to clear", Tone::Info);
+            return;
+        }
+        self.mode_writes.clear_choice(&session_id);
+        self.notify(
+            "Permission choice cleared: held messages go out under the engine's mode",
+            Tone::Info,
+        );
+        self.outbox.resume(&session_id);
+        self.drain(&session_id);
+    }
+
     /// Hand one message to `harness::send`; the first message of a new
     /// conversation sets its chosen mode first. With `gate`, or when it sets
     /// that mode, later messages of the session wait for its answer.
     fn dispatch(&mut self, session_id: String, text: String, gate: bool, key: Option<String>) {
+        let mode = mode_gate(self.mode_writes.needs_mode(&session_id), self.gate);
+        if mode == ModeGate::Hold {
+            // Never sent under another mode than the one chosen: back to
+            // the head of the held messages.
+            self.outbox.requeue_front(&session_id, text, key);
+            return;
+        }
         let is_current = self.current.as_deref() == Some(session_id.as_str());
         // The agent profile and default model still apply to a conversation
         // whose first message has not gone out.
@@ -1654,7 +1727,7 @@ impl App {
         // under another mode. The write is reserved now, so a choice made
         // meanwhile waits for it; it starts once the skills resolved, with
         // the newest choice by then (see `on_prepared`).
-        let needs_mode = self.approval_gate && self.mode_writes.needs_mode(&session_id);
+        let needs_mode = mode == ModeGate::Write;
         if needs_mode {
             let reserve = !self.mode_writes.busy(&session_id);
             self.mode_writes.need(&session_id, reserve);
@@ -2987,9 +3060,14 @@ impl App {
             Reply::Agents(Ok(agents)) => self.agents = agents,
             Reply::Skills(Ok(skills)) => self.skills = skills,
             Reply::Functions(Ok(functions)) => {
-                self.approval_gate = functions.iter().any(|f| f == "approval::list-pending");
+                self.gate = if functions.iter().any(|f| f == "approval::list-pending") {
+                    Gate::Present
+                } else {
+                    Gate::Absent
+                };
                 self.load_approvals();
                 self.load_settings();
+                self.gate_answered();
             }
             Reply::Approvals { generation, result } => {
                 if generation != self.approvals_gen {
@@ -3108,7 +3186,13 @@ impl App {
             Reply::Models(Err(e)) | Reply::Providers(Err(e)) | Reply::Agents(Err(e)) => {
                 self.notify(e, Tone::Error)
             }
-            Reply::Skills(Err(_)) | Reply::Functions(Err(_)) => {}
+            Reply::Functions(Err(_)) => {
+                // Unknown is treated as absent: a recorded choice keeps its
+                // messages held rather than sending them unguarded.
+                self.gate = Gate::Absent;
+                self.gate_answered();
+            }
+            Reply::Skills(Err(_)) => {}
         }
     }
 
