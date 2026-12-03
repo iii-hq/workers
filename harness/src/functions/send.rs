@@ -2335,6 +2335,7 @@ pub(crate) async fn seed_new(
         transient_resumes: 0,
         ask_step: None,
         ask_seen_step: None,
+        kept_reply: None,
         created_at: now,
         updated_at: now,
     };
@@ -3133,6 +3134,7 @@ mod tests {
             transient_resumes: 0,
             ask_step: None,
             ask_seen_step: None,
+            kept_reply: None,
             created_at: 1,
             updated_at: 1,
         }

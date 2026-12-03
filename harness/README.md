@@ -1073,7 +1073,10 @@ is refused with `The user wrote this description; leave it.`, an empty one
 with `empty`, and the same text is a no-op. A step whose only calls are
 `harness::set-description`, beside reply text, ends the turn on that text
 when every call says `work_remains: false` (a waiting user message still
-goes to the model); otherwise the model is asked again as after any call.
+goes to the model; under a `submit_result` contract the step never ends
+there); otherwise the model is asked again as after any call. If that next
+step ends with no text (or the step cap ends the turn), the earlier reply is
+the turn's result.
 
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? } }`;

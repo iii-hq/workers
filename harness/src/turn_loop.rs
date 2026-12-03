@@ -852,7 +852,8 @@ async fn generate_step(
                 Some(&origin(&record.turn_id)),
             )
             .await;
-        let text = json!(notice);
+        // A reply kept from the last step is the answer the turn reached.
+        let text = json!(record.kept_reply.take().unwrap_or(notice));
         // Readable from the lean `harness::status`: `completed` with no error
         // and an unmet goal looked exactly like success to a live
         // orchestrator polling its children (MOT-4718).
@@ -2172,7 +2173,26 @@ async fn finish_step(
             .map(|call| (call.function_id.as_str(), &call.arguments)),
         crate::description::has_reply_text(&outcome.message.content),
         submit_call.is_some(),
-    );
+    )
+        // Under submit_result the result comes from that call: reply text
+        // beside a description goes on like any call step.
+        && !matches!(
+            strategy,
+            crate::contract::OutputStrategy::SubmitResultJson { .. }
+        );
+    if !dispatch_calls.is_empty() {
+        // A reply beside descriptions that goes on stays the turn's answer
+        // if the next step ends with no text.
+        let describes_beside_reply = !ends_on_reply
+            && matches!(strategy, crate::contract::OutputStrategy::Text)
+            && submit_call.is_none()
+            && crate::description::has_reply_text(&outcome.message.content)
+            && dispatch_calls
+                .iter()
+                .all(|call| call.function_id == crate::description::SET_DESCRIPTION_ID);
+        record.kept_reply =
+            describes_beside_reply.then(|| ContentBlock::join_text(&outcome.message.content));
+    }
 
     if !dispatch_calls.is_empty() {
         crate::session_status::write_phase(deps, &record, "running tools").await;
@@ -2918,6 +2938,8 @@ async fn finish_step(
 
     // No function calls: steering check, then finalise per the contract.
     if has_user_after_watermark(&session, &record).await? || has_queued(deps, &record).await? {
+        // The next step answers the new message, not the kept reply.
+        record.kept_reply = None;
         return advance(deps, &mut record).await;
     }
 
@@ -3276,7 +3298,13 @@ async fn finalize_with_contract(
     strategy: &crate::contract::OutputStrategy,
     message: &AssistantMessage,
 ) -> Result<TurnStepResult, HarnessError> {
-    let text = ContentBlock::join_text(&message.content);
+    let mut text = ContentBlock::join_text(&message.content);
+    // `take` clears the kept reply even when this step has text.
+    if let Some(kept) = record.kept_reply.take()
+        && text.trim().is_empty()
+    {
+        text = kept;
+    }
     match strategy {
         crate::contract::OutputStrategy::Text => {
             complete_validated(deps, session, record, json!(text)).await

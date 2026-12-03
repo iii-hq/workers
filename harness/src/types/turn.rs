@@ -597,6 +597,12 @@ pub struct TurnRecord {
     /// step), also when the step is redelivered after a crash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_seen_step: Option<u64>,
+    /// Under the text contract, the reply text of the last step whose only
+    /// calls were descriptions and that went on to the model. If the step
+    /// after it ends with no text, the turn completes with this reply instead
+    /// of an empty result. Reset by every step with calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_reply: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -775,6 +781,7 @@ pub(crate) mod tests {
             transient_resumes: 0,
             ask_step: None,
             ask_seen_step: None,
+            kept_reply: None,
             created_at: 1,
             updated_at: 1,
         }

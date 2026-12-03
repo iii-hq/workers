@@ -2926,9 +2926,97 @@ async fn a_description_beside_text_with_work_remaining_asks_the_model_again() {
         assert_eq!(result.unwrap().next_step, Some(2), "{flag:?} {turn}");
         assert!(queues_a_step(&calls), "{calls:?}");
         assert!(turn["result"].is_null(), "{turn}");
+        assert_eq!(turn["kept_reply"], "Fixed the login form.", "{turn}");
         let result = description_result(&calls);
         assert_eq!(result["details"], json!({"ok": true}), "{result}");
     }
+}
+
+fn empty_reply() -> Value {
+    json!({"role": "assistant", "stop_reason": "end",
+        "model": "fake", "provider": "fake", "timestamp": 3,
+        "usage": {"input": 10, "output": 0, "cost_usd": 0.1},
+        "content": []})
+}
+
+/// Step 1 of a turn whose last step kept a reply beside a description and
+/// that has read up to the base user message.
+async fn step_one_keeping_a_reply(deps: Deps) -> Result<TurnStepResult, HarnessError> {
+    let cfg = deps.cfg().await;
+    let mut record = crate::state::get_turn(&deps.iii, "s", cfg.session_timeout_ms)
+        .await
+        .unwrap()
+        .unwrap();
+    record.kept_reply = Some("Paris is the capital of France.".into());
+    record.watermark_entry_id = Some("e_user".into());
+    crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+        .await
+        .unwrap();
+    step_one(deps).await
+}
+
+/// After a reply that went on, an empty end completes with that reply: a
+/// sub-agent's parent reads the result, not an empty string.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_empty_end_after_a_reply_beside_a_description_keeps_the_reply() {
+    let (result, _, turn) = generate_keeping(empty_reply()).await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "Paris is the capital of France.", "{turn}");
+}
+
+/// Later text is the answer: the kept reply only fills an empty end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn later_text_replaces_the_kept_reply() {
+    let mut reply = empty_reply();
+    reply["content"] = json!([{"type": "text", "text": "Tests pass."}]);
+    let (result, _, turn) = generate_keeping(reply).await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "Tests pass.", "{turn}");
+}
+
+/// At the step cap the turn ends on the max_turns signal, with the kept
+/// reply as its result instead of the notice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_step_cap_after_a_kept_reply_completes_with_it() {
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(empty_reply()),
+        json!({}),
+        |deps: Deps| async move {
+            let cfg = deps.cfg().await;
+            let mut record = crate::state::get_turn(&deps.iii, "s", cfg.session_timeout_ms)
+                .await
+                .unwrap()
+                .unwrap();
+            record.options.max_turns = 0;
+            crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+                .await
+                .unwrap();
+            step_one_keeping_a_reply(deps).await
+        },
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "Paris is the capital of France.", "{turn}");
+    assert_eq!(turn["stop_reason"], "max_turns", "{turn}");
+}
+
+async fn generate_keeping(
+    reply: Value,
+) -> (
+    Result<TurnStepResult, HarnessError>,
+    Vec<(String, Value)>,
+    Value,
+) {
+    run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(reply),
+        json!({}),
+        step_one_keeping_a_reply,
+    )
+    .await
 }
 
 /// A description alone, with no text, goes on: there is no reply yet.
@@ -3060,7 +3148,7 @@ async fn step_one_under_json(deps: Deps) -> Result<TurnStepResult, HarnessError>
 }
 
 /// Provider-native JSON parses this step's text; under the submit_result
-/// fallback the step gets the same nudge a text-only step gets.
+/// fallback the step goes on like any call step, with no nudge.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_final_reply_with_a_description_follows_the_json_contract() {
     let mut reply = describe_reply(true, Some(false));
@@ -3086,11 +3174,12 @@ async fn a_final_reply_with_a_description_follows_the_json_contract() {
     .await;
     assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
     assert!(turn["result"].is_null(), "{turn}");
+    assert_eq!(turn["validation_retries"], 0, "{turn}");
     assert!(
-        calls
+        !calls
             .iter()
             .any(|(f, data)| f == "session::append" && data["origin"]["validation"] == true),
-        "the submit_result nudge: {calls:?}"
+        "a plain call step, no submit_result nudge: {calls:?}"
     );
 }
 
