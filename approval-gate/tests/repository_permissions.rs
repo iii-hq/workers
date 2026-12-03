@@ -573,10 +573,7 @@ fn agents_cannot_read_a_run_budget_ledger() {
     };
     for id in ["state::get", "state::list"] {
         assert!(
-            matches!(
-                check(id, "harness_budget_ledger"),
-                Decision::Deny { .. }
-            ),
+            matches!(check(id, "harness_budget_ledger"), Decision::Deny { .. }),
             "{id} on the ledger scope should be denied"
         );
         assert!(
