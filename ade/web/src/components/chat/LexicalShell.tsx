@@ -98,6 +98,8 @@ interface LexicalShellProps {
   disabled?: boolean
   /** Put the caret in the editor on mount. Off by default. */
   autoFocus?: boolean
+  /** Offer `/compact` in the `/` menu; false when the chat's harness cannot compact. */
+  slashCompact?: boolean
   /**
    * Take inserts and focus requests from other surfaces (on by default). A
    * second composer on screen, such as a side chat's, turns it off so a pick
@@ -818,6 +820,7 @@ export function LexicalShell({
   menuFrameRef,
   onHistoryNav,
   mentionContext,
+  slashCompact = true,
 }: LexicalShellExtendedProps) {
   /* LexicalComposer reads initialConfig once on mount; lock it behind useMemo
  so the initializer callback identity doesn't trigger a remount on re-render. */
@@ -912,6 +915,7 @@ export function LexicalShell({
         <SlashCommandsPlugin
           menuOpenRef={menuOpenRef}
           frameRef={menuFrameRef}
+          compact={slashCompact}
         />
         <FunctionMentionTransformPlugin />
         <FileMentionTransformPlugin />

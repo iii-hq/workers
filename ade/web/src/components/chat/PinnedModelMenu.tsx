@@ -84,6 +84,8 @@ interface PinnedModelMenuProps {
   onEdit?: () => void
   /** Put the caret in the search on mount (the dropdown does). */
   autoFocusSearch?: boolean
+  /** The effort row; false when the chat's harness takes no effort (chat harnesses D10). */
+  showReasoningEffort?: boolean
 }
 
 /** The favorites in a new order of ids; ids the list does not hold are dropped. */
@@ -225,6 +227,7 @@ export function PinnedModelMenu({
   onAddProvider,
   onEdit,
   autoFocusSearch = true,
+  showReasoningEffort = true,
 }: PinnedModelMenuProps) {
   const ctx = useConversationsCtxOptional()
   const [filter, setFilter] = useState('')
@@ -422,7 +425,7 @@ export function PinnedModelMenu({
     const label = providerLabelOf(id)
     const effort = current ? thinkingLevel : rowEffort
     const effortLabel =
-      effort === undefined
+      effort === undefined || !showReasoningEffort
         ? ''
         : effort === 'default'
           ? 'Default'
@@ -472,7 +475,7 @@ export function PinnedModelMenu({
           className="pt-1.5 first:pt-0"
         >
           {/* The group label: the provider's mark and its own
- name (`Anthropic`, `Claude Code (subscription)`),
+ name (`Anthropic`, `Claude (subscription)`),
  so the same model family under two credentials
  reads as two. */}
           <div className="flex h-8 items-center justify-between gap-3 px-2">
@@ -794,24 +797,26 @@ export function PinnedModelMenu({
         )}
       </div>
 
-      <div className="shrink-0 border-t border-edge px-3 py-2.5">
-        {value && !effortFixed ? (
-          <ReasoningEffortSlider
-            options={efforts}
-            value={thinkingLevel}
-            onChange={onThinkingLevelChange}
-            disabled={disabled || loading}
-            layout="stacked"
-          />
-        ) : (
-          <div className="flex min-h-6 items-baseline justify-between gap-3">
-            <span className="font-medium text-ink">Reasoning effort</span>
-            <span className="text-ink-faint">
-              {value ? 'Fixed for this model' : 'Choose a model to adjust'}
-            </span>
-          </div>
-        )}
-      </div>
+      {showReasoningEffort ? (
+        <div className="shrink-0 border-t border-edge px-3 py-2.5">
+          {value && !effortFixed ? (
+            <ReasoningEffortSlider
+              options={efforts}
+              value={thinkingLevel}
+              onChange={onThinkingLevelChange}
+              disabled={disabled || loading}
+              layout="stacked"
+            />
+          ) : (
+            <div className="flex min-h-6 items-baseline justify-between gap-3">
+              <span className="font-medium text-ink">Reasoning effort</span>
+              <span className="text-ink-faint">
+                {value ? 'Fixed for this model' : 'Choose a model to adjust'}
+              </span>
+            </div>
+          )}
+        </div>
+      ) : null}
 
       <div className="flex h-11 shrink-0 items-center justify-between gap-1 border-t border-edge px-1.5">
         {onEdit ? (

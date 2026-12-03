@@ -248,6 +248,7 @@ async function buildSendRequest(
     model: modelId,
     provider,
     idempotency_key: messageId,
+    ...(opts?.harness ? { harness: opts.harness } : {}),
     session: { metadata: { surface: 'console' } },
     options: {
       functions: functionPolicy,

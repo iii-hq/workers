@@ -63,6 +63,8 @@ describe('chat capabilities (spec §0.2)', () => {
       tmuxCredential: false,
       claudeAccounts: false,
       autocompact: false,
+      harnesses: false,
+      harnessModels: false,
     })
   })
 
@@ -90,6 +92,8 @@ describe('chat capabilities (spec §0.2)', () => {
       tmuxCredential: false,
       claudeAccounts: false,
       autocompact: false,
+      harnesses: false,
+      harnessModels: false,
     })
   })
 
@@ -131,6 +135,25 @@ describe('chat capabilities (spec §0.2)', () => {
       patchMeta: true,
     })
     expect(getChatCapabilities().claudeAccounts).toBe(true)
+  })
+
+  it('turns the harness chip and the harness model list on with their functions (chat harnesses M2)', () => {
+    expect(CAPABILITY_FUNCTIONS.harnesses).toBe('harness::harnesses::list')
+    expect(CAPABILITY_FUNCTIONS.harnessModels).toBe(
+      'harness::harnesses::models',
+    )
+    const caps = (ids: string[]) =>
+      capabilitiesFromCatalog({
+        functions: ids.map((function_id) => ({ function_id })),
+      })
+    expect(caps(['harness::harnesses::list'])).toMatchObject({
+      harnesses: true,
+      harnessModels: false,
+    })
+    expect(
+      caps(['harness::harnesses::list', 'harness::harnesses::models']),
+    ).toMatchObject({ harnesses: true, harnessModels: true })
+    expect(caps([])).toMatchObject({ harnesses: false, harnessModels: false })
   })
 
   it('turns auto-compact on with harness::autocompact::models, read with internal functions (D168)', async () => {

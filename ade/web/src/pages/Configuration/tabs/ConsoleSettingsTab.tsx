@@ -72,6 +72,7 @@ import {
   SettingsSection,
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { HarnessesSection } from './HarnessesSection'
 
 // Provider credentials + settings live in the llm-router configuration entry.
 const HARNESS_CONFIG_HASH = hashForWorkersConfiguration('llm-router')
@@ -390,6 +391,8 @@ export function ConsoleSettingsTab({
           />
         </SettingsList>
       </SettingsSection>
+
+      <HarnessesSection onClose={onClose} />
 
       <SettingsSection
         id={GENERAL_ANCHOR.chat}

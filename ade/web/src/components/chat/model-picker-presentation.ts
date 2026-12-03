@@ -93,7 +93,7 @@ export interface ProviderPresentation {
 
 /**
  * Who serves the selected model, for the composer's trigger: the provider
- * worker's own name (`Anthropic` vs `Claude Code (subscription)`) and its
+ * worker's own name (`Anthropic` vs `Claude (subscription)`) and its
  * mark, so two providers of the same model family tell apart at a glance.
  */
 export function providerPresentationFor(

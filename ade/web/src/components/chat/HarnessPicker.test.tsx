@@ -1,0 +1,137 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { parseHarnessCatalog } from '@/lib/harnesses'
+import { openGeneralSettingsRow } from '@/pages/Configuration/lib/reveal-general-row'
+import { HarnessPicker, type HarnessPickerProps } from './HarnessPicker'
+
+vi.mock('@/pages/Configuration/lib/reveal-general-row', () => ({
+  openGeneralSettingsRow: vi.fn(),
+}))
+vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+
+/** iii and a fake harness in each of the four states (part 1's check). */
+const catalog = parseHarnessCatalog({
+  default: 'iii',
+  harnesses: [
+    {
+      id: 'iii',
+      name: 'iii',
+      description: 'Built in: any model, this engine’s functions, profiles',
+      worker: 'harness',
+      state: 'ready',
+      capabilities: { model: true },
+    },
+    { id: 'alpha', name: 'Fake alpha', worker: 'fake-alpha', state: 'ready' },
+    {
+      id: 'beta',
+      name: 'Fake beta',
+      worker: 'fake-beta',
+      state: 'sign_in',
+      detail: 'Run beta login on this computer',
+    },
+    { id: 'gamma', name: 'Fake gamma', state: 'install' },
+    { id: 'delta', name: 'Fake delta', state: 'soon' },
+  ],
+})
+
+let root: Root | undefined
+afterEach(async () => {
+  await act(async () => root?.unmount())
+  document.body.replaceChildren()
+  vi.clearAllMocks()
+})
+
+async function mount(props: Partial<HarnessPickerProps> = {}) {
+  const onChange = vi.fn()
+  const onOpen = vi.fn()
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  await act(async () =>
+    root?.render(
+      <HarnessPicker
+        catalog={catalog}
+        value="iii"
+        locked={false}
+        onChange={onChange}
+        onOpen={onOpen}
+        {...props}
+      />,
+    ),
+  )
+  const trigger = document.querySelector<HTMLButtonElement>(
+    '[aria-label^="Harness:"]',
+  )
+  await act(async () => trigger?.click())
+  return { onChange, onOpen, trigger }
+}
+
+const row = (id: string) =>
+  document.querySelector<HTMLButtonElement>(`[data-harness-row="${id}"]`)
+
+describe('the Harness chip (chat harnesses M2)', () => {
+  it('names the chat’s harness, and reads the catalogue again when it opens', async () => {
+    const { trigger, onOpen } = await mount()
+    expect(trigger?.getAttribute('aria-label')).toBe('Harness: iii')
+    expect(trigger?.textContent).toContain('iii')
+    expect(onOpen).toHaveBeenCalledTimes(1)
+    expect(document.body.textContent).toContain(
+      'Runs the agent loop, its tools and its sign-in. Fixed after the first message.',
+    )
+  })
+
+  it('lists every harness with its state; only a ready one can be picked', async () => {
+    await mount()
+    const rows = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[data-harness-row]'),
+    )
+    expect(
+      rows.map((r) => [
+        r.dataset.harnessRow,
+        r.dataset.harnessState,
+        r.disabled,
+      ]),
+    ).toEqual([
+      ['iii', 'ready', false],
+      ['alpha', 'ready', false],
+      ['beta', 'sign_in', true],
+      ['gamma', 'install', true],
+      ['delta', 'soon', true],
+    ])
+    expect(row('iii')?.textContent).toContain('Default')
+    expect(row('iii')?.getAttribute('aria-pressed')).toBe('true')
+    expect(row('alpha')?.textContent).toContain('Ready')
+    expect(row('beta')?.textContent).toContain('Sign in')
+    expect(row('beta')?.textContent).toContain(
+      'Run beta login on this computer',
+    )
+    expect(row('gamma')?.textContent).toContain('Install')
+    expect(row('delta')?.textContent).toContain('Soon')
+  })
+
+  it('picks a ready harness', async () => {
+    const { onChange } = await mount()
+    await act(async () => row('alpha')?.click())
+    expect(onChange).toHaveBeenCalledWith('alpha')
+  })
+
+  it('is fixed after the first message (D5)', async () => {
+    const { onChange } = await mount({ locked: true })
+    expect(document.body.textContent).toContain('Fixed for this chat')
+    expect(row('alpha')?.disabled).toBe(true)
+    await act(async () => row('alpha')?.click())
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('opens Settings › Harnesses from Manage harnesses', async () => {
+    await mount()
+    const manage = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Manage harnesses'),
+    )
+    expect(manage?.textContent).toContain('Default for new chats: iii')
+    await act(async () => manage?.click())
+    expect(openGeneralSettingsRow).toHaveBeenCalledWith([
+      'settings-general-harnesses',
+    ])
+  })
+})

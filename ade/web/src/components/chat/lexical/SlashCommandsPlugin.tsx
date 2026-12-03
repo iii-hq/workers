@@ -20,6 +20,7 @@ import { createPortal } from 'react-dom'
 import { listSkills } from '@/lib/backend/directory-prompts'
 import { getIiiClient } from '@/lib/iii-client'
 import {
+  COMPACT_COMMAND,
   fuzzyFilterSlash,
   mergeSlashEntries,
   type SlashCommand,
@@ -44,6 +45,8 @@ interface SlashCommandsPluginProps {
   menuOpenRef?: React.RefObject<boolean>
   /** The composer card the menu aligns to. */
   frameRef?: RefObject<HTMLElement | null>
+  /** Offer `/compact`; false when the chat's harness cannot compact (chat harnesses D10). */
+  compact?: boolean
 }
 
 /* `/` after a start-of-line, whitespace or `(` — the same boundary as `@`
@@ -66,6 +69,7 @@ export function slashTriggerFn(text: string, _editor: LexicalEditor) {
 export function SlashCommandsPlugin({
   menuOpenRef,
   frameRef,
+  compact = true,
 }: SlashCommandsPluginProps = {}) {
   const [query, setQuery] = useState<string | null>(null)
 
@@ -95,10 +99,13 @@ export function SlashCommandsPlugin({
 
   const options = useMemo(
     () =>
-      fuzzyFilterSlash(query ?? '', mergeSlashEntries(dynamic ?? [])).map(
-        (entry) => new SlashCommandOption(entry),
-      ),
-    [query, dynamic],
+      fuzzyFilterSlash(
+        query ?? '',
+        mergeSlashEntries(dynamic ?? []).filter(
+          (entry) => compact || entry.command !== COMPACT_COMMAND,
+        ),
+      ).map((entry) => new SlashCommandOption(entry)),
+    [query, dynamic, compact],
   )
 
   /* The trigger fires on any `/slug`, so the typeahead counts as open on
