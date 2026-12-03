@@ -544,6 +544,17 @@
       "provider": {
         "type": "string"
       },
+      "retried_usage": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Usage"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "As on `ChatResponse`: what the retried attempts reported, summed."
+      },
       "usage": {
         "anyOf": [
           {

@@ -40,7 +40,7 @@ const res = await iii.call({
   },
   timeoutMs: 1_520_000, // outer timeout ≥ the router's 1500s stream budget
 });
-// res: { ok, provider, model, stop_reason, usage }
+// res: { ok, provider, model, stop_reason, usage, retried_usage? }
 ```
 
 The streaming contract: every stream ends with exactly one terminal frame
@@ -54,7 +54,10 @@ to keep the router's configured retry behavior, or pass `0` when the caller
 must authorize and budget each attempt itself. A caller can only reduce the
 configured limit: the effective ceiling is the smaller of the two, fixed
 for the turn. This bounds router dispatches; it does not change a provider's
-own retry policy or make missing usage a billable cost of zero. If a caller
+own retry policy or make missing usage a billable cost of zero. `usage` is the
+final attempt's alone; when the router retried an attempt that reported usage,
+the response also carries `retried_usage`, the sum over those attempts, so a
+caller that budgets adds the two. If a caller
 may need to abort, it must send its own unique `request_id` with the original
 request: an omitted id is generated internally and is not returned in the
 response. Caller timeouts still require explicit `router::abort` with that

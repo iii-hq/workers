@@ -243,12 +243,24 @@ fn try_acquire_provider_call_slot(
     }
 }
 
-/// A retried attempt reaches the caller as nothing, and its usage is dropped.
+/// A retried attempt reaches the caller as nothing but the usage it reported
+/// (`retried_usage` on the response).
 /// Only a bare rate-limit refusal is known to have spent nothing: before any
 /// other retry the router pings the caller, which a budgeting caller (the
 /// harness) reads as "the provider may have taken the request".
 fn retried_attempt_may_have_spent(error: &crate::types::messages::AssistantMessage) -> bool {
-    error.error_kind != Some(ErrorKind::RateLimited) || error.usage.is_some()
+    error.error_kind != Some(ErrorKind::RateLimited) || reported_usage(error).is_some()
+}
+
+/// The usage an error terminal reports. An empty one reports nothing: the
+/// Anthropic and Claude Code providers put `usage: {}` on every refusal.
+fn reported_usage(
+    error: &crate::types::messages::AssistantMessage,
+) -> Option<&crate::types::events::Usage> {
+    error
+        .usage
+        .as_ref()
+        .filter(|usage| **usage != crate::types::events::Usage::default())
 }
 
 fn pre_stream_error_kind(code: RouterCode) -> ErrorKind {
@@ -464,6 +476,7 @@ fn provider_call_saturated_response(
             message,
             Some(detail),
         )),
+        retried_usage: None,
     }
 }
 
@@ -661,7 +674,8 @@ impl ChatPipeline {
                     .into(),
             ));
         };
-        let result = self
+        let mut retried_usage = None;
+        let mut result = self
             .attempts(
                 &call,
                 &provider,
@@ -672,8 +686,12 @@ impl ChatPipeline {
                 &entry_handle,
                 &request_id,
                 sink,
+                &mut retried_usage,
             )
             .await;
+        if let Ok(resp) = &mut result {
+            resp.retried_usage = retried_usage;
+        }
         // Stamp token usage + cost onto the active `execute router::chat`
         // span. Every terminal outcome of the attempt loop funnels into the
         // ChatResponse, which carries the cost-filled usage.
@@ -701,6 +719,7 @@ impl ChatPipeline {
         inflight: &super::inflight::InflightEntry,
         request_id: &str,
         sink: Arc<dyn FrameSink>,
+        retried_usage: &mut Option<crate::types::events::Usage>,
     ) -> Result<ChatResponse, Error> {
         let pricing = model_meta.and_then(|m| m.pricing.clone());
         let mut last_partial = None;
@@ -721,6 +740,7 @@ impl ChatPipeline {
             stop_reason: Some(stop),
             usage,
             error: Some(error_shape(code, kind, message, detail)),
+            retried_usage: None,
         };
 
         // Both ceilings belong to this call. The settings snapshot was taken
@@ -894,6 +914,7 @@ impl ChatPipeline {
                         stop_reason: Some(message.stop_reason),
                         usage: message.usage,
                         error: None,
+                        retried_usage: None,
                     });
                 }
                 RelayResult::ErrorFrame {
@@ -911,6 +932,9 @@ impl ChatPipeline {
                         && attempt < max_attempts
                         && !inflight.aborted.load(Ordering::SeqCst);
                     if can_retry {
+                        if let Some(usage) = reported_usage(error) {
+                            retried_usage.get_or_insert_default().add(usage);
+                        }
                         if retried_attempt_may_have_spent(error) {
                             send_frame(&AssistantMessageEvent::Ping);
                         }
@@ -935,6 +959,7 @@ impl ChatPipeline {
                         stop_reason: Some(StopReason::Error),
                         error: Some(provider_error_shape(&error, provider, &call.model)),
                         usage: error.usage,
+                        retried_usage: None,
                     });
                 }
                 RelayResult::Aborted { partial, usage, .. } => {
@@ -951,6 +976,7 @@ impl ChatPipeline {
                         stop_reason: Some(StopReason::Aborted),
                         usage: None,
                         error: None,
+                        retried_usage: None,
                     });
                 }
                 RelayResult::NoTerminal {
@@ -1102,6 +1128,7 @@ impl ChatPipeline {
             stop_reason: Some(StopReason::Aborted),
             usage: message.usage,
             error: None,
+            retried_usage: None,
         })
     }
 }
@@ -1443,8 +1470,14 @@ mod tests {
             Some(ErrorKind::Transient),
             None
         )));
+        // Anthropic's refusals carry an empty usage: it reports nothing.
         let mut spent = provider_error(Some(ErrorKind::RateLimited), None);
         spent.usage = Some(crate::types::events::Usage::default());
+        assert!(!retried_attempt_may_have_spent(&spent));
+        spent.usage = Some(crate::types::events::Usage {
+            input: Some(1),
+            ..Default::default()
+        });
         assert!(retried_attempt_may_have_spent(&spent));
     }
 

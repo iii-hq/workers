@@ -229,16 +229,17 @@ async fn rate_limited_provider(
     id: &str,
     error_details: Option<Value>,
 ) -> (IIIClient, Arc<AtomicU64>) {
-    error_provider(url, id, &["rate_limited"], error_details).await
+    error_provider(url, id, &["rate_limited"], error_details, None).await
 }
 
 /// Dispatch `n` answers a pre-content error terminal of `kinds[n]` (the last
-/// kind once they run out), with `error_details` when given.
+/// kind once they run out), with `error_details` and `usage` when given.
 async fn error_provider(
     url: &str,
     id: &str,
     kinds: &'static [&'static str],
     error_details: Option<Value>,
+    usage: Option<Value>,
 ) -> (IIIClient, Arc<AtomicU64>) {
     let provider = register_worker(url, test_init_options());
     let calls = Arc::new(AtomicU64::new(0));
@@ -247,8 +248,12 @@ async fn error_provider(
     provider.register_function(
         format!("provider::{id}::stream"),
         RegisterFunction::new_async(move |input: Value| {
-            let (calls, details, provider_id) =
-                (observed.clone(), error_details.clone(), provider_id.clone());
+            let (calls, details, usage, provider_id) = (
+                observed.clone(),
+                error_details.clone(),
+                usage.clone(),
+                provider_id.clone(),
+            );
             async move {
                 let attempt = calls.fetch_add(1, Ordering::SeqCst) as usize;
                 let kind = kinds[attempt.min(kinds.len() - 1)];
@@ -264,6 +269,9 @@ async fn error_provider(
                 });
                 if let Some(details) = details {
                     error["error_details"] = details;
+                }
+                if let Some(usage) = usage {
+                    error["usage"] = usage;
                 }
                 writer
                     .send_text(&json!({ "type": "error", "error": error }).to_string())
@@ -411,6 +419,7 @@ async fn a_retried_transient_attempt_pings_the_caller_before_the_refusal() {
         "flaky-fixture",
         &["transient", "auth_expired"],
         None,
+        None,
     )
     .await;
     let consumer = register_worker(&engine.url, test_init_options());
@@ -424,8 +433,57 @@ async fn a_retried_transient_attempt_pings_the_caller_before_the_refusal() {
     assert_eq!(response["error"]["kind"], "auth_expired", "{response}");
     assert_eq!(types, ["ping", "error"], "{types:?}");
     assert_eq!(terminals[0]["error"]["error_kind"], "auth_expired");
+    assert!(response.get("retried_usage").is_none(), "{response}");
 
     consumer.shutdown();
+    provider.shutdown();
+    router.shutdown();
+}
+
+/// Prevents: the usage a retried attempt reported being dropped, so a
+/// budgeting caller (the harness) charges the final attempt alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_usage_of_retried_attempts_reaches_the_caller_apart_from_the_final_one() {
+    let engine = engine_or_skip!();
+    let router = start_router(&engine.url, 2).await;
+    let (provider, calls) = error_provider(
+        &engine.url,
+        "spent-fixture",
+        &["transient", "transient", "auth_expired"],
+        None,
+        Some(json!({ "input": 7, "output": 3 })),
+    )
+    .await;
+    let consumer = register_worker(&engine.url, test_init_options());
+
+    let (response, terminals, _) = streamed_turn(&consumer, "spent-fixture-model").await;
+    assert_eq!(calls.load(Ordering::SeqCst), 3, "two retried, one final");
+    // The final attempt's usage stays its own: the caller sizes the context by it.
+    assert_eq!(response["usage"]["input"], 7, "{response}");
+    assert_eq!(terminals[0]["error"]["usage"]["input"], 7, "{terminals:?}");
+    assert_eq!(response["retried_usage"]["input"], 14, "{response}");
+    assert_eq!(response["retried_usage"]["output"], 6, "{response}");
+
+    // The fixture is past its retried attempts: `complete` gets its own.
+    let (completing, _) = error_provider(
+        &engine.url,
+        "spent-complete-fixture",
+        &["transient", "auth_expired"],
+        None,
+        Some(json!({ "input": 7, "output": 3 })),
+    )
+    .await;
+    let completed = call(
+        &consumer,
+        "router::complete",
+        json!({ "model": "spent-complete-fixture-model", "messages": [] }),
+    )
+    .await;
+    assert_eq!(completed["usage"]["input"], 7, "{completed}");
+    assert_eq!(completed["retried_usage"]["input"], 7, "{completed}");
+
+    consumer.shutdown();
+    completing.shutdown();
     provider.shutdown();
     router.shutdown();
 }

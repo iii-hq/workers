@@ -205,17 +205,26 @@ pub struct ChatOutcome {
     /// A frame other than the terminal one arrived (a keepalive ping
     /// included): the provider took the request and may have spent tokens.
     pub streamed: bool,
+    /// What the attempts the router retried reported: spent on this send,
+    /// but not part of the message's usage.
+    pub retried_usage: Option<crate::types::event::Usage>,
 }
 
 impl ChatOutcome {
     /// The provider refused the request before it took it: a sign-in, rate
-    /// or context-size refusal that came alone, with no output and no usage.
-    /// It spent nothing, so it releases its budget reservation instead of
-    /// charging it.
+    /// or context-size refusal that came alone, with no output and no usage
+    /// (the empty `usage: {}` of an Anthropic or Claude Code refusal reports
+    /// none). It spent nothing, so it releases its budget reservation instead
+    /// of charging it.
     pub fn refused_before_generation(&self) -> bool {
         !self.ok
             && !self.streamed
-            && self.message.usage.is_none()
+            && self.retried_usage.is_none()
+            && self
+                .message
+                .usage
+                .as_ref()
+                .is_none_or(|usage| *usage == crate::types::event::Usage::default())
             && self.message.content.is_empty()
             && matches!(
                 self.error.as_ref().and_then(|error| error.kind),
@@ -282,6 +291,15 @@ fn dispatch_chat_error(error: &iii_sdk::errors::Error) -> ChatError {
             error_details: None,
         },
     }
+}
+
+/// The usage of the attempts the router retried, from the `router::chat`
+/// response.
+fn retried_usage(
+    response: &Result<Value, iii_sdk::errors::Error>,
+) -> Option<crate::types::event::Usage> {
+    let usage = response.as_ref().ok()?.get("retried_usage")?;
+    serde_json::from_value(usage.clone()).ok()
 }
 
 /// What one stream ended with, from its final message (when it sent one),
@@ -697,6 +715,7 @@ impl RouterClient {
                             message,
                             error: None,
                             streamed,
+                            retried_usage: None,
                         });
                     }
                     r = &mut chat_call => {
@@ -798,6 +817,7 @@ impl RouterClient {
             message,
             error,
             streamed,
+            retried_usage: retried_usage(&response),
         })
     }
 
@@ -1721,6 +1741,7 @@ mod error_contract_tests {
                 message,
                 error,
                 streamed,
+                retried_usage: None,
             }
         };
         let none = |_: &mut AssistantMessage| {};
@@ -1745,9 +1766,22 @@ mod error_contract_tests {
                 "{kind:?}"
             );
         }
-        let with_usage =
-            |m: &mut AssistantMessage| m.usage = Some(crate::types::event::Usage::default());
+        // Anthropic and Claude Code put an empty usage on every refusal.
+        let empty_usage =
+            |m: &mut AssistantMessage| m.usage = serde_json::from_value(json!({})).unwrap();
+        assert!(outcome(ErrorKind::AuthExpired, false, &empty_usage).refused_before_generation());
+        let with_usage = |m: &mut AssistantMessage| {
+            m.usage = Some(crate::types::event::Usage {
+                input: Some(1),
+                ..Default::default()
+            })
+        };
         assert!(!outcome(ErrorKind::AuthExpired, false, &with_usage).refused_before_generation());
+        // An attempt the router retried reported usage: the send spent it.
+        let mut retried = outcome(ErrorKind::AuthExpired, false, &none);
+        retried.retried_usage = retried_usage(&Ok(json!({ "retried_usage": { "input": 7 } })));
+        assert_eq!(retried.retried_usage.as_ref().unwrap().input, Some(7));
+        assert!(!retried.refused_before_generation());
         let with_text = |m: &mut AssistantMessage| {
             m.content = vec![crate::types::content::ContentBlock::Text {
                 text: "partial".into(),

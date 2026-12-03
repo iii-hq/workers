@@ -680,7 +680,9 @@ rate or usage limit the provider reports as one, a context too large): the
 provider never took the request. Any other kind is charged, such as Codex's
 subscription cap, which arrives as `permanent`. The router pings the caller
 before it retries an attempt that may have reached the provider, so a
-refusal after such a retry is charged like a transport failure.
+refusal after such a retry is charged like a transport failure. The usage a
+retried attempt reported (`retried_usage` on the router's response) is
+charged on top of the send's own.
 A deployment whose workflow worker runs under
 another name than `workflow` cannot join ledgers.
 

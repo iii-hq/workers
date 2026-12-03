@@ -514,27 +514,69 @@ pub async fn release(deps: &Deps, reservation: &BudgetReservation) -> Result<(),
 
 /// Replace a worst-case reservation with actual provider usage. Missing or
 /// partial usage consumes the full reservation so a provider cannot silently
-/// bypass the hard limit.
+/// bypass the hard limit. `retried` is what the attempts the router retried
+/// reported, charged on top.
 pub async fn reconcile(
     deps: &Deps,
     reservation: &BudgetReservation,
     usage: Option<&Usage>,
+    retried: Option<&Usage>,
 ) -> Result<(), HarnessError> {
-    let actual_tokens = usage
+    let (actual_tokens, actual_cost_microusd) = charge(reservation, usage, retried);
+    settle(deps, reservation, |state| {
+        state.reconcile(reservation, actual_tokens, actual_cost_microusd)
+    })
+    .await
+}
+
+/// Settle a send's reservation by how the send ended: a refusal that spent
+/// nothing releases it, anything else is charged.
+pub async fn settle_send(
+    deps: &Deps,
+    reservation: &BudgetReservation,
+    outcome: &crate::clients::router::ChatOutcome,
+) -> Result<(), HarnessError> {
+    if outcome.refused_before_generation() {
+        return release(deps, reservation).await;
+    }
+    reconcile(
+        deps,
+        reservation,
+        outcome.message.usage.as_ref(),
+        outcome.retried_usage.as_ref(),
+    )
+    .await
+}
+
+/// The tokens and cost a settled send is charged.
+fn charge(
+    reservation: &BudgetReservation,
+    usage: Option<&Usage>,
+    retried: Option<&Usage>,
+) -> (u64, u64) {
+    let cost = |usage: Option<&Usage>| {
+        usage
+            .and_then(|usage| usage.cost_usd)
+            .and_then(|cost| observed_cost_microusd(cost).ok())
+    };
+    let tokens = usage
         .and_then(|usage| match (usage.input, usage.output) {
             (Some(input), Some(output)) => Some(input.saturating_add(output)),
             _ => None,
         })
         .unwrap_or(reservation.reserved_tokens);
-    let actual_cost_microusd = usage
-        .and_then(|usage| usage.cost_usd)
-        .and_then(|cost| observed_cost_microusd(cost).ok())
-        .unwrap_or(reservation.reserved_cost_microusd);
-
-    settle(deps, reservation, |state| {
-        state.reconcile(reservation, actual_tokens, actual_cost_microusd)
-    })
-    .await
+    let retried_tokens = retried.map_or(0, |usage| {
+        usage
+            .input
+            .unwrap_or(0)
+            .saturating_add(usage.output.unwrap_or(0))
+    });
+    (
+        tokens.saturating_add(retried_tokens),
+        cost(usage)
+            .unwrap_or(reservation.reserved_cost_microusd)
+            .saturating_add(cost(retried).unwrap_or(0)),
+    )
 }
 
 /// Apply `change` once to every ledger the reservation holds: one that fails
@@ -809,6 +851,32 @@ mod tests {
         assert_eq!(ledger.used_tokens, 25);
         assert_eq!(ledger.used_cost_microusd, 300);
         assert!(ledger.reserve(75, 700).is_ok());
+    }
+
+    /// Prevents: a send charging its final attempt alone when the router
+    /// retried one that reported usage.
+    #[test]
+    fn the_usage_of_a_retried_attempt_is_charged_on_top() {
+        let reservation = BudgetReservation {
+            held: Vec::new(),
+            reserved_tokens: 60,
+            reserved_cost_microusd: 700_000,
+        };
+        let usage = |input, output, cost_usd| Usage {
+            input,
+            output,
+            cost_usd,
+            ..Usage::default()
+        };
+        let done = usage(Some(20), Some(5), Some(0.5));
+        let retried = usage(Some(20), None, Some(0.25));
+        assert_eq!(charge(&reservation, Some(&done), None), (25, 500_000));
+        assert_eq!(
+            charge(&reservation, Some(&done), Some(&retried)),
+            (45, 750_000)
+        );
+        // A final attempt with no usage still costs the whole reservation.
+        assert_eq!(charge(&reservation, None, Some(&retried)), (80, 950_000));
     }
 
     #[test]
