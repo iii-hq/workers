@@ -3624,7 +3624,7 @@ describe('the check as a place of its own', () => {
     return { ...s, agent: null, check: { ...s.check!, problems: ps } } as Status
   }
 
-  it('names itself Check, says the verdict under it, and keeps the way it ran as one line of steps', async () => {
+  it('names itself Check, says the verdict under it, and keeps the way it ran as a card of steps', async () => {
     await stage(B('deploy-passed'))
     expect(el.querySelector('.iii-cloud-cs-head h2')?.textContent).toBe('Check')
     expect(title()).toMatch(PASSED)
@@ -3635,8 +3635,8 @@ describe('the check as a place of its own', () => {
       'Deploy to dev',
     ])
     expect(steps.map((b) => b.querySelector('.iii-cloud-pipe-time')?.textContent)).toEqual([
-      '3.0s',
-      '41.0s',
+      'done · 3.0s',
+      'passed · 41.0s',
       'waits for you',
     ])
     // Its cards, in order: what it found, what it checked, the secrets and variables.

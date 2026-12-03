@@ -1,4 +1,5 @@
-// The head of the Check place: its name, the verdict under it, the pipeline as one quiet line, and the way on at the end.
+// The head of the Check place: its name, the verdict under it and the way on at the end (canvas Ov9), then the pipeline
+// as a card of its own.
 import { Fragment, type ReactNode } from 'react'
 import { type Mark, MarkIcon } from './marks'
 import { PlaceTitle } from './parts'
@@ -17,13 +18,19 @@ export type PipeStep = {
   onPick: () => void
 }
 
-/** The way a check ran, as one quiet line: done steps ticked, the next one an empty ring. Each step opens its detail. */
+/** The way a check ran, as a card (Ov9): done steps ticked and joined in green, the next one an empty ring. Each step opens its detail. */
 export function PipeLine({ steps, busy }: { steps: PipeStep[]; busy?: boolean }) {
   return (
     <ol className="iii-cloud-pipe" aria-label="Stages, in the order they run" aria-busy={busy || undefined}>
       {steps.map((st, n) => (
         <Fragment key={st.id}>
-          {n > 0 ? <li className="iii-cloud-pipe-rule" aria-hidden="true" /> : null}
+          {n > 0 ? (
+            <li
+              className="iii-cloud-pipe-rule"
+              data-done={steps[n - 1].mark === 'ok' || undefined}
+              aria-hidden="true"
+            />
+          ) : null}
           <li>
             <button
               type="button"
@@ -33,9 +40,11 @@ export function PipeLine({ steps, busy }: { steps: PipeStep[]; busy?: boolean })
               data-linked={st.linked || undefined}
               onClick={st.onPick}
             >
-              <MarkIcon mark={st.mark} size="sm" ring decorative />
-              <span className="iii-cloud-pipe-name">{st.name}</span>
-              {st.text ? <span className="iii-cloud-pipe-time">{st.text}</span> : null}
+              <MarkIcon mark={st.mark} ring decorative />
+              <span className="iii-cloud-pipe-text">
+                <span className="iii-cloud-pipe-name">{st.name}</span>
+                {st.text ? <span className="iii-cloud-pipe-time">{st.text}</span> : null}
+              </span>
               {st.detail ? <span className="iii-cloud-sr">{`: ${st.detail}`}</span> : null}
             </button>
           </li>
@@ -62,24 +71,22 @@ export function CheckHead({
   actions?: ReactNode
 }) {
   return (
-    <PlaceTitle
-      title="Check"
-      className="iii-cloud-placetitle iii-cloud-cs-head"
-      lineClass="iii-cloud-cs-verdict"
-      line={
-        <>
-          <span>{verdict}</span>
-          {chip}
-        </>
-      }
-      below={
-        <>
-          {pipe}
-          {lines}
-        </>
-      }
-    >
-      {actions}
-    </PlaceTitle>
+    <>
+      <PlaceTitle
+        title="Check"
+        className="iii-cloud-placetitle iii-cloud-cs-head"
+        lineClass="iii-cloud-cs-verdict"
+        line={
+          <>
+            <span>{verdict}</span>
+            {chip}
+          </>
+        }
+        below={lines}
+      >
+        {actions}
+      </PlaceTitle>
+      {pipe}
+    </>
   )
 }

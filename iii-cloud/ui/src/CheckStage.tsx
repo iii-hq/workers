@@ -2698,14 +2698,14 @@ export function CheckStage(props: CheckStageProps) {
     )
   ) : null
 
-  // The way it ran, as one quiet line: each step opens in the pane beside the findings.
-  const quietTime = (t: string) => t.replace(/^(?:done|passed) · /, '')
+  // The way it ran, as a card under the head: each step opens in the pane beside the findings.
   const pipe = [
     ...cards.map((k) => ({
       id: k.id,
       name: k.name,
       mark: k.mark,
-      text: quietTime(k.state),
+      // A plan that found problems did not "pass": its time alone, beside the red mark.
+      text: k.mark === 'ok' ? k.state : k.state.replace(/^done · /, ''),
       detail: `${k.sub}${k.state ? ` · ${k.state}` : ''}`,
       on: sel === `stage:${k.id}`,
       linked: selRow?.stage === k.id,
@@ -2773,7 +2773,7 @@ export function CheckStage(props: CheckStageProps) {
         lines={
           <>
             {sub}
-            {note ? <p className="iii-cloud-cs-sub iii-cloud-cs-reason">{note}</p> : null}
+            {note && !narrow ? <p className="iii-cloud-cs-sub iii-cloud-cs-reason">{note}</p> : null}
           </>
         }
         actions={narrow ? null : action}
