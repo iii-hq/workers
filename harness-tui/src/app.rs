@@ -310,8 +310,14 @@ pub struct App {
     /// A mode chosen before the session existed, applied once it does.
     pending_mode: Option<String>,
     /// `pending_mode` bound to the conversation the next send creates: set
-    /// once `harness::send` for that session succeeds, and never on another.
+    /// with `approval::set-mode` before that conversation's first message,
+    /// kept until a set-mode confirms it, and never applied to another.
     mode_for: Option<(String, String)>,
+    /// Bumped by every `harness::status` read; older answers drop.
+    status_gen: u64,
+    /// Bumped by every settings read and every confirmed mode write: a
+    /// read answered after a newer one, or after a write, drops.
+    settings_gen: u64,
     pub observer_count: usize,
     /// The queued message the composer is rewriting.
     pub editing_queued: Option<String>,
@@ -369,6 +375,10 @@ pub struct App {
     /// The message draft set aside while the composer holds a free-text
     /// answer to a question.
     ask_draft: Option<String>,
+    /// When to fetch the entries of a pending ask again after a failed
+    /// range read, and how many tries in a row failed (for the backoff).
+    ask_retry_at: Option<Instant>,
+    ask_retry_attempts: u32,
     pub approvals: Vec<Approval>,
     /// Bumped by every `approval::list-pending` read; older answers drop.
     approvals_gen: u64,
@@ -412,6 +422,12 @@ fn list_of<T: DeserializeOwned>(value: &Value, keys: &[&str]) -> Vec<T> {
         .unwrap_or_default()
 }
 
+/// How long to wait before the next try after `failures` failed range
+/// reads in a row: 2, 4, 8, 16 s, then 30 s.
+fn ask_retry_delay(failures: u32) -> Duration {
+    Duration::from_secs((2u64 << failures.min(4)).min(30))
+}
+
 fn err(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
@@ -442,6 +458,8 @@ impl App {
             permission_mode: None,
             pending_mode: None,
             mode_for: None,
+            status_gen: 0,
+            settings_gen: 0,
             observer_count: 0,
             editing_queued: None,
             approval_sel: 0,
@@ -483,6 +501,8 @@ impl App {
             ask: None,
             dismissed_asks: HashSet::new(),
             ask_draft: None,
+            ask_retry_at: None,
+            ask_retry_attempts: 0,
             approvals: Vec::new(),
             approvals_gen: 0,
             approval_log: None,
@@ -718,10 +738,13 @@ impl App {
         });
     }
 
-    fn load_status(&self) {
+    fn load_status(&mut self) {
         let Some(session_id) = self.current.clone() else {
             return;
         };
+        // Reads can answer out of order: only the latest one applies.
+        self.status_gen += 1;
+        let generation = self.status_gen;
         let engine = self.engine.clone();
         self.spawn(async move {
             let result = engine
@@ -732,7 +755,11 @@ impl App {
                 .await
                 .map(|v| serde_json::from_value::<StatusReport>(v).unwrap_or_default())
                 .map_err(err);
-            Reply::Status { session_id, result }
+            Reply::Status {
+                session_id,
+                generation,
+                result,
+            }
         });
     }
 
@@ -773,13 +800,15 @@ impl App {
         });
     }
 
-    fn load_settings(&self) {
+    fn load_settings(&mut self) {
         if !self.approval_gate {
             return;
         }
         let Some(session_id) = self.current.clone() else {
             return;
         };
+        self.settings_gen += 1;
+        let generation = self.settings_gen;
         let engine = self.engine.clone();
         self.spawn(async move {
             let result = engine
@@ -795,7 +824,11 @@ impl App {
                         .to_string()
                 })
                 .map_err(err);
-            Reply::Settings { session_id, result }
+            Reply::Settings {
+                session_id,
+                generation,
+                result,
+            }
         });
     }
 
@@ -1109,8 +1142,28 @@ impl App {
         self.queued.clear();
         self.context = None;
         self.fetching.clear();
-        self.ask = None;
-        self.restore_ask_draft();
+        self.ask_retry_at = None;
+        self.ask_retry_attempts = 0;
+        // The ask belongs to the conversation being left. Only while its
+        // free-text answer is typed does the composer hold that answer
+        // instead of the person's draft: then the draft comes back (the
+        // unfinished answer stays in history). Otherwise the composer is
+        // left as it is.
+        if let Some(ask) = self.ask.take()
+            && ask.typing_other
+        {
+            let answer = self.composer.text();
+            if !answer.trim().is_empty() {
+                self.remember(answer);
+            }
+            match self.ask_draft.take() {
+                Some(draft) => self.composer.set(&draft),
+                None => self.composer.clear(),
+            }
+        }
+        if let Some(draft) = self.ask_draft.take() {
+            self.remember(draft);
+        }
         self.suggest = None;
         self.tree.clear();
         self.observer_count = 0;
@@ -1292,15 +1345,57 @@ impl App {
         }
         request["options"] = options;
 
-        let skill_ids: Vec<String> = text
+        // Every `/skill:<id>` token is resolved by the directory itself:
+        // the local catalog only feeds suggestions and may not be loaded.
+        let mut skill_ids: Vec<String> = Vec::new();
+        for id in text
             .split_whitespace()
             .filter_map(|word| word.strip_prefix("/skill:"))
-            .map(|id| id.trim_end_matches(['.', ',', ')']).to_string())
-            .filter(|id| self.skills.iter().any(|s| &s.id == id))
-            .collect();
+            .map(|id| id.trim_end_matches(['.', ',', ')']))
+        {
+            if !id.is_empty() && !skill_ids.iter().any(|known| known == id) {
+                skill_ids.push(id.to_string());
+            }
+        }
+        // A mode chosen for this new conversation is set before its first
+        // message, so no call of that turn runs under the default mode.
+        let mode = match &self.mode_for {
+            Some((id, mode)) if *id == session_id && self.approval_gate => Some(mode.clone()),
+            _ => None,
+        };
 
         let engine = self.engine.clone();
         self.spawn(async move {
+            let mode = match mode {
+                Some(mode) => {
+                    let set = engine
+                        .call(
+                            "approval::set-mode",
+                            json!({ "session_id": session_id, "mode": mode }),
+                        )
+                        .await;
+                    match set {
+                        Ok(v) => Some(
+                            v.get("mode")
+                                .and_then(Value::as_str)
+                                .map_or_else(|| mode.clone(), str::to_string),
+                        ),
+                        Err(e) => {
+                            return Reply::Sent {
+                                session_id,
+                                message_id,
+                                text,
+                                mode: None,
+                                result: Err(format!(
+                                    "could not set permissions: {}; message not sent",
+                                    err(e)
+                                )),
+                            };
+                        }
+                    }
+                }
+                None => None,
+            };
             if !skill_ids.is_empty() {
                 let mut content = vec![json!({ "type": "text", "text": text })];
                 for id in skill_ids {
@@ -1314,6 +1409,7 @@ impl App {
                                 session_id,
                                 message_id,
                                 text,
+                                mode,
                                 result: Err(format!(
                                     "/skill:{id} did not load, so nothing was sent: {}",
                                     err(e)
@@ -1340,6 +1436,7 @@ impl App {
                 session_id,
                 message_id,
                 text,
+                mode,
                 result,
             }
         });
@@ -2003,6 +2100,10 @@ impl App {
         if self.cache.at_top && self.transcript.has_more && !self.transcript.loading_older {
             self.load_tail(true);
         }
+        if self.ask_retry_at.is_some_and(|due| Instant::now() >= due) {
+            self.ask_retry_at = None;
+            self.refresh_ask();
+        }
     }
 
     fn refresh_sessions_soon(&mut self) {
@@ -2139,6 +2240,61 @@ impl App {
         }
     }
 
+    /// `harness::send` answered for `text`.
+    fn on_sent(
+        &mut self,
+        session_id: String,
+        message_id: &str,
+        text: String,
+        result: Result<(), String>,
+    ) {
+        match result {
+            Ok(()) => {
+                if let Some((id, title)) = self.title_for.take() {
+                    if id == session_id {
+                        self.act(
+                            "session::set-meta",
+                            json!({ "session_id": id, "title": title }),
+                            "",
+                            None,
+                        );
+                    } else {
+                        self.title_for = Some((id, title));
+                    }
+                }
+                if self.current.as_deref() == Some(session_id.as_str()) {
+                    self.load_status();
+                }
+                self.refresh_sessions_soon();
+            }
+            Err(e) => {
+                // Only this send's echo goes; a later send keeps its own.
+                let entry_id = format!("e_idem_{message_id}");
+                if self
+                    .pending_user
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == entry_id)
+                {
+                    self.pending_user = None;
+                }
+                // The text comes back to the field it was typed in when
+                // that is empty; never over a new draft, nor into another
+                // conversation's field.
+                let same_session = self.current.as_deref() == Some(session_id.as_str());
+                if same_session && self.composer.is_empty() {
+                    self.composer.set(&text);
+                    self.notify(format!("Send failed: {e}"), Tone::Error);
+                } else {
+                    self.remember(text);
+                    self.notify(
+                        format!("Send failed; the message is in history (Up): {e}"),
+                        Tone::Error,
+                    );
+                }
+            }
+        }
+    }
+
     fn on_reply(&mut self, reply: Reply) {
         match reply {
             Reply::Sessions(Ok(sessions)) => {
@@ -2197,71 +2353,56 @@ impl App {
                     self.fetching.remove(id);
                 }
                 match result {
-                    Ok(entries) => self.transcript.replace_entries(entries),
-                    Err(e) => self.notify(e, Tone::Error),
+                    Ok(entries) => {
+                        self.transcript.replace_entries(entries);
+                        self.ask_retry_attempts = 0;
+                    }
+                    Err(e) => {
+                        self.notify(e, Tone::Error);
+                        // A question card waiting for these entries would
+                        // otherwise never show: try again, backing off.
+                        let needed = matches!(
+                            pending_ask(&self.items),
+                            Some(AskLookup::NeedsFetch(wanted))
+                                if wanted.iter().any(|id| ids.contains(id))
+                        );
+                        if needed {
+                            let delay = ask_retry_delay(self.ask_retry_attempts);
+                            self.ask_retry_attempts = self.ask_retry_attempts.saturating_add(1);
+                            self.ask_retry_at = Some(Instant::now() + delay);
+                        }
+                    }
                 }
             }
             Reply::Sent {
                 session_id,
                 message_id,
                 text,
+                mode,
                 result,
-            } => match result {
-                Ok(()) => {
-                    if let Some((id, mode)) = self.mode_for.take() {
-                        if id != session_id {
-                            self.mode_for = Some((id, mode));
-                        } else if self.approval_gate {
-                            self.request_mode(id, mode);
-                        }
-                    }
-                    if let Some((id, title)) = self.title_for.take() {
-                        if id == session_id {
-                            self.act(
-                                "session::set-meta",
-                                json!({ "session_id": id, "title": title }),
-                                "",
-                                None,
-                            );
-                        } else {
-                            self.title_for = Some((id, title));
-                        }
-                    }
-                    if self.current.as_deref() == Some(session_id.as_str()) {
-                        self.load_status();
-                    }
-                    self.refresh_sessions_soon();
-                }
-                Err(e) => {
-                    // Only this send's echo goes; a later send keeps its own.
-                    let entry_id = format!("e_idem_{message_id}");
+            } => {
+                // The mode was set before the send, whatever the send did.
+                if let Some(mode) = mode {
                     if self
-                        .pending_user
+                        .mode_for
                         .as_ref()
-                        .is_some_and(|(id, _)| *id == entry_id)
+                        .is_some_and(|(id, _)| *id == session_id)
                     {
-                        self.pending_user = None;
+                        self.mode_for = None;
                     }
-                    // The text comes back to the field it was typed in when
-                    // that is empty; never over a new draft, nor into another
-                    // conversation's field.
-                    let same_session = self.current.as_deref() == Some(session_id.as_str());
-                    if same_session && self.composer.is_empty() {
-                        self.composer.set(&text);
-                        self.notify(format!("Send failed: {e}"), Tone::Error);
-                    } else {
-                        self.remember(text);
-                        self.notify(
-                            format!("Send failed; the message is in history (Up): {e}"),
-                            Tone::Error,
-                        );
+                    self.settings_gen += 1;
+                    if self.current.as_deref() == Some(session_id.as_str()) {
+                        self.permission_mode = Some(mode);
                     }
                 }
-            },
+                self.on_sent(session_id, &message_id, text, result);
+            }
             Reply::ModeSet { session_id, result } => {
                 let is_current = self.current.as_deref() == Some(session_id.as_str());
                 match result {
                     Ok(mode) => {
+                        // A read issued before this write is stale now.
+                        self.settings_gen += 1;
                         if is_current {
                             self.permission_mode = Some(mode.clone());
                         }
@@ -2315,8 +2456,13 @@ impl App {
                     Err(e) => self.notify(e, Tone::Error),
                 }
             }
-            Reply::Status { session_id, result } => {
-                if self.current.as_deref() == Some(session_id.as_str())
+            Reply::Status {
+                session_id,
+                generation,
+                result,
+            } => {
+                if generation == self.status_gen
+                    && self.current.as_deref() == Some(session_id.as_str())
                     && let Ok(report) = result
                 {
                     self.queued = report.queued;
@@ -2421,10 +2567,16 @@ impl App {
                     self.observer_count = count;
                 }
             }
-            Reply::Settings { session_id, result } => {
-                if let (true, Ok(mode)) =
-                    (self.current.as_deref() == Some(session_id.as_str()), result)
-                {
+            Reply::Settings {
+                session_id,
+                generation,
+                result,
+            } => {
+                let latest = generation == self.settings_gen;
+                if let (true, Ok(mode)) = (
+                    latest && self.current.as_deref() == Some(session_id.as_str()),
+                    result,
+                ) {
                     self.permission_mode = Some(mode);
                 }
             }
@@ -2480,6 +2632,12 @@ mod tests {
             function_id: "shell::exec".to_string(),
             arguments: Value::Null,
         }
+    }
+
+    #[test]
+    fn ask_retries_back_off_up_to_thirty_seconds() {
+        let delays: Vec<u64> = (0..6).map(|n| ask_retry_delay(n).as_secs()).collect();
+        assert_eq!(delays, vec![2, 4, 8, 16, 30, 30]);
     }
 
     #[test]

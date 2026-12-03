@@ -47,6 +47,9 @@ pub enum Reply {
         session_id: String,
         message_id: String,
         text: String,
+        /// The permission mode `approval::set-mode` confirmed before the
+        /// send, for a new conversation that had one chosen.
+        mode: Option<String>,
         result: Outcome<()>,
     },
     /// `approval::set-mode` answered with the mode now in force.
@@ -68,6 +71,8 @@ pub enum Reply {
     },
     Status {
         session_id: String,
+        /// Only the latest request's answer applies.
+        generation: u64,
         result: Outcome<StatusReport>,
     },
     Models(Outcome<Vec<ModelInfo>>),
@@ -108,6 +113,8 @@ pub enum Reply {
     /// The session's approval-gate permission mode.
     Settings {
         session_id: String,
+        /// Applies only if no later read or confirmed write superseded it.
+        generation: u64,
         result: Outcome<String>,
     },
     /// `session::fork` answered with the new session's id.
