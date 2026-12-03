@@ -581,15 +581,44 @@ const WAKE_TEXT_MAX: usize = 8_000;
 /// What the woken owner reads. Bounded by [`WAKE_TEXT_MAX`]; the shape rules
 /// (array shedding vs. plain cut) are [`render_bounded`]'s.
 fn notification_text(binding: &Binding, event: &Value) -> String {
-    let summary = match event {
-        Value::Null => "event fired".to_string(),
-        Value::String(s) => truncate_chars(s, WAKE_TEXT_MAX),
-        other => render_bounded(other, WAKE_TEXT_MAX),
+    let (summary, shortened) = match event {
+        Value::Null => ("event fired".to_string(), false),
+        Value::String(s) => (
+            truncate_chars(s, WAKE_TEXT_MAX),
+            s.chars().nth(WAKE_TEXT_MAX).is_some(),
+        ),
+        other => {
+            let out = render_bounded(other, WAKE_TEXT_MAX);
+            // Not `out != *other`: Value == String compares a JSON string.
+            let full = other.to_string();
+            let shortened = out != full;
+            (out, shortened)
+        }
     };
-    match binding_label(binding) {
+    let text = match binding_label(binding) {
         Some(label) => format!("[notification] {label}: {summary}"),
         None => format!("[notification] {summary}"),
+    };
+    if shortened {
+        format!("{text}\n{}", shortened_hint(binding))
+    } else {
+        text
     }
+}
+
+/// Appended to a wake whose event did not fit: agents answered from the
+/// preview instead of reading the rest, so say plainly where the rest lives.
+fn shortened_hint(binding: &Binding) -> String {
+    let source = binding
+        .source
+        .as_ref()
+        .map(|s| format!(" (`{}`)", s.function_id))
+        .unwrap_or_default();
+    format!(
+        "[shortened: this notification shows only part of the event. Before answering anything \
+         about the value, read it in full from its source{source} with the matching read \
+         function — e.g. `state::get` on the same scope and key for `state::on-changed`.]"
+    )
 }
 
 /// `event` as JSON in at most `budget` chars (plus the `…(truncated)` tail on
@@ -990,11 +1019,33 @@ mod tests {
         let big = json!({ "blob": "x".repeat(20_000) });
         let text = notification_text(&b, &big);
         assert!(text.starts_with("[notification] "));
-        assert!(text.contains("…(truncated)"));
+        let (head, hint) = text.split_once('\n').expect("shortened hint line");
+        assert!(head.ends_with("…(truncated)"));
         assert_eq!(
-            text.chars().count(),
+            head.chars().count(),
             "[notification] ".len() + WAKE_TEXT_MAX + " …(truncated)".chars().count()
         );
+        assert_eq!(hint, shortened_hint(&b));
+    }
+
+    /// Prevents: a woken agent answering from a cut preview. Every shortened
+    /// wake names its source and says to read the full value; a wake that
+    /// fits carries no hint.
+    #[test]
+    fn notification_text_tells_how_to_read_a_shortened_event() {
+        let b = wake_binding("state::on-changed");
+        let long = json!({ "new_value": "y".repeat(20_000) });
+        let text = notification_text(&b, &long);
+        let hint = text.lines().last().unwrap();
+        assert!(hint.contains("only part of the event"), "{hint}");
+        assert!(hint.contains("(`state::on-changed`)"), "{hint}");
+        assert!(hint.contains("`state::get`"), "{hint}");
+        let text = notification_text(&b, &Value::String("z".repeat(WAKE_TEXT_MAX + 1)));
+        assert!(text.ends_with(&shortened_hint(&b)), "{text}");
+
+        assert!(!notification_text(&b, &json!({ "new_value": "short" })).contains("[shortened"));
+        let rows = notification_text(&wake_binding("database::on-row-changed"), &row_event(400));
+        assert!(rows.contains("[shortened"), "{rows}");
     }
 
     fn row_event(rows: usize) -> Value {
@@ -1009,6 +1060,8 @@ mod tests {
 
     fn wake_json(text: &str) -> Value {
         let json = text.strip_prefix("[notification] ").expect("wake prefix");
+        // The shortened hint, when present, is its own line after the JSON.
+        let json = json.split('\n').next().unwrap();
         serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}: {json}"))
     }
 
@@ -1045,7 +1098,8 @@ mod tests {
     fn notification_text_shrinks_returning_to_parseable_json() {
         let b = wake_binding("database::on-row-changed");
         let text = notification_text(&b, &row_event(400));
-        assert!(text.chars().count() <= WAKE_TEXT_MAX + "[notification] ".len());
+        let head = text.lines().next().unwrap();
+        assert!(head.chars().count() <= WAKE_TEXT_MAX + "[notification] ".len());
         let event = wake_json(&text);
         let returning = event["returning"].as_array().unwrap();
         assert_eq!(
@@ -1094,7 +1148,10 @@ mod tests {
             "[notification] event fired"
         );
         let text = notification_text(&b, &json!("y".repeat(20_000)));
-        assert!(text.ends_with("…(truncated)"), "{text}");
+        assert!(
+            text.lines().next().unwrap().ends_with("…(truncated)"),
+            "{text}"
+        );
     }
 
     /// Pins the documented fallback: only an OBJECT's top-level arrays shrink
