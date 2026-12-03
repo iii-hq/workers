@@ -2344,11 +2344,15 @@ impl App {
                 {
                     self.pending_user = None;
                 }
-                // The text comes back to the field it was typed in when
-                // that is empty; never over a new draft, nor into another
-                // conversation's field.
+                // The text comes back to the field it was typed in when that
+                // is an empty, ordinary draft: never over a new draft, into
+                // another conversation's field, or into a field that holds a
+                // free-text answer or a queued message being edited, where
+                // Enter would send it as something else.
                 let same_session = self.current.as_deref() == Some(session_id.as_str());
-                if same_session && self.composer.is_empty() {
+                let ordinary_draft = self.editing_queued.is_none()
+                    && !self.ask.as_ref().is_some_and(|a| a.typing_other);
+                if same_session && self.composer.is_empty() && ordinary_draft {
                     self.composer.set(&text);
                     self.notify(format!("Send failed: {e}"), Tone::Error);
                 } else {
