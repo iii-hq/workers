@@ -407,8 +407,13 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
           ) : null}
         </div>
         {v && !readOnly && paste === null ? (
-          <Button size="sm" variant="secondary" className="iii-cloud-val-paste-btn" onClick={() => setPaste('')}>
-            <ClipboardPaste aria-hidden />
+          <Button
+            size="sm"
+            variant={narrow ? 'ghost' : 'secondary'}
+            className="iii-cloud-val-paste-btn"
+            onClick={() => setPaste('')}
+          >
+            {narrow ? null : <ClipboardPaste aria-hidden />}
             {narrow ? 'Paste .env' : 'Paste a .env'}
           </Button>
         ) : null}
@@ -580,7 +585,7 @@ export function ReadOnly({ host, status, values }: { host: Host; status: Status;
     />
   )
 }
-/** The Secret/Variable switch; a kind the source fixes is a faint word. */
+/** The Secret/Variable switch on every name. A source that fixes the kind (an address, an empty value, a copy, a kept value) shows it selected, with the other side inert and the reason in its title. */
 function KindOf({
   item: i,
   pick: p,
@@ -594,23 +599,33 @@ function KindOf({
   saved: boolean
   onKind: (k: Kind) => void
 }) {
-  if (p.source === 'env_url' || p.source === 'leave_empty') return <span className="iii-cloud-val-fixed">variable</span>
-  if (p.source.startsWith('copy:')) {
-    const from = i.suggestions.find((s) => s.source === 'copy' && `copy:${s.environment_id}` === p.source)
-    return <span className="iii-cloud-val-fixed">as in {from?.source === 'copy' ? from.environment : 'the other'}</span>
-  }
-  if (p.source === 'keep' || saved) return <span className="iii-cloud-val-fixed">{i.type}</span>
+  const copied = i.suggestions.find((s) => s.source === 'copy' && `copy:${s.environment_id}` === p.source)
+  const fixed: { kind: Kind; why: string } | null =
+    p.source === 'env_url' || p.source === 'leave_empty'
+      ? {
+          kind: 'variable',
+          why: p.source === 'env_url' ? 'An address is always a variable' : 'An empty value is a variable',
+        }
+      : copied?.source === 'copy'
+        ? { kind: i.type, why: `Copied as it is in ${copied.environment}` }
+        : p.source === 'keep' || saved
+          ? { kind: i.type, why: 'Kept as it is' }
+          : null
   return (
     <SegmentedControl
       variant="radio"
       aria-label={`Kind of ${i.name}`}
       className="iii-cloud-val-kind"
-      value={kind}
-      onChange={onKind}
-      options={[
-        { value: 'secret', label: 'Secret', icon: false },
-        { value: 'variable', label: 'Variable', icon: false },
-      ]}
+      value={fixed?.kind ?? kind}
+      onChange={(k) => {
+        if (!fixed) onKind(k)
+      }}
+      options={(['secret', 'variable'] as const).map((k) => ({
+        value: k,
+        label: k === 'secret' ? 'Secret' : 'Variable',
+        icon: false as const,
+        title: fixed && fixed.kind !== k ? fixed.why : undefined,
+      }))}
     />
   )
 }

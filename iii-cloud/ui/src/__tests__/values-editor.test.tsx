@@ -162,6 +162,15 @@ describe('the groups', () => {
     expect(rowOf('STRIPE_SECRET_KEY')?.textContent).toContain('billing reads it')
   })
 
+  it('every name has the Secret | Variable toggle; an address shows Variable selected and Secret inert with its reason', async () => {
+    await editor(rcValues)
+    const tabs = [...(rowOf('APP_BASE_URL')?.querySelectorAll('[role=tab]') ?? [])]
+    expect(tabs.map((t) => t.textContent)).toEqual(['Secret', 'Variable'])
+    expect(tabs.map((t) => t.getAttribute('aria-selected'))).toEqual(['false', 'true'])
+    await click(tabs[0])
+    expect(rowOf('APP_BASE_URL')?.querySelectorAll('[role=tab]')[1]?.getAttribute('aria-selected')).toBe('true')
+  })
+
   it('Optional can be folded and opened with its own button', async () => {
     await editor(devValues)
     expect(names()).toContain('SEARCH_WEIGHT_STARS')

@@ -146,7 +146,7 @@
 /* What iii cloud sets itself: one line. */
 [data-iii-ui='iii-cloud'] .iii-cloud-set-iii {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   margin: 0;
   font-size: 13px;
@@ -154,6 +154,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-set-iii > svg {
   flex: none;
+  margin-top: 2px;
   width: 16px;
   height: 16px;
 }
@@ -404,4 +405,14 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-vrow > .iii-cloud-linkbtn {
   justify-self: start;
+}
+/* A phone: the quiet row is one column, its description under the title. */
+[data-iii-ui='iii-cloud'] .iii-cloud-set[data-narrow] .iii-cloud-set-quiet {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 2px 10px;
+  padding: 12px 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set[data-narrow] .iii-cloud-set-quiet > :nth-child(n + 2) {
+  grid-column: 2;
 }

@@ -372,7 +372,9 @@
   font-size: 12px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-foot button {
+  height: auto;
   min-height: 48px;
+  white-space: normal;
 }
 /* The close button of the header is the phone's Cancel. */
 [data-iii-ui='iii-cloud'] .iii-cloud-val[data-narrow] .iii-cloud-val-cancel {
