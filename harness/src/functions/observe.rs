@@ -900,11 +900,10 @@ async fn handle(
     let cfg = deps.cfg().await;
     // Leafness is lineage, not a policy shape: a root under a narrow
     // allow-list cannot spawn either, and must keep both binding shapes.
-    let has_parent = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
-        .await?
-        .is_some_and(|record| {
-            record.parent.is_some() || record.display_parent_session_id.is_some()
-        });
+    let turn = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    let has_parent = turn
+        .as_ref()
+        .is_some_and(|r| r.parent.is_some() || r.display_parent_session_id.is_some());
     reject_leaf_control_plane(
         policy,
         has_parent,
@@ -1036,6 +1035,14 @@ async fn handle(
     .into_iter()
     .flatten()
     .collect();
+
+    // A wake of its own on the work: this turn's children report only failures.
+    if crate::bindings::is_armed_wake(&binding, 0)
+        && crate::child_report::is_own_wake(&binding)
+        && let Some(turn) = &turn
+    {
+        crate::child_report::report_failures_only(deps, session_id, turn.created_at).await;
+    }
 
     Ok(ObserveResponse {
         observer_id: binding.id,

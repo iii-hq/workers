@@ -464,6 +464,26 @@ pub(crate) async fn arm(
     }
 }
 
+/// An own wake armed after this turn's spawns: their reports now speak only on failure.
+pub(crate) async fn report_failures_only(deps: &Deps, owner: &str, turn_created_at: i64) {
+    let store = deps.bindings().await;
+    // On a read error the worst case is one extra report.
+    let Ok(owned) = store.list_for_owner(owner).await else {
+        return;
+    };
+    for b in owned
+        .iter()
+        .filter(|b| mode(b) == Some(Mode::All) && b.fires == 0 && b.created_at >= turn_created_at)
+    {
+        let mut next = b.clone();
+        if let Some(args) = next.source.as_mut().and_then(|s| s.args.as_mut()) {
+            args[MODE_KEY] = json!("failures");
+        }
+        // A fire that claimed first wins.
+        let _ = store.replace_if_unchanged(b, &next).await;
+    }
+}
+
 /// Roll back a report whose child was never seeded.
 pub(crate) async fn disarm(deps: &Deps, b: &Binding) {
     let _ = deps.bindings().await.delete_if_unchanged(b).await;

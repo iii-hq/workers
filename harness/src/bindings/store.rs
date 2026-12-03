@@ -280,6 +280,23 @@ impl BindingStore {
         Ok(deleted)
     }
 
+    /// Swap `expected` for `next` atomically; `false` means the record moved first.
+    pub async fn replace_if_unchanged(
+        &self,
+        expected: &Binding,
+        next: &Binding,
+    ) -> Result<bool, HarnessError> {
+        let swapped = state::cas_binding(&self.iii, Some(expected), next, self.timeout_ms)
+            .await?
+            .is_none();
+        if swapped {
+            self.events
+                .emit_observers_changed(&next.owner.session_id)
+                .await;
+        }
+        Ok(swapped)
+    }
+
     /// Take this fire's slot, atomically. Returns the claimed record — the one
     /// whose `fires` is now this delivery's ordinal.
     ///

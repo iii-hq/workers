@@ -2605,4 +2605,30 @@ mod child_reports {
         assert_eq!(child.report, crate::child_report::Report::Capacity);
         assert!(report_keys(&stack).is_empty());
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_own_wake_armed_after_a_spawn_makes_its_report_failures_only() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        let child = spawn(&stack, &parent, json!({"task": "say hi", "model": "m"}))
+            .await
+            .unwrap();
+        assert_eq!(child.report, crate::child_report::Report::On(Mode::All));
+        crate::child_report::report_failures_only(&stack.deps, "parent", parent.created_at).await;
+        let b = stored_binding(&stack, "cr_t_p_call-1").await.unwrap();
+        assert_eq!(b.source.unwrap().args.unwrap()["report"], "failures");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_older_report_is_not_switched() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        let mut old = report_binding("cr_t_old_call-0", "parent", "c_old", Mode::All);
+        old.created_at = parent.created_at - 1;
+        old.lifecycle.expires_at = Some(AgentMessage::now_ms() + crate::child_report::EXPIRY_MS);
+        reserve(&stack, old).await;
+        crate::child_report::report_failures_only(&stack.deps, "parent", parent.created_at).await;
+        let b = stored_binding(&stack, "cr_t_old_call-0").await.unwrap();
+        assert_eq!(b.source.unwrap().args.unwrap()["report"], "all");
+    }
 }
