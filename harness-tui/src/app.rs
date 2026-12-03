@@ -332,6 +332,8 @@ pub struct App {
     pub transcript: Transcript,
     pub items: Vec<Item>,
     items_version: u64,
+    /// Whether a turn was running when `items` were built.
+    items_turn_active: bool,
     pub sel_item: Option<usize>,
     pub expanded: HashSet<String>,
     /// Lines scrolled up from the bottom; 0 follows the newest line.
@@ -453,6 +455,7 @@ impl App {
             transcript: Transcript::default(),
             items: Vec::new(),
             items_version: 0,
+            items_turn_active: false,
             sel_item: None,
             expanded: HashSet::new(),
             scroll: 0,
@@ -2447,14 +2450,18 @@ impl App {
         }
     }
 
-    /// Rebuild display items after the transcript changed. Called before
-    /// every draw.
+    /// Rebuild display items after the transcript changed, or after the
+    /// turn started or ended (a status event or a sessions list reply can
+    /// flip it): a call left without a result reads differently then.
+    /// Called before every draw.
     pub fn sync(&mut self) {
-        if self.items_version == self.transcript.version {
+        let turn_active = self.is_working();
+        if self.items_version == self.transcript.version && self.items_turn_active == turn_active {
             return;
         }
         self.items_version = self.transcript.version;
-        self.items = build_items(self.transcript.entries());
+        self.items_turn_active = turn_active;
+        self.items = build_items(self.transcript.entries(), turn_active);
         if let Some(sel) = self.sel_item {
             self.sel_item = (!self.items.is_empty()).then(|| sel.min(self.items.len() - 1));
         }

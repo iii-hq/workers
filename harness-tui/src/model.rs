@@ -417,10 +417,14 @@ impl CallView {
 
 /// The result shown for a call its turn left behind.
 const NOT_RUN: &str = "not run: the turn moved on before this call";
+/// The result shown for a call of the last turn once that turn is over.
+const NOT_RUN_ENDED: &str = "not run: the turn ended before this call";
 
 /// Fold entries into display items: results attach to their calls, custom
-/// entries become notices.
-pub fn build_items(entries: &[Entry]) -> Vec<Item> {
+/// entries become notices. `turn_active` says whether the session is
+/// running a turn: when it is not, a call of the latest assistant entry
+/// that has no result will never get one either.
+pub fn build_items(entries: &[Entry], turn_active: bool) -> Vec<Item> {
     let mut results: HashMap<&str, CallResult> = HashMap::new();
     for entry in entries {
         let Some(message) = &entry.message else {
@@ -500,11 +504,20 @@ pub fn build_items(entries: &[Entry]) -> Vec<Item> {
                         "function_call" => {
                             let mut call = CallView::new(&entry.entry_id, block, entry.elided);
                             call.result = results.get(call.key.as_str()).cloned();
-                            if call.result.is_none() && moved_on[index] {
+                            let not_run = if moved_on[index] {
+                                Some(NOT_RUN)
+                            } else if !turn_active && Some(index) == latest_assistant {
+                                Some(NOT_RUN_ENDED)
+                            } else {
+                                None
+                            };
+                            if call.result.is_none()
+                                && let Some(text) = not_run
+                            {
                                 call.result = Some(CallResult {
                                     entry_id: String::new(),
                                     is_error: true,
-                                    text: NOT_RUN.to_string(),
+                                    text: text.to_string(),
                                     details: Value::Null,
                                     elided: false,
                                 });
@@ -933,7 +946,7 @@ mod tests {
 
     #[test]
     fn agent_call_is_unwrapped_and_paired_with_its_result() {
-        let items = build_items(&ask_entries());
+        let items = build_items(&ask_entries(), false);
         let Item::Call(call) = &items[1] else {
             panic!("expected a call, got {:?}", items[1]);
         };
@@ -947,14 +960,14 @@ mod tests {
     fn pending_ask_is_found_until_the_user_answers() {
         let mut entries = ask_entries();
         assert!(matches!(
-            pending_ask(&build_items(&entries)),
+            pending_ask(&build_items(&entries, false)),
             Some(AskLookup::Ready { .. })
         ));
         entries.push(entry(
             "u2",
             json!({"role": "user", "content": [{"type": "text", "text": "Stack: Rust"}]}),
         ));
-        assert_eq!(pending_ask(&build_items(&entries)), None);
+        assert_eq!(pending_ask(&build_items(&entries, false)), None);
     }
 
     #[test]
@@ -964,7 +977,7 @@ mod tests {
             "a1",
             json!({"role": "assistant", "stop_reason": "end", "content": [read("c1"), read("c2"), read("c3")]}),
         )];
-        let items = build_items(&entries);
+        let items = build_items(&entries, false);
         assert!(matches!(&items[..], [Item::Group { calls, .. }] if calls.len() == 3));
     }
 
@@ -1000,7 +1013,7 @@ mod tests {
             entry("u2", json!({"role": "user", "content": "two"})),
             call_entry("a2", "c2"),
         ];
-        let statuses: Vec<CallStatus> = build_items(&entries)
+        let statuses: Vec<CallStatus> = build_items(&entries, true)
             .iter()
             .filter_map(|item| match item {
                 Item::Call(call) => Some(call.status()),
@@ -1008,6 +1021,46 @@ mod tests {
             })
             .collect();
         assert_eq!(statuses, vec![CallStatus::Error, CallStatus::Running]);
+    }
+
+    fn call_statuses(entries: &[Entry], turn_active: bool) -> Vec<(CallStatus, String)> {
+        build_items(entries, turn_active)
+            .iter()
+            .filter_map(|item| match item {
+                Item::Call(call) => Some((
+                    call.status(),
+                    call.result
+                        .as_ref()
+                        .map(|r| r.text.clone())
+                        .unwrap_or_default(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_unpaired_call_of_a_running_turn_is_running() {
+        let entries = vec![
+            entry("u1", json!({"role": "user", "content": "one"})),
+            call_entry("a1", "c1"),
+        ];
+        assert_eq!(
+            call_statuses(&entries, true),
+            vec![(CallStatus::Running, String::new())]
+        );
+    }
+
+    #[test]
+    fn an_unpaired_call_of_an_ended_turn_did_not_run() {
+        let entries = vec![
+            entry("u1", json!({"role": "user", "content": "one"})),
+            call_entry("a1", "c1"),
+        ];
+        assert_eq!(
+            call_statuses(&entries, false),
+            vec![(CallStatus::Error, NOT_RUN_ENDED.to_string())]
+        );
     }
 
     #[test]
@@ -1018,7 +1071,7 @@ mod tests {
             json!({"role": "function_result", "function_call_id": "c1",
                 "content": [{"type": "text", "text": "bad input"}], "is_error": true}),
         );
-        assert_eq!(pending_ask(&build_items(&entries)), None);
+        assert_eq!(pending_ask(&build_items(&entries, false)), None);
     }
 
     #[test]
