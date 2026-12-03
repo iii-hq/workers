@@ -7,6 +7,10 @@
 //! writing. These tests pin that the harness writes NOTHING to such a session:
 //! no `idle`, and no corrective write either.
 //!
+//! A session another harness runs (a stored `harness` other than iii) is
+//! repaired from its foreign turn record instead: a running record is left
+//! alone, a terminal one is projected, and no record at all ends it as lost.
+//!
 //! Executes the production handlers through an isolated mock SDK transport.
 
 use std::collections::BTreeMap;
@@ -28,6 +32,8 @@ use support::host;
 struct Store {
     /// session id -> session meta (`status`, `metadata`).
     sessions: BTreeMap<String, Value>,
+    /// session id -> foreign turn record (`harness_ext_turn`).
+    ext_turns: BTreeMap<String, Value>,
     calls: Vec<(String, Value)>,
 }
 
@@ -36,7 +42,12 @@ impl Store {
         self.calls.push((function.into(), data.clone()));
         let sid = data["session_id"].as_str().unwrap_or_default();
         match function {
-            // No harness turn record for any session here.
+            // No iii turn record for any session here.
+            "state::get" | "harness::state::get" if data["scope"] == "harness_ext_turn" => Ok(self
+                .ext_turns
+                .get(data["key"].as_str().unwrap_or_default())
+                .cloned()
+                .unwrap_or(Value::Null)),
             "state::get" | "harness::state::get" => Ok(Value::Null),
             "session::get" => Ok(self
                 .sessions
@@ -247,4 +258,97 @@ async fn a_harness_session_with_no_record_is_still_repaired_to_idle() {
 
     assert!(wrote);
     assert_eq!(stack.status_writes(HARNESS_CHAT), vec![json!("idle")]);
+}
+
+const FOREIGN_CHAT: &str = "foreign-chat";
+
+impl Stack {
+    /// A session another harness runs, as session-manager stores it.
+    fn foreign_session(&self, id: &str, status: &str) {
+        self.store.lock().unwrap().sessions.insert(
+            id.into(),
+            json!({ "session_id": id, "status": status, "metadata": {}, "harness": "acp-x" }),
+        );
+    }
+
+    fn foreign_record(&self, id: &str, status: &str, reason: Option<&str>) {
+        self.store.lock().unwrap().ext_turns.insert(
+            id.into(),
+            json!({
+                "session_id": id, "turn_id": "t1", "harness": "acp-x", "namespace": "acp-x",
+                "name": "X", "worker": "acp-client", "status": status, "started_at": 1,
+                "reason": reason,
+            }),
+        );
+    }
+
+    /// Each `session::set-status` write as `(status, reason)`.
+    fn status_payloads(&self, id: &str) -> Vec<(Value, Value)> {
+        self.store
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|(f, d)| f == "session::set-status" && d["session_id"] == id)
+            .map(|(_, d)| (d["status"].clone(), d["reason"].clone()))
+            .collect()
+    }
+}
+
+// Prevents: a foreign session left `working` forever after the harness lost
+// its turn record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_working_foreign_session_without_a_record_is_settled() {
+    let stack = Stack::new().await;
+    stack.foreign_session(FOREIGN_CHAT, "working");
+
+    let wrote = harness::session_status::reconcile(&stack.deps, FOREIGN_CHAT)
+        .await
+        .expect("reconcile succeeds");
+
+    assert!(wrote);
+    assert_eq!(
+        stack.status_payloads(FOREIGN_CHAT),
+        vec![(
+            json!("error"),
+            json!(harness::functions::ext_turn::LOST_TURN_REASON)
+        )]
+    );
+}
+
+// Prevents: the repair flipping a live foreign turn to `idle` while its
+// worker still writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_working_foreign_session_with_a_running_record_is_left_alone() {
+    let stack = Stack::new().await;
+    stack.foreign_session(FOREIGN_CHAT, "working");
+    stack.foreign_record(FOREIGN_CHAT, "running", None);
+
+    let wrote = harness::session_status::reconcile(&stack.deps, FOREIGN_CHAT)
+        .await
+        .expect("reconcile succeeds");
+
+    assert!(!wrote);
+    assert_eq!(stack.status_payloads(FOREIGN_CHAT), Vec::new());
+}
+
+// Prevents: a session stuck `working` when the harness died between ending
+// the turn's record and writing the status.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_working_foreign_session_with_a_terminal_record_is_projected() {
+    for (status, reason, expected) in [
+        ("cancelled", None, (json!("done"), json!("stopped"))),
+        ("failed", Some("r"), (json!("error"), json!("r"))),
+    ] {
+        let stack = Stack::new().await;
+        stack.foreign_session(FOREIGN_CHAT, "working");
+        stack.foreign_record(FOREIGN_CHAT, status, reason);
+
+        let wrote = harness::session_status::reconcile(&stack.deps, FOREIGN_CHAT)
+            .await
+            .expect("reconcile succeeds");
+
+        assert!(wrote, "{status}");
+        assert_eq!(stack.status_payloads(FOREIGN_CHAT), vec![expected]);
+    }
 }

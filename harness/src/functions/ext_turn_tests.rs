@@ -22,6 +22,10 @@ struct Data {
     ensured_harness: Value,
     /// `acp-fake::harness::turn` answers an error.
     fail_turn: bool,
+    /// The ids `engine::functions::list` answers.
+    registry: Vec<String>,
+    /// The session is `working` (`session::get`, `session::list`).
+    working: bool,
 }
 impl Data {
     fn get(&self, scope: &str, key: &str) -> Value {
@@ -67,8 +71,15 @@ impl Data {
             }
             "session::get" if self.gone => Ok(Value::Null),
             "session::get" => {
-                Ok(json!({"meta":{"session_id":session,"metadata":{},"harness":self.harness}}))
+                let status = if self.working { "working" } else { "idle" };
+                Ok(
+                    json!({"meta":{"session_id":session,"metadata":{},"harness":self.harness,"status":status}}),
+                )
             }
+            "session::list" if self.working => Ok(
+                json!({"sessions":[{"session_id":"s1","status":"working","harness":self.harness}]}),
+            ),
+            "session::list" => Ok(json!({"sessions":[]})),
             "session::ensure" => {
                 let harness = if self.ensured_harness.is_null() {
                     &self.harness
@@ -97,7 +108,9 @@ impl Data {
             "acp-fake::harness::cancel" => Ok(json!({"cancelling":true})),
             "acp-fake::harness::answer" => Ok(json!({"delivered":true})),
             "engine::workers::register" => Ok(json!({"success":true})),
-            "engine::functions::list" => Ok(json!({"functions":[]})),
+            "engine::functions::list" => Ok(json!({
+                "functions": self.registry.iter().map(|id| json!({"function_id": id})).collect::<Vec<_>>()
+            })),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
             _ => Err(format!("unexpected isolated foreign-turn RPC {function}")),
         }
@@ -1206,4 +1219,191 @@ async fn retry_and_compact_are_refused_on_a_foreign_session() {
         assert!(text.contains(&format!("\"what\":\"{what}\"")), "{text}");
         assert!(text.contains("\"harness\":\"acp-fake\""), "{text}");
     }
+}
+
+fn running(turn_id: &str) -> ExtTurnRecord {
+    ExtTurnRecord {
+        session_id: "s1".into(),
+        turn_id: turn_id.into(),
+        harness: "acp-fake".into(),
+        namespace: "acp-fake".into(),
+        name: "Fake".into(),
+        worker: "fake".into(),
+        status: TurnStatus::Running,
+        stopping: false,
+        started_at: 1,
+        last_report_at: None,
+        context: None,
+        model: None,
+        provider: None,
+        thinking_level: None,
+        cwd: None,
+        reason: None,
+        result_error: None,
+    }
+}
+
+async fn put(stack: &Stack, record: &ExtTurnRecord) {
+    assert!(swap_record(&stack.deps, None, Some(record)).await.unwrap());
+}
+
+fn worker_present(stack: &Stack, present: bool) {
+    stack.data.lock().unwrap().registry = if present {
+        vec!["acp-fake::harness::turn".into()]
+    } else {
+        Vec::new()
+    };
+}
+
+const T: i64 = 1_000_000;
+
+// Prevents: a turn that runs forever because the worker that owns it is gone.
+// The snapshot still lists the worker: presence is read fresh.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_whose_worker_is_gone_30_s_fails() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    put(&stack, &running("t1")).await;
+
+    let first = liveness_pass(&stack.deps, T, ABSENCE_GRACE_MS).await;
+    assert_eq!((first.finalized, first.next_check_ms), (0, 30_000));
+    let almost = liveness_pass(&stack.deps, T + 29_999, ABSENCE_GRACE_MS).await;
+    assert_eq!((almost.finalized, almost.next_check_ms), (0, 1));
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
+
+    let gone = liveness_pass(&stack.deps, T + 30_000, ABSENCE_GRACE_MS).await;
+
+    assert_eq!(gone.finalized, 1);
+    let reason = "Fake stopped: the fake worker is not running.";
+    let record = stack.record("s1").await;
+    assert_eq!(record.status, TurnStatus::Failed);
+    assert_eq!(record.reason.as_deref(), Some(reason));
+    assert_eq!(
+        stack.calls("session::set-status").pop().unwrap(),
+        json!({ "session_id": "s1", "status": "error", "reason": reason })
+    );
+    let notice = stack
+        .appended("s1")
+        .into_iter()
+        .find(|e| e["entry_id"] == "e_t1_error")
+        .expect("error notice");
+    assert_eq!(notice["custom"]["data"]["code"], "harness_worker_gone");
+    assert_eq!(notice["custom"]["data"]["message"], reason);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn absence_clears_when_the_worker_returns() {
+    let stack = Stack::new().await;
+    foreign_session(&stack);
+    put(&stack, &running("t1")).await;
+
+    liveness_pass(&stack.deps, T, ABSENCE_GRACE_MS).await;
+    worker_present(&stack, true);
+    liveness_pass(&stack.deps, T + 10_000, ABSENCE_GRACE_MS).await;
+    worker_present(&stack, false);
+    liveness_pass(&stack.deps, T + 20_000, ABSENCE_GRACE_MS).await;
+    let later = liveness_pass(&stack.deps, T + 30_000, ABSENCE_GRACE_MS).await;
+
+    assert_eq!((later.finalized, later.next_check_ms), (0, 20_000));
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
+}
+
+// The minute pass runs whether a turn runs or not; with nothing to repair it
+// never reads the registry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_turn_keeps_the_minute_tick() {
+    let stack = Stack::new().await;
+    foreign_session(&stack);
+
+    let idle = liveness_pass(&stack.deps, T, ABSENCE_GRACE_MS).await;
+    assert_eq!((idle.finalized, idle.next_check_ms), (0, LIVENESS_TICK_MS));
+    assert!(stack.calls("engine::functions::list").is_empty());
+
+    put(&stack, &running("t1")).await;
+    worker_present(&stack, true);
+    let live = liveness_pass(&stack.deps, T, ABSENCE_GRACE_MS).await;
+    assert_eq!((live.finalized, live.next_check_ms), (0, LIVENESS_TICK_MS));
+    assert_eq!(stack.calls("engine::functions::list").len(), 1);
+}
+
+// Prevents: a Stop that never ends because the harness restarted and lost
+// its deadline while the worker ignores the cancel.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopping_turn_whose_deadline_was_lost_gets_it_again() {
+    let stack = Stack::new().await;
+    foreign_session(&stack);
+    worker_present(&stack, true);
+    put(
+        &stack,
+        &ExtTurnRecord {
+            stopping: true,
+            ..running("t1")
+        },
+    )
+    .await;
+
+    liveness_pass(&stack.deps, T, ABSENCE_GRACE_MS).await;
+
+    assert!(
+        stack
+            .deps
+            .ext_turns
+            .stop_timers
+            .is_armed(&stop_timer_id("s1"))
+    );
+}
+
+// Prevents: a foreign session left `working` forever after its record was lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pass_settles_a_working_foreign_session_without_a_record() {
+    let stack = Stack::new().await;
+    foreign_session(&stack);
+    stack.data.lock().unwrap().working = true;
+
+    let pass = liveness_pass(&stack.deps, T, ABSENCE_GRACE_MS).await;
+
+    assert_eq!(pass.finalized, 1);
+    assert_eq!(
+        stack.calls("session::set-status"),
+        vec![json!({ "session_id": "s1", "status": "error", "reason": LOST_TURN_REASON })]
+    );
+}
+
+// Prevents: an agent that runs on after its conversation was deleted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleting_a_session_cancels_its_foreign_turn_and_a_later_report_is_stale() {
+    let stack = Stack::new().await;
+    put(&stack, &running("t1")).await;
+    stack.data.lock().unwrap().gone = true;
+
+    crate::functions::on_session_deleted::handle(
+        &stack.deps,
+        crate::functions::on_session_deleted::SessionDeletedEvent {
+            session_id: "s1".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(get_record(&stack.deps, "s1").await.unwrap().is_none());
+    assert!(
+        !stack
+            .calls("state::delete")
+            .iter()
+            .any(|p| p["scope"] == SCOPE),
+        "the row goes by compare-and-set"
+    );
+    let answer = report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": "t1", "kind": "completed" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer, stale(None));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        stack.calls("acp-fake::harness::cancel"),
+        vec![json!({ "session_id": "s1", "turn_id": "t1" })]
+    );
+    assert!(stack.calls("session::set-status").is_empty());
 }

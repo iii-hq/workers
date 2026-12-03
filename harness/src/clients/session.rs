@@ -483,8 +483,9 @@ impl SessionClient {
         Ok(Some(parsed.meta))
     }
 
-    /// Every session the store reports `working`, across all pages.
-    pub async fn working_session_ids(&self) -> Result<Vec<String>, HarnessError> {
+    /// Every session the store reports `working`, across all pages, with its
+    /// raw stored harness.
+    pub async fn working_sessions(&self) -> Result<Vec<(String, Option<String>)>, HarnessError> {
         const PAGE_LIMIT: u64 = 500;
         let mut out = Vec::new();
         let mut cursor: Option<String> = None;
@@ -500,7 +501,11 @@ impl SessionClient {
                     "session::list returned malformed metadata while listing working sessions: {error}"
                 ))
             })?;
-            out.extend(page.sessions.into_iter().map(|meta| meta.session_id));
+            out.extend(
+                page.sessions
+                    .into_iter()
+                    .map(|meta| (meta.session_id, meta.harness)),
+            );
             match page.next_cursor.filter(|value| !value.is_empty()) {
                 Some(next) => {
                     if !seen_cursors.insert(next.clone()) {

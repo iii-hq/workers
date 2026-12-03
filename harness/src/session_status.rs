@@ -117,19 +117,56 @@ async fn repair_locked(deps: &Deps, session_id: &str) -> Result<bool, HarnessErr
         // left alone; a queue-aware check is the upgrade path.
         Some(_) => Ok(false),
         None => {
+            // An unreadable session errors here rather than guessing.
+            let stored = session.stored(session_id).await?;
+            if stored
+                .as_ref()
+                .and_then(|s| s.harness.as_deref())
+                .is_some_and(|harness| harness != crate::functions::harnesses::III)
+            {
+                return repair_foreign(deps, &session, session_id).await;
+            }
             // No harness turn is expected for a session another agent worker
             // runs (a claude-code sub-agent streams its own transcript and
             // owns its own status): leave it alone. Writing `idle` there flips
             // a live `working` under the console while the agent keeps
-            // writing. An unreadable session errors here rather than guessing.
-            if session
-                .metadata_of(session_id)
-                .await?
-                .is_some_and(|metadata| run_by_another_agent(&metadata))
-            {
+            // writing.
+            if stored.is_some_and(|s| run_by_another_agent(&s.metadata)) {
                 return Ok(false);
             }
             write(&session, session_id, "idle", None).await;
+            Ok(true)
+        }
+    }
+}
+
+/// A session another harness runs has no iii record; its foreign record
+/// decides. A terminal one is written again (the harness died between the
+/// record and the status write), a running one is the liveness check's.
+async fn repair_foreign(
+    deps: &Deps,
+    session: &SessionClient,
+    session_id: &str,
+) -> Result<bool, HarnessError> {
+    use crate::functions::ext_turn;
+    match ext_turn::get_record(deps, session_id).await? {
+        Some(record) if record.status == TurnStatus::Running => Ok(false),
+        Some(record) => {
+            if let Some((status, reason)) =
+                projection_for(record.status, record.reason.as_deref(), false)
+            {
+                write(session, session_id, status, reason).await;
+            }
+            Ok(true)
+        }
+        None => {
+            write(
+                session,
+                session_id,
+                "error",
+                Some(ext_turn::LOST_TURN_REASON),
+            )
+            .await;
             Ok(true)
         }
     }
@@ -221,7 +258,7 @@ pub async fn sweep(deps: &Deps) {
     let session = deps.session().await;
     let mut ids = None;
     for attempt in 1..=SWEEP_ATTEMPTS {
-        match session.working_session_ids().await {
+        match session.working_sessions().await {
             Ok(found) => {
                 ids = Some(found);
                 break;
@@ -239,7 +276,7 @@ pub async fn sweep(deps: &Deps) {
         return;
     };
     let mut repaired = 0usize;
-    for session_id in &ids {
+    for (session_id, _) in &ids {
         match repair(deps, session_id).await {
             Ok(true) => repaired += 1,
             Ok(false) => {}

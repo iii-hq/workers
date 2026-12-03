@@ -8,7 +8,7 @@
 //! appends to the transcript only between turns, so two writers never append
 //! at once.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -45,6 +45,17 @@ pub const STOP_DEADLINE_MS: i64 = 15_000;
 /// How long `<namespace>::harness::cancel` may take. Nobody waits on it:
 /// the Stop deadline ends the turn whatever the worker answers.
 pub const CANCEL_TIMEOUT_MS: u64 = 10_000;
+
+/// How long a namespace's turn function may be out of the registry before
+/// the harness ends its running turns as failed.
+pub const ABSENCE_GRACE_MS: i64 = 30_000;
+
+/// The longest the liveness check sleeps without a registry change.
+pub const LIVENESS_TICK_MS: u64 = 60_000;
+
+/// The `error` reason of a foreign session left `working` without a record.
+pub const LOST_TURN_REASON: &str =
+    "This conversation's turn was lost: the harness has no record of it.";
 
 /// What a send named for its turn, passed to the owning worker as is. A
 /// queued message keeps its own, so it runs with what its send named.
@@ -889,6 +900,159 @@ pub(crate) fn spawn_cancel(deps: &Deps, record: &ExtTurnRecord) {
             Err(_) => tracing::warn!(%function_id, "foreign turn cancel did not answer"),
         }
     });
+}
+
+/// What one liveness pass ended, and when the next one is due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LivenessPass {
+    /// Turns it ended and sessions it settled.
+    pub finalized: usize,
+    /// Until the earliest grace runs out, at most [`LIVENESS_TICK_MS`].
+    pub next_check_ms: u64,
+}
+
+/// End each running foreign turn whose turn function has been out of the
+/// registry for `grace_ms`, arm again a Stop deadline a restart lost, and
+/// settle each `working` foreign session that has no running record. With
+/// no running record it reads no registry.
+pub async fn liveness_pass(deps: &Deps, now_ms: i64, grace_ms: i64) -> LivenessPass {
+    let mut pass = LivenessPass {
+        finalized: 0,
+        next_check_ms: LIVENESS_TICK_MS,
+    };
+    let running: Vec<ExtTurnRecord> = match list_records(deps).await {
+        Ok(records) => records
+            .into_iter()
+            .filter(|r| r.status == TurnStatus::Running)
+            .collect(),
+        Err(error) => {
+            tracing::warn!(%error, "liveness: the foreign turn records are unreadable");
+            return pass;
+        }
+    };
+    let mut gone = HashSet::new();
+    if !running.is_empty() {
+        let namespaces: HashSet<&str> = running.iter().map(|r| r.namespace.as_str()).collect();
+        // Read fresh: the snapshot can lag the disconnect that kicked this pass.
+        let fresh = deps.engine().await.internal_function_ids().await;
+        let snapshot = deps.functions().await;
+        let present = |namespace: &str| match &fresh {
+            Some(ids) => ids.contains(&format!("{namespace}{TURN_SUFFIX}")),
+            None => super::harnesses::turn_registered(&snapshot, namespace),
+        };
+        let mut absent = deps
+            .ext_turns
+            .absent_since
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        absent.retain(|namespace, _| namespaces.contains(namespace.as_str()));
+        for namespace in namespaces {
+            if present(namespace) {
+                absent.remove(namespace);
+                continue;
+            }
+            let since = *absent.entry(namespace.to_string()).or_insert(now_ms);
+            let left = since.saturating_add(grace_ms).saturating_sub(now_ms);
+            if left <= 0 {
+                gone.insert(namespace.to_string());
+            } else {
+                pass.next_check_ms = pass.next_check_ms.min(left as u64);
+            }
+        }
+    }
+    for record in &running {
+        if gone.contains(&record.namespace) {
+            let _guard = deps.locks.guard(&record.session_id).await;
+            let end = TurnEnd {
+                status: TurnStatus::Failed,
+                reason: Some(format!(
+                    "{} stopped: the {} worker is not running.",
+                    record.name, record.worker
+                )),
+                result_error: None,
+                error_notice: Some("harness_worker_gone".into()),
+                context: None,
+                harness_ended: true,
+            };
+            match finalize_locked(deps, &record.session_id, &record.turn_id, end).await {
+                Ok(true) => pass.finalized += 1,
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(session_id = %record.session_id, %error, "liveness: could not end a foreign turn whose worker is gone");
+                }
+            }
+        } else if record.stopping
+            && !deps
+                .ext_turns
+                .stop_timers
+                .is_armed(&stop_timer_id(&record.session_id))
+        {
+            arm_stop_deadline(deps, record, STOP_DEADLINE_MS);
+        }
+    }
+    pass.finalized += settle_lost(deps, &running).await;
+    pass
+}
+
+/// Repair each `working` foreign session without a running record: its
+/// terminal record's status is written again, or it ends as lost.
+async fn settle_lost(deps: &Deps, running: &[ExtTurnRecord]) -> usize {
+    let working = match deps.session().await.working_sessions().await {
+        Ok(working) => working,
+        Err(error) => {
+            tracing::warn!(%error, "liveness: the working sessions are unreadable");
+            return 0;
+        }
+    };
+    let mut settled = 0;
+    for (session_id, harness) in working {
+        if harness.as_deref().is_none_or(|h| h == III)
+            || running.iter().any(|r| r.session_id == session_id)
+        {
+            continue;
+        }
+        match crate::session_status::reconcile(deps, &session_id).await {
+            Ok(true) => settled += 1,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%session_id, %error, "liveness: could not repair a working foreign session");
+            }
+        }
+    }
+    settled
+}
+
+/// The liveness check: a pass at boot, on every registry change and every
+/// started foreign turn ([`crate::engine_events::RecoveryKicks::ext_turns`]),
+/// and at least once a minute.
+pub async fn run_liveness(deps: Arc<Deps>) {
+    loop {
+        let pass = liveness_pass(&deps, AgentMessage::now_ms(), ABSENCE_GRACE_MS).await;
+        tokio::select! {
+            _ = deps.kicks.ext_turns.notified() => {}
+            _ = tokio::time::sleep(Duration::from_millis(pass.next_check_ms)) => {}
+        }
+    }
+}
+
+/// Drop a deleted session's record, and tell a running turn's worker to
+/// cancel so the agent stops. A later report then answers stale. The caller
+/// holds the session lock.
+pub async fn forget(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    for _ in 0..3 {
+        let Some(record) = get_record(deps, session_id).await? else {
+            return Ok(());
+        };
+        if swap_record(deps, Some(&record), None).await? {
+            if record.status == TurnStatus::Running {
+                spawn_cancel(deps, &record);
+            }
+            return Ok(());
+        }
+    }
+    Err(HarnessError::State(format!(
+        "the turn record of session {session_id} kept changing while the session was deleted"
+    )))
 }
 
 /// `harness::status` for a foreign session, from its record; `None` when
