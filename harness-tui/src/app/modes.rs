@@ -114,11 +114,12 @@ impl ModeWrites {
     }
 
     /// An explicit choice of `mode` for the session. It becomes the chosen
-    /// mode of a conversation still waiting for one. `Some(number)`: issue it
-    /// now. `None`: a write is pending, so it waits behind that one; a later
-    /// choice replaces it.
-    pub(crate) fn choose(&mut self, session_id: &str, mode: &str) -> Option<u64> {
-        if self.needs_mode(session_id) {
+    /// mode of a conversation still waiting for one, and of one whose first
+    /// message has not gone out (`unsent`): its next send then needs this
+    /// choice confirmed. `Some(number)`: issue it now. `None`: a write is
+    /// pending, so it waits behind that one; a later choice replaces it.
+    pub(crate) fn choose(&mut self, session_id: &str, mode: &str, unsent: bool) -> Option<u64> {
+        if unsent || self.needs_mode(session_id) {
             self.pick(session_id, mode);
         }
         if self.busy(session_id) {
@@ -243,13 +244,34 @@ mod tests {
     }
 
     #[test]
+    fn an_explicit_choice_before_the_first_send_needs_its_confirmation() {
+        let mut writes = ModeWrites::default();
+        // A new conversation with no mode chosen; its first message failed
+        // (a skill did not load), so it has not gone out. The person picks
+        // `auto`, and that write fails.
+        assert!(writes.choose("s", "auto", true).is_some());
+        writes.settle("s", false);
+        let after_failure = (
+            writes.needs_mode("s"),
+            writes.chosen("s").map(str::to_string),
+        );
+        // Picked again, and confirmed: no second write is forced.
+        assert!(writes.choose("s", "auto", true).is_some());
+        writes.settle("s", true);
+        assert_eq!(
+            (after_failure, writes.needs_mode("s")),
+            ((true, Some("auto".to_string())), false)
+        );
+    }
+
+    #[test]
     fn a_retry_after_a_confirmed_explicit_choice_sends_without_another_write() {
         let mut writes = ModeWrites::default();
         first_message(&mut writes, "s", "full");
         writes.begin("s");
         writes.settle("s", false);
         // The person picks `auto` for this conversation, and it is set.
-        assert!(writes.choose("s", "auto").is_some());
+        assert!(writes.choose("s", "auto", false).is_some());
         writes.settle("s", true);
         // The retried first message finds the mode already confirmed.
         writes.need("s", true);
@@ -261,7 +283,7 @@ mod tests {
         let mut writes = ModeWrites::default();
         let mut shown = None;
         first_message(&mut writes, "s", "full");
-        assert_eq!(writes.choose("s", "manual"), None);
+        assert_eq!(writes.choose("s", "manual", false), None);
         assert_eq!(writes.ready("s"), None);
         // Skills resolved: the write takes the newest choice, not `full`.
         let Some((mode, seq)) = writes.begin("s") else {
@@ -285,7 +307,7 @@ mod tests {
         let Some((full, first)) = writes.begin("s") else {
             panic!("no write began");
         };
-        assert_eq!(writes.choose("s", "manual"), None);
+        assert_eq!(writes.choose("s", "manual", false), None);
         confirm(&writes, &mut shown, first, &full);
         let Some((manual, second)) = writes.settle("s", true) else {
             panic!("the newer choice was not issued");
@@ -316,7 +338,7 @@ mod tests {
         let mut writes = ModeWrites::default();
         let mut shown = None;
         first_message(&mut writes, "s", "auto");
-        assert_eq!(writes.choose("s", "full"), None);
+        assert_eq!(writes.choose("s", "full", false), None);
         // A skill did not load: no first-send write, but the choice stands.
         let Some((mode, seq)) = writes.cancel("s") else {
             panic!("the explicit choice was dropped");
@@ -328,7 +350,7 @@ mod tests {
     #[test]
     fn a_skill_failure_numbers_nothing() {
         let mut writes = ModeWrites::default();
-        let Some(explicit) = writes.choose("s", "auto") else {
+        let Some(explicit) = writes.choose("s", "auto", false) else {
             panic!("an idle session issues a choice at once");
         };
         writes.settle("s", true);

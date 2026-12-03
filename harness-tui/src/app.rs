@@ -1042,9 +1042,11 @@ impl App {
     pub(crate) fn set_permission(&mut self, mode: &str) {
         match self.current.clone() {
             Some(session_id) => {
-                // A new conversation still waiting for its mode takes this
-                // choice as its own; no other session's choice changes.
-                match self.mode_writes.choose(&session_id, mode) {
+                // A new conversation still waiting for its mode, or whose
+                // first message has not gone out, takes this choice as its
+                // own: its next send waits for it. No other session changes.
+                let unsent = self.outbox.is_unsent(&session_id);
+                match self.mode_writes.choose(&session_id, mode, unsent) {
                     Some(seq) => {
                         self.notify(format!("Permissions: switching to {mode}…"), Tone::Info);
                         self.issue_mode_write(session_id, mode.to_string(), seq);
