@@ -11,7 +11,7 @@
  *     `claude::terminal::describe` runs): the folder the session runs in,
  *     the published `iii` plugin installed there when it is not
  *     (`../iii-plugin/install.ts`), the http worker's address read now, and
- *     the default-mcp prompt written again for `--append-system-prompt-file`.
+ *     the default profile written again for `--append-system-prompt-file`.
  *     Nothing a session depends on is decided at worker start any more, so a
  *     moved http worker reaches the very next session.
  */
@@ -22,7 +22,7 @@ import {
   ensurePlugin,
   mcpEnv,
   type PluginStatus,
-  readDefaultMcp,
+  readDefaultProfile,
   resolveWorkerMcp,
   type Runner,
 } from '../iii-plugin/install.js';
@@ -30,14 +30,14 @@ import { exec, fileExists, hostRoot, mkdir, probe, writeFile } from './host.js';
 
 const INSTALL_CMD = 'curl -fsSL https://claude.ai/install.sh | bash';
 
-/** The default-mcp prompt, in the worker's own folder on the terminal host. */
-export const MODE_FILE = 'default-mcp.md';
+/** The default profile, in the worker's own folder on the terminal host. */
+export const MODE_FILE = 'iii-profile.md';
 
 export type HostPrepared = {
   /**
    * The worker's own folder on the terminal host (`workspace_dir`, else
    * `claude-code` under the ide worker's root): where it keeps the
-   * default-mcp file. Never where a session runs.
+   * profile file. Never where a session runs.
    */
   home: string;
   executable: string;
@@ -185,13 +185,13 @@ export async function prepareSession(
   if (config.setup_workspace) {
     plugin = await ensurePlugin(run, host.executable, folder);
     if (plugin.detail) detail = join(detail, plugin.detail);
-    // default-mcp is appended to Claude Code's own prompt (an agent would
+    // The default profile is appended to Claude Code's own prompt (an agent would
     // replace it); an append the operator configured is kept, ours left out.
     if (mcp.available) {
       if (config.args.some((a) => a.startsWith('--append-system-prompt'))) {
         detail = join(
           detail,
-          'default-mcp was not appended: the terminal args already carry an --append-system-prompt',
+          'the default profile was not appended: the terminal args already carry an --append-system-prompt',
         );
       } else {
         const appended = await writeDefaultMcp(iii, host.home);
@@ -213,15 +213,16 @@ export async function prepareSession(
 }
 
 /**
- * Write the default-mcp prompt to the worker's folder and check it is there:
+ * Write the default profile to the worker's folder and check it is there:
  * the session is never launched with a path to a missing file.
  */
 async function writeDefaultMcp(
   iii: IIIClient,
   home: string,
 ): Promise<{ file: string; detail: string }> {
-  const profile = await readDefaultMcp(iii);
-  if (!profile.text) return { file: '', detail: `default-mcp was not appended: ${profile.detail}` };
+  const profile = await readDefaultProfile(iii);
+  if (!profile.text)
+    return { file: '', detail: `the default profile was not appended: ${profile.detail}` };
   const file = `${home}/${MODE_FILE}`;
   try {
     await mkdir(iii, home);
@@ -229,13 +230,13 @@ async function writeDefaultMcp(
   } catch (err) {
     return {
       file: '',
-      detail: `default-mcp was not appended: ${file} could not be written (${String(err)})`,
+      detail: `the default profile was not appended: ${file} could not be written (${String(err)})`,
     };
   }
   if ((await fileExists(iii, file)) !== true) {
     return {
       file: '',
-      detail: `default-mcp was not appended: ${file} is not there after writing it`,
+      detail: `the default profile was not appended: ${file} is not there after writing it`,
     };
   }
   return { file, detail: '' };

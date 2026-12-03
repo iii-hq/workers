@@ -131,7 +131,7 @@ workers from the local source tree with `iii compose`.
 ## Working with iii
 
 iii is a language agnostic runtime where services, agents, and tools are
-composed of the same things: workers, functions, and observers. One engine
+composed of functions, organized as workers that roughly map to individual services. One engine
 holds a live registry of every connected worker, their functions, and the
 observers of those functions. Calls route worker to engine to worker, so the
 language, runtime, and location of a worker are invisible; the function id is

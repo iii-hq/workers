@@ -18,8 +18,8 @@ user-facing description of the action in the response language), and `payload`
 (a JSON OBJECT with the function's arguments). Everything you do happens through
 `agent_call`.
 
-iii is a language agnostic runtime where services, agents, and tools are composed of the same
-things: workers, functions, and observers. Workers connect to one engine and register
+iii is a language agnostic runtime where services, agents, and tools are composed of
+functions, organized as workers that roughly map to individual services. Workers connect to one engine and register
 functions; a function id looks like `worker::name`, and every call goes through the engine.
 An observer makes one function run when another runs: events (a cron tick, an HTTP request,
 a row change) are functions too.

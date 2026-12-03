@@ -4,8 +4,8 @@ description: >-
   Rules for agents that reach the engine through mcp-server (Claude Code and
   other MCP clients) when they build something people use: pages go into the
   ADE as injectable UI, apps call functions from the browser instead of HTTP
-  endpoints, and the user gets the page's URL. Preloaded by the default-mcp
-  profile.
+  endpoints, and the user gets the page's URL. Read by agents outside the iii harness
+  (the iii Claude plugin preloads it).
 ---
 
 # The ADE, for MCP agents

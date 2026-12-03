@@ -80,7 +80,7 @@ function fakeEngine(
           };
         case 'directory::agents::get':
           if (options.noDirectory) throw new Error('function_not_found');
-          return { id: payload.id, system_prompt: 'The default-mcp prompt.' };
+          return { id: payload.id, system_prompt: 'The default profile prompt.' };
         case 'compose::list':
           if (options.noCompose) throw new Error('function_not_found: compose::list');
           return {
@@ -288,39 +288,39 @@ describe('preparing one session (every terminal start)', () => {
     expect(spec.activity_bridge).toBe('/usr/local/bin/iii');
   });
 
-  it('writes default-mcp to the worker folder before every start and appends it from there', async () => {
+  it('writes the default profile to the worker folder before every start and appends it from there', async () => {
     const engine = fakeEngine();
     const h = await host(engine);
     const file = `/ide-root/claude-code/${MODE_FILE}`;
     const spec = await prepareSession(engine.iii, config(), h, { cwd: '/work/app' });
     expect(flag(spec.args, '--append-system-prompt-file')).toBe(file);
-    expect(engine.files[file]).toContain('The default-mcp prompt.');
+    expect(engine.files[file]).toContain('The default profile prompt.');
     // Gone between two starts (a cleaned folder): the next start writes it again.
     delete engine.files[file];
     const again = await prepareSession(engine.iii, config(), h, { cwd: '/work/app' });
     expect(flag(again.args, '--append-system-prompt-file')).toBe(file);
-    expect(engine.files[file]).toContain('The default-mcp prompt.');
+    expect(engine.files[file]).toContain('The default profile prompt.');
   });
 
-  it('never launches with a path to a default-mcp file that is not there', async () => {
+  it('never launches with a path to a profile file that is not there', async () => {
     const engine = fakeEngine({ writesVanish: true });
     const spec = await prepareSession(engine.iii, config(), await host(engine), {
       cwd: '/work/app',
     });
     expect(spec.args).not.toContain('--append-system-prompt-file');
-    expect(spec.detail).toContain('default-mcp');
+    expect(spec.detail).toContain('default profile');
   });
 
-  it('appends no default-mcp when it cannot be read, and says so', async () => {
+  it('appends no profile when it cannot be read, and says so', async () => {
     const engine = fakeEngine({ noDirectory: true });
     const spec = await prepareSession(engine.iii, config(), await host(engine), {
       cwd: '/work/app',
     });
     expect(spec.args).not.toContain('--append-system-prompt-file');
-    expect(spec.detail).toContain('default-mcp');
+    expect(spec.detail).toContain('default profile');
   });
 
-  it('adds no default-mcp over an append the operator configured', async () => {
+  it('adds no profile over an append the operator configured', async () => {
     const engine = fakeEngine();
     const c = config({ args: ['--append-system-prompt', 'house rules'] });
     const spec = await prepareSession(engine.iii, c, await prepareHost(engine.iii, c), {
