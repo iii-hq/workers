@@ -330,6 +330,10 @@ pub struct App {
     /// latest number, so an older confirmation never overrides a newer one.
     mode_write_seq: u64,
     latest_mode_write: HashMap<String, u64>,
+    /// Bumped by every session status event; `status_epochs` keeps each
+    /// session's last one, so a list read older than it keeps the status.
+    status_epoch: u64,
+    status_epochs: HashMap<String, u64>,
     /// Bumped by every `harness::status` read; older answers drop.
     status_gen: u64,
     /// Bumped by every settings read and every confirmed mode write: a
@@ -467,6 +471,28 @@ async fn set_mode(engine: &Engine, session_id: &str, mode: &str) -> Result<Strin
         .map_err(err)
 }
 
+/// A `session::list` reply issued at status epoch `epoch`, merged with the
+/// sessions held: one whose last status event is newer than the read keeps
+/// that status and reason, which the reply predates.
+fn merge_sessions(
+    mut fresh: Vec<SessionMeta>,
+    held: &[SessionMeta],
+    epochs: &HashMap<String, u64>,
+    epoch: u64,
+) -> Vec<SessionMeta> {
+    for meta in &mut fresh {
+        if epochs
+            .get(&meta.session_id)
+            .is_some_and(|last| *last > epoch)
+            && let Some(newer) = held.iter().find(|h| h.session_id == meta.session_id)
+        {
+            meta.status.clone_from(&newer.status);
+            meta.status_reason.clone_from(&newer.status_reason);
+        }
+    }
+    fresh
+}
+
 fn err(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
@@ -499,6 +525,8 @@ impl App {
             mode_for: None,
             mode_write_seq: 0,
             latest_mode_write: HashMap::new(),
+            status_epoch: 0,
+            status_epochs: HashMap::new(),
             status_gen: 0,
             settings_gen: 0,
             observer_count: 0,
@@ -685,6 +713,8 @@ impl App {
     // --------------------------------------------------------------- loads
 
     fn load_sessions(&self) {
+        // Status events that arrive while the read runs are newer than it.
+        let epoch = self.status_epoch;
         let engine = self.engine.clone();
         self.spawn(async move {
             let result = engine
@@ -696,7 +726,7 @@ impl App {
                 .and_then(parse::<SessionList>)
                 .map(|list| list.sessions)
                 .map_err(err);
-            Reply::Sessions(result)
+            Reply::Sessions { epoch, result }
         });
     }
 
@@ -2180,6 +2210,9 @@ impl App {
                 }
             }
             Topic::SessionStatus => {
+                self.status_epoch += 1;
+                self.status_epochs
+                    .insert(session_id.clone(), self.status_epoch);
                 let status = event.get("status").and_then(Value::as_str).unwrap_or("");
                 let reason = event
                     .get("status_reason")
@@ -2368,11 +2401,16 @@ impl App {
 
     fn on_reply(&mut self, reply: Reply) {
         match reply {
-            Reply::Sessions(Ok(sessions)) => {
-                self.sessions = sessions
+            Reply::Sessions {
+                epoch,
+                result: Ok(sessions),
+            } => {
+                let sessions: Vec<SessionMeta> = sessions
                     .into_iter()
                     .filter(|s| !self.deleted.contains(&s.session_id))
                     .collect();
+                self.sessions =
+                    merge_sessions(sessions, &self.sessions, &self.status_epochs, epoch);
                 self.sessions_loaded = true;
                 let count = self.sidebar_sessions().len();
                 self.sidebar_sel = self.sidebar_sel.min(count.saturating_sub(1));
@@ -2655,7 +2693,7 @@ impl App {
                 }
             }
             Reply::Done(Err(e)) => self.notify(e, Tone::Error),
-            Reply::Sessions(Err(e))
+            Reply::Sessions { result: Err(e), .. }
             | Reply::Models(Err(e))
             | Reply::Providers(Err(e))
             | Reply::Agents(Err(e)) => self.notify(e, Tone::Error),
@@ -2706,6 +2744,30 @@ mod tests {
         let first = card_allows(&mut card, &replacement);
         let second = card_allows(&mut card, &replacement);
         assert_eq!((first, second, card), (false, false, None));
+    }
+
+    fn meta(session_id: &str, status: &str) -> SessionMeta {
+        SessionMeta {
+            session_id: session_id.to_string(),
+            status: status.to_string(),
+            ..SessionMeta::default()
+        }
+    }
+
+    #[test]
+    fn a_list_read_issued_before_a_status_event_keeps_that_status() {
+        // The read went out at epoch 0; `a` turned working at epoch 1, `b`
+        // last changed before the read.
+        let held = vec![meta("a", "working"), meta("b", "working")];
+        let epochs = HashMap::from([("a".to_string(), 1), ("b".to_string(), 0)]);
+        let merged = merge_sessions(
+            vec![meta("a", "idle"), meta("b", "idle")],
+            &held,
+            &epochs,
+            0,
+        );
+        let statuses: Vec<&str> = merged.iter().map(|s| s.status.as_str()).collect();
+        assert_eq!(statuses, vec!["working", "idle"]);
     }
 
     #[test]

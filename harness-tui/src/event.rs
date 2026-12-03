@@ -39,7 +39,11 @@ pub struct ModeWrite {
 /// The answer to a call the app started in the background.
 #[derive(Debug)]
 pub enum Reply {
-    Sessions(Outcome<Vec<SessionMeta>>),
+    /// A `session::list` read, issued when the status epoch was `epoch`.
+    Sessions {
+        epoch: u64,
+        result: Outcome<Vec<SessionMeta>>,
+    },
     Tail {
         session_id: String,
         older: bool,
