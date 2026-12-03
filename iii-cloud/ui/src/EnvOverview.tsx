@@ -30,6 +30,7 @@ import { needsYou } from './findings'
 import { useMachinesStream } from './follow'
 import { handOff } from './handoff'
 import { LOCKED_WHY, useActions, useLocked } from './hub'
+import { type IdeContext, OpenInIde } from './ide'
 import {
   agentAsks,
   agentWorking,
@@ -166,6 +167,8 @@ export type Next = {
   deployId?: string
   /** `promote`: what the environment would take from the other, for the button and the list under it. */
   promote?: Promote
+  /** `deploy`: the folder has uncommitted changes the sentence counts; the IDE shows them. */
+  ide?: IdeContext
   /** `empty`, a new environment before its first check (canvas Ov18): "Do it for me" stands beside "Check now". */
   first?: boolean
   /** `elsewhere`: the one who pushed (their initial leads the card) and the deployment whose stages it draws. */
@@ -475,6 +478,7 @@ export function nextAction(
       title: `${plural(notServed.length, 'commit')} on ${branch ?? 'your branch'} ${notServed.length === 1 ? "isn't" : "aren't"} on ${name} · ${sha7(top.sha)} ${top.message.split('\n')[0]}`,
       detail: `${rest ? `${cap(rest)}. ` : ''}The check runs it here first, the way iii cloud will.${away ? ` Deploying ${branch ?? 'the branch'} brings back deployment #${away.number}, which the rollback replaced.` : ''}`,
       action: { label: `Deploy to ${name}`, kind: 'check' },
+      ...(files && p ? { ide: { type: 'source-control', cwd: p.path } as const } : {}),
     }
   }
 
@@ -638,6 +642,7 @@ export function NextCard({
         <div className="iii-cloud-next-text">
           <h3 className="iii-cloud-next-title">{monoShas(next.title)}</h3>
           <p className="iii-cloud-desc">{monoShas(next.detail)}</p>
+          <OpenInIde host={host} context={next.ide ?? null} what="the uncommitted changes" />
         </div>
         {blocked ? (
           <p className="iii-cloud-desc iii-cloud-next-aside" role="status">

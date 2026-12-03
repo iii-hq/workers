@@ -6,6 +6,7 @@ import { useCloud } from './api'
 import { type DeploymentList, StateChip, useBars } from './EnvOverview'
 import { FailureCard, failureTitle } from './FailureCard'
 import { LOCKED_WHY, useLocked } from './hub'
+import { OpenInIde, workspaceDir } from './ide'
 import {
   dealtIn,
   deployOrigin,
@@ -351,7 +352,14 @@ export function DeploymentRecord({
     [
       'Commit',
       <>
-        <Mono>{sha7(d.commit.sha)}</Mono> {message(d) ?? ''}
+        <Mono>{sha7(d.commit.sha)}</Mono> {message(d) ?? ''}{' '}
+        <OpenInIde
+          host={host}
+          context={
+            workspaceDir(status) ? { type: 'commit', cwd: workspaceDir(status) as string, sha: d.commit.sha } : null
+          }
+          what={`commit ${sha7(d.commit.sha)}`}
+        />
       </>,
     ],
     ['Started', `${when(d.created_at)} · ${o.origin}`],

@@ -25,6 +25,7 @@ import {
 } from './CreateForms'
 import { handOff } from './handoff'
 import { hubOf, useActions, useChecking } from './hub'
+import { OpenInIde } from './ide'
 import { ASSISTED, assistedHow, composeFile, looksLikeTest, plural, pullRequestWay, tilde } from './model'
 import { DetailRow, ErrorPanel, Mono, SectionCard, StepLink, secretsNote, uncommittedCount } from './parts'
 import type { AreaProps, Route, RouteAt } from './route'
@@ -676,6 +677,13 @@ export function AddFlow({
             note={`${project.repository}${narrow ? '' : ' on GitHub'} · ${narrow ? '' : 'you are on '}${onBranch}${changed ? ` · ${plural(changed, 'uncommitted change')} stay${changed === 1 ? 's' : ''} ${narrow ? 'here' : 'in your folder'}` : ''}${project.github_access === false ? " · iii cloud can't see it yet" : ''}`}
           >
             <Mono>{tilde(project.path)}</Mono>
+            {changed ? (
+              <OpenInIde
+                host={host}
+                context={{ type: 'source-control', cwd: project.path }}
+                what="the uncommitted changes"
+              />
+            ) : null}
           </DetailRow>
           {open === 'project' ? (
             projectEditor

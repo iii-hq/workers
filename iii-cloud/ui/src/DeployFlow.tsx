@@ -38,6 +38,7 @@ import { FailureCard } from './FailureCard'
 import { ENDED, type LogLine, useDeploymentEvents, useMachinesStream } from './follow'
 import { handOff } from './handoff'
 import { hubOf, useActions, useCheckError, useLocked } from './hub'
+import { OpenInIde } from './ide'
 import { logsQuery, plain } from './loglines'
 import { Deleted } from './Manage'
 import { NextButton, OnItButton, useNext } from './miniState'
@@ -470,6 +471,16 @@ function ChangePanel({
                   ]
                     .filter(Boolean)
                     .join(' ')}
+                  {changed ? (
+                    <>
+                      {' '}
+                      <OpenInIde
+                        host={host}
+                        context={{ type: 'source-control', cwd: p.path }}
+                        what="the uncommitted changes"
+                      />
+                    </>
+                  ) : null}
                 </p>
               ) : null}
             </fieldset>

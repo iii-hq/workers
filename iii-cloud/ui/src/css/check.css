@@ -1180,9 +1180,10 @@
   width: 14px;
   height: 14px;
 }
-/* The compose file in the facts card: 13 px plain mono, Change on the same line. */
+/* The compose file in the facts card: 13 px plain mono, the actions (Open in IDE, Change) wrap under it when they do not fit. */
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-factfile {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
+  gap: 4px 10px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-factfile .iii-cloud-mono {
   min-width: 0;

@@ -8,6 +8,7 @@ import { type ReactNode, useEffect, useState } from 'react'
 import { useCloud } from './api'
 import { clock } from './asked'
 import { servingLine, servingOf, useBars } from './EnvOverview'
+import { OpenInIde, workspaceDir } from './ide'
 import {
   barLeft,
   cloudStageLabel,
@@ -328,6 +329,15 @@ export function DeploymentCard({
                 <GitCommitHorizontal aria-hidden />
                 <Mono>{sha7(serving.sha)}</Mono>
                 <span className="iii-cloud-depfacts-msg">{serving.message?.split('\n')[0] ?? ''}</span>
+                <OpenInIde
+                  host={host}
+                  context={
+                    workspaceDir(status)
+                      ? { type: 'commit', cwd: workspaceDir(status) as string, sha: serving.sha }
+                      : null
+                  }
+                  what={`commit ${sha7(serving.sha)}`}
+                />
               </span>
             </dd>
           </div>

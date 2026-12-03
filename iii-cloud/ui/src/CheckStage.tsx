@@ -41,6 +41,7 @@ import { servingOf } from './EnvOverview'
 import { blockingCount, configAction, findings, groupSame, type Item, location, needsYou } from './findings'
 import { canOpenChat, chatOf, handOff, openAgentChat } from './handoff'
 import { hubOf, useActions, useCheckError, useChecking, useLocked } from './hub'
+import { canOpenIde, inWorkspace, OpenInIde, workspaceDir } from './ide'
 import { type Mark, MarkIcon } from './marks'
 import { useNext } from './miniState'
 import {
@@ -464,12 +465,14 @@ export function GoesSub({
 
 /** What the check ran on: the commit, what goes, the compose file (with Change), and when it was checked. */
 function Facts({
+  host,
   s,
   c,
   env,
   onChange,
   checked,
 }: {
+  host: Host
   s: Status
   c: Check
   env: string
@@ -487,11 +490,18 @@ function Facts({
       title="What it checked"
       flush
       end={
-        s.project?.repository ? (
-          <TextLink href={github(s, `commit/${c.commit}`)} icon>
-            Open on GitHub
-          </TextLink>
-        ) : null
+        <span className="iii-cloud-row">
+          <OpenInIde
+            host={host}
+            context={workspaceDir(s) ? { type: 'commit', cwd: workspaceDir(s) as string, sha: c.commit } : null}
+            what={`commit ${sha7(c.commit)}`}
+          />
+          {s.project?.repository ? (
+            <TextLink href={github(s, `commit/${c.commit}`)} icon>
+              Open on GitHub
+            </TextLink>
+          ) : null}
+        </span>
       }
     >
       <dl className="iii-cloud-cs-facts">
@@ -512,6 +522,11 @@ function Facts({
           <dt>Compose file</dt>
           <dd className="iii-cloud-cs-factfile">
             <FileWords s={s} c={c} plain />
+            <OpenInIde
+              host={host}
+              context={{ type: 'file', path: inWorkspace(s, appFile(s).path) }}
+              what="the compose file"
+            />
             {onChange ? (
               <Button size="sm" variant="secondary" onClick={(e) => onChange(e.currentTarget)}>
                 Change
@@ -565,6 +580,16 @@ export function MergeConflict({ host, status, error }: { host: Host; status: Sta
           </Button>
         }
       />
+      {files.length && canOpenIde(host) ? (
+        <p className="iii-cloud-cs-sub">
+          {files.map((file) => (
+            <span key={file} className="iii-cloud-row">
+              <Mono>{file}</Mono>
+              <OpenInIde host={host} context={{ type: 'file', path: inWorkspace(status, file) }} what={file} />
+            </span>
+          ))}
+        </p>
+      ) : null}
       {host.chat?.compose ? null : <NoChatNote />}
     </>
   )
@@ -2622,6 +2647,17 @@ export function CheckStage(props: CheckStageProps) {
               ) : (
                 <Mono>{where}</Mono>
               )}
+              {it?.file && (r.places?.length ?? 1) === 1 ? (
+                <OpenInIde
+                  host={host}
+                  context={{
+                    type: 'file',
+                    path: inWorkspace(s, it.file),
+                    ...(it.line != null ? { line: it.line } : {}),
+                  }}
+                  what={it.file}
+                />
+              ) : null}
             </p>
           ) : null}
           {prob?.excerpt ? (
@@ -2765,7 +2801,7 @@ export function CheckStage(props: CheckStageProps) {
         />
       ) : null}
 
-      {facts && c ? <Facts s={s} c={c} env={env} onChange={onChange} checked={checked} /> : null}
+      {facts && c ? <Facts host={host} s={s} c={c} env={env} onChange={onChange} checked={checked} /> : null}
 
       {!replaced ? (
         <ValuesCard

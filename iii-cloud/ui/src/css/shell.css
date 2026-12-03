@@ -267,6 +267,16 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-side-foot > .iii-cloud-mono {
   color: color-mix(in oklch, var(--color-ink) 25%, var(--color-ink-faint));
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-side-foot > button.iii-cloud-mono {
+  max-width: 100%;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-side-foot > button.iii-cloud-mono:hover {
+  text-decoration: underline;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-side-foot > span {
   overflow: hidden;
   text-overflow: ellipsis;
