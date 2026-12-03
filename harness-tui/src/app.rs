@@ -191,6 +191,19 @@ pub fn approval_key(approval: &Approval) -> ApprovalKey {
     )
 }
 
+/// Whether a decision key may resolve `first`, the approval on top now: only
+/// when it is the card the last frame drew. On a mismatch (a decision or an
+/// event changed the card since) the card is forgotten until `sync` records
+/// the next drawn one, so no key of the same batch can resolve a request
+/// that was never on screen.
+fn card_allows(card: &mut Option<ApprovalKey>, first: &ApprovalKey) -> bool {
+    if card.as_ref() == Some(first) {
+        return true;
+    }
+    *card = None;
+    false
+}
+
 fn is_approval(approval: &Approval, session_id: &str, function_call_id: &str) -> bool {
     approval.session_id == session_id && approval.function_call_id == function_call_id
 }
@@ -865,11 +878,7 @@ impl App {
         let Some(approval) = self.current_approvals().first().map(|a| (*a).clone()) else {
             return;
         };
-        let key = approval_key(&approval);
-        if self.approval_card.as_ref() != Some(&key) {
-            // The card changed after it was drawn (a decision, an event):
-            // this key was meant for the request that was on screen.
-            self.approval_card = Some(key);
+        if !card_allows(&mut self.approval_card, &approval_key(&approval)) {
             self.approval_sel = 0;
             self.notify(
                 "The approval card changed; read it and press again",
@@ -2655,6 +2664,17 @@ mod tests {
             function_id: "shell::exec".to_string(),
             arguments: Value::Null,
         }
+    }
+
+    #[test]
+    fn decision_keys_after_the_card_changed_resolve_nothing() {
+        let drawn = ("s".to_string(), "a".to_string());
+        let replacement = ("s".to_string(), "b".to_string());
+        let mut card = Some(drawn);
+        // Two keys of one batch, both after `a` gave way to `b`.
+        let first = card_allows(&mut card, &replacement);
+        let second = card_allows(&mut card, &replacement);
+        assert_eq!((first, second, card), (false, false, None));
     }
 
     #[test]
