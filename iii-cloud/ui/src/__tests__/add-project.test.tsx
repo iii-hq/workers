@@ -533,10 +533,12 @@ describe('step 1: a folder on this machine (Ov14)', () => {
         (r) => r.querySelector('.iii-cloud-listrow-name')?.textContent === name,
       )
     expect(row('notes-app')?.textContent).toContain('Not on iii cloud yet')
-    expect(row('notes-app')?.textContent).toContain('~/workspaces/notes-app iii-hq/notes-app · main')
+    expect(row('notes-app')?.querySelector('.iii-cloud-mono')?.textContent).toBe('~/workspaces/notes-app')
+    expect(row('notes-app')?.querySelector('.iii-cloud-add-repo')?.textContent).toBe('iii-hq/notes-app · main')
     expect(row('billing')?.textContent).toContain('In iii cloud · team iii')
     expect(row('registry')?.textContent).toContain('On this machine')
     expect(row('scratch')?.textContent).toContain('Not on GitHub')
+    expect(row('scratch')?.querySelector('.iii-cloud-add-repo')?.textContent).toBe('no remote')
     expect(row('scratch')?.querySelector('button')).toBeNull()
     expect(row('docs')).toBeUndefined()
     // The agent's copies (linked worktrees) are not project folders.
@@ -749,6 +751,11 @@ describe('step 1: a project in iii cloud (Ov15)', () => {
     // One with no repository can take no folder.
     expect(rowOf('norepo')?.textContent).toContain('No repository')
     expect(rowOf('norepo')?.textContent).not.toContain('Choose its folder')
+    // Those to choose first, then those on this machine, one with no repository last; by name inside each (Ov15).
+    const names = [...el.querySelectorAll('.iii-cloud-listrow-name')].map((n) => n.textContent)
+    const at = (n: string) => names.indexOf(n)
+    expect(at('acme/billing')).toBeLessThan(at('iii-hq/registry'))
+    expect(at('iii-hq/registry')).toBeLessThan(at('norepo'))
   })
 
   it('searches by name or repository', async () => {

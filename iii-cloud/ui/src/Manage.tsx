@@ -37,7 +37,7 @@ import {
   wayOf,
 } from './model'
 import { FailedActions, PromoteAction, useMissing, usePromote } from './NextActions'
-import { DeploymentCard, OtherEnvironments, OverviewHead } from './Overview'
+import { DeploymentCard, NotDeployedCard, NoWorkersCard, OtherEnvironments, OverviewHead } from './Overview'
 import { ProposedDialog } from './ProposedDialog'
 import { ErrorPanel, Fresh, Guard, InShell, NewTabHint, Notice, PathBar, StaleNotice, useSwitch } from './parts'
 import { RetryDialog } from './RetryDialog'
@@ -265,6 +265,8 @@ function EnvHome({
   // The first 10 minutes of what went live are watched: the panel stands in for Live now, and a worker that keeps
   // restarting takes the Next card's place with the two ways out.
   const watch = useWatch(host, status, envId, live)
+  // A new environment before its first check (canvas Ov18): the cards say what comes, none shows an empty reading.
+  const fresh = !!next.first && !!env
   // While the watch is open it reads the health and the machines itself, every 15 s: the side uses those.
   const reads = useEnvReads(host, status, envId, !!live && !watch.open)
   const health = watch.open ? watch.health : reads.health.data
@@ -282,9 +284,27 @@ function EnvHome({
   const names = restarting ? (seen?.names ?? []) : []
   useEffect(() => setRestarting(envId, names), [envId, names.join()])
   useEffect(() => () => setRestarting(envId, []), [envId])
+  const activity = (
+    <Guard what="Activity">
+      <ActivityPanel
+        host={host}
+        status={status}
+        envId={envId}
+        go={go}
+        foot={
+          <>
+            <span className="iii-cloud-grow">{`The newest entries of ${env?.name ?? 'this environment'}: checks here and deployments.`}</span>
+            <button type="button" className="iii-cloud-linkbtn" onClick={() => go({ at: 'secrets', env: envId })}>
+              {`Secrets and variables${ownVars ? ` · ${ownVars}` : ''}`}
+            </button>
+          </>
+        }
+      />
+    </Guard>
+  )
   return (
     <>
-      <OverviewHead status={status} envId={envId} live={liveOf(cloud?.deployments, cloud?.next_cursor)} />
+      <OverviewHead status={status} envId={envId} live={liveOf(cloud?.deployments, cloud?.next_cursor)} first={fresh} />
       <Guard what="The environment's status">
         {restarting ? (
           <WatchWarn
@@ -360,7 +380,9 @@ function EnvHome({
         </NextCard>
       ) : null}
       <Guard what="Live now">
-        {live && env ? (
+        {fresh && env ? (
+          <NotDeployedCard env={env} />
+        ) : live && env ? (
           <DeploymentCard
             host={host}
             status={status}
@@ -387,30 +409,24 @@ function EnvHome({
           />
         </Guard>
       ) : null}
-      <div className="iii-cloud-ovcols">
-        <div className="iii-cloud-envside">
-          <Guard what="Data">
-            <DataPanel host={host} status={status} envId={envId} />
-          </Guard>
+      {fresh ? (
+        <div className="iii-cloud-ovcols">
+          <NoWorkersCard envName={env?.name ?? 'it'} />
+          {activity}
         </div>
-        <OtherEnvironments status={status} envId={envId} lines={lines} go={go} />
-      </div>
-      <Guard what="Activity">
-        <ActivityPanel
-          host={host}
-          status={status}
-          envId={envId}
-          go={go}
-          foot={
-            <>
-              <span className="iii-cloud-grow">{`The newest entries of ${env?.name ?? 'this environment'}: checks here and deployments.`}</span>
-              <button type="button" className="iii-cloud-linkbtn" onClick={() => go({ at: 'secrets', env: envId })}>
-                {`Secrets and variables${ownVars ? ` · ${ownVars}` : ''}`}
-              </button>
-            </>
-          }
-        />
-      </Guard>
+      ) : (
+        <>
+          <div className="iii-cloud-ovcols">
+            <div className="iii-cloud-envside">
+              <Guard what="Data">
+                <DataPanel host={host} status={status} envId={envId} />
+              </Guard>
+            </div>
+            <OtherEnvironments status={status} envId={envId} lines={lines} go={go} />
+          </div>
+          {activity}
+        </>
+      )}
       {propose ? (
         <ProposedDialog
           host={host}

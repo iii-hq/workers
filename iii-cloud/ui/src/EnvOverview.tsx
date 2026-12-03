@@ -13,11 +13,13 @@ import {
   GitPullRequest,
   Info,
   type LucideIcon,
+  Play,
   Plus,
   RotateCcw,
   TriangleAlert,
 } from 'lucide-react'
 import { type CSSProperties, type ReactNode, useEffect } from 'react'
+import { AutoButton } from './AutoButton'
 import { useCloud } from './api'
 import { clock } from './asked'
 import { retryPayload } from './CheckStage'
@@ -38,6 +40,7 @@ import {
   cap,
   chatDidntStart,
   cloudStageLabel,
+  composeFile,
   DOING,
   deployOrigin,
   failedStage,
@@ -48,6 +51,7 @@ import {
   minutesLabel,
   needsAction,
   plural,
+  projectName,
   roleOf,
   servingDeploy,
   sha7,
@@ -167,6 +171,8 @@ export type Next = {
   deployId?: string
   /** `promote`: what the environment would take from the other, for the button and the list under it. */
   promote?: Promote
+  /** `empty`, a new environment before its first check (canvas Ov18): "Do it for me" stands beside "Check now". */
+  first?: boolean
   /** `elsewhere`: the one who pushed (their initial leads the card) and the deployment whose stages it draws. */
   elsewhere?: { initial: string | null; deployId: string }
 }
@@ -477,6 +483,18 @@ export function nextAction(
     }
   }
 
+  if (!live && env && !env.production && !mine.length && !opts.cloud?.length) {
+    // Nothing deployed, nothing checked (a branch with commits to deploy was the case above): the first check is next.
+    return {
+      state: 'empty',
+      first: true,
+      wait: true,
+      primary: true,
+      title: `Check ${projectName(s)} before its first deploy`,
+      detail: `The check reads ${composeFile(p?.environment?.id === envId ? p.environment.manifest : null)}, the values it needs and the build, the way iii cloud runs it. About 2 minutes.`,
+      action: { label: 'Check now', kind: 'check' },
+    }
+  }
   if (!live) {
     return {
       state: 'empty',
@@ -580,7 +598,7 @@ export function NextCard({
   }
   const variant = next.primary ? 'primary' : 'secondary'
   const stage = going ? going.stages.find((x) => x.status === 'in_progress' || x.status === 'running') : undefined
-  const [Icon, mark] = NEXT_ICON[next.state]
+  const [Icon, mark] = next.first ? ([Play] as const) : NEXT_ICON[next.state]
   // Canvas Ov4: the header, then one row (a round icon, the title and its line, the buttons at the right).
   return (
     <section
@@ -589,6 +607,7 @@ export function NextCard({
       data-state={next.state}
       data-wait={next.wait ? '' : undefined}
       data-failed={next.state === 'failed' ? '' : undefined}
+      data-first={next.first ? '' : undefined}
     >
       <PanelHeader className="iii-cloud-panel-head iii-cloud-next-head">
         <span className="iii-cloud-next-label">{label}</span>
@@ -635,9 +654,18 @@ export function NextCard({
             </a>
           </Button>
         ) : act ? (
-          <Button variant={variant} disabled={blocked} onClick={press}>
-            {act.label}
-          </Button>
+          next.first ? (
+            <div className="iii-cloud-next-actions">
+              <AutoButton host={host} status={status} />
+              <Button variant={variant} disabled={blocked} onClick={press}>
+                {act.label}
+              </Button>
+            </div>
+          ) : (
+            <Button variant={variant} disabled={blocked} onClick={press}>
+              {act.label}
+            </Button>
+          )
         ) : null}
       </div>
       {going ? (

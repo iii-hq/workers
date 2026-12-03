@@ -8,7 +8,7 @@ import { clearRefusal } from './asked'
 import { DeployArea } from './DeployFlow'
 import { useActions, useStatus } from './hub'
 import { ManageArea } from './Manage'
-import { isConnected, needsConnect, needsProject, whoLine } from './model'
+import { isConnected, needsConnect, needsProject, signInRequired, whoLine } from './model'
 import { ErrorPanel, Guard, Notice } from './parts'
 import { type AreaProps, defaultRoute, envState, type Route, routeFromContext } from './route'
 import { SetupArea } from './Setup'
@@ -185,15 +185,21 @@ export function CloudPage({
     )
   }
 
+  // Add a project on a phone (canvas Ov19): its step bar is the top, the worker's own header gives way.
+  const stepBar = !!status && narrow && route?.at === 'setup' && !needsConnect(status) && !signInRequired(status)
   return (
     <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined}>
-      <PageHeader
-        icon={<Cloud />}
-        title="iii cloud"
-        // Home says who is signed in itself, with its own Sign out: not twice.
-        description={status && !(route?.at === 'start' && isConnected(status.connection)) ? whoLine(status) : undefined}
-        onClose={onRequestClose}
-      />
+      {stepBar ? null : (
+        <PageHeader
+          icon={<Cloud />}
+          title="iii cloud"
+          // Home says who is signed in itself, with its own Sign out: not twice.
+          description={
+            status && !(route?.at === 'start' && isConnected(status.connection)) ? whoLine(status) : undefined
+          }
+          onClose={onRequestClose}
+        />
+      )}
       {notes}
       <Guard what="This part of the page">{body}</Guard>
     </PageShell>

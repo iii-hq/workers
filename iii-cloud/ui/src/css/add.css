@@ -58,7 +58,6 @@
   background: var(--color-panel);
   color: var(--color-ink-faint);
   font-size: 12px;
-  font-weight: 600;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-dot svg {
   width: 14px;
@@ -68,6 +67,7 @@
   border-color: var(--color-ink);
   background: var(--color-ink);
   color: var(--color-panel);
+  font-weight: 600;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-step[data-state='done'] .iii-cloud-add-dot {
   color: var(--color-ink);
@@ -92,6 +92,14 @@
   padding-left: 8px;
   font-size: 14px;
   line-height: 18px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-bartitle {
+  font-weight: 600;
+}
+/* The way back is 44 square. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-bar > button {
+  width: 44px;
+  height: 44px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-bar:has(button) .iii-cloud-add-bartext {
   padding-left: 0;
@@ -126,32 +134,21 @@
   text-align: center;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-lead {
-  max-width: 560px;
   margin: 0;
   font-size: 14px;
   line-height: 21px;
   color: var(--color-ink-faint);
 }
+/* The GitHub screen's lead is three centred lines. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-col[data-center] .iii-cloud-add-lead {
+  max-width: 460px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-lead {
   font-size: 13px;
   line-height: 19px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-add-tabs {
+[data-iii-ui='iii-cloud'] .iii-cloud-add-col > .iii-cloud-track {
   align-self: flex-start;
-  gap: 2px;
-  max-width: 100%;
-  padding: 3px;
-  border-radius: var(--radius-lg);
-  background: var(--color-surface-selected);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add-tab {
-  min-height: 32px;
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-add-tab-on {
-  background: var(--color-panel);
-  color: var(--color-ink);
-  box-shadow: var(--shadow-raised);
 }
 
 /* The folder field, Browse and its walk */
@@ -240,6 +237,23 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-listrow[data-size='lg'] > .iii-cloud-chev {
   margin-left: auto;
 }
+/* Where a project is on this machine: the path gives way with an ellipsis, never past the card. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-listrow[data-size='lg'] > .iii-cloud-add-where {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: calc(100% - 46px);
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-where .iii-cloud-mono {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The repository after the path: 8 apart. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add-repo {
+  margin-left: 8px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-add-where {
   display: inline-flex;
   flex-shrink: 0;
@@ -271,6 +285,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-add-foot-note a {
   color: var(--color-ink);
   font-weight: 500;
+  text-decoration: underline;
 }
 
 /* The folder of a project of iii cloud, under its row */
@@ -286,6 +301,10 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-panel {
   margin: 0 12px 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-panel-head {
+  min-height: 48px;
+  padding: 0 16px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-paneltitle {
   font-size: 14px;
@@ -313,6 +332,16 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-value .iii-cloud-mono {
   font-size: 13px;
+}
+/* A value in ink at 500: the project, the environment, the team inside a note. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-add-val {
+  color: var(--color-ink);
+  font-weight: 500;
+}
+/* The GitHub row says it in ink at 14. */
+[data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-value > .iii-cloud-add-where {
+  color: var(--color-ink);
+  font-size: 14px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-detail-note {
   font-size: 13px;
@@ -343,6 +372,10 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-envname {
   width: 100%;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-hint {
+  font-size: 13px;
+  line-height: 18px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-switch {
   display: inline-flex;
@@ -407,8 +440,8 @@
   box-shadow: 0 0 0 1px var(--color-edge);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-lock svg {
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-gh {
   display: flex;
@@ -436,6 +469,10 @@
   background: var(--color-surface);
   font-size: 12px;
   color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-add-gh-chip .iii-cloud-linkbtn {
+  font-size: 12px;
+  font-weight: 500;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-gh-chip svg {
   width: 14px;

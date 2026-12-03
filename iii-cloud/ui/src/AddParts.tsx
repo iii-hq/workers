@@ -69,7 +69,7 @@ export function AddPage({
             </IconButton>
           ) : null}
           <span className="iii-cloud-add-bartext">
-            <strong>Add a project</strong>
+            <span className="iii-cloud-add-bartitle">Add a project</span>
             <span className="iii-cloud-desc">{stepLine(step)}</span>
           </span>
         </div>
@@ -96,9 +96,7 @@ export function AddTabs({ value, onChange }: { value: AddTab; onChange: (t: AddT
   return (
     <SegmentedControl<AddTab>
       aria-label="Where the project is"
-      className="iii-cloud-add-tabs"
-      itemClassName="iii-cloud-add-tab"
-      activeItemClassName="iii-cloud-add-tab-on"
+      className="iii-cloud-track"
       value={value}
       onChange={onChange}
       options={[

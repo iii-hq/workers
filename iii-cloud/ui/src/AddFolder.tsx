@@ -102,7 +102,9 @@ export function FolderStep({
                   sub={
                     <>
                       <Mono>{tilde(f.path)}</Mono>
-                      {f.repository ? ` ${f.repository}${f.branch ? ` · ${f.branch}` : ''}` : ' no GitHub remote'}
+                      <span className="iii-cloud-add-repo">
+                        {f.repository ? `${f.repository}${f.branch ? ` · ${f.branch}` : ''}` : 'no remote'}
+                      </span>
                     </>
                   }
                   end={reading === f.path ? <Spinner /> : state}
@@ -161,9 +163,14 @@ export function CloudStep({
   const [q, setQ] = useState('')
   const [open, setOpen] = useState<string | null>(null)
   const [dir, setDir] = useState('')
-  const shown = account.projects.filter(
-    (p) => (!team || p.team.id === team) && `${p.name} ${p.repository}`.toLowerCase().includes(q.trim().toLowerCase()),
-  )
+  // The ones to choose first, then those already on this machine (Ov15), by name inside each; one without a repository last.
+  const rank = (p: Listed) => (places.some((pl) => pl.cp === p.id) ? 1 : p.repository ? 0 : 2)
+  const shown = account.projects
+    .filter(
+      (p) =>
+        (!team || p.team.id === team) && `${p.name} ${p.repository}`.toLowerCase().includes(q.trim().toLowerCase()),
+    )
+    .sort((a, b) => rank(a) - rank(b) || label(a).localeCompare(label(b)))
   const usual = tilde((places[0]?.path ?? '').replace(/\/[^/]*$/, '')) || '~/workspaces'
   const choose = (p: Listed) => {
     setOpen(open === p.id ? null : p.id)

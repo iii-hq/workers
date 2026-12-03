@@ -25,12 +25,23 @@ import {
   when,
 } from './model'
 import { newEnvironmentWhy } from './NewEnvDialog'
-import { Dot, Mono, NewTabHint, PlaceTitle, StatePill } from './parts'
+import { Dot, Mono, NewTabHint, PlaceTitle, SectionCard, StatePill } from './parts'
 import type { Route } from './route'
 import type { CloudDeployment, DeploymentList, Domains, LogHistogram, Members, SitePreview, Status } from './types'
 
 /** The project, its repository and environment with its state, then the console's link and the site's. */
-export function OverviewHead({ status, envId, live }: { status: Status; envId: string; live: Live | null }) {
+export function OverviewHead({
+  status,
+  envId,
+  live,
+  first,
+}: {
+  status: Status
+  envId: string
+  live: Live | null
+  /** Nothing deployed and nothing checked (canvas Ov18): the line says where it deploys from. */
+  first?: boolean
+}) {
   const p = status.project
   const env = p?.environments.find((e) => e.id === envId)
   if (!p || !env) return null
@@ -40,21 +51,33 @@ export function OverviewHead({ status, envId, live }: { status: Status; envId: s
     <PlaceTitle
       title={projectName(status)}
       line={
-        <>
-          {/* A project named after its repository says it once. */}
-          {p.repository === projectName(status) ? null : (
-            <span className="iii-cloud-row">
-              <BookMarked aria-hidden />
-              {p.repository}
+        first ? (
+          <>
+            <StatePill state={{ label: 'Not deployed yet', tone: 'ghost' }} ring />
+            <span>
+              {[env.name, `deploys from ${env.branch}`, p.team ? `team ${p.team.name}` : null]
+                .filter(Boolean)
+                .join(' · ')}
             </span>
-          )}
-          <span>{`${env.name} environment`}</span>
-          {live ? <StatePill state={live} /> : null}
-        </>
+          </>
+        ) : (
+          <>
+            {/* A project named after its repository says it once. */}
+            {p.repository === projectName(status) ? null : (
+              <span className="iii-cloud-row">
+                <BookMarked aria-hidden />
+                {p.repository}
+              </span>
+            )}
+            <span>{`${env.name} environment`}</span>
+            {live ? <StatePill state={live} /> : null}
+          </>
+        )
       }
     >
       {console ? (
         <a className="iii-cloud-ovlink" href={console} target="_blank" rel="noreferrer">
+          <ExternalLink aria-hidden />
           Open in iii cloud
           <NewTabHint />
         </a>
@@ -300,7 +323,7 @@ export function DeploymentCard({
         <button
           type="button"
           className="iii-cloud-ovlink"
-          onClick={() => go({ at: 'logs', env: envId, level: 'warn' })}
+          onClick={() => go({ at: 'logs', env: envId, deploy: serving.id, source: 'worker', level: 'warn' })}
         >
           <Logs aria-hidden />
           Logs
@@ -323,6 +346,27 @@ export function DeploymentCard({
   )
 }
 
+/** The Deployment card of an environment that has nothing deployed (canvas Ov18). */
+export function NotDeployedCard({ env }: { env: { name: string; branch: string } }) {
+  return (
+    <SectionCard title="Deployment" flush>
+      <div className="iii-cloud-notdeployed">
+        <span>Not deployed yet</span>
+        <span className="iii-cloud-desc">{`The first deployment starts after the check passes. ${env.name} deploys from ${env.branch}.`}</span>
+      </div>
+    </SectionCard>
+  )
+}
+
+/** The Workers card of an environment that runs nothing yet (canvas Ov18). */
+export function NoWorkersCard({ envName }: { envName: string }) {
+  return (
+    <SectionCard title="Workers" label="No workers yet" flush>
+      <p className="iii-cloud-desc iii-cloud-noworkers">{`They show here once ${envName} runs.`}</p>
+    </SectionCard>
+  )
+}
+
 /** The project's other environments, each with its branch and state; opening one is the sidebar's switch. */
 export function OtherEnvironments({
   status,
@@ -337,6 +381,8 @@ export function OtherEnvironments({
 }) {
   const others = status.project?.environments.filter((e) => e.id !== envId) ?? []
   const why = newEnvironmentWhy(status)
+  // The only environment has no others to list: a new one is the switch's.
+  if (!others.length) return null
   return (
     <Panel className="iii-cloud-panel" role="region" aria-label="Other environments">
       <PanelHeader className="iii-cloud-panel-head">
@@ -352,24 +398,20 @@ export function OtherEnvironments({
           New environment
         </button>
       </PanelHeader>
-      {others.length ? (
-        <ul className="iii-cloud-siderows">
-          {others.map((e) => (
-            <li key={e.id}>
-              <button type="button" className="iii-cloud-otherenv" onClick={() => go({ at: 'env', env: e.id })}>
-                <Dot tone={lines[e.id]?.tone ?? 'ghost'} />
-                <span className="iii-cloud-twolines">
-                  <span className="iii-cloud-strong">{e.name}</span>
-                  <span className="iii-cloud-desc">{[e.branch, lines[e.id]?.text].filter(Boolean).join(' · ')}</span>
-                </span>
-                <ArrowRight aria-hidden />
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="iii-cloud-desc iii-cloud-panel-pad">{`${status.project?.environments.find((e) => e.id === envId)?.name ?? 'This'} is the only environment of ${projectName(status)}.`}</p>
-      )}
+      <ul className="iii-cloud-siderows">
+        {others.map((e) => (
+          <li key={e.id}>
+            <button type="button" className="iii-cloud-otherenv" onClick={() => go({ at: 'env', env: e.id })}>
+              <Dot tone={lines[e.id]?.tone ?? 'ghost'} />
+              <span className="iii-cloud-twolines">
+                <span className="iii-cloud-strong">{e.name}</span>
+                <span className="iii-cloud-desc">{[e.branch, lines[e.id]?.text].filter(Boolean).join(' · ')}</span>
+              </span>
+              <ArrowRight aria-hidden />
+            </button>
+          </li>
+        ))}
+      </ul>
     </Panel>
   )
 }

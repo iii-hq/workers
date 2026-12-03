@@ -49,6 +49,7 @@ export function NewProjectFields({
   value,
   onChange,
   branch = 'main',
+  narrow,
 }: {
   /** The Project row asks for the team; the Environment row for the first environment. */
   part: 'team' | 'env'
@@ -57,6 +58,8 @@ export function NewProjectFields({
   onChange: (v: NewProject) => void
   /** The branch the project deploys from. */
   branch?: string
+  /** A phone (canvas Ov19): no production switch, a short note. */
+  narrow?: boolean
 }) {
   if (part === 'team' && teams.length < 2) return null
   const badEnv = value.env.trim() !== '' && !validName(value.env.trim())
@@ -87,21 +90,25 @@ export function NewProjectFields({
               aria-invalid={badEnv || undefined}
               aria-describedby="iii-cloud-np-env-hint"
             />
-            <span className="iii-cloud-add-switch">
-              <Switch
-                aria-label="Production"
-                checked={value.production}
-                onChange={(e) => onChange({ ...value, production: e.target.checked })}
-              />
-              Production
-            </span>
+            {narrow ? null : (
+              <span className="iii-cloud-add-switch">
+                <Switch
+                  aria-label="Production"
+                  checked={value.production}
+                  onChange={(e) => onChange({ ...value, production: e.target.checked })}
+                />
+                Production
+              </span>
+            )}
           </div>
-          <p id="iii-cloud-np-env-hint" className="iii-cloud-desc">
+          <p id="iii-cloud-np-env-hint" className="iii-cloud-desc iii-cloud-add-hint">
             {badEnv
               ? 'Lowercase letters, digits and hyphens, at most 30.'
               : value.production
                 ? pullRequestWay(branch)
-                : 'Not production: after the check passes, your agent can deploy it for you. Add production later with New environment.'}
+                : narrow
+                  ? 'Not production: your agent can deploy it after the check.'
+                  : 'Not production: after the check passes, your agent can deploy it for you. Add production later with New environment.'}
           </p>
         </>
       ) : null}

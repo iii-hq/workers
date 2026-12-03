@@ -192,7 +192,7 @@
   width: 16px;
   height: 16px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-next[data-state='empty'] .iii-cloud-next-icon {
+[data-iii-ui='iii-cloud'] .iii-cloud-next[data-state='empty']:not([data-first]) .iii-cloud-next-icon {
   border-style: dashed;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-next-icon[data-mark]::after {
@@ -1311,6 +1311,27 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-ovlink {
   white-space: nowrap;
+}
+/* An environment with nothing deployed (canvas Ov18): the Deployment card says so, centred. */
+[data-iii-ui='iii-cloud'] .iii-cloud-notdeployed {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 40px 20px;
+  text-align: center;
+  font-size: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-notdeployed > :first-child {
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-notdeployed > .iii-cloud-desc {
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-noworkers {
+  margin: 0;
+  padding: 20px;
+  font-size: 13px;
 }
 /* Workers' header: the name, then its count and engine under it (14/20 in). */
 [data-iii-ui='iii-cloud'] .iii-cloud-body[data-page='env'] [aria-label='Workers'] > .iii-cloud-panel-head {

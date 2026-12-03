@@ -242,10 +242,30 @@ describe('the next-action card: one state for each combination of Env2', () => {
     expect(nextAction(role('Admin'), ENV.id, { live: null }).detail).toContain("You're allowed to merge it.")
   })
 
-  it('nothing live and nothing to deploy: says so, and the check is one click away', () => {
+  it('a new environment before its first check (Ov18): the check first, run here or by the agent', () => {
     const n = next(dev({ deploys: [] }, clean), { live: null })
+    expect(n).toMatchObject({
+      state: 'empty',
+      first: true,
+      wait: true,
+      primary: true,
+      action: { label: 'Check now', kind: 'check' },
+    })
+    expect(n.title).toBe('Check registry before its first deploy')
+    expect(n.detail).toBe(
+      'The check reads api/worker-compose-prod.yaml, the values it needs and the build, the way iii cloud runs it. About 2 minutes.',
+    )
+  })
+
+  it('production with nothing live and nothing to deploy keeps its words: a pull request deploys it', () => {
+    const s = dev({ deploys: [] }, clean)
+    const prod = {
+      ...s,
+      project: { ...s.project!, environments: s.project!.environments.map((e) => ({ ...e, production: true })) },
+    }
+    const n = nextAction(prod, DEV.id, { live: null })
     expect(n).toMatchObject({ state: 'empty', action: { label: 'Open the check', kind: 'go' } })
-    expect(n.title).toBe('Nothing is live on dev yet')
+    expect(n.first).toBeUndefined()
   })
 })
 
@@ -509,6 +529,35 @@ describe('the environment page', () => {
     expect(await liveNow(as('test', 'iii-cloud/test'))).toContain(
       "Deploys fromThis machine, after the checka push to test's branch deploys without it",
     )
+  })
+
+  it("a new environment before its first check (Ov18): the board's four cards, no Other environments", async () => {
+    const e = { ...ENV, name: 'test', production: false, manifest: null, url: null }
+    const s: Status = {
+      ...base,
+      check: null,
+      deploys: [],
+      project: { ...base.project!, environment: e, environments: [e] },
+    }
+    const h = await mount(
+      s,
+      ctx({ at: 'env', env: ENV.id }),
+      cloudAnswers({ [apiPath('/deployments')]: { deployments: [] } }),
+    )
+    await settle()
+    expect(card()?.textContent).toContain('before its first deploy')
+    expect(btn('Do it for me')).toBeTruthy()
+    expect(btn('Check now')).toBeTruthy()
+    expect(el.querySelector('section[aria-label=Deployment]')?.textContent).toContain(
+      'Not deployed yetThe first deployment starts after the check passes. test deploys from',
+    )
+    expect(el.querySelector('section[aria-label="No workers yet"]')?.textContent).toContain(
+      'They show here once test runs.',
+    )
+    expect(el.querySelector('section[aria-label="Other environments"]')).toBeNull()
+    expect(el.querySelector('.iii-cloud-ovhead-line')?.textContent).toContain('Not deployed yet')
+    await click(btn('Check now'))
+    expect(h.calls.some((c) => c.id === 'iii-cloud::check')).toBe(true)
   })
 
   it('a refused check is not lost on the way: the Deploy place shows what it said', async () => {

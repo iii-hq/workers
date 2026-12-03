@@ -440,9 +440,25 @@ export function AddFlow({
   const wayNote = (e: { production?: boolean; branch: string }) =>
     e.production ? pullRequestWay(e.branch) : assistedHow()
   const projectValue = creatingProject ? `New project · ${repoName}` : (cp?.name ?? '')
-  const projectNote = creatingProject
-    ? `No project in ${teams.length > 1 ? 'your teams' : `team ${teamName ?? 'iii'}`} is built from this repository yet.${teamName ? ` In team ${teamName}.` : ''}`
-    : `Built from this repository · ${plural(envList.length, 'environment')}${cp?.team?.name && teams.length > 1 ? ` · team ${cp.team.name}` : ''}`
+  const projectNote = creatingProject ? (
+    narrow ? (
+      <>
+        In team <span className="iii-cloud-add-val">{teamName}</span>
+      </>
+    ) : (
+      <>
+        {`No project in ${teams.length > 1 ? 'your teams' : `team ${teamName ?? 'iii'}`} is built from this repository yet.`}
+        {teamName ? (
+          <>
+            {' In team '}
+            <span className="iii-cloud-add-val">{teamName}</span>.
+          </>
+        ) : null}
+      </>
+    )
+  ) : (
+    `Built from this repository · ${plural(envList.length, 'environment')}${cp?.team?.name && teams.length > 1 ? ` · team ${cp.team.name}` : ''}`
+  )
   const envValue = creatingEnv ? `New environment · ${envShown || '…'}` : (env?.name ?? 'None yet')
   const envNote = creatingEnv
     ? `${assistedHow()} ${newEnv.copy === 'start-empty' ? 'You set everything.' : 'Its secrets and variables start as a copy.'}`
@@ -462,7 +478,7 @@ export function AddFlow({
       ? `The file ${env?.name ?? 'the environment'} deploys from`
       : 'None found in this folder yet'
   const onBranch = `${project.checkout.branch ?? 'a detached HEAD'}${project.checkout.ahead ? ` · ${plural(project.checkout.ahead, 'commit')} ahead of ${base}` : ''}`
-  const copyNote = `Your folder stays as it is${changed ? `: the ${plural(changed, 'uncommitted change')} ${changed === 1 ? 'is' : 'are'} not in the copy. Commit ${changed === 1 ? 'it' : 'them'} to include ${changed === 1 ? 'it' : 'them'}` : ''}.${secrets ? ` ${secrets}` : ''}`
+  const copyNote = `Your folder stays as it is${changed ? `: the ${plural(changed, 'uncommitted change')} ${changed === 1 ? 'is' : 'are'} not in the copy` : ''}.${secrets ? ` ${secrets}` : ''}`
   const needsTeam = !project.team && project.teams.length > 0
   const changeProject = cloudProjects.length > 0 || (creatingProject && lacking.length > 1)
   const choosing = (id: string) => {
@@ -625,11 +641,7 @@ export function AddFlow({
       narrow={narrow}
       back={{ label: 'Folder', onClick: toStepOne }}
       title={`Put ${repoName} on iii cloud`}
-      lead={
-        creatingProject
-          ? `iii cloud has no project built from ${project.repository} yet. The page read your folder and filled this in: change what is wrong, then create it.`
-          : `The page read your folder and filled this in: change what is wrong, then continue.`
-      }
+      lead={`${creatingProject ? `iii cloud has no project built from ${project.repository} yet. ` : ''}${narrow ? 'Change' : 'The page read your folder and filled this in: change'} what is wrong, then ${creatingProject ? 'create it' : 'continue'}.`}
       foot={
         <AddFoot
           what={what}
@@ -656,7 +668,7 @@ export function AddFlow({
             label="Folder"
             changeLabel="Change folder"
             onChange={toStepOne}
-            note={`${project.repository} on GitHub · you are on ${onBranch}${changed ? ` · ${plural(changed, 'uncommitted change')} stay${changed === 1 ? 's' : ''} ${narrow ? 'here' : 'in your folder'}` : ''}${project.github_access === false ? " · iii cloud can't see it yet" : ''}`}
+            note={`${project.repository}${narrow ? '' : ' on GitHub'} · ${narrow ? '' : 'you are on '}${onBranch}${changed ? ` · ${plural(changed, 'uncommitted change')} stay${changed === 1 ? 's' : ''} ${narrow ? 'here' : 'in your folder'}` : ''}${project.github_access === false ? " · iii cloud can't see it yet" : ''}`}
           >
             <Mono>{tilde(project.path)}</Mono>
           </DetailRow>
@@ -683,19 +695,26 @@ export function AddFlow({
                   onChange={(id: string) => read(project.path, id)}
                 />
               ) : (
-                <strong>{projectValue}</strong>
+                <span className="iii-cloud-add-val">{projectValue}</span>
               )}
             </DetailRow>
           )}
           {creatingProject ? (
             <DetailRow label="First environment">
-              <NewProjectFields part="env" teams={teams} value={{ ...np, team }} onChange={setNp} branch={base} />
+              <NewProjectFields
+                part="env"
+                teams={teams}
+                value={{ ...np, team }}
+                onChange={setNp}
+                branch={base}
+                narrow={narrow}
+              />
             </DetailRow>
           ) : open === 'env' ? (
             envEditor
           ) : (
             <DetailRow label="Environment" changeLabel="Change environment" onChange={toggle('env')} note={envNote}>
-              <strong>{envValue}</strong>
+              <span className="iii-cloud-add-val">{envValue}</span>
             </DetailRow>
           )}
           {open === 'file' ? (
@@ -705,28 +724,30 @@ export function AddFlow({
               label="Compose file"
               changeLabel="Change compose file"
               onChange={files.length > 1 ? toggle('file') : undefined}
-              note={fileNoteText}
+              note={narrow ? undefined : fileNoteText}
             >
               {fileValue ? <Mono>{fileValue}</Mono> : <span className="iii-cloud-faint">None</span>}
             </DetailRow>
           )}
-          <DetailRow
-            label="Your agent"
-            action={
-              mode === 'worktree' ? (
-                <StepLink onClick={() => setAskCheckout(true)}>Edit this folder instead</StepLink>
-              ) : (
-                <StepLink onClick={() => setMode('worktree')}>Use a separate copy instead</StepLink>
-              )
-            }
-            note={
-              mode === 'checkout'
-                ? 'Your agent will change the files in this folder directly, with no separate copy.'
-                : copyNote
-            }
-          >
-            {mode === 'checkout' ? 'Works in your own files' : 'Works in a clean copy of what is committed'}
-          </DetailRow>
+          {narrow ? null : (
+            <DetailRow
+              label="Your agent"
+              action={
+                mode === 'worktree' ? (
+                  <StepLink onClick={() => setAskCheckout(true)}>Edit this folder instead</StepLink>
+                ) : (
+                  <StepLink onClick={() => setMode('worktree')}>Use a separate copy instead</StepLink>
+                )
+              }
+              note={
+                mode === 'checkout'
+                  ? 'Your agent will change the files in this folder directly, with no separate copy.'
+                  : copyNote
+              }
+            >
+              {mode === 'checkout' ? 'Works in your own files' : 'Works in a clean copy of what is committed'}
+            </DetailRow>
+          )}
           {project.github_access === null ? null : (
             <DetailRow label="GitHub">
               <Where kind={project.github_access ? 'machine' : 'plain'}>

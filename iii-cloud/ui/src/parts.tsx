@@ -142,10 +142,10 @@ export function monoShas(text: string): ReactNode {
 
 const TINT: Partial<Record<Tone, string>> = { ok: 'ok', alert: 'alert', warn: 'warn' }
 
-/** A state word with its dot on the status tint (`deployState`, `liveOf`): the word stays ink. */
-export function StatePill({ state }: { state: { label: string; tone: Tone } }) {
+/** A state word with its dot on the status tint (`deployState`, `liveOf`): the word stays ink. `ring`: a hollow dot (not deployed). */
+export function StatePill({ state, ring }: { state: { label: string; tone: Tone }; ring?: boolean }) {
   return (
-    <Chip className="iii-cloud-state" data-tint={TINT[state.tone]}>
+    <Chip className="iii-cloud-state" data-tint={TINT[state.tone]} data-ring={ring ? '' : undefined}>
       <Dot tone={state.tone} />
       {state.label}
     </Chip>

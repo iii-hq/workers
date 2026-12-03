@@ -192,6 +192,14 @@
   font-size: 12px;
   font-weight: 400;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-side-link > .iii-cloud-grow ~ svg {
+  width: 14px;
+  height: 14px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-side .iii-ui-list-item__meta .iii-cloud-checkword {
+  font-weight: 500;
+}
 /* The folder at the bottom: 12 faint, its path mono in the muted ink. */
 [data-iii-ui='iii-cloud'] .iii-cloud-side-foot {
   display: flex;
@@ -457,9 +465,11 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-steps[data-size='lg'] .iii-cloud-steps-text > span:first-child {
   font-size: 14px;
   font-weight: 500;
+  line-height: 17px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-steps[data-size='lg'] .iii-cloud-steps-text > .iii-cloud-desc {
   font-size: 13px;
+  line-height: 16px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-steps .iii-cloud-add-dot {
   color: var(--color-ink);
@@ -506,6 +516,11 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-state[data-tint='warn'] {
   background: var(--color-warn-muted);
 }
+/* A hollow dot: nothing is there yet (not deployed). */
+[data-iii-ui='iii-cloud'] .iii-cloud-state[data-ring] > .rounded-full {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--color-ink-faint);
+}
 [data-iii-ui='iii-cloud'] [data-stale] .iii-cloud-state {
   opacity: 0.5;
 }
@@ -533,6 +548,15 @@
   display: block;
   font-size: 12px;
   color: var(--color-ink-faint);
+}
+/* The action at the end of a DetailRow ("Change"): 28 tall, 10 in, 13/500 underlined. */
+[data-iii-ui='iii-cloud'] .iii-cloud-detail > .iii-cloud-linkbtn.iii-cloud-small {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-field);
+  font-size: 13px;
+  font-weight: 500;
+  text-underline-offset: 3px;
 }
 @container iii-cloud (max-width: 640px) {
   [data-iii-ui='iii-cloud'] .iii-cloud-detail {
@@ -885,4 +909,32 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-switching > svg {
   width: 14px;
   height: 14px;
+}
+
+/* A segmented track (the console's SegmentedControl, restyled as the boards draw it): Add a project's tabs, the Logs
+   source. 3 in, 10 round, items 32 tall, 14 in, 8 round, 13/500, an icon of 15 an 8 from its word; the one on is raised. */
+[data-iii-ui='iii-cloud'] .iii-cloud-track {
+  gap: 2px;
+  max-width: 100%;
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-selected);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-track > button {
+  height: 32px;
+  padding: 0 14px;
+  gap: 8px;
+  border-radius: var(--radius-field);
+  color: var(--color-ink-faint);
+  font-size: 13px;
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-track > button svg {
+  width: 15px;
+  height: 15px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-track > button[aria-pressed='true'] {
+  background: var(--color-panel);
+  color: var(--color-ink);
+  box-shadow: var(--shadow-raised);
 }

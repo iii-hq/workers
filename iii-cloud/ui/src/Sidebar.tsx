@@ -21,6 +21,7 @@ import {
   ChevronsUpDown,
   CircleCheck,
   Cloud as CloudIcon,
+  ExternalLink,
   House,
   KeyRound,
   LayoutGrid,
@@ -34,6 +35,7 @@ import {
 } from 'lucide-react'
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useState } from 'react'
 import { type Cloud, Feeds, useCloud } from './api'
+import { nextAction, servingOf } from './EnvOverview'
 import { useActions, useLocked } from './hub'
 import {
   envPageUrl,
@@ -285,9 +287,20 @@ export function ProjectShell({
   }
   // The record of a deployment is one of the Deployments place.
   const placeAt = route.at === 'env' && route.deploy ? 'deployments' : route.at
+  // A new environment's check waits for the person to start it (canvas Ov18): an amber dot, once its deployments are read.
+  const feed = feeds[route.env]?.data
+  const startCheck =
+    !check &&
+    !!feed &&
+    !!nextAction(status, route.env, { live: servingOf(status, route.env, feed.deployments), cloud: feed.deployments })
+      .first
   const trailing = (at: PlaceItem['at']) =>
     at === 'deploy' && checkWord && check ? (
-      <span className="iii-cloud-psmall">{checkWord === 'passed' ? `${sha7(check.commit)} passed` : checkWord}</span>
+      <span className="iii-cloud-psmall iii-cloud-checkword">
+        {checkWord === 'passed' ? `${sha7(check.commit)} passed` : checkWord}
+      </span>
+    ) : at === 'deploy' && startCheck ? (
+      <Dot tone="warn" />
     ) : at === 'deployments' && going ? (
       <span className="iii-cloud-psmall iii-cloud-row">
         <Dot tone={needsAction(going) ? 'warn' : 'live'} />
@@ -530,6 +543,7 @@ export function ProjectShell({
                       <a className="iii-cloud-side-link" href={settings} target="_blank" rel="noreferrer">
                         <SlidersHorizontal aria-hidden />
                         <span className="iii-cloud-grow">Settings</span>
+                        <ExternalLink aria-hidden />
                         <NewTabHint />
                       </a>
                     ) : null}

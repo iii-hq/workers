@@ -4,7 +4,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { ExternalLink, Lock, RefreshCw } from 'lucide-react'
+import { Bot, ExternalLink, Lock, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { AddPage } from './AddParts'
 import { cloudWrite } from './api'
@@ -89,7 +89,7 @@ export function GitHubStep({
           Give access on GitHub
         </Button>
         <Button variant="secondary" size="lg" disabled={!canAgent || asking} onClick={onAgent}>
-          {asking ? <Spinner /> : null}
+          {asking ? <Spinner /> : <Bot aria-hidden />}
           Ask your agent to do it
         </Button>
         {canAgent ? null : (
