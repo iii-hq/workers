@@ -29,7 +29,7 @@
   font-size: 13px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-start-head .iii-cloud-start-add {
-  box-sizing: content-box;
+  box-sizing: border-box;
   height: 36px;
   padding: 0 14px;
   border-radius: var(--radius-sm);
@@ -73,9 +73,14 @@
   gap: 32px;
 }
 @container iii-cloud-start (max-width: 959px) {
-  [data-iii-ui='iii-cloud'] .iii-cloud-start-cols {
+  [data-iii-ui='iii-cloud'] .iii-cloud-start-cols,
+  [data-iii-ui='iii-cloud'] .iii-cloud-start-cols[data-solo] {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+/* Nothing beside the cards (signed out): they take the whole width. */
+[data-iii-ui='iii-cloud'] .iii-cloud-start-cols[data-solo] {
+  grid-template-columns: minmax(0, 1fr);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-start-aside {
   display: flex;
@@ -139,6 +144,10 @@
   color: color-mix(in oklch, var(--color-ink) 25%, var(--color-ink-faint));
   text-decoration: none;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-start-headlink > svg {
+  width: 13px;
+  height: 13px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-start-headlink:hover {
   color: var(--color-ink);
 }
@@ -194,26 +203,14 @@
   grid-column: 2 / -1;
 }
 /* An environment, one line of 44: the dot and name (the name's button covers the row, so the whole row opens it),
-   the state in ink, what to know in faint, the chevron. */
-/* The edge columns (8, and the 12 gap) are the rows' 20 inset: a subgrid row takes no padding of its own. */
-[data-iii-ui='iii-cloud'] .iii-cloud-home-rows {
-  display: grid;
-  grid-template-columns: 8px fit-content(160px) max-content minmax(0, 1fr) 14px 8px;
-  column-gap: 12px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-home-row:not(.iii-cloud-home-msg) {
-  padding: 0;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-home-row:not(.iii-cloud-home-msg) > .iii-cloud-home-env {
-  grid-column: 2;
-}
+   the state in ink, what to know in faint, the chevron. The dot and the name take 7 + 10 + 96 (phone 78): the
+   states line up from card to card. */
 [data-iii-ui='iii-cloud'] .iii-cloud-home-row {
   position: relative;
   display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
+  grid-template-columns: 113px max-content minmax(0, 1fr) 14px;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   box-sizing: border-box;
   min-height: 44px;
   padding: 0 20px;
@@ -278,6 +275,7 @@
 /* A project with no rows to show (deleted, signed out, still read): one line, its action at the end. */
 [data-iii-ui='iii-cloud'] .iii-cloud-home-msg {
   grid-template-columns: minmax(0, 120px) minmax(0, 1fr) auto;
+  gap: 12px;
   padding-block: 8px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-home-msg .iii-cloud-home-now {
@@ -388,20 +386,26 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-row > .iii-cloud-chev {
   display: none;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-rows {
-  grid-template-columns: 4px fit-content(110px) max-content minmax(0, 1fr) 4px;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-row {
+  grid-template-columns: 95px max-content minmax(0, 1fr);
   min-height: 48px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-msg {
   grid-template-columns: minmax(0, 96px) minmax(0, 1fr) auto;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] :is(.iii-cloud-home-project, .iii-cloud-home-msg) {
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] :is(.iii-cloud-home-project, .iii-cloud-home-row) {
   padding-inline: 16px;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-project {
+  padding-block: 14px;
+}
+/* A phone's card ends at its rows (canvas Ov13): the foot (repository, team, Remove) is the desktop's. */
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-foot {
-  padding-left: 16px;
+  display: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-start-head button[aria-label='Refresh'] {
+  width: 44px;
+  height: 44px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-home-cards {
   grid-auto-rows: auto;

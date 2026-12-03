@@ -115,7 +115,7 @@ describe('Manage', () => {
     await click(btn('Refresh'))
     expect(h.calls.at(-1)).toEqual({ id: 'iii-cloud::status', payload: { refresh: true } })
     await click(row('Secrets & variables'))
-    expect(path()).toBe('Home / registry · production / Secrets and variables')
+    expect(path()).toBe('Home / registry · production / Secrets & variables')
     expect(place()).toBe('Secrets & variables')
     // Overview in the sidebar goes back to it, and All projects goes to Start.
     await click(row('Overview'))
@@ -135,7 +135,7 @@ describe('Manage', () => {
     const project = { ...live.project!, environment: { ...dev, manifest: null, url: null } }
     await fire(h, { kind: 'project', id: 'p1', terminal: true, summary: '', record: project })
     expect(path()).toBe('Home / registry · dev')
-    expect(el.querySelector('section[aria-label="Live now"]')).not.toBeNull()
+    expect(el.querySelector('[aria-label="Deployment"]')?.textContent).toContain('Not deployed yet')
     expect(uses(h)).toHaveLength(1)
   })
 
@@ -214,7 +214,7 @@ describe('Manage', () => {
     for (const [i, at] of places.entries()) {
       await mount(live, ctx(at, i + 1))
       const inProject = at.at !== 'start' && at.at !== 'setup'
-      expect(description()).toBe(at.at === 'start' || inProject ? '' : 'you@example.com · team iii (Owner)')
+      expect(description()).toBe(at.at === 'start' || inProject ? '' : 'you@example.com · team iii')
       if (inProject) expect(el.querySelector('button[aria-label^="Team:"]')?.textContent).toBe('iteam iiiOwner')
     }
   })
@@ -257,8 +257,8 @@ describe('Manage', () => {
     await at(1, { at: 'home' })
     expect(path()).toBe('Home / registry · production')
     await at(2, { tab: 'secrets' })
-    expect(path()).toBe('Home / registry · production / Secrets and variables')
-    expect(text()).toContain('Secrets and variables')
+    expect(path()).toBe('Home / registry · production / Secrets & variables')
+    expect(text()).toContain('Secrets & variables')
     await at(3, { tab: 'deploys', deployId: earlierReady.id })
     expect(path()).toBe(`Home / registry · production / Deployment #${earlierReady.number}`)
     expect(text()).toContain('Deployment #40 is live')
@@ -560,14 +560,14 @@ describe('the hand-over between places, end to end', () => {
     }
     await mount(b.status, b.context ? ctx(b.context) : {}, { 'iii-cloud::values': values })
     await click(btn('All names'))
-    expect(path()).toBe('Home / registry · dev / Secrets and variables')
+    expect(path()).toBe('Home / registry · dev / Secrets & variables')
   })
 
-  it("a failed deployment's record: Fix with your agent hands off, and the record stays", async () => {
+  it("a failed deployment's record: Ask your agent to fix it hands off, and the record stays", async () => {
     const h = await board('manage-deploys-failed')
     await settle()
     expect(path()).toBe('Home / registry · dev / Deployment #2')
-    await click(btn('Fix with your agent'))
+    await click(btn('Ask your agent to fix it'))
     await settle()
     expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({
       kind: 'deploy_fix',
@@ -580,7 +580,7 @@ describe('the hand-over between places, end to end', () => {
     const env = ENV.id
     const routes: [unknown, RegExp][] = [
       [{ at: 'deploy', env }, /production \/ Check$/],
-      [{ at: 'secrets', env }, /production \/ Secrets and variables$/],
+      [{ at: 'secrets', env }, /production \/ Secrets & variables$/],
       [{ at: 'deploy', env, deploy: earlierReady.id }, /production \/ Check$/],
       [{ at: 'env', env, deploy: earlierReady.id }, /production \/ Deployment #40$/],
     ]

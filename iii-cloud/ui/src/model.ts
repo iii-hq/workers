@@ -1250,14 +1250,15 @@ export const workerError = (err: unknown, code: string | undefined, message: str
 /** The header description: who is signed in, and for which team or key. */
 export function whoLine(s: Status): string {
   const c = s.connection
+  // The Home notice says the sign-in expired: the header agrees.
+  if (c.status === 'expired') return 'Sign-in expired'
   if (!isConnected(c)) return 'Not connected'
   const id = s.project?.team?.id ?? (c.api_key ? c.api_key.team_id : c.teams[0]?.id)
   const team = c.teams.find((t) => t.id === id) ?? c.teams[0]
   const name = s.project?.team?.name ?? team?.name
   if (c.api_key) return `API key${name ? ` · ${name}` : ''}`
-  const role = team?.role ? ` (${team.role.charAt(0).toUpperCase()}${team.role.slice(1)})` : ''
   const who = c.user?.name || c.user?.email || 'Signed in'
-  return `${who}${name ? ` · team ${name}${role}` : ''}`
+  return `${who}${name ? ` · team ${name}` : ''}`
 }
 
 export function expiresIn(c: Connection, now = Date.now()): string {

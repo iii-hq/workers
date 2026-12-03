@@ -4,10 +4,11 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, ConfirmDialog, EmptyState, PageMain, Panel, PanelHeader, Skeleton, Toolbar } from '@iii-dev/console-ui'
-import { ChevronRight, Cloud, FolderGit2, Plus } from 'lucide-react'
+import { ChevronRight, Cloud, ExternalLink, FolderGit2, Plus } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { useCloud } from './api'
 import { ConnectView } from './ConnectView'
+import { blockingCount } from './findings'
 import { useActions, useLocked } from './hub'
 import {
   barParts,
@@ -297,6 +298,8 @@ type RowProps = {
   open: (key: string, name: string, payload: Record<string, unknown>, envName?: string | null) => void
   /** The row's read failed (the message) or works again (null): the list says it once. */
   report: (key: string, failure: string | null) => void
+  /** The row is still reading its project (true) or is done, with rows or with a message (false). */
+  wait: (key: string, reading: boolean) => void
   /** Moves when the person presses "Try again" on the list. */
   retry: number
   /** The project's environments and their deployments, for the list to order, count and draw (null: gone). */
@@ -342,6 +345,7 @@ function PlaceRow({
   report,
   retry,
   feed,
+  wait,
   lines,
   now,
 }: RowProps) {
@@ -393,6 +397,11 @@ function PlaceRow({
     feed(rowKey, snapshot)
     return () => feed(rowKey, null)
   }, [feed, rowKey, snapshot])
+  const waiting = !snapshot && !gone && !offline && !!team && !readError
+  useEffect(() => {
+    wait(rowKey, waiting)
+    return () => wait(rowKey, false)
+  }, [wait, rowKey, waiting])
   // Only a press of "Try again" reads again (the refetches change every render, so they are not listed).
   useEffect(() => {
     if (!retry) return
@@ -575,7 +584,7 @@ function PlaceRow({
       {readers}
       {/* The card's head, as iii cloud's project cards: the mark, the name over its folder. */}
       <div role="row" className="iii-cloud-home-project">
-        <Tile size="lg" mark={(name.split('/').pop() ?? name).slice(0, 1).toLowerCase()} />
+        <Tile size="lg" mark={markOf(name)} />
         <span className="iii-cloud-home-id">
           <span role="rowheader" className="iii-cloud-home-name">
             {name}
@@ -675,6 +684,9 @@ function Account({ host, status }: { host: Host; status: Status }) {
   )
 }
 
+/** A project's letter: its own name's first character, not the `owner/` before it. */
+export const markOf = (name: string) => (name.split('/').pop() ?? name).slice(0, 1).toLowerCase()
+
 export const nameOf = (s: Status, p: Place) => (s.connection.api_key ? p.repository : p.name)
 
 /** What `project::use` is asked for to open `envId` of a place. */
@@ -708,16 +720,20 @@ function needsYou(
     if (pl.current && p?.environment) {
       const envId = p.environment.id
       const waiting = s.secrets.filter((r) => r.state === 'waiting').length
-      if (waiting) {
-        const fixing = s.agent?.state === 'working' ? openProblems(s).length : 0
+      const fixing = s.agent?.state === 'working' ? openProblems(s).length : 0
+      const fixes = fixing ? ` Your agent is fixing ${plural(fixing, 'problem')}.` : ''
+      // A check that found problems is a need too: the number is the one that locks Deploy (the check's head says it).
+      const locking = blockingCount(s, envId)
+      if (waiting || locking)
         add(envId, {
           tone: 'warn',
           word: 'Needs you',
-          detail: `The check needs ${plural(waiting, 'value')} only you have.${fixing ? ` Your agent is fixing ${plural(fixing, 'problem')}.` : ''}`,
+          detail: waiting
+            ? `The check needs ${plural(waiting, 'value')} only you have.${fixes}`
+            : `The check found ${plural(locking, 'problem')}.${fixes}`,
           label: 'Open the check',
           onClick: () => go({ at: 'deploy', env: envId }),
         })
-      }
       if (s.agent?.state === 'waiting_for_you' && !chatDidntStart(s))
         add(envId, {
           tone: 'warn',
@@ -767,6 +783,12 @@ export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start
       return failure ? { ...rest, [k]: failure } : rest
     })
   }, [])
+  const [reading, setReading] = useState<string[]>([])
+  const wait = useCallback(
+    (k: string, on: boolean) =>
+      setReading((r) => (r.includes(k) === on ? r : on ? [...r, k] : r.filter((x) => x !== k))),
+    [],
+  )
   const [snaps, setSnaps] = useState<Record<string, Snapshot>>({})
   const feed = useCallback((k: string, snap: Snapshot | null) => {
     setSnaps((m) => {
@@ -843,6 +865,7 @@ export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start
       report={report}
       retry={retry}
       feed={feed}
+      wait={wait}
       lines={lines[pl.key] ?? null}
       now={now}
     />
@@ -853,11 +876,12 @@ export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start
       Add a project
     </Button>
   )
-  const where = `${plural(places.length, 'project')}${all.length ? ` · ${plural(all.length, 'environment')}` : ''} on this machine`
+  // The environments are counted once every project is read: not a number of what is still on its way.
+  const where = `${plural(places.length, 'project')}${all.length && !reading.length ? ` · ${plural(all.length, 'environment')}` : ''} on this machine`
   // What needs the person, each a button to it: beside the cards, first on a phone.
   const needsPanel = needs.length ? (
     <Panel className="iii-cloud-panel" role="region" aria-label="Needs you">
-      <PanelHeader className="iii-cloud-panel-head">
+      <PanelHeader className="iii-cloud-panel-head iii-cloud-needs-head">
         <span>Needs you</span>
         <span className="iii-cloud-start-badge">{needs.length}</span>
       </PanelHeader>
@@ -922,7 +946,10 @@ export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start
           />
         ) : null}
         {places.length ? (
-          <div className="iii-cloud-start-cols">
+          <div
+            className="iii-cloud-start-cols"
+            data-solo={(narrow || !needsPanel) && !recent.length && !accountAside ? '' : undefined}
+          >
             <div className="iii-cloud-home">
               {narrow && canAdd ? <div className="iii-cloud-start-adds">{add('lg', 'primary')}</div> : null}
               {narrow ? needsPanel : null}
@@ -957,6 +984,7 @@ export function StartArea({ host, status, go, narrow }: AreaProps<RouteAt<'start
                       rel="noreferrer"
                     >
                       iii cloud
+                      <ExternalLink aria-hidden />
                       <NewTabHint />
                     </a>
                   </PanelHeader>

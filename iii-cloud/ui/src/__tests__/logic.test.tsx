@@ -59,12 +59,13 @@ describe("what Deploy needs (the worker's check::is_deployable)", () => {
 })
 describe('the header who-line (P5)', () => {
   it('names the person (name, else email) and the team with its role; an API key and signed out say so; never "as you"', () => {
-    expect(whoLine(base)).toBe('you@example.com · team iii (Owner)')
+    expect(whoLine(base)).toBe('you@example.com · team iii')
     const named = { ...base, connection: { ...base.connection, user: { id: 'u1', email: 'a@b.c', name: 'Ana' } } }
-    expect(whoLine(named)).toBe('Ana · team iii (Owner)')
+    expect(whoLine(named)).toBe('Ana · team iii')
     const key = { secret: 'K', team_id: base.connection.teams[0].id, environment_id: 'e' }
     expect(whoLine({ ...base, connection: { ...base.connection, api_key: key } })).toBe('API key · iii')
     expect(whoLine({ ...base, connection: { ...base.connection, status: 'signed_out' } })).toBe('Not connected')
+    expect(whoLine({ ...base, connection: { ...base.connection, status: 'expired' } })).toBe('Sign-in expired')
   })
 })
 

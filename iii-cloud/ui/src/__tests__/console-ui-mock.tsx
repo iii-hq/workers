@@ -135,7 +135,9 @@ export const CollapsibleCardContent = (p: P) => {
   return <section data-state={f.open ? 'open' : 'closed'} aria-hidden={!f.open} {...(strip(p).rest as object)} />
 }
 export const Chip = ({ tone, ...p }: P) => <span data-chip data-tone={tone as string} {...(strip(p).rest as object)} />
-export const StatusDot = ({ tone, pulse }: P) => <span data-dot={tone as string} data-pulse={pulse ? '' : undefined} />
+export const StatusDot = ({ tone, pulse, ...p }: P) => (
+  <span data-dot={tone as string} data-pulse={pulse ? '' : undefined} data-ring={p['data-ring'] as string} />
+)
 export const StatusBar = ({ end, children }: P) => (
   <footer>
     {children}

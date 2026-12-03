@@ -104,7 +104,8 @@ const DOT: Record<RowTone, { tone: 'ok' | 'alert' | 'warn' | 'ghost' | 'accent';
 
 export function Dot({ tone }: { tone: RowTone | 'ghost' }) {
   const d = tone === 'ghost' ? DOT.edge : DOT[tone]
-  return <StatusDot tone={d.tone} pulse={d.pulse} aria-hidden />
+  // Nothing is there yet (not deployed): a hollow ring (shell.css).
+  return <StatusDot tone={d.tone} pulse={d.pulse} data-ring={tone === 'ghost' ? '' : undefined} aria-hidden />
 }
 
 /** Spinner for a running check (the shared spin recipe). */

@@ -18,6 +18,7 @@ import {
 } from '@iii-dev/console-ui'
 import {
   ArrowLeft,
+  ArrowLeftRight,
   ChevronsUpDown,
   CircleCheck,
   Cloud as CloudIcon,
@@ -31,11 +32,11 @@ import {
   Plus,
   Rocket,
   SlidersHorizontal,
-  UserRound,
 } from 'lucide-react'
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useState } from 'react'
 import { type Cloud, Feeds, useCloud } from './api'
 import { nextAction, servingOf } from './EnvOverview'
+import { blockingCount } from './findings'
 import { useActions, useLocked } from './hub'
 import {
   envPageUrl,
@@ -54,7 +55,7 @@ import {
 import { NewEnvDialog, newEnvironmentWhy } from './NewEnvDialog'
 import { Dot, Fresh, InShell, moving, NewTabHint, Notice, useSwitch, waitingElsewhere } from './parts'
 import type { Route } from './route'
-import { chipOf, nameOf, openPayload, type Place, placesOf, usePlaceRead } from './Start'
+import { chipOf, markOf, nameOf, openPayload, type Place, placesOf, usePlaceRead } from './Start'
 import type { DeploymentList, Status } from './types'
 import { useRestarting } from './watched'
 
@@ -161,7 +162,7 @@ function ProjectItem({
       onSelect={() => (place.current ? undefined : onOpen(place, envId))}
     >
       <span className="iii-cloud-selletter" aria-hidden>
-        {name.slice(0, 1).toLowerCase()}
+        {markOf(name)}
       </span>
       <span className="iii-cloud-selitem-text">
         <span className="iii-cloud-selitem-name">{name}</span>
@@ -211,6 +212,8 @@ export function ProjectShell({
   const locked = useLocked(host, status)
   const [tried, setTried] = useState('')
   const project = status.project
+  // The menus are portaled out of the shell: a phone's rows (44 to touch) need their own hook.
+  const menuClass = narrow ? 'iii-cloud-selmenu iii-cloud-selmenu-narrow' : 'iii-cloud-selmenu'
   const header = (middle?: ReactNode, actions?: ReactNode) => (
     <PageHeader
       // A phone's bar is the places, the project and the environment (canvas Ov3): the worker's name gives way.
@@ -272,8 +275,8 @@ export function ProjectShell({
       ? 'running'
       : check.ready
         ? 'passed'
-        : check.problems.length
-          ? `${check.problems.length} to fix`
+        : blockingCount(status, route.env)
+          ? `${blockingCount(status, route.env)} to fix`
           : null
   const envName = envNameOf(project, route.env)
   const here = envs.find(({ e }) => e.id === route.env)
@@ -320,11 +323,17 @@ export function ProjectShell({
         {role ? <span className="iii-cloud-toprole">{`${role.charAt(0).toUpperCase()}${role.slice(1)}`}</span> : null}
         <ChevronsUpDown aria-hidden />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="iii-cloud-selmenu" aria-label="Account">
+      <DropdownMenuContent align="start" className={menuClass} aria-label="Account">
         <DropdownMenuRadioGroup value={project.team?.id ?? ''}>
-          <DropdownMenuLabel>
-            {c.api_key ? `API key ${c.api_key.secret}` : `Signed in as ${c.user?.name || c.user?.email || 'you'}`}
-          </DropdownMenuLabel>
+          {c.api_key ? (
+            <DropdownMenuLabel>{`API key ${c.api_key.secret}`}</DropdownMenuLabel>
+          ) : (
+            <DropdownMenuLabel className="iii-cloud-selwho">
+              <span>Signed in as</span>
+              <span>{c.user?.name || c.user?.email || 'you'}</span>
+              {c.user?.name && c.user.email ? <span>{c.user.email}</span> : null}
+            </DropdownMenuLabel>
+          )}
           {c.teams.map((t) => (
             <DropdownMenuRadioItem
               closeOnClick
@@ -333,22 +342,25 @@ export function ProjectShell({
               className="iii-cloud-selitem"
               disabled={t.id !== project.team?.id}
             >
-              <span className="iii-cloud-selitem-text">
-                <span className="iii-cloud-selitem-name">{`team ${t.name}`}</span>
-                <span className="iii-cloud-selitem-line">{`${t.role.charAt(0).toUpperCase()}${t.role.slice(1)}`}</span>
+              <span className="iii-cloud-selavatar" aria-hidden>
+                {t.name.slice(0, 1).toLowerCase()}
               </span>
+              <span className="iii-cloud-selitem-text iii-cloud-grow">
+                <span className="iii-cloud-selitem-name">{`team ${t.name}`}</span>
+              </span>
+              <span className="iii-cloud-selrole">{`${t.role.charAt(0).toUpperCase()}${t.role.slice(1)}`}</span>
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
           <DropdownMenuItem onSelect={() => go({ at: 'start' })}>
-            <House aria-hidden />
-            Home: all projects
+            <ArrowLeft aria-hidden />
+            All projects
           </DropdownMenuItem>
           {c.api_key ? null : (
             <DropdownMenuItem disabled={!!busy} onSelect={() => void switchAccount()}>
-              <UserRound aria-hidden />
+              <ArrowLeftRight aria-hidden />
               Switch account
             </DropdownMenuItem>
           )}
@@ -364,12 +376,12 @@ export function ProjectShell({
     <DropdownMenu defaultOpen={false}>
       <DropdownMenuTrigger className="iii-cloud-topsel" aria-label={`Project: ${name}. Switch project`}>
         <span className="iii-cloud-topletter" aria-hidden>
-          {name.slice(0, 1).toLowerCase()}
+          {markOf(name)}
         </span>
         <span className="iii-cloud-topname">{name}</span>
         <ChevronsUpDown aria-hidden />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="iii-cloud-selmenu" aria-label="Projects on this machine">
+      <DropdownMenuContent align="start" className={menuClass} aria-label="Projects on this machine">
         <DropdownMenuRadioGroup value={current?.key ?? ''}>
           <DropdownMenuLabel>Projects on this machine</DropdownMenuLabel>
           {places.map((pl) => (
@@ -402,7 +414,7 @@ export function ProjectShell({
         <span className="iii-cloud-topname">{envName}</span>
         <ChevronsUpDown aria-hidden />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="iii-cloud-selmenu" aria-label={`${name} environments`}>
+      <DropdownMenuContent align="start" className={menuClass} aria-label={`${name} environments`}>
         <DropdownMenuRadioGroup value={route.env}>
           <DropdownMenuLabel>Environments</DropdownMenuLabel>
           {envs.map(({ e, line }) => (
@@ -441,7 +453,7 @@ export function ProjectShell({
         <Menu aria-hidden />
         {held ? <Dot tone="warn" /> : null}
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="iii-cloud-selmenu" aria-label="Places">
+      <DropdownMenuContent align="start" className={menuClass} aria-label="Places">
         <DropdownMenuRadioGroup value={placeAt}>
           <DropdownMenuLabel>{`${name} · ${team ? `team ${team}` : envName}`}</DropdownMenuLabel>
           {PLACES.map((pl) => (
@@ -517,7 +529,7 @@ export function ProjectShell({
                     </button>
                     <div className="iii-cloud-side-project">
                       <span className="iii-cloud-selletter" data-current aria-hidden>
-                        {name.slice(0, 1).toLowerCase()}
+                        {markOf(name)}
                       </span>
                       <span className="iii-cloud-side-name">{name}</span>
                     </div>

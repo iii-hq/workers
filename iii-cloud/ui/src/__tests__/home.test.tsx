@@ -1,6 +1,7 @@
 // Home, the project selector and the New environment dialog: the three Home boards of the canvas ("Next").
 import { act } from 'react'
 import { describe, expect, it } from 'vitest'
+import { blockingCount } from '../findings'
 import { agent, TEAM } from '../fixtures/base'
 import { boards } from '../fixtures/start'
 import type { Status } from '../types'
@@ -112,9 +113,28 @@ describe('Home (boards Ov12, Ov13)', () => {
     expect(recent?.querySelector('a[href="https://cloud.iii.dev"]')?.textContent).toBe('iii cloud (opens in a new tab)')
   })
 
-  it('nothing needs the person: no Needs you, and no row is tinted', async () => {
+  it('a check that found problems is a need: Needs you says how many lock Deploy, and the row says it too', async () => {
     const b = boards.home
     const s: Status = { ...b.status, secrets: [], agent: null, running_deploys: [] }
+    await mount(s, ctx({ at: 'start' }), cloudAnswers(b.cloud))
+    await settle()
+    const n = blockingCount(s, s.project?.environment?.id ?? '')
+    expect(n).toBeGreaterThan(0)
+    const said = `The check found ${n} ${n === 1 ? 'problem' : 'problems'}.`
+    expect(needsYou()?.textContent).toContain(said)
+    expect(homeCell('release-control', 'test', 'last')).toBe(said)
+  })
+
+  it('a project not deployed yet has a hollow dot; a project letter is its own name, not the owner', async () => {
+    await board('home')
+    await settle()
+    expect(el.querySelector('.iii-cloud-home-row [data-dot=ghost][data-ring]')).toBeTruthy()
+    expect(homeGroup('registry-2')?.querySelector('.iii-cloud-tile')?.getAttribute('data-mark')).toBe('r')
+  })
+
+  it('nothing needs the person: no Needs you, and no row is tinted', async () => {
+    const b = boards.home
+    const s: Status = { ...b.status, secrets: [], agent: null, running_deploys: [], check: null }
     await mount(s, ctx({ at: 'start' }), cloudAnswers(b.cloud))
     await settle()
     expect(needsYou()).toBeNull()
