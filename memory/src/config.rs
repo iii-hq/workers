@@ -55,6 +55,13 @@ pub struct WorkerConfig {
     #[serde(default)]
     pub recall_in_automation: bool,
 
+    /// Also ask the user's own captured session to save, with `memory::save`,
+    /// a verified finding that a later session needs and that its messages
+    /// do not state (extraction reads messages, not tool output). Off,
+    /// extraction is the only writer in a captured session.
+    #[serde(default)]
+    pub agent_notes_in_captured: bool,
+
     /// Days after which an expired work-item line (no turn is told it any
     /// more, see `Memory::expired`) is retired: tombstoned as `memory::delete`
     /// does, out of recall and list, still on disk and readable with
@@ -324,6 +331,7 @@ mod tests {
         assert_eq!(cfg, WorkerConfig::default());
         assert_eq!(cfg.default_bank, "main");
         assert!(cfg.extraction_enabled);
+        assert!(!cfg.agent_notes_in_captured);
     }
 
     #[test]
