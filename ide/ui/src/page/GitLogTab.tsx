@@ -183,6 +183,7 @@ export function GitLogTab({
   paneKey,
   focusBranch,
   focusPaths = null,
+  focusCommit = null,
   narrow = false,
   onOpenCommitFile,
   onOpenCompareFile,
@@ -199,6 +200,8 @@ export function GitLogTab({
   focusBranch: { name: string; seq: number } | null
   /** "Show history" from the Commit panel: root-relative paths to narrow the log to. */
   focusPaths?: { paths: string[]; seq: number } | null
+  /** A commit to select, by full or abbreviated sha, once the log lists it. An unlisted one leaves the log as it is. */
+  focusCommit?: { sha: string; seq: number } | null
   /** One pane at a time, drilled into. */
   narrow?: boolean
   onOpenCommitFile(file: CommitFile, details: CommitDetails, pin?: boolean): void
@@ -384,6 +387,18 @@ export function GitLogTab({
           : list[0].sha,
     )
   }, [log.commits, head])
+
+  const commitSeq = useRef<number | null>(null)
+  useEffect(() => {
+    if (focusCommit === null || commitSeq.current === focusCommit.seq || settling.current) return
+    const want = focusCommit.sha.toLowerCase()
+    const hit = log.commits.find((commit) => commit.sha.startsWith(want))
+    if (hit === undefined) return
+    commitSeq.current = focusCommit.seq
+    setComparing(null)
+    setCommitSel(hit.sha)
+    setStage('commit')
+  }, [focusCommit, log.commits])
 
   // A branch that went away (deleted, or not in this repository) leaves the
   // log on every branch; another repository starts from every branch too.

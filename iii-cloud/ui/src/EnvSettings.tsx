@@ -24,6 +24,7 @@ import { Fragment, type ReactNode, useId, useState } from 'react'
 import { cloudWrite, useCloud } from './api'
 import { clock } from './asked'
 import { ConfigHistory } from './ConfigHistory'
+import { inWorkspace, OpenInIde } from './ide'
 import { plainMessage, plural, servingDeploy, when } from './model'
 import { ErrorPanel, Mono, Notice, PlaceTitle, SectionCard } from './parts'
 import type { EnvTabProps } from './route'
@@ -135,7 +136,9 @@ function secretRows(s: Status, envId: string, values: Values | null, cloud: Clou
     })
   }
   for (const v of list) {
-    if (seen.has(v.name)) continue
+    // iii cloud's list is what it read of an earlier commit: a name it still wants that the compose file (the one the
+    // next deploy uses) no longer reads has nothing to set. Only the names iii cloud holds stay, as set.
+    if (seen.has(v.name) || (values && v.status !== 'set')) continue
     seen.add(v.name)
     rows.push({
       name: v.name,
@@ -546,7 +549,15 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
           v ? (
             <>
               <Mono>{v.manifest}</Mono> {v.items.length ? `reads ${plural(v.items.length, 'name')}` : 'reads no names'}{' '}
-              in {c.envName}
+              in {c.envName}{' '}
+              <OpenInIde
+                host={host}
+                context={{
+                  type: 'file',
+                  path: inWorkspace(status, v.manifest, v.read_from === 'checkout' ? status.project?.path : undefined),
+                }}
+                what={v.manifest}
+              />
             </>
           ) : loading ? (
             ''

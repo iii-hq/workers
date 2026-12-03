@@ -1168,165 +1168,6 @@
 }
 
 
-/* Your agent (canvas Ov11): a window over the lower right of the pane, 380 wide, on every place; it moves with the pane
-   and not the page; made small it is a pill. Its slot is as tall as nothing and pinned 24 px from the pane's foot. */
-[data-iii-ui='iii-cloud'] .iii-cloud-shell {
-  position: relative;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-float-slot {
-  position: absolute;
-  right: 24px;
-  bottom: 24px;
-  z-index: 5;
-  width: 0;
-  height: 0;
-  overflow: visible;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-float,
-[data-iii-ui='iii-cloud'] .iii-cloud-float-pill {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  box-sizing: border-box;
-  border: 1px solid var(--color-edge);
-  background: var(--color-panel-raised);
-  box-shadow: var(--shadow-floating);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-float {
-  width: min(380px, calc(100cqw - 24px));
-  overflow: hidden;
-  border-radius: var(--radius-lg);
-  font-size: 13px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-float-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 52px;
-  padding: 6px 8px 6px 16px;
-  border-bottom: 1px solid var(--color-edge);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-float-bot {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-full);
-  background: var(--color-ink);
-  color: var(--color-panel-raised);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-float-bot > svg {
-  width: 15px;
-  height: 15px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-float-title {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  font-size: 12px;
-}
-/* The subline is one line, cut with an ellipsis; the title may wrap and the header grows with it. */
-[data-iii-ui='iii-cloud'] .iii-cloud-float-title > .iii-cloud-desc {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-float-title > b {
-  font-size: 14px;
-  font-weight: 600;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-float-pill:focus-visible {
-  outline: 2px solid var(--color-rule-focus);
-  outline-offset: -2px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-float-last {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin: 0 16px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  background: var(--color-panel);
-  font-size: 12px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-float-last > .iii-cloud-mono {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-float-ask {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 14px 16px 0;
-}
-/* Stop on the left, the way into the chat on the right as a plain link. */
-[data-iii-ui='iii-cloud'] .iii-cloud-float-foot {
-  padding: 14px 16px 16px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-float-foot .iii-cloud-agent-acts {
-  display: flex;
-  flex-direction: row-reverse;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-/* Stop is 32 px at 13 px; the way into the chat is a 13 px link. */
-[data-iii-ui='iii-cloud'] .iii-cloud-float-foot .iii-cloud-agent-acts > button {
-  height: 32px;
-  font-size: 13px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-float-foot .iii-cloud-agent-acts > button:not(:last-child) {
-  padding: 0;
-  border: 0;
-  background: none;
-  font-weight: 500;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-float-step {
-  font-weight: 500;
-  color: var(--color-ink);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-float-since {
-  white-space: pre;
-  font-weight: 400;
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-float-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 36px;
-  padding: 0 14px 0 6px;
-  border-radius: var(--radius-full);
-  color: var(--color-ink);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-onit {
-  gap: 8px;
-  border-color: var(--color-ink);
-}
-
-/* On a phone the window spans the pane; where a bar with the page's action sits at the foot, above it. */
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-float-slot {
-  right: 8px;
-  bottom: 16px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow]:has(.iii-cloud-cs-bar, .iii-cloud-recbar) .iii-cloud-float-slot {
-  bottom: 164px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-float {
-  width: calc(100cqw - 16px);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-float-pill {
-  height: 44px;
-}
-
 /* A link out with its icon (Open on GitHub), as the board draws it: ink, no underline. */
 [data-iii-ui='iii-cloud'] .iii-cloud-link.iii-cloud-link-icon {
   display: inline-flex;
@@ -1339,9 +1180,10 @@
   width: 14px;
   height: 14px;
 }
-/* The compose file in the facts card: 13 px plain mono, Change on the same line. */
+/* The compose file in the facts card: 13 px plain mono, the actions (Open in IDE, Change) wrap under it when they do not fit. */
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-factfile {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
+  gap: 4px 10px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-factfile .iii-cloud-mono {
   min-width: 0;

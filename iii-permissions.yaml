@@ -822,6 +822,9 @@ rules:
   - '!iii-cloud::handoff::stop'
   # Hands work to the agent: the page's button (the agent reads its brief instead).
   - '!iii-cloud::handoff'
+  # The person's words and answers into the agent's chat, from the page's mini chat: never the agent's own call.
+  - '!iii-cloud::agent::send'
+  - '!iii-cloud::agent::answer'
   # The page's sign-out and cancel of a waiting sign-in.
   - '!iii-cloud::disconnect'
   # Removing a project from this machine deletes local work: the person's, on the page.

@@ -385,6 +385,30 @@ export function usablePr(s: Status): Status['pr'] {
   return p.state === 'OPEN' && s.check && p.head_sha === s.check.commit ? p : null
 }
 
+/**
+ * The pull request this hand-off made: on its workspace's branch, and (once merged) not the commit the hand-off
+ * started from: an earlier pull request from the same branch, merged before the agent began, is not its work.
+ * The status carries no creation time, so the starting commit is what tells them apart.
+ */
+export function handoffPr(s: Status): Status['pr'] {
+  const p = usablePr(s)
+  const branch = s.handoff_brief?.worktree?.branch ?? s.project?.workspace?.branch
+  if (!p || !branch || p.head !== branch) return null
+  return p.state === 'MERGED' && p.head_sha === s.handoff_brief?.commit ? null : p
+}
+
+/**
+ * What the agent's finished work deployed: a deployment of this environment (not production) that this worker made
+ * after the hand-off began. Null when it made none.
+ */
+export function handoffDeploy(s: Status): Deploy | null {
+  const a = s.agent
+  const env = s.project?.environment
+  if (!a || !env || env.production) return null
+  const since = Date.parse(a.started_at)
+  return s.deploys.find((d) => d.environment_id === env.id && !!d.check_id && Date.parse(d.created_at) >= since) ?? null
+}
+
 /** A merged pull request whose deployment is already live: there is nothing new to deploy from it. */
 export function mergedAndLive(s: Status, serving?: { id: string; sha: string } | null): boolean {
   const p = usablePr(s)

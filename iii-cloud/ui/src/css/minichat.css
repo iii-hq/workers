@@ -1,0 +1,464 @@
+/* The mini chat (canvas MC1-MC12): one small window over the lower right of the pane, on every project place; made small
+   it is a pill. Its slot is as tall as nothing and pinned 24 px from the pane's foot; on a phone the window is a bottom
+   sheet and the pill sits at the bottom edge, above the page's own bar when it has one. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell {
+  position: relative;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-slot {
+  position: absolute;
+  right: 24px;
+  bottom: 24px;
+  z-index: 5;
+  width: 0;
+  height: 0;
+  overflow: visible;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini,
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-pill {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--color-edge);
+  background: var(--color-panel-raised);
+  box-shadow: var(--shadow-floating);
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini {
+  display: flex;
+  flex-direction: column;
+  width: min(380px, calc(100cqw - 24px));
+  max-height: min(720px, calc(100cqh - 48px));
+  overflow: hidden;
+  border-radius: var(--radius-xl);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini > * {
+  flex-shrink: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 6px 0 12px;
+  background: var(--color-panel);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-head > svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-head > b {
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: var(--radius-full);
+  background: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-dot[data-mark='ok'] {
+  background: var(--color-ok);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-dot[data-mark='warn'] {
+  background: var(--color-warn);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-word {
+  font-size: 12px;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-since {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-head > button {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  flex-shrink: 0;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-note {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-chips > button {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 400;
+}
+/* The steps sit in the body's gutter, not in the list's own; the going-on one is 600, the next ones faint. */
+[data-iii-ui='iii-cloud'] .iii-cloud-mini .iii-cloud-steps {
+  gap: 9px;
+  padding: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini .iii-cloud-steps > li > .iii-cloud-steps-text > span:first-child {
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini .iii-cloud-steps > li[data-state='now'] > .iii-cloud-steps-text > span:first-child {
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini .iii-cloud-steps > li[data-state='next'] > .iii-cloud-steps-text > span:first-child {
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-askfirst {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Where it is in its steps while it asks: one bar a step. */
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-prog {
+  display: flex;
+  gap: 6px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-prog > span {
+  flex: 1;
+  height: 4px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-hover);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-prog > span:not([data-state='next']) {
+  background: var(--color-ink);
+}
+
+/* Its chat: the last lines on a step of surface; the person's own in a bubble on the right. */
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--color-panel);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-say {
+  max-width: 92%;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-say[data-from='person'] {
+  align-self: flex-end;
+  max-width: 84%;
+  padding: 6px 10px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+  background: var(--color-panel-raised);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-tool {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-tool > svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-tool > .iii-cloud-mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The agent's question, and its choices: full width, 36 px. */
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-ask {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-xl);
+  background: var(--color-panel-raised);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-ask > p {
+  margin: 0;
+  font-weight: 500;
+  line-height: 1.5;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-asklead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-ask > button,
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-body > button {
+  width: 100%;
+  height: 36px;
+  white-space: normal;
+}
+
+/* What it made: the pull request, one row. */
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 8px 12px;
+  border-radius: var(--radius-lg);
+  background: var(--color-panel);
+  color: var(--color-ink);
+  text-decoration: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-card > span:not(.iii-cloud-sr) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-card .iii-cloud-mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-card > svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-card:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-next {
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+
+/* The composer: a field on a step of surface and the arrow; the idle one is taller, with "Start the agent". */
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 12px 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-field {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 0 4px 0 12px;
+  border-radius: var(--radius-lg);
+  background: var(--color-panel);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-field > textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  max-height: 96px;
+  padding: 8px 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  box-shadow: none;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-field:focus-within {
+  outline: 2px solid var(--color-rule-focus);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-composer:not([data-start]) .iii-cloud-mini-field > textarea {
+  height: 36px;
+  resize: none;
+  field-sizing: content;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-field > button {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  flex-shrink: 0;
+  align-self: center;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-composer[data-start] .iii-cloud-mini-field {
+  min-height: 76px;
+  padding: 2px 12px;
+  align-items: flex-start;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-composer[data-start] > button {
+  align-self: flex-end;
+  height: 32px;
+  margin-bottom: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-alert);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-composer:last-child {
+  padding-bottom: 12px;
+}
+
+/* Stop on the left, the way into the full chat on the right. */
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-foot .iii-cloud-agent-acts {
+  display: contents;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-foot button {
+  height: 28px;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-foot > button:last-child {
+  margin-left: auto;
+  padding-right: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-foot button > svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* The pill: its words, a dot when the agent said something new. */
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px 0 10px;
+  border-radius: var(--radius-xl);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-pill:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-bot {
+  display: inline-flex;
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-bot > svg,
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-chev {
+  width: 14px;
+  height: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-chev {
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-unread {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--color-panel-raised);
+  border-radius: var(--radius-full);
+  background: var(--color-ink);
+  box-sizing: content-box;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-onit {
+  gap: 8px;
+  border-color: var(--color-ink);
+}
+
+/* A phone: the window is a bottom sheet across the pane, its controls 44 px; the pill is at the bottom edge, and
+   above the bar with the page's action where there is one. */
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-slot {
+  right: 8px;
+  /* Above the page's own bottom bar, as measured (useFit); at the edge when there is none. */
+  bottom: calc(var(--iii-cloud-mini-lift, 0px) + 16px);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini {
+  position: fixed;
+  right: 0;
+  /* Above the on-screen keyboard (useFit), and no taller than what is left of the screen. */
+  bottom: var(--iii-cloud-mini-kb, 0px);
+  left: 0;
+  width: auto;
+  max-height: min(78dvh, calc(var(--iii-cloud-mini-vh, 100dvh) - 16px));
+  overflow-y: auto;
+  border-width: 1px 0 0;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-pill {
+  height: 44px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-head {
+  height: 48px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-head > button,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-field > button {
+  width: 44px;
+  height: 44px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-field {
+  min-height: 44px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-ask > button,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-body > button,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-foot button,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-chips > button,
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-composer[data-start] > button {
+  height: 44px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-field > textarea {
+  font-size: 16px;
+}
+
+/* A tool line's file: opens it in the IDE. Text until hovered, like the console's file mentions. */
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-file {
+  all: unset;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-file:hover {
+  text-decoration: underline;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-file:focus-visible {
+  outline: 2px solid var(--ring, currentColor);
+  outline-offset: 2px;
+}
+
+/* The agent's markdown keeps the line's size: no block margins, code in the page's mono. */
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-say > * > :first-child {
+  margin-top: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-say > * > :last-child {
+  margin-bottom: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-say p {
+  margin: 0;
+}

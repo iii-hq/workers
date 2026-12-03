@@ -38,6 +38,7 @@ import { type Cloud, Feeds, useCloud } from './api'
 import { nextAction, servingOf } from './EnvOverview'
 import { blockingCount } from './findings'
 import { useActions, useLocked } from './hub'
+import { canOpenIde, openInIde } from './ide'
 import {
   envPageUrl,
   liveOf,
@@ -565,9 +566,20 @@ export function ProjectShell({
                     ) : null}
                     <div className="iii-cloud-side-foot">
                       <span className="iii-cloud-psmall">Folder</span>
-                      <span className="iii-cloud-psmall iii-cloud-mono" title={project.path}>
-                        {tilde(project.path)}
-                      </span>
+                      {canOpenIde(host) ? (
+                        <button
+                          type="button"
+                          className="iii-cloud-linkbtn iii-cloud-psmall iii-cloud-mono"
+                          title={`Open ${project.path} in the IDE`}
+                          onClick={() => openInIde(host, { type: 'source-control', cwd: project.path })}
+                        >
+                          {tilde(project.path)}
+                        </button>
+                      ) : (
+                        <span className="iii-cloud-psmall iii-cloud-mono" title={project.path}>
+                          {tilde(project.path)}
+                        </span>
+                      )}
                       {/* The branch the copy follows, named as every place names it (never the copy's own). */}
                       {project.workspace?.mode === 'worktree' ? (
                         <span className="iii-cloud-psmall">{`${sourceLabel(status, envName)} · your agent works in a copy`}</span>

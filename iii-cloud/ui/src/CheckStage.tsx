@@ -41,7 +41,9 @@ import { servingOf } from './EnvOverview'
 import { blockingCount, configAction, findings, groupSame, type Item, location, needsYou } from './findings'
 import { canOpenChat, chatOf, handOff, openAgentChat } from './handoff'
 import { hubOf, useActions, useCheckError, useChecking, useLocked } from './hub'
+import { canOpenIde, inWorkspace, OpenInIde, workspaceDir } from './ide'
 import { type Mark, MarkIcon } from './marks'
+import { useNext } from './miniState'
 import {
   activeSameKind,
   agentAsks,
@@ -463,12 +465,14 @@ export function GoesSub({
 
 /** What the check ran on: the commit, what goes, the compose file (with Change), and when it was checked. */
 function Facts({
+  host,
   s,
   c,
   env,
   onChange,
   checked,
 }: {
+  host: Host
   s: Status
   c: Check
   env: string
@@ -486,11 +490,18 @@ function Facts({
       title="What it checked"
       flush
       end={
-        s.project?.repository ? (
-          <TextLink href={github(s, `commit/${c.commit}`)} icon>
-            Open on GitHub
-          </TextLink>
-        ) : null
+        <span className="iii-cloud-row">
+          <OpenInIde
+            host={host}
+            context={workspaceDir(s) ? { type: 'commit', cwd: workspaceDir(s) as string, sha: c.commit } : null}
+            what={`commit ${sha7(c.commit)}`}
+          />
+          {s.project?.repository ? (
+            <TextLink href={github(s, `commit/${c.commit}`)} icon>
+              Open on GitHub
+            </TextLink>
+          ) : null}
+        </span>
       }
     >
       <dl className="iii-cloud-cs-facts">
@@ -511,6 +522,11 @@ function Facts({
           <dt>Compose file</dt>
           <dd className="iii-cloud-cs-factfile">
             <FileWords s={s} c={c} plain />
+            <OpenInIde
+              host={host}
+              context={{ type: 'file', path: inWorkspace(s, appFile(s).path) }}
+              what="the compose file"
+            />
             {onChange ? (
               <Button size="sm" variant="secondary" onClick={(e) => onChange(e.currentTarget)}>
                 Change
@@ -564,6 +580,16 @@ export function MergeConflict({ host, status, error }: { host: Host; status: Sta
           </Button>
         }
       />
+      {files.length && canOpenIde(host) ? (
+        <p className="iii-cloud-cs-sub">
+          {files.map((file) => (
+            <span key={file} className="iii-cloud-row">
+              <Mono>{file}</Mono>
+              <OpenInIde host={host} context={{ type: 'file', path: inWorkspace(status, file) }} what={file} />
+            </span>
+          ))}
+        </p>
+      ) : null}
       {host.chat?.compose ? null : <NoChatNote />}
     </>
   )
@@ -1258,6 +1284,7 @@ export function CheckStage(props: CheckStageProps) {
   // When this page saw the run end (a run that outlives the check call has no call end to count from).
   const seenRun = useRef<{ id: string; running: boolean; endedAt: number } | null>(null)
   const launching = launch?.kind === 'launching'
+  const doneNext = useNext()
   const [confirming, setConfirming] = useState(false)
   // The check the production name dialog was opened for: it deploys that one, only while it is still the ready one.
   const [confirmFor, setConfirmFor] = useState<string | null>(null)
@@ -1365,7 +1392,7 @@ export function CheckStage(props: CheckStageProps) {
     // Nothing checked yet: the same row as the checked screen's, "Do it for me" beside the (locked) Deploy.
     const idle = (
       <span className="iii-cloud-row">
-        <AutoButton host={host} status={s} />
+        <AutoButton host={host} status={s} onCheck />
         <PageAction onClick={() => undefined} disabled>{`Deploy to ${env}`}</PageAction>
       </span>
     )
@@ -1680,18 +1707,20 @@ export function CheckStage(props: CheckStageProps) {
         ? [{ label: 'Open chat', onClick: () => void openAgentChat(host, s) }]
         : agentWorking(s)
           ? []
-          : [
-              {
-                label: sendLabel(s, 'ready', agentRun ? 'Fix with your agent' : 'Ask the agent'),
-                onClick: () =>
-                  void handOff(host, s, 'ready', undefined, undefined, undefined, {
-                    call: true,
-                    problems: ['local_run'],
-                  }),
-                // The worker continues the agent by itself within seconds of a page check's end: wait for that.
-                disabled: !canAsk || settling,
-              },
-            ]
+          : doneNext
+            ? []
+            : [
+                {
+                  label: sendLabel(s, 'ready', agentRun ? 'Fix with your agent' : 'Ask the agent'),
+                  onClick: () =>
+                    void handOff(host, s, 'ready', undefined, undefined, undefined, {
+                      call: true,
+                      problems: ['local_run'],
+                    }),
+                  // The worker continues the agent by itself within seconds of a page check's end: wait for that.
+                  disabled: !canAsk || settling,
+                },
+              ]
       const runAgain: Act = { label: 'Run again', onClick: checkAgain, disabled: running }
       stops.push({
         key: 'run',
@@ -2144,7 +2173,7 @@ export function CheckStage(props: CheckStageProps) {
   const floating = !!bar && isFloating(bar.phase)
 
   // The whole way, while no agent is on (with or without a check: it asks how far to go before anything is sent): beside "Check again", the most visible place.
-  const doItForMe = floating || !agentOn(s) ? <AutoButton host={host} status={s} /> : null
+  const doItForMe = floating || !agentOn(s) ? <AutoButton host={host} status={s} onCheck /> : null
   const action = (
     <span className="iii-cloud-row">
       {checkBtn}
@@ -2618,6 +2647,17 @@ export function CheckStage(props: CheckStageProps) {
               ) : (
                 <Mono>{where}</Mono>
               )}
+              {it?.file && (r.places?.length ?? 1) === 1 ? (
+                <OpenInIde
+                  host={host}
+                  context={{
+                    type: 'file',
+                    path: inWorkspace(s, it.file),
+                    ...(it.line != null ? { line: it.line } : {}),
+                  }}
+                  what={it.file}
+                />
+              ) : null}
             </p>
           ) : null}
           {prob?.excerpt ? (
@@ -2761,7 +2801,7 @@ export function CheckStage(props: CheckStageProps) {
         />
       ) : null}
 
-      {facts && c ? <Facts s={s} c={c} env={env} onChange={onChange} checked={checked} /> : null}
+      {facts && c ? <Facts host={host} s={s} c={c} env={env} onChange={onChange} checked={checked} /> : null}
 
       {!replaced ? (
         <ValuesCard

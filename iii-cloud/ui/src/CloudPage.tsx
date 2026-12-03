@@ -4,11 +4,11 @@ import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { Cloud } from 'lucide-react'
 import { useCallback, useEffect, useRef } from 'react'
 import { ChatDidntStart, LaunchNote } from './AgentRow'
-import { WithAgentWindow } from './AgentWindow'
 import { clearRefusal } from './asked'
 import { DeployArea } from './DeployFlow'
 import { useActions, useStatus } from './hub'
 import { ManageArea } from './Manage'
+import { WithMiniChat } from './MiniChat'
 import { isConnected, needsConnect, needsProject, signInRequired, whoLine } from './model'
 import { ErrorPanel, Guard, Notice } from './parts'
 import { type AreaProps, defaultRoute, envState, type Route, routeFromContext } from './route'
@@ -155,7 +155,7 @@ export function CloudPage({
     // A project's places share its shell: the top bar, the sidebar, the environments' deployments.
     return (
       <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined}>
-        <WithAgentWindow host={host} status={status}>
+        <WithMiniChat host={host} status={status} go={go}>
           <ProjectShell
             host={host}
             status={status}
@@ -174,7 +174,7 @@ export function CloudPage({
               )}
             </Guard>
           </ProjectShell>
-        </WithAgentWindow>
+        </WithMiniChat>
       </PageShell>
     )
   }

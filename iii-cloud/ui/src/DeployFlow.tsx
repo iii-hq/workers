@@ -17,7 +17,6 @@ import {
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Check, ChevronDown, ChevronUp, Circle, CircleCheck, CircleDot, Copy, TriangleAlert, X } from 'lucide-react'
 import { type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from 'react'
-import { OnItButton } from './AgentFloat'
 import { AgentBar } from './AgentRow'
 import { inlineFailureBar } from './agentView'
 import { type Cloud, cloudWrite, useCloud } from './api'
@@ -39,8 +38,10 @@ import { FailureCard } from './FailureCard'
 import { ENDED, type LogLine, useDeploymentEvents, useMachinesStream } from './follow'
 import { handOff } from './handoff'
 import { hubOf, useActions, useCheckError, useLocked } from './hub'
+import { OpenInIde } from './ide'
 import { logsQuery, plain } from './loglines'
 import { Deleted } from './Manage'
+import { NextButton, OnItButton, useNext } from './miniState'
 import {
   agentOn,
   ago,
@@ -470,6 +471,16 @@ function ChangePanel({
                   ]
                     .filter(Boolean)
                     .join(' ')}
+                  {changed ? (
+                    <>
+                      {' '}
+                      <OpenInIde
+                        host={host}
+                        context={{ type: 'source-control', cwd: p.path }}
+                        what="the uncommitted changes"
+                      />
+                    </>
+                  ) : null}
                 </p>
               ) : null}
             </fieldset>
@@ -1051,6 +1062,7 @@ function Follow({
   askCancel?: boolean
 }) {
   const launching = useLaunch()?.kind === 'launching'
+  const next = useNext()
   const [confirming, setConfirming] = useState(false)
   const [cancelOpen, setCancelOpen] = useState(!!askCancel)
   // Closing the dialog an agent's card opened drops the proposal from the route.
@@ -1248,6 +1260,8 @@ function Follow({
               <span className="iii-cloud-cs-acts">
                 {bar ? null : agentOn(status) ? (
                   <OnItButton />
+                ) : next ? (
+                  <NextButton next={next} />
                 ) : (
                   <Button
                     size="sm"

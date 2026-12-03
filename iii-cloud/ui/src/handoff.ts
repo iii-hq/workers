@@ -1,6 +1,6 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { isLaunching, markAsked, markFolderNote, setLaunch } from './asked'
+import { isLaunching, markAsked, markChatBeside, markFolderNote, setLaunch } from './asked'
 import { hubOf, isTransportError } from './hub'
 import {
   activeSameKind,
@@ -198,7 +198,10 @@ async function launchChat(
     if (typeof id === 'string' && id) {
       if (!auto && handoffId) drafts.set(handoffId, id)
       // Automatic: the chat goes beside this page, which keeps the person's place.
-      if (auto) host.panels?.openScreen?.({ screen: `chat:${id}`, relativeTo: 'ext:iii-cloud' })
+      if (auto) {
+        host.panels?.openScreen?.({ screen: `chat:${id}`, relativeTo: 'ext:iii-cloud' })
+        markChatBeside()
+      }
       // The new chat mounts a moment after the draft opens: until it does, the console refuses the folder move
       // (false) and the message ('unavailable'). Each is asked again every 100 ms, for up to 5 s; the move first, so
       // the message starts the agent in its copy, not in the console's folder.
@@ -230,6 +233,7 @@ async function launchChat(
   // (b) the chat in front of the person, wherever it is
   const sent = await compose({ text, submit: auto, beside: 'ext:iii-cloud' })
   restore()
+  if (auto && !refused(sent)) markChatBeside()
   return !refused(sent)
 }
 
@@ -244,14 +248,16 @@ export const canOpenChat = (host: Host) =>
   !!(host.chat?.openConversation || host.panels?.openScreen || host.chat?.selectConversation)
 
 /**
- * Brings a session's chat forward without a second pane: `openConversation` reuses a pane that already shows it,
- * `openScreen` places or reuses a screen, and a host with neither selects the conversation.
+ * Brings a session's chat forward beside the page, without a second pane: `openScreen` takes the column that already
+ * shows a session chat next to the page, else places one there (the page stays); a console without it opens the
+ * conversation in its own pane, and one with neither selects it.
  */
 export function openChatFor(host: Host, sessionId: string): boolean {
   const chat = host.chat
   try {
-    if (chat?.openConversation) chat.openConversation(sessionId)
-    else if (host.panels?.openScreen) host.panels.openScreen({ screen: `chat:${sessionId}` })
+    if (host.panels?.openScreen)
+      host.panels.openScreen({ screen: `chat:${sessionId}`, relativeTo: 'ext:iii-cloud', reuseBeside: true })
+    else if (chat?.openConversation) chat.openConversation(sessionId)
     else if (chat?.selectConversation) chat.selectConversation(sessionId)
     else return false
     return true

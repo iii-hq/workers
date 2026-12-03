@@ -246,6 +246,22 @@ describe('the states', () => {
     expect(text()).not.toContain('reads 0 names')
   })
 
+  it("a name iii cloud wants that the next deploy's compose file no longer reads is not listed", async () => {
+    const stale = {
+      ...devVariables.variables[0],
+      name: 'OLD_DB_URL',
+      status: 'missing',
+      required_by: ['app'],
+      updated_at: null,
+    }
+    await open({}, devSecretValues, {
+      [apiPath('/variables', DEV.id)]: { variables: [...devVariables.variables, stale] },
+    })
+    await settle()
+    expect(text()).not.toContain('OLD_DB_URL')
+    expect(text()).toContain('Nothing needs a value')
+  })
+
   it("iii cloud didn't answer: one panel with Retry, and the names as chips with no state", async () => {
     const h = await board('secrets-unanswered')
     await settle()

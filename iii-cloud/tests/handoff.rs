@@ -4348,3 +4348,195 @@ async fn a_gate_that_refuses_the_run_still_tells_a_waiting_agent_of_the_persons_
     assert_eq!(refused.unwrap_err().code, "RUN_WAITS_FOR_VALUES");
     assert!(h.ctx.store.read(|s| s.handoffs[0].person_check.is_some()));
 }
+
+// The page's mini chat: the agent's chat lines and questions, and what the person says back.
+
+use iii_cloud::minichat::{answer, feed, send};
+
+#[tokio::test]
+async fn the_feed_is_the_newest_chat_lines_with_secrets_redacted_and_the_open_choices() {
+    let (h, _s, _r, ws) = setup().await;
+    std::fs::write(ws.join(".env"), "TOKEN=hunter2hunter2\n").unwrap();
+    let w = world();
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+    let now = NOW_FN();
+    *w.tail.lock().unwrap() = Some(vec![
+        json!({"entry_id": "u1", "message": {"role": "user", "content": [{"type": "text", "text": format!("{}\nFix it.\nDetails: iii-cloud::handoff::brief · skill iii://iii-cloud", created.marker)}], "timestamp": now}}),
+        json!({"entry_id": "a1", "message": {"role": "assistant", "content": [
+            {"type": "thinking", "text": "PRIVATEREASONING about the key", "signature": "x"},
+            {"type": "text", "text": "Will do, with the key hunter2hunter2."},
+            {"type": "function_call", "id": "c1", "function_id": "shell::fs::write", "arguments": {"description": "edited api/worker-compose-prod.yaml +3 -3", "path": "api/worker-compose-prod.yaml"}}
+        ], "timestamp": now}}),
+        json!({"entry_id": "r1", "message": {"role": "function_result", "content": [{"type": "text", "text": "BODYTEXT"}], "timestamp": now}}),
+        json!({"entry_id": "n1", "origin": {"binding": "sub_1", "notification": true}, "message": {"role": "user", "content": [{"type": "text", "text": "[notification] {\"kind\":\"deploy\"}"}], "timestamp": now}}),
+    ]);
+    h.fake.on("harness::ask::list", |_| {
+        Ok(json!({"entries": [
+            {"session_id": "s-ours", "question_id": "q1", "questions": [{"header": "Database", "question": "Which database?", "multi_select": false, "options": [
+                {"label": "Managed", "description": "iii cloud's", "recommended": true}, {"label": "Mine"}]}]},
+            {"session_id": "s-ours", "question_id": "q2", "questions": [{"header": "A"}, {"header": "B"}]},
+        ]}))
+    });
+    let out = feed(&h.ctx, AgentFeedRequest {}).await.unwrap();
+    assert_eq!(out.session_id.as_deref(), Some("s-ours"));
+    // Only what was said: never the model's thinking, never a notification the harness put in the chat.
+    let all: String = out.lines.iter().map(|l| l.text.as_str()).collect();
+    assert!(!all.contains("PRIVATEREASONING"), "{all}");
+    assert!(!all.contains("[notification]"), "{all}");
+    let lines: Vec<(&str, FeedRole, &str)> = out
+        .lines
+        .iter()
+        .map(|l| (l.id.as_str(), l.role, l.text.as_str()))
+        .collect();
+    assert_eq!(
+        lines,
+        vec![
+            ("u1", FeedRole::Person, "Fix it."),
+            ("a1", FeedRole::Agent, "Will do, with the key [redacted]."),
+            (
+                "a1.0",
+                FeedRole::Tool,
+                "edited api/worker-compose-prod.yaml +3 -3"
+            ),
+        ]
+    );
+    // Only a one-question ask is listed; the pick the agent prefers is flagged.
+    // A tool line carries the file its call names, for the page to open in the IDE; the others carry none.
+    assert_eq!(
+        out.lines
+            .iter()
+            .map(|l| l.path.as_deref())
+            .collect::<Vec<_>>()
+            .iter()
+            .filter(|p| p.is_some())
+            .collect::<Vec<_>>(),
+        vec![&Some("api/worker-compose-prod.yaml")]
+    );
+    assert_eq!(out.asks.len(), 1);
+    assert_eq!(out.asks[0].question_id, "q1");
+    assert!(out.asks[0].answerable);
+    assert_eq!(
+        out.asks[0]
+            .choices
+            .iter()
+            .map(|c| c.recommended)
+            .collect::<Vec<_>>(),
+        vec![true, false]
+    );
+}
+
+#[tokio::test]
+async fn send_and_answer_go_into_the_agents_session() {
+    let (h, _s, _r, _ws) = setup().await;
+    let w = world();
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    accept_sends(&h);
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+    let out = send(
+        &h.ctx,
+        AgentSendRequest {
+            text: "  Keep the names.  ".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.session_id, "s-ours");
+    assert_eq!(sent(&h), vec!["Keep the names.".to_string()]);
+    assert!(
+        send(&h.ctx, AgentSendRequest { text: "  ".into() })
+            .await
+            .is_err()
+    );
+    h.fake.on("harness::ask::list", |_| {
+        Ok(json!({"entries": [{"session_id": "s-ours", "question_id": "q1", "questions": [{"header": "Database", "question": "Which?", "options": [{"label": "Managed"}, {"label": "Mine"}]}]}]}))
+    });
+    h.fake.on("harness::ask::answer", |req| {
+        assert_eq!(req["session_id"], "s-ours");
+        assert_eq!(req["question_id"], "q1");
+        assert_eq!(
+            req["answers"],
+            json!([{"header": "Database", "choice": "Managed"}])
+        );
+        Ok(json!({}))
+    });
+    answer(
+        &h.ctx,
+        AgentAnswerRequest {
+            question_id: "q1".into(),
+            choice: Some("Managed".into()),
+            text: None,
+        },
+    )
+    .await
+    .unwrap();
+    h.fake.on("harness::ask::answer", |req| {
+        assert_eq!(
+            req["answers"],
+            json!([{"header": "Database", "other": "My own"}])
+        );
+        Ok(json!({}))
+    });
+    answer(
+        &h.ctx,
+        AgentAnswerRequest {
+            question_id: "q1".into(),
+            choice: None,
+            text: Some("My own".into()),
+        },
+    )
+    .await
+    .unwrap();
+    // A question that is not open, or both a pick and words, is refused in words.
+    let gone = answer(
+        &h.ctx,
+        AgentAnswerRequest {
+            question_id: "q9".into(),
+            choice: Some("x".into()),
+            text: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(gone.code, "NOT_OPEN");
+    let both = answer(
+        &h.ctx,
+        AgentAnswerRequest {
+            question_id: "q1".into(),
+            choice: Some("x".into()),
+            text: Some("y".into()),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(both.code, "INVALID_REQUEST");
+}
+
+#[tokio::test]
+async fn with_no_agent_there_is_no_feed_and_nothing_is_sent() {
+    let (h, _s, _r, _ws) = setup().await;
+    h.fake.on("session::messages-tail", |_| {
+        panic!("no agent: no session is read")
+    });
+    h.fake
+        .on("harness::send", |_| panic!("no agent: nothing is sent"));
+    let out = feed(&h.ctx, AgentFeedRequest {}).await.unwrap();
+    assert!(out.session_id.is_none() && out.lines.is_empty() && out.asks.is_empty());
+    let err = send(&h.ctx, AgentSendRequest { text: "hi".into() })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "NO_AGENT");
+    let err = answer(
+        &h.ctx,
+        AgentAnswerRequest {
+            question_id: "q".into(),
+            choice: Some("a".into()),
+            text: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "NO_AGENT");
+}

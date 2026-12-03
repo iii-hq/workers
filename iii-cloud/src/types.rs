@@ -574,6 +574,86 @@ pub struct HandoffStopRequest {
     pub id: String,
 }
 
+/// `iii-cloud::agent::feed` input.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentFeedRequest {}
+
+/// Who a line of the agent's chat is from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedRole {
+    Agent,
+    Person,
+    /// A call the agent made: `text` is what it says it does.
+    Tool,
+}
+
+/// One compact line of the agent's chat, secrets redacted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FeedLine {
+    /// The chat entry's id (a tool line: its call's id); the page keeps the newest it has seen.
+    pub id: String,
+    pub role: FeedRole,
+    pub text: String,
+    /// A tool line's file (the call's `path`), as the agent named it: the page opens it in the IDE.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FeedChoice {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The agent marked it as its preferred choice.
+    pub recommended: bool,
+}
+
+/// A question of the agent's that is open (`harness::ask`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FeedAsk {
+    pub question_id: String,
+    pub question: String,
+    pub choices: Vec<FeedChoice>,
+    /// One question, one pick: `iii-cloud::agent::answer` can take it. Any other ask is answered in the chat.
+    pub answerable: bool,
+}
+
+/// `iii-cloud::agent::feed` output: nothing (no session) when the environment has no agent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentFeed {
+    pub session_id: Option<String>,
+    /// The newest lines of the chat, oldest first.
+    pub lines: Vec<FeedLine>,
+    pub asks: Vec<FeedAsk>,
+}
+
+/// `iii-cloud::agent::send` input.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSendRequest {
+    /// What the person says to the agent, in its chat.
+    pub text: String,
+}
+
+/// `iii-cloud::agent::answer` input: one of `choice` (an option's label) or `text` (the person's own words).
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentAnswerRequest {
+    pub question_id: String,
+    #[serde(default)]
+    pub choice: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+/// `iii-cloud::agent::send` and `::answer` output.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AgentSent {
+    pub session_id: String,
+}
+
 /// `iii-cloud::handoff::worktree` input.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
