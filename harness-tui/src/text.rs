@@ -52,6 +52,9 @@ struct Filler<'p> {
     line: Vec<Span<'static>>,
     used: usize,
     start: usize,
+    /// A space folded out of the text, written only if a piece follows on
+    /// the same line.
+    pending_space: Option<Style>,
 }
 
 impl Filler<'_> {
@@ -60,6 +63,38 @@ impl Filler<'_> {
         self.line = self.rest.to_vec();
         self.used = spans_width(self.rest);
         self.start = self.used;
+        self.pending_space = None;
+    }
+
+    /// Place one unbreakable piece: on this line when it fits, else on the
+    /// next, cut at the edge only when it is longer than a whole line.
+    fn place(&mut self, piece: &str, style: Style) {
+        // Measured once; each emitted head's width is subtracted.
+        let mut piece_width = width(piece);
+        let gap = usize::from(self.pending_space.is_some());
+        if self.used + gap + piece_width > self.width && self.used > self.start {
+            self.break_line();
+        } else if let Some(space_style) = self.pending_space {
+            self.line.push(Span::styled(" ", space_style));
+            self.used += 1;
+        }
+        self.pending_space = None;
+        let mut rest = piece;
+        while self.used + piece_width > self.width {
+            let room = self.width.saturating_sub(self.used).max(1);
+            let (head, tail) = split_at_width(rest, room);
+            piece_width = piece_width.saturating_sub(width(head));
+            self.line.push(Span::styled(head.to_string(), style));
+            self.break_line();
+            rest = tail;
+            if rest.is_empty() {
+                break;
+            }
+        }
+        if !rest.is_empty() {
+            self.line.push(Span::styled(rest.to_string(), style));
+            self.used += piece_width;
+        }
     }
 }
 
@@ -72,6 +107,39 @@ pub fn wrap(
     first: &[Span<'static>],
     rest: &[Span<'static>],
 ) -> Vec<Line<'static>> {
+    fill(
+        runs.iter()
+            .map(|(text, style)| (text.as_str(), *style, false)),
+        max_width,
+        first,
+        rest,
+    )
+}
+
+/// [`wrap`] with a literal flag per run. Prose folds whitespace runs into
+/// one space and breaks between words; a literal run (inline code) keeps its
+/// whitespace as written and stays one piece.
+pub fn wrap_runs(
+    runs: &[(String, Style, bool)],
+    max_width: usize,
+    first: &[Span<'static>],
+    rest: &[Span<'static>],
+) -> Vec<Line<'static>> {
+    fill(
+        runs.iter()
+            .map(|(text, style, literal)| (text.as_str(), *style, *literal)),
+        max_width,
+        first,
+        rest,
+    )
+}
+
+fn fill<'r>(
+    runs: impl Iterator<Item = (&'r str, Style, bool)>,
+    max_width: usize,
+    first: &[Span<'static>],
+    rest: &[Span<'static>],
+) -> Vec<Line<'static>> {
     let mut f = Filler {
         width: max_width.max(8),
         rest,
@@ -79,44 +147,27 @@ pub fn wrap(
         line: first.to_vec(),
         used: spans_width(first),
         start: spans_width(first),
+        pending_space: None,
     };
-    let mut pending_space: Option<Style> = None;
-    for (text, style) in runs {
+    for (text, style, literal) in runs {
         for (i, segment) in text.split('\n').enumerate() {
             if i > 0 {
                 f.break_line();
-                pending_space = None;
+            }
+            if literal {
+                if !segment.is_empty() {
+                    f.place(segment, style);
+                }
+                continue;
             }
             for (piece, is_space) in pieces(segment) {
                 if is_space {
                     if f.used > f.start {
-                        pending_space = Some(*style);
+                        f.pending_space = Some(style);
                     }
                     continue;
                 }
-                let gap = usize::from(pending_space.is_some());
-                if f.used + gap + width(piece) > f.width && f.used > f.start {
-                    f.break_line();
-                } else if let Some(space_style) = pending_space {
-                    f.line.push(Span::styled(" ", space_style));
-                    f.used += 1;
-                }
-                pending_space = None;
-                let mut word = piece;
-                while f.used + width(word) > f.width {
-                    let room = f.width.saturating_sub(f.used).max(1);
-                    let (head, tail) = split_at_width(word, room);
-                    f.line.push(Span::styled(head.to_string(), *style));
-                    f.break_line();
-                    word = tail;
-                    if word.is_empty() {
-                        break;
-                    }
-                }
-                if !word.is_empty() {
-                    f.line.push(Span::styled(word.to_string(), *style));
-                    f.used += width(word);
-                }
+                f.place(piece, style);
             }
         }
     }
@@ -131,7 +182,7 @@ pub fn wrap_plain(
     style: Style,
     prefix: &[Span<'static>],
 ) -> Vec<Line<'static>> {
-    wrap(&[(text.to_string(), style)], width, prefix, prefix)
+    fill(std::iter::once((text, style, false)), width, prefix, prefix)
 }
 
 /// Preformatted text: every source line kept, long ones cut at the edge.
@@ -163,7 +214,8 @@ pub fn wrap_hard(
     out
 }
 
-/// Cut to `max` columns, with an ellipsis when something was dropped.
+/// Cut to at most `max` columns, the ellipsis included, when something was
+/// dropped. A wide character that does not fit before the ellipsis goes.
 pub fn truncate(s: &str, max: usize) -> String {
     if width(s) <= max {
         return s.to_string();
@@ -171,8 +223,18 @@ pub fn truncate(s: &str, max: usize) -> String {
     if max == 0 {
         return String::new();
     }
-    let (head, _) = split_at_width(s, max.saturating_sub(1));
-    format!("{head}…")
+    let room = max - 1;
+    let mut used = 0;
+    let mut end = 0;
+    for (i, ch) in s.char_indices() {
+        let w = ch.width().unwrap_or(0);
+        if used + w > room {
+            break;
+        }
+        used += w;
+        end = i + ch.len_utf8();
+    }
+    format!("{}…", &s[..end])
 }
 
 /// Whitespace runs (newlines included) collapsed to single spaces.
@@ -295,5 +357,28 @@ mod tests {
     #[test]
     fn truncate_marks_the_cut() {
         assert_eq!(truncate("harness-tui", 6), "harne…");
+    }
+
+    #[test]
+    fn truncate_keeps_wide_characters_and_the_ellipsis_inside_the_width() {
+        assert_eq!(
+            (truncate("界面", 2).as_str(), truncate("界面", 3).as_str()),
+            ("…", "界…")
+        );
+    }
+
+    #[test]
+    fn a_literal_run_keeps_its_spaces() {
+        let lines = wrap_runs(
+            &[
+                ("run ".to_string(), Style::new(), false),
+                ("a  b".to_string(), Style::new(), true),
+                ("  now".to_string(), Style::new(), false),
+            ],
+            40,
+            &[],
+            &[],
+        );
+        assert_eq!(plain(&lines), vec!["run a  b now"]);
     }
 }

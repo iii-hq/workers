@@ -789,6 +789,9 @@ fn group_lines(
             vec![Span::styled(truncate(&summary, 40), kind_style(kind))],
             width,
         ));
+        // Each member's input and output, so a grouped call can be read
+        // as fully as a lone one.
+        detail_lines(call, width, out);
     }
 }
 

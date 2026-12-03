@@ -2,6 +2,8 @@
 //! (`Read(src/app.rs)`), a one-line outcome under `⎿`, and a diff preview
 //! for edits. Consecutive lookups fold into one "Explored" group.
 
+use std::path::Path;
+
 use serde_json::Value;
 
 use crate::model::{CallStatus, CallView};
@@ -29,13 +31,17 @@ fn str_at<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-/// A path relative to the working directory when it is inside it.
+/// A path relative to the working directory when it is inside it. The
+/// prefix is compared by path components, so `/repo-old/x` is not inside
+/// `/repo`.
 pub fn short_path(path: &str, cwd: &str) -> String {
-    path.strip_prefix(cwd)
-        .map(|p| p.trim_start_matches('/'))
-        .filter(|p| !p.is_empty())
-        .unwrap_or(path)
-        .to_string()
+    if cwd.is_empty() {
+        return path.to_string();
+    }
+    match Path::new(path).strip_prefix(cwd) {
+        Ok(rest) if !rest.as_os_str().is_empty() => rest.to_string_lossy().into_owned(),
+        _ => path.to_string(),
+    }
 }
 
 fn paths(args: &Value, cwd: &str) -> Vec<String> {
@@ -269,7 +275,16 @@ pub fn is_exploration(function_id: &str) -> bool {
             | "harness::observers::list"
             | "state::get"
             | "state::list"
-    ) || function_id.starts_with("session::")
+            | "session::get"
+            | "session::list"
+            | "session::messages"
+            | "session::messages-tail"
+            | "session::messages-range"
+            | "session::get-message"
+            | "session::list-attachments"
+            | "session::get-attachment"
+            | "session::read-attachment"
+    )
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -479,7 +494,7 @@ pub fn diff(call: &CallView) -> Vec<(DiffKind, String)> {
 }
 
 fn removed_range(from: u64, to: u64) -> (DiffKind, String) {
-    let n = to.saturating_sub(from) + 1;
+    let n = to.saturating_sub(from).saturating_add(1);
     let label = format!("{n} line{} at {from}-{to}", if n == 1 { "" } else { "s" });
     (DiffKind::Removed(n), label)
 }
@@ -488,9 +503,12 @@ pub fn diff_counts(lines: &[(DiffKind, String)]) -> (usize, usize) {
     lines
         .iter()
         .fold((0, 0), |(adds, dels), (kind, _)| match kind {
-            DiffKind::Add => (adds + 1, dels),
-            DiffKind::Del => (adds, dels + 1),
-            DiffKind::Removed(n) => (adds, dels + usize::try_from(*n).unwrap_or(usize::MAX)),
+            DiffKind::Add => (adds.saturating_add(1), dels),
+            DiffKind::Del => (adds, dels.saturating_add(1)),
+            DiffKind::Removed(n) => (
+                adds,
+                dels.saturating_add(usize::try_from(*n).unwrap_or(usize::MAX)),
+            ),
             DiffKind::Hunk => (adds, dels),
         })
 }
@@ -518,6 +536,28 @@ mod tests {
         assert_eq!(
             title(&c, "/repo"),
             ("Read".to_string(), "src/app.rs".to_string())
+        );
+    }
+
+    #[test]
+    fn a_sibling_directory_with_the_same_prefix_stays_absolute() {
+        assert_eq!(
+            (
+                short_path("/repo-old/x", "/repo"),
+                short_path("/repo/x", "/repo")
+            ),
+            ("/repo-old/x".to_string(), "x".to_string())
+        );
+    }
+
+    #[test]
+    fn session_writes_are_not_lookups() {
+        assert_eq!(
+            (
+                is_exploration("session::messages-tail"),
+                is_exploration("session::delete")
+            ),
+            (true, false)
         );
     }
 

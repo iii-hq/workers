@@ -2,7 +2,7 @@
 //! session-manager entries reconciled by revision, then folded into the
 //! display items the chat view draws.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -148,16 +148,27 @@ impl Transcript {
             fresh.append(&mut self.entries);
             self.entries = fresh;
         } else {
-            // Live events can land before the page; keep the ones it lacks.
-            let in_page: std::collections::HashSet<String> =
-                page.messages.iter().map(|e| e.entry_id.clone()).collect();
-            let live: Vec<Entry> = self
-                .entries
-                .drain(..)
-                .filter(|e| !in_page.contains(&e.entry_id))
+            // Live events can land before the page: keep the ones it lacks,
+            // and a revisioned live copy of one it has. Once the subscription
+            // exists, events are the newer source.
+            let in_page: HashSet<&str> =
+                page.messages.iter().map(|e| e.entry_id.as_str()).collect();
+            let mut newer: HashMap<String, Entry> = HashMap::new();
+            let mut extra = Vec::new();
+            for entry in self.entries.drain(..) {
+                if !in_page.contains(entry.entry_id.as_str()) {
+                    extra.push(entry);
+                } else if entry.revision > 0 {
+                    newer.insert(entry.entry_id.clone(), entry);
+                }
+            }
+            let mut entries: Vec<Entry> = page
+                .messages
+                .into_iter()
+                .map(|e| newer.remove(&e.entry_id).unwrap_or(e))
                 .collect();
-            self.entries = page.messages;
-            self.entries.extend(live);
+            entries.extend(extra);
+            self.entries = entries;
         }
         self.has_more = page.has_more;
         self.loaded = true;
@@ -165,10 +176,13 @@ impl Transcript {
         self.reindex();
     }
 
-    /// Full copies of entries a tail page elided.
+    /// Full copies of entries a tail page elided. A slot a live event filled
+    /// meanwhile keeps the event's content.
     pub fn replace_entries(&mut self, entries: Vec<Entry>) {
         for entry in entries {
-            if let Some(&i) = self.index.get(&entry.entry_id) {
+            if let Some(&i) = self.index.get(&entry.entry_id)
+                && self.entries[i].elided
+            {
                 let revision = self.entries[i].revision;
                 self.entries[i] = Entry { revision, ..entry };
             }
@@ -401,6 +415,9 @@ impl CallView {
     }
 }
 
+/// The result shown for a call its turn left behind.
+const NOT_RUN: &str = "not run: the turn moved on before this call";
+
 /// Fold entries into display items: results attach to their calls, custom
 /// entries become notices.
 pub fn build_items(entries: &[Entry]) -> Vec<Item> {
@@ -427,8 +444,28 @@ pub fn build_items(entries: &[Entry]) -> Vec<Item> {
         }
     }
 
+    // A call still without a result when the conversation already went on
+    // (a later user or assistant message) never ran: its turn was stopped
+    // or failed first. Only the latest assistant entry's calls can still be
+    // running.
+    let is_message = |entry: &Entry| {
+        entry
+            .message
+            .as_ref()
+            .is_some_and(|m| matches!(role(m), "user" | "assistant"))
+    };
+    let latest_assistant = entries
+        .iter()
+        .rposition(|e| e.message.as_ref().is_some_and(|m| role(m) == "assistant"));
+    let mut moved_on = vec![false; entries.len()];
+    let mut later = false;
+    for (i, entry) in entries.iter().enumerate().rev() {
+        moved_on[i] = later && Some(i) != latest_assistant;
+        later |= is_message(entry);
+    }
+
     let mut items = Vec::new();
-    for entry in entries {
+    for (index, entry) in entries.iter().enumerate() {
         if let Some(custom) = &entry.custom {
             let data = custom.get("data").unwrap_or(&Value::Null);
             items.extend(custom_item(
@@ -463,6 +500,15 @@ pub fn build_items(entries: &[Entry]) -> Vec<Item> {
                         "function_call" => {
                             let mut call = CallView::new(&entry.entry_id, block, entry.elided);
                             call.result = results.get(call.key.as_str()).cloned();
+                            if call.result.is_none() && moved_on[index] {
+                                call.result = Some(CallResult {
+                                    entry_id: String::new(),
+                                    is_error: true,
+                                    text: NOT_RUN.to_string(),
+                                    details: Value::Null,
+                                    elided: false,
+                                });
+                            }
                             items.push(Item::Call(Box::new(call)));
                         }
                         _ => {}
@@ -676,6 +722,10 @@ pub fn pending_ask(items: &[Item]) -> Option<AskLookup> {
     }
     if call.elided {
         return Some(AskLookup::NeedsFetch(call.elided_entries()));
+    }
+    // A failed ask showed the person nothing to answer.
+    if call.result.as_ref().is_some_and(|r| r.is_error) {
+        return None;
     }
     let questions = parse_questions(&call.arguments);
     if questions.is_empty() {
@@ -931,6 +981,95 @@ mod tests {
             role(transcript.entries()[0].message.as_ref().unwrap()),
             "assistant"
         );
+    }
+
+    fn call_entry(id: &str, call_id: &str) -> Entry {
+        entry(
+            id,
+            json!({"role": "assistant", "content": [
+                {"type": "function_call", "id": call_id, "function_id": "shell::exec", "arguments": {}}
+            ]}),
+        )
+    }
+
+    #[test]
+    fn a_call_the_conversation_moved_past_did_not_run() {
+        let entries = vec![
+            entry("u1", json!({"role": "user", "content": "one"})),
+            call_entry("a1", "c1"),
+            entry("u2", json!({"role": "user", "content": "two"})),
+            call_entry("a2", "c2"),
+        ];
+        let statuses: Vec<CallStatus> = build_items(&entries)
+            .iter()
+            .filter_map(|item| match item {
+                Item::Call(call) => Some(call.status()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(statuses, vec![CallStatus::Error, CallStatus::Running]);
+    }
+
+    #[test]
+    fn a_failed_ask_is_not_pending() {
+        let mut entries = ask_entries();
+        entries[2] = entry(
+            "r1",
+            json!({"role": "function_result", "function_call_id": "c1",
+                "content": [{"type": "text", "text": "bad input"}], "is_error": true}),
+        );
+        assert_eq!(pending_ask(&build_items(&entries)), None);
+    }
+
+    #[test]
+    fn a_newest_page_keeps_a_revisioned_live_copy() {
+        let mut transcript = Transcript::new("s");
+        let mut live = entry("a", json!({"role": "assistant", "content": "live"}));
+        live.revision = 2;
+        transcript.upsert(live);
+        transcript.load_page(
+            TailPage {
+                has_more: false,
+                messages: vec![entry("a", json!({"role": "assistant", "content": "page"}))],
+            },
+            false,
+        );
+        let content = transcript.entries()[0]
+            .message
+            .as_ref()
+            .and_then(|m| m.get("content"))
+            .cloned();
+        assert_eq!(content, Some(json!("live")));
+    }
+
+    #[test]
+    fn hydration_fills_only_slots_that_are_still_elided() {
+        let mut transcript = Transcript::new("s");
+        let placeholder = |id: &str| {
+            let mut e = entry(id, json!({"role": "assistant", "content": "elided"}));
+            e.elided = true;
+            e
+        };
+        transcript.load_page(
+            TailPage {
+                has_more: false,
+                messages: vec![placeholder("a"), placeholder("b")],
+            },
+            false,
+        );
+        let mut live = entry("b", json!({"role": "assistant", "content": "live"}));
+        live.revision = 1;
+        transcript.upsert(live);
+        transcript.replace_entries(vec![
+            entry("a", json!({"role": "assistant", "content": "full"})),
+            entry("b", json!({"role": "assistant", "content": "stale"})),
+        ]);
+        let contents: Vec<Value> = transcript
+            .entries()
+            .iter()
+            .filter_map(|e| e.message.as_ref()?.get("content").cloned())
+            .collect();
+        assert_eq!(contents, vec![json!("full"), json!("live")]);
     }
 
     #[test]

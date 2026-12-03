@@ -7,7 +7,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::text::{self, wrap, wrap_hard, wrap_plain};
+use crate::text::{self, wrap_hard, wrap_plain, wrap_runs};
 use crate::theme;
 
 pub fn render(src: &str, width: usize, indent: &[Span<'static>]) -> Vec<Line<'static>> {
@@ -36,7 +36,9 @@ struct Renderer {
     width: usize,
     indent: Vec<Span<'static>>,
     out: Vec<Line<'static>>,
-    runs: Vec<(String, Style)>,
+    /// Text, style, and whether it is literal (inline code keeps its
+    /// whitespace).
+    runs: Vec<(String, Style, bool)>,
     styles: Vec<Style>,
     /// One entry per open list: the next number of an ordered one.
     lists: Vec<Option<u64>>,
@@ -103,7 +105,7 @@ impl Renderer {
             }
             None => (base.clone(), base),
         };
-        self.out.extend(wrap(&runs, self.width, &first, &rest));
+        self.out.extend(wrap_runs(&runs, self.width, &first, &rest));
     }
 
     fn event(&mut self, event: Event<'_>) {
@@ -118,17 +120,17 @@ impl Renderer {
                 Some(buffer) => buffer.push_str(&t),
                 None => {
                     let style = self.style();
-                    self.runs.push((t.to_string(), style));
+                    self.runs.push((t.to_string(), style, false));
                 }
             },
-            Event::Code(t) => self.runs.push((t.to_string(), theme::code())),
+            Event::Code(t) => self.runs.push((t.to_string(), theme::code(), true)),
             Event::SoftBreak => {
                 let style = self.style();
-                self.runs.push((" ".to_string(), style));
+                self.runs.push((" ".to_string(), style, false));
             }
             Event::HardBreak => {
                 let style = self.style();
-                self.runs.push(("\n".to_string(), style));
+                self.runs.push(("\n".to_string(), style, false));
             }
             Event::Rule => {
                 self.flush();
@@ -144,13 +146,13 @@ impl Renderer {
             Event::TaskListMarker(done) => {
                 let style = self.style();
                 let mark = if done { "☑ " } else { "☐ " };
-                self.runs.push((mark.to_string(), style));
+                self.runs.push((mark.to_string(), style, false));
             }
             Event::Html(t) | Event::InlineHtml(t) => {
-                self.runs.push((t.to_string(), theme::muted()));
+                self.runs.push((t.to_string(), theme::muted(), false));
             }
             Event::FootnoteReference(t) => {
-                self.runs.push((format!("[{t}]"), theme::muted()));
+                self.runs.push((format!("[{t}]"), theme::muted(), false));
             }
             _ => {}
         }
@@ -176,6 +178,13 @@ impl Renderer {
             }
             Tag::List(start) => {
                 self.flush();
+                // `1. - child`: the outer item has no text of its own yet.
+                // Its marker gets a line, or the nested one would replace it.
+                if let Some(marker) = self.marker.take() {
+                    let mut line = self.base();
+                    line.push(Span::styled(marker.trim_end().to_string(), theme::accent()));
+                    self.out.push(Line::from(line));
+                }
                 if self.lists.is_empty() {
                     self.open_block();
                 }
@@ -202,7 +211,8 @@ impl Renderer {
                 self.push_style(|s| s.fg(theme::INFO).add_modifier(Modifier::UNDERLINED));
             }
             Tag::Image { .. } => {
-                self.runs.push(("[image] ".to_string(), theme::muted()));
+                self.runs
+                    .push(("[image] ".to_string(), theme::muted(), false));
                 self.push_style(|s| s.patch(theme::muted()));
             }
             Tag::Table { .. } => {
@@ -398,6 +408,16 @@ mod tests {
     fn code_blocks_keep_their_lines() {
         let lines = plain("```rust\nfn main() {}\nlet x = 1;\n```", 40);
         assert_eq!(lines, vec![" fn main() {}", " let x = 1;"]);
+    }
+
+    #[test]
+    fn inline_code_keeps_its_spaces() {
+        assert_eq!(plain("run `a  b` now", 40), vec!["run a  b now"]);
+    }
+
+    #[test]
+    fn a_list_inside_an_item_keeps_both_markers() {
+        assert_eq!(plain("1. - child", 40), vec!["1.", "  • child"]);
     }
 
     #[test]
