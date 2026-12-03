@@ -58,6 +58,10 @@ function fakeSdk() {
 }
 
 const BROWSER_ID = 'console-test'
+
+function namespaceOf(request: CallRequest): string | undefined {
+  return 'namespace' in request ? request.namespace : undefined
+}
 // What an injected UI built against an older console still passes: the
 // host must translate it to capture, never forward it.
 const LEGACY_DELIVER_INPUT = 'input' as const
@@ -200,6 +204,119 @@ describe('namespaced browser connection', () => {
       'default',
       undefined,
     ])
+  })
+
+  it("routes compose::* to the Compose daemon's namespace", async () => {
+    const { sdk, calls, observed } = fakeSdk()
+    const client = wrapSdk(sdk, BROWSER_ID, {
+      wsUrl: 'ws://console.test/ws',
+      namespace: 'default',
+      composeNamespace: 'my-project',
+    })
+
+    await client.call('compose::add', { workers: ['provider-anthropic'] })
+    await client.call('compose::list', {}, { namespace: 'other' })
+    await client.call('router::models::list', {})
+    client.observe(
+      { function_id: 'compose::on-operation-progress' },
+      `${FN}::${BROWSER_ID}`,
+    )
+
+    expect(calls.map(namespaceOf)).toEqual(['my-project', 'other', undefined])
+    expect(observed[0]?.source.namespace).toBe('my-project')
+  })
+
+  it("sends compose::add and compose::remove to the ADE's own compose file", async () => {
+    const { sdk, calls } = fakeSdk()
+    const client = wrapSdk(sdk, BROWSER_ID, {
+      wsUrl: 'ws://console.test/ws',
+      composeFile: '/home/me/project/worker-compose.yaml',
+    })
+
+    await client.call('compose::add', { workers: ['provider-openai'] })
+    await client.call('compose::remove', { file: '/elsewhere.yaml' })
+    await client.call('compose::list', {})
+
+    expect(calls.map((request) => request.payload)).toEqual([
+      {
+        file: '/home/me/project/worker-compose.yaml',
+        workers: ['provider-openai'],
+      },
+      { file: '/elsewhere.yaml' },
+      {},
+    ])
+  })
+
+  it('follows the namespace the engine names when compose::* misses', async () => {
+    const { sdk, observed } = fakeSdk()
+    const sent: Array<string | undefined> = []
+    sdk.call = (async (request: CallRequest) => {
+      sent.push(namespaceOf(request))
+      if (namespaceOf(request) === undefined) {
+        throw {
+          code: 'function_not_found',
+          message:
+            'Function compose::add not found in namespace default. It is registered in namespace(s): my-project.',
+        }
+      }
+      return { operation_id: 'op-1' }
+    }) as ISdk['call']
+    const client = wrapSdk(sdk, BROWSER_ID)
+
+    await expect(client.call('compose::add', {})).resolves.toEqual({
+      operation_id: 'op-1',
+    })
+    // Remembered: the next compose call and observer go there first.
+    await client.call('compose::operation', {})
+    client.observe('compose::on-operation-progress', `${FN}::${BROWSER_ID}`)
+
+    expect(sent).toEqual([undefined, 'my-project', 'my-project'])
+    expect(observed[0]?.source.namespace).toBe('my-project')
+  })
+
+  it('rethrows a compose miss the engine cannot place', async () => {
+    const { sdk } = fakeSdk()
+    const missing = {
+      code: 'function_not_found',
+      message: 'Function compose::add not found in namespace default.',
+    }
+    let attempts = 0
+    sdk.call = (async () => {
+      attempts += 1
+      throw missing
+    }) as ISdk['call']
+    const client = wrapSdk(sdk, BROWSER_ID)
+
+    await expect(client.call('compose::add', {})).rejects.toBe(missing)
+    expect(attempts).toBe(1)
+  })
+
+  it('reads the Compose namespace from the runtime endpoint', async () => {
+    const { sdk } = fakeSdk()
+    vi.stubGlobal('window', {
+      location: { href: 'http://console.test/#/chat' },
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          namespace: null,
+          compose_namespace: 'alpha',
+          compose_file: '/b/worker-compose.yaml',
+        }),
+      })),
+    )
+    __setIiiClientDepsForTests({
+      resolveWsUrl: () => 'ws://console.test/ws',
+      makeBrowserId: () => BROWSER_ID,
+      registerWorker: () => sdk,
+    })
+
+    const client = await getIiiClient()
+
+    expect(client.connection.composeNamespace).toBe('alpha')
+    expect(client.connection.composeFile).toBe('/b/worker-compose.yaml')
   })
 
   it('observes with capture, never deliver, and resolves engine sources in default', () => {

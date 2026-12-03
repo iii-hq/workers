@@ -15,7 +15,7 @@ import { getIiiClient } from '@/lib/iii-client'
 import { normalizeErrorMessage } from '@/lib/providers'
 import { isMissingFunction, storeKey } from '@/lib/secrets'
 import { fetchEngineWorkersList } from '@/pages/Workers/api/workers'
-import { workerSource } from './catalog'
+import { JUDGE_HUB_WORKER, workerSource } from './catalog'
 import { type Done, type WakeSource, waitForEvents } from './event-wait'
 import type { PlanStep, ProviderState, ToolScan } from './plan'
 import { setPath } from './plan'
@@ -55,6 +55,10 @@ const WORKER_START_TIMEOUT_MS = 600_000
 /** How long a removed worker may take to disconnect. */
 const WORKER_STOP_TIMEOUT_MS = 60_000
 const MODELS_TIMEOUT_MS = 90_000
+/** A local judge may download its model on first start. */
+const JUDGE_TIMEOUT_MS = 600_000
+/** The longest a judge provider waits for its model to load in one call. */
+const JUDGE_LOAD_WAIT_MS = 300_000
 const CONFIGURATION_TIMEOUT_MS = 30_000
 
 /**
@@ -65,12 +69,20 @@ const CONFIGURATION_TIMEOUT_MS = 30_000
 const COMPOSE_SILENCE_MS = 30_000
 const WORKERS_SILENCE_MS = 30_000
 const MODELS_SILENCE_MS = 15_000
+const JUDGE_SILENCE_MS = 30_000
+/** How often setup re-checks that the hub's default followed a new setting. */
+const JUDGE_DEFAULT_ATTEMPTS = 4
+/** The default provider is loaded by then: its answer is quick. */
+const JUDGE_DEFAULT_WAIT_MS = 30_000
+const JUDGE_DEFAULT_PAUSE_MS = 1_000
 const CONFIGURATION_SILENCE_MS = 10_000
 
 /** Compose calls this with each progress event of an add. */
 const COMPOSE_OPERATION_PROGRESS_FN = 'compose::on-operation-progress'
 /** The engine calls this when a worker connects, updates, or leaves. */
 const WORKERS_CHANGED_FN = 'engine::on-workers-changed'
+/** ...and this when the function registry changes. */
+const FUNCTIONS_CHANGED_FN = 'engine::on-functions-changed'
 const CONFIGURATION_UPDATED_FN = 'configuration::on-updated'
 const ROUTER_MODELS_CHANGED_FN = 'router::models::on-changed'
 const ROUTER_PROVIDER_CHANGED_FN = 'router::provider::on-changed'
@@ -196,6 +208,48 @@ export async function readConsoleConfig(): Promise<Record<
   }
 }
 
+/** The `provider` the judge hub answers with, or null when it is not set up or unreadable. */
+export async function readJudgeProvider(): Promise<string | null> {
+  try {
+    const id = await configurationId(JUDGE_HUB_WORKER)
+    if (!id) return null
+    const client = await getIiiClient()
+    const entry = await client.call<{ value?: unknown }>('configuration::get', {
+      id,
+    })
+    return asString(asRecord(entry?.value)?.provider) ?? null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The hosted judges that run but hold no key: the hub brings Jev in as its
+ * default, so it is "installed" before anyone gave it a key. Each answers
+ * `judge-<id>::status` with `configured: false` until it has one.
+ */
+export async function readKeylessJudges(
+  workers: readonly { id: string; worker: string }[],
+): Promise<Set<string>> {
+  const client = await getIiiClient()
+  const keyless = new Set<string>()
+  await Promise.all(
+    workers.map(async ({ id, worker }) => {
+      try {
+        const status = await client.call<{ configured?: unknown }>(
+          `${worker}::status`,
+          {},
+          { timeoutMs: 10_000 },
+        )
+        if (status?.configured === false) keyless.add(id)
+      } catch {
+        // An older provider without `status`: nothing to say about its key.
+      }
+    }),
+  )
+  return keyless
+}
+
 interface ConfigurationListing {
   configurations?: { id: string; metadata?: unknown }[]
 }
@@ -246,6 +300,8 @@ export async function runStep(
       )
     case 'wait-models':
       return waitForModels(step.providerId, step.title, context)
+    case 'check-judge':
+      return checkJudge(step.title, step.hosted, step.provider, context)
   }
 }
 
@@ -339,8 +395,8 @@ function operationProgress(operationId: string): WakeSource {
  * its own working directory — not where a daemon started with `--file`
  * from another directory (`workers-dev` at the repo root, the harness's
  * file under `harness/`) keeps its project, which fails with "no
- * worker-compose.yaml here". With several projects loaded, the one running
- * any of `near` (the workers being removed, or `llm-router` for an add);
+ * worker-compose.yaml here". This ADE's own file when its worker reports
+ * it; else, with several projects loaded, the one running any of `near` (the workers being removed, or `llm-router` for an add);
  * else the first with a file. `undefined` when the daemon cannot say, in
  * which case compose keeps its default.
  */
@@ -348,6 +404,8 @@ async function composeProjectFile(
   near: readonly string[],
 ): Promise<string | undefined> {
   const client = await getIiiClient()
+  const own = client.connection?.composeFile
+  if (own) return own
   try {
     const list = await client.call<ComposeList>(
       'compose::list',
@@ -785,6 +843,192 @@ async function waitForModels(
     silenceMs: MODELS_SILENCE_MS,
     signal,
   })
+}
+
+/** The hub's error for a provider that answered, as `judge::*` returns it. */
+interface JudgeFailure {
+  code?: string
+  http_status?: number
+  provider_error?: { detail?: { message?: string; error_type?: string } }
+}
+
+type JudgeAnswer = JudgeFailure & { models?: unknown[]; status?: string }
+
+/**
+ * The judge functions an `engine::on-functions-changed` event lists, as one
+ * comparable string — the hub's and every `judge-<provider>`'s. A provider
+ * registers its functions once it is ready (a local one after downloading
+ * its model), which is the event worth re-asking on; every other registry
+ * change (a console tab's handlers) is not.
+ */
+export function judgeFunctionsSignature(payload: unknown): string | null {
+  const functions = asRecord(payload)?.functions
+  if (!Array.isArray(functions)) return null
+  return functions
+    .map((row) => asString(asRecord(row)?.function_id))
+    .filter((id): id is string => id?.startsWith('judge') === true)
+    .sort()
+    .join(',')
+}
+
+/**
+ * Ask the judge hub for its models. A success proves the strategy is up and,
+ * for a hosted judge, that its key works; a 401/403 is the key, said plainly.
+ * The call itself waits for a local provider's model to load (up to the
+ * provider's 5-minute cap); anything else (the provider not registered yet)
+ * is asked again when the registry announces new judge functions.
+ */
+async function checkJudge(
+  title: string,
+  hosted: boolean,
+  provider: string,
+  context: RunContext,
+): Promise<StepResult> {
+  const answered = await askJudge(title, hosted, provider, context)
+  await confirmJudgeDefault(title, provider, answered, context)
+  return { note: 'answering' }
+}
+
+/** The model names a `judge::models::list` answer lists, sorted and joined. */
+function judgeModelNames(answer: JudgeAnswer | null | undefined): string {
+  return (Array.isArray(answer?.models) ? answer.models : [])
+    .map((model) => asString(asRecord(model)?.name) ?? '')
+    .sort()
+    .join(',')
+}
+
+/**
+ * The hub's default answers with `provider` now. A hub that was still
+ * starting can miss the setting written a moment ago (it reads it at boot and
+ * follows changes only once its observer is active), and then keeps calling
+ * its old default. Compare its default answer with `provider`'s own; when
+ * they differ, write the setting again: the hub is listening by now.
+ */
+async function confirmJudgeDefault(
+  title: string,
+  provider: string,
+  expected: string,
+  { report, signal }: RunContext,
+): Promise<void> {
+  const client = await getIiiClient()
+  for (let attempt = 0; attempt < JUDGE_DEFAULT_ATTEMPTS; attempt += 1) {
+    if (signal.cancelled) return
+    const answer = await client
+      .call<JudgeAnswer>(
+        'judge::models::list',
+        { timeout_ms: JUDGE_DEFAULT_WAIT_MS },
+        { timeoutMs: JUDGE_DEFAULT_WAIT_MS + 10_000 },
+      )
+      .catch((error: unknown) =>
+        error && typeof error === 'object' ? (error as JudgeAnswer) : null,
+      )
+    if (answer?.status !== 'error' && judgeModelNames(answer) === expected) {
+      return
+    }
+    report({ note: `Making ${title} the default` })
+    await setConfigurationValue(
+      JUDGE_HUB_WORKER,
+      ['provider'],
+      provider,
+      signal,
+    )
+    await new Promise((resolve) => setTimeout(resolve, JUDGE_DEFAULT_PAUSE_MS))
+  }
+  throw new Error(
+    `${title} answers, but Judge still uses its previous default. Restart the judge worker from the Workers page.`,
+  )
+}
+
+/** Ask the hub for `provider`'s models until it answers; their names. */
+async function askJudge(
+  title: string,
+  hosted: boolean,
+  provider: string,
+  { report, signal }: RunContext,
+): Promise<string> {
+  const client = await getIiiClient()
+  const deadlineAt = Date.now() + JUDGE_TIMEOUT_MS
+  let last = ''
+  let seen: string | null = null
+  // A provider whose operator lowered its timeout cap refuses the long
+  // wait as `invalid_request`; ask with the hub's default from then on.
+  let longWait = true
+  const ask = async (): Promise<JudgeAnswer | null> => {
+    const waitMs = Math.min(
+      JUDGE_LOAD_WAIT_MS,
+      Math.max(1_000, deadlineAt - Date.now()),
+    )
+    try {
+      return await client.call<JudgeAnswer>(
+        'judge::models::list',
+        longWait ? { provider, timeout_ms: waitMs } : { provider },
+        { timeoutMs: (longWait ? waitMs : 30_000) + 10_000 },
+      )
+    } catch (error) {
+      last = readableError(error)
+      return error && typeof error === 'object' ? (error as JudgeAnswer) : null
+    }
+  }
+  return waitForEvents<string>({
+    handler: 'iii::console::onboarding::judge',
+    sources: [{ function_id: FUNCTIONS_CHANGED_FN }],
+    onEvent: (payload) => {
+      const signature = judgeFunctionsSignature(payload)
+      if (signature === null || signature === seen) return 'ignore'
+      seen = signature
+      return 'check'
+    },
+    check: async () => {
+      report({ note: `Waiting on response from ${title}` })
+      last = ''
+      // The hub answers a provider failure as a result with `status:
+      // "error"`, and the bus rejects with the same shape; read both alike.
+      let answer = await ask()
+      if (longWait && answer?.code === 'invalid_request') {
+        longWait = false
+        last = ''
+        answer = await ask()
+      }
+      // An auth failure is final: say so now instead of waiting it out.
+      const failure = judgeFailure(answer, title, hosted)
+      if (failure) throw new Error(failure)
+      if (!last && answer?.status !== 'error') {
+        return { value: judgeModelNames(answer) }
+      }
+      last = answer?.provider_error?.detail?.message ?? last
+      report({
+        note: last
+          ? `Waiting on ${title}: ${last}`
+          : `Waiting on response from ${title}`,
+      })
+      return null
+    },
+    timeoutMs: JUDGE_TIMEOUT_MS,
+    onTimeout: () => {
+      throw new Error(
+        `${title} did not answer in time${last ? `: ${last}` : ''}`,
+      )
+    },
+    silenceMs: JUDGE_SILENCE_MS,
+    signal,
+  })
+}
+
+export function judgeFailure(
+  value: unknown,
+  title: string,
+  hosted: boolean,
+): string | null {
+  if (!value || typeof value !== 'object') return null
+  const { code, http_status, provider_error } = value as JudgeFailure
+  const message = provider_error?.detail?.message?.trim().replace(/\.+$/, '')
+  if (hosted && (http_status === 401 || http_status === 403)) {
+    return `${title} rejected this key${message ? ` — ${message}` : ''}. Paste a different key and set up again.`
+  }
+  if (code === 'missing_key') {
+    return message ?? `${title} has no key to use`
+  }
+  return null
 }
 
 /**

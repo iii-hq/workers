@@ -49,6 +49,8 @@ function controller(
       toolsError: null,
       providers: [],
       providersError: null,
+      judgeProvider: null,
+      judgeKeyless: new Set<string>(),
       detections: null,
       envFile: '.env',
       installed,
@@ -66,6 +68,7 @@ function controller(
     skipStep: () => undefined,
     checkChromium: async () => null,
     installChromium: async () => ({ ok: true as const }),
+    judgeInstalled: installed.has('judge'),
     chromiumProgress: null,
   }
 }
@@ -421,5 +424,62 @@ describe('withWorkerPresence', () => {
     // Unknown worker name: the router's word stands.
     expect(cursor.modelCount).toBe(2)
     expect(withWorkerPresence(providers, null)[0].modelCount).toBe(11)
+  })
+})
+
+describe('JudgeStep', () => {
+  it('says what Judge does and what to do, with the recommended strategy ticked', async () => {
+    const { JudgeStep } = await import('./JudgeStep')
+    const html = renderToStaticMarkup(
+      <JudgeStep onboarding={controller({})} onBack={noop} onNext={noop} />,
+    )
+    expect(html).toContain('What Judge does')
+    expect(html).toContain('Function search')
+    expect(html).toContain('Chooses what to click on a page')
+    expect(html).toContain('Choose who answers')
+    expect(html).toContain('the first answers by default')
+    expect(html).toContain('Recommended')
+    expect(html).toMatch(
+      /aria-label="Answer with Jev by TypeSafe"[^>]*checked=""/,
+    )
+    expect(html).toContain('Set up Judge')
+    expect(html).toContain('Skip')
+  })
+
+  it('shows running strategies as running and offers to apply changes', async () => {
+    const { JudgeStep } = await import('./JudgeStep')
+    const html = renderToStaticMarkup(
+      <JudgeStep
+        onboarding={controller({
+          installed: new Set(['judge', 'judge-typesafe']),
+          judgeProvider: 'typesafe',
+        })}
+        onBack={noop}
+        onNext={noop}
+      />,
+    )
+    expect(html).toContain('Running')
+    expect(html).not.toContain('Recommended')
+    expect(html).toContain('tick to add, untick to remove')
+    expect(html).toContain('Continue')
+  })
+
+  it('asks for a key when Jev runs without one (the hub brought it in)', async () => {
+    const { JudgeStep } = await import('./JudgeStep')
+    const html = renderToStaticMarkup(
+      <JudgeStep
+        onboarding={controller({
+          installed: new Set(['judge', 'judge-typesafe', 'secrets']),
+          judgeProvider: 'typesafe',
+          judgeKeyless: new Set(['typesafe']),
+        })}
+        onBack={noop}
+        onNext={noop}
+      />,
+    )
+    expect(html).toContain('Needs a key')
+    expect(html).toContain('TYPESAFE_API_KEY')
+    // The key is still missing, so the step cannot apply yet.
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>[^<]*Apply changes/)
   })
 })

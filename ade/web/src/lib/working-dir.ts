@@ -143,12 +143,23 @@ let defaultWorkingDirPromise: Promise<string | null> | null = null
  * root (its launch folder), accepted only when the live shell validates it.
  * Resolves to `null` when the harness has no default, the folder is invalid
  * on the shell host, or either worker is unreachable — callers then leave the
- * chat unscoped exactly as before. Cached for the page's lifetime (the stack's
- * launch folder doesn't move).
+ * chat unscoped exactly as before. A resolved answer is cached for the page's
+ * lifetime (the stack's launch folder doesn't move); an unreachable harness or
+ * shell is not an answer, so the next call asks again. Otherwise a page opened
+ * while the stack was still starting (harness starts last) left every later
+ * new chat on "Choose folder" until a reload.
  */
 export function fetchDefaultWorkingDir(): Promise<string | null> {
   if (!defaultWorkingDirPromise) {
-    defaultWorkingDirPromise = resolveDefaultWorkingDir()
+    const pending: Promise<string | null> = resolveLiveDefaultWorkingDir().then(
+      (result) => {
+        if (result.status === 'resolved') return result.path
+        if (defaultWorkingDirPromise === pending)
+          defaultWorkingDirPromise = null
+        return null
+      },
+    )
+    defaultWorkingDirPromise = pending
   }
   return defaultWorkingDirPromise
 }
@@ -172,11 +183,6 @@ export async function fetchNewChatWorkingDir(): Promise<string | null> {
     // fall through to the stack default.
   }
   return fetchDefaultWorkingDir()
-}
-
-async function resolveDefaultWorkingDir(): Promise<string | null> {
-  const result = await resolveLiveDefaultWorkingDir()
-  return result.status === 'resolved' ? result.path : null
 }
 
 type DefaultWorkingDirResolution =

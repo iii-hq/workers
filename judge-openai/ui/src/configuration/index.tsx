@@ -1,3 +1,4 @@
+import { RefreshCw } from 'lucide-react'
 import {
   Button,
   Chip,
@@ -362,6 +363,7 @@ export function OpenAiConfigForm({
         }
         action={
           <Button type="button" variant="ghost" size="sm" onClick={refresh} disabled={catalog === null}>
+            <RefreshCw size={16} aria-hidden />
             Refresh
           </Button>
         }

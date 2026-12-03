@@ -55,6 +55,8 @@ function controller(
       toolsError: null,
       providers: [],
       providersError: null,
+      judgeProvider: null,
+      judgeKeyless: new Set<string>(),
       detections: null,
       envFile: '.env',
       installed: new Set(['llm-router']),
@@ -72,6 +74,7 @@ function controller(
     skipStep: () => undefined,
     checkChromium: async () => null,
     installChromium: async () => ({ ok: true as const }),
+    judgeInstalled: false,
     chromiumProgress: null,
     ...extra,
   }

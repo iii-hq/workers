@@ -1,7 +1,7 @@
 import { Button, Skeleton, uiClasses } from '@iii-dev/console-ui'
 import { Check, Plus, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { type ConfigureTarget, JudgeMark } from './judges'
+import { type ConfigureTarget, JudgeMark, judgeName, judgeSummary } from './judges'
 
 /**
  * The public registry's `evaluation` tag, which every judge provider publishes
@@ -121,15 +121,11 @@ export function AddJudgePanel({ registered, adds, targets, onAdd, onConfigure }:
                   <JudgeMark provider={judge.provider} />
                   <span className="judge-ui-session-add-copy">
                     <span className="judge-ui-session-add-title">
-                      <span data-label>{judge.provider}</span>
-                      <span className="judge-ui-session-worker">
-                        {judge.name}
-                        {judge.version ? `@${judge.version}` : ''}
-                      </span>
+                      <span data-label>{judgeName(judge.provider)}</span>
                     </span>
-                    {judge.description ? (
-                      <span className="judge-ui-session-add-description">{judge.description}</span>
-                    ) : null}
+                    <span className="judge-ui-session-add-description">
+                      {judgeSummary(judge.provider) ?? judge.description ?? judge.name}
+                    </span>
                     {add?.kind === 'failed' ? (
                       <span className="judge-ui-session-error" role="alert">
                         {add.error}
@@ -148,13 +144,13 @@ export function AddJudgePanel({ registered, adds, targets, onAdd, onConfigure }:
                   ) : add?.kind === 'adding' ? (
                     <span className="judge-ui-session-status" role="status">
                       <RefreshCw size={16} aria-hidden className={uiClasses.spin} />
-                      Adding…
+                      Adding
                     </span>
                   ) : (
                     <Button
                       variant="pill"
                       size="sm"
-                      aria-label={`${add?.kind === 'failed' ? 'Retry adding' : 'Add'} ${judge.provider}`}
+                      aria-label={`${add?.kind === 'failed' ? 'Retry adding' : 'Add'} ${judgeName(judge.provider)}`}
                       onClick={() => onAdd(judge.name)}
                     >
                       {add?.kind === 'failed' ? <RefreshCw size={16} aria-hidden /> : <Plus size={16} aria-hidden />}
@@ -168,8 +164,7 @@ export function AddJudgePanel({ registered, adds, targets, onAdd, onConfigure }:
         )}
       </div>
       <p className="judge-ui-session-hint">
-        Adding a judge runs <code>compose::add</code>, the same as <code>iii call compose::add worker=…</code> in your
-        terminal. A hosted judge still needs its key: configure it once it is added.
+        Adds the worker to this project with <code>compose::add</code>. A hosted judge needs its key once it is added.
       </p>
     </>
   )

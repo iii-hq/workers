@@ -1,3 +1,4 @@
+import { RefreshCw } from 'lucide-react'
 import {
   Button,
   Chip,
@@ -281,6 +282,7 @@ export function JevConfigForm({
         description="Catalog as answered by judge-typesafe::models::list with the saved credentials. Callers may still name a model per call."
         action={
           <Button type="button" variant="ghost" size="sm" onClick={refresh} disabled={catalog === null}>
+            <RefreshCw size={16} aria-hidden />
             Refresh
           </Button>
         }

@@ -21,6 +21,7 @@ const harness = vi.hoisted(() => ({
   saved: [] as { status: string; summary: unknown }[],
   modelsNext: [] as (() => void)[],
   browserNext: [] as (() => void)[],
+  judgeNext: [] as ((judges: { id: string }[]) => void)[],
   listeners: new Set<() => void>(),
   controller: null as unknown,
 }))
@@ -49,6 +50,12 @@ vi.mock('./BrowserStep', () => ({
     return <footer data-step="browser" />
   },
 }))
+vi.mock('./JudgeStep', () => ({
+  JudgeStep: ({ onNext }: { onNext: (judges: { id: string }[]) => void }) => {
+    harness.judgeNext.push(onNext)
+    return <footer data-step="judge" />
+  },
+}))
 vi.mock('./use-onboarding', () => {
   const subscribe = (listener: () => void) => {
     harness.listeners.add(listener)
@@ -73,6 +80,7 @@ function controller(
       toolsError: null,
       providers: [],
       providersError: null,
+      judgeKeyless: new Set<string>(),
       detections: null,
       envFile: '.env',
       installed: new Set<string>(),
@@ -94,6 +102,13 @@ function controller(
   }
 }
 
+/** Judge follows Models and Browser; its Skip finishes setup. */
+function skipJudge() {
+  const next = harness.judgeNext.at(-1)
+  if (!next) throw new Error('Judge did not render')
+  act(() => next([]))
+}
+
 function settle(next: unknown) {
   harness.controller = next
   for (const listener of harness.listeners) listener()
@@ -106,6 +121,7 @@ beforeEach(() => {
   harness.saved = []
   harness.modelsNext = []
   harness.browserNext = []
+  harness.judgeNext = []
   harness.controller = controller({})
   container = document.createElement('div')
   document.body.append(container)
@@ -154,6 +170,8 @@ describe('setup summary after a run', () => {
       ),
     )
     act(() => stale())
+    expect(completed()).toHaveLength(0)
+    skipJudge()
     expect(completed()).toHaveLength(1)
     expect(completed()[0].summary).toMatchObject({
       providers: [{ id: 'claude-code', models: 13 }],
@@ -178,9 +196,22 @@ describe('setup summary after a run', () => {
       ),
     )
     act(() => stale())
+    skipJudge()
     expect(completed()).toHaveLength(1)
     expect(completed()[0].summary).toMatchObject({
       chromium_installed: '131.0',
+    })
+  })
+
+  it('saves the judges the Judge step set up', () => {
+    act(() => requestOnboardingWizard('judge'))
+    const next = harness.judgeNext.at(-1)
+    if (!next) throw new Error('Judge did not render')
+    act(() => next([{ id: 'decider' }, { id: 'typesafe' }]))
+    expect(completed()).toHaveLength(1)
+    expect(completed()[0].summary).toMatchObject({
+      judge: 'decider',
+      judges: ['decider', 'typesafe'],
     })
   })
 

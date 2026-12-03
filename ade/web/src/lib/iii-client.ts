@@ -88,6 +88,17 @@ export interface EngineConnectionInfo {
   wsUrl: string
   namespace?: string
   engineUrl?: string
+  /**
+   * Where the Compose daemon registers `compose::*`: its own namespace,
+   * which is not this project's when the project joined a daemon another
+   * project started. Unset, `compose::*` resolves like any other call.
+   */
+  composeNamespace?: string
+  /**
+   * This ADE's compose file: `compose::add` and `compose::remove` without a
+   * `file` go to it, not to whichever project the daemon started in.
+   */
+  composeFile?: string
 }
 
 export interface IiiClient {
@@ -150,6 +161,10 @@ let _clientPromise: Promise<IiiClient> | null = null
 let _deps: Deps = defaultDeps()
 /** The engine URL the ADE worker reported on `/runtime`, if it did. */
 let _runtimeEngineUrl: string | undefined
+/** The Compose daemon's namespace the ADE worker reported on `/runtime`. */
+let _runtimeComposeNamespace: string | undefined
+/** The ADE's own compose file the ADE worker reported on `/runtime`. */
+let _runtimeComposeFile: string | undefined
 
 function defaultDeps(): Deps {
   return {
@@ -196,6 +211,8 @@ export function __resetIiiClientForTests(): void {
   _deps = defaultDeps()
   _clientPromise = null
   _runtimeEngineUrl = undefined
+  _runtimeComposeNamespace = undefined
+  _runtimeComposeFile = undefined
 }
 
 async function bootstrap(deps: Deps): Promise<IiiClient> {
@@ -210,10 +227,16 @@ async function bootstrap(deps: Deps): Promise<IiiClient> {
   // pointed elsewhere (`VITE_ENGINE_WS_URL`) is its own engine, so the
   // proxy's upstream would name the wrong one.
   const engineUrl = engineWsOverride() ? undefined : _runtimeEngineUrl
+  const composeNamespace = engineWsOverride()
+    ? undefined
+    : _runtimeComposeNamespace
+  const composeFile = engineWsOverride() ? undefined : _runtimeComposeFile
   return wrapSdk(sdk, browserId, {
     wsUrl,
     ...(namespace === undefined ? {} : { namespace }),
     ...(engineUrl === undefined ? {} : { engineUrl }),
+    ...(composeNamespace === undefined ? {} : { composeNamespace }),
+    ...(composeFile === undefined ? {} : { composeFile }),
   })
 }
 
@@ -244,18 +267,59 @@ export function wrapSdk(
 
   const DEFAULT_CALL_TIMEOUT_MS = 5 * 60 * 1000
 
-  function call<T>(
+  // Corrected once from the engine's answer when a `compose::*` call misses
+  // (an ADE worker too old to report it, or a daemon that moved).
+  let composeNamespace = connection.composeNamespace
+
+  function routedNamespace(functionId: string): string | undefined {
+    if (isComposeFunction(functionId)) return composeNamespace
+    return controlPlaneNamespace(functionId)
+  }
+
+  function sdkCall<T>(
+    functionId: string,
+    payload: Record<string, unknown>,
+    timeoutMs: number,
+    namespace: string | undefined,
+  ): Promise<T> {
+    return sdk.call<unknown, T>({
+      function_id: functionId,
+      payload,
+      timeoutMs,
+      ...(namespace === undefined ? {} : { namespace }),
+    })
+  }
+
+  async function call<T>(
     functionId: string,
     payload: Record<string, unknown> = {},
     options?: CallOptions,
   ): Promise<T> {
-    const namespace = options?.namespace ?? controlPlaneNamespace(functionId)
-    return sdk.call<unknown, T>({
-      function_id: functionId,
-      payload,
-      timeoutMs: options?.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
-      ...(namespace === undefined ? {} : { namespace }),
-    })
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS
+    if (
+      connection.composeFile &&
+      PROJECT_SCOPED_COMPOSE.has(functionId) &&
+      payload.file === undefined
+    ) {
+      payload = { file: connection.composeFile, ...payload }
+    }
+    if (options?.namespace !== undefined) {
+      return sdkCall<T>(functionId, payload, timeoutMs, options.namespace)
+    }
+    const namespace = routedNamespace(functionId)
+    try {
+      return await sdkCall<T>(functionId, payload, timeoutMs, namespace)
+    } catch (error) {
+      // Compose serves `compose::*` only in its daemon's namespace. When the
+      // engine names it, follow it: otherwise every install fails with
+      // "Function compose::add not found in namespace default".
+      const hinted = isComposeFunction(functionId)
+        ? registeredNamespace(error)
+        : undefined
+      if (hinted === undefined || hinted === namespace) throw error
+      composeNamespace = hinted
+      return sdkCall<T>(functionId, payload, timeoutMs, hinted)
+    }
   }
 
   // One SDK registration per function id, fanned out to every attached
@@ -336,7 +400,11 @@ export function wrapSdk(
   ): () => void {
     const spec: ObserveSource =
       typeof source === 'string' ? { function_id: source } : source
-    const namespace = spec.namespace ?? sourceNamespace(spec.function_id)
+    const namespace =
+      spec.namespace ??
+      (isComposeFunction(spec.function_id)
+        ? composeNamespace
+        : sourceNamespace(spec.function_id))
     const { deliver, capture, ...rest } = spec
     const field = capture
       ? undefined
@@ -451,12 +519,25 @@ async function resolveNamespace(): Promise<string | undefined> {
   const value = (await response.json()) as {
     namespace?: unknown
     engine_url?: unknown
+    compose_namespace?: unknown
+    compose_file?: unknown
   }
   // Older ADE workers do not report the engine; the indicator then names
   // the proxy it reached instead.
   _runtimeEngineUrl =
     typeof value.engine_url === 'string' && value.engine_url.length > 0
       ? value.engine_url
+      : undefined
+  // Older ADE workers do not report it; `compose::*` then follows the
+  // engine's "registered in namespace(s)" answer.
+  _runtimeComposeNamespace =
+    typeof value.compose_namespace === 'string' &&
+    value.compose_namespace.length > 0
+      ? value.compose_namespace
+      : undefined
+  _runtimeComposeFile =
+    typeof value.compose_file === 'string' && value.compose_file.length > 0
+      ? value.compose_file
       : undefined
   if (value.namespace === null || value.namespace === undefined)
     return undefined
@@ -473,6 +554,30 @@ function controlPlaneNamespace(functionId: string): string | undefined {
   return /^(configuration|engine|worker|sandbox)::/.test(functionId)
     ? 'default'
     : undefined
+}
+
+/** Compose writes that land in one project: `file` picks which. */
+const PROJECT_SCOPED_COMPOSE = new Set(['compose::add', 'compose::remove'])
+
+/** Registered by the Compose daemon, in the daemon's namespace. */
+function isComposeFunction(functionId: string): boolean {
+  return functionId.startsWith('compose::')
+}
+
+/**
+ * The namespace a `function_not_found` answer says the function lives in:
+ * "Function compose::add not found in namespace default. It is registered
+ * in namespace(s): my-project." The first one when it names several.
+ */
+export function registeredNamespace(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) return undefined
+  const { code, message } = error as { code?: unknown; message?: unknown }
+  if (code !== undefined && code !== 'function_not_found') return undefined
+  if (typeof message !== 'string') return undefined
+  // A namespace may hold dots; the sentence's closing one is not part of it.
+  return message.match(
+    /registered in namespace\(s\):\s*([\w-]+(?:\.[\w-]+)*)/i,
+  )?.[1]
 }
 
 /** The engine's own sources are hosted only in `default`. */

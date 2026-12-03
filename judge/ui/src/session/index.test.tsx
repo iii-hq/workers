@@ -2,6 +2,7 @@
 
 import type { WorkerConfigurationPanelProps } from '@iii-dev/console-ui'
 import { act, type ReactNode, useEffect } from 'react'
+import type React from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Engine } from './engine'
@@ -26,6 +27,9 @@ vi.mock('@iii-dev/console-ui', () => ({
     <button type="button" {...props}>
       {children}
     </button>
+  ),
+  Switch: ({ onChange, ...props }: React.InputHTMLAttributes<HTMLInputElement>) => (
+    <input type="checkbox" {...props} onChange={onChange} />
   ),
   IconButton: ({ children, label, tooltip, tooltipSide: _s, variant: _v, ...props }: {
     children: ReactNode
@@ -292,28 +296,21 @@ async function press(input: HTMLInputElement, key: string) {
 }
 
 describe('per-session judge provider', () => {
-  it('explains the judge once, then stays out of the way', async () => {
-    localStorage.removeItem('judge-ui-session-intro-seen')
-    const { view, button } = await mount({})
-    expect(view.querySelector('[role="note"]')?.textContent).toContain('Off asks none, unless a function names a judge itself')
-    await act(async () => button('Got it').click())
-    expect(view.querySelector('[role="note"]')).toBeNull()
-    expect(localStorage.getItem('judge-ui-session-intro-seen')).toBe('true')
-  })
-
   it("lists the default judge first with its designation, then Off and each other running judge with its model, and writes only this session's metadata key", async () => {
     const { view, iii, setMetadata, option, options, labels } = await mount({
       [SESSION_PROVIDER_KEY]: 'typesafe',
       model: 'm',
     })
-    expect(view.querySelector('.judge-ui-session-trigger')?.textContent).toBe('typesafe')
+    expect(view.querySelector('.judge-ui-session-trigger')?.textContent).toBe('Jev')
     // The settings' judge is one row carrying "Default", never a second entry.
-    expect(options()).toEqual(['typesafe', 'off', 'semif'])
-    expect(labels()).toEqual(['typesafeDefault', 'Off', 'semif'])
+    expect(options()).toEqual(['typesafe', 'semif'])
+    expect(labels()).toEqual(['Jev', 'SemIf'])
     expect(option('semif')?.textContent).toContain('qwen3.5-4b')
     expect(option('typesafe')?.textContent).toContain('jev-latest')
-    expect(option('typesafe')?.querySelector('.judge-ui-session-option-badge')?.textContent).toBe('Default')
-    expect(option('semif')?.querySelector('.judge-ui-session-option-badge')).toBeNull()
+    expect(option('typesafe')?.querySelector('.judge-ui-session-option-description')?.textContent).toBe(
+      'Default · jev-latest',
+    )
+    expect(option('semif')?.querySelector('.judge-ui-session-option-description')?.textContent).toBe('qwen3.5-4b')
     expect(option('typesafe')?.getAttribute('aria-pressed')).toBe('true')
     // A judge's model comes from its settings, read raw: no `${VAR}` expands into the page.
     expect(iii.call).toHaveBeenCalledWith('configuration::get', { id: 'judge-semif', raw: true }, { timeoutMs: 5_000 })
@@ -336,25 +333,29 @@ describe('per-session judge provider', () => {
 
   // Default resolves to the judge settings' provider, so it is not "no
   // judge"; Off is, and the hub answers it without forwarding.
-  it('turns the judge off for this session, and back to Default', async () => {
-    const { view, iii, setMetadata, option } = await mount({})
-    expect(view.querySelector('.judge-ui-session-trigger')?.textContent).toBe('Default judge')
-    expect(option('off')?.textContent).toContain('No judge in this session')
+  it('turns the judge off for this session with the switch, and back to Default', async () => {
+    const { view, iii, setMetadata } = await mount({})
+    expect(view.querySelector('.judge-ui-session-trigger')?.textContent).toBe('Jev')
+    const toggle = view.querySelector<HTMLInputElement>('input[aria-label="Judge for this chat"]')!
+    expect(toggle.checked).toBe(true)
     const calls = iii.call.mock.calls.length
-    await act(async () => option('off')!.click())
+    await act(async () => toggle.click())
     expect(setMetadata).toHaveBeenLastCalledWith({ [SESSION_PROVIDER_KEY]: 'off' })
     // Nothing to warm up: no judge will be asked.
     expect(iii.call.mock.calls.length).toBe(calls)
   })
 
   it('shows an off session as having no judge, without a warning', async () => {
-    const { view, option, options } = await mount({ [SESSION_PROVIDER_KEY]: 'off' })
+    const { view, options } = await mount({ [SESSION_PROVIDER_KEY]: 'off' })
     const menuButton = view.querySelector('.judge-ui-session-trigger')
     expect(menuButton?.textContent).toBe('No judge')
     expect(menuButton?.hasAttribute('data-warning')).toBe(false)
-    expect(option('off')?.getAttribute('aria-pressed')).toBe('true')
-    // `off` is not a provider: it never shows up as a "not running" row.
-    expect(options().filter((id) => id === 'off')).toEqual(['off'])
+    const toggle = view.querySelector<HTMLInputElement>('input[aria-label="Judge for this chat"]')!
+    expect(toggle.checked).toBe(false)
+    expect(view.textContent).toContain('Off: the agent decides on its own')
+    // `off` is not a provider: it never shows up as a row, and the rows dim.
+    expect(options()).not.toContain('off')
+    expect(view.querySelector('.judge-ui-session-options')?.hasAttribute('data-off')).toBe(true)
   })
 
   it('keeps a stored provider that is not running selectable', async () => {
@@ -379,8 +380,6 @@ describe('per-session judge provider', () => {
     // The highlight starts on the session's choice (the default judge) and
     // walks down, past Off.
     expect(view.querySelector('[data-highlighted]')?.getAttribute('data-judge-option')).toBe('typesafe')
-    await press(filter, 'ArrowDown')
-    expect(view.querySelector('[data-highlighted]')?.getAttribute('data-judge-option')).toBe('off')
     await press(filter, 'ArrowDown')
     expect(view.querySelector('[data-highlighted]')?.getAttribute('data-judge-option')).toBe('clef')
     expect(filter.getAttribute('aria-activedescendant')).toBe(view.querySelector('[data-highlighted]')?.id)
@@ -408,26 +407,26 @@ describe('per-session judge provider', () => {
     const { view, options } = await mount({}, { iii: engine(['default', 'typesafe']) })
     const ids = [...view.querySelectorAll('[data-judge-option]')].map((row) => row.id)
     expect(new Set(ids).size).toBe(ids.length)
-    expect(options()).toEqual(['typesafe', 'off', 'default'])
+    expect(options()).toEqual(['typesafe', 'default'])
   })
 
   it("configures a judge inside the picker and comes back to the list", async () => {
     const { view, button, activePage } = await mount({})
     expect(activePage()).toBe('judges')
-    await act(async () => button('Configure typesafe').click())
+    await act(async () => button('Configure Jev').click())
     expect(activePage()).toBe('configure')
-    expect(view.querySelector('[data-page="configure"] h2')?.textContent).toBe('typesafe')
+    expect(view.querySelector('[data-page="configure"] h2')?.textContent).toBe('Jev')
     expect(view.querySelector('[data-panel]')?.getAttribute('data-panel')).toBe('judge-typesafe')
     await act(async () => button('Back to judges').click())
     expect(activePage()).toBe('judges')
-    await act(async () => button('Configure judge settings').click())
+    await act(async () => button('Judge settings').click())
     expect(view.querySelector('[data-page="configure"] h2')?.textContent).toBe('Judge settings')
     expect(view.querySelector('[data-panel]')?.getAttribute('data-panel')).toBe('judge')
   })
 
   it('asks before leaving settings with unsaved edits', async () => {
     const { view, button, activePage } = await mount({})
-    await act(async () => button('Configure typesafe').click())
+    await act(async () => button('Configure Jev').click())
     await act(async () => button('edit').click())
     await act(async () => button('Back to judges').click())
     expect(activePage()).toBe('configure')
@@ -444,7 +443,7 @@ describe('per-session judge provider', () => {
   it('reads the judges again after a save, so a new model shows', async () => {
     const iii = engine()
     const { button, option } = await mount({}, { iii })
-    await act(async () => button('Configure semif').click())
+    await act(async () => button('Configure SemIf').click())
     iii.state.models['judge-semif'] = 'qwen3.5-9b'
     await act(async () => button('save').click())
     await act(async () => {
@@ -455,7 +454,7 @@ describe('per-session judge provider', () => {
 
   it('opens the settings in Settings on a Console without the inline editor', async () => {
     const { view, button, activePage } = await mount({}, { panel: null })
-    await act(async () => button('Configure judge settings').click())
+    await act(async () => button('Judge settings').click())
     expect(activePage()).toBe('judges')
     expect(view.querySelector('[data-settings-dialog]')?.getAttribute('data-settings-dialog')).toBe('judge')
   })
@@ -471,8 +470,8 @@ describe('per-session judge provider', () => {
     expect(activePage()).toBe('add')
     // Installed judges and the hub itself stay off the page.
     const rows = () => [...view.querySelectorAll('.judge-ui-session-add-title [data-label]')].map((row) => row.textContent)
-    expect(rows()).toEqual(['decider'])
-    await act(async () => button('Add decider').click())
+    expect(rows()).toEqual(['Decider'])
+    await act(async () => button('Add Decider').click())
     const operationId = observedOperation(iii)
     expect(operationId).toMatch(/^compose:[0-9a-f-]{36}$/)
     // Observed terminal-only, before the add, under the id the add then names.
@@ -491,7 +490,7 @@ describe('per-session judge provider', () => {
       { workers: ['judge-decider'], operation_id: operationId },
       { timeoutMs: 600_000 },
     )
-    expect(view.textContent).toContain('Adding…')
+    expect(view.textContent).toContain('Adding')
     // The judge registering is an engine event, not something polled for.
     iii.state.registered.push('decider')
     await act(async () => iii.emit('engine::on-functions-changed', { event: 'functions_changed', functions: [] }))
@@ -500,7 +499,7 @@ describe('per-session judge provider', () => {
     expect(activePage()).toBe('configure')
     expect(view.querySelector('[data-panel]')?.getAttribute('data-panel')).toBe('judge-decider')
     await act(async () => button('Back to judges').click())
-    expect(options()).toEqual(['typesafe', 'off', 'decider', 'semif'])
+    expect(options()).toEqual(['typesafe', 'decider', 'semif'])
   }, 10_000)
 
   it('shows why an add failed and offers a retry', async () => {
@@ -510,10 +509,10 @@ describe('per-session judge provider', () => {
     const { view, button } = await mount({}, { iii })
     await act(async () => button('Add a judge').click())
     await act(async () => {})
-    await act(async () => button('Add decider').click())
+    await act(async () => button('Add Decider').click())
     await act(async () => {})
     expect(view.querySelector('[role="alert"]')?.textContent).toBe('worker judge-decider not found')
-    expect(view.querySelector('button[aria-label="Retry adding decider"]')).not.toBeNull()
+    expect(view.querySelector('button[aria-label="Retry adding Decider"]')).not.toBeNull()
   })
 
   it('shows why the compose operation failed after it was accepted', async () => {
@@ -527,7 +526,7 @@ describe('per-session judge provider', () => {
     const { view, button } = await mount({}, { iii })
     await act(async () => button('Add a judge').click())
     await act(async () => {})
-    await act(async () => button('Add decider').click())
+    await act(async () => button('Add Decider').click())
     await act(async () => {})
     const operationId = observedOperation(iii)
     // The one catch-up read finds it still running: nothing more is read
@@ -535,13 +534,13 @@ describe('per-session judge provider', () => {
     expect(iii.call).toHaveBeenCalledWith('compose::operation', { operation_id: operationId }, { timeoutMs: 5_000 })
     const reads = () => iii.call.mock.calls.filter(([id]) => id === 'compose::operation').length
     expect(reads()).toBe(1)
-    expect(view.textContent).toContain('Adding…')
+    expect(view.textContent).toContain('Adding')
     iii.state.operation = { status: 'failed', last_event: { terminal: true, detail } }
     await act(async () => endOperation(iii, operationId))
     await act(async () => {})
     expect(reads()).toBe(2)
     expect(view.querySelector('[role="alert"]')?.textContent).toBe(reason)
-    expect(view.querySelector('button[aria-label="Retry adding decider"]')).not.toBeNull()
+    expect(view.querySelector('button[aria-label="Retry adding Decider"]')).not.toBeNull()
     // Settled: the observer is gone.
     expect(iii.observers.some((entry) => entry.function_id === 'compose::on-operation-progress')).toBe(false)
   })
@@ -554,7 +553,7 @@ describe('per-session judge provider', () => {
     const { view, button } = await mount({}, { iii })
     await act(async () => button('Add a judge').click())
     await act(async () => {})
-    await act(async () => button('Add decider').click())
+    await act(async () => button('Add Decider').click())
     await act(async () => {})
     expect(view.querySelector('[role="alert"]')?.textContent).toBe('The add was cancelled.')
     expect(iii.observers.some((entry) => entry.function_id === 'compose::on-operation-progress')).toBe(false)
@@ -570,7 +569,7 @@ describe('per-session judge provider', () => {
     vi.useFakeTimers()
     await act(async () => button('Add a judge').click())
     await act(async () => {})
-    await act(async () => button('Add decider').click())
+    await act(async () => button('Add Decider').click())
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0)
     })
@@ -583,7 +582,7 @@ describe('per-session judge provider', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3_100)
     })
-    expect(view.textContent).toContain('Adding…')
+    expect(view.textContent).toContain('Adding')
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15_100)
     })
@@ -710,16 +709,18 @@ describe('per-session judge provider', () => {
     iii.state.status.typesafe = { configured: false, reason }
     const { view, option } = await mount({ [SESSION_PROVIDER_KEY]: 'typesafe' }, { iii })
     const menuButton = () => view.querySelector('.judge-ui-session-trigger')
-    expect(menuButton()?.textContent).toBe('typesafe')
+    expect(menuButton()?.textContent).toBe('Jev')
     expect(menuButton()?.hasAttribute('data-warning')).toBe(true)
     expect(menuButton()?.getAttribute('aria-label')).toBe(
-      `Judge for this session: typesafe. typesafe is not configured: ${reason}`,
+      `Judge for this session: Jev. Jev is not configured: ${reason}`,
     )
     expect(option('typesafe')?.textContent).toContain('Needs an API key')
     expect(option('typesafe')?.getAttribute('title')).toBe(`Not configured: ${reason}`)
     expect(option('typesafe')?.hasAttribute('data-warning')).toBe(true)
     // The same row carries the Default designation: no second entry to warn.
-    expect(option('typesafe')?.querySelector('.judge-ui-session-option-badge')?.textContent).toBe('Default')
+    expect(option('typesafe')?.querySelector('.judge-ui-session-option-description')?.textContent).toBe(
+      'Default · Needs an API key',
+    )
     expect(view.querySelectorAll('[data-warning][data-judge-option]').length).toBe(1)
     // A local judge registers no status and is never asked for one.
     expect(option('semif')?.hasAttribute('data-warning')).toBe(false)
@@ -730,7 +731,7 @@ describe('per-session judge provider', () => {
     await act(async () => iii.emit('secrets::on-changed', { name: 'TYPESAFE_API_KEY' }))
     await settle()
     expect(menuButton()?.hasAttribute('data-warning')).toBe(false)
-    expect(menuButton()?.getAttribute('title')).toBe('Judge for this session: typesafe')
+    expect(menuButton()?.getAttribute('title')).toBe('Judge for this session: Jev')
   })
 
   it('warns when the default judge has no usable key', async () => {
@@ -738,7 +739,7 @@ describe('per-session judge provider', () => {
     iii.state.status.typesafe = { configured: false }
     const { view, option } = await mount({}, { iii })
     expect(view.querySelector('.judge-ui-session-trigger')?.getAttribute('title')).toBe(
-      'typesafe is not configured: no usable key',
+      'Jev is not configured: no usable key',
     )
     expect(option('typesafe')?.textContent).toContain('Not configured')
     expect(option('typesafe')?.hasAttribute('data-warning')).toBe(true)
@@ -756,9 +757,8 @@ describe('per-session judge provider', () => {
     const { view } = await mount({})
     expect(view.querySelector('button[aria-label="What is the judge?"]')).not.toBeNull()
     const help = [...view.querySelectorAll('[role="tooltip"]')].map((tip) => tip.textContent).join(' ')
-    expect(help).toContain('A fast evaluation model for typed questions')
-    expect(help).toContain('ranks functions and skills when the agent searches the catalog')
-    expect(help).toContain('checks a function call’s arguments')
-    expect(help).toContain('browser::run')
+    expect(help).toContain('Picks the right function for a call')
+    expect(help).toContain('Fixes a broken function call before it fails')
+    expect(help).toContain('Chooses what to click on a page')
   })
 })

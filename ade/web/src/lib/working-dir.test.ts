@@ -114,6 +114,25 @@ describe('fetchDefaultWorkingDir', () => {
     callMock.mockRejectedValueOnce({ message: 'function not found' })
     await expect(fetchDefaultWorkingDir()).resolves.toBeNull()
   })
+
+  it('asks again after the harness was unreachable (stack still starting)', async () => {
+    callMock
+      .mockRejectedValueOnce({ message: 'function not found' })
+      .mockResolvedValueOnce({ default_root: '/work/stack' })
+      .mockResolvedValueOnce({ path: '/work/stack' })
+    await expect(fetchDefaultWorkingDir()).resolves.toBeNull()
+    await expect(fetchDefaultWorkingDir()).resolves.toBe('/work/stack')
+    // Then cached: no further calls.
+    await expect(fetchDefaultWorkingDir()).resolves.toBe('/work/stack')
+    expect(callMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('caches a definite "no default" answer', async () => {
+    callMock.mockResolvedValueOnce({ default_root: null })
+    await fetchDefaultWorkingDir()
+    await fetchDefaultWorkingDir()
+    expect(callMock).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('fetchNewChatWorkingDir', () => {

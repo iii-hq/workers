@@ -69,14 +69,14 @@ pub struct ChangedEvent {
 
 pub async fn compose_status(iii: &IIIClient, file: Option<&str>) -> Result<ComposeStatus, Error> {
     let value = iii
-        .call(CallRequest {
+        .call(super::compose_request(CallRequest {
             function_id: "compose::status".to_string(),
             payload: file
                 .map(|file| serde_json::json!({ "file": file }))
                 .unwrap_or_else(|| serde_json::json!({})),
             action: None,
             timeout_ms: Some(10_000),
-        })
+        }))
         .await?;
     serde_json::from_value(value)
         .map_err(|error| Error::Handler(format!("invalid compose::status response: {error}")))

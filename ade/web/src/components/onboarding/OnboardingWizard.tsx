@@ -31,6 +31,7 @@ import {
   readableError,
   saveOnboardingState,
 } from '@/lib/onboarding/api'
+import type { JudgeOption } from '@/lib/onboarding/catalog'
 import { chromiumMissing } from '@/lib/onboarding/chromium'
 import {
   type KitInstall,
@@ -63,6 +64,7 @@ import { cn } from '@/lib/utils'
 import { BrowserStep } from './BrowserStep'
 import { ExploreStep, type TourState } from './ExploreStep'
 import { startExamplePrompt } from './example-prompt'
+import { JudgeStep } from './JudgeStep'
 import { ModelsStep } from './ModelsStep'
 import type { StepPosition } from './parts'
 import { Stepper, type StepperStep } from './Stepper'
@@ -77,6 +79,12 @@ const STEPS: readonly StepperStep[] = [
     id: 'browser',
     title: 'Browser',
     description: 'Chromium for agents',
+    optional: true,
+  },
+  {
+    id: 'judge',
+    title: 'Judge',
+    description: 'Small decision models',
     optional: true,
   },
   { id: 'explore', title: 'Explore iii', description: 'Where to start' },
@@ -129,6 +137,8 @@ export function OnboardingWizardHost() {
   const popupRef = useRef<HTMLDivElement>(null)
   ctxRef.current = ctx
   const [tour, setTour] = useState<TourState>({ kind: 'idle' })
+  /** The judge strategies the Judge step left answering, default first. */
+  const [judges, setJudges] = useState<JudgeOption[]>([])
   // The template's kits install in the background from the moment the
   // wizard first opens; the run outlives the dialog (this host stays
   // mounted), so skipping or closing setup does not stop it.
@@ -275,6 +285,15 @@ export function OnboardingWizardHost() {
                 ? 'already_installed'
                 : 'skipped',
         }
+      case 'judge':
+        return {
+          outcome: did('judge', 'done')
+            ? 'set_up'
+            : judges.length > 0
+              ? 'continued'
+              : 'skipped',
+          judges: judges.map((option) => option.id),
+        }
       default:
         return {}
     }
@@ -336,6 +355,8 @@ export function OnboardingWizardHost() {
     setupCompleted()
     record('completed', {
       providers,
+      judge: judges[0]?.id ?? null,
+      judges: judges.map((option) => option.id),
       workers_added: workers,
       kits: kits.map(({ kit, state }) => ({ kit, state })),
       chromium_installed: chromiumInstalled
@@ -344,6 +365,7 @@ export function OnboardingWizardHost() {
     })
   }, [
     go,
+    judges,
     kits,
     onboarding.activity,
     onboarding.snapshot.browser,
@@ -384,7 +406,8 @@ export function OnboardingWizardHost() {
     if (!advance) return
     setAdvance(null)
     if (!open || advance.visit !== visit || step !== advance.from) return
-    if (advance.from === 'models' && showBrowser) go('browser')
+    if (advance.from === 'models') go(showBrowser ? 'browser' : 'judge')
+    else if (advance.from === 'browser') go('judge')
     else finishSetup()
   }, [advance, open, visit, step, showBrowser, go, finishSetup])
 
@@ -614,6 +637,16 @@ export function OnboardingWizardHost() {
                     onBack={() => go('models')}
                     onNext={() => requestAdvance('browser', visit)}
                   />
+                ) : step === 'judge' ? (
+                  <JudgeStep
+                    onboarding={onboarding}
+                    position={stepPosition(steps, 'judge')}
+                    onBack={() => go(showBrowser ? 'browser' : 'models')}
+                    onNext={(choices) => {
+                      setJudges(choices)
+                      requestAdvance('judge', visit)
+                    }}
+                  />
                 ) : (
                   <ExploreStep
                     connected={
@@ -627,7 +660,7 @@ export function OnboardingWizardHost() {
                     onTour={() => void startTour()}
                     onOwn={() => start({ kind: 'own' })}
                     onFinish={() => start({ kind: 'finish' })}
-                    onBack={() => go(showBrowser ? 'browser' : 'models')}
+                    onBack={() => go('judge')}
                     failedKits={kits.filter(
                       (install) => install.state === 'failed',
                     )}
