@@ -237,7 +237,7 @@ pub async fn list(
     _request: HarnessesListRequest,
 ) -> Result<HarnessesListResponse, HarnessError> {
     let (snapshot, described) = describe_all(deps).await;
-    deps.routes.remember(&snapshot, &described);
+    deps.routes.remember(&snapshot, targets(&described));
     Ok(catalogue(described.iter().map(|(function_id, value)| {
         (function_id.as_str(), value.clone())
     })))
@@ -491,7 +491,7 @@ pub async fn models(
         )));
     }
     let (snapshot, described) = describe_all(deps).await;
-    deps.routes.remember(&snapshot, &described);
+    deps.routes.remember(&snapshot, targets(&described));
     let Some((function_id, entry)) = find_described(&harness, described) else {
         return Err(HarnessError::rejected(
             "unknown_harness",
@@ -779,31 +779,36 @@ struct RouteCache {
 #[derive(Clone, Default)]
 pub struct Routes(Arc<Mutex<RouteCache>>);
 
-impl Routes {
-    /// Replace the map with the targets of `described`: the first describe
-    /// function to claim an id keeps it, as the catalogue lists it.
-    pub fn remember(&self, from: &Arc<FunctionsSnapshot>, described: &[(String, Value)]) {
-        let mut targets = HashMap::new();
-        for (function_id, value) in described {
-            let Ok(entry) = entry_from(function_id, value.clone()) else {
-                continue;
-            };
-            if entry.id == III {
-                continue;
-            }
-            let namespace = function_id
-                .strip_suffix(DESCRIBE_SUFFIX)
-                .unwrap_or(function_id)
-                .to_string();
-            targets
-                .entry(entry.id.clone())
-                .or_insert_with(|| ForeignTarget {
-                    harness: entry.id,
-                    namespace,
-                    name: entry.name,
-                    worker: entry.worker,
-                });
+/// Harness id to its target in `described`: the first describe function to
+/// claim an id keeps it, as the catalogue lists it.
+pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> {
+    let mut targets = HashMap::new();
+    for (function_id, value) in described {
+        let Ok(entry) = entry_from(function_id, value.clone()) else {
+            continue;
+        };
+        if entry.id == III {
+            continue;
         }
+        let namespace = function_id
+            .strip_suffix(DESCRIBE_SUFFIX)
+            .unwrap_or(function_id)
+            .to_string();
+        targets
+            .entry(entry.id.clone())
+            .or_insert_with(|| ForeignTarget {
+                harness: entry.id,
+                namespace,
+                name: entry.name,
+                worker: entry.worker,
+            });
+    }
+    targets
+}
+
+impl Routes {
+    /// Replace the map with `targets`, read from the snapshot `from`.
+    pub fn remember(&self, from: &Arc<FunctionsSnapshot>, targets: HashMap<String, ForeignTarget>) {
         *self.0.lock().unwrap_or_else(|p| p.into_inner()) = RouteCache {
             from: Arc::downgrade(from),
             targets,
@@ -850,8 +855,11 @@ pub async fn resolve_route(
         Some(target) => (now, Some(target)),
         None => {
             let (snapshot, described) = describe_all(deps).await;
-            deps.routes.remember(&snapshot, &described);
-            let target = deps.routes.lookup(&snapshot, &harness);
+            // Picked from this read, not the shared map: another catalogue
+            // read may replace the map before a lookup could run.
+            let found = targets(&described);
+            let target = found.get(&harness).cloned();
+            deps.routes.remember(&snapshot, found);
             (snapshot, target)
         }
     };
@@ -1203,7 +1211,7 @@ mod tests {
         let second = snapshot(&[], &["acp-x::harness::describe"]);
         routes.remember(
             &first,
-            &[("acp-x::harness::describe".into(), acp("acp-x", "X"))],
+            targets(&[("acp-x::harness::describe".into(), acp("acp-x", "X"))]),
         );
         assert_eq!(
             routes.lookup(&first, "acp-x").map(|t| t.namespace),
@@ -1221,12 +1229,12 @@ mod tests {
         let now = snapshot(&[], &[]);
         routes.remember(
             &now,
-            &[
+            targets(&[
                 ("a::harness::describe".into(), acp("Bad", "x")),
                 ("acp-x::harness::describe".into(), acp("acp-x", "OpenCode")),
                 ("other::harness::describe".into(), acp("acp-x", "Other")),
                 ("fake::harness::describe".into(), acp("iii", "Fake iii")),
-            ],
+            ]),
         );
         assert_eq!(
             routes.lookup(&now, "acp-x"),
