@@ -518,6 +518,9 @@ pub struct WorkflowRunRecord {
     /// Observed by tick → finalize Cancelled
     #[serde(default)]
     pub abort: bool,
+    /// Set by `workflow::pause`: the tick starts no new node until `workflow::resume`.
+    #[serde(default)]
+    pub paused: bool,
     /// Key into workflow_def/<run_id>
     pub def_ref: String,
     pub input: Value,
@@ -721,6 +724,7 @@ mod tests {
             step: 3,
             status: RunStatus::AwaitingNodes,
             abort: false,
+            paused: false,
             def_ref: "run_abc123".to_string(),
             input: json!({"topic": "test"}),
             nodes: {
@@ -770,6 +774,10 @@ mod tests {
         let record: WorkflowRunRecord = serde_json::from_value(v).expect("deserialize minimal");
 
         assert!(!record.abort, "abort should default to false");
+        assert!(
+            !record.paused,
+            "a run stored before pause existed is not paused"
+        );
         assert!(record.nodes.is_empty(), "nodes should default to empty");
         assert!(
             record.fanout_src.is_empty(),

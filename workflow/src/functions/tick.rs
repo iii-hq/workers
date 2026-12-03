@@ -27,7 +27,7 @@ pub enum TickDecision {
 // ---------------------------------------------------------------------------
 
 pub fn decide(def: &WorkflowDef, record: &WorkflowRunRecord) -> TickDecision {
-    // Abort flag always wins.
+    // Abort flag always wins, over pause too.
     if record.abort {
         return TickDecision::Finalize(RunStatus::Cancelled);
     }
@@ -44,6 +44,16 @@ pub fn decide(def: &WorkflowDef, record: &WorkflowRunRecord) -> TickDecision {
         .into_iter()
         .partition(|uid| is_call(def, uid));
     ready.extend(cap_ready(sessions, record, def.max_concurrency));
+    if record.paused {
+        // Only an attempt whose session is already reserved goes on (a probe or send
+        // retry, as `reserve` tells them); new nodes, function nodes and refires wait.
+        ready.retain(|uid| {
+            record.nodes.get(uid).is_some_and(|cp| {
+                cp.session_id.as_deref()
+                    == Some(ids::attempt_session_id(&record.run_id, uid, cp.retries).as_str())
+            })
+        });
+    }
     if ready.is_empty() {
         TickDecision::Park
     } else {
@@ -1108,6 +1118,7 @@ mod tests {
             step: 0,
             status: RunStatus::Running,
             abort: false,
+            paused: false,
             def_ref: "run_test".to_string(),
             input: json!({"topic": "rust"}),
             nodes: BTreeMap::new(),

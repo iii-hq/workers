@@ -31,6 +31,7 @@ let RUNS: Record<string, unknown> = {}
 let LIST: string[] = []
 /** The `title` `workflow::list` gives a run, by run id. */
 let TITLES: Record<string, string> = {}
+const CONTROLS = ['workflow::pause', 'workflow::resume', 'workflow::skip']
 
 function respond(fn: string, payload: Record<string, unknown> = {}) {
   if (fn === 'workflow::list')
@@ -44,6 +45,7 @@ function respond(fn: string, payload: Record<string, unknown> = {}) {
       })),
     })
   if (fn === 'workflow::status') return Promise.resolve(RUNS[String(payload.run_id)] ?? null)
+  if (CONTROLS.includes(fn)) return Promise.resolve({ run_id: payload.run_id })
   return Promise.reject(new Error(`unexpected ${fn}`))
 }
 
@@ -90,6 +92,9 @@ const statusCalls = () => mocks.call.mock.calls.filter(([fn]) => fn === 'workflo
 const phaseHeader = (phase: string) => inSection(`button[aria-label^="${phase} phase,"]`)
 /** A run's own row: its tooltip ends with the run id. */
 const runRow = (runId: string) => inSection(`button[aria-expanded][title*=" · ${runId}"]`)
+/** The tree row a row's button is, or sits in beside its actions. */
+const treeRow = (button: Element | null | undefined) => button?.closest(`.${uiClasses.treeItem}`)
+const controlCalls = () => mocks.call.mock.calls.filter(([fn]) => CONTROLS.includes(fn))
 const byText = (text: string) =>
   [...(container?.querySelectorAll('*') ?? [])].find(
     (el) => el.childElementCount === 0 && el.textContent?.trim() === text,
@@ -246,7 +251,7 @@ describe('the Workflow section', () => {
     expect(plan?.getAttribute('aria-label')).toBe('plan phase, plan (pending)')
     expect(plan?.textContent).toBe('planpending')
     // A node without a phase sits beside the headers, one level in.
-    expect(inSection('button[aria-label="a_report (pending)"]')?.getAttribute('style')).toContain(
+    expect(treeRow(inSection('button[aria-label="a_report (pending)"]'))?.getAttribute('style')).toContain(
       '--iii-ui-tree-depth: 1',
     )
   })
@@ -321,7 +326,7 @@ describe('the Workflow section', () => {
     const minimal = inSection('button[aria-label="Open design:minimal in a new panel (running)"]')
     expect(minimal?.textContent).toContain('minimal')
     expect(minimal?.textContent).not.toContain('design:')
-    expect(minimal?.getAttribute('style')).toContain('--iii-ui-tree-depth: 2')
+    expect(treeRow(minimal)?.getAttribute('style')).toContain('--iii-ui-tree-depth: 2')
     const robust = inSection('button[aria-label="Open design:robust in a new panel (failed)"]')
     expect(robust?.querySelector('.wf-ctx-alert')?.textContent).toBe('node timed out')
     expect(inSection('button[aria-label^="Open explore:"]')).toBeNull()
@@ -421,7 +426,7 @@ describe('the Workflow section', () => {
       },
     }
     await render()
-    expect(container?.querySelectorAll('button[aria-label*="plan"]')).toHaveLength(1)
+    expect(container?.querySelectorAll('button[aria-label*="plan"]:not([aria-label^="Skip "])')).toHaveLength(1)
     const plan = phaseHeader('plan')
     expect(plan?.getAttribute('aria-label')).toBe('plan phase, Open plan in a new panel (running)')
     expect(plan?.querySelector('.lucide-loader-circle')).not.toBeNull()
@@ -429,7 +434,7 @@ describe('the Workflow section', () => {
     expect(plan?.hasAttribute('aria-expanded')).toBe(false)
     // One live mark: the leading spinner, no trailing dot.
     expect(plan?.querySelector('[data-pulse]')).toBeNull()
-    expect(plan?.getAttribute('style')).toContain('--iii-ui-tree-depth: 1')
+    expect(treeRow(plan)?.getAttribute('style')).toContain('--iii-ui-tree-depth: 1')
     expect(plan?.textContent).toContain('claude/opus-5-5')
     act(() => plan?.click())
     expect(mocks.openConversation).toHaveBeenCalledWith('wf_r_kit_plan@r0')
@@ -636,6 +641,74 @@ describe('the Workflow section', () => {
     for (const [, payload] of statusCalls()) expect(payload).toMatchObject({ details: false })
     expect(summary()).toMatchObject({ count: 2, brief: '1 failed · 1 completed', tone: 'alert' })
     expect(inSection('button[aria-label^="Open "]')).toBeNull()
+  })
+
+  it('pauses a live run from its row, and resumes it once paused', async () => {
+    LIST = ['r_kit']
+    TITLES.r_kit = 'Kit design'
+    RUNS.r_kit = KIT
+    let settle = () => {}
+    mocks.call.mockImplementation((fn: string, payload: Record<string, unknown>) =>
+      fn === 'workflow::pause' ? new Promise((resolve) => (settle = () => resolve({}))) : respond(fn, payload),
+    )
+    await render()
+    const pause = inSection('button[aria-label="Pause Kit design"]')
+    expect(treeRow(pause)).toBe(treeRow(runRow('r_kit')))
+    act(() => pause?.click())
+    expect(controlCalls()).toEqual([['workflow::pause', { run_id: 'r_kit' }]])
+    // In flight: a second press sends nothing.
+    expect(pause?.getAttribute('aria-disabled')).toBe('true')
+    act(() => pause?.click())
+    expect(controlCalls()).toHaveLength(1)
+    await act(async () => settle())
+    expect(pause?.hasAttribute('aria-disabled')).toBe(false)
+
+    // The next read says paused: Resume, and the run's mark.
+    RUNS.r_kit = { ...KIT, paused: true }
+    await render({ open: false })
+    await render({ open: true })
+    expect(inSection('button[aria-label="Pause Kit design"]')).toBeNull()
+    expect(runRow('r_kit')?.textContent).toContain('paused')
+    act(() => inSection('button[aria-label="Resume Kit design"]')?.click())
+    expect(controlCalls().at(-1)).toEqual(['workflow::resume', { run_id: 'r_kit' }])
+  })
+
+  it('skips a running or waiting node, and shows a refusal on the run', async () => {
+    LIST = ['r_kit']
+    RUNS.r_kit = KIT
+    mocks.call.mockImplementation((fn: string, payload: Record<string, unknown>) =>
+      fn === 'workflow::skip'
+        ? Promise.reject(new Error("workflow::skip: node 'design-minimal' has already finished (done)"))
+        : respond(fn, payload),
+    )
+    await render()
+    const skips = [...(container?.querySelectorAll('button[aria-label^="Skip "]') ?? [])].map((button) =>
+      button.getAttribute('aria-label'),
+    )
+    // Not the done or failed ones.
+    expect(skips).toEqual(['Skip design:minimal', 'Skip plan'])
+    const skip = inSection('button[aria-label="Skip design:minimal"]')
+    expect(treeRow(skip)).toBe(treeRow(inSection('button[aria-label^="Open design:minimal"]')))
+    await act(async () => skip?.click())
+    expect(controlCalls()).toEqual([['workflow::skip', { run_id: 'r_kit', node: 'design-minimal' }]])
+    await flush()
+    expect(runRow('r_kit')?.querySelector('.wf-ctx-alert')?.textContent).toBe(
+      "workflow::skip: node 'design-minimal' has already finished (done)",
+    )
+  })
+
+  it('offers no control on a finished run or a run of one node', async () => {
+    LIST = ['r_3f03', 'r_one']
+    RUNS.r_3f03 = BATCH
+    RUNS.r_one = {
+      run_id: 'r_one',
+      status: 'running',
+      nodes: { solo: 'running' },
+      node_details: { solo: { state: 'running', label: 'solo', session_id: 'wf_r_one_solo@r0', started_at: 1 } },
+    }
+    await render()
+    expect(container?.textContent).toContain('solo')
+    expect(container?.querySelector(`.${uiClasses.treeItemAction}`)).toBeNull()
   })
 
   it('leaves out a run the worker no longer has', async () => {

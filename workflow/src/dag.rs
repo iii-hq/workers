@@ -1018,6 +1018,7 @@ mod tests {
             step: 0,
             status: RunStatus::Running,
             abort: false,
+            paused: false,
             def_ref: "run_test".to_string(),
             input: json!({"topic": "rust"}),
             nodes: BTreeMap::new(),

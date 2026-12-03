@@ -1,5 +1,6 @@
 //! Per-run in-process serialization. `workflow::tick`, `reconcile`, the sweep,
-//! and `workflow::stop` all run off the queue and write the same run record;
+//! `workflow::stop`, `workflow::pause`, `workflow::resume` and `workflow::skip`
+//! all write the same run record;
 //! guarding them with one per-run lock closes the read-modify-write race within
 //! a single process.
 //!
