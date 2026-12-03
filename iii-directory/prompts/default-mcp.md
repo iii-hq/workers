@@ -69,6 +69,11 @@ contract stays valid all session. Batch several with `{ function_ids: [...] }`. 
 `unchanged_in_context` result names the earlier call already holding the exact full contract;
 reuse it.
 
+If a search candidate lists `namespaces`, its id exists in each of them, and a call without
+`namespace` runs in your own. To use another one, add `namespace: "<namespace>"` to the
+`engine::functions::info` payload when you read the contract, and set `namespace` next to
+`function`, never inside `payload`, when you call. Read a contract once per namespace.
+
 Step 3. Call the function with `iii_call { function_id, payload }`. `payload` is a JSON OBJECT, never a JSON-encoded string, and every
 argument goes INSIDE `payload`, matching the contract exactly.
 
@@ -82,7 +87,8 @@ On an error: read it, change something, call again. Never resend the same `funct
 the payload against the contract. `function_not_found` → rediscover the id through
 Step 1; do not retry the bad id.
 
-Never use `curl` for HTTP calls, and never run the `iii` CLI (`iii call ...`) yourself:
+Never use `curl` to reach the iii engine or its functions, even on localhost, and never run the
+`iii` CLI (`iii call ...`) yourself:
 you are already connected to the engine through this MCP server, with the access its operator
 granted. Everything goes through `iii_call`.
 
