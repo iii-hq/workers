@@ -243,6 +243,14 @@ fn try_acquire_provider_call_slot(
     }
 }
 
+/// A retried attempt reaches the caller as nothing, and its usage is dropped.
+/// Only a bare rate-limit refusal is known to have spent nothing: before any
+/// other retry the router pings the caller, which a budgeting caller (the
+/// harness) reads as "the provider may have taken the request".
+fn retried_attempt_may_have_spent(error: &crate::types::messages::AssistantMessage) -> bool {
+    error.error_kind != Some(ErrorKind::RateLimited) || error.usage.is_some()
+}
+
 fn pre_stream_error_kind(code: RouterCode) -> ErrorKind {
     match code {
         RouterCode::ProviderUnavailable => ErrorKind::Transient,
@@ -903,6 +911,9 @@ impl ChatPipeline {
                         && attempt < max_attempts
                         && !inflight.aborted.load(Ordering::SeqCst);
                     if can_retry {
+                        if retried_attempt_may_have_spent(error) {
+                            send_frame(&AssistantMessageEvent::Ping);
+                        }
                         let delay = std::time::Duration::from_millis(backoff_ms(
                             attempt, 500, 8000, rand_unit,
                         ));
@@ -1002,6 +1013,8 @@ impl ChatPipeline {
                         && attempt < max_attempts
                         && !inflight.aborted.load(Ordering::SeqCst);
                     if can_retry {
+                        // The provider closed mid-flight: it may have sent the request.
+                        send_frame(&AssistantMessageEvent::Ping);
                         let delay = std::time::Duration::from_millis(backoff_ms(
                             attempt, 500, 8000, rand_unit,
                         ));
@@ -1415,6 +1428,24 @@ mod tests {
                 None
             ))
         );
+    }
+
+    /// Prevents: a retried attempt that may have reached the provider
+    /// leaving the caller no trace, so a budgeting caller releases a send
+    /// whose earlier attempt spent tokens.
+    #[test]
+    fn only_a_bare_rate_limit_retry_is_silent() {
+        assert!(!retried_attempt_may_have_spent(&provider_error(
+            Some(ErrorKind::RateLimited),
+            None
+        )));
+        assert!(retried_attempt_may_have_spent(&provider_error(
+            Some(ErrorKind::Transient),
+            None
+        )));
+        let mut spent = provider_error(Some(ErrorKind::RateLimited), None);
+        spent.usage = Some(crate::types::events::Usage::default());
+        assert!(retried_attempt_may_have_spent(&spent));
     }
 
     #[test]

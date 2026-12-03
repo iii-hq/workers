@@ -312,10 +312,10 @@ class ProfileContractTests(unittest.TestCase):
             "a node on one ends in `node_errors` with an error that names a usage limit, a failed sign-in (`authentication needs attention`, `auth_expired`, `provider <id> not configured`, `Sign in again`) or a refused or unknown model",
             "**A failed model's nodes run again, alone.**",
             "send the failed run's request again with three changes: the failed run's label + `-2`; `\"from_run\":\"<the failed run's id>\"`;",
-            "on each node that did not finish (a fanout node: one of its copies did not) and each node after one (it reads one through `reads` or `fanout`, directly or through another node), where a pinned tier and a function node still pass none.",
-            "Every other node keeps the `model` it ran on: the worker reuses only a node that finished and is unchanged",
-            # The worker never reuses a loop's nodes or their readers: a batch rerun runs them all again.
-            "and never a loop: a check with a `loop` runs again from its first pass, its work node too, and so does each node after it (a batch run with a `loop` reuses none of its nodes).",
+            "on each node that did not finish (a fanout node: one of its copies did not), each node after one (it reads one through `reads` or `fanout`, directly or through another node) and each node of a loop, where a pinned tier and a function node still pass none.",
+            "Every other node keeps the `model` it ran on: the worker reuses only a node that finished and is unchanged.",
+            # The worker never reuses a loop: its work node runs again, so it moves off a skipped model too.
+            "The worker never reuses a loop: a check with a `loop` runs again from its first pass, its work node too, even one that finished on a model now skipped (a batch run with a `loop` reuses none of its nodes).",
             "The pointer's `active` for it has the kind of the run it replaces",
             "its result holds every output node, the reused ones included.",
             "It is that run's one rerun",
@@ -949,7 +949,8 @@ class ProfileContractTests(unittest.TestCase):
         changelog = (KIT / "CHANGELOG.md").read_text()
         self.assertIn("# Changelog\n\n## 0.1.27\n\n- **A rerun says what it runs again.**", changelog)
         section = changelog.split("\n## 0.1.27\n", 1)[1].split("\n## 0.1.26\n", 1)[0]
-        self.assertHasAll(section, ["`from_run`", "never reuses a loop", "**No invented notifications.**",
+        self.assertHasAll(section, ["`from_run`", "never reuses a loop", "gives each node of a loop the model resolved after the skip",
+                                    "**No invented notifications.**",
                                     "`[notification] workflow …`", "`authentication needs attention`",
                                     "The kit's worker floors do not change."])
         self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
