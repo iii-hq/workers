@@ -12,6 +12,9 @@ use std::time::Duration;
 
 pub const DEFAULT_IDLE_TIMEOUT_S: u64 = 600;
 pub const DEFAULT_TURN_IDLE_TIMEOUT_S: u64 = 900;
+/// Seven days. Later code adds these timeouts to an `Instant`, which panics
+/// on overflow, so a huge value must never get through.
+pub const MAX_TIMEOUT_S: u64 = 7 * 24 * 3600;
 pub const MAX_NAME_CHARS: usize = 48;
 /// `acp-client` is the worker's own namespace.
 pub const RESERVED_KEYS: [&str; 1] = ["client"];
@@ -123,15 +126,18 @@ pub fn parse(raw: &RawConfig) -> Settings {
 fn timeout(raw: &RawConfig, key: &str, default: u64, issues: &mut Vec<Issue>) -> Duration {
     let secs = match present(&raw.0, key) {
         None => default,
-        Some(v) => v.as_u64().filter(|s| *s >= 1).unwrap_or_else(|| {
-            issues.push(issue(
-                key,
-                format!(
-                    "Must be a whole number of seconds, at least 1. Using the default, {default}."
-                ),
-            ));
-            default
-        }),
+        Some(v) => v
+            .as_u64()
+            .filter(|s| (1..=MAX_TIMEOUT_S).contains(s))
+            .unwrap_or_else(|| {
+                issues.push(issue(
+                    key,
+                    format!(
+                        "Must be a whole number of seconds from 1 to {MAX_TIMEOUT_S} (seven days). Using the default, {default}."
+                    ),
+                ));
+                default
+            }),
     };
     Duration::from_secs(secs)
 }
@@ -479,7 +485,14 @@ mod tests {
 
     #[test]
     fn bad_timeouts_fall_back_to_the_defaults_with_an_issue() {
-        for bad in [json!(0), json!(-1), json!("x"), json!(1.5)] {
+        for bad in [
+            json!(0),
+            json!(-1),
+            json!("x"),
+            json!(1.5),
+            json!(MAX_TIMEOUT_S + 1),
+            json!(u64::MAX),
+        ] {
             let s = settings(json!({"idle_timeout_s": bad, "turn_idle_timeout_s": bad}));
             assert_eq!(s.idle_timeout, Duration::from_secs(600), "{bad}");
             assert_eq!(s.turn_idle_timeout, Duration::from_secs(900), "{bad}");
@@ -493,6 +506,9 @@ mod tests {
         assert_eq!(s.issues, vec![]);
         assert_eq!(s.idle_timeout, Duration::from_secs(5));
         assert_eq!(s.turn_idle_timeout, Duration::from_secs(7));
+        let s = settings(json!({"turn_idle_timeout_s": MAX_TIMEOUT_S}));
+        assert_eq!(s.issues, vec![]);
+        assert_eq!(s.turn_idle_timeout, Duration::from_secs(MAX_TIMEOUT_S));
     }
 
     #[test]
