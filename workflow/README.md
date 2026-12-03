@@ -563,8 +563,10 @@ was `done` is reused and the others run; its readers are reused only when every
 copy was. A changed `fanout` array reruns every copy.
 
 Never reused: the nodes of a loop and every node that reads one (the loop runs
-again from its first pass), a `skipped` node (decided again), and a failed or
-cancelled node, `on_error: "continue"` or not, with its readers. A model or
+again from its first pass), and a failed or cancelled node, `on_error:
+"continue"` or not, with its readers. A node the earlier run `skipped` that
+passes the same checks is settled `skipped` again at start, as its gate decides
+the same from the same inputs, so its readers can be reused. A model or
 folder a node inherits from its caller is part of the node, so a start from
 another model or folder reruns those nodes. A profile edited since the earlier
 run is not detected: the node stores only the profile id.
@@ -576,9 +578,9 @@ run is not detected: the node stores only the profile id.
   `from_run`. A run is deleted 24 h after it ends; after that `from_run` is
   refused and the request must run in full.
 - `workflow::start` refuses a `from_run` that names no run (or one already
-  collected), a run still running (stop it with `workflow::stop` or wait), or
-  a run it cannot read. A repeated `idempotency_key` returns the original run
-  before `from_run` is read.
+  collected), a run still running (stop it with `workflow::stop` or wait), a
+  run being stopped (retry in a moment), or a run it cannot read. A repeated
+  `idempotency_key` returns the original run before `from_run` is read.
 - `from_run` reads the earlier run's results under the rule `workflow::status`
   and `workflow::node-result` use: the run id.
 

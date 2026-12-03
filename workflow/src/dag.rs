@@ -500,7 +500,7 @@ pub fn skip_unmet(
     skipped
 }
 
-fn skipped_checkpoint() -> NodeCheckpoint {
+pub(crate) fn skipped_checkpoint() -> NodeCheckpoint {
     NodeCheckpoint {
         state: NodeState::Skipped,
         ..Default::default()

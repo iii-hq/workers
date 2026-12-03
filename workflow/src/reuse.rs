@@ -28,21 +28,24 @@ fn canonical(node: &NodeDef, def: &WorkflowDef, caller_fs_root: Option<&String>)
     n
 }
 
-/// The node receives the run `input` (any source but a node or its fanout item).
+/// The node receives the run `input`: a source that is neither a node nor the
+/// item of a fanout copy (a plain node's `fanout_item` is the run `input`).
 fn reads_run_input(node: &NodeDef) -> bool {
     node.input
         .from
         .sources()
         .iter()
-        .any(|s| !s.starts_with("node:") && s != "fanout_item")
+        .any(|s| !s.starts_with("node:") && (s != "fanout_item" || node.fanout.is_none()))
 }
 
 /// Settles in `record` (a new run: `run_id`, `input` and `caller_fs_root` set, no
 /// checkpoints) every node `src` finished that still matches: outside any loop, the
 /// same canonical definition, every dependency reused, and the same run `input`
 /// when it reads it. A fanout that matches takes the source's frozen items, and
-/// each copy Done there is reused; the others stay Pending. Returns uid → result,
-/// for the caller to store under the new run before it writes the record. Pure.
+/// each copy Done there is reused; the others stay Pending. A matching node `src`
+/// skipped is skipped again, as the tick would decide from the same inputs, so
+/// its readers can be reused. Returns uid → result, for the caller to store under
+/// the new run before it writes the record. Pure.
 pub fn reuse_finished(
     def: &WorkflowDef,
     record: &mut WorkflowRunRecord,
@@ -69,6 +72,20 @@ pub fn reuse_finished(
             || canonical(node, def, record.caller_fs_root.as_ref())
                 != canonical(src_node, src_def, src.caller_fs_root.as_ref())
         {
+            continue;
+        }
+        if src
+            .nodes
+            .get(id)
+            .is_some_and(|cp| cp.state == NodeState::Skipped)
+        {
+            record
+                .nodes
+                .insert(id.to_string(), dag::skipped_checkpoint());
+            if let Some(items) = src.fanout_src.get(id) {
+                record.fanout_src.insert(id.to_string(), items.clone());
+            }
+            whole.insert(id);
             continue;
         }
         let uids: Vec<String> = match node.fanout {
@@ -118,4 +135,19 @@ pub fn reuse_finished(
         }
     }
     copied
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_fanout_copy_reads_its_item_instead_of_the_run_input() {
+        let node = |v: Value| -> NodeDef { serde_json::from_value(v).unwrap() };
+        let item = serde_json::json!({"agent": {"model": "m"}, "input": {"from": "fanout_item"}});
+        assert!(reads_run_input(&node(item.clone())));
+        let mut copy = item;
+        copy["fanout"] = serde_json::json!({"items": ["x"]});
+        assert!(!reads_run_input(&node(copy)));
+    }
 }

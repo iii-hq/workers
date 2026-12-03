@@ -114,7 +114,8 @@ struct RequestWire {
     /// system_prompt, functions, folder, effort, fanout, when and call are
     /// unchanged, every node it reads was reused, and `input` is unchanged if it
     /// receives it. `label`, `phase`, `timeout_ms`, `retries`, `read_only` and
-    /// `on_error` may differ. Nodes of a loop always run again.
+    /// `on_error` may differ. A node it skipped under the same rules is skipped
+    /// again. Nodes of a loop always run again.
     from_run: Option<String>,
 }
 
@@ -2548,6 +2549,9 @@ fn reuse_source(
         Err(e) => return Err(e),
     };
     if !run.status.is_terminal() {
+        if run.abort {
+            return refuse(" is being stopped: retry in a moment".into());
+        }
         return refuse(format!(
             " is still running (status `{}`): wait for it to end or stop it with workflow::stop",
             crate::telemetry::status_label(run.status)
@@ -2756,24 +2760,33 @@ pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse,
         updated_at: now,
     };
 
-    if let Some((src, src_def, src_results)) = &source {
-        let reused = crate::reuse::reuse_finished(
+    let reused = match &source {
+        Some((src, src_def, src_results)) => crate::reuse::reuse_finished(
             &req.definition,
             &mut record,
             src_def,
             src,
             src_results,
             now,
-        );
-        // Before the record, so a Done checkpoint always has its result stored.
-        // shortcut: one state write per reused node, under the idempotency lock when
-        // a key is set; batch them if large reuses make starts slow.
+        ),
+        None => BTreeMap::new(),
+    };
+    // The results before the record, so a Done checkpoint always has its result.
+    // shortcut: one state write per reused node, under the idempotency lock when a
+    // key is set (it must cover the record write, or a retry with the key sees no
+    // run and starts another); batch them if large reuses make starts slow.
+    let stored = async {
         for (uid, result) in &reused {
             state::put_node_result(&deps.iii, &run_id, uid, result).await?;
         }
+        state::put_run(&deps.iii, &record).await
     }
-
-    state::put_run(&deps.iii, &record).await?;
+    .await;
+    if let Err(e) = stored {
+        // No record lists what this start stored, so no GC would ever delete it.
+        let _ = state::delete_run(&deps.iii, &record).await;
+        return Err(e);
+    }
 
     crate::telemetry::record_run_started();
 
@@ -5348,6 +5361,14 @@ mod tests {
             let msg = refusal(reuse_source("r_1", Ok(Some(run(status))), def()));
             assert!(
                 msg.contains(&format!("`r_1` is still running (status `{status}`)")),
+                "{msg}"
+            );
+            // Stopped, not yet finalized by its tick.
+            let mut stopping = run(status);
+            stopping.abort = true;
+            let msg = refusal(reuse_source("r_1", Ok(Some(stopping)), def()));
+            assert!(
+                msg.contains("`r_1` is being stopped: retry in a moment"),
                 "{msg}"
             );
         }

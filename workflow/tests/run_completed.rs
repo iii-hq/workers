@@ -971,3 +971,171 @@ async fn a_start_refuses_a_function_node_whose_function_no_worker_registered() {
     );
     host.shutdown_async().await;
 }
+
+// ---------------------------------------------------------------------------
+// A start with `from_run` stores the reused results before the run (MOT-6013)
+// ---------------------------------------------------------------------------
+
+/// A worker standing in for the state worker: values under `scope/key` in the
+/// returned map, every set and delete appended to the log as `set|del scope/key`.
+/// Sets of run records fail while `fail_runs` is on.
+async fn kv_state(
+    url: &str,
+    fail_runs: Arc<AtomicBool>,
+) -> (IIIClient, Runs, Arc<Mutex<Vec<String>>>) {
+    let (store, log): (Runs, Arc<Mutex<Vec<String>>>) = Default::default();
+    let state = register_worker(url, named("workflow-test-kv-state"));
+    let at = |req: &Value| {
+        format!(
+            "{}/{}",
+            req["scope"].as_str().unwrap_or(""),
+            req["key"].as_str().unwrap_or("")
+        )
+    };
+    let s = store.clone();
+    state.register_function(
+        "state::get",
+        RegisterFunction::new(move |req: Value| {
+            Ok::<_, Error>(
+                s.lock()
+                    .unwrap()
+                    .get(&at(&req))
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            )
+        }),
+    );
+    let (s, l) = (store.clone(), log.clone());
+    state.register_function(
+        "state::set",
+        RegisterFunction::new(move |req: Value| {
+            if fail_runs.load(Ordering::SeqCst) && req["scope"] == workflow::state::SCOPE_RUN {
+                return Err(Error::Handler("run writes are off".into()));
+            }
+            l.lock().unwrap().push(format!("set {}", at(&req)));
+            s.lock().unwrap().insert(at(&req), req["value"].clone());
+            Ok::<_, Error>(json!({}))
+        }),
+    );
+    let (s, l) = (store.clone(), log.clone());
+    state.register_function(
+        "state::delete",
+        RegisterFunction::new(move |req: Value| {
+            l.lock().unwrap().push(format!("del {}", at(&req)));
+            s.lock().unwrap().remove(&at(&req));
+            Ok::<_, Error>(json!({}))
+        }),
+    );
+    for id in ["state::get", "state::set", "state::delete"] {
+        wait_registered(&state, id).await;
+    }
+    (state, store, log)
+}
+
+#[tokio::test]
+async fn a_start_from_an_ended_run_stores_its_reused_results_before_the_run() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let fail_runs = Arc::new(AtomicBool::new(false));
+    let (state, store, log) = kv_state(&engine.url, fail_runs.clone()).await;
+    let (host, deps) = workflow_host(&engine.url);
+    let start = |from_run: Option<&str>| {
+        serde_json::from_value::<functions::start::StartRequest>(json!({
+            "nodes": {
+                "a": { "task": "t", "model": "m" },
+                "b": { "task": "t", "model": "m", "reads": "a" }
+            },
+            "from_run": from_run
+        }))
+        .expect("a start request")
+    };
+    let run_key = |line: &str| {
+        line.strip_prefix(&format!("set {}/", workflow::state::SCOPE_RUN))
+            .map(str::to_string)
+    };
+    let new_run = |log: &[String]| log.iter().find_map(|l| run_key(l)).expect("a run write");
+
+    // The source: a first start of the same request, ended Failed with `a` done.
+    // No queue worker runs here, so whether its first tick is enqueued does not
+    // matter.
+    let _ = functions::start::handle(&deps, start(None)).await;
+    let src_id = new_run(&log.lock().unwrap());
+    let src_at = format!("{}/{src_id}", workflow::state::SCOPE_RUN);
+    let mut src: WorkflowRunRecord =
+        serde_json::from_value(store.lock().unwrap()[&src_at].clone()).unwrap();
+    src.status = RunStatus::Failed;
+    let a_ref = workflow::ids::node_result_key(&src_id, "a");
+    src.nodes.insert(
+        "a".into(),
+        NodeCheckpoint {
+            state: NodeState::Done,
+            result_ref: Some(a_ref.clone()),
+            ..NodeCheckpoint::default()
+        },
+    );
+    {
+        let mut s = store.lock().unwrap();
+        s.insert(src_at, serde_json::to_value(&src).unwrap());
+        s.insert(
+            format!("{}/{a_ref}", workflow::state::SCOPE_RESULT),
+            json!("a out"),
+        );
+    }
+
+    log.lock().unwrap().clear();
+    let _ = functions::start::handle(&deps, start(Some(&src_id))).await;
+    let writes = log.lock().unwrap().clone();
+    let run_id = new_run(&writes);
+    let result_at = format!(
+        "{}/{}",
+        workflow::state::SCOPE_RESULT,
+        workflow::ids::node_result_key(&run_id, "a")
+    );
+    let pos = |line: &str| writes.iter().position(|l| l == line).expect(line);
+    assert!(
+        pos(&format!("set {result_at}"))
+            < pos(&format!("set {}/{run_id}", workflow::state::SCOPE_RUN)),
+        "{writes:?}"
+    );
+    assert_eq!(store.lock().unwrap()[&result_at], json!("a out"));
+    let run: WorkflowRunRecord = serde_json::from_value(
+        store.lock().unwrap()[&format!("{}/{run_id}", workflow::state::SCOPE_RUN)].clone(),
+    )
+    .unwrap();
+    assert_eq!(run.from_run.as_deref(), Some(src_id.as_str()));
+    assert!(run.nodes["a"].reused && run.nodes["a"].state == NodeState::Done);
+    assert!(!run.nodes.contains_key("b"), "{:?}", run.nodes);
+
+    // The run write fails: what the start stored is deleted, as no record lists it.
+    log.lock().unwrap().clear();
+    fail_runs.store(true, Ordering::SeqCst);
+    let err = functions::start::handle(&deps, start(Some(&src_id)))
+        .await
+        .expect_err("the run write fails");
+    assert!(err.to_string().contains("run writes are off"), "{err}");
+    let writes = log.lock().unwrap().clone();
+    let def_at = writes
+        .iter()
+        .find_map(|l| l.strip_prefix(&format!("set {}/", workflow::state::SCOPE_DEF)))
+        .expect("a definition write")
+        .to_string();
+    let failed_result = format!(
+        "{}/{}",
+        workflow::state::SCOPE_RESULT,
+        workflow::ids::node_result_key(&def_at, "a")
+    );
+    assert!(
+        writes.contains(&format!("set {failed_result}")),
+        "{writes:?}"
+    );
+    let kept = |at: &str| store.lock().unwrap().contains_key(at);
+    assert!(!kept(&failed_result), "{writes:?}");
+    assert!(
+        !kept(&format!("{}/{def_at}", workflow::state::SCOPE_DEF)),
+        "{writes:?}"
+    );
+
+    state.shutdown_async().await;
+    host.shutdown_async().await;
+}

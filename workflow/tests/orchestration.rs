@@ -2165,17 +2165,78 @@ fn display_and_retry_fields_may_change() {
 }
 
 #[test]
-fn a_skipped_node_is_decided_again_and_its_reader_runs() {
-    let def = risk_gated_def();
+fn a_skipped_node_is_skipped_again_and_its_readers_are_reused() {
+    // `risk_gated_def`, with a gated fanout and its reader.
+    let gated = |review_on: &str| {
+        flat_def(json!({"nodes": {
+            "triage": {"task": "Rate the change's risk.", "schema": {"type": "object",
+                "properties": {"risk": {"type": "string", "enum": ["low", "high"]}},
+                "required": ["risk"]}},
+            "review": {"task": "Review the change adversarially.", "reads": "triage",
+                       "when": {"field": "triage.risk", "equals": review_on}},
+            "report": {"task": "Write the report.", "reads": ["triage", "review"]},
+            "fan": {"task": "Probe.", "fanout": ["x", "y"],
+                    "when": {"field": "triage.risk", "equals": "high"}},
+            "sum": {"task": "Sum.", "reads": "fan"}
+        }}))
+    };
+    let def = gated("high");
     let src = run_to_end(&def, json!({}), |uid| {
         Some(match uid {
             "triage" => json!({"risk": "low"}),
-            _ => json!("report"),
+            _ => json!(format!("{uid} out")),
         })
     });
-    assert_eq!(src.0.nodes["review"].state, NodeState::Skipped);
+    assert_eq!(state_of(&src.0, "review"), NodeState::Skipped);
+    assert_eq!(state_of(&src.0, "fan"), NodeState::Skipped);
     let (mut record, results) = resume(&def, json!({}), &def, &src);
-    assert_eq!(reused(&record), ["triage"]);
-    assert_eq!(fired(drive_step(&def, &mut record, &results)), ["report"]);
+    assert_eq!(reused(&record), ["report", "sum", "triage"]);
     assert_eq!(state_of(&record, "review"), NodeState::Skipped);
+    assert_eq!(state_of(&record, "fan"), NodeState::Skipped);
+    assert_eq!(record.fanout_src["fan"], Vec::<Value>::new());
+    assert!(matches!(
+        drive_step(&def, &mut record, &results),
+        TickDecision::Finalize(RunStatus::Completed)
+    ));
+
+    // A changed gate decides again, and its reader runs.
+    let regated = gated("low");
+    let (mut record, results) = resume(&regated, json!({}), &def, &src);
+    assert_eq!(reused(&record), ["sum", "triage"]);
+    assert!(!record.nodes.contains_key("review"));
+    assert_eq!(
+        fired(drive_step(&regated, &mut record, &results)),
+        ["review"]
+    );
+}
+
+#[test]
+fn a_changed_function_policy_reruns_the_nodes_it_reaches() {
+    let def = reuse_def(|_| {});
+    let src = run_to_end(&def, json!({}), answer);
+    // `default_functions` is the policy of every node without its own.
+    let widened = reuse_def(|r| r["default_functions"] = json!(["*"]));
+    let (record, _) = resume(&widened, json!({}), &def, &src);
+    assert!(reused(&record).is_empty());
+    // A node's own `functions`: that node and its readers.
+    let own = reuse_def(|r| r["nodes"]["c"]["functions"] = json!(["shell::*"]));
+    let (record, _) = resume(&own, json!({}), &def, &src);
+    assert_eq!(reused(&record), ["a", "b"]);
+}
+
+#[test]
+fn a_node_that_was_in_a_loop_runs_again_outside_it() {
+    let def = wave_def(1);
+    let src = run_to_end(&def, json!({}), |uid| {
+        Some(match uid.contains("verify") {
+            true => json!({"verdict": "pass"}),
+            false => json!("ok"),
+        })
+    });
+    assert_eq!(state_of(&src.0, "kan-12-work"), NodeState::Done);
+    let mut unlooped = wave_def(1);
+    unlooped.nodes.get_mut("kan-12-verify").unwrap().loop_spec = None;
+    assert_eq!(unlooped.nodes["kan-12-work"], def.nodes["kan-12-work"]);
+    let (record, _) = resume(&unlooped, json!({}), &def, &src);
+    assert!(reused(&record).is_empty());
 }
