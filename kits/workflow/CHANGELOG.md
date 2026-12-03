@@ -20,7 +20,7 @@
 - **A rerun reuses what finished.** When a model failure leaves a design run without a plan, or a review without its refuters, the kit sends the run again with `from_run`. The workflow worker reuses every node that finished and runs the lost ones on the next model, with the nodes that read them. The kit no longer copies finished results into the rerun's input. In a review every refuter runs again, since they share one node.
 - **The review drops a repeated finding before it is refuted.** A function node, `fp::uniqBy` by title, keeps one finding per title, so a repeated one costs no refuter. The kit now needs fp 0.4.3.
 - **Pause and resume.** Say pause and the running run starts no new node, and no next run starts. Say resume to go on.
-- **Skip.** Skip a ticket, or a node by its label: its nodes in the running run end `skipped`, and the ticket ends unfinished until you drag it to To do. A batch's check is never skipped.
+- **Skip.** Skip a ticket, or a node by its label: its nodes in the running run end `skipped`, and the ticket ends canceled until you drag it to To do. A batch's check is never skipped.
 - **A node waiting for your approval is named, not stopped.** The run's deadline no longer stops a paused run or one whose node waits on an approval hold. The agent names the node and the call it waits on (`waiting_approval`, `pending_calls`) and waits again. The kit now needs workflow 0.3.13.
 
 ## 0.1.25

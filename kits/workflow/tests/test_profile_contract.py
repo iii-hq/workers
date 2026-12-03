@@ -907,19 +907,26 @@ class ProfileContractTests(unittest.TestCase):
             "Never skip a node of a batch, solo or check-only run (`batch-work`, `batch-check`, `batch-vote`): its check settles every card of the batch.",
             "Pause gate: before every `workflow::start`, when the pointer's `active` holds `\"paused\":true`, start nothing: reply `paused: say resume to go on` and end the turn.",
             "plus `\"paused\":true` while the person's pause holds (Step G, Pause, resume, skip)",
-            "A node the person skipped (Step G, Pause, resume, skip) is `skipped`, with no result and no error: before the tables below, its ticket goes to `backlog`, `unfinished`",
+            # canceled, not backlog+unfinished: resume and `continue` requeue unfinished subtasks, never canceled ones.
+            "A node the person skipped (Step G, Pause, resume, skip) is `skipped`, with no result and no error: before the tables below, its ticket goes to the canceled lane with outcome `canceled`",
             "and a pause, resume or skip as Pause, resume, skip says.",
             "except the answer to your own card, `continue`, a resume (Pause, resume, skip), or when its first"])
         # The gate sits beside the budget gate, before any step that starts a run.
         self.assertLess(self.profile.index("Pause gate:"), self.profile.index("## Runs"))
         self.assertIn("- Type `pause` to hold the run", self.readme)
+        self.assertIn("to skip it: the ticket ends canceled and runs again when you drag it to To do.", self.readme)
 
     def test_a_deadline_stops_no_paused_run_and_names_a_node_waiting_for_approval(self):
         deadline = next(line for line in self.profile.splitlines() if line.startswith("- **Deadline:**"))
         self.assertHasAll(deadline, [
-            'Otherwise first `workflow::status {"run_id":…,"details":true}`: when it reads `"paused":true`, or a node of its `node_details` reads `"waiting_approval":true`, stop nothing:',
+            'Otherwise first `workflow::status {"run_id":…,"details":true}`;',
+            'When it reads `"paused":true`, or a node of its `node_details` reads `"waiting_approval":true`, or such a read fails otherwise, stop nothing:',
             "arm the backstop of Runs again, write `active` with its id as `timer`",
-            "`<its label> waits for your approval of <the function_id of each of its pending_calls>`"])
+            "`<its label> waits for your approval of <the function_id of each of its pending_calls>`",
+            # A capped (omitted) status reply never reads as "not held": the holds are read again, else held.
+            'when that reply is an `<omitted: …>` marker, read the holds instead with `fp::pipe {"through":[{"function":"workflow::status","payload":{"run_id":…,"details":true}},{"function":"fp::get","payload":{"path":"/paused"}}],"preview_chars":20000}` and the same with path `/node_details` (a miss reads as no hold).',
+            "`could not read the run's holds: checking again at the next deadline` for a failed read"])
+        self.assertLess(deadline.index("<omitted: …>"), deadline.index("stop nothing"))
         self.assertLess(deadline.index("stop nothing"), deadline.index("workflow::stop"))
         self.assertIn('A question about what is running also reads `workflow::status {"run_id":"<active.run_id>","details":true}` once and names each node waiting for approval', self.profile)
         self.assertIn("A node call that waits for a person holds the node: it does not time out", self.readme)
