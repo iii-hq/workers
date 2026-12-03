@@ -500,7 +500,9 @@ describe('a refused secret', () => {
     expect(text()).toContain('Saved. It went to iii cloud')
     expect(text()).toContain('Not written to the .env')
     expect(text()).not.toContain('Not saved')
-    expect((el.querySelector('input[type="password"]') as HTMLInputElement).value).toBe('')
+    // The form closes; what it said stays in the place's one status line.
+    expect(el.querySelector('input[type="password"]')).toBeNull()
+    expect([...el.querySelectorAll('[role=status]')].at(-1)?.textContent).toContain('Not written to the .env')
   })
 
   it('says plainly when a multi-line value went to iii cloud only, and hides the value again', async () => {
@@ -524,7 +526,10 @@ describe('a refused secret', () => {
     await click(btn('Save'))
     await settle()
     expect(text()).toContain('Saved. It went to iii cloud for registry · dev only, not to the .env')
-    expect(btn('Show value')?.getAttribute('aria-pressed')).toBe('false')
+    expect(btn('Show value')).toBeNull()
+    expect([...el.querySelectorAll('[role=status]')].at(-1)?.textContent).toContain(
+      'Saved. It went to iii cloud for registry · dev only',
+    )
   })
 
   it('a multi-line secret has a masked text area and a Show value toggle', async () => {
@@ -580,6 +585,47 @@ describe('Add', () => {
         idempotency_key: expect.any(String),
       },
     ])
+  })
+})
+
+describe('a row save and the dialog', () => {
+  it('a secret saved on a row refreshes what the dialog reads, closes the form and keeps the note', async () => {
+    let saved = false
+    const base = settingsBoards['secrets-place'].values as Values
+    const after = {
+      ...base,
+      items: base.items.map((i) => (i.name === 'SESSION_SECRET' ? { ...i, in_cloud: 'set' as const } : i)),
+    }
+    const h = await board(
+      'secrets-place',
+      {},
+      {
+        'iii-cloud::values': () => (saved ? after : base),
+        'iii-cloud::secret': { id: 'sr-1' },
+        'iii-cloud::secret::provide': () => {
+          saved = true
+          return { state: 'set' }
+        },
+      },
+    )
+    await settle()
+    await click(action('SESSION_SECRET'))
+    await type(el.querySelector('input[type="password"]'), 'sk_1')
+    await click(btn('Save'))
+    await settle()
+    expect(el.querySelector('input[type="password"]')).toBeNull()
+    expect([...el.querySelectorAll('[role=status]')].at(-1)?.textContent).toContain('Saved. It went to')
+    expect(of(h, 'iii-cloud::values').length).toBeGreaterThan(1)
+    await click(btn('Set 1 value'))
+    const names = [...el.querySelectorAll('[role=dialog] .iii-cloud-val-row')].map((r) => r.getAttribute('data-name'))
+    expect(names).not.toContain('SESSION_SECRET')
+  })
+
+  it('"Set N values" counts every name that needs one, not the ones Find shows', async () => {
+    await board('secrets-place')
+    await settle()
+    await type(el.querySelector('input[type=search]'), 'SESSION')
+    expect(btn('Set 2 values')).not.toBeNull()
   })
 })
 

@@ -227,7 +227,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
   const [fold, setFold] = useState<boolean | null>(null)
   const [query, setQuery] = useState('')
   // What the last save did, said to a screen reader (and shown, so nobody has to guess).
-  const [said, setSaid] = useState('')
+  const [said, setSaid] = useState<ReactNode>('')
   const c: Ctx = { host, status, envId, envName: status.project?.environment?.name ?? 'this environment' }
   const v = values.data
   const rows = secretRows(status, envId, v, vars.data?.variables ?? null)
@@ -251,7 +251,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
   const reads = rows.find((r) => r.set && r.required_by.length > 0)
   const none = listed.length === 0
 
-  const finish = (say?: string) => {
+  const finish = (say?: ReactNode) => {
     if (say) setSaid(say)
     setOpen(null)
     vars.refetch()
@@ -331,10 +331,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
               (r.required_by.length ? `Read by ${and(r.required_by)}.` : 'Set on the Secrets and variables page.')
             }
             request={r.request?.state === 'waiting' ? r.request : undefined}
-            onSaved={() => {
-              setSaid(`${r.name} saved.`)
-              vars.refetch()
-            }}
+            onSaved={(note) => finish(note)}
             extra={extra}
           />
         ) : (
@@ -396,7 +393,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
       end={
         narrow ? undefined : (
           <Button size="sm" variant="primary" disabled={readOnly || !v} onClick={() => setDialog({ paste: false })}>
-            {`Set ${plural(needs.length, 'value')}`}
+            {`Set ${plural(nNeeds, 'value')}`}
           </Button>
         )
       }
@@ -407,7 +404,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
           {needs.map((r) => phoneRow(r, needsText(r, true)))}
           <div className="iii-cloud-set-pact">
             <Button variant="primary" disabled={readOnly || !v} onClick={() => setDialog({ paste: false })}>
-              {`Set ${plural(needs.length, 'value')}`}
+              {`Set ${plural(nNeeds, 'value')}`}
             </Button>
           </div>
         </>
@@ -591,6 +588,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
             onSecretSaved={(say) => {
               setSaid(say)
               vars.refetch()
+              values.refetch()
             }}
           />
         </Panel>
@@ -853,7 +851,7 @@ function AddForm({
   c: Ctx
   onClose: () => void
   onSaved: (say: string) => void
-  onSecretSaved: (say: string) => void
+  onSecretSaved: (say: ReactNode) => void
 }) {
   const [name, setName] = useState('')
   const [kind, setKind] = useState<Kind>('secret')
@@ -915,7 +913,7 @@ function AddForm({
           status={c.status}
           name={name}
           why="Added on the Secrets and variables page."
-          onSaved={() => onSecretSaved(`${name} saved.`)}
+          onSaved={(note) => onSecretSaved(note)}
           extra={
             <Button variant="secondary" onClick={onClose}>
               Close

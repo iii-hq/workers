@@ -23,8 +23,9 @@ import { ChevronDown, ChevronUp, CircleAlert, ClipboardPaste, X } from 'lucide-r
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { preselected } from './findings'
 import { useActions } from './hub'
-import { envPageUrl, plainMessage, plural, valueMessage, workerError } from './model'
+import { envPageUrl, plainMessage, plural, valueMessage, when, workerError } from './model'
 import { Dot, ErrorPanel, Mono, NewTabHint, Notice, Spinner, useDraft } from './parts'
+import { keepLineBreaks } from './SecretEntry'
 import type { SaveItem, Status, ValueItem, Values, ValuesSaved, WorkerError } from './types'
 
 /**
@@ -277,9 +278,12 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
   const filled = (i: ValueItem) => !!i.filled_by_agent && !saved(i)
   const needed = items.filter((i) => filled(i) || (must(i) && (i.in_cloud !== 'set' || unsetHere(i) || saved(i))))
   const others = items.filter((i) => !needed.includes(i) && (i.in_cloud !== 'set' || picks[i.name] || rows[i.name]))
-  const touched = (i: ValueItem) => !!toSave(i) || !!rows[i.name]
+  // A row the person has chosen on stays, even before it holds a value ("Type a value" on a preselected one).
+  const touched = (i: ValueItem) => !!toSave(i) || !!rows[i.name] || !!picks[i.name]
   const nNeeded = needed.filter((i) => !!toSave(i)).length
   const nOptional = n - nNeeded
+  // What a save would overwrite: names already set in iii cloud that now have a value chosen.
+  const nReplace = items.filter((i) => i.in_cloud === 'set' && !!toSave(i)).length
   const open = fold ?? others.some(touched)
   const listed = every ? others : others.filter(touched)
 
@@ -316,10 +320,20 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
   // What the pasted text gives: the names the file reads (kept), the ones it does not (left out), unclosed quotes.
   const found = paste === null ? [] : parseEnv(paste)
   const listedNames = new Map(items.map((i) => [i.name, i]))
-  const kept = found.filter((e) => !e.unread && listedNames.has(e.name))
+  // A name that cannot be saved from here (the run lacks it, or iii cloud can't store it) is left out, with why.
+  const cannot = (i: ValueItem | undefined) =>
+    i?.invalid_name ?? (i && missingHere(i) ? 'set in iii cloud, missing on this machine' : undefined)
+  const kept = found.filter((e) => !e.unread && listedNames.has(e.name) && !cannot(listedNames.get(e.name)))
   const unread = found.filter((e) => e.unread && isVariableName(e.name)).map((e) => e.name)
-  const left = found.filter((e) => !listedNames.has(e.name) && isVariableName(e.name)).map((e) => e.name)
+  const left = found
+    .filter(
+      (e) => (!listedNames.has(e.name) && isVariableName(e.name)) || (!e.unread && !!cannot(listedNames.get(e.name))),
+    )
+    .map((e) => ({ name: e.name, note: cannot(listedNames.get(e.name)) }))
+  const replaces = (name: string) => (listedNames.get(name)?.in_cloud === 'set' ? listedNames.get(name) : undefined)
   const apply = () => {
+    // Open the group that holds a pasted name, so every replacement is seen before Save.
+    if (kept.some((e) => !needed.includes(listedNames.get(e.name) as ValueItem))) setFold(true)
     setPicks((p) => ({
       ...p,
       ...Object.fromEntries(kept.map((e) => [e.name, { source: 'typed', value: e.value, multi: /\n/.test(e.value) }])),
@@ -343,7 +357,7 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
     ? v?.save === 'role'
       ? 'Ask an Owner or Admin.'
       : null
-    : `${n ? `${count} ${n === 1 ? 'value' : 'values'}` : 'Nothing chosen yet'} · nothing is written until you save`
+    : `${n ? `${count} ${n === 1 ? 'value' : 'values'}` : 'Nothing chosen yet'}${nReplace ? ` · replaces ${nReplace} already set` : ''} · nothing is written until you save`
 
   const row = (i: ValueItem) => (
     <ValueRow
@@ -365,12 +379,13 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
       {end}
     </div>
   )
-  const chips = (names: string[], dot?: boolean) => (
+  const chips = (xs: { name: string; note?: string }[], dot?: boolean) => (
     <span className="iii-cloud-val-chips">
-      {names.map((name) => (
-        <Chip key={name} tone="neutral">
+      {xs.map((x) => (
+        <Chip key={x.name} tone="neutral" title={x.note}>
           {dot ? <Dot tone="ok" /> : null}
-          <Mono>{name}</Mono>
+          <Mono>{x.name}</Mono>
+          {x.note ? <span className="iii-cloud-faint">{x.note}</span> : null}
         </Chip>
       ))}
     </span>
@@ -453,7 +468,13 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
               <div className="iii-cloud-val-kept">
                 <b>{plural(kept.length, 'name')} your compose file reads</b>
                 {chips(
-                  kept.map((e) => e.name),
+                  kept.map((e) => {
+                    const r = replaces(e.name)
+                    return {
+                      name: e.name,
+                      note: r ? `replaces the value set${r.updated_at ? ` ${when(r.updated_at)}` : ''}` : undefined,
+                    }
+                  }),
                   true,
                 )}
               </div>
@@ -600,14 +621,15 @@ function KindOf({
   onKind: (k: Kind) => void
 }) {
   const copied = i.suggestions.find((s) => s.source === 'copy' && `copy:${s.environment_id}` === p.source)
-  const fixed: { kind: Kind; why: string } | null =
+  const fixed: { kind: Kind | ''; why: string } | null =
     p.source === 'env_url' || p.source === 'leave_empty'
       ? {
           kind: 'variable',
           why: p.source === 'env_url' ? 'An address is always a variable' : 'An empty value is a variable',
         }
       : copied?.source === 'copy'
-        ? { kind: i.type, why: `Copied as it is in ${copied.environment}` }
+        ? // The suggestion does not say the kind iii cloud will copy: neither side is selected.
+          { kind: '', why: `Copied as ${copied.environment} has it` }
         : p.source === 'keep' || saved
           ? { kind: i.type, why: 'Kept as it is' }
           : null
@@ -616,7 +638,7 @@ function KindOf({
       variant="radio"
       aria-label={`Kind of ${i.name}`}
       className="iii-cloud-val-kind"
-      value={fixed?.kind ?? kind}
+      value={(fixed ? fixed.kind : kind) as Kind}
       onChange={(k) => {
         if (!fixed) onKind(k)
       }}
@@ -685,7 +707,10 @@ function ValueRow({
         </span>
       </span>
     ) : (
-      <span className="iii-cloud-val-one">
+      <span
+        className="iii-cloud-val-one"
+        onPaste={keepLineBreaks((text) => onPick({ ...p, multi: true, value: text }))}
+      >
         <Input
           aria-label={label}
           type={secret ? 'password' : 'text'}

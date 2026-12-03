@@ -506,6 +506,116 @@ describe('Paste a .env', () => {
   })
 })
 
+describe('review fixes', () => {
+  const pem = '-----BEGIN KEY-----\nabc\n-----END KEY-----'
+  const saveAll = (p: Record<string, unknown>) => ({
+    environment_id: rcValues.environment_id,
+    results: (p.items as { name: string }[]).map((x) => ({ name: x.name, ok: true })),
+  })
+
+  it('flipping the toggle to Variable saves the value as a variable', async () => {
+    const h = await editor(
+      { ...rcValues, items: [valueItem('SESSION_SECRET', { need: 'required' })] },
+      { 'iii-cloud::values::save': saveAll },
+    )
+    await type(input('SESSION_SECRET'), 'plain')
+    const tabs = [...(rowOf('SESSION_SECRET')?.querySelectorAll('[role=tab]') ?? [])]
+    await click(tabs.find((t) => t.textContent === 'Variable'))
+    await click(btn('Save 1'))
+    await flush()
+    expect(of(h.calls, 'iii-cloud::values::save')[0]).toMatchObject({
+      items: [{ name: 'SESSION_SECRET', from: 'typed', type: 'variable', value: 'plain' }],
+    })
+  })
+
+  it('a multi-line value pasted in the one-line field moves whole to Multi-line and is saved with its breaks', async () => {
+    const h = await editor(
+      { ...rcValues, items: [valueItem('SESSION_SECRET', { need: 'required' })] },
+      { 'iii-cloud::values::save': saveAll },
+    )
+    const e = new Event('paste', { bubbles: true, cancelable: true })
+    Object.assign(e, { clipboardData: { getData: () => pem } })
+    await act(async () => {
+      input('SESSION_SECRET').dispatchEvent(e)
+    })
+    expect(e.defaultPrevented).toBe(true)
+    expect(input('SESSION_SECRET').tagName).toBe('TEXTAREA')
+    await click(btn('Save 1'))
+    await flush()
+    expect(of(h.calls, 'iii-cloud::values::save')[0]).toMatchObject({ items: [{ value: pem }] })
+  })
+
+  it('"Type a value" on a preselected optional row keeps the row, without "Show them"', async () => {
+    await editor(rcValues)
+    expect(select('GH_ORG').value).toBe('env_file:.env.test')
+    await pick('GH_ORG', 'typed')
+    expect(names()).toContain('GH_ORG')
+    expect(input('GH_ORG').value).toBe('')
+    await type(input('GH_ORG'), 'x')
+    await type(input('GH_ORG'), '')
+    expect(names()).toContain('GH_ORG')
+  })
+
+  it('a paste onto a name already set marks it, opens its group, and the footer counts the replacement', async () => {
+    const v = {
+      ...rcValues,
+      items: [
+        valueItem('SESSION_SECRET', { need: 'required' }),
+        valueItem('LOG_LEVEL', {
+          in_cloud: 'set',
+          type: 'variable',
+          value: 'info',
+          updated_at: new Date().toISOString(),
+        }),
+        valueItem('OTHER'),
+      ],
+    }
+    const h = await editor(v, { 'iii-cloud::values::save': saveAll })
+    // Optional is folded: nothing in it is chosen.
+    expect(names()).toEqual(['SESSION_SECRET'])
+    await click(btn('Paste a .env'))
+    await typeArea(el.querySelector('.iii-cloud-val-paste textarea'), 'LOG_LEVEL=debug\nSESSION_SECRET=s')
+    expect(el.querySelector('.iii-cloud-val-kept')?.textContent).toContain('LOG_LEVEL')
+    expect(el.querySelector('.iii-cloud-val-kept')?.textContent).toContain('replaces the value set')
+    expect(el.querySelector('.iii-cloud-val-kept')?.textContent).not.toMatch(/SESSION_SECRET.*replaces/)
+    await click(btn('Use these 2'))
+    expect(names()).toEqual(['SESSION_SECRET', 'LOG_LEVEL'])
+    expect(text()).toContain(
+      '1 needed and 1 optional values · replaces 1 already set · nothing is written until you save',
+    )
+    await click(btn('Save 2'))
+    await flush()
+    expect(of(h.calls, 'iii-cloud::values::save')).toHaveLength(1)
+  })
+
+  it('a pasted name that cannot be saved is left out with its reason, never kept', async () => {
+    const v = {
+      ...rcValues,
+      items: [
+        valueItem('SESSION_SECRET', { need: 'required' }),
+        valueItem('BAD_ONE', { need: 'required', invalid_name: 'iii cloud stores upper-case names only.' }),
+      ],
+    }
+    await editor(v)
+    await click(btn('Paste a .env'))
+    await typeArea(el.querySelector('.iii-cloud-val-paste textarea'), 'SESSION_SECRET=a\nBAD_ONE=b')
+    expect(btn('Use these 1')).toBeTruthy()
+    const out = [...el.querySelectorAll('.iii-cloud-val-kept')].at(-1)?.textContent ?? ''
+    expect(out).toContain('BAD_ONE')
+    expect(out).toContain('iii cloud stores upper-case names only.')
+    await click(btn('Use these 1'))
+    expect(input('BAD_ONE')).toBeNull()
+  })
+
+  it('a copy shows neither Secret nor Variable selected, and says how it is copied', async () => {
+    await editor(rcValues)
+    await more()
+    await pick('SLACK_CHANNEL', 'copy:8d1f4b6a-2c3e-4f5a-9b8c-7d6e5f4a3b2c')
+    const tabs = [...(rowOf('SLACK_CHANNEL')?.querySelectorAll('[role=tab]') ?? [])]
+    expect(tabs.map((t) => t.getAttribute('aria-selected'))).toEqual(['false', 'false'])
+  })
+})
+
 describe('the dialog', () => {
   it('Cancel asks first while a row holds a typed value, and closes at once without one', async () => {
     const s = selecting(rcValues)
