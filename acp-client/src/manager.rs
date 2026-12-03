@@ -1,0 +1,305 @@
+//! The agents the worker runs: the configuration as loaded, each agent's
+//! cached probe, the probes themselves, and the per-agent functions.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+use crate::cache::{AgentCache, SCOPE};
+use crate::config::{AgentEntry, Issue, RawConfig, Settings, parse};
+use crate::describe;
+use crate::functions::agent_functions;
+use crate::host::{Host, state_get, state_set};
+use crate::probe::{ProbeTimings, probe};
+use crate::reconcile::Registry;
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct AgentRow {
+    /// The key of the agent's entry.
+    pub agent: String,
+    /// `acp-<agent>`.
+    pub harness: String,
+    pub name: String,
+    /// `ready`, `sign_in`, `install`, `soon` or `disabled`.
+    pub state: String,
+    pub detail: Option<String>,
+    /// The agent's own name and version, from its last probe.
+    pub agent_name: Option<String>,
+    pub agent_version: Option<String>,
+    pub live_sessions: usize,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct AgentsList {
+    pub agents: Vec<AgentRow>,
+    /// The entries that were skipped, and settings that fell back to a default.
+    pub issues: Vec<Issue>,
+}
+
+#[derive(Default)]
+pub struct ManagerOptions {
+    pub probe: ProbeTimings,
+}
+
+struct Inner {
+    settings: Settings,
+    /// Only for enabled entries, and always for the entry's fingerprint.
+    caches: HashMap<String, AgentCache>,
+}
+
+pub struct Manager {
+    host: Arc<dyn Host>,
+    options: ManagerOptions,
+    registry: Registry,
+    /// Never held across an await, so describe never waits on the engine.
+    inner: Mutex<Inner>,
+    applying: tokio::sync::Mutex<()>,
+    /// Held from a cache change to its `state::set`, so state ends with the last one.
+    writes: tokio::sync::Mutex<()>,
+    /// One probe at a time per agent.
+    probes: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl Manager {
+    pub fn new(host: Arc<dyn Host>, options: ManagerOptions) -> Arc<Manager> {
+        Arc::new(Manager {
+            host,
+            options,
+            registry: Registry::default(),
+            inner: Mutex::new(Inner {
+                settings: parse(&RawConfig(Map::new())),
+                caches: HashMap::new(),
+            }),
+            applying: tokio::sync::Mutex::new(()),
+            writes: tokio::sync::Mutex::new(()),
+            probes: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Diffs the agents, loads and probes the added or changed ones, and
+    /// registers the functions of every enabled agent. A boot is the add of
+    /// every agent, so it probes them all.
+    pub async fn apply_config(self: &Arc<Self>, raw: RawConfig) {
+        let _applying = self.applying.lock().await;
+        let new = parse(&raw);
+        let enabled = |s: &Settings, key: &str| s.agents.get(key).filter(|e| !e.disabled).cloned();
+        let fresh: Vec<AgentEntry> = {
+            let mut inner = self.lock();
+            let old = &inner.settings;
+            // Removed, disabled or now invalid.
+            let gone: Vec<String> = old
+                .agents
+                .keys()
+                .filter(|key| enabled(old, key).is_some() && enabled(&new, key).is_none())
+                .cloned()
+                .collect();
+            let fresh: Vec<AgentEntry> = new
+                .agents
+                .values()
+                .filter(|e| !e.disabled)
+                .filter(|e| enabled(old, &e.key).is_none_or(|o| o.fingerprint() != e.fingerprint()))
+                .cloned()
+                .collect();
+            for key in gone.iter().chain(fresh.iter().map(|e| &e.key)) {
+                inner.caches.remove(key);
+            }
+            inner.settings = new;
+            fresh
+        };
+        for entry in fresh {
+            self.load_cache(&entry).await;
+            let manager = self.clone();
+            tokio::spawn(async move { manager.run_probe(&entry.key).await });
+        }
+        let wanted = {
+            let inner = self.lock();
+            inner
+                .settings
+                .agents
+                .values()
+                .filter(|e| !e.disabled)
+                .flat_map(|e| agent_functions(self, e))
+                .collect()
+        };
+        self.registry.apply(self.host.as_ref(), wanted).await;
+    }
+
+    /// The stored probe of `entry`, kept when it was for the same launch.
+    async fn load_cache(&self, entry: &AgentEntry) {
+        let stored = match state_get(self.host.as_ref(), SCOPE, &entry.key).await {
+            Ok(stored) => stored,
+            Err(error) => {
+                tracing::warn!(agent = %entry.key, %error, "could not read the cached probe");
+                None
+            }
+        };
+        let Some(stored) = stored else { return };
+        match serde_json::from_value::<AgentCache>(stored) {
+            Ok(cache) if cache.fingerprint == entry.fingerprint() => {
+                // The runtime may have filled it meanwhile, and that is newer.
+                self.lock().caches.entry(entry.key.clone()).or_insert(cache);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(agent = %entry.key, %error, "ignoring an unreadable cached probe")
+            }
+        }
+    }
+
+    async fn run_probe(&self, key: &str) {
+        let one = self
+            .probes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(key.to_string())
+            .or_default()
+            .clone();
+        let _one = one.lock().await;
+        let Some(entry) = self.entry(key).await else {
+            return;
+        };
+        let cache = probe(&entry, &self.options.probe).await;
+        let _write = self.writes.lock().await;
+        {
+            let mut inner = self.lock();
+            // The entry changed while it ran: its own probe follows this one.
+            let current = inner.settings.agents.get(key).filter(|e| !e.disabled);
+            if current.is_none_or(|e| e.fingerprint() != cache.fingerprint) {
+                return;
+            }
+            inner.caches.insert(key.to_string(), cache.clone());
+        }
+        self.persist(key, &cache).await;
+    }
+
+    async fn persist(&self, key: &str, cache: &AgentCache) {
+        let value = serde_json::to_value(cache).expect("the cache serializes");
+        if let Err(error) = state_set(self.host.as_ref(), SCOPE, key, value).await {
+            tracing::warn!(agent = %key, %error, "could not store the cached probe");
+        }
+    }
+
+    fn unknown(key: &str) -> String {
+        format!("No agent `{key}` is configured, or it is disabled.")
+    }
+
+    fn snapshot(&self, key: &str) -> Result<(AgentEntry, Option<AgentCache>), String> {
+        let inner = self.lock();
+        let entry = inner.settings.agents.get(key).filter(|e| !e.disabled);
+        let entry = entry.cloned().ok_or_else(|| Self::unknown(key))?;
+        Ok((entry, inner.caches.get(key).cloned()))
+    }
+
+    /// From the cache alone: never starts a process.
+    pub async fn describe(&self, key: &str) -> Result<Value, String> {
+        let (entry, cache) = self.snapshot(key)?;
+        Ok(describe::describe(&entry, cache.as_ref()))
+    }
+
+    pub async fn models(&self, key: &str) -> Result<Value, String> {
+        let (entry, cache) = self.snapshot(key)?;
+        Ok(describe::models(&entry, cache.as_ref()))
+    }
+
+    pub async fn list(&self) -> AgentsList {
+        let inner = self.lock();
+        let agents = inner
+            .settings
+            .agents
+            .values()
+            .map(|e| row(e, inner.caches.get(&e.key)))
+            .collect();
+        AgentsList {
+            agents,
+            issues: inner.settings.issues.clone(),
+        }
+    }
+
+    /// Probes the agent now, after any probe already running for it.
+    pub async fn probe(self: &Arc<Self>, key: &str) -> Result<AgentRow, String> {
+        self.snapshot(key)?;
+        self.run_probe(key).await;
+        let (entry, cache) = self.snapshot(key)?;
+        Ok(row(&entry, cache.as_ref()))
+    }
+
+    /// The enabled entry of `key`.
+    pub async fn entry(&self, key: &str) -> Option<AgentEntry> {
+        self.snapshot(key).ok().map(|(entry, _)| entry)
+    }
+
+    pub async fn cache(&self, key: &str) -> Option<AgentCache> {
+        self.lock().caches.get(key).cloned()
+    }
+
+    /// Applies `f` to the agent's cache, a new one when none is cached, and
+    /// stores it. Does nothing for a key with no enabled entry.
+    pub async fn update_cache(&self, key: &str, f: impl FnOnce(&mut AgentCache) + Send) {
+        let _write = self.writes.lock().await;
+        let cache = {
+            let mut inner = self.lock();
+            let Some(fingerprint) = inner
+                .settings
+                .agents
+                .get(key)
+                .filter(|e| !e.disabled)
+                .map(AgentEntry::fingerprint)
+            else {
+                return;
+            };
+            let cache = inner
+                .caches
+                .entry(key.to_string())
+                .or_insert_with(|| AgentCache::new(&fingerprint));
+            f(cache);
+            cache.clone()
+        };
+        self.persist(key, &cache).await;
+    }
+
+    pub fn host(&self) -> &Arc<dyn Host> {
+        &self.host
+    }
+
+    /// `(idle_timeout, turn_idle_timeout)`.
+    pub async fn settings(&self) -> (Duration, Duration) {
+        let inner = self.lock();
+        (
+            inner.settings.idle_timeout,
+            inner.settings.turn_idle_timeout,
+        )
+    }
+
+    pub async fn shutdown(&self) {
+        self.registry.clear().await;
+    }
+}
+
+fn row(entry: &AgentEntry, cache: Option<&AgentCache>) -> AgentRow {
+    let (state, detail) = if entry.disabled {
+        ("disabled".to_string(), None)
+    } else {
+        let described = describe::describe(entry, cache);
+        let text = |field: &str| described[field].as_str().map(str::to_string);
+        (text("state").unwrap_or_default(), text("detail"))
+    };
+    let info = cache.and_then(|c| c.agent_info.as_ref());
+    AgentRow {
+        agent: entry.key.clone(),
+        harness: entry.harness_id(),
+        name: entry.name.clone(),
+        state,
+        detail,
+        agent_name: info.map(|i| i.title.clone().unwrap_or_else(|| i.name.clone())),
+        agent_version: info.and_then(|i| i.version.clone()),
+        live_sessions: 0,
+    }
+}

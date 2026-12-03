@@ -1,0 +1,125 @@
+//! The functions the worker registers: each agent's own in its namespace
+//! `acp-<key>`, and the worker's `acp-client::agents::*`.
+
+use std::future::Future;
+use std::sync::Arc;
+
+use iii_sdk::errors::Error;
+use iii_sdk::{IIIClient, RegisterFunction};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::config::AgentEntry;
+use crate::host::{CallFuture, FunctionDef, Handler};
+use crate::manager::{AgentRow, AgentsList, Manager};
+use crate::reconcile::{Wanted, WantedSet};
+
+pub const AGENTS_LIST: &str = "acp-client::agents::list";
+pub const AGENTS_PROBE: &str = "acp-client::agents::probe";
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct EmptyRequest {}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ProbeRequest {
+    /// The key of the agent's entry.
+    pub agent: String,
+}
+
+/// The harness finds these in its registry snapshot's internal ids, so they
+/// are tagged internal and never private.
+fn internal() -> Value {
+    json!({"internal": true})
+}
+
+/// A handler that answers for the agent `key` while the manager lives. It
+/// holds no entry, so an edit that leaves the definition equal keeps it.
+fn handler<F, Fut>(manager: &Arc<Manager>, key: &str, answer: F) -> Handler
+where
+    F: Fn(Arc<Manager>, String) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Value, String>> + Send + 'static,
+{
+    let manager = Arc::downgrade(manager);
+    let key = key.to_string();
+    Arc::new(move |_input: Value| -> CallFuture {
+        match manager.upgrade() {
+            Some(manager) => Box::pin(answer(manager, key.clone())),
+            None => Box::pin(async { Err("The acp-client worker is shutting down.".to_string()) }),
+        }
+    })
+}
+
+fn wanted(
+    entry: &AgentEntry,
+    suffix: &str,
+    description: String,
+    handler: Handler,
+) -> (String, Wanted) {
+    let id = format!("{}::harness::{suffix}", entry.harness_id());
+    let def = FunctionDef {
+        id: id.clone(),
+        description,
+        // No `additionalProperties: false`: the engine adds `_caller_worker_id`.
+        request_format: json!({"type": "object", "properties": {}}),
+        response_format: json!({"type": "object"}),
+        metadata: internal(),
+    };
+    (id, Wanted { def, handler })
+}
+
+/// The functions of one enabled agent. The runtime adds `turn`, `cancel` and
+/// `answer` here.
+pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet {
+    WantedSet::from([
+        wanted(
+            entry,
+            "describe",
+            // Names the agent, so a rename registers it again.
+            format!("The ACP agent {} as a Chat harness.", entry.name),
+            handler(manager, &entry.key, |m, key| async move {
+                m.describe(&key).await
+            }),
+        ),
+        wanted(
+            entry,
+            "models",
+            "The models and efforts this ACP agent offers, from its last probe.".to_string(),
+            handler(
+                manager,
+                &entry.key,
+                |m, key| async move { m.models(&key).await },
+            ),
+        ),
+    ])
+}
+
+pub fn register_static(iii: &IIIClient, manager: &Arc<Manager>) {
+    let m = manager.clone();
+    iii.register_function(
+        AGENTS_LIST,
+        RegisterFunction::new_async(move |_: EmptyRequest| {
+            let m = m.clone();
+            async move { Ok::<AgentsList, Error>(m.list().await) }
+        })
+        .description(
+            "Every configured ACP agent: its state, why it is not ready, the agent's own name and version, and its live sessions. Also the entries that were skipped and why.",
+        )
+        .metadata(internal()),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        AGENTS_PROBE,
+        RegisterFunction::new_async(move |request: ProbeRequest| {
+            let m = m.clone();
+            async move {
+                let row = m.probe(&request.agent).await.map_err(Error::Handler)?;
+                Ok::<AgentRow, Error>(row)
+            }
+        })
+        .description(
+            "Start an ACP agent once to learn its models, options and sign-in state, then answer its row as acp-client::agents::list does. Waits for the probe.",
+        )
+        .metadata(internal()),
+    );
+}
