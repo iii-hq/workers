@@ -17,12 +17,16 @@ use super::{parse_entry, session_code, session_page};
 use crate::deps::Deps;
 use crate::error::MemoryError;
 use crate::scope::Caller;
+use crate::store::Store;
 
 /// Lines returned when `limit` is omitted, and the most one call returns.
 const DEFAULT_LIMIT: u32 = 5;
 const MAX_LIMIT: u32 = 10;
 /// Hits asked of `session::search` (one per session).
 const HITS: usize = 20;
+/// Hits asked when the bank was deleted before: session-manager's maximum,
+/// so sessions from before the deletion do not crowd out newer ones.
+const CUTOFF_HITS: usize = 100;
 /// The whole call, the search and every read.
 const TOTAL_MS: u64 = 10_000;
 /// Reads in flight at once.
@@ -99,9 +103,10 @@ pub async fn conversations(
         session_page(&deps.iii, function_id, payload, TOTAL_MS)
     };
     let own = caller.session_id.as_deref();
+    let store = deps.store().await;
     let found = tokio::time::timeout(
         Duration::from_millis(TOTAL_MS),
-        search(&bank, query, limit as usize, own, call),
+        search(&bank, query, limit as usize, own, &store, call),
     )
     .await;
     let (retrieval, lines) = found.unwrap_or(Ok((UNAVAILABLE, Vec::new())))?;
@@ -139,14 +144,16 @@ async fn search_bank(
 }
 
 /// The lines of `bank`'s conversations that match `query`, in search order,
-/// skipping `own_session`: hits are read in order until `limit` lines are
-/// kept, so a dropped hit never hides a later one; `call` is one
-/// session-manager call.
+/// skipping `own_session` and, when `store` holds a deleted bank of this
+/// name, every message stored at or before its latest deletion: hits are
+/// read in order until `limit` lines are kept, so a dropped hit never hides
+/// a later one; `call` is one session-manager call.
 async fn search<C, F>(
     bank: &str,
     query: &str,
     limit: usize,
     own_session: Option<&str>,
+    store: &Store,
     call: C,
 ) -> Result<(&'static str, Vec<ConversationLine>), MemoryError>
 where
@@ -154,10 +161,20 @@ where
     F: Future<Output = Result<Value, Error>>,
 {
     let unavailable = Ok((UNAVAILABLE, Vec::new()));
+    // Sessions keep a deleted bank's stamp: a bank created again under its
+    // name must not read them, so an unknown cut searches nothing.
+    let cutoff = match store.deleted_at(bank) {
+        Ok(cutoff) => cutoff,
+        Err(e) => {
+            tracing::warn!(bank, error = %e, "unreadable .trash: conversations not searched");
+            return unavailable;
+        }
+    };
     let reply = call(
         "session::search",
         json!({
-            "query": query, "limit": HITS, "kinds": ["user"], "roots": true,
+            "query": query, "limit": if cutoff.is_some() { CUTOFF_HITS } else { HITS },
+            "kinds": ["user"], "roots": true,
             "origin": { "memory_bank": bank },
         }),
     )
@@ -169,7 +186,7 @@ where
         }
         Err(_) => return unavailable,
     };
-    let Some(hits) = proven(&reply, bank) else {
+    let Some(hits) = proven(&reply, bank, cutoff) else {
         return unavailable;
     };
     let hits = hits
@@ -182,7 +199,7 @@ where
                 "session_id": session_id, "entry_id": entry_id, "include_image_data": false,
             });
             match call("session::get-message", payload).await {
-                Ok(reply) => Ok(line(&reply, bank, query, session_id, entry_id)),
+                Ok(reply) => Ok(line(&reply, bank, query, cutoff, session_id, entry_id)),
                 Err(e)
                     if session_code(&e, "session/not_found")
                         || session_code(&e, "session/entry_not_found") =>
@@ -212,14 +229,19 @@ where
 }
 
 /// The `(session_id, entry_id)` of each hit the server proved is `bank`'s,
-/// in search order. `None` when the reply proves nothing: it is malformed,
-/// or a hit has no `snippet.origin`, as from a session-manager too old to
-/// filter, which searched every bank.
-fn proven(reply: &Value, bank: &str) -> Option<Vec<(String, String)>> {
+/// in search order, but for a session last updated at or before `cutoff`.
+/// `None` when the reply proves nothing: it is malformed, or a hit has no
+/// `snippet.origin`, as from a session-manager too old to filter, which
+/// searched every bank.
+fn proven(reply: &Value, bank: &str, cutoff: Option<u64>) -> Option<Vec<(String, String)>> {
     let mut kept = Vec::new();
     for hit in reply.get("results")?.as_array()? {
         let origin = hit.pointer("/snippet/origin").filter(|o| !o.is_null())?;
         if origin.get("memory_bank").and_then(Value::as_str) != Some(bank) {
+            continue;
+        }
+        let updated_at = hit.get("updated_at").and_then(Value::as_u64);
+        if cutoff.is_some_and(|cutoff| updated_at.is_some_and(|at| at <= cutoff)) {
             continue;
         }
         let session_id = hit.get("session_id").and_then(Value::as_str);
@@ -233,16 +255,22 @@ fn proven(reply: &Value, bank: &str) -> Option<Vec<(String, String)>> {
 
 /// A `session::get-message` reply as a line; `None` for no entry, a notice
 /// (a user-role entry the harness or a bot wrote), an injected `<memory …>`
-/// block, an empty message, any other role, or an assistant entry another
-/// bank's turn wrote.
+/// block, an empty message, any other role, an assistant entry another
+/// bank's turn wrote, or, with a `cutoff`, an entry session-manager stored
+/// at or before it (its own `timestamp`, not the sender's message one).
 fn line(
     reply: &Value,
     bank: &str,
     query: &str,
+    cutoff: Option<u64>,
     session_id: String,
     entry_id: String,
 ) -> Option<ConversationLine> {
     let entry = reply.get("entry")?;
+    let written = entry.get("timestamp").and_then(Value::as_u64);
+    if cutoff.is_some_and(|cutoff| written.is_none_or(|at| at <= cutoff)) {
+        return None;
+    }
     let item =
         json!({"entry_id": entry["id"], "message": entry["message"], "origin": entry["origin"]});
     let (_, role, text, _) = parse_entry(&item)?;
@@ -388,7 +416,9 @@ mod tests {
         limit: usize,
         own: Option<&str>,
     ) -> Result<(&'static str, Vec<ConversationLine>), MemoryError> {
-        search("blog", "ferry harbor", limit, own, |id, payload| {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        search("blog", "ferry harbor", limit, own, &store, |id, payload| {
             fake.call(id, payload)
         })
         .await
@@ -618,6 +648,67 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_bank_deleted_and_created_again_finds_only_what_followed_the_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        store.ensure_bank("blog", None).await.unwrap();
+        store.trash_bank("blog", "main").await.unwrap();
+        store.ensure_bank("blog", None).await.unwrap();
+        let cut = store.deleted_at("blog").unwrap().unwrap();
+        // (entry, the session's `updated_at`, the entry's stored `timestamp`)
+        let sessions = [
+            ("e-old", Some(cut), Some(cut - 1)),
+            ("e-before", Some(cut + 5), Some(cut)),
+            ("e-zero", Some(cut + 5), Some(0)),
+            ("e-bare", None, None),
+            ("e-after", Some(cut + 9), Some(cut + 1)),
+        ];
+        let fake = || {
+            let mut hits = Vec::new();
+            let mut replies = Vec::new();
+            for (id, updated_at, written) in sessions {
+                let mut found = hit(&format!("s-{id}"), id, proof("blog"));
+                if let Some(at) = updated_at {
+                    found["updated_at"] = json!(at);
+                }
+                hits.push(found);
+                let mut said = entry(id, "user", &format!("ferry harbor {id}"), None);
+                said["entry"]["timestamp"] = json!(written);
+                // The sender's stamp, late-dated: never the cut's clock.
+                said["entry"]["message"]["timestamp"] = json!(cut + 50);
+                replies.push((id, said));
+            }
+            Fake::new(hits, &replies)
+        };
+        let after = fake();
+        let (retrieval, lines) = search("blog", "ferry harbor", 10, None, &store, |id, p| {
+            after.call(id, p)
+        })
+        .await
+        .unwrap();
+        assert_eq!(retrieval, SEARCHED);
+        assert_eq!(texts(&lines), ["ferry harbor e-after"]);
+        assert_eq!(after.reads(), ["e-before", "e-zero", "e-bare", "e-after"]);
+        assert_eq!(after.calls.lock().unwrap()[0].1["limit"], CUTOFF_HITS);
+        // Never deleted: every line, one without a timestamp too, from 20 hits.
+        let never = fake();
+        let (_, lines) = run(&never, 10, None).await.unwrap();
+        assert_eq!(lines.len(), sessions.len());
+        assert_eq!(never.calls.lock().unwrap()[0].1["limit"], HITS);
+        // An unreadable `.trash` leaves the cut unknown: nothing is searched.
+        let blocked = tempfile::tempdir().unwrap();
+        let store = Store::open(blocked.path().to_path_buf()).unwrap();
+        std::fs::write(blocked.path().join(".trash"), "").unwrap();
+        let unknown = fake();
+        let found = search("blog", "ferry harbor", 10, None, &store, |id, p| {
+            unknown.call(id, p)
+        })
+        .await;
+        assert_eq!(found.unwrap(), (UNAVAILABLE, vec![]));
+        assert!(unknown.calls.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn a_token_across_the_window_edge_leaves_no_fragment() {
         let body = "Zq7".repeat(12);
@@ -627,6 +718,7 @@ mod tests {
             &entry("e1", "user", &text, None),
             "blog",
             "ferry",
+            None,
             "s1".into(),
             "e1".into(),
         )
@@ -676,6 +768,7 @@ mod tests {
             &entry("e1", "user", &text, None),
             "blog",
             &format!("token ghp_{body}"),
+            None,
             "s1".into(),
             "e1".into(),
         )
