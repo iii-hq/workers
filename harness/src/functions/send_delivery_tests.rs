@@ -65,6 +65,7 @@ impl Data {
             "session::ensure" => {
                 Ok(json!({"created":false,"meta":{"session_id":session,"metadata":{}}}))
             }
+            "session::create" => Ok(json!({"session_id":"created-child"})),
             "session::set-meta" | "session::set-status" => Ok(json!({})),
             "session::messages" => {
                 Ok(json!({"messages":self.messages.get(session).cloned().unwrap_or_default()}))
@@ -1109,5 +1110,341 @@ async fn session_deleted_purges_asks_and_queued_answers() {
             .await
             .unwrap()
             .is_none()
+    );
+}
+
+// ── MOT-6023: a workflow run's shared budget ledger ──
+
+const LEDGER_SCOPE: &str = "harness_budget_ledger";
+
+fn invocation_from(worker: &str) -> iii_sdk::InvocationCtx {
+    iii_sdk::InvocationCtx {
+        function_id: "harness::send".into(),
+        invocation_id: "inv".into(),
+        caller: Some(iii_sdk::Caller {
+            worker_name: Some(worker.into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    }
+}
+
+fn ledger_send(session: &str, ledger: Value) -> SendRequest {
+    serde_json::from_value(json!({
+        "session_id": session,
+        "message": "run the node",
+        "model": "m",
+        "options": {"budget_ledger": ledger},
+    }))
+    .unwrap()
+}
+
+fn tokens_ledger(id: &str, tokens: u64) -> crate::types::turn::BudgetLedger {
+    crate::types::turn::BudgetLedger {
+        id: id.into(),
+        max_total_tokens: Some(tokens),
+        max_cost_usd: None,
+    }
+}
+
+/// A root turn record whose options `prepare_root` froze for a new session.
+async fn ledger_turn(
+    stack: &Stack,
+    session: &str,
+    own_tokens: Option<u64>,
+    ledger: &crate::types::turn::BudgetLedger,
+) -> TurnRecord {
+    let mut record = crate::types::turn::tests::record();
+    record.session_id = session.into();
+    record.options.max_total_tokens = own_tokens;
+    crate::budget::prepare_root(
+        &stack.deps,
+        session,
+        &mut record.options,
+        None,
+        Some(ledger),
+    )
+    .await
+    .unwrap();
+    record
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_workflow_worker_may_join_a_budget_ledger() {
+    let stack = Stack::new().await;
+    let ledger = json!({"id": "wf:r1", "max_total_tokens": 100});
+    let error = handle(&stack.deps, ledger_send("node-a", ledger.clone()))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        error,
+        "harness/invalid_request: options.budget_ledger is reserved for the workflow worker (caller: unknown)"
+    );
+    // An agent's send is dispatched by the harness itself.
+    let error = iii_sdk::scope(
+        invocation_from("harness"),
+        handle(&stack.deps, ledger_send("node-a", ledger)),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("(caller: harness)"), "{error}");
+    let data = stack.data.lock().unwrap();
+    assert!(data.get(LEDGER_SCOPE, "wf:r1").is_null());
+    assert!(!data.messages.contains_key("node-a"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workflow_sends_share_one_ledger_frozen_at_its_first_join() {
+    let stack = Stack::new().await;
+    stack.reset("plain", TurnStatus::Completed).await;
+    let ledger = json!({"id": "wf:r1", "max_total_tokens": 100});
+    let (other_limits, moved, added) = iii_sdk::scope(invocation_from("workflow"), async {
+        handle(&stack.deps, ledger_send("node-a", ledger.clone()))
+            .await
+            .unwrap();
+        handle(&stack.deps, ledger_send("node-b", ledger.clone()))
+            .await
+            .unwrap();
+        let other_limits = handle(
+            &stack.deps,
+            ledger_send("node-c", json!({"id": "wf:r1", "max_total_tokens": 200})),
+        )
+        .await
+        .unwrap_err();
+        let moved = handle(
+            &stack.deps,
+            ledger_send("node-a", json!({"id": "wf:r2", "max_total_tokens": 100})),
+        )
+        .await
+        .unwrap_err();
+        let added = handle(&stack.deps, ledger_send("plain", ledger.clone()))
+            .await
+            .unwrap_err();
+        (other_limits, moved, added)
+    })
+    .await;
+    assert!(
+        other_limits
+            .to_string()
+            .contains("budget ledger wf:r1 already exists with other limits"),
+        "{other_limits}"
+    );
+    for error in [moved, added] {
+        assert!(
+            error
+                .to_string()
+                .contains("a session's budget ledger is fixed by its first send"),
+            "{error}"
+        );
+    }
+    let row = stack.data.lock().unwrap().get(LEDGER_SCOPE, "wf:r1");
+    assert_eq!(row["max_total_tokens"], 100);
+    assert_eq!(row["used_tokens"], 0);
+    assert!(
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .get(LEDGER_SCOPE, "wf:r2")
+            .is_null()
+    );
+    for session in ["node-a", "node-b"] {
+        let turn = crate::state::get_turn(&stack.deps.iii, session, 1000)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            turn.options.budget_ledger,
+            Some(tokens_ledger("wf:r1", 100))
+        );
+        // The run ledger is not a per-session budget.
+        assert!(turn.options.budget_root_session_id.is_none());
+    }
+
+    // A repeat of the same ledger, or none, keeps the session's.
+    let previous = crate::state::get_turn(&stack.deps.iii, "node-a", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    for repeat in [Some(tokens_ledger("wf:r1", 100)), None] {
+        let mut options = crate::types::turn::tests::record().options;
+        crate::budget::prepare_root(
+            &stack.deps,
+            "node-a",
+            &mut options,
+            Some(&previous),
+            repeat.as_ref(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(options.budget_ledger, Some(tokens_ledger("wf:r1", 100)));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_without_a_ledger_is_unchanged_for_any_caller() {
+    let stack = Stack::new().await;
+    let plain = || {
+        serde_json::from_value::<SendRequest>(
+            json!({"session_id": "solo", "message": "hi", "model": "m"}),
+        )
+        .unwrap()
+    };
+    handle(&stack.deps, plain()).await.unwrap();
+    let turn = crate::state::get_turn(&stack.deps.iii, "solo", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(turn.options.budget_ledger.is_none());
+    let data = stack.data.lock().unwrap();
+    assert!(
+        !data
+            .calls
+            .iter()
+            .any(|(_, payload)| payload["scope"] == LEDGER_SCOPE)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sessions_on_one_ledger_share_its_cap_and_both_budgets_must_hold() {
+    use crate::budget::{BudgetRejection, ReserveOutcome, reconcile, release, reserve};
+    let stack = Stack::new().await;
+    let ledger = tokens_ledger("wf:r1", 100);
+    let a = ledger_turn(&stack, "a", None, &ledger).await;
+    let b = ledger_turn(&stack, "b", None, &ledger).await;
+    let report = || async {
+        crate::budget::report(&stack.deps, "wf:r1")
+            .await
+            .unwrap()
+            .unwrap()
+            .tokens
+    };
+
+    let ReserveOutcome::Reserved(first) = reserve(&stack.deps, &a, 50, 10).await.unwrap() else {
+        panic!("the first send has room");
+    };
+    assert!(matches!(
+        reserve(&stack.deps, &b, 50, 10).await.unwrap(),
+        ReserveOutcome::Rejected(BudgetRejection::Exceeded(_))
+    ));
+    let usage = crate::types::event::Usage {
+        input: Some(20),
+        output: Some(5),
+        ..Default::default()
+    };
+    reconcile(&stack.deps, &first, Some(&usage)).await.unwrap();
+    let ReserveOutcome::Reserved(second) = reserve(&stack.deps, &b, 50, 10).await.unwrap() else {
+        panic!("reconciling gives the room back");
+    };
+    let tokens = report().await;
+    assert_eq!(
+        (tokens.total, tokens.used, tokens.reserved, tokens.remaining),
+        (Some(100), 25, 60, Some(15))
+    );
+    release(&stack.deps, &second).await.unwrap();
+
+    // Its own 30-token cap refuses first: the run ledger is never charged.
+    let capped = ledger_turn(&stack, "capped", Some(30), &ledger).await;
+    assert!(matches!(
+        reserve(&stack.deps, &capped, 30, 10).await.unwrap(),
+        ReserveOutcome::Rejected(BudgetRejection::Exceeded(_))
+    ));
+    assert_eq!(report().await.reserved, 0);
+    // Its own cap has room, the run ledger (75 left) does not: what the own
+    // ledger reserved is given back.
+    let roomy = ledger_turn(&stack, "roomy", Some(1_000), &ledger).await;
+    assert!(matches!(
+        reserve(&stack.deps, &roomy, 70, 10).await.unwrap(),
+        ReserveOutcome::Rejected(BudgetRejection::Exceeded(_))
+    ));
+    let own = stack.data.lock().unwrap().get("harness_budget", "roomy");
+    assert_eq!(
+        (own["reserved_tokens"].as_u64(), own["used_tokens"].as_u64()),
+        (Some(0), Some(0))
+    );
+    assert_eq!(report().await.reserved, 0);
+
+    // A collected run's ledger refuses every later generation.
+    assert!(
+        crate::budget::delete_ledger(&stack.deps, "wf:r1")
+            .await
+            .unwrap()
+    );
+    let ReserveOutcome::Rejected(BudgetRejection::Unavailable(reason)) =
+        reserve(&stack.deps, &a, 1, 1).await.unwrap()
+    else {
+        panic!("a deleted ledger is unavailable");
+    };
+    assert!(
+        reason.contains("budget ledger wf:r1 no longer exists"),
+        "{reason}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn budget_get_reads_a_ledger_and_only_the_workflow_worker_deletes_it() {
+    use super::super::budget::{BudgetLedgerRequest, delete, get};
+    let stack = Stack::new().await;
+    let request = || BudgetLedgerRequest { id: "wf:r1".into() };
+    assert_eq!(get(&stack.deps, request()).await.unwrap(), None);
+    ledger_turn(&stack, "a", None, &tokens_ledger("wf:r1", 100)).await;
+    let read = serde_json::to_value(get(&stack.deps, request()).await.unwrap()).unwrap();
+    assert_eq!(
+        read,
+        json!({
+            "id": "wf:r1",
+            "tokens": {"total": 100, "used": 0, "reserved": 0, "remaining": 100},
+            "cost_usd": {"total": null, "used": 0.0, "reserved": 0.0, "remaining": null},
+        })
+    );
+
+    let refused = delete(&stack.deps, request())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("harness::budget::delete is reserved for the workflow worker"),
+        "{refused}"
+    );
+    assert!(get(&stack.deps, request()).await.unwrap().is_some());
+    let (first, again) = iii_sdk::scope(invocation_from("workflow"), async {
+        (
+            delete(&stack.deps, request()).await.unwrap().deleted,
+            delete(&stack.deps, request()).await.unwrap().deleted,
+        )
+    })
+    .await;
+    assert!(first && !again);
+    assert_eq!(get(&stack.deps, request()).await.unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spawned_child_charges_its_parents_run_ledger() {
+    let stack = Stack::new().await;
+    let parent = ledger_turn(&stack, "parent", None, &tokens_ledger("wf:r1", 100)).await;
+    crate::state::put_turn(&stack.deps.iii, &parent, 1000)
+        .await
+        .unwrap();
+    let child = crate::subagent::spawn_from_turn(
+        &stack.deps,
+        &parent,
+        "call-1",
+        &json!({"task": "check it", "model": "m"}),
+    )
+    .await
+    .unwrap();
+    let seeded = crate::state::get_turn(&stack.deps.iii, &child.session_id, 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        seeded.options.budget_ledger,
+        Some(tokens_ledger("wf:r1", 100))
     );
 }

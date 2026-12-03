@@ -610,6 +610,46 @@ the Observe v2 gate (the `Observed` envelope of `session::on-deleted`) and an
 older one (the bare `{ session_id }`) read. Unconfirmed work fails
 closed with data retained. See [recovery, safety boundaries and tests](architecture/session-tree-deletion.md).
 
+## Run budget ledgers (workflow runs)
+
+`options.max_total_tokens` and `options.max_cost_usd` on `harness::send` cap
+one root session and the sub-agents it spawns. A workflow run spans many root
+sessions, so the workflow worker joins every node session to one shared
+**run ledger** instead:
+
+```json
+"options": { "budget_ledger": { "id": "wf:r_abc", "max_total_tokens": 200000, "max_cost_usd": 1.5 } }
+```
+
+- Only the workflow worker may pass it: the harness reads the engine-stamped
+  caller of the invocation (worker name `workflow`, not an observer
+  activation). Any other caller, including an agent's own `harness::send`, is
+  refused with `harness/invalid_request: options.budget_ledger is reserved for
+  the workflow worker (caller: <name>)`.
+- `id` is opaque, 1 to 128 characters. At least one limit is required; the
+  limit rules are those of `max_total_tokens` and `max_cost_usd`.
+- The first send that names an id creates the ledger with its limits; a later
+  send naming the same id with other limits is refused. A session's ledger is
+  fixed by its first send: later sends omit it (or repeat it) and inherit it,
+  and a sub-agent charges its parent's. A side chat does not.
+- Each generation reserves its worst case on the session's own budget (if
+  any) and on the run ledger; both must have room. A refused generation fails
+  the turn as any budget does: `harness::status` reports `status: "failed"`,
+  `failure.code: "harness.budget_exceeded"` and a `result_error` naming the
+  limit. A deleted ledger fails it with `harness.budget_unavailable`.
+
+`harness::budget::get { id }` returns `{ id, tokens: { total, used, reserved,
+remaining }, cost_usd: { … } }` (USD; `total` and `remaining` are null for a
+dimension without a cap), or `null` when the ledger does not exist. Any caller
+may read it. `harness::budget::delete { id }` returns `{ deleted }`; only the
+workflow worker may call it, since deleting a ledger resets its meter.
+
+Risks: every generation reserves its context plus the model's maximum output,
+so parallel sessions can fill a ledger with reservations while `used` is
+still low, and the run stops as exceeded. A failed provider call charges its
+full reservation. A deployment whose workflow worker runs under another name
+than `workflow` cannot join ledgers.
+
 ## Compacting a conversation (`/compact`)
 
 `/compact` is a command, not a prompt. Sent through `harness::send` by any

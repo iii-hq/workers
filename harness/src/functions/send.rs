@@ -94,6 +94,12 @@ pub struct SendOptions {
     /// Every model used by the tree must advertise catalog pricing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cost_usd: Option<f64>,
+    /// Reserved for the workflow worker: join this session tree to a run's
+    /// shared budget ledger, created by its first join with these limits.
+    /// Any other caller is refused. Fixed by the session's first send; a
+    /// later send omits it and inherits it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_ledger: Option<crate::types::turn::BudgetLedger>,
     /// Omitting both reasoning fields on an existing session inherits the
     /// prior turn's; naming either resolves fresh (`provider_options: {}`
     /// resets to the provider default).
@@ -459,6 +465,18 @@ async fn start_with_delivery_lock(
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
 ) -> Result<StartOutcome, HarnessError> {
+    // Only the workflow worker's own direct send joins a run ledger: an
+    // agent's send is dispatched by the harness, so it cannot escape its cap.
+    if req
+        .options
+        .as_ref()
+        .is_some_and(|options| options.budget_ledger.is_some())
+    {
+        crate::budget::require_ledger_caller(
+            "options.budget_ledger",
+            channel == DeliveryChannel::Direct,
+        )?;
+    }
     if let Some(id) = req.session_id.as_deref() {
         super::delete_session_tree::ensure_live(deps, id).await?;
     }
@@ -781,7 +799,14 @@ async fn start_with_delivery_lock(
     };
     tag_failed_send_with_session(
         &session_id,
-        crate::budget::prepare_root(deps, &session_id, &mut options, prev.as_ref()).await,
+        crate::budget::prepare_root(
+            deps,
+            &session_id,
+            &mut options,
+            prev.as_ref(),
+            req.options.as_ref().and_then(|o| o.budget_ledger.as_ref()),
+        )
+        .await,
     )?;
 
     drop(topology);
@@ -1600,6 +1625,8 @@ fn build_options(
         max_total_tokens: opts.max_total_tokens,
         max_cost_usd: opts.max_cost_usd,
         budget_root_session_id: None,
+        // Set by `budget::prepare_root`, after the caller check.
+        budget_ledger: None,
         thinking_level,
         provider_options,
         output: opts.output.unwrap_or_default(),
@@ -1651,7 +1678,7 @@ pub(crate) async fn next_turn_options(
     options.response_language = prev.options.response_language.clone();
     options.composer_args = prev.options.composer_args.clone();
     options.output = prev.options.output.clone();
-    crate::budget::prepare_root(deps, &prev.session_id, &mut options, Some(prev)).await?;
+    crate::budget::prepare_root(deps, &prev.session_id, &mut options, Some(prev), None).await?;
     if let Some(provider_options) = options.provider_options.as_mut() {
         crate::accounts::strip_account_option(provider_options);
     }
@@ -2995,6 +3022,7 @@ mod tests {
             max_total_tokens: None,
             max_cost_usd: None,
             budget_root_session_id: None,
+            budget_ledger: None,
             thinking_level: None,
             provider_options: None,
             output: OutputContract::Text,
