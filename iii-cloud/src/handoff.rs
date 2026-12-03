@@ -101,9 +101,11 @@ pub(crate) fn is_call(block: &Value) -> bool {
     block.get("type").and_then(Value::as_str) == Some("function_call")
 }
 
+/// The message's words: its `text` blocks only (a `thinking` block has a `text` too, and is never what it said).
 pub(crate) fn first_text(message: &Value) -> String {
     blocks(message)
         .iter()
+        .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
         .filter_map(|b| b.get("text").and_then(Value::as_str))
         .collect::<Vec<_>>()
         .join(" ")

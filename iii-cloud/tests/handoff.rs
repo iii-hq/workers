@@ -4365,10 +4365,12 @@ async fn the_feed_is_the_newest_chat_lines_with_secrets_redacted_and_the_open_ch
     *w.tail.lock().unwrap() = Some(vec![
         json!({"entry_id": "u1", "message": {"role": "user", "content": [{"type": "text", "text": format!("{}\nFix it.\nDetails: iii-cloud::handoff::brief · skill iii://iii-cloud", created.marker)}], "timestamp": now}}),
         json!({"entry_id": "a1", "message": {"role": "assistant", "content": [
+            {"type": "thinking", "text": "PRIVATEREASONING about the key", "signature": "x"},
             {"type": "text", "text": "Will do, with the key hunter2hunter2."},
             {"type": "function_call", "id": "c1", "function_id": "shell::fs::write", "arguments": {"description": "edited api/worker-compose-prod.yaml +3 -3", "path": "api/worker-compose-prod.yaml"}}
         ], "timestamp": now}}),
         json!({"entry_id": "r1", "message": {"role": "function_result", "content": [{"type": "text", "text": "BODYTEXT"}], "timestamp": now}}),
+        json!({"entry_id": "n1", "origin": {"binding": "sub_1", "notification": true}, "message": {"role": "user", "content": [{"type": "text", "text": "[notification] {\"kind\":\"deploy\"}"}], "timestamp": now}}),
     ]);
     h.fake.on("harness::ask::list", |_| {
         Ok(json!({"entries": [
@@ -4379,6 +4381,10 @@ async fn the_feed_is_the_newest_chat_lines_with_secrets_redacted_and_the_open_ch
     });
     let out = feed(&h.ctx, AgentFeedRequest {}).await.unwrap();
     assert_eq!(out.session_id.as_deref(), Some("s-ours"));
+    // Only what was said: never the model's thinking, never a notification the harness put in the chat.
+    let all: String = out.lines.iter().map(|l| l.text.as_str()).collect();
+    assert!(!all.contains("PRIVATEREASONING"), "{all}");
+    assert!(!all.contains("[notification]"), "{all}");
     let lines: Vec<(&str, FeedRole, &str)> = out
         .lines
         .iter()

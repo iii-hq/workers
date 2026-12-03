@@ -451,3 +451,14 @@
   outline: 2px solid var(--ring, currentColor);
   outline-offset: 2px;
 }
+
+/* The agent's markdown keeps the line's size: no block margins, code in the page's mono. */
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-say > * > :first-child {
+  margin-top: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-say > * > :last-child {
+  margin-bottom: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-mini-say p {
+  margin: 0;
+}

@@ -132,6 +132,19 @@ describe('the agent at work', () => {
     })
   })
 
+  it("renders the agent's markdown with the console's renderer, not as text with asterisks", async () => {
+    await mount(
+      withAgent('working'),
+      place,
+      answers(feedOf({ lines: [{ id: 'a1', role: 'agent', text: 'Deploy **#76** to `test` failed.' }] })),
+    )
+    await settle()
+    // The console's Markdown renders it (stubbed here as <pre data-markdown>); the person's lines stay text.
+    const say = el.querySelector('.iii-cloud-mini-say[data-from=agent]')
+    expect(say?.querySelector('[data-markdown]')?.textContent).toBe('Deploy **#76** to `test` failed.')
+    expect(el.querySelector('.iii-cloud-mini-say[data-from=person] [data-markdown]')).toBeNull()
+  })
+
   it("is off while it sends, and says the worker's refusal in plain words", async () => {
     let finish: (v: unknown) => void = () => undefined
     const h = await mount(

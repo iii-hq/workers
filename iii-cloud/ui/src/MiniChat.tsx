@@ -4,7 +4,7 @@
 // question with the choices as buttons; when it is done, what it made and the next action. What it says of the agent
 // comes from agentView (the same words as the bars); the lines and the questions come from `iii-cloud::agent::feed`.
 import type { Host } from '@iii-dev/console-ui'
-import { Button, Checkbox, IconButton, ShadcnTextarea } from '@iii-dev/console-ui'
+import { Button, Checkbox, IconButton, Markdown, ShadcnTextarea } from '@iii-dev/console-ui'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
 import {
   ArrowUp,
@@ -522,7 +522,8 @@ function Lines({ lines, onFile }: { lines: FeedLine[]; onFile?: (path: string) =
           </div>
         ) : (
           <div key={l.id} className="iii-cloud-mini-say" data-from={l.role}>
-            {l.text}
+            {/* The agent writes markdown (**#76**, `test`): the console's renderer, as in its chat. */}
+            {l.role === 'agent' ? <Markdown>{l.text}</Markdown> : l.text}
           </div>
         ),
       )}
