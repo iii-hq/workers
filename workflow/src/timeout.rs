@@ -61,18 +61,21 @@ pub fn timeout_action(
 /// Track an approval-gate hold on a Running node's attempt: `held_from` is the
 /// earliest held call's `pending_at`, `None` when none is held or the holds could
 /// not be read. A hold that ends adds its length to `held_ms`. Pure.
-// shortcut: a failed read ends the hold, and the same hold seen again counts the
-// time before that read twice (more time, never less); keep the end time if it matters.
 pub fn track_hold(cp: &mut NodeCheckpoint, held_from: Option<i64>, now: i64) {
     match held_from.filter(|_| cp.state == NodeState::Running) {
-        // Not before the attempt's send nor after now; max/min, as clamp panics on skew.
+        // Not before the attempt's send, nor before time already credited (a hold
+        // seen again after a failed read), nor after now; max/min, as clamp panics on skew.
         Some(at) => {
-            cp.held_since
-                .get_or_insert(at.max(cp.pending_at.unwrap_or(now)).min(now));
+            let floor = cp
+                .pending_at
+                .unwrap_or(now)
+                .max(cp.held_credited_at.unwrap_or(i64::MIN));
+            cp.held_since.get_or_insert(at.max(floor).min(now));
         }
         None => {
             if let Some(since) = cp.held_since.take() {
                 cp.held_ms += now.saturating_sub(since).max(0) as u64;
+                cp.held_credited_at = Some(now);
             }
         }
     }
@@ -88,8 +91,8 @@ pub fn sweep_action(
     now: i64,
 ) -> TimeoutAction {
     let held_from = holds
-        .and_then(|h| h.get(cp.session_id.as_deref()?))
-        .and_then(|calls| calls.iter().map(|p| p.pending_at).min());
+        .zip(cp.session_id.as_deref())
+        .and_then(|(h, sid)| crate::holds::earliest(h, sid));
     track_hold(cp, held_from, now);
     timeout_action(cp, timeout_ms, max_retries, now)
 }
@@ -100,6 +103,15 @@ pub fn sweep_action(
 pub fn mark_refire(cp: &mut NodeCheckpoint, attempt: u32) {
     cp.state = NodeState::Pending;
     cp.retries = attempt;
+}
+
+/// Undo `mark_refire` when the tick finds a call of the old session held since
+/// the sweep's read (`held_from`, its `pending_at`): the node stays Running on
+/// that attempt and the hold is tracked as the sweep would track it. Pure.
+pub fn keep_held(cp: &mut NodeCheckpoint, held_from: i64, now: i64) {
+    cp.state = NodeState::Running;
+    cp.retries = cp.retries.saturating_sub(1);
+    track_hold(cp, Some(held_from), now);
 }
 
 /// A send the harness refused outright; retrying cannot help. Matched with
@@ -362,6 +374,58 @@ mod tests {
         assert_eq!(cp.held_since, Some(5_000));
         track_hold(&mut cp, None, 4_000);
         assert_eq!(cp.held_ms, 0);
+    }
+
+    #[test]
+    fn a_hold_seen_again_after_a_failed_read_is_not_credited_twice() {
+        let mut cp = running_at(0, 0);
+        track_hold(&mut cp, Some(600), 1_000);
+        // The read fails at 2000: the hold ends there and 1400 ms are credited.
+        track_hold(&mut cp, None, 2_000);
+        assert_eq!((cp.held_ms, cp.held_credited_at), (1_400, Some(2_000)));
+        // Seen again at 3000: it counts from 2000, not from its start at 600.
+        track_hold(&mut cp, Some(600), 3_000);
+        assert_eq!(cp.held_since, Some(2_000));
+        track_hold(&mut cp, None, 4_000);
+        assert_eq!(cp.held_ms, 3_400);
+        assert_eq!(
+            timeout_action(&cp, 1_000, 1, 4_399),
+            TimeoutAction::StillWaiting
+        );
+        assert_eq!(
+            timeout_action(&cp, 1_000, 1, 4_400),
+            TimeoutAction::Refire { attempt: 1 }
+        );
+        // A later hold still counts from its own start.
+        track_hold(&mut cp, Some(5_000), 6_000);
+        assert_eq!(cp.held_since, Some(5_000));
+    }
+
+    #[test]
+    fn a_refire_whose_old_session_is_held_stays_on_its_attempt() {
+        // The sweep's read saw no hold, so the node timed out and was marked for refire.
+        let mut cp = running_at(0, 0);
+        assert_eq!(
+            sweep_action(&mut cp, Some(&Default::default()), 1_000, 1, 10_000),
+            TimeoutAction::Refire { attempt: 1 }
+        );
+        mark_refire(&mut cp, 1);
+        // The tick finds a call held at 10_500: back to the old attempt, held.
+        keep_held(&mut cp, 10_500, 10_600);
+        assert_eq!(
+            (cp.state, cp.retries, cp.held_since),
+            (NodeState::Running, 0, Some(10_500))
+        );
+        assert_eq!(cp.session_id.as_deref(), Some("s"));
+        // The next sweep sees the hold: it waits; once released, the deadline moved.
+        let held = crate::holds::index(&[serde_json::json!({
+            "session_id": "s", "function_call_id": "c", "function_id": "f", "pending_at": 10_500
+        })]);
+        assert_eq!(
+            sweep_action(&mut cp, Some(&held), 1_000, 1, 70_000),
+            TimeoutAction::StillWaiting
+        );
+        assert_eq!(cp.held_since, Some(10_500));
     }
 
     #[test]

@@ -856,6 +856,8 @@ fn next_step(record_step: u64, req_step: u64) -> u64 {
 /// `timeout::apply_send_failure`); after the first transient one the remaining
 /// nodes are marked without calling the harness, bounding time under the run lock.
 /// A node skipped that way fails out only on its own attempt (`timeout::defer_send`).
+/// A sweep refire whose old session has a call held by approval-gate is undone
+/// (`timeout::keep_held`): the old session is not stopped and nothing is sent.
 async fn fire_ready(
     deps: &Deps,
     def: &WorkflowDef,
@@ -871,13 +873,27 @@ async fn fire_ready(
     let mut probes = BTreeSet::new();
     let mut reserved = false;
     let mut replaced = Vec::new();
+    // Refires undone because a call of the old session is held.
+    let mut kept = BTreeSet::new();
     for uid in uids {
+        let prior = record.nodes.get(uid).cloned();
         match reserve(record, uid) {
             Reserve::Probe => {
                 probes.insert(uid.as_str());
             }
             Reserve::Fresh => reserved = true,
             Reserve::Replaces(old) => {
+                // A call held after the sweep's read: the stop would cancel it and the
+                // new attempt could repeat it. A failed read refires as before.
+                if let Some(mut cp) = prior
+                    && let Some(at) =
+                        crate::holds::held_from(&deps.iii, cfg.dispatch_timeout_ms, &old).await
+                {
+                    crate::timeout::keep_held(&mut cp, at, record.updated_at);
+                    record.nodes.insert(uid.clone(), cp);
+                    kept.insert(uid.as_str());
+                    continue;
+                }
                 super::harness_stop_session(deps, &old, cfg.dispatch_timeout_ms).await;
                 // The refired attempt ended with its stop.
                 replaced.push((uid.clone(), old, false));
@@ -895,7 +911,7 @@ async fn fire_ready(
 
     let mut transient: Option<String> = None;
     let mut expired = Vec::new();
-    for uid in uids {
+    for uid in uids.iter().filter(|uid| !kept.contains(uid.as_str())) {
         if let Some(err) = &transient {
             if let Some(cp) = record.nodes.get_mut(uid) {
                 crate::timeout::defer_send(cp, err, deps.now_ms());

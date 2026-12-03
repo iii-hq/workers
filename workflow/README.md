@@ -610,8 +610,9 @@ sub-agent of it, has a call held by
 [approval-gate](../approval-gate/README.md) for a person's decision.
 `pending_calls` lists those calls: `session_id` and `function_call_id` name the
 hold for `approval::resolve`, and `pending_at` is when it was held; arguments
-are not copied. Status reads them with one `approval::list-pending` call per
-request, only when a described node is running. Both keys are absent for any
+are not copied. Status reads them with one paginated `approval::list-pending`
+read per request (up to 20 calls of 500 rows), only when a described node is
+running. Both keys are absent for any
 other node, and for every node when approval-gate is not installed or the read
 fails. A sub-agent of a sub-agent is not matched.
 
@@ -685,7 +686,8 @@ only its own runs. The console's Workflow section calls it.
   includes harness queue wait and parked time. The sweep checks it once a
   minute.
 - **An approval hold pauses the timeout.** Each sweep pass that finds a
-  running node makes one `approval::list-pending` call. A node whose session,
+  running node makes one paginated `approval::list-pending` read (up to 20
+  calls of 500 rows). A node whose session,
   or a direct sub-agent of it, has a held call is not timed out, refired,
   failed or settled while the hold lasts; when the hold ends, the node gets the
   time it had left when the hold started, plus up to one sweep period, since
@@ -695,10 +697,16 @@ only its own runs. The console's Workflow section calls it.
   recorded the sub-agent session's `parent_session_id` (it reads it from
   session-manager when the call is held); a deeper sub-agent's hold, or one
   recorded without it, is not seen and its node times out as before. A hold
-  that starts during a pass is seen at the next one, and a pass reads at most
-  10,000 holds, the oldest first. approval-gate is optional: when the call is
-  missing or fails, timeouts work as without it, and a hold it already tracked
-  ends at that pass.
+  that starts after a pass's read is seen at the next pass, but a refire checks
+  first: before the tick stops the timed-out attempt, it reads that session's
+  holds again (filtered to the session and to its direct sub-agents), and a
+  node with a call held by then stays on its attempt as a held node. A node
+  out of retries fails without that check. A pass reads at most 10,000 holds,
+  the oldest first; a held call beyond the cap is not seen, so its node times
+  out as before: the refire check still finds it, but a node out of retries
+  fails. approval-gate is optional: when the call is missing or fails,
+  timeouts work as without it (a refire goes ahead), and a hold it already
+  tracked ends at that pass; seen again later, it counts from that pass.
 - **`retries` defaults to 1.** A node that times out is refired once unless it
   sets `retries: 0`, and a refire repeats the node's side effects.
 - **A transient retry waits 1 to 2 minutes.** The continue goes out with the

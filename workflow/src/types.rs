@@ -615,6 +615,10 @@ pub struct NodeCheckpoint {
     /// Ms of this attempt spent in holds that ended; added to its `timeout_ms`.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub held_ms: u64,
+    /// When `held_ms` last took a hold's time: a hold seen again after a failed
+    /// read counts from here, not from its start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_credited_at: Option<i64>,
 }
 
 fn is_zero(n: &u32) -> bool {

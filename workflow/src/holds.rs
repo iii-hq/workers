@@ -54,7 +54,28 @@ pub fn index(rows: &[Value]) -> Holds {
 /// Every pending hold, or `None` when `approval::list-pending` fails (not
 /// registered, refused, timed out, or an unexpected reply).
 pub async fn fetch(iii: &IIIClient, timeout_ms: u64) -> Option<Holds> {
-    read_pages(|payload| {
+    Some(index(&read(iii, timeout_ms, json!({})).await?))
+}
+
+/// The earliest `pending_at` of a call held on `session_id` or a direct
+/// sub-agent of it, read filtered to that session; `None` when none is held or
+/// a read fails.
+pub async fn held_from(iii: &IIIClient, timeout_ms: u64, session_id: &str) -> Option<i64> {
+    // Two reads: list-pending's filters are ANDed, and a sub-agent's hold is
+    // found by its `parent_session_id`.
+    let mut rows = read(iii, timeout_ms, json!({ "session_id": session_id })).await?;
+    let parent = json!({ "metadata": { "parent_session_id": session_id } });
+    rows.extend(read(iii, timeout_ms, parent).await?);
+    earliest(&index(&rows), session_id)
+}
+
+/// The earliest `pending_at` of the calls `holds` files under `session_id`. Pure.
+pub fn earliest(holds: &Holds, session_id: &str) -> Option<i64> {
+    holds.get(session_id)?.iter().map(|p| p.pending_at).min()
+}
+
+async fn read(iii: &IIIClient, timeout_ms: u64, filter: Value) -> Option<Vec<Value>> {
+    read_pages(filter, |payload| {
         iii.call(iii_sdk::CallRequest {
             function_id: LIST_PENDING_FN.into(),
             payload,
@@ -65,9 +86,10 @@ pub async fn fetch(iii: &IIIClient, timeout_ms: u64) -> Option<Holds> {
     .await
 }
 
-/// Follows `next_cursor` for at most [`MAX_PAGES`] pages; past the cap, the
-/// newest holds are not seen.
-async fn read_pages<F, Fut, E>(call: F) -> Option<Holds>
+/// The rows matching `filter` (an object of list-pending's filters), following
+/// `next_cursor` for at most [`MAX_PAGES`] pages; past the cap, the newest
+/// holds are not seen.
+async fn read_pages<F, Fut, E>(filter: Value, call: F) -> Option<Vec<Value>>
 where
     F: Fn(Value) -> Fut,
     Fut: Future<Output = Result<Value, E>>,
@@ -76,7 +98,8 @@ where
     let mut rows = Vec::new();
     let mut cursor: Option<String> = None;
     for _ in 0..MAX_PAGES {
-        let mut payload = json!({ "limit": PAGE_LIMIT });
+        let mut payload = filter.clone();
+        payload["limit"] = json!(PAGE_LIMIT);
         if let Some(cursor) = &cursor {
             payload["cursor"] = json!(cursor);
         }
@@ -97,7 +120,7 @@ where
             None => break,
         }
     }
-    Some(index(&rows))
+    Some(rows)
 }
 
 #[cfg(test)]
@@ -156,19 +179,23 @@ mod tests {
     async fn read_pages_follows_the_cursor_and_gives_none_on_a_failed_read() {
         let pages = |payload: Value| async move {
             assert_eq!(payload["limit"], 500);
+            assert_eq!(
+                payload["session_id"], "a",
+                "the filter goes with every page"
+            );
             Ok::<_, String>(match payload["cursor"].as_str() {
                 None => json!({"pending": [row("a", "c1", 1, None)], "next_cursor": "p2"}),
                 Some("p2") => json!({"pending": [row("b", "c2", 2, None)]}),
                 Some(other) => panic!("unexpected cursor {other}"),
             })
         };
-        let holds = read_pages(pages).await.unwrap();
-        assert_eq!(holds.keys().collect::<Vec<_>>(), ["a", "b"]);
+        let rows = read_pages(json!({"session_id": "a"}), pages).await.unwrap();
+        assert_eq!(index(&rows).keys().collect::<Vec<_>>(), ["a", "b"]);
 
         let missing = |_| async { Err::<Value, _>("function_not_found") };
-        assert_eq!(read_pages(missing).await, None);
+        assert_eq!(read_pages(json!({}), missing).await, None);
         let odd = |_| async { Ok::<_, String>(json!({"items": []})) };
-        assert_eq!(read_pages(odd).await, None);
+        assert_eq!(read_pages(json!({}), odd).await, None);
 
         // A cursor that never ends stops at the page cap with what was read.
         let calls = std::sync::atomic::AtomicUsize::new(0);
@@ -180,7 +207,10 @@ mod tests {
                 }))
             }
         };
-        assert_eq!(read_pages(endless).await.unwrap().len(), MAX_PAGES);
+        assert_eq!(
+            read_pages(json!({}), endless).await.unwrap().len(),
+            MAX_PAGES
+        );
         assert_eq!(calls.into_inner(), MAX_PAGES);
     }
 }
