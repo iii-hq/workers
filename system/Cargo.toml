@@ -2,7 +2,7 @@
 
 [package]
 name = "iii-system"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "Machine monitor worker for iii - CPU, memory, temperature, GPU, disk and network of the engine's machine, now and over 24 hours, sampled every second only while observed"
 license = "Apache-2.0"
