@@ -322,6 +322,11 @@ pub struct App {
     /// The queued message the composer is rewriting.
     pub editing_queued: Option<String>,
     pub approval_sel: usize,
+    /// The approval the card showed in the last frame: an inline decision
+    /// key resolves it only, never one that took its place since.
+    approval_card: Option<ApprovalKey>,
+    /// Lines the selected request's arguments are scrolled in :approvals.
+    pub approval_detail_scroll: usize,
 
     pub sessions: Vec<SessionMeta>,
     pub sessions_loaded: bool,
@@ -463,6 +468,8 @@ impl App {
             observer_count: 0,
             editing_queued: None,
             approval_sel: 0,
+            approval_card: None,
+            approval_detail_scroll: 0,
             sessions: Vec::new(),
             sessions_loaded: false,
             sidebar_sel: 0,
@@ -858,6 +865,18 @@ impl App {
         let Some(approval) = self.current_approvals().first().map(|a| (*a).clone()) else {
             return;
         };
+        let key = approval_key(&approval);
+        if self.approval_card.as_ref() != Some(&key) {
+            // The card changed after it was drawn (a decision, an event):
+            // this key was meant for the request that was on screen.
+            self.approval_card = Some(key);
+            self.approval_sel = 0;
+            self.notify(
+                "The approval card changed; read it and press again",
+                Tone::Warn,
+            );
+            return;
+        }
         self.approval_sel = 0;
         let decision = match choice {
             0 => Decision::Allow,
@@ -1731,6 +1750,7 @@ impl App {
         if self.approvals.is_empty() {
             self.notify("No pending approvals", Tone::Info);
         } else {
+            self.approval_detail_scroll = 0;
             self.popup = Some(Popup::Approvals {
                 key: self.approvals.first().map(approval_key),
             });
@@ -2222,6 +2242,7 @@ impl App {
                     let key = approval_key(&approval);
                     self.record_approval_event(ApprovalEvent::Created(approval));
                     if !known && self.popup.is_none() {
+                        self.approval_detail_scroll = 0;
                         self.popup = Some(Popup::Approvals { key: Some(key) });
                     }
                 }
@@ -2607,6 +2628,8 @@ impl App {
     /// flip it): a call left without a result reads differently then.
     /// Called before every draw.
     pub fn sync(&mut self) {
+        // The card the coming frame draws, which a decision key refers to.
+        self.approval_card = self.current_approvals().first().map(|a| approval_key(a));
         let turn_active = self.is_working();
         if self.items_version == self.transcript.version && self.items_turn_active == turn_active {
             return;

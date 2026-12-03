@@ -1489,7 +1489,7 @@ fn help_lines(sections: &[HelpSection]) -> Vec<Line<'static>> {
 /// Every pending approval; the selected one with all its arguments. The
 /// lines are wrapped here, so the selected block's rows are known and the
 /// list scrolls to keep it on screen.
-fn draw_approvals(frame: &mut Frame<'_>, screen: Rect, app: &App, key: Option<&ApprovalKey>) {
+fn draw_approvals(frame: &mut Frame<'_>, screen: Rect, app: &mut App, key: Option<&ApprovalKey>) {
     let width = 90.min(screen.width.saturating_sub(2));
     let inner_width = width.saturating_sub(2) as usize;
     let selected = key.and_then(|k| app.approval_index(k));
@@ -1525,11 +1525,6 @@ fn draw_approvals(frame: &mut Frame<'_>, screen: Rect, app: &App, key: Option<&A
             range = Some((start, lines.len()));
         }
     }
-    let hint = if key.is_some() && selected.is_none() {
-        "the selected request was answered · j/k chooses · Esc closes"
-    } else {
-        "y/Enter approves · n denies · j/k chooses · Esc closes"
-    };
     // Borders and the hint line around the list.
     let height = u16::try_from(lines.len() + 3).unwrap_or(u16::MAX);
     let area = centered(screen, width, height);
@@ -1539,15 +1534,16 @@ fn draw_approvals(frame: &mut Frame<'_>, screen: Rect, app: &App, key: Option<&A
     frame.render_widget(block, area);
     let [list, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
     let view = list.height as usize;
-    // The smallest scroll that shows the selected block, or its start when
-    // it is taller than the list.
-    let scroll = range.map_or(0, |(start, end)| {
-        if end - start > view {
-            start
-        } else {
-            end.saturating_sub(view)
-        }
-    });
+    let (scroll, detail) = approvals_scroll(range, view, app.approval_detail_scroll);
+    app.approval_detail_scroll = detail;
+    let scrollable = range.is_some_and(|(start, end)| end - start > view);
+    let hint = if key.is_some() && selected.is_none() {
+        "the selected request was answered · j/k chooses · Esc closes"
+    } else if scrollable {
+        "y/Enter approves · n denies · j/k chooses · PgDn/PgUp scroll · Esc closes"
+    } else {
+        "y/Enter approves · n denies · j/k chooses · Esc closes"
+    };
     frame.render_widget(
         Paragraph::new(lines).scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0)),
         list,
@@ -1558,11 +1554,34 @@ fn draw_approvals(frame: &mut Frame<'_>, screen: Rect, app: &App, key: Option<&A
     );
 }
 
-fn draw_popup(frame: &mut Frame<'_>, app: &App) {
+/// The list scroll that keeps the selected block (`range` of lines) on
+/// screen, and the argument scroll actually applied. A block that fits is
+/// shown whole, with no argument scroll; a taller one starts at its first
+/// line and its arguments scroll, at most to the block's last screenful.
+fn approvals_scroll(range: Option<(usize, usize)>, view: usize, detail: usize) -> (usize, usize) {
+    let Some((start, end)) = range else {
+        return (0, 0);
+    };
+    let height = end - start;
+    if height <= view {
+        return (end.saturating_sub(view), 0);
+    }
+    let detail = detail.min(height - view);
+    (start + detail, detail)
+}
+
+fn draw_popup(frame: &mut Frame<'_>, app: &mut App) {
+    let screen = frame.area();
+    // The approvals popup clamps its argument scroll as it draws.
+    if let Some(Popup::Approvals { key }) = &app.popup {
+        let key = key.clone();
+        draw_approvals(frame, screen, app, key.as_ref());
+        return;
+    }
+    let app = &*app;
     let Some(popup) = &app.popup else {
         return;
     };
-    let screen = frame.area();
     match popup {
         Popup::Help => {
             let left = help_lines(HELP_LEFT);
@@ -1622,7 +1641,8 @@ fn draw_popup(frame: &mut Frame<'_>, app: &App) {
                 &mut state,
             );
         }
-        Popup::Approvals { key } => draw_approvals(frame, screen, app, key.as_ref()),
+        // Drawn above.
+        Popup::Approvals { .. } => {}
         Popup::Confirm { message, .. } => {
             let area = centered(screen, 70, 6);
             frame.render_widget(Clear, area);
@@ -1654,5 +1674,28 @@ fn draw_popup(frame: &mut Frame<'_>, app: &App) {
                 frame.set_cursor_position((inner.x + column as u16, inner.y));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::approvals_scroll;
+
+    #[test]
+    fn a_request_that_fits_is_shown_whole_without_argument_scroll() {
+        // Lines 4..8 in a 10-line view, with a stale argument scroll.
+        assert_eq!(approvals_scroll(Some((4, 8)), 10, 5), (0, 0));
+    }
+
+    #[test]
+    fn a_tall_request_scrolls_its_arguments_up_to_its_last_screenful() {
+        // Lines 2..22 in a 5-line view: at most 15 lines of argument scroll.
+        assert_eq!(
+            (
+                approvals_scroll(Some((2, 22)), 5, 3),
+                approvals_scroll(Some((2, 22)), 5, 99)
+            ),
+            ((5, 3), (17, 15))
+        );
     }
 }

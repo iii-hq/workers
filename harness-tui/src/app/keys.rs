@@ -149,6 +149,10 @@ impl App {
                 };
                 return;
             }
+            Some(Popup::Approvals { .. }) => {
+                self.scroll_approval_detail(!up, LINES);
+                return;
+            }
             Some(_) => return,
             None => {}
         }
@@ -530,6 +534,16 @@ impl App {
             KeyCode::Enter => self.resolve_approval(self.approval_sel),
             _ => {}
         }
+    }
+
+    /// Scroll the selected request's arguments in the approvals popup. The
+    /// drawing clamps it, and resets it for a request that fits whole.
+    pub(crate) fn scroll_approval_detail(&mut self, down: bool, lines: usize) {
+        self.approval_detail_scroll = if down {
+            self.approval_detail_scroll.saturating_add(lines)
+        } else {
+            self.approval_detail_scroll.saturating_sub(lines)
+        };
     }
 
     /// ↑ on an empty field rewrites the last message waiting in the queue.
@@ -1400,12 +1414,19 @@ impl App {
                 self.popup = Some(Popup::Picker(picker));
             }
             Popup::Approvals { key: mut selected } => {
+                let before = selected.clone();
                 let index = selected.as_ref().and_then(|k| self.approval_index(k));
                 let last = self.approvals.len().saturating_sub(1);
                 let mut decision = None;
                 match key.code {
-                    KeyCode::Char('y' | 'a') | KeyCode::Enter => decision = Some(Decision::Allow),
-                    KeyCode::Char('n' | 'd') => decision = Some(Decision::Deny),
+                    // Ctrl-D/Ctrl-U scroll, so they come before `d` (deny).
+                    KeyCode::Char('d') if ctrl(key) => self.scroll_approval_detail(true, 10),
+                    KeyCode::Char('u') if ctrl(key) => self.scroll_approval_detail(false, 10),
+                    KeyCode::PageDown => self.scroll_approval_detail(true, 10),
+                    KeyCode::PageUp => self.scroll_approval_detail(false, 10),
+                    KeyCode::Char('y' | 'a') if !ctrl(key) => decision = Some(Decision::Allow),
+                    KeyCode::Enter => decision = Some(Decision::Allow),
+                    KeyCode::Char('n' | 'd') if !ctrl(key) => decision = Some(Decision::Deny),
                     KeyCode::Up | KeyCode::Char('k') => {
                         let to = index.map_or(0, |i| i.saturating_sub(1));
                         selected = self.approvals.get(to).map(approval_key);
@@ -1439,6 +1460,9 @@ impl App {
                             }
                         }
                     }
+                }
+                if selected != before {
+                    self.approval_detail_scroll = 0;
                 }
                 if !self.approvals.is_empty() {
                     self.popup = Some(Popup::Approvals { key: selected });
