@@ -230,6 +230,14 @@ describe('the next-action card: one state for each combination of Env2', () => {
     expect(n.detail).toBe('dev serves dd997f4, which has feat/search-rank at 2be71d0. Commit a change to deploy it.')
   })
 
+  it("what serves is unknown (no record of it): it doesn't claim the live commit has the head", () => {
+    const n = next(dev({}, { not_served: null, changed_files: [] }), {
+      live: { id: 'c7', sha: 'dd997f4'.padEnd(40, '0') },
+    })
+    expect(n.state).toBe('current')
+    expect(n.detail).toBe('dev serves feat/search-rank at 2be71d0, its newest commit. Commit a change to deploy it.')
+  })
+
   it('not deployed yet where a pull request deploys: Open pull request #n, a link, with who merges it', () => {
     const s: Status = { ...base, deploys: [], check: null, pr: { ...pr, number: 170 } }
     const n = nextAction(s, ENV.id, { live: null })
@@ -582,18 +590,44 @@ describe('the environment page', () => {
       'iii-cloud::check': first,
     })
     await settle()
+    // The compose file picked when the environment was added is the one checked, then dropped.
+    hubOf(h.host).setPickedManifest(ENV.id, 'api/worker-compose.staging.yaml')
     await click(btn('Do it for me'))
     await click([...el.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Just test the deploy')))
     await settle()
     const ids = h.calls.map((c) => c.id)
     const checked = h.calls.find((c) => c.id === 'iii-cloud::check')
-    expect(checked?.payload).toMatchObject({ from_page: true })
-    expect(checked?.payload?.run).toBeUndefined()
+    expect(checked?.payload).toMatchObject({
+      from_page: true,
+      run: false,
+      manifest: 'api/worker-compose.staging.yaml',
+    })
+    expect(hubOf(h.host).pickedManifest(ENV.id)).toBeNull()
     expect(ids.indexOf('iii-cloud::check')).toBeLessThan(ids.indexOf('iii-cloud::handoff'))
     expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({
       kind: 'auto',
       check_id: 'ck-first',
     })
+  })
+
+  it('Do it for me whose plan read is refused hands nothing off and says why', async () => {
+    const e = { ...ENV, name: 'test', production: false, manifest: null, url: null }
+    const s: Status = {
+      ...base,
+      check: null,
+      deploys: [],
+      project: { ...base.project!, environment: e, environments: [e] },
+    }
+    const h = await mount(s, ctx({ at: 'env', env: ENV.id }), {
+      ...cloudAnswers({ [apiPath('/deployments')]: { deployments: [] } }),
+      'iii-cloud::check': () => Promise.reject(Object.assign(new Error('x'), { code: 'NO_COMMITS' })),
+    })
+    await settle()
+    await click(btn('Do it for me'))
+    await click([...el.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Just test the deploy')))
+    await settle()
+    expect(h.calls.some((c) => c.id === 'iii-cloud::handoff')).toBe(false)
+    expect(text()).toContain('Commit something first')
   })
 
   it('a refused check is not lost on the way: the Deploy place shows what it said', async () => {

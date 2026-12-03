@@ -508,7 +508,8 @@ export function nextAction(
     title: `Nothing new to deploy to ${name}`,
     // A deploy of the agent's copy serves more than the folder's head (its fixes): say what serves, not the head.
     detail: `${
-      p && !sameCommit(live.sha, p.checkout.head)
+      // Only when the folder's not-live list is known (null: no record of what serves): then the live commit has the head.
+      p && Array.isArray(p.checkout.not_served) && !sameCommit(live.sha, p.checkout.head)
         ? `${name} serves ${sha7(live.sha)}, which has ${branch} at ${sha7(p.checkout.head)}.`
         : `${name} serves ${branch ?? 'your branch'}${p ? ` at ${sha7(p.checkout.head)}` : ''}, its newest commit.`
     }${files ? ` ${stays(files)}: commit to deploy ${files === 1 ? 'it' : 'them'}.` : ' Commit a change to deploy it.'}${secrets ? ` ${secrets}` : ''}`,

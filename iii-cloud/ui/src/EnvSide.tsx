@@ -310,7 +310,9 @@ function checkRow(c: NonNullable<Status['check']>, n: number) {
       ? `Checking ${sha}`
       : c.ready
         ? `Checked ${sha}: passed, ready to deploy.`
-        : `Checked ${sha}: ${plural(n, 'problem')} to fix.`,
+        : n
+          ? `Checked ${sha}: ${plural(n, 'problem')} to fix.`
+          : `Checked ${sha}: not ready to deploy yet.`,
     sub: [
       c.plan.status === 'clean' ? 'Plan accepted' : null,
       c.run?.status === 'passed' ? 'ran here the way iii cloud will' : null,
