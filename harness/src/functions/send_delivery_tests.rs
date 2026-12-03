@@ -13,6 +13,8 @@ struct Data {
     fail_appends: usize,
     /// Failures for the next binding-store lists.
     fail_lists: usize,
+    /// Sessions whose turn-record reads always fail.
+    fail_turn_gets: std::collections::BTreeSet<String>,
     /// `session::list`'s children by parent, for `harness::stop`'s tree walk.
     children: BTreeMap<String, Vec<String>>,
     gone: bool,
@@ -37,6 +39,11 @@ impl Data {
         let key = p["key"].as_str().unwrap_or_default();
         let session = p["session_id"].as_str().unwrap_or_default();
         match function {
+            "state::get" | "harness::state::get"
+                if scope == crate::state::TURN_SCOPE && self.fail_turn_gets.contains(key) =>
+            {
+                Err("turn read unavailable".into())
+            }
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
             "state::set" => {
                 if scope == SCOPE {
@@ -2320,6 +2327,35 @@ mod child_reports {
         assert_closed_cancelled(&stack, "p").await;
         assert!(stored(&stack, "c").await.abort);
         assert!(stored_binding(&stack, "w_c").await.is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_whose_child_read_fails_still_closes_the_parked_parent() {
+        let stack = Stack::new().await;
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .children
+            .insert("p".into(), vec!["c".into()]);
+        park(&stack, "p").await;
+        stack.reset("c", TurnStatus::Running).await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        stack.data.lock().unwrap().fail_turn_gets.insert("c".into());
+        let result = crate::functions::stop::handle(
+            &stack.deps,
+            crate::functions::stop::StopRequest {
+                session_id: "p".into(),
+                turn_id: None,
+                quiet_deadlines: false,
+            },
+        )
+        .await;
+        assert!(
+            matches!(result, Err(HarnessError::Dependency(_))),
+            "{result:?}"
+        );
+        assert_closed_cancelled(&stack, "p").await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
