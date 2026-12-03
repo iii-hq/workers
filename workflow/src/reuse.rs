@@ -19,7 +19,8 @@ fn canonical(node: &NodeDef, def: &WorkflowDef, caller_fs_root: Option<&String>)
     let mut n = node.clone();
     (n.label, n.phase, n.timeout_ms, n.retries) = (None, None, None, None);
     (n.read_only, n.on_error) = (false, OnError::Fail);
-    n.agent.functions = Some(tick::node_functions(node, def));
+    // The policy as dispatch sends it, so `["x"]` and `{"allow":["x"]}` compare equal.
+    n.agent.functions = tick::normalize_functions(Some(tick::node_functions(node, def)));
     n.agent.filesystem_root = node
         .agent
         .filesystem_root

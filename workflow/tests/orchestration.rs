@@ -2222,6 +2222,11 @@ fn a_changed_function_policy_reruns_the_nodes_it_reaches() {
     let own = reuse_def(|r| r["nodes"]["c"]["functions"] = json!(["shell::*"]));
     let (record, _) = resume(&own, json!({}), &def, &src);
     assert_eq!(reused(&record), ["a", "b"]);
+    // The same policy in another form changes nothing.
+    let src_own = run_to_end(&own, json!({}), answer);
+    let object = reuse_def(|r| r["nodes"]["c"]["functions"] = json!({"allow": ["shell::*"]}));
+    let (record, _) = resume(&object, json!({}), &own, &src_own);
+    assert_eq!(reused(&record), ["a", "b", "c", "d"]);
 }
 
 #[test]

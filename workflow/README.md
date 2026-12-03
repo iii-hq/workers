@@ -589,8 +589,9 @@ run is not detected: the node stores only the profile id.
 `workflow::status { run_id, details? }` returns `run_id`, `status`, `title`
 (when the run has one), `nodes` (uid → state), `node_errors`, `node_results`, `result`, `result_error`,
 `created_at`, `updated_at`, `phases` and `usage`. A run started with
-`from_run` also returns `from_run` and `reused_nodes`, the uids settled from it
-(each `done`, and `"reused": true` in `node_details`).
+`from_run` also returns `from_run`, and `reused_nodes`, the uids settled from it
+(each `done`, and `"reused": true` in `node_details`). `reused_nodes` is left
+out when no node was reused: read a missing list as empty.
 
 - `nodes` also lists the nodes that have not started as `pending`. An
   unexpanded fanout appears once under its node id; a fanout over an empty
