@@ -709,11 +709,16 @@ async fn call_target(
 /// Ceiling on the rendered event inside a wake (the label prefix is extra).
 /// Fits 100 UUID primary keys — the native `database::on-row-changed` cap —
 /// whole; only wider rows or larger composite keys shrink.
-const WAKE_TEXT_MAX: usize = 8_000;
+pub(crate) const WAKE_TEXT_MAX: usize = 8_000;
 
 /// What the woken owner reads. Bounded by [`WAKE_TEXT_MAX`]; the shape rules
 /// (array shedding vs. plain cut) are [`render_bounded`]'s.
 fn notification_text(binding: &Binding, event: &Value) -> String {
+    if crate::child_report::mode(binding).is_some()
+        && let Value::String(text) = event
+    {
+        return text.clone(); // pre-capped by child_report::text
+    }
     let (summary, shortened) = match event {
         Value::Null => ("event fired".to_string(), false),
         Value::String(s) => (
@@ -828,7 +833,7 @@ fn render_bounded(event: &Value, budget: usize) -> String {
 }
 
 /// `s` cut after `max` chars with an explicit tail; unchanged when it fits.
-fn truncate_chars(s: &str, max: usize) -> String {
+pub(crate) fn truncate_chars(s: &str, max: usize) -> String {
     match s.char_indices().nth(max) {
         None => s.to_string(),
         Some((cut, _)) => format!("{} …(truncated)", &s[..cut]),
@@ -1144,6 +1149,18 @@ mod tests {
     fn fire_entry_ids_are_stable_per_ordinal() {
         assert_eq!(fire_entry_id("sub_1", 2), "e_fire_sub_1_2");
         assert_ne!(fire_entry_id("sub_1", 2), fire_entry_id("sub_1", 3));
+    }
+
+    #[test]
+    fn a_child_report_text_is_delivered_verbatim() {
+        let b = crate::child_report::tests::report_binding(
+            "cr_1",
+            "s_p",
+            "s_c",
+            crate::child_report::Mode::All,
+        );
+        let event = "[notification] child Reader finished: x";
+        assert_eq!(notification_text(&b, &json!(event)), event);
     }
 
     #[test]
