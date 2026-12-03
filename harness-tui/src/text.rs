@@ -69,7 +69,9 @@ impl Filler<'_> {
     /// Place one unbreakable piece: on this line when it fits, else on the
     /// next, cut at the edge only when it is longer than a whole line.
     fn place(&mut self, piece: &str, style: Style) {
-        // Measured once; each emitted head's width is subtracted.
+        // Estimated once and decremented by each emitted head's width, so a
+        // long piece costs one pass; the final piece is measured before it
+        // is placed (see below).
         let mut piece_width = width(piece);
         let gap = usize::from(self.pending_space.is_some());
         if self.used + gap + piece_width > self.width && self.used > self.start {
@@ -80,20 +82,32 @@ impl Filler<'_> {
         }
         self.pending_space = None;
         let mut rest = piece;
-        while self.used + piece_width > self.width {
-            let room = self.width.saturating_sub(self.used).max(1);
-            let (head, tail) = split_at_width(rest, room);
-            piece_width = piece_width.saturating_sub(width(head));
-            self.line.push(Span::styled(head.to_string(), style));
-            self.break_line();
-            rest = tail;
+        loop {
             if rest.is_empty() {
-                break;
+                return;
             }
-        }
-        if !rest.is_empty() {
-            self.line.push(Span::styled(rest.to_string(), style));
-            self.used += piece_width;
+            while self.used + piece_width > self.width {
+                let room = self.width.saturating_sub(self.used).max(1);
+                let (head, tail) = split_at_width(rest, room);
+                piece_width = piece_width.saturating_sub(width(head));
+                self.line.push(Span::styled(head.to_string(), style));
+                self.break_line();
+                rest = tail;
+                if rest.is_empty() {
+                    return;
+                }
+            }
+            // A cut can split a sequence measured as one (a ligature, an
+            // emoji with a modifier), so the estimate may be short of the
+            // tail's real width: measure it once, and keep cutting when it
+            // does not fit after all.
+            let real = width(rest);
+            if self.used + real <= self.width {
+                self.line.push(Span::styled(rest.to_string(), style));
+                self.used += real;
+                return;
+            }
+            piece_width = real;
         }
     }
 }

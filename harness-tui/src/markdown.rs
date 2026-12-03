@@ -84,6 +84,17 @@ impl Renderer {
         self.gap = false;
     }
 
+    /// An item whose first block is not text (`1. - child`, `1. ```…`) has
+    /// no line of its own yet: its marker gets one, or the block would
+    /// drop it. Taken, so it is never printed twice.
+    fn emit_pending_marker(&mut self) {
+        if let Some(marker) = self.marker.take() {
+            let mut line = self.base();
+            line.push(Span::styled(marker.trim_end().to_string(), theme::accent()));
+            self.out.push(Line::from(line));
+        }
+    }
+
     fn flush(&mut self) {
         if self.runs.is_empty() {
             return;
@@ -173,18 +184,13 @@ impl Renderer {
             }
             Tag::CodeBlock { .. } => {
                 self.flush();
+                self.emit_pending_marker();
                 self.open_block();
                 self.code = Some(String::new());
             }
             Tag::List(start) => {
                 self.flush();
-                // `1. - child`: the outer item has no text of its own yet.
-                // Its marker gets a line, or the nested one would replace it.
-                if let Some(marker) = self.marker.take() {
-                    let mut line = self.base();
-                    line.push(Span::styled(marker.trim_end().to_string(), theme::accent()));
-                    self.out.push(Line::from(line));
-                }
+                self.emit_pending_marker();
                 if self.lists.is_empty() {
                     self.open_block();
                 }
@@ -418,6 +424,14 @@ mod tests {
     #[test]
     fn a_list_inside_an_item_keeps_both_markers() {
         assert_eq!(plain("1. - child", 40), vec!["1.", "  • child"]);
+    }
+
+    #[test]
+    fn a_code_block_opening_an_item_keeps_the_marker_once() {
+        assert_eq!(
+            plain("1. ```\n   code\n   ```\n2. two", 40),
+            vec!["1.", "   code", "2. two"]
+        );
     }
 
     #[test]
