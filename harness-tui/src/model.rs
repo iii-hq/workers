@@ -46,10 +46,6 @@ impl SessionMeta {
             .and_then(Value::as_str)
             .unwrap_or(&self.session_id)
     }
-
-    pub fn is_working(&self) -> bool {
-        self.status == "working"
-    }
 }
 
 #[derive(Debug, Default, Deserialize)]

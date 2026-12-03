@@ -188,13 +188,13 @@ fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
     } else {
         left.push(Span::styled("approvals off", theme::faint()));
     }
-    if let Some(meta) = app.current_meta().filter(|m| m.is_working()) {
+    if app.is_working() {
         left.push(separator());
         left.push(Span::styled(
             format!(
                 "{} {}",
                 spinner(app),
-                meta.status_reason.as_deref().unwrap_or("working")
+                app.working_reason().unwrap_or("working")
             ),
             Style::new().fg(theme::WARN),
         ));
@@ -205,13 +205,10 @@ fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
         .filter(|n| n.depth > 0)
         .map(|n| n.session_id.as_str())
         .collect();
+    // Sub-agents have no list row: their status comes from the live map.
     let running: Vec<String> = children
         .iter()
-        .filter(|id| {
-            app.sessions
-                .iter()
-                .any(|s| s.session_id == **id && s.is_working())
-        })
+        .filter(|id| app.session_working(id))
         .map(|id| app.session_title(id))
         .collect();
     if !running.is_empty() {
@@ -985,10 +982,7 @@ fn draw_transcript(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         extra.extend(user_lines(text, &[], width, true));
     }
     if app.is_working() {
-        let reason = app
-            .current_meta()
-            .and_then(|m| m.status_reason.clone())
-            .unwrap_or_else(|| "working".to_string());
+        let reason = app.working_reason().unwrap_or("working").to_string();
         extra.push(Line::default());
         extra.push(Line::from(vec![
             gutter(),

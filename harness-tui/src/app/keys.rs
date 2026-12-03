@@ -1093,6 +1093,7 @@ impl App {
         };
         if let Some(meta) = self
             .sessions
+            .rows_mut()
             .iter_mut()
             .find(|s| s.session_id == session_id)
         {
@@ -1493,6 +1494,7 @@ impl App {
                     if !title.is_empty() {
                         if let Some(meta) = self
                             .sessions
+                            .rows_mut()
                             .iter_mut()
                             .find(|s| s.session_id == session_id)
                         {

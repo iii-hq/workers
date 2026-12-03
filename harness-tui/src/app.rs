@@ -3,8 +3,9 @@
 
 mod keys;
 mod modes;
+mod sessions;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
@@ -15,6 +16,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
 use self::modes::ModeWrites;
+use self::sessions::SessionBook;
 use crate::composer::Composer;
 use crate::engine::{Engine, SLOW_CALL_TIMEOUT_MS, Subscription, session_filter};
 use crate::event::{AppEvent, ModeWrite, Preflight, Reply, Topic};
@@ -330,10 +332,6 @@ pub struct App {
     mode_for: Option<(String, String)>,
     /// Permission-mode writes, numbered and serialized per session.
     mode_writes: ModeWrites,
-    /// Bumped by every session status event; `status_epochs` keeps each
-    /// session's last one, so a list read older than it keeps the status.
-    status_epoch: u64,
-    status_epochs: HashMap<String, u64>,
     /// Bumped by every `harness::status` read; older answers drop.
     status_gen: u64,
     /// Bumped by every settings read and every confirmed mode write: a
@@ -349,13 +347,14 @@ pub struct App {
     /// Lines the selected request's arguments are scrolled in :approvals.
     pub approval_detail_scroll: usize,
 
-    pub sessions: Vec<SessionMeta>,
+    /// Conversation rows and the live turn status of every session.
+    pub sessions: SessionBook,
     pub sessions_loaded: bool,
     pub sidebar_sel: usize,
     sessions_refresh_due: Option<Instant>,
-    /// Sessions deleted while this TUI ran: a list read that started before
-    /// the deletion must not bring them back.
-    deleted: HashSet<String>,
+    /// A `session::list` read is on the wire; at most one more waits.
+    sessions_in_flight: bool,
+    sessions_again: bool,
 
     pub current: Option<String>,
     /// A session this TUI minted that has not run a turn yet: the agent
@@ -471,41 +470,6 @@ async fn set_mode(engine: &Engine, session_id: &str, mode: &str) -> Result<Strin
         .map_err(err)
 }
 
-/// A `session::list` reply issued at status epoch `epoch`, merged with the
-/// sessions held. The reply predates any status event newer than the read:
-/// a session it lists keeps that newer status and reason, and a session it
-/// omits but that had such an event started after the read, so it stays
-/// (unless it was deleted). Other omitted sessions go, as the reply says.
-fn merge_sessions(
-    mut fresh: Vec<SessionMeta>,
-    held: &[SessionMeta],
-    epochs: &HashMap<String, u64>,
-    epoch: u64,
-    deleted: &HashSet<String>,
-) -> Vec<SessionMeta> {
-    let newer_than_read = |id: &str| epochs.get(id).is_some_and(|last| *last > epoch);
-    for meta in &mut fresh {
-        if newer_than_read(&meta.session_id)
-            && let Some(newer) = held.iter().find(|h| h.session_id == meta.session_id)
-        {
-            meta.status.clone_from(&newer.status);
-            meta.status_reason.clone_from(&newer.status_reason);
-        }
-    }
-    // Newest first, as a status event already placed them.
-    let mut merged: Vec<SessionMeta> = held
-        .iter()
-        .filter(|h| {
-            newer_than_read(&h.session_id)
-                && !deleted.contains(&h.session_id)
-                && !fresh.iter().any(|f| f.session_id == h.session_id)
-        })
-        .cloned()
-        .collect();
-    merged.extend(fresh);
-    merged
-}
-
 fn err(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
@@ -537,8 +501,6 @@ impl App {
             pending_mode: None,
             mode_for: None,
             mode_writes: ModeWrites::default(),
-            status_epoch: 0,
-            status_epochs: HashMap::new(),
             status_gen: 0,
             settings_gen: 0,
             observer_count: 0,
@@ -546,11 +508,12 @@ impl App {
             approval_sel: 0,
             approval_card: None,
             approval_detail_scroll: 0,
-            sessions: Vec::new(),
+            sessions: SessionBook::default(),
             sessions_loaded: false,
             sidebar_sel: 0,
             sessions_refresh_due: None,
-            deleted: HashSet::new(),
+            sessions_in_flight: false,
+            sessions_again: false,
             current: None,
             fresh: false,
             transcript: Transcript::default(),
@@ -661,24 +624,39 @@ impl App {
     }
 
     pub fn current_meta(&self) -> Option<&SessionMeta> {
-        let id = self.current.as_deref()?;
-        self.sessions.iter().find(|s| s.session_id == id)
+        self.sessions.row(self.current.as_deref()?)
     }
 
     pub fn session_title(&self, id: &str) -> String {
         self.sessions
-            .iter()
-            .find(|s| s.session_id == id)
+            .row(id)
             .map_or_else(|| id.to_string(), |s| s.display_title().to_string())
     }
 
+    /// Whether the session runs a turn, listed or not (a sub-agent opened
+    /// from the tree has no row).
+    pub fn session_working(&self, id: &str) -> bool {
+        self.sessions.status(id) == Some("working")
+    }
+
     pub fn is_working(&self) -> bool {
-        self.current_meta().is_some_and(SessionMeta::is_working)
+        self.current
+            .as_deref()
+            .is_some_and(|id| self.session_working(id))
+    }
+
+    /// What the current session's turn is doing, while it runs.
+    pub fn working_reason(&self) -> Option<&str> {
+        let id = self.current.as_deref()?;
+        self.sessions
+            .reason(id)
+            .filter(|_| self.session_working(id))
     }
 
     /// Root sessions, newest first: sub-agents live in the tree view.
     pub fn sidebar_sessions(&self) -> Vec<&SessionMeta> {
         self.sessions
+            .rows()
             .iter()
             .filter(|s| s.parent_id().is_none())
             .collect()
@@ -724,9 +702,16 @@ impl App {
 
     // --------------------------------------------------------------- loads
 
-    fn load_sessions(&self) {
+    /// Read the conversation list: at most one read on the wire, and one
+    /// more after it however many were asked for meanwhile.
+    fn load_sessions(&mut self) {
+        if self.sessions_in_flight {
+            self.sessions_again = true;
+            return;
+        }
+        self.sessions_in_flight = true;
         // Status events that arrive while the read runs are newer than it.
-        let epoch = self.status_epoch;
+        let epoch = self.sessions.epoch();
         let engine = self.engine.clone();
         self.spawn(async move {
             let result = engine
@@ -1083,6 +1068,7 @@ impl App {
         let now = now_ms();
         let items = self
             .sessions
+            .rows()
             .iter()
             .filter(|s| s.parent_id().is_none())
             .map(|s| {
@@ -1385,6 +1371,9 @@ impl App {
                 self.current = Some(id.clone());
                 self.fresh = true;
                 self.title_for = Some((id.clone(), text::truncate(&text::one_line(&text), 60)));
+                // A user root conversation of this TUI: its status events may
+                // show it before a list read does.
+                self.sessions.created(&id);
                 self.mode_for = self.pending_mode.take().map(|mode| (id.clone(), mode));
                 id
             }
@@ -1723,11 +1712,7 @@ impl App {
         self.tree
             .iter()
             .map(|node| {
-                let meta = self
-                    .sessions
-                    .iter()
-                    .find(|s| s.session_id == node.session_id);
-                let status = meta.map_or("", |m| m.status.as_str());
+                let status = self.sessions.status(&node.session_id).unwrap_or("");
                 let glyph = match status {
                     "working" => "◐",
                     "error" => "✖",
@@ -2231,6 +2216,7 @@ impl App {
             Topic::SessionMeta => {
                 match self
                     .sessions
+                    .rows_mut()
                     .iter_mut()
                     .find(|s| s.session_id == session_id)
                 {
@@ -2246,41 +2232,19 @@ impl App {
                 }
             }
             Topic::SessionStatus => {
-                self.status_epoch += 1;
-                self.status_epochs
-                    .insert(session_id.clone(), self.status_epoch);
                 let status = event.get("status").and_then(Value::as_str).unwrap_or("");
                 let reason = event
                     .get("status_reason")
                     .and_then(Value::as_str)
                     .map(str::to_string);
-                let now = now_ms();
-                match self
+                // A session without a row (a sub-agent, an automation, a
+                // conversation another client started) gets none from this:
+                // the list read decides whether it is one to show.
+                if self
                     .sessions
-                    .iter()
-                    .position(|s| s.session_id == session_id)
+                    .status_event(&session_id, status, reason, now_ms())
                 {
-                    Some(i) => {
-                        let mut meta = self.sessions.remove(i);
-                        meta.status = status.to_string();
-                        meta.status_reason = reason;
-                        meta.updated_at = now;
-                        self.sessions.insert(0, meta);
-                    }
-                    None if self.deleted.contains(&session_id) => {}
-                    None => {
-                        self.sessions.insert(
-                            0,
-                            SessionMeta {
-                                session_id: session_id.clone(),
-                                status: status.to_string(),
-                                status_reason: reason,
-                                updated_at: now,
-                                ..SessionMeta::default()
-                            },
-                        );
-                        self.refresh_sessions_soon();
-                    }
+                    self.refresh_sessions_soon();
                 }
                 if is_current {
                     if status != "working" {
@@ -2291,8 +2255,7 @@ impl App {
                 }
             }
             Topic::SessionDeleted => {
-                self.sessions.retain(|s| s.session_id != session_id);
-                self.deleted.insert(session_id.clone());
+                self.sessions.remove(&session_id);
                 if is_current {
                     self.new_chat();
                     self.notify("The conversation was deleted", Tone::Warn);
@@ -2437,24 +2400,20 @@ impl App {
 
     fn on_reply(&mut self, reply: Reply) {
         match reply {
-            Reply::Sessions {
-                epoch,
-                result: Ok(sessions),
-            } => {
-                let sessions: Vec<SessionMeta> = sessions
-                    .into_iter()
-                    .filter(|s| !self.deleted.contains(&s.session_id))
-                    .collect();
-                self.sessions = merge_sessions(
-                    sessions,
-                    &self.sessions,
-                    &self.status_epochs,
-                    epoch,
-                    &self.deleted,
-                );
-                self.sessions_loaded = true;
-                let count = self.sidebar_sessions().len();
-                self.sidebar_sel = self.sidebar_sel.min(count.saturating_sub(1));
+            Reply::Sessions { epoch, result } => {
+                self.sessions_in_flight = false;
+                match result {
+                    Ok(sessions) => {
+                        self.sessions.list_reply(sessions, epoch);
+                        self.sessions_loaded = true;
+                        let count = self.sidebar_sessions().len();
+                        self.sidebar_sel = self.sidebar_sel.min(count.saturating_sub(1));
+                    }
+                    Err(e) => self.notify(e, Tone::Error),
+                }
+                if std::mem::take(&mut self.sessions_again) {
+                    self.load_sessions();
+                }
             }
             Reply::Tail {
                 session_id,
@@ -2745,10 +2704,9 @@ impl App {
                 }
             }
             Reply::Done(Err(e)) => self.notify(e, Tone::Error),
-            Reply::Sessions { result: Err(e), .. }
-            | Reply::Models(Err(e))
-            | Reply::Providers(Err(e))
-            | Reply::Agents(Err(e)) => self.notify(e, Tone::Error),
+            Reply::Models(Err(e)) | Reply::Providers(Err(e)) | Reply::Agents(Err(e)) => {
+                self.notify(e, Tone::Error)
+            }
             Reply::Skills(Err(_)) | Reply::Functions(Err(_)) => {}
         }
     }
@@ -2801,53 +2759,6 @@ mod tests {
         let first = card_allows(&mut card, &replacement);
         let second = card_allows(&mut card, &replacement);
         assert_eq!((first, second, card), (false, false, None));
-    }
-
-    fn meta(session_id: &str, status: &str) -> SessionMeta {
-        SessionMeta {
-            session_id: session_id.to_string(),
-            status: status.to_string(),
-            ..SessionMeta::default()
-        }
-    }
-
-    #[test]
-    fn a_list_read_issued_before_a_status_event_keeps_that_status() {
-        // The read went out at epoch 0; `a` turned working at epoch 1, `b`
-        // last changed before the read.
-        let held = vec![meta("a", "working"), meta("b", "working")];
-        let epochs = HashMap::from([("a".to_string(), 1), ("b".to_string(), 0)]);
-        let merged = merge_sessions(
-            vec![meta("a", "idle"), meta("b", "idle")],
-            &held,
-            &epochs,
-            0,
-            &HashSet::new(),
-        );
-        let statuses: Vec<&str> = merged.iter().map(|s| s.status.as_str()).collect();
-        assert_eq!(statuses, vec!["working", "idle"]);
-    }
-
-    #[test]
-    fn a_list_read_issued_before_a_new_session_started_keeps_it() {
-        // The read went out at epoch 0. `new` started working at epoch 1;
-        // `gone` was deleted after its event; `old` last changed before the
-        // read, so the reply that omits it wins.
-        let held = vec![
-            meta("new", "working"),
-            meta("gone", "working"),
-            meta("old", "idle"),
-            meta("a", "idle"),
-        ];
-        let epochs = HashMap::from([
-            ("new".to_string(), 1),
-            ("gone".to_string(), 2),
-            ("old".to_string(), 0),
-        ]);
-        let deleted = HashSet::from(["gone".to_string()]);
-        let merged = merge_sessions(vec![meta("a", "idle")], &held, &epochs, 0, &deleted);
-        let ids: Vec<&str> = merged.iter().map(|s| s.session_id.as_str()).collect();
-        assert_eq!(ids, vec!["new", "a"]);
     }
 
     #[test]
