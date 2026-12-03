@@ -3002,6 +3002,45 @@ async fn the_step_cap_after_a_kept_reply_completes_with_it() {
     assert_eq!(turn["stop_reason"], "max_turns", "{turn}");
 }
 
+/// A user message the step reads is answered by that step: the kept reply
+/// is dropped, so an empty answer stays empty instead of repeating it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_user_message_drops_the_kept_reply() {
+    let (result, _, turn) = run_on_fake_engine(
+        json!({}),
+        json!([{"entry_id": "e_user_b", "message": {"role": "user", "timestamp": 3,
+            "content": [{"type": "text", "text": "And Spain?"}]}}]),
+        Some(empty_reply()),
+        json!({}),
+        step_one_keeping_a_reply,
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "", "{turn}");
+    assert!(turn["kept_reply"].is_null(), "{turn}");
+}
+
+/// A lone description saying no work remains, while a reply is kept, ends
+/// the turn on that reply with no further model step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lone_description_while_a_reply_is_kept_ends_on_it() {
+    let (result, calls, turn) = generate_keeping(describe_reply(false, Some(false))).await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert_eq!(turn["result"], "Paris is the capital of France.", "{turn}");
+    assert!(!queues_a_step(&calls), "{calls:?}");
+}
+
+/// A lone description that goes on keeps the reply for the next step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lone_description_that_goes_on_keeps_the_reply() {
+    let (result, _, turn) = generate_keeping(describe_reply(false, Some(true))).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert_eq!(
+        turn["kept_reply"], "Paris is the capital of France.",
+        "{turn}"
+    );
+}
+
 async fn generate_keeping(
     reply: Value,
 ) -> (

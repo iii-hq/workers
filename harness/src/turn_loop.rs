@@ -723,6 +723,11 @@ async fn generate_step(
         crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
     }
     drain?;
+    // A user message this step reads is this step's to answer: the kept
+    // reply is no longer the turn's answer.
+    if record.kept_reply.is_some() && has_user_after_watermark(&session, &record).await? {
+        record.kept_reply = None;
+    }
 
     // First-step bookkeeping: mark working + emit turn-started + pre_turn hook.
     // The reason is the live phase detail UIs render while the shimmer shows;
@@ -2167,11 +2172,13 @@ async fn finish_step(
     // Reply text beside descriptions that all say no work remains is the
     // final reply: the turn ends on it with no extra model step, so the
     // answer is never asked for twice. Anything else goes on as a call step.
+    // A lone description after a kept reply answers for that reply.
+    let has_reply_text = crate::description::has_reply_text(&outcome.message.content);
     let ends_on_reply = crate::description::ends_on_reply(
         dispatch_calls
             .iter()
             .map(|call| (call.function_id.as_str(), &call.arguments)),
-        crate::description::has_reply_text(&outcome.message.content),
+        has_reply_text || record.kept_reply.is_some(),
         submit_call.is_some(),
     )
         // Under submit_result the result comes from that call: reply text
@@ -2180,16 +2187,18 @@ async fn finish_step(
             strategy,
             crate::contract::OutputStrategy::SubmitResultJson { .. }
         );
-    if !dispatch_calls.is_empty() {
+    let only_descriptions = dispatch_calls
+        .iter()
+        .all(|call| call.function_id == crate::description::SET_DESCRIPTION_ID);
+    // A description-only step with no text leaves the kept reply as it is.
+    if !dispatch_calls.is_empty() && (has_reply_text || !only_descriptions) {
         // A reply beside descriptions that goes on stays the turn's answer
         // if the next step ends with no text.
         let describes_beside_reply = !ends_on_reply
             && matches!(strategy, crate::contract::OutputStrategy::Text)
             && submit_call.is_none()
-            && crate::description::has_reply_text(&outcome.message.content)
-            && dispatch_calls
-                .iter()
-                .all(|call| call.function_id == crate::description::SET_DESCRIPTION_ID);
+            && has_reply_text
+            && only_descriptions;
         record.kept_reply =
             describes_beside_reply.then(|| ContentBlock::join_text(&outcome.message.content));
     }

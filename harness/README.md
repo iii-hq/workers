@@ -1076,7 +1076,9 @@ when every call says `work_remains: false` (a waiting user message still
 goes to the model; under a `submit_result` contract the step never ends
 there); otherwise the model is asked again as after any call. If that next
 step ends with no text (or the step cap ends the turn), the earlier reply is
-the turn's result.
+the turn's result; a next step that is only descriptions with no text keeps
+that reply and ends on it when they all say `work_remains: false`. A user
+message read after that reply drops it.
 
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? } }`;
