@@ -96,6 +96,7 @@ pub enum Reply {
     },
     TraceTree {
         trace_id: String,
+        generation: u64,
         result: Outcome<Vec<SpanNode>>,
     },
     Functions(Outcome<Vec<String>>),

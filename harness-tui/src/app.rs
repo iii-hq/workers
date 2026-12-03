@@ -1046,7 +1046,7 @@ impl App {
         });
     }
 
-    fn load_trace_tree(&self, trace_id: String) {
+    fn load_trace_tree(&self, trace_id: String, generation: u64) {
         let engine = self.engine.clone();
         self.spawn(async move {
             let result = engine
@@ -1054,7 +1054,11 @@ impl App {
                 .await
                 .map(|v| list_of::<SpanNode>(&v, &["roots"]))
                 .map_err(err);
-            Reply::TraceTree { trace_id, result }
+            Reply::TraceTree {
+                trace_id,
+                generation,
+                result,
+            }
         });
     }
 
@@ -2391,8 +2395,12 @@ impl App {
                     }
                 }
             }
-            Reply::TraceTree { trace_id, result } => {
-                if self.traces.tree_request.as_deref() != Some(trace_id.as_str()) {
+            Reply::TraceTree {
+                trace_id,
+                generation,
+                result,
+            } => {
+                if generation != self.traces.tree_generation {
                     return;
                 }
                 match result {

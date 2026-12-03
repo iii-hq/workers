@@ -1350,7 +1350,10 @@ impl App {
         match self.traces.on_key(key) {
             traces::Action::None => {}
             traces::Action::Reload => self.load_traces(),
-            traces::Action::LoadTree(id) => self.load_trace_tree(id),
+            traces::Action::LoadTree {
+                trace_id,
+                generation,
+            } => self.load_trace_tree(trace_id, generation),
             traces::Action::Close => self.view = View::Chat,
         }
     }

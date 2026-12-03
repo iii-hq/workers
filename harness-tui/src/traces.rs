@@ -100,7 +100,7 @@ fn flatten(nodes: Vec<SpanNode>, depth: usize, out: &mut Vec<SpanRow>) {
 pub enum Action {
     None,
     Reload,
-    LoadTree(String),
+    LoadTree { trace_id: String, generation: u64 },
     Close,
 }
 
@@ -119,8 +119,9 @@ pub struct TracesState {
     pub session: Option<String>,
     pub rows: Vec<SpanRow>,
     pub tree_for: Option<String>,
-    /// The trace whose tree was asked for last; other answers are stale.
-    pub tree_request: Option<String>,
+    /// Bumped by every tree request: only the answer carrying the latest
+    /// generation applies, a retry of the same trace included.
+    pub tree_generation: u64,
     pub tree_loading: bool,
     pub tree_error: Option<String>,
     pub tree_state: ListState,
@@ -281,14 +282,17 @@ impl TracesState {
             }
             KeyCode::Enter => {
                 if let Some(trace) = self.selected() {
-                    let id = trace.trace_id.clone();
+                    let trace_id = trace.trace_id.clone();
                     // Only the answer to this request is applied: a slower
-                    // one for a trace opened before it is dropped.
-                    self.tree_request = Some(id.clone());
+                    // one, for another trace or an earlier try, is dropped.
+                    self.tree_generation += 1;
                     self.tree_loading = true;
                     self.tree_error = None;
                     self.focus_tree = true;
-                    return Action::LoadTree(id);
+                    return Action::LoadTree {
+                        trace_id,
+                        generation: self.tree_generation,
+                    };
                 }
             }
             _ => {}
@@ -649,6 +653,31 @@ mod tests {
             .map(|r| (r.depth, r.span.name.as_str(), r.span.children.len()))
             .collect();
         assert_eq!(shape, vec![(0, "a", 0), (1, "b", 0), (2, "c", 0)]);
+    }
+
+    #[test]
+    fn each_tree_request_of_the_same_trace_gets_a_new_generation() {
+        let mut state = TracesState::default();
+        state.set_list(vec![TraceSummary {
+            trace_id: "t".to_string(),
+            name: String::new(),
+            service_name: String::new(),
+            status: String::new(),
+            span_count: 0,
+            error_count: 0,
+            start_time_unix_nano: 0,
+            end_time_unix_nano: 0,
+        }]);
+        let mut generations = Vec::new();
+        for _ in 0..2 {
+            state.focus_tree = false;
+            if let Action::LoadTree { generation, .. } =
+                state.on_key(KeyEvent::from(KeyCode::Enter))
+            {
+                generations.push(generation);
+            }
+        }
+        assert_eq!(generations, vec![1, 2]);
     }
 
     #[test]
