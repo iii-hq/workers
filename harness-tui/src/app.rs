@@ -1757,6 +1757,8 @@ impl App {
             AppEvent::Tick => self.on_tick(),
             AppEvent::Engine(topic, value) => self.on_engine(topic, &value),
             AppEvent::Reply(reply) => self.on_reply(reply),
+            // The main loop stops on it before it reaches the app.
+            AppEvent::InputError(_) => {}
         }
     }
 

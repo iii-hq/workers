@@ -19,9 +19,10 @@ mod ui;
 
 use std::io::{self, Stdout, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::Parser;
 use crossterm::cursor::SetCursorStyle;
 use crossterm::event::{
@@ -87,18 +88,46 @@ const MOUSE_OFF: &[u8] = b"\x1b[?1006l\x1b[?1000l";
 fn compose_engine_url(dir: &Path) -> Option<String> {
     dir.ancestors().take(6).find_map(|d| {
         let file = std::fs::read_to_string(d.join("worker-compose.yaml")).ok()?;
-        let mut in_engine = false;
-        for line in file.lines() {
-            if !line.starts_with(' ') && !line.trim().is_empty() {
-                in_engine = line.trim_end() == "engine:";
-                continue;
-            }
-            if in_engine && let Some(url) = line.trim().strip_prefix("url:") {
-                return Some(url.trim().trim_matches(['"', '\'']).to_string());
-            }
-        }
-        None
+        engine_url_from_compose(&file)
     })
+}
+
+/// The text before a YAML comment: a `#` outside quotes that starts the line
+/// or follows whitespace. No YAML dependency for one key.
+fn strip_comment(line: &str) -> &str {
+    let mut quote: Option<char> = None;
+    let mut previous = ' ';
+    for (i, c) in line.char_indices() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '#' && previous.is_whitespace() => return &line[..i],
+            None => {}
+        }
+        previous = c;
+    }
+    line
+}
+
+/// `engine.url` in the text of a worker-compose.yaml.
+fn engine_url_from_compose(file: &str) -> Option<String> {
+    let mut in_engine = false;
+    for raw in file.lines() {
+        let line = strip_comment(raw);
+        if line.trim().is_empty() {
+            continue;
+        }
+        if !line.starts_with([' ', '\t']) {
+            in_engine = line.trim_end() == "engine:";
+            continue;
+        }
+        if in_engine && let Some(url) = line.trim().strip_prefix("url:") {
+            let url = url.trim().trim_matches(['"', '\'']);
+            return (!url.is_empty()).then(|| url.to_string());
+        }
+    }
+    None
 }
 
 fn engine_url(args: &Args, cwd: &Path) -> String {
@@ -116,75 +145,102 @@ fn engine_url(args: &Args, cwd: &Path) -> String {
     url.replace("://0.0.0.0", "://127.0.0.1")
 }
 
-struct TerminalGuard {
-    enhanced: bool,
-    mouse: bool,
-}
+// What the terminal setup acquired, so a restore undoes exactly that, from
+// the guard's drop or from the panic hook, whichever runs first.
+static RAW_MODE: AtomicBool = AtomicBool::new(false);
+/// The alternate screen and bracketed paste, entered together.
+static ALT_SCREEN: AtomicBool = AtomicBool::new(false);
+static KEYBOARD_FLAGS: AtomicBool = AtomicBool::new(false);
+static MOUSE: AtomicBool = AtomicBool::new(false);
+/// Set by the first restore: the panic hook and the drop never both write.
+static RESTORED: AtomicBool = AtomicBool::new(false);
+
+struct TerminalGuard;
 
 impl TerminalGuard {
+    /// Acquire the terminal modes one by one. The guard exists from the
+    /// first one on, so a failure halfway still restores what was set.
     fn enter(mouse: bool) -> Result<(Self, Terminal<CrosstermBackend<Stdout>>)> {
+        RESTORED.store(false, Ordering::SeqCst);
         enable_raw_mode().context("could not switch the terminal to raw mode")?;
+        RAW_MODE.store(true, Ordering::SeqCst);
+        let guard = Self;
         let mut stdout = io::stdout();
+        // Flagged before the write: undoing a mode a partial write did not
+        // reach is a no-op for the terminal.
+        ALT_SCREEN.store(true, Ordering::SeqCst);
         execute!(stdout, EnterAlternateScreen, EnableBracketedPaste)?;
-        let enhanced = matches!(supports_keyboard_enhancement(), Ok(true));
-        if enhanced {
+        if matches!(supports_keyboard_enhancement(), Ok(true)) {
+            KEYBOARD_FLAGS.store(true, Ordering::SeqCst);
             execute!(
                 stdout,
                 PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
             )?;
         }
         if mouse {
+            MOUSE.store(true, Ordering::SeqCst);
             stdout.write_all(MOUSE_ON)?;
             stdout.flush()?;
         }
         let terminal = Terminal::new(CrosstermBackend::new(stdout))?;
-        Ok((Self { enhanced, mouse }, terminal))
+        Ok((guard, terminal))
     }
 
-    fn restore(enhanced: bool, mouse: bool) {
+    /// Undo the acquired modes, once.
+    fn restore() {
+        if RESTORED.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let mut stdout = io::stdout();
-        if mouse {
+        if MOUSE.swap(false, Ordering::SeqCst) {
             let _ = stdout.write_all(MOUSE_OFF);
             let _ = stdout.flush();
         }
-        if enhanced {
+        if KEYBOARD_FLAGS.swap(false, Ordering::SeqCst) {
             let _ = execute!(stdout, PopKeyboardEnhancementFlags);
         }
-        let _ = execute!(stdout, DisableBracketedPaste, LeaveAlternateScreen);
-        let _ = disable_raw_mode();
-        let _ = execute!(
-            stdout,
-            SetCursorStyle::DefaultUserShape,
-            crossterm::cursor::Show
-        );
+        if ALT_SCREEN.swap(false, Ordering::SeqCst) {
+            let _ = execute!(stdout, DisableBracketedPaste, LeaveAlternateScreen);
+            let _ = execute!(
+                stdout,
+                SetCursorStyle::DefaultUserShape,
+                crossterm::cursor::Show
+            );
+        }
+        if RAW_MODE.swap(false, Ordering::SeqCst) {
+            let _ = disable_raw_mode();
+        }
     }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        Self::restore(self.enhanced, self.mouse);
+        Self::restore();
     }
 }
 
-/// Terminal events come from a blocking reader thread.
+/// Terminal events come from a blocking reader thread. A read error ends
+/// the app: without input the person could not even quit.
 fn spawn_input(tx: mpsc::UnboundedSender<AppEvent>) {
     std::thread::spawn(move || {
         loop {
-            match crossterm::event::poll(Duration::from_millis(200)) {
-                Ok(true) => match crossterm::event::read() {
-                    Ok(event) => {
-                        if tx.send(AppEvent::Input(event)).is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                },
+            let event = match crossterm::event::poll(Duration::from_millis(200)) {
+                Ok(true) => crossterm::event::read(),
                 Ok(false) => {
                     if tx.is_closed() {
                         break;
                     }
+                    continue;
                 }
-                Err(_) => break,
+                Err(error) => Err(error),
+            };
+            let message = match event {
+                Ok(event) => AppEvent::Input(event),
+                Err(error) => AppEvent::InputError(error.to_string()),
+            };
+            let failed = matches!(message, AppEvent::InputError(_));
+            if tx.send(message).is_err() || failed {
+                break;
             }
         }
     });
@@ -215,7 +271,7 @@ async fn main() -> Result<()> {
 
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        TerminalGuard::restore(true, true);
+        TerminalGuard::restore();
         hook(info);
     }));
     let (guard, mut terminal) = TerminalGuard::enter(!args.no_mouse)?;
@@ -246,12 +302,16 @@ async fn main() -> Result<()> {
             }
             tokio::select! {
                 event = rx.recv() => match event {
+                    Some(AppEvent::InputError(error)) => bail!("could not read the terminal: {error}"),
                     Some(event) => app.handle(event),
                     None => break,
                 },
                 _ = tick.tick() => app.handle(AppEvent::Tick),
             }
             while let Ok(event) = rx.try_recv() {
+                if let AppEvent::InputError(error) = event {
+                    bail!("could not read the terminal: {error}");
+                }
                 app.handle(event);
             }
             if app.should_quit {
@@ -269,4 +329,24 @@ async fn main() -> Result<()> {
         println!("harness-tui: session {id}");
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::engine_url_from_compose;
+
+    #[test]
+    fn compose_url_ignores_yaml_comments() {
+        let file = "# compose\nengine: # the engine\n  url: ws://x:1 # local\nworkers: []\n";
+        assert_eq!(engine_url_from_compose(file), Some("ws://x:1".to_string()));
+    }
+
+    #[test]
+    fn compose_url_keeps_a_hash_inside_quotes() {
+        let file = "engine:\n  url: \"ws://x:1/#a b\"\n";
+        assert_eq!(
+            engine_url_from_compose(file),
+            Some("ws://x:1/#a b".to_string())
+        );
+    }
 }

@@ -91,4 +91,6 @@ pub enum AppEvent {
     Tick,
     Engine(Topic, Value),
     Reply(Reply),
+    /// The terminal could not be read: the main loop ends with this error.
+    InputError(String),
 }
