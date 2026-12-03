@@ -286,6 +286,61 @@
       }
     },
     {
+      "name": "when gates a node on another node's field, and a reader passes the skip on",
+      "request": {
+        "nodes": {
+          "triage": {
+            "task": "Rate the risk of the change.",
+            "schema": {
+              "type": "object",
+              "properties": { "risk": { "type": "string", "enum": ["low", "high"] }, "score": { "type": "integer" } },
+              "required": ["risk", "score"]
+            }
+          },
+          "review": { "task": "Review the change adversarially.", "when": { "field": "triage.risk", "equals": "high" } },
+          "report": {
+            "reads": "review",
+            "task": "Write the report from the review.",
+            "when": { "field": "triage.score", "gt": 2 },
+            "skip_if_read_skipped": true
+          }
+        }
+      },
+      "stored": {
+        "version": 1,
+        "nodes": {
+          "report": {
+            "agent": {},
+            "input": { "from": "node:review", "template": "Write the report from the review." },
+            "depends_on": ["review", "triage"],
+            "when": { "field": "triage.score", "gt": 2 },
+            "skip_if_read_skipped": true
+          },
+          "review": {
+            "agent": {},
+            "input": { "from": "run_input", "template": "Review the change adversarially." },
+            "depends_on": ["triage"],
+            "when": { "field": "triage.risk", "equals": "high" }
+          },
+          "triage": {
+            "agent": {
+              "output": {
+                "type": "json",
+                "schema": {
+                  "type": "object",
+                  "properties": { "risk": { "type": "string", "enum": ["low", "high"] }, "score": { "type": "integer" } },
+                  "required": ["risk", "score"]
+                }
+              }
+            },
+            "input": { "from": "run_input", "template": "Rate the risk of the change." },
+            "depends_on": []
+          }
+        },
+        "output": { "from": "node:report" }
+      }
+    },
+    {
       "name": "function node dedupes a json node",
       "request": {
         "nodes": {

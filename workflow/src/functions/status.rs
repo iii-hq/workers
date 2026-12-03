@@ -30,7 +30,7 @@ pub struct StatusRequest {
     /// The `run_id` returned by `workflow::start`.
     pub run_id: String,
     /// Also return `node_details` (at most 100 nodes: running first, then pending,
-    /// failed, cancelled, done). Reads each node's usage and harness status live,
+    /// failed, cancelled, done, skipped). Reads each node's usage and harness status live,
     /// and adds the running attempts' usage to `usage`.
     #[serde(default)]
     pub details: bool,
@@ -44,7 +44,9 @@ pub struct StatusResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// Per-node state keyed by node uid. Definition nodes that have not started
-    /// are `pending`; an unexpanded fanout is listed once under its node id.
+    /// are `pending`; an unexpanded fanout is listed once under its node id, and so
+    /// is a skipped one. `skipped`: the node's `when` did not hold (or it passed on
+    /// a skip); it never ran, and it is neither failed nor cancelled.
     pub nodes: BTreeMap<String, NodeState>,
     /// Errors for nodes that failed, keyed by node uid — e.g. "no provider
     /// registered for model …". Present so a caller can diagnose a `failed` run
@@ -64,8 +66,8 @@ pub struct StatusResponse {
     pub result_error: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
-    /// Node uid counts per definition `phase` (`failed` includes `cancelled`);
-    /// nodes without a phase are left out. Omitted when empty.
+    /// Node uid counts per definition `phase` (`failed` includes `cancelled`, and
+    /// never `skipped`); nodes without a phase are left out. Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub phases: BTreeMap<String, PhaseCounts>,
     /// Usage summed over every node and attempt: the stored total of the ended
@@ -90,6 +92,9 @@ pub struct PhaseCounts {
     /// The cancelled ones among `failed`.
     pub cancelled: u32,
     pub running: u32,
+    /// Nodes that never ran because their `when` did not hold.
+    #[serde(default)]
+    pub skipped: u32,
 }
 
 /// One node in `node_details`. Definition fields come from the run's definition;
@@ -245,6 +250,7 @@ fn phase_counts(
                 c.cancelled += 1;
             }
             NodeState::Running => c.running += 1,
+            NodeState::Skipped => c.skipped += 1,
             NodeState::Pending => {}
         }
     }
@@ -259,6 +265,7 @@ fn detail_uids(nodes: &BTreeMap<String, NodeState>) -> (Vec<&String>, bool) {
         NodeState::Failed => 2,
         NodeState::Cancelled => 3,
         NodeState::Done => 4,
+        NodeState::Skipped => 5,
     };
     let mut uids: Vec<&String> = nodes.keys().collect();
     // Within a state: by uid, a loop's passes by number (`v#it2` before `v#it10`);
@@ -602,6 +609,7 @@ mod tests {
                 failed: 0,
                 cancelled: 0,
                 running: 1,
+                skipped: 0,
             },
         );
         resp.node_details.insert(
@@ -733,9 +741,57 @@ mod tests {
                 done: 1,
                 failed: 1,
                 cancelled: 1,
-                running: 1
+                running: 1,
+                skipped: 0
             }
         );
+    }
+
+    #[test]
+    fn a_skipped_node_is_its_own_state_and_ranks_last_in_details() {
+        let mut rec = record(json!({
+            "plan": {"state": "done", "result_ref": "r_1/plan"},
+            "read": {"state": "skipped"},
+            "sum": {"state": "skipped"}
+        }));
+        rec.fanout_src.insert("read".into(), vec![]);
+        let resp = build_status(rec, Some(&def()), &BTreeMap::new(), true, 100);
+        assert_eq!(
+            states(&resp),
+            vec![
+                ("plan", NodeState::Done),
+                ("read", NodeState::Skipped),
+                ("sum", NodeState::Skipped)
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(&resp).unwrap()["nodes"]["sum"],
+            "skipped"
+        );
+        assert_eq!(
+            resp.phases["code"],
+            PhaseCounts {
+                total: 2,
+                done: 1,
+                skipped: 1,
+                ..Default::default()
+            }
+        );
+        assert!(resp.node_errors.is_empty(), "{:?}", resp.node_errors);
+        assert_eq!(resp.node_details["sum"].state, NodeState::Skipped);
+        // A stored phase count from before `skipped` still reads.
+        let old: PhaseCounts = serde_json::from_value(
+            json!({"total": 1, "done": 1, "failed": 0, "cancelled": 0, "running": 0}),
+        )
+        .unwrap();
+        assert_eq!(old.skipped, 0);
+
+        let nodes = BTreeMap::from([
+            ("a".to_string(), NodeState::Skipped),
+            ("b".to_string(), NodeState::Done),
+            ("c".to_string(), NodeState::Pending),
+        ]);
+        assert_eq!(detail_uids(&nodes).0, ["c", "b", "a"]);
     }
 
     #[test]
@@ -763,7 +819,8 @@ mod tests {
                 done: 1,
                 failed: 1,
                 cancelled: 0,
-                running: 1
+                running: 1,
+                skipped: 0
             }
         );
         assert_eq!(resp.node_errors["plan#it1"], "boom");

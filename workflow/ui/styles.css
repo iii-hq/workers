@@ -165,6 +165,9 @@
 [data-iii-ui="workflow"] .wf-progress > [data-part="failed"] {
   background: var(--color-alert);
 }
+[data-iii-ui="workflow"] .wf-progress > [data-part="skipped"] {
+  background: var(--color-ink-ghost);
+}
 [data-iii-ui="workflow"] .wf-ghost-row {
   padding: 8px 12px;
   font-size: 12px;

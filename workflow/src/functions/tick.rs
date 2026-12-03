@@ -743,7 +743,7 @@ async fn finalize(
     Ok(())
 }
 
-/// Stamp `finished_at = now` on every Done/Failed/Cancelled checkpoint that has none.
+/// Stamp `finished_at = now` on every ended checkpoint (`NodeState::has_ended`) that has none.
 /// Runs before each run write, so one pass covers every transition site. Whether it
 /// stamped any. Pure.
 fn stamp_finished(nodes: &mut BTreeMap<String, NodeCheckpoint>, now: i64) -> bool {
@@ -977,9 +977,8 @@ pub async fn handle(
     // 6. Load done results.
     let results = state::load_done_results(&deps.iii, &mut record).await?;
 
-    // 7. Start the next pass of finished loops, then expand any ready fanouts.
-    dag::expand_ready_loops(&def, &mut record, &results);
-    dag::expand_ready_fanouts(&def, &mut record, &results);
+    // 7. Start the next pass of finished loops, then settle skips and expand ready fanouts.
+    dag::materialize(&def, &mut record, &results);
 
     // 8. Decide and act.
     match decide(&def, &record) {
@@ -2372,7 +2371,24 @@ mod tests {
     fn summarize_failure_none_when_nothing_failed() {
         let mut nodes = BTreeMap::new();
         nodes.insert("a".to_string(), done_cp());
-        assert_eq!(summarize_failure(&nodes), None);
+        nodes.insert(
+            "gated".to_string(),
+            NodeCheckpoint {
+                state: NodeState::Skipped,
+                ..Default::default()
+            },
+        );
+        assert_eq!(summarize_failure(&nodes), None, "a skip is not a failure");
+        // A skipped node ended without a send: stamped, no usage read.
+        assert!(
+            newly_ended(&WorkflowRunRecord {
+                nodes: nodes.clone(),
+                ..fresh_record()
+            })
+            .is_empty()
+        );
+        assert!(stamp_finished(&mut nodes, 10));
+        assert_eq!(nodes["gated"].finished_at, Some(10));
     }
 
     // -----------------------------------------------------------------------

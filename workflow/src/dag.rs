@@ -113,7 +113,13 @@ fn cmp_int_float(i: i128, f: f64) -> Option<Ordering> {
 /// `cond.field` (a dotted path) of `result` meets the operator `cond` sets. A
 /// missing field, a value of another type or no result does not hold. Pure.
 fn condition_holds(cond: &LoopCondition, result: Option<&Value>) -> bool {
-    let Some(leaf) = field_at(result, &cond.field) else {
+    leaf_holds(cond, field_at(result, &cond.field))
+}
+
+/// `leaf`, the value `cond.field` names, meets the operator `cond` sets: the one
+/// evaluator of a loop's `while` and a node's `when`. No value does not hold. Pure.
+fn leaf_holds(cond: &LoopCondition, leaf: Option<&Value>) -> bool {
+    let Some(leaf) = leaf else {
         return false;
     };
     let s = leaf.as_str();
@@ -305,7 +311,8 @@ pub fn resolve_over_path(
 /// expanded (no entry in `record.fanout_src`), snapshot its `items`, else the `over`
 /// array, into
 /// `record.fanout_src[node_id]` and insert a `Pending` `NodeCheckpoint` for each
-/// `node_uid(node_id, Some(i))`.
+/// `node_uid(node_id, Some(i))`. A fanout that `skips` gets an empty expansion and
+/// a base-id `Skipped` checkpoint instead.
 ///
 /// Returns the list of expanded `node_id`s (not uids).  Caller is responsible for
 /// persisting the record once.
@@ -329,9 +336,20 @@ pub fn expand_ready_fanouts(
         })
         .collect();
 
+    let groups = loop_groups(def);
     for (node_id, node_def) in candidates {
         // All direct depends_on (the `over` source and the reads) must be settled first.
-        if !deps_done(def, record, node_id) {
+        if !deps_settled(def, record, node_id, &groups) {
+            continue;
+        }
+        // Gated here, against the record being expanded: a whole fanout skips at
+        // once, with no copies, and its readers get `null`.
+        if skips(def, record, node_id, results) {
+            record.fanout_src.insert(node_id.to_string(), vec![]);
+            record
+                .nodes
+                .insert(node_id.to_string(), skipped_checkpoint());
+            expanded.push(node_id.to_string());
             continue;
         }
 
@@ -415,11 +433,93 @@ pub fn expand_ready_fanouts(
     expanded
 }
 
-/// A node in `state` is finished for its consumers: Done, or Failed/Cancelled when its
-/// node is `on_error: continue` (`tolerant`). Pure.
+/// The node `id`, whose dependencies are settled, does not run: its `when` does
+/// not hold on the producer's result (none counts as not holding), its fanout
+/// walks a skipped node, or it passes on the skip of a node it depends on. Pure.
+fn skips(
+    def: &WorkflowDef,
+    record: &WorkflowRunRecord,
+    id: &str,
+    results: &BTreeMap<String, Value>,
+) -> bool {
+    let Some(node) = def.nodes.get(id) else {
+        return false;
+    };
+    let skipped = |dep: &str| {
+        record
+            .nodes
+            .get(&last_uid(record, dep))
+            .is_some_and(|cp| cp.state == NodeState::Skipped)
+    };
+    let when_fails = node.when.as_ref().is_some_and(|c| {
+        let (dep, path) = c.field.split_once('.').unwrap_or((&c.field, ""));
+        !leaf_holds(c, field_at(results.get(&last_uid(record, dep)), path))
+    });
+    // `null` has no items, so a fanout over a skipped node is skipped, flag or not.
+    let over_skipped = node
+        .fanout
+        .as_ref()
+        .and_then(|f| f.over.strip_prefix("node:"))
+        .is_some_and(|over| skipped(over.split('.').next().unwrap_or(over)));
+    when_fails
+        || over_skipped
+        || (node.skip_if_read_skipped && node.depends_on.iter().any(|d| skipped(d)))
+}
+
+/// Settle as `Skipped` every unstarted plain node with `when` or
+/// `skip_if_read_skipped` whose dependencies are settled and that `skips`.
+/// Fanout nodes are gated in `expand_ready_fanouts`. Returns the skipped ids; the
+/// caller persists the record.
+pub fn skip_unmet(
+    def: &WorkflowDef,
+    record: &mut WorkflowRunRecord,
+    results: &BTreeMap<String, Value>,
+) -> Vec<String> {
+    let mut skipped = Vec::new();
+    let groups = loop_groups(def);
+    for (id, node) in &def.nodes {
+        if (node.when.is_none() && !node.skip_if_read_skipped)
+            || node.fanout.is_some()
+            || record.nodes.contains_key(id)
+            || !deps_settled(def, record, id, &groups)
+            || !skips(def, record, id, results)
+        {
+            continue;
+        }
+        record.nodes.insert(id.clone(), skipped_checkpoint());
+        skipped.push(id.clone());
+    }
+    skipped
+}
+
+fn skipped_checkpoint() -> NodeCheckpoint {
+    NodeCheckpoint {
+        state: NodeState::Skipped,
+        ..Default::default()
+    }
+}
+
+/// Everything a tick materializes before it decides: the next pass of finished
+/// loops, then skips and fanout expansions until neither adds anything, since a
+/// skip can ready a fanout and an empty fanout can ready a gated node. Idempotent;
+/// the caller persists the record.
+pub fn materialize(
+    def: &WorkflowDef,
+    record: &mut WorkflowRunRecord,
+    results: &BTreeMap<String, Value>,
+) {
+    expand_ready_loops(def, record, results);
+    // `|`, not `||`: both run every round.
+    while !skip_unmet(def, record, results).is_empty()
+        | !expand_ready_fanouts(def, record, results).is_empty()
+    {}
+}
+
+/// A node in `state` is finished for its consumers: Done or Skipped, or
+/// Failed/Cancelled when its node is `on_error: continue` (`tolerant`). Pure.
 pub fn is_settled(state: NodeState, tolerant: bool) -> bool {
     match state {
-        NodeState::Done => true,
+        NodeState::Done | NodeState::Skipped => true,
         NodeState::Failed | NodeState::Cancelled => tolerant,
         NodeState::Pending | NodeState::Running => false,
     }
@@ -635,19 +735,24 @@ pub fn gather_input(
 }
 
 /// One node's result: a fanout group's children as an array in NUMERIC order, else
-/// the node's own result (its last loop pass). A node without a result (unfinished, or failed with
-/// `on_error: continue`) reads as `null`.
+/// the node's own result (its last loop pass). A node without a result (unfinished,
+/// skipped, or failed with `on_error: continue`) reads as `null`.
 fn gather_node(
     def: &WorkflowDef,
     record: &WorkflowRunRecord,
     node_id: &str,
     results: &BTreeMap<String, Value>,
 ) -> Value {
+    let skipped = record
+        .nodes
+        .get(node_id)
+        .is_some_and(|cp| cp.state == NodeState::Skipped);
     if def
         .nodes
         .get(node_id)
         .and_then(|n| n.fanout.as_ref())
         .is_some()
+        && !skipped
     {
         let n = fanned_uids(record, node_id).len();
         let arr: Vec<Value> = (0..n)
@@ -2409,5 +2514,202 @@ mod tests {
             json!({"v": {"verdict": "reject"}, "w": null}),
             "never an earlier pass"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // `when` and the skipped state
+    // -----------------------------------------------------------------------
+
+    /// A stored definition: each node a JSON node on `run_input` unless it says
+    /// otherwise; `depends_on` as written (no read folding here).
+    fn gated_def(nodes: Value, output: Value) -> WorkflowDef {
+        let nodes: serde_json::Map<String, Value> = nodes
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(id, n)| {
+                let mut full = json!({"agent": {"model": "m", "output": {"type": "json"}},
+                                      "input": {"from": "run_input"}});
+                full.as_object_mut()
+                    .unwrap()
+                    .extend(n.as_object().unwrap().clone());
+                (id.clone(), full)
+            })
+            .collect();
+        serde_json::from_value(json!({"nodes": nodes, "output": {"from": output}})).unwrap()
+    }
+
+    #[test]
+    fn skipped_is_settled_and_ended_but_not_tolerated_failure() {
+        assert!(is_settled(NodeState::Skipped, false));
+        assert!(NodeState::Skipped.has_ended());
+        let cp: NodeCheckpoint = serde_json::from_value(json!({"state": "skipped"})).unwrap();
+        assert_eq!(cp.state, NodeState::Skipped);
+    }
+
+    #[test]
+    fn a_false_when_skips_the_node_once_and_its_reader_gets_null() {
+        let d = gated_def(
+            json!({
+                "a": {},
+                "b": {"input": {"from": "node:a"}, "depends_on": ["a"],
+                      "when": {"field": "a.risk", "equals": "high"}},
+                "c": {"input": {"from": "node:b"}, "depends_on": ["b"]}
+            }),
+            json!("node:c"),
+        );
+        let mut r = record();
+        let mut results = BTreeMap::new();
+        assert!(skip_unmet(&d, &mut r, &results).is_empty(), "a has not run");
+        set_done(&mut r, &mut results, "a", json!({"risk": "low"}));
+        assert_eq!(skip_unmet(&d, &mut r, &results), ["b"]);
+        assert_eq!(r.nodes["b"].state, NodeState::Skipped);
+        assert!(r.nodes["b"].result_error.is_none());
+        assert!(
+            skip_unmet(&d, &mut r, &results).is_empty(),
+            "evaluated once"
+        );
+        assert_eq!(ready_frontier(&d, &r), ["c"]);
+        assert_eq!(gather_input(&d, &r, "c", &results), Value::Null);
+
+        let mut r = record();
+        set_done(&mut r, &mut results, "a", json!({"risk": "high"}));
+        assert!(skip_unmet(&d, &mut r, &results).is_empty());
+        assert_eq!(ready_frontier(&d, &r), ["b"]);
+    }
+
+    #[test]
+    fn a_producer_without_a_result_skips_the_gated_node() {
+        let d = gated_def(
+            json!({
+                "a": {"on_error": "continue"},
+                "b": {"depends_on": ["a"], "when": {"field": "a.risk", "not_equals": "low"}}
+            }),
+            json!("node:b"),
+        );
+        let mut r = record();
+        r.nodes.insert("a".into(), failed_checkpoint());
+        assert_eq!(skip_unmet(&d, &mut r, &BTreeMap::new()), ["b"]);
+        assert_eq!(quiescence(&d, &r), RunStatus::Completed);
+    }
+
+    #[test]
+    fn a_gated_fanout_skips_whole_with_no_copies_and_reads_null() {
+        let d = gated_def(
+            json!({
+                "a": {},
+                "f": {"input": {"from": "fanout_item"}, "depends_on": ["a"],
+                      "fanout": {"items": ["x", "y"]}, "when": {"field": "a.go", "is": true}},
+                "r": {"input": {"from": "node:f"}, "depends_on": ["f"]}
+            }),
+            json!("node:r"),
+        );
+        let mut r = record();
+        let mut results = BTreeMap::new();
+        set_done(&mut r, &mut results, "a", json!({"go": false}));
+        materialize(&d, &mut r, &results);
+        assert_eq!(r.nodes["f"].state, NodeState::Skipped);
+        assert!(fanned_uids(&r, "f").is_empty());
+        assert_eq!(ready_frontier(&d, &r), ["r"]);
+        assert_eq!(
+            gather_input(&d, &r, "r", &results),
+            Value::Null,
+            "null, not []"
+        );
+    }
+
+    #[test]
+    fn a_fanout_over_a_skipped_node_is_skipped() {
+        let d = gated_def(
+            json!({
+                "a": {},
+                "b": {"depends_on": ["a"], "when": {"field": "a.go", "is": true}},
+                "f": {"input": {"from": "fanout_item"}, "depends_on": ["b"],
+                      "fanout": {"over": "node:b.items"}}
+            }),
+            json!("node:f"),
+        );
+        let mut r = record();
+        let mut results = BTreeMap::new();
+        set_done(&mut r, &mut results, "a", json!({"go": false}));
+        materialize(&d, &mut r, &results);
+        assert_eq!(r.nodes["b"].state, NodeState::Skipped);
+        assert_eq!(r.nodes["f"].state, NodeState::Skipped, "not failed");
+        assert!(fanned_uids(&r, "f").is_empty());
+        assert_eq!(quiescence(&d, &r), RunStatus::Completed);
+        assert_eq!(gather_output(&d, &r, &results), Value::Null);
+    }
+
+    /// An empty fanout readies a gated plain node and a gated fanout in the same
+    /// materialize: both are checked before anything can fire them.
+    #[test]
+    fn materialize_gates_nodes_an_empty_fanout_readied() {
+        let d = gated_def(
+            json!({
+                "a": {},
+                "f": {"input": {"from": "fanout_item"}, "depends_on": ["a"],
+                      "fanout": {"over": "node:a.items"}},
+                "g": {"input": {"from": "node:f"}, "depends_on": ["f", "a"],
+                      "when": {"field": "a.n", "gt": 0}},
+                "h": {"input": {"from": "node:f"}, "depends_on": ["f", "a"],
+                      "fanout": {"items": [1, 2]}, "when": {"field": "a.n", "gt": 0}}
+            }),
+            json!(["node:g", "node:h"]),
+        );
+        let mut r = record();
+        let mut results = BTreeMap::new();
+        set_done(&mut r, &mut results, "a", json!({"items": [], "n": 0}));
+        materialize(&d, &mut r, &results);
+        assert_eq!(r.nodes["g"].state, NodeState::Skipped);
+        assert_eq!(r.nodes["h"].state, NodeState::Skipped);
+        assert!(fanned_uids(&r, "h").is_empty());
+        assert!(ready_frontier(&d, &r).is_empty(), "nothing fires unchecked");
+        assert_eq!(quiescence(&d, &r), RunStatus::Completed);
+        let before = r.clone();
+        materialize(&d, &mut r, &results);
+        assert_eq!(r, before, "idempotent");
+    }
+
+    /// A gate on a loop node waits for its last pass: a mid-loop pass whose field
+    /// fails the gate neither skips nor fires the reader.
+    #[test]
+    fn a_gate_on_a_loop_node_waits_for_the_last_pass() {
+        let mut d = loop_def(2);
+        d.nodes.get_mut("out").unwrap().when =
+            Some(serde_json::from_value(json!({"field": "v.verdict", "equals": "pass"})).unwrap());
+        let (mut r, mut results) = first_pass_done("reject");
+        materialize(&d, &mut r, &results);
+        assert!(!r.nodes.contains_key("out"), "not gated on pass 0");
+        assert!(!ready_frontier(&d, &r).contains(&"out".to_string()));
+        set_done(&mut r, &mut results, "w#it1", json!("work 1"));
+        set_done(&mut r, &mut results, "v#it1", json!({"verdict": "pass"}));
+        materialize(&d, &mut r, &results);
+        assert!(!r.nodes.contains_key("out"), "the last pass holds");
+        assert!(ready_frontier(&d, &r).contains(&"out".to_string()));
+    }
+
+    /// `skip_if_read_skipped` on a fanout node that only depends on a skipped node
+    /// skips it whole; without the flag the fanout expands as usual.
+    #[test]
+    fn a_fanout_passes_on_a_skip_only_with_the_flag() {
+        let d = gated_def(
+            json!({
+                "a": {},
+                "b": {"depends_on": ["a"], "when": {"field": "a.go", "is": true}},
+                "f": {"input": {"from": "fanout_item"}, "depends_on": ["b"],
+                      "fanout": {"items": [1, 2]}, "skip_if_read_skipped": true},
+                "g": {"input": {"from": "fanout_item"}, "depends_on": ["b"],
+                      "fanout": {"items": [1, 2]}}
+            }),
+            json!(["node:f", "node:g"]),
+        );
+        let mut r = record();
+        let mut results = BTreeMap::new();
+        set_done(&mut r, &mut results, "a", json!({"go": false}));
+        materialize(&d, &mut r, &results);
+        assert_eq!(r.nodes["b"].state, NodeState::Skipped);
+        assert_eq!(r.nodes["f"].state, NodeState::Skipped);
+        assert!(fanned_uids(&r, "f").is_empty());
+        assert_eq!(fanned_uids(&r, "g").len(), 2, "no flag: it still runs");
     }
 }
