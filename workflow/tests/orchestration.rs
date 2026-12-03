@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use workflow::{
     dag,
     events::RunCompletedEvent,
+    functions::control::{apply_skip, skip_targets},
     functions::start::{StartRequest, validate_def},
     functions::tick::{self, TickDecision, decide},
     reconcile::{NodeOutcome, classify_terminal},
@@ -102,6 +103,7 @@ fn new_record(def_input: Value) -> WorkflowRunRecord {
         step: 0,
         status: RunStatus::Running,
         abort: false,
+        paused: false,
         def_ref: "run_test".to_string(),
         input: def_input,
         nodes: BTreeMap::new(),
@@ -1877,6 +1879,286 @@ fn a_function_node_gated_on_a_session_node() {
     ));
     assert_eq!(record.nodes["dedupe"].state, NodeState::Skipped);
     assert_eq!(record.nodes["report"].state, NodeState::Skipped);
+}
+
+// ---------------------------------------------------------------------------
+// workflow::pause / resume / skip
+// ---------------------------------------------------------------------------
+
+/// `a` → `b`, `b` the output.
+fn chain_def() -> WorkflowDef {
+    flat_def(json!({"nodes": {
+        "a": {"task": "a"},
+        "b": {"task": "b", "reads": "a"}
+    }}))
+}
+
+/// Pending `uid` at attempt `retries`, holding attempt 0's session: the attempt's
+/// own reservation at 0, a refire's old session above it.
+fn attempt(uid: &str, retries: u32) -> NodeCheckpoint {
+    NodeCheckpoint {
+        state: NodeState::Pending,
+        session_id: Some(workflow::ids::attempt_session_id("run_test", uid, 0)),
+        retries,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn pause_holds_the_frontier() {
+    let def = chain_def();
+    let mut record = new_record(json!({}));
+    let mut results: BTreeMap<String, Value> = BTreeMap::new();
+    assert_eq!(fired(drive_step(&def, &mut record, &results)), ["a"]);
+
+    // Paused: `a` finishes and settles, `b` does not start.
+    record.paused = true;
+    complete(&mut record, &mut results, "a", json!("a done"));
+    assert!(matches!(
+        drive_step(&def, &mut record, &results),
+        TickDecision::Park
+    ));
+    // A reserved attempt still goes out (its probe or send retry); a refire waits.
+    record.nodes.insert("b".into(), attempt("b", 0));
+    assert_eq!(fired(decide(&def, &record)), ["b"]);
+    record.nodes.insert("b".into(), attempt("b", 1));
+    assert!(matches!(decide(&def, &record), TickDecision::Park));
+
+    // Resumed: `b` starts.
+    record.paused = false;
+    assert_eq!(fired(decide(&def, &record)), ["b"]);
+
+    // A paused run still finalizes, and a stop still wins.
+    record.paused = true;
+    complete(&mut record, &mut results, "b", json!("b done"));
+    assert!(matches!(
+        decide(&def, &record),
+        TickDecision::Finalize(RunStatus::Completed)
+    ));
+    record.nodes.remove("b");
+    record.abort = true;
+    assert!(matches!(
+        decide(&def, &record),
+        TickDecision::Finalize(RunStatus::Cancelled)
+    ));
+}
+
+#[test]
+fn skip_lets_the_run_complete_with_null() {
+    let def = independent_def("fail");
+    let mut record = new_record(json!({}));
+    let mut results: BTreeMap<String, Value> = BTreeMap::new();
+    assert_eq!(
+        fired(drive_step(&def, &mut record, &results)),
+        ["x", "y", "z"]
+    );
+
+    // Skipped whatever its `on_error`: the run does not fail.
+    let uids = skip_targets(&def, &record, "y").unwrap();
+    assert_eq!(uids, ["y"]);
+    assert_eq!(apply_skip(&def, &mut record, &uids), ["wf_run_test_y"]);
+    assert!(!record.nodes["y"].is_live());
+    assert_eq!(state_of(&record, "y"), NodeState::Skipped);
+    assert!(matches!(decide(&def, &record), TickDecision::Park));
+
+    complete(&mut record, &mut results, "x", json!("text x"));
+    complete(&mut record, &mut results, "z", json!("text z"));
+    assert!(matches!(
+        drive_step(&def, &mut record, &results),
+        TickDecision::Finalize(RunStatus::Completed)
+    ));
+    assert_eq!(
+        dag::gather_output(&def, &record, &results),
+        json!({"x": "text x", "y": null, "z": "text z"})
+    );
+    assert!(RunCompletedEvent::from(&record).failed_nodes.is_empty());
+}
+
+#[test]
+fn skip_of_an_unstarted_node_feeds_null_downstream() {
+    let chain = |flag: bool| {
+        flat_def(json!({"nodes": {
+            "a": {"task": "a"},
+            "b": {"task": "b", "reads": "a"},
+            "c": {"task": "c", "reads": "b", "skip_if_read_skipped": flag}
+        }}))
+    };
+    let def = chain(false);
+    let mut record = new_record(json!({}));
+    let mut results: BTreeMap<String, Value> = BTreeMap::new();
+    assert_eq!(fired(drive_step(&def, &mut record, &results)), ["a"]);
+    let uids = skip_targets(&def, &record, "b").unwrap();
+    assert!(
+        apply_skip(&def, &mut record, &uids).is_empty(),
+        "no session to stop"
+    );
+    // Settled: its reader runs on `null` without waiting for `a`.
+    assert_eq!(fired(drive_step(&def, &mut record, &results)), ["c"]);
+    assert_eq!(dag::gather_input(&def, &record, "c", &results), Value::Null);
+    complete(&mut record, &mut results, "c", json!("c done"));
+    assert!(matches!(
+        drive_step(&def, &mut record, &results),
+        TickDecision::Park
+    ));
+    complete(&mut record, &mut results, "a", json!("a done"));
+    assert!(matches!(
+        drive_step(&def, &mut record, &results),
+        TickDecision::Finalize(RunStatus::Completed)
+    ));
+
+    // A reader that passes a skip on is skipped too.
+    let def = chain(true);
+    let mut record = new_record(json!({}));
+    drive_step(&def, &mut record, &results);
+    let uids = skip_targets(&def, &record, "b").unwrap();
+    apply_skip(&def, &mut record, &uids);
+    drive_step(&def, &mut record, &results);
+    assert_eq!(state_of(&record, "c"), NodeState::Skipped);
+}
+
+#[test]
+fn skip_of_a_fanout_copy_or_the_whole_fanout() {
+    let def = three_node_def();
+    let plan = json!({"docs": ["a", "b", "c"]});
+
+    // One copy: the reader gets `null` at its position.
+    let mut record = new_record(json!({}));
+    let mut results: BTreeMap<String, Value> = BTreeMap::new();
+    drive_step(&def, &mut record, &results);
+    complete(&mut record, &mut results, "plan", plan.clone());
+    assert_eq!(
+        fired(drive_step(&def, &mut record, &results)),
+        ["read#0", "read#1", "read#2"]
+    );
+    let uids = skip_targets(&def, &record, "read#1").unwrap();
+    assert_eq!(apply_skip(&def, &mut record, &uids), ["wf_run_test_read#1"]);
+    complete(&mut record, &mut results, "read#0", json!("r0"));
+    complete(&mut record, &mut results, "read#2", json!("r2"));
+    assert_eq!(
+        fired(drive_step(&def, &mut record, &results)),
+        ["synthesize"]
+    );
+    assert_eq!(
+        dag::gather_input(&def, &record, "synthesize", &results),
+        json!(["r0", null, "r2"])
+    );
+
+    // The bare id after expansion: every copy not yet ended.
+    let mut record = new_record(json!({}));
+    let mut results: BTreeMap<String, Value> = BTreeMap::new();
+    drive_step(&def, &mut record, &results);
+    complete(&mut record, &mut results, "plan", plan);
+    drive_step(&def, &mut record, &results);
+    complete(&mut record, &mut results, "read#0", json!("r0"));
+    let uids = skip_targets(&def, &record, "read").unwrap();
+    assert_eq!(uids, ["read#1", "read#2"]);
+    assert_eq!(apply_skip(&def, &mut record, &uids).len(), 2);
+    assert_eq!(
+        fired(drive_step(&def, &mut record, &results)),
+        ["synthesize"]
+    );
+    assert_eq!(
+        dag::gather_input(&def, &record, "synthesize", &results),
+        json!(["r0", null, null])
+    );
+
+    // The bare id before expansion: the whole fanout, as a skipped one.
+    let mut record = new_record(json!({}));
+    let results: BTreeMap<String, Value> = BTreeMap::new();
+    drive_step(&def, &mut record, &results);
+    let uids = skip_targets(&def, &record, "read").unwrap();
+    assert_eq!(uids, ["read"]);
+    assert!(apply_skip(&def, &mut record, &uids).is_empty());
+    assert_eq!(state_of(&record, "read"), NodeState::Skipped);
+    assert_eq!(record.fanout_src["read"], Vec::<Value>::new());
+    assert_eq!(
+        fired(drive_step(&def, &mut record, &results)),
+        ["synthesize"]
+    );
+    assert_eq!(
+        dag::gather_input(&def, &record, "synthesize", &results),
+        Value::Null
+    );
+    assert_eq!(
+        skip_targets(&def, &record, "read").unwrap_err(),
+        "node 'read' has already finished (skipped)"
+    );
+}
+
+#[test]
+fn skip_in_a_loop_ends_it_after_that_pass() {
+    let def = ticket_def(2);
+    let mut record = new_record(json!({}));
+    let mut results: BTreeMap<String, Value> = BTreeMap::new();
+    drive_step(&def, &mut record, &results);
+    complete(&mut record, &mut results, "kan-12-work", json!("try 0"));
+    drive_step(&def, &mut record, &results);
+    let reject = json!({"verdict": "reject"});
+    complete(&mut record, &mut results, "kan-12-verify", reject.clone());
+    assert_eq!(
+        fired(drive_step(&def, &mut record, &results)),
+        ["kan-12-work#it1"]
+    );
+
+    // The bare id is the last pass.
+    let uids = skip_targets(&def, &record, "kan-12-work").unwrap();
+    assert_eq!(uids, ["kan-12-work#it1"]);
+    apply_skip(&def, &mut record, &uids);
+    assert_eq!(
+        fired(drive_step(&def, &mut record, &results)),
+        ["kan-12-verify#it1"]
+    );
+    complete(&mut record, &mut results, "kan-12-verify#it1", reject);
+    assert!(matches!(
+        drive_step(&def, &mut record, &results),
+        TickDecision::Finalize(RunStatus::Completed)
+    ));
+    assert!(!record.nodes.contains_key("kan-12-work#it2"));
+    assert_eq!(
+        skip_targets(&def, &record, "kan-12-work#it0").unwrap_err(),
+        "node 'kan-12-work' has already finished (done)"
+    );
+}
+
+#[test]
+fn skip_refuses_what_it_cannot_skip() {
+    let def = three_node_def();
+    let mut record = new_record(json!({}));
+    let mut results: BTreeMap<String, Value> = BTreeMap::new();
+    drive_step(&def, &mut record, &results);
+    complete(&mut record, &mut results, "plan", json!({"docs": ["a"]}));
+    drive_step(&def, &mut record, &results);
+    let refused =
+        |record: &WorkflowRunRecord, node: &str| skip_targets(&def, record, node).unwrap_err();
+    assert_eq!(
+        refused(&record, "nope"),
+        "run 'run_test' has no node 'nope'"
+    );
+    assert_eq!(
+        refused(&record, "plan#3"),
+        "run 'run_test' has no node 'plan#3'"
+    );
+    assert_eq!(
+        refused(&record, "plan#it1"),
+        "run 'run_test' has no node 'plan#it1'"
+    );
+    assert_eq!(
+        refused(&record, "read#9"),
+        "run 'run_test' has no node 'read#9'"
+    );
+    assert_eq!(
+        refused(&record, "plan"),
+        "node 'plan' has already finished (done)"
+    );
+    complete(&mut record, &mut results, "read#0", json!("r0"));
+    assert_eq!(
+        refused(&record, "read"),
+        "fanout 'read' has no unfinished copy"
+    );
+    assert_eq!(
+        refused(&record, "read#0"),
+        "node 'read#0' has already finished (done)"
+    );
 }
 
 /// A fanout copy whose turn ended on the run budget (MOT-6023) ends a capped

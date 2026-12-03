@@ -23,6 +23,10 @@ export const WORKFLOW_FUNCTION_IDS = [
   'workflow::status',
   'workflow::stop',
   'workflow::node-result',
+  // Run controls the Context section calls; the default JSON pane renders them.
+  'workflow::pause',
+  'workflow::resume',
+  'workflow::skip',
   // Internal lifecycle ids — branded in the header label but rendered with the
   // default JSON pane (no bespoke view): they rarely surface in chat.
   'workflow::tick',
@@ -199,6 +203,8 @@ export const statusResponseSchema = z
   .object({
     run_id: z.string().optional(),
     status: runStatusSchema.optional(),
+    /** Held by `workflow::pause`: no new node starts until `workflow::resume`. */
+    paused: z.boolean().optional(),
     step: z.number().optional(),
     nodes: z.record(z.string(), nodeStateSchema).optional().default({}),
     node_results: z.record(z.string(), z.string()).optional().default({}),

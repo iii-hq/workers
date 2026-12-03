@@ -139,6 +139,7 @@ fn record(run_id: &str, status: RunStatus) -> WorkflowRunRecord {
         step: 3,
         status,
         abort: false,
+        paused: false,
         def_ref: run_id.to_string(),
         input: json!({}),
         nodes: BTreeMap::new(),

@@ -143,6 +143,7 @@ mod tests {
             step: 0,
             status: RunStatus::Running,
             abort: false,
+            paused: false,
             def_ref: "r_1".into(),
             input: Value::Null,
             nodes: Default::default(),

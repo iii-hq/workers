@@ -164,6 +164,11 @@ describe('buildRunView', () => {
       pulse: true,
       text: 'running',
     })
+    expect(view.paused).toBe(false)
+    // Paused: its nodes may still run, but the run waits on a person.
+    const paused = buildRunView({ runId: 'r_live', at: 1 }, parsed({ ...LIVE, paused: true }))
+    expect(paused.paused).toBe(true)
+    expect(runMark(paused, T)).toEqual({ tone: 'warn', text: 'paused' })
   })
 
   it('without depths, lists waiting nodes by uid', () => {

@@ -139,7 +139,8 @@ async fn sweep_one_run(
     let now = deps.now_ms();
     let dispatch_timeout_ms = cfg.dispatch_timeout_ms;
     let mut timed_out_any = false;
-    // Sessions of submitted nodes settled at their deadline, stopped after the write.
+    // Sessions to stop after the write: submitted nodes settled at their deadline, and
+    // refired attempts of a paused run.
     let mut settled = Vec::new();
     let node_uids: Vec<String> = record.nodes.keys().cloned().collect();
     for uid in node_uids {
@@ -157,6 +158,11 @@ async fn sweep_one_run(
                 // (so abort, finalize and the cap apply) and stops the old session.
                 if let Some(c) = record.nodes.get_mut(&uid) {
                     crate::timeout::mark_refire(c, attempt);
+                }
+                // A paused run holds the refire until resume; stop the timed-out
+                // attempt now, as FailOut does, so it does not run on meanwhile.
+                if record.paused {
+                    settled.extend(cp.session_id.clone());
                 }
                 crate::telemetry::record_timeout(true);
                 timed_out_any = true;

@@ -518,6 +518,9 @@ pub struct WorkflowRunRecord {
     /// Observed by tick → finalize Cancelled
     #[serde(default)]
     pub abort: bool,
+    /// Set by `workflow::pause`: the tick starts no new node until `workflow::resume`.
+    #[serde(default)]
+    pub paused: bool,
     /// Key into workflow_def/<run_id>
     pub def_ref: String,
     pub input: Value,
@@ -610,6 +613,9 @@ pub struct NodeCheckpoint {
     /// node stays Running and is not polled until it is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_at: Option<i64>,
+    /// Skipped by `workflow::skip`, not by its `when`: `from_run` (MOT-6013) reruns it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual_skip: bool,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -724,6 +730,7 @@ mod tests {
             step: 3,
             status: RunStatus::AwaitingNodes,
             abort: false,
+            paused: false,
             def_ref: "run_abc123".to_string(),
             input: json!({"topic": "test"}),
             nodes: {
@@ -774,6 +781,10 @@ mod tests {
         let record: WorkflowRunRecord = serde_json::from_value(v).expect("deserialize minimal");
 
         assert!(!record.abort, "abort should default to false");
+        assert!(
+            !record.paused,
+            "a run stored before pause existed is not paused"
+        );
         assert!(record.nodes.is_empty(), "nodes should default to empty");
         assert!(
             record.fanout_src.is_empty(),
@@ -882,7 +893,12 @@ mod tests {
         assert_eq!(cp.retries, 1);
         assert_eq!((cp.transient_retries, cp.retry_at), (0, None));
         let out = serde_json::to_value(&cp).unwrap();
-        for gone in ["pending_timeout_ms", "transient_retries", "retry_at"] {
+        for gone in [
+            "pending_timeout_ms",
+            "transient_retries",
+            "retry_at",
+            "manual_skip",
+        ] {
             assert!(out.get(gone).is_none(), "{out}");
         }
     }

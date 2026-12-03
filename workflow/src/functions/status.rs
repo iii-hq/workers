@@ -40,14 +40,19 @@ pub struct StatusRequest {
 pub struct StatusResponse {
     pub run_id: String,
     pub status: RunStatus,
+    /// `workflow::pause` holds the run: no new node starts until `workflow::resume`.
+    /// Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
     /// The run's display title, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// Per-node state keyed by node uid. Definition nodes that have not started
     /// are `pending`; an unexpanded fanout is listed once under its node id, and so
     /// is a skipped one. `skipped`: the node's `when` did not hold (or it passed on
-    /// a skip, as a function node does when a node it reads was skipped); it never
-    /// ran, and it is neither failed nor cancelled.
+    /// a skip, as a function node does when a node it reads was skipped), or
+    /// `workflow::skip` settled it, maybe partway through its run; it is neither
+    /// failed nor cancelled, and its readers get `null`.
     pub nodes: BTreeMap<String, NodeState>,
     /// Errors for nodes that failed, keyed by node uid — e.g. "no provider
     /// registered for model …". Present so a caller can diagnose a `failed` run
@@ -367,6 +372,8 @@ pub(crate) fn build_status(
     StatusResponse {
         run_id: record.run_id,
         status: record.status,
+        // The flag stays stored when a paused run ends; a finished run is not held.
+        paused: record.paused && !record.status.is_terminal(),
         title: record.title,
         nodes,
         node_errors,
@@ -580,6 +587,7 @@ mod tests {
         StatusResponse {
             run_id: "r_xyz".to_string(),
             status: RunStatus::Running,
+            paused: false,
             title: Some("Writing tests".to_string()),
             nodes,
             node_errors: BTreeMap::new(),
@@ -633,6 +641,7 @@ mod tests {
             },
         );
         resp.details_truncated = true;
+        resp.paused = true;
         resp.budget = Some(crate::budget::BudgetStatus {
             max_total_tokens: Some(1000),
             max_cost_usd: None,
@@ -656,6 +665,7 @@ mod tests {
         assert_eq!(decoded.node_details, resp.node_details);
         assert!(decoded.details_truncated);
         assert_eq!(decoded.budget, resp.budget);
+        assert!(decoded.paused, "paused serializes beside budget");
     }
 
     #[test]
@@ -670,6 +680,7 @@ mod tests {
             "node_details",
             "details_truncated",
             "budget",
+            "paused",
         ] {
             assert!(serialized.get(key).is_none(), "{key} omitted when empty");
         }
@@ -719,6 +730,16 @@ mod tests {
             ]
         );
         assert_eq!((resp.created_at, resp.updated_at), (1, 2));
+        assert!(!resp.paused);
+
+        let mut rec = record(json!({}));
+        rec.paused = true;
+        let resp = build_status(rec.clone(), Some(&def()), &BTreeMap::new(), false, 100);
+        assert_eq!(serde_json::to_value(&resp).unwrap()["paused"], json!(true));
+
+        rec.status = RunStatus::Completed;
+        let resp = build_status(rec, Some(&def()), &BTreeMap::new(), false, 100);
+        assert!(!resp.paused, "a run that ended while paused is not held");
     }
 
     #[test]

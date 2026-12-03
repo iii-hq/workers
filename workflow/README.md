@@ -1,7 +1,8 @@
 # workflow worker
 
 A deterministic DAG orchestrator running over the iii harness. Accepts
-`workflow::start` / `workflow::tick` / `workflow::stop` calls; persists run
+`workflow::start` / `workflow::tick` / `workflow::stop` / `workflow::pause` /
+`workflow::resume` / `workflow::skip` calls; persists run
 state in state; fans out nodes as child harness sessions with deterministic
 ids so duplicate deliveries are idempotent.
 
@@ -586,7 +587,7 @@ condition on a field of its JSON result holds, as a do-while:
 ## `workflow::status`
 
 `workflow::status { run_id, details? }` returns `run_id`, `status`, `title`
-(when the run has one), `nodes` (uid → state), `node_errors`, `node_results`, `result`, `result_error`,
+(when the run has one), `paused: true` (while [paused](#workflowpause-workflowresume-and-workflowskip)), `nodes` (uid → state), `node_errors`, `node_results`, `result`, `result_error`,
 `created_at`, `updated_at`, `phases`, `usage` and, for a run with a
 [budget](#run-budget), `budget`.
 
@@ -594,7 +595,8 @@ condition on a field of its JSON result holds, as a do-while:
   unexpanded fanout appears once under its node id; a fanout over an empty
   array lists nothing. A node whose `when` did not hold is `skipped` (a
   skipped fanout once, under its node id), apart from `failed` and
-  `cancelled`; it has no entry in `node_errors`. Each loop pass is listed under its own `<id>#it<k>` uid,
+  `cancelled`; it has no entry in `node_errors`. So is a node a person
+  settled with `workflow::skip`, which may have run partway. Each loop pass is listed under its own `<id>#it<k>` uid,
   in `nodes`, `node_errors`, `node_results` and `node_details`. These maps are
   keyed in text order (`v#it10` before `v#it2`).
 - `phases` counts node uids per `phase`: `{"code": {"total": 2, "done": 0,
@@ -695,6 +697,50 @@ collected, 24 h after it ended. For an agent's call the pre-call hook
 overwrites `caller_session_id` with the agent's own session, so an agent lists
 only its own runs. The console's Workflow section calls it.
 
+## `workflow::pause`, `workflow::resume` and `workflow::skip`
+
+- `workflow::pause { run_id }` returns `{ run_id, paused: true }`. While a run
+  is paused its tick starts no new node: no agent node, no function node, no
+  refire. Running nodes finish and settle as usual, and their timeouts keep
+  counting: a node that times out with a retry left has its session stopped
+  at once and its refire waits for `workflow::resume` (the pause stops the
+  session of a refire marked just before it). An attempt whose session the tick already reserved still goes
+  out (its probe or send retry). A paused run still ends: it completes or
+  fails once its nodes settle, and `workflow::stop` still cancels it.
+- `workflow::resume { run_id }` returns `{ run_id, paused: false }` and ticks
+  the run, so the held nodes start. Pausing a paused run, or resuming a
+  running one, is a no-op success.
+- `workflow::skip { run_id, node }` returns `{ run_id, skipped: [uid…] }`. It
+  settles each named node as `skipped`, whatever its `on_error`, so its readers
+  get `null` exactly as for a node whose `when` did not hold
+  (`skip_if_read_skipped` and a function node's implied skip apply). A running
+  node's session is stopped the way `workflow::stop` stops it, which also
+  disposes the wakes of a parked node; a node that has not started is marked
+  at once. A result or failure the stopped turn delivers later is ignored,
+  also one it submitted before the skip.
+  - `node` is a node id, a fanout copy `<id>#<i>` or a loop pass `<id>#it<k>`.
+    A bare id is the node's last loop pass.
+  - A bare fanout id skips the whole fanout before it expands (readers get
+    `null`), and every copy that has not ended after it expanded. Skipping one
+    copy gives readers `null` at its position, and does not count as a
+    skipped fanout for `skip_if_read_skipped`.
+  - In a loop it skips that pass only. A pass repeats only when every node of
+    it is done, so the loop ends after that pass; the pass's other nodes still
+    run, and read `null` for the skipped one.
+  - A skipped node counts as settled, so its readers start even while the
+    skipped node's own dependencies still run. On a paused run they wait for
+    `workflow::resume`.
+- All three refuse an unknown run (`workflow::<fn>: no run '<id>'`), a run that
+  has finished (`… has finished (<status>)`) and a run `workflow::stop` is
+  ending (`… is stopping`). `workflow::skip` also refuses an unknown node (`run
+  '<id>' has no node '<node>'`), a node that has ended (`node '<uid>' has
+  already finished (<state>)`) and a fanout with every copy ended (`fanout
+  '<id>' has no unfinished copy`).
+- Like `workflow::stop`, they check no caller: whoever may call
+  `workflow::stop` on a run may call them, and node sessions are denied
+  `workflow::*` by default. `workflow::status` shows `paused` until the run
+  ends.
+
 ## Limits
 
 - **Parked nodes and stop.** A node whose session waits on an armed wake stays
@@ -712,8 +758,12 @@ only its own runs. The console's Workflow section calls it.
   that turn arms before the second stop stay armed, so the session can still
   wake once more. If `harness::stop` fails, the observers stay and the session
   can still wake; nothing retries the stop or the disposal for a refired,
-  timed-out or settled submitted node; only `workflow::stop` gets a second pass
-  when the run finalizes. A node stopped from outside while it holds armed wakes
+  timed-out, skipped or settled submitted node; only `workflow::stop` gets a
+  second pass when the run finalizes. A skipped node's session that wakes
+  that way runs once more, and its output is ignored. The node's new state is
+  written before its stop, so a worker that exits between the two leaves that
+  session unstopped: it runs its current turn out and keeps its wakes, and its
+  output is ignored. A node stopped from outside while it holds armed wakes
   settles only when its wakes retire or at its `timeout_ms`, unless it had
   submitted. A submitted one settles at once from its turn's status: done if the
   turn had completed, cancelled if the stop cancelled a running turn.
@@ -842,7 +892,10 @@ The worker ships its console UI into any running console (the injectable-UI
 protocol): a Workflow section in the chat's Context panel, which lists the
 chat's runs with `workflow::list` and follows each with `workflow::status`, and
 the chat cards for `workflow::start`, `workflow::status`, `workflow::stop` and
-`workflow::node-result`. It also renders the `<workflow_input>` block a node
+`workflow::node-result`. A running run's row has a Pause button (Resume while it
+is paused, marked `paused`), and each running or pending node row of it a Skip
+button; they call `workflow::pause`, `workflow::resume` and `workflow::skip`,
+and a refused call shows on the run's row and is announced to a screen reader. A run of one node gets no buttons. It also renders the `<workflow_input>` block a node
 session opens with as a card (readable rows, the JSON one click away) through
 the console's message-block slot; a console without that slot shows the raw
 tag. It is built from `ui/` (`build.rs` runs `pnpm install
@@ -858,7 +911,8 @@ to hot-swap the assets in open consoles.
 ### Single-writer-per-run (the correctness model)
 
 Every path that reads, mutates, and writes a run record — `workflow::tick`,
-`reconcile`, the pending-timeout sweep, and `workflow::stop` — holds the
+`reconcile`, the pending-timeout sweep, `workflow::stop`, `workflow::pause`,
+`workflow::resume` and `workflow::skip` — holds the
 per-run `WorkflowLocks` guard before touching state.  This serialises writes
 within one process and closes the read-modify-write race.
 
