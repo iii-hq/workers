@@ -202,7 +202,8 @@ pub struct NodeDef {
     /// barrier / join).
     #[serde(default)]
     pub depends_on: Vec<String>,
-    /// Fan out: one child agent runs per item of the referenced array.
+    /// Fan out: one child agent runs per item of the referenced array; in a loop
+    /// body, again in each pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fanout: Option<FanoutSpec>,
     /// Milliseconds an attempt may run, wall clock from its send (harness queue wait
@@ -527,7 +528,8 @@ pub struct WorkflowRunRecord {
     /// Keyed by node_uid
     #[serde(default)]
     pub nodes: BTreeMap<String, NodeCheckpoint>,
-    /// node_id → FROZEN `over` snapshot; N = len
+    /// Fanout group uid (the node id, or `<id>#it<k>` for loop pass k) → FROZEN
+    /// `over` snapshot; N = len
     #[serde(default)]
     pub fanout_src: BTreeMap<String, Vec<Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

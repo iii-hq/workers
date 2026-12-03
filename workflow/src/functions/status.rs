@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::{
     error::WorkflowError,
     holds::{self, Holds, PendingCall},
-    ids::split_iteration,
+    ids::split_uid,
     state,
     types::{NodeDef, NodeState, RunStatus, Usage, WorkflowDef, WorkflowRunRecord},
 };
@@ -56,8 +56,8 @@ pub struct StatusResponse {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reused_nodes: Vec<String>,
     /// Per-node state keyed by node uid. Definition nodes that have not started
-    /// are `pending`; an unexpanded fanout is listed once under its node id, and so
-    /// is a skipped one. `skipped`: the node's `when` did not hold (or it passed on
+    /// are `pending`; an unexpanded fanout is listed once under its node id (in a
+    /// loop, each unexpanded pass under `<id>#it<k>`), and so is a skipped one. `skipped`: the node's `when` did not hold (or it passed on
     /// a skip, as a function node does when a node it reads was skipped), or
     /// `workflow::skip` settled it, maybe partway through its run; it is neither
     /// failed nor cancelled, and its readers get `null`.
@@ -243,7 +243,8 @@ pub(crate) fn node_depths(def: &WorkflowDef) -> BTreeMap<&str, u32> {
 
 /// Every checkpoint's state, plus each definition node with no checkpoint as
 /// Pending. An expanded fanout is listed only through its items (none for an
-/// empty array) or its failed-expansion checkpoint.
+/// empty array) or its failed-expansion checkpoint; in a loop, an unexpanded pass
+/// of a fanout is listed once under its group uid `<id>#it<k>`.
 fn node_states(
     record: &WorkflowRunRecord,
     def: Option<&WorkflowDef>,
@@ -253,9 +254,20 @@ fn node_states(
         .iter()
         .map(|(uid, cp)| (uid.clone(), cp.state))
         .collect();
-    for (id, node) in def.iter().flat_map(|d| &d.nodes) {
-        if node.fanout.is_none() || !record.fanout_src.contains_key(id) {
-            nodes.entry(id.clone()).or_insert(NodeState::Pending);
+    let Some(def) = def else {
+        return nodes;
+    };
+    let groups = crate::dag::loop_groups(def);
+    for (id, node) in &def.nodes {
+        let unexpanded = match node.fanout {
+            None => vec![id.clone()],
+            Some(_) => crate::dag::fanout_groups(record, &groups, id)
+                .into_iter()
+                .filter(|group| !record.fanout_src.contains_key(group))
+                .collect(),
+        };
+        for uid in unexpanded {
+            nodes.entry(uid).or_insert(NodeState::Pending);
         }
     }
     nodes
@@ -298,9 +310,9 @@ fn detail_uids(nodes: &BTreeMap<String, NodeState>) -> (Vec<&String>, bool) {
         NodeState::Skipped => 5,
     };
     let mut uids: Vec<&String> = nodes.keys().collect();
-    // Within a state: by uid, a loop's passes by number (`v#it2` before `v#it10`);
-    // fanout items keep text order (`map#10` before `map#2`).
-    uids.sort_by_key(|uid| (rank(nodes[*uid]), split_iteration(uid)));
+    // Within a state: by node id, then a loop's passes and fanout copies by number
+    // (`v#it2` before `v#it10`, `map#2` before `map#10`).
+    uids.sort_by_key(|uid| (rank(nodes[*uid]), split_uid(uid)));
     let truncated = uids.len() > MAX_DETAIL_NODES;
     uids.truncate(MAX_DETAIL_NODES);
     (uids, truncated)
@@ -1409,6 +1421,47 @@ mod tests {
             uids.last().unwrap().as_str(),
             "v#it99",
             "the newest pass is cut"
+        );
+    }
+
+    #[test]
+    fn an_unexpanded_pass_of_a_body_fanout_is_listed_pending() {
+        let def: WorkflowDef = serde_json::from_value(json!({
+            "nodes": {
+                "find": {"agent": {"model": "m"}, "input": {"from": "fanout_item"},
+                         "fanout": {"items": ["a", "b"]}},
+                "v": {"agent": {"model": "m", "output": {"type": "json"}},
+                      "input": {"from": "node:find"}, "depends_on": ["find"],
+                      "loop": {"body": ["find"], "while": {"field": "again", "is": true},
+                               "max_repeats": 3}}
+            },
+            "output": {"from": "node:v"}
+        }))
+        .expect("def");
+        let mut rec = record(json!({
+            "find#0": {"state": "done"}, "find#1": {"state": "done"}, "v": {"state": "done"},
+            "find#it1#10": {"state": "done"}, "find#it1#2": {"state": "done"},
+            "v#it1": {"state": "done"}, "v#it2": {"state": "pending"}
+        }));
+        rec.fanout_src
+            .insert("find".into(), vec![json!("a"), json!("b")]);
+        rec.fanout_src.insert("find#it1".into(), vec![json!(0); 11]);
+        let states = node_states(&rec, Some(&def));
+        assert_eq!(states.get("find#it2"), Some(&NodeState::Pending));
+        assert!(!states.contains_key("find") && !states.contains_key("find#it1"));
+        let (uids, _) = detail_uids(&states);
+        assert_eq!(
+            uids,
+            [
+                "find#it2",
+                "v#it2",
+                "find#0",
+                "find#1",
+                "find#it1#2",
+                "find#it1#10",
+                "v",
+                "v#it1"
+            ]
         );
     }
 

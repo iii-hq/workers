@@ -374,7 +374,8 @@ fn node_session(title: String, caller_session_id: Option<&str>, run_id: &str) ->
 }
 
 /// Readable node-session title: the node's `label` (`"<label> #<i>"` for a fanout
-/// item, `"<label> #it<k>"` for a loop pass), else `"<uid> · <profile or model>"`, so the console shows which agent ran
+/// item, `"<label> #it<k>"` for a loop pass, `"<label> #it<k>#<i>"` for a copy in a
+/// pass), else `"<uid> · <profile or model>"`, so the console shows which agent ran
 /// instead of the opaque `wf_<run>_<uid>` id.
 // The profile wins: a model it pins overrides the definition's (possibly inherited) model.
 fn node_title(node_uid: &str, node: &NodeDef) -> String {
@@ -485,12 +486,13 @@ fn node_input(
     node_uid: &str,
     results: &BTreeMap<String, Value>,
 ) -> Value {
-    let (base_id, item) = node_uid.split_once('#').unwrap_or((node_uid, ""));
+    // A copy's element sits in its pass's group: `find#it2#3` → `fanout_src["find#it2"][3]`.
+    let (base_id, pass, copy) = ids::split_uid(node_uid);
     let element = || {
         record
             .fanout_src
-            .get(base_id)
-            .and_then(|items| items.get(item.parse::<usize>().ok()?))
+            .get(&ids::iter_uid(base_id, pass))
+            .and_then(|items| items.get(copy? as usize))
             .cloned()
             .unwrap_or(Value::Null)
     };
@@ -828,7 +830,8 @@ pub(crate) fn summarize_failure(nodes: &BTreeMap<String, NodeCheckpoint>) -> Opt
 }
 
 /// One `node '<uid>': <error>` line per node in one of `states`, by uid with a
-/// loop's passes in number order (`v#it2` before `v#it10`).
+/// loop's passes and fanout copies in number order (`v#it2` before `v#it10`,
+/// `f#it1#9` before `f#it1#10`).
 pub(crate) fn node_errors(
     nodes: &BTreeMap<String, NodeCheckpoint>,
     states: &[NodeState],
@@ -837,7 +840,7 @@ pub(crate) fn node_errors(
         .iter()
         .filter(|(_, cp)| states.contains(&cp.state))
         .collect();
-    failed.sort_by_key(|&(uid, _)| ids::split_iteration(uid));
+    failed.sort_by_key(|&(uid, _)| ids::split_uid(uid));
     failed
         .into_iter()
         .map(|(uid, cp)| match &cp.result_error {
@@ -2454,13 +2457,17 @@ mod tests {
     #[test]
     fn summarize_failure_lists_loop_passes_in_number_order() {
         let mut nodes = BTreeMap::new();
-        for uid in ["v#it10", "v#it2", "v", "w"] {
+        for uid in [
+            "v#it10", "v#it2", "v", "w", "f#it10#0", "f#it2#10", "f#it2#9", "f#3",
+        ] {
             nodes.insert(uid.to_string(), failed_cp(None));
         }
         assert_eq!(
             summarize_failure(&nodes),
             Some(
-                "node 'v' failed; node 'v#it2' failed; node 'v#it10' failed; node 'w' failed"
+                "node 'f#3' failed; node 'f#it2#9' failed; node 'f#it2#10' failed; \
+                 node 'f#it10#0' failed; node 'v' failed; node 'v#it2' failed; \
+                 node 'v#it10' failed; node 'w' failed"
                     .into()
             )
         );
@@ -2934,6 +2941,38 @@ mod tests {
         assert_eq!(node_title("kan#it2", &node), "kan#it2 · deepwork-lead");
         node.label = Some("KAN-12 verify".into());
         assert_eq!(node_title("kan#it2", &node), "KAN-12 verify #it2");
+        assert_eq!(node_title("kan#it1#1", &node), "KAN-12 verify #it1#1");
+    }
+
+    #[test]
+    fn a_copy_in_a_pass_reads_its_element_of_that_pass() {
+        let mut def = loop_def();
+        def.nodes.get_mut("w").unwrap().fanout = Some(crate::types::FanoutSpec {
+            over: String::new(),
+            items: Some(vec![json!("first"), json!("second")]),
+        });
+        def.nodes.get_mut("w").unwrap().input.from = "fanout_item".into();
+        let mut record = fresh_record();
+        record
+            .fanout_src
+            .insert("w".into(), vec![json!("a0"), json!("a1")]);
+        record
+            .fanout_src
+            .insert("w#it1".into(), vec![json!("b0"), json!("b1")]);
+        let results = BTreeMap::from([
+            ("w#1".to_string(), json!("done a1")),
+            ("v".to_string(), json!({"verdict": "reject"})),
+        ]);
+        let node = &def.nodes["w"];
+        assert_eq!(
+            node_input(&def, &record, node, "w#1", &results),
+            json!({"input": "a1", "loop_previous": null, "own_previous": null})
+        );
+        assert_eq!(
+            node_input(&def, &record, node, "w#it1#1", &results),
+            json!({"input": "b1", "loop_previous": {"verdict": "reject"}, "own_previous": null}),
+            "a copy has no previous copy of its own"
+        );
     }
 
     // -----------------------------------------------------------------------

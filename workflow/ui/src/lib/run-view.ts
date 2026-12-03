@@ -121,25 +121,16 @@ export function parseRunList(value: unknown): WorkflowRunRef[] | null {
 
 /* ---------------- one run, the way a person follows it ---------------- */
 
-/** `v#it2` → loop pass 2 of `v`; `map#3` → fanout item 3 of `map`. */
-export function splitNodeUid(uid: string): {
-  base: string
-  suffix?: string
-  index: number
-} {
-  const match = /^(.+)#(it)?(\d+)$/.exec(uid)
-  if (!match) return { base: uid, index: 0 }
-  return {
-    base: match[1],
-    suffix: `#${match[2] ?? ''}${match[3]}`,
-    index: Number(match[3]),
-  }
+/** `v#it2` → loop pass 2 of `v`; `map#3` → fanout item 3 of `map`; `find#it2#3` → item 3 of `find` in loop pass 2. */
+export function splitNodeUid(uid: string): { base: string; suffix?: string } {
+  const match = /^([^#]+)((?:#it\d+)?(?:#\d+)?)$/.exec(uid)
+  return match?.[2] ? { base: match[1], suffix: match[2] } : { base: uid }
 }
 
 export interface WorkflowNodeView {
   uid: string
   label: string
-  /** `#it2` for a loop pass, `#3` for a fanout item. */
+  /** `#it2` for a loop pass, `#3` for a fanout item, `#it2#3` for an item in a pass. */
   suffix?: string
   /** Empty for a node without a phase. */
   phase: string
@@ -239,7 +230,7 @@ export function buildRunView(ref: WorkflowRunRef, status: RunDetails & { status:
   const details = Object.entries(status.node_details ?? {})
   const nodes = details
     .map(([uid, detail]) => {
-      const { base, suffix, index } = splitNodeUid(uid)
+      const { base, suffix } = splitNodeUid(uid)
       const view: WorkflowNodeView = {
         uid,
         label: detail.label ?? base,
@@ -263,7 +254,7 @@ export function buildRunView(ref: WorkflowRunRef, status: RunDetails & { status:
         atLeast: detail.state !== 'running' && (detail.usage?.unreported_generations ?? 0) > 0,
         error: status.node_errors?.[uid],
       }
-      return { view, base, index, depth: detail.depth ?? 0 }
+      return { view, base, depth: detail.depth ?? 0 }
     })
     // Started nodes in start order; waiting ones behind them, sources first.
     .sort(
@@ -271,7 +262,8 @@ export function buildRunView(ref: WorkflowRunRef, status: RunDetails & { status:
         (a.view.startedAt ?? Number.POSITIVE_INFINITY) - (b.view.startedAt ?? Number.POSITIVE_INFINITY) ||
         a.depth - b.depth ||
         a.base.localeCompare(b.base, undefined, { numeric: true }) ||
-        a.index - b.index,
+        // Pass, then item, by number: `#1`, `#it1#0`, `#it1#10`.
+        (a.view.suffix ?? '').localeCompare(b.view.suffix ?? '', undefined, { numeric: true }),
     )
     .map((node) => node.view)
 

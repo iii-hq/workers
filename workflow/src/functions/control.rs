@@ -128,8 +128,8 @@ pub async fn set_paused(
 }
 
 /// The uids `node` names in the run, or why it cannot be skipped. A bare id is
-/// its last loop pass, and for a fanout the node itself until it expands, then
-/// each copy that has not ended. Pure.
+/// its last loop pass, and for a fanout the node itself (in a loop, its group
+/// `<id>#it<k>`) until it expands, then each copy that has not ended. Pure.
 pub fn skip_targets(
     def: &WorkflowDef,
     record: &WorkflowRunRecord,
@@ -145,32 +145,43 @@ pub fn skip_targets(
     };
     let base = node.split('#').next().unwrap_or(node);
     let node_def = def.nodes.get(base).ok_or_else(unknown)?;
+    let (id, k, copy) = ids::split_uid(node);
+    if id != base {
+        return Err(unknown());
+    }
     if node_def.fanout.is_some() {
-        if node != base {
+        let groups = dag::fanout_groups(record, &dag::loop_groups(def), base);
+        let group = if node == base {
+            groups.last().cloned()
+        } else {
+            Some(ids::iter_uid(id, k)).filter(|g| groups.contains(g))
+        }
+        .ok_or_else(unknown)?;
+        if copy.is_some() {
             // A copy: it must have been expanded.
-            if !dag::fanned_uids(record, base).iter().any(|uid| uid == node) {
+            let uid = ids::node_uid(&group, copy);
+            if !dag::fanned_uids(record, &group).contains(&uid) {
                 return Err(unknown());
             }
-            return ended(node).map_or(Ok(vec![node.to_string()]), Err);
+            return ended(&uid).map_or(Ok(vec![uid]), Err);
         }
-        // A base checkpoint: the fanout was skipped or failed to expand.
-        if let Some(why) = ended(base) {
+        // A group checkpoint: the fanout was skipped or failed to expand.
+        if let Some(why) = ended(&group) {
             return Err(why);
         }
-        if !record.fanout_src.contains_key(base) {
-            return Ok(vec![base.to_string()]);
+        if !record.fanout_src.contains_key(&group) {
+            return Ok(vec![group]);
         }
-        let open: Vec<String> = dag::fanned_uids(record, base)
+        let open: Vec<String> = dag::fanned_uids(record, &group)
             .into_iter()
             .filter(|uid| ended(uid).is_none())
             .collect();
         if open.is_empty() {
-            return Err(format!("fanout '{base}' has no unfinished copy"));
+            return Err(format!("fanout '{group}' has no unfinished copy"));
         }
         return Ok(open);
     }
-    let (id, k) = ids::split_iteration(node);
-    if id != base {
+    if copy.is_some() {
         return Err(unknown());
     }
     let uid = if node == base {
@@ -195,12 +206,9 @@ pub fn apply_skip(
 ) -> Vec<String> {
     let mut live = Vec::new();
     for uid in uids {
-        if def
-            .nodes
-            .get(uid.as_str())
-            .is_some_and(|n| n.fanout.is_some())
-        {
-            // An unexpanded fanout skips whole, as `expand_ready_fanouts` skips one.
+        let (id, _, copy) = ids::split_uid(uid);
+        if copy.is_none() && def.nodes.get(id).is_some_and(|n| n.fanout.is_some()) {
+            // An unexpanded fanout (group) skips whole, as `expand_ready_fanouts` skips one.
             record.fanout_src.insert(uid.clone(), vec![]);
         }
         let cp = record.nodes.entry(uid.clone()).or_default();
@@ -310,6 +318,69 @@ mod tests {
         assert_eq!(
             skip_targets(&def, &r, "j").unwrap_err(),
             "node 'j' has already finished (skipped)"
+        );
+    }
+
+    #[test]
+    fn skip_targets_name_a_pass_and_a_copy_of_a_body_fanout() {
+        let def: WorkflowDef = serde_json::from_value(json!({
+            "nodes": {
+                "find": {"agent": {"model": "m"}, "input": {"from": "fanout_item"},
+                         "fanout": {"items": ["a", "b"]}},
+                "v": {"agent": {"model": "m", "output": {"type": "json"}},
+                      "input": {"from": "node:find"}, "depends_on": ["find"],
+                      "loop": {"body": ["find"], "while": {"field": "again", "is": true},
+                               "max_repeats": 2}}
+            },
+            "output": {"from": "node:v"}
+        }))
+        .unwrap();
+        let done = || NodeCheckpoint {
+            state: NodeState::Done,
+            ..Default::default()
+        };
+        let mut r = record();
+        r.fanout_src
+            .insert("find".into(), vec![json!("a"), json!("b")]);
+        for uid in ["find#0", "find#1", "v"] {
+            r.nodes.insert(uid.into(), done());
+        }
+        r.nodes.insert("v#it1".into(), NodeCheckpoint::default());
+        // Pass 1 has not expanded: the bare id and its pass name its group.
+        assert_eq!(skip_targets(&def, &r, "find").unwrap(), ["find#it1"]);
+        assert_eq!(skip_targets(&def, &r, "find#it1").unwrap(), ["find#it1"]);
+        assert_eq!(
+            skip_targets(&def, &r, "find#it0#1").unwrap_err(),
+            "node 'find#1' has already finished (done)"
+        );
+        for unknown in ["find#it9", "find#it1#0", "find#x", "v#0"] {
+            assert_eq!(
+                skip_targets(&def, &r, unknown).unwrap_err(),
+                format!("run 'r' has no node '{unknown}'")
+            );
+        }
+        let mut skipped = r.clone();
+        apply_skip(&def, &mut skipped, &["find#it1".into()]);
+        assert_eq!(
+            skipped.fanout_src["find#it1"],
+            Vec::<serde_json::Value>::new()
+        );
+        assert_eq!(skipped.nodes["find#it1"].state, NodeState::Skipped);
+
+        // Expanded: the unfinished copies of the last pass.
+        r.fanout_src
+            .insert("find#it1".into(), vec![json!("c"), json!("d")]);
+        r.nodes.insert("find#it1#0".into(), done());
+        r.nodes
+            .insert("find#it1#1".into(), NodeCheckpoint::default());
+        assert_eq!(skip_targets(&def, &r, "find").unwrap(), ["find#it1#1"]);
+        assert_eq!(
+            skip_targets(&def, &r, "find#it1#1").unwrap(),
+            ["find#it1#1"]
+        );
+        assert_eq!(
+            skip_targets(&def, &r, "find#it1#7").unwrap_err(),
+            "run 'r' has no node 'find#it1#7'"
         );
     }
 

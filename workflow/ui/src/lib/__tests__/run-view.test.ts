@@ -65,18 +65,13 @@ describe('labelTitle', () => {
 
 describe('splitNodeUid', () => {
   it('reads a loop pass, a fanout item and a plain node', () => {
-    expect(splitNodeUid('v#it2')).toEqual({
-      base: 'v',
-      suffix: '#it2',
-      index: 2,
-    })
-    expect(splitNodeUid('map#10')).toEqual({
-      base: 'map',
-      suffix: '#10',
-      index: 10,
-    })
-    expect(splitNodeUid('edit')).toEqual({ base: 'edit', index: 0 })
-    expect(splitNodeUid('v#itx')).toEqual({ base: 'v#itx', index: 0 })
+    expect(splitNodeUid('v#it2')).toEqual({ base: 'v', suffix: '#it2' })
+    expect(splitNodeUid('map#10')).toEqual({ base: 'map', suffix: '#10' })
+    expect(splitNodeUid('find#it2#3')).toEqual({ base: 'find', suffix: '#it2#3' })
+    expect(splitNodeUid('edit')).toEqual({ base: 'edit' })
+    for (const bad of ['v#itx', 'v#it', 'read#3#it2', 'a#1#2']) {
+      expect(splitNodeUid(bad)).toEqual({ base: bad })
+    }
   })
 })
 
@@ -139,6 +134,22 @@ describe('buildRunView', () => {
       tone: 'ok',
       text: '7m',
     })
+  })
+
+  it('orders the copies of a fanout in a loop by pass, then copy', () => {
+    const uids = ['find#it1#10', 'find#1', 'find#it1#0', 'find#it1#2']
+    const view = buildRunView(
+      { runId: 'r_f', at: 1 },
+      parsed({
+        run_id: 'r_f',
+        status: 'awaiting_nodes',
+        nodes: Object.fromEntries(uids.map((uid) => [uid, 'pending'])),
+        node_details: Object.fromEntries(uids.map((uid) => [uid, { state: 'pending', label: 'Find' }])),
+      }),
+    )
+    expect(order(view)).toEqual([': find#1,find#it1#0,find#it1#2,find#it1#10'])
+    const copy = view.phases[0].nodes[1]
+    expect([copy.label, copy.suffix]).toEqual(['Find', '#it1#0'])
   })
 
   it('keeps loop passes with their phase and waiting nodes in pipeline order', () => {

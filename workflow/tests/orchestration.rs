@@ -2206,6 +2206,102 @@ fn nodes_of_a_loop_and_their_readers_run_again() {
     );
 }
 
+/// `find` fans out over three angles in each pass of `judge`'s loop.
+fn fanout_loop_def() -> WorkflowDef {
+    flat_def(json!({"nodes": {
+        "find": {"task": "Find problems from this angle.", "fanout": ["security", "perf", "api"]},
+        "judge": {"task": "Judge the findings.", "reads": "find",
+                  "schema": {"type": "object", "properties": {"again": {"type": "boolean"}},
+                             "required": ["again"]},
+                  "loop": {"body": ["find"], "while": {"field": "again", "is": true},
+                           "max_repeats": 3}}
+    }}))
+}
+
+#[test]
+fn a_loop_pass_fans_out_through_pause_restart_and_skip() {
+    let def = fanout_loop_def();
+    let mut record = new_record(json!({}));
+    let mut results: BTreeMap<String, Value> = BTreeMap::new();
+    assert_eq!(
+        fired(drive_step(&def, &mut record, &results)),
+        ["find#0", "find#1", "find#2"]
+    );
+    for uid in ["find#0", "find#1", "find#2"] {
+        complete(
+            &mut record,
+            &mut results,
+            uid,
+            json!(format!("{uid} found")),
+        );
+    }
+    assert_eq!(fired(drive_step(&def, &mut record, &results)), ["judge"]);
+    complete(&mut record, &mut results, "judge", json!({"again": true}));
+
+    // Paused: pass 1 expands, but none of its copies starts.
+    record.paused = true;
+    assert!(matches!(
+        drive_step(&def, &mut record, &results),
+        TickDecision::Park
+    ));
+    assert_eq!(record.fanout_src["find#it1"].len(), 3);
+    assert_eq!(state_of(&record, "find#it1#2"), NodeState::Pending);
+
+    // A restart reloads the record; the next tick adds nothing.
+    let mut record: WorkflowRunRecord =
+        serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
+    let before = record.clone();
+    dag::materialize(&def, &mut record, &results);
+    assert_eq!(record, before);
+
+    record.paused = false;
+    assert_eq!(
+        fired(drive_step(&def, &mut record, &results)),
+        ["find#it1#0", "find#it1#1", "find#it1#2"]
+    );
+    let skipped = skip_targets(&def, &record, "find#it1#1").unwrap();
+    assert_eq!(skipped, ["find#it1#1"]);
+    apply_skip(&def, &mut record, &skipped);
+    complete(&mut record, &mut results, "find#it1#0", json!("more"));
+    complete(&mut record, &mut results, "find#it1#2", json!("again"));
+    assert_eq!(
+        fired(drive_step(&def, &mut record, &results)),
+        ["judge#it1"]
+    );
+    assert_eq!(
+        dag::gather_input(&def, &record, "judge#it1", &results),
+        json!(["more", null, "again"])
+    );
+
+    // A skipped copy ends the loop after its pass, though `again` still holds.
+    complete(
+        &mut record,
+        &mut results,
+        "judge#it1",
+        json!({"again": true}),
+    );
+    assert!(matches!(
+        drive_step(&def, &mut record, &results),
+        TickDecision::Finalize(RunStatus::Completed)
+    ));
+    assert!(!record.nodes.contains_key("judge#it2"));
+
+    // `from_run` never reuses a node of a loop, a body fanout included.
+    let src = run_to_end(&def, json!({}), |uid| {
+        Some(match uid.starts_with("judge") {
+            true => json!({"again": false}),
+            false => json!("ok"),
+        })
+    });
+    assert_eq!(src.0.status, RunStatus::Completed);
+    let (mut record, results) = resume(&def, json!({}), &def, &src);
+    assert!(reused(&record).is_empty());
+    assert_eq!(
+        fired(drive_step(&def, &mut record, &results)),
+        ["find#0", "find#1", "find#2"]
+    );
+}
+
 #[test]
 fn display_and_retry_fields_may_change() {
     let def = reuse_def(|_| {});

@@ -153,7 +153,7 @@ for each moved key.
 | `read_only` | `false` | `true` states that the node has no side effects, so a turn that fails on a transient provider failure is continued once in its own session; see [Transient provider failures](#transient-provider-failures). The worker does not check it. |
 | `on_error` | `"fail"` | `"continue"`: a failed or cancelled node counts as finished with a `null` result, so its readers run and the run can complete. The error stays in `node_errors`. |
 | `effort` | the profile's `reasoning_effort`, else the provider default | Reasoning effort of the node's session, 1 to 80 characters, trimmed. `default` (any case) means unset, as in a profile. `off`, `minimal`, `low`, `medium`, `high` and `xhigh` (any case) are sent as the harness `options.thinking_level`; the provider maps a level the model does not support (for example `off` only where the model can turn thinking off). Any other string (`max`, `ultra`, …) is provider-native and is sent as `options.provider_options.<provider>.reasoning_effort` under the node's provider: the written `provider`, or the caller's provider a node without `profile` inherits with the caller's model. When the node has none (a `profile` node, a written `model` without `provider`, or a caller whose provider is unknown), start refuses the run; set `provider`, and `model` on a node without `profile`. Fanout copies, loop passes and retries keep it. On a `profile` node it overrides the profile's `reasoning_effort` only on a harness with the MOT-6007 precedence change; on an older harness the profile's effort wins. A node without `profile`, or whose profile sets no `reasoning_effort`, gets it on any harness. |
-| `label` | none | Session title (fanout copies get ` #<i>`, loop passes ` #it<k>`) and `node_details.label`. 1 to 80 characters. |
+| `label` | none | Session title (fanout copies get ` #<i>`, loop passes ` #it<k>`, a copy in a pass ` #it<k>#<i>`) and `node_details.label`. 1 to 80 characters. |
 | `phase` | none | Group counted in `workflow::status` `phases`. 1 to 80 characters. |
 | `loop` | none | Repeat this node and its `body` while a condition on a field of its result holds; see [Loops](#loops). |
 | `when` | none | Run the node only when a condition on another node's result holds, in `loop.while`'s shape with the node id first: `{"field": "triage.risk", "equals": "high"}`. Otherwise the node is `skipped`; see [Conditional nodes](#conditional-nodes). |
@@ -204,7 +204,7 @@ the array of its copies' results in element order (the order written, for a
 written array); a failed copy of an `on_error: "continue"` node reads as
 `null`. A fanout cannot iterate another fanout's result: flatten it with a
 [function node](#function-nodes), or read it with a join node that returns one
-array.
+array. In a loop body a fanout runs again in each pass; see [Loops](#loops).
 
 Several critics, each with an angle, over one draft:
 
@@ -546,19 +546,30 @@ condition on a field of its JSON result holds, as a do-while:
   `max_repeats`, and the start checks `stall.field` like `while.field`, as a
   number.
 - A new pass starts only when every node of the loop is `done` in the last
-  pass. A failed node ends the loop, even with `on_error: "continue"`; to
-  retry a pass that timed out, set the body node's `retries`.
+  pass (for a fanout node, every copy of that pass; a pass with no copy is
+  done). A failed or skipped node or copy ends the loop, even with
+  `on_error: "continue"`; to retry a pass that timed out, set the body node's
+  `retries`.
 - Pass `k` of a node runs as uid `<id>#it<k>` (the first pass keeps `<id>`), in
   its own session, with the node's `timeout_ms` and `retries`.
   `workflow::node-result` with `<id>#it<k>` returns pass `k` (`<id>#it0` the
   first pass); the bare id of a loop node or body node returns its last pass,
   like `reads` and `output`. It returns null for a node that is not `done`.
+- A body node may declare `fanout`. It fans out again in each pass, from that
+  pass's array (a path reads its node's result of the same pass). Copy `i` of
+  pass `k` runs as uid `<id>#it<k>#<i>` (the first pass keeps `<id>#<i>`). A
+  reader in the loop receives the array of its own pass's copies, and
+  `output` naming the fanout returns the copies of the last pass. A copy gets
+  `own_previous: null`, since copy `i` of one pass has nothing to do with copy
+  `i` of the next; the previous pass reaches it through `loop_previous`. Each
+  pass's copies count toward the run's 50,000 nodes: a pass that would go past
+  it fails its fanout. The loop node cannot fan out.
 - Every node of the loop receives `{"input": <its input>, "loop_previous":
   <the loop node's result of the previous pass>}`, and a body node also
   `"own_previous": <its own result of the previous pass>`. Both are null on
   the first pass. Inside the loop, `reads` reads the same pass.
-- Outside the loop a node can read only the loop node: readers wait for its
-  last pass and read that result. `output` may name the loop node and any
+- Outside the loop a node can read only the loop node: readers (a fanout over
+  it too) wait for its last pass and read that result. `output` may name the loop node and any
   body node: each returns its last pass, all from the same pass, and the run
   waits for the loop to end even when `output` names only a body node. A body
   node whose last pass failed under `on_error: "continue"` returns `null` (its
@@ -570,19 +581,19 @@ condition on a field of its JSON result holds, as a do-while:
   out, `stall` ended it, or a node of the last pass failed (see
   `failed_nodes`). Any other value means the condition stopped holding. The
   pass count is the number of `<id>#it<k>` uids in `nodes`, plus one.
-- Pass numbers have as many digits as they need (`v#it10`), so a uid sorted
-  as text puts `v#it10` before `v#it2`. The `workflow::status` maps are keyed
-  by uid in text order; take the pass number from the uid. `node_details`
+- Pass and copy numbers have as many digits as they need (`v#it10`), so a
+  uid sorted as text puts `v#it10` before `v#it2`. The `workflow::status` maps
+  are keyed by uid in text order; take the numbers from the uid. `node_details`
   picks, `result_error` and `failed_nodes` list, and the console shows each
-  loop's passes in number order.
+  loop's passes, and each pass's copies, in number order.
 - Say in the `task` of each node of the loop how to use `loop_previous` (for
   example: fix every finding in it). A body node whose result is the work
   itself (a text or a JSON document, nothing left on disk) starts every pass
   from scratch unless its `task` says to build on `own_previous` (for example:
   keep own_previous and change only what the findings ask for).
 - Every body node must feed the loop node, a body node must not read its loop
-  node, a node belongs to at most one loop, and no node of a loop may declare
-  `fanout` or be iterated by one.
+  node, a node belongs to at most one loop, and the loop node must not declare
+  `fanout`.
 - Under `max_concurrency`, free slots go to ready uids in node-id order, so an
   earlier node's pass can take a slot before a later node's first pass.
 
@@ -643,11 +654,12 @@ run is not detected: the node stores only the profile id.
 out when no node was reused: read a missing list as empty.
 
 - `nodes` also lists the nodes that have not started as `pending`. An
-  unexpanded fanout appears once under its node id; a fanout over an empty
-  array lists nothing. A node whose `when` did not hold is `skipped` (a
+  unexpanded fanout appears once under its node id (in a loop, each unexpanded
+  pass of it under `<id>#it<k>`); a fanout over an empty array lists nothing. A node whose `when` did not hold is `skipped` (a
   skipped fanout once, under its node id), apart from `failed` and
   `cancelled`; it has no entry in `node_errors`. So is a node a person
-  settled with `workflow::skip`, which may have run partway. Each loop pass is listed under its own `<id>#it<k>` uid,
+  settled with `workflow::skip`, which may have run partway. Each loop pass is listed under its own `<id>#it<k>` uid
+  (a fanout copy in a pass under `<id>#it<k>#<i>`),
   in `nodes`, `node_errors`, `node_results` and `node_details`. These maps are
   keyed in text order (`v#it10` before `v#it2`).
 - `phases` counts node uids per `phase`: `{"code": {"total": 2, "done": 0,
@@ -696,8 +708,8 @@ out when no node was reused: read a missing list as empty.
   when an attempt ends.
 
 With `details: true` it adds `node_details` for at most 100 uids (running
-first, then pending, failed, cancelled, done, skipped; within each, by uid with a
-loop's passes in number order) and `details_truncated: true` when it cut the
+first, then pending, failed, cancelled, done, skipped; within each, by node id,
+then a loop's passes and fanout copies in number order) and `details_truncated: true` when it cut the
 list:
 
 ```jsonc
@@ -783,8 +795,9 @@ only its own runs. The console's Workflow section calls it.
   disposes the wakes of a parked node; a node that has not started is marked
   at once. A result or failure the stopped turn delivers later is ignored,
   also one it submitted before the skip.
-  - `node` is a node id, a fanout copy `<id>#<i>` or a loop pass `<id>#it<k>`.
-    A bare id is the node's last loop pass.
+  - `node` is a node id, a fanout copy `<id>#<i>`, a loop pass `<id>#it<k>`
+    or a fanout copy in a pass `<id>#it<k>#<i>`. A bare id is the node's last
+    loop pass; for a fanout in a loop, `<id>#it<k>` is that pass's fanout.
   - A bare fanout id skips the whole fanout before it expands (readers get
     `null`), and every copy that has not ended after it expanded. Skipping one
     copy gives readers `null` at its position, and does not count as a
@@ -894,7 +907,8 @@ only its own runs. The console's Workflow section calls it.
   judgement, written into its result.
   Say in the `task` of each node of the loop how to use `loop_previous` (for
   example: fix every finding in it), and in a body node that answers with the
-  work itself, to build on `own_previous`. No node of a loop can fan out.
+  work itself, to build on `own_previous`. A body node may fan out, again in
+  each pass; the loop node may not.
   Outside its loop a node reads only the loop node; `output` may also name a
   body node, which returns its last pass.
 - **The run result is capped at 1 MiB.** An `output` whose combined value is
