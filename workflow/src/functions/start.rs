@@ -115,7 +115,7 @@ struct Node {
     /// What this node does: the text of its opening message, where the
     /// instructions go. Required unless the node has `call`.
     #[serde(default)]
-    task: String,
+    task: Option<String>,
     /// The node(s) whose result this node receives; it runs after them. One id
     /// delivers that result as is (a text node arrives as a JSON string, a
     /// fanout node as the array of its copies' results); `"<id>.<path>"`
@@ -947,7 +947,7 @@ fn lower(w: RequestWire) -> StartRequest {
                 },
                 input: InputSpec {
                     from,
-                    template: n.call.is_none().then_some(n.task),
+                    template: n.call.is_none().then(|| n.task.unwrap_or_default()),
                 },
                 depends_on: Vec::new(),
                 fanout,
@@ -5610,6 +5610,11 @@ mod tests {
             "{err}"
         );
         assert!(!err.contains("`provider` needs `model`"), "{err}");
+        // A null key counts as omitted, so `task: null` on a call node is no task.
+        let req = serde_json::from_value::<StartRequest>(json!({"nodes": {"x": {
+            "call": {"function_id": "fp::compact"}, "task": null}}}))
+        .expect("`task: null` on a call node is no task");
+        assert!(req.definition.nodes["x"].call.is_some());
         // A call has no session to run at an effort; a native one must not ask for a provider.
         for effort in ["high", "max"] {
             let err = refusal(json!({"nodes": {"x": {
