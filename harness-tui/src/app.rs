@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 pub(crate) use self::field::ComposerOwner;
 use self::field::Field;
-use self::modes::{Discovery, Gate, GateDiscovery, ModeGate, ModeWrites, mode_gate};
+use self::modes::{AfterWrite, Discovery, Gate, GateDiscovery, ModeGate, ModeWrites, mode_gate};
 use self::outbox::{HELD_PREFIX, Held, Outbox};
 use self::sessions::SessionBook;
 use crate::composer::Composer;
@@ -3048,28 +3048,34 @@ impl App {
                         self.notify(format!("Permissions unchanged: {e}"), Tone::Error);
                     }
                 } else {
-                    match failed {
-                        // The chosen mode is set: held messages may go out.
-                        None => {
+                    let held = self.outbox.held(&session_id).len();
+                    match self
+                        .mode_writes
+                        .after_write(&session_id, failed.is_none(), held > 0)
+                    {
+                        // The chosen mode is set, or a choice cleared with
+                        // `:perm off` failed (it no longer applies): held
+                        // messages may go out, under the engine's mode.
+                        AfterWrite::Release => {
                             self.outbox.resume(&session_id);
                             self.drain(&session_id);
                         }
-                        Some(e) => {
-                            let held = self.outbox.held(&session_id).len();
-                            if held > 0 && !self.mode_writes.busy(&session_id) {
-                                // No newer choice waits: send nothing under
-                                // the default mode; the messages stay, editable.
-                                self.outbox.stall(&session_id);
-                                self.notify(
-                                    format!(
-                                        "The permission mode could not be set; {held} held message(s) not sent (↑ edits, Enter on an empty field sends them): {e}"
-                                    ),
-                                    Tone::Error,
-                                );
-                            } else {
-                                self.notify(format!("Permissions unchanged: {e}"), Tone::Error);
-                            }
+                        // No newer choice waits: send nothing under the
+                        // default mode; the messages stay, editable.
+                        AfterWrite::Stall => {
+                            self.outbox.stall(&session_id);
+                            self.notify(
+                                format!(
+                                    "The permission mode could not be set; {held} held message(s) not sent (↑ edits, Enter on an empty field sends them): {}",
+                                    failed.unwrap_or_default()
+                                ),
+                                Tone::Error,
+                            );
                         }
+                        AfterWrite::Report => self.notify(
+                            format!("Permissions unchanged: {}", failed.unwrap_or_default()),
+                            Tone::Error,
+                        ),
                     }
                 }
             }

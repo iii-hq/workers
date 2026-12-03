@@ -66,6 +66,18 @@ impl GateDiscovery {
     }
 }
 
+/// What follows a mode write's answer for the session's held messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AfterWrite {
+    /// They may go out.
+    Release,
+    /// They stay, editable, and nothing goes out on its own: the chosen
+    /// mode could not be set and no newer choice waits.
+    Stall,
+    /// Nothing waits on it: the failure is only reported.
+    Report,
+}
+
 /// What a discovery answer did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Discovery {
@@ -278,6 +290,22 @@ impl ModeWrites {
         self.latest.get(session_id) == Some(&seq)
     }
 
+    /// What a mode write's answer means for the session's held messages,
+    /// once any newer choice it was holding back went out. `ok`: the write
+    /// succeeded; `held`: messages wait.
+    pub(crate) fn after_write(&self, session_id: &str, ok: bool, held: bool) -> AfterWrite {
+        // A failed write of a choice cleared with `:perm off` no longer
+        // applies: it releases them like a success, without a word.
+        if ok || self.cleared.contains(session_id) {
+            return AfterWrite::Release;
+        }
+        if held && !self.busy(session_id) {
+            AfterWrite::Stall
+        } else {
+            AfterWrite::Report
+        }
+    }
+
     /// `:perm off`: the session's recorded choice is dropped, so its
     /// messages no longer wait for a mode.
     pub(crate) fn clear_choice(&mut self, session_id: &str) {
@@ -307,7 +335,35 @@ impl ModeWrites {
 
 #[cfg(test)]
 mod tests {
-    use super::{Discovery, Gate, GateDiscovery, ModeGate, ModeWrites, mode_gate};
+    use super::{AfterWrite, Discovery, Gate, GateDiscovery, ModeGate, ModeWrites, mode_gate};
+
+    #[test]
+    fn a_failed_write_of_a_cleared_choice_releases_like_a_success() {
+        let mut writes = ModeWrites::default();
+        // `full` is being written when the person runs `:perm off`.
+        assert!(writes.choose("s", "full", true).is_some());
+        writes.clear_choice("s");
+        writes.settle("s", false);
+        let cleared = writes.after_write("s", false, true);
+        // Without `:perm off`, the same failure stalls held messages.
+        let mut other = ModeWrites::default();
+        assert!(other.choose("s", "full", true).is_some());
+        other.settle("s", false);
+        assert_eq!(
+            (
+                cleared,
+                other.after_write("s", false, true),
+                other.after_write("s", false, false),
+                other.after_write("s", true, true)
+            ),
+            (
+                AfterWrite::Release,
+                AfterWrite::Stall,
+                AfterWrite::Report,
+                AfterWrite::Release
+            )
+        );
+    }
 
     #[test]
     fn perm_off_releases_even_after_its_choice_failed_until_a_new_choice() {
