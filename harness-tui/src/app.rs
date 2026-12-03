@@ -510,6 +510,11 @@ fn remove_held(
     session_id
 }
 
+/// Whether `approval` has a decision made here still in flight.
+fn in_flight(deciding: &HashSet<(String, String)>, approval: &Approval) -> bool {
+    deciding.iter().any(|(s, c)| is_approval(approval, s, c))
+}
+
 /// A pending-list snapshot as shown: the events logged while it was read
 /// are replayed over it, and approvals whose decision is still in flight
 /// stay hidden whenever the read started.
@@ -521,7 +526,7 @@ fn settle_snapshot(
     for event in log {
         event.apply(&mut list);
     }
-    list.retain(|a| !deciding.iter().any(|(s, c)| is_approval(a, s, c)));
+    list.retain(|a| !in_flight(deciding, a));
     list
 }
 
@@ -2807,7 +2812,11 @@ impl App {
                 }
             }
             Topic::ApprovalCreated => {
-                if let Ok(approval) = serde_json::from_value::<Approval>(event.clone()) {
+                if let Ok(approval) = serde_json::from_value::<Approval>(event.clone())
+                    // A late creation event must not bring back a call
+                    // decided here whose answer is still in flight.
+                    && !in_flight(&self.deciding, &approval)
+                {
                     let known = self
                         .approvals
                         .iter()
@@ -3433,6 +3442,16 @@ mod tests {
             function_id: "shell::exec".to_string(),
             arguments: Value::Null,
         }
+    }
+
+    #[test]
+    fn a_late_creation_event_skips_only_a_decision_in_flight() {
+        let deciding = HashSet::from([("s".to_string(), "c1".to_string())]);
+        let skipped = (
+            in_flight(&deciding, &approval("s", "c1")),
+            in_flight(&deciding, &approval("s", "c2")),
+        );
+        assert_eq!(skipped, (true, false));
     }
 
     #[test]
