@@ -17,8 +17,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::harnesses::{ForeignTarget, III, TURN_SUFFIX};
+use super::harnesses::{CANCEL_SUFFIX, ForeignTarget, III, TURN_SUFFIX};
 use super::send::{DeliveryChannel, SendRequest, SendResponse};
+use super::status::{StatusReport, StatusRequest};
+use super::stop::{StopRequest, StopResponse};
 use crate::clients::session::StoredSession;
 use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
@@ -35,6 +37,14 @@ pub const SCOPE: &str = "harness_ext_turn";
 /// worker answers before it starts the agent, so this only catches a worker
 /// that is gone.
 pub const TURN_START_TIMEOUT_MS: u64 = 10_000;
+
+/// How long a stopped turn waits for its worker's report before the harness
+/// ends it as cancelled, so Stop ends the turn even when the worker is gone.
+pub const STOP_DEADLINE_MS: i64 = 15_000;
+
+/// How long `<namespace>::harness::cancel` may take. Nobody waits on it:
+/// the Stop deadline ends the turn whatever the worker answers.
+pub const CANCEL_TIMEOUT_MS: u64 = 10_000;
 
 /// What a send named for its turn, passed to the owning worker as is. A
 /// queued message keeps its own, so it runs with what its send named.
@@ -785,6 +795,164 @@ pub(crate) fn foreign_snapshot(rec: &ExtTurnRecord) -> Option<ContextSnapshotV1>
         autocompact: None,
         timestamp: rec.last_report_at.unwrap_or(rec.started_at),
     })
+}
+
+/// `harness::stop` for a foreign session; `None` when the session has no
+/// foreign turn record.
+pub async fn stop(deps: &Deps, req: &StopRequest) -> Result<Option<StopResponse>, HarnessError> {
+    stop_with_deadline(deps, req, STOP_DEADLINE_MS).await
+}
+
+/// Mark the running turn stopping, ask its worker to cancel, and end it as
+/// cancelled `deadline_ms` from now unless a report ends it first.
+pub(crate) async fn stop_with_deadline(
+    deps: &Deps,
+    req: &StopRequest,
+    deadline_ms: i64,
+) -> Result<Option<StopResponse>, HarnessError> {
+    let session_id = req.session_id.as_str();
+    // Read before locking: an iii session's stop must not wait on its turn's lock.
+    if get_record(deps, session_id).await?.is_none() {
+        return Ok(None);
+    }
+    let _guard = deps.locks.guard(session_id).await;
+    let answer = |stopping| Ok(Some(StopResponse { stopping }));
+    let Some(record) = get_record(deps, session_id)
+        .await?
+        .filter(|r| r.status == TurnStatus::Running)
+        .filter(|r| req.turn_id.as_deref().is_none_or(|id| id == r.turn_id))
+    else {
+        return answer(false);
+    };
+    let timer = stop_timer_id(session_id);
+    if record.stopping {
+        // A deadline lost with a restarted process is armed again; a pending
+        // one is never moved.
+        if !deps.ext_turns.stop_timers.is_armed(&timer) {
+            arm_stop_deadline(deps, &record, deadline_ms);
+        }
+        return answer(true);
+    }
+    let mut next = record.clone();
+    next.stopping = true;
+    if !swap_record(deps, Some(&record), Some(&next)).await? {
+        return Err(HarnessError::State(format!(
+            "the turn record of session {session_id} changed while it was being stopped"
+        )));
+    }
+    spawn_cancel(deps, &record);
+    arm_stop_deadline(deps, &record, deadline_ms);
+    answer(true)
+}
+
+fn arm_stop_deadline(deps: &Deps, record: &ExtTurnRecord, deadline_ms: i64) {
+    let task_deps = deps.clone();
+    let session_id = record.session_id.clone();
+    let turn_id = record.turn_id.clone();
+    deps.ext_turns.stop_timers.arm(
+        stop_timer_id(&session_id),
+        AgentMessage::now_ms().saturating_add(deadline_ms),
+        async move {
+            let deps = task_deps;
+            let _guard = deps.locks.guard(&session_id).await;
+            let end = TurnEnd {
+                status: TurnStatus::Cancelled,
+                reason: Some("stopped".into()),
+                result_error: None,
+                error_notice: None,
+                context: None,
+                harness_ended: true,
+            };
+            if let Err(error) = finalize_locked(&deps, &session_id, &turn_id, end).await {
+                tracing::warn!(%session_id, %turn_id, %error, "could not end the stopped foreign turn");
+            }
+        },
+    );
+}
+
+/// Ask the owning worker to stop the agent, without waiting for it: a
+/// worker that is gone or slow is only logged.
+pub(crate) fn spawn_cancel(deps: &Deps, record: &ExtTurnRecord) {
+    let iii = deps.iii.clone();
+    let function_id = format!("{}{CANCEL_SUFFIX}", record.namespace);
+    let payload = json!({ "session_id": record.session_id, "turn_id": record.turn_id });
+    tokio::spawn(async move {
+        let call = iii.call(CallRequest {
+            function_id: function_id.clone(),
+            payload,
+            action: None,
+            timeout_ms: Some(CANCEL_TIMEOUT_MS),
+        });
+        match tokio::time::timeout(Duration::from_millis(CANCEL_TIMEOUT_MS), call).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => tracing::warn!(%function_id, %error, "foreign turn cancel failed"),
+            Err(_) => tracing::warn!(%function_id, "foreign turn cancel did not answer"),
+        }
+    });
+}
+
+/// `harness::status` for a foreign session, from its record; `None` when
+/// the session has none. The record's status is the turn's: a turn being
+/// stopped reads `running`.
+pub async fn status(
+    deps: &Deps,
+    req: &StatusRequest,
+) -> Result<Option<StatusReport>, HarnessError> {
+    let Some(record) = get_record(deps, &req.session_id).await? else {
+        return Ok(None);
+    };
+    let queued = if req.verbose {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        Some(crate::state::list_queued(&deps.iii, &req.session_id, timeout).await?)
+            .filter(|rows| !rows.is_empty())
+    } else {
+        None
+    };
+    Ok(Some(StatusReport {
+        session_id: record.session_id.clone(),
+        turn_id: Some(record.turn_id.clone()),
+        status: record.status,
+        step: 0,
+        turn_count: 0,
+        max_turns: None,
+        validation_retries: None,
+        max_validation_retries: None,
+        transient_resumes: None,
+        max_transient_resumes: None,
+        partial_result_available: None,
+        depth: None,
+        // What makes the report verbose when serialized.
+        pending_function_calls: req.verbose.then(Vec::new),
+        account: None,
+        children: Vec::new(),
+        expects_wake: false,
+        open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,
+        armed_wakes: None,
+        queued,
+        result: None,
+        result_error: record.result_error.clone(),
+        stop_reason: record.reason.clone(),
+        failure: None,
+        context: req.verbose.then(|| foreign_snapshot(&record)).flatten(),
+    }))
+}
+
+/// Refuse `what` (`retry`, `compact`) on a session another harness runs:
+/// only iii's loop does them.
+pub async fn refuse_unsupported(
+    deps: &Deps,
+    session_id: &str,
+    what: &str,
+) -> Result<(), HarnessError> {
+    let stored = deps.session().await.stored(session_id).await?;
+    match stored.and_then(|s| s.harness).filter(|h| h != III) {
+        Some(harness) => Err(HarnessError::rejected(
+            "unsupported_by_harness",
+            format!("{harness} does not support {what}."),
+            json!({ "harness": harness, "what": what }),
+        )),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]
