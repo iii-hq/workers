@@ -802,10 +802,16 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_every_start_carries_the_budget_left_as_its_ceiling(self):
         self.assertHasAll(self.profile, [
-            '- passes the ceiling while a budget is set: `"max_total_tokens":<L, at least 1>`',
-            '`"max_cost_usd":<L$, at least 0.01>` when L$ is known',
-            "the ceiling's `max_total_tokens` and `max_cost_usd`",
+            '- passes the ceiling `"max_total_tokens":<L, at least 1>` when budget_tokens is set',
+            "the ceiling's `max_total_tokens`, `output`",
+            "verify_deadline_min=40, budget_tokens set:",
             '"max_concurrency":4,"max_total_tokens":<L>,'])
+
+    def test_no_start_carries_a_dollar_ceiling(self):
+        # A node whose model has no catalog price fails under max_cost_usd.
+        self.assertIn("never `max_cost_usd`: a node whose model has no price fails under it", self.profile)
+        self.assertNotIn('"max_cost_usd":<', self.profile)
+        self.assertIn("It is no run's ceiling: under one, a node whose model has no price fails", self.readme)
 
     def test_a_run_stopped_at_its_ceiling_finishes_and_skips_no_model(self):
         self.assertHasAll(self.profile, [

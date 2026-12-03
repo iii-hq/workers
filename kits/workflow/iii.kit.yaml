@@ -14,8 +14,8 @@ workers:
   # the first release with all of them. 0.3.4: the `read_only` node key (an older worker
   # refuses every run that sets it) and the transient-failure continue. No caret, like state
   # and ide.
-  # 0.3.13, the first release after 0.3.12: a run's ceiling (`max_total_tokens`, `max_cost_usd`
-  # on workflow::start), which an older worker refuses as an unknown key.
+  # 0.3.13, the first release after 0.3.12: a run's ceiling (`max_total_tokens` on
+  # workflow::start), which an older worker refuses as an unknown key.
   workflow: ">=0.3.13"
   # 1.9.9: a parked node keeps waiting while its wake is delivered, and every exchange ends
   # with its terminal completion (a reseeded turn, a failed reseed, a crashed finalize).
