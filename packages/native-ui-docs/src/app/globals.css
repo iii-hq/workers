@@ -131,7 +131,8 @@ body {
 }
 
 .logo {
-  height: 20px;
+  /* The mark is square; 18px keeps it the height it had with iii.dev's taller stems. */
+  height: 18px;
   width: auto;
 }
 
