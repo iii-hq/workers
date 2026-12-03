@@ -1,40 +1,14 @@
-/* The search and the filters shared by Logs and the check's findings: the field, a filter beside it, its toggle and the count pills. Every rule starts with [data-iii-ui='iii-cloud']. */
+/* The search and the filters shared by Logs and the check's findings: the field, a filter beside it, its toggle. Every rule starts with [data-iii-ui='iii-cloud']. */
 
 [data-iii-ui='iii-cloud'] .iii-cloud-find {
-  position: relative;
-  display: flex;
   flex: 0 1 320px;
   min-width: 160px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-find > svg {
-  position: absolute;
-  top: 50%;
-  left: 12px;
-  width: 15px;
-  height: 15px;
-  transform: translateY(-50%);
-  color: var(--color-ink-faint);
-  pointer-events: none;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-find input {
-  width: 100%;
-  height: 36px;
-  padding-left: 34px;
-  border-radius: var(--radius-sm);
-  font-size: 13px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-find[data-small] {
+[data-iii-ui='iii-cloud'] .iii-cloud-find-small {
   flex-basis: 200px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-find[data-small] > svg {
-  left: 10px;
-  width: 13px;
-  height: 13px;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-find[data-small] input {
+[data-iii-ui='iii-cloud'] .iii-cloud-find-small input {
   height: 28px;
-  padding-left: 28px;
-  border-radius: var(--radius-md);
   font-size: 12px;
 }
 
@@ -79,41 +53,11 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-ftoggle[aria-expanded='true'] {
   background: var(--color-surface-selected);
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-ftoggle:focus-visible,
-[data-iii-ui='iii-cloud'] .iii-cloud-fpill:focus-visible {
+[data-iii-ui='iii-cloud'] .iii-cloud-ftoggle:focus-visible {
   outline: 2px solid var(--color-rule-focus);
   outline-offset: 2px;
 }
 
-/* A count pill: "Warnings 6"; the one on is the ink's. */
-[data-iii-ui='iii-cloud'] .iii-cloud-fpill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-full);
-  background: var(--color-panel-raised);
-  color: var(--color-ink);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-fpill > span {
-  font-weight: 400;
-  color: var(--color-ink-faint);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-fpill[aria-pressed='true'] {
-  border-color: var(--color-ink);
-  background: var(--color-ink);
-  color: var(--color-panel-raised);
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-fpill[aria-pressed='true'] > span {
-  color: inherit;
-  opacity: 0.7;
-}
 [data-iii-ui='iii-cloud'] .iii-cloud-fsel :where([role='combobox'], button) {
   text-decoration: none;
   border-bottom-color: transparent;

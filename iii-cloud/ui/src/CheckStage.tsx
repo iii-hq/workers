@@ -101,7 +101,19 @@ import {
   wayOf,
   workingOnIds,
 } from './model'
-import { Dot, ErrorPanel, LinkButton, Mono, Notice, PageAction, Spinner, StatePill, StepHeader, useNow } from './parts'
+import {
+  Dot,
+  ErrorPanel,
+  LinkButton,
+  Mono,
+  Notice,
+  PageAction,
+  SectionCard,
+  Spinner,
+  StatePill,
+  StepHeader,
+  useNow,
+} from './parts'
 import type { Route } from './route'
 import type { AgentRun, Check, CheckRequest, Deploy, Run, Status, ValuesSaved, WorkerError } from './types'
 import { ValuesCard } from './ValuesCard'
@@ -439,11 +451,11 @@ function Facts({
 }) {
   const subject = c.commits?.find((x) => x.sha === c.commit)?.message
   return (
-    <Panel className="iii-cloud-panel iii-cloud-cs-checked" role="region" aria-label="What it checked">
-      <PanelHeader className="iii-cloud-panel-head">
-        <h2>What it checked</h2>
-        {s.project?.repository ? <TextLink href={github(s, `commit/${c.commit}`)}>Open on GitHub</TextLink> : null}
-      </PanelHeader>
+    <SectionCard
+      title="What it checked"
+      flush
+      end={s.project?.repository ? <TextLink href={github(s, `commit/${c.commit}`)}>Open on GitHub</TextLink> : null}
+    >
       <dl className="iii-cloud-cs-facts">
         <div className="iii-cloud-cs-fact">
           <dt>Commit</dt>
@@ -474,7 +486,7 @@ function Facts({
           <dd>{checked}</dd>
         </div>
       </dl>
-    </Panel>
+    </SectionCard>
   )
 }
 
@@ -2817,7 +2829,6 @@ export function CheckStage(props: CheckStageProps) {
           onQuery={setWord}
           picked={selRow ? selRow.id : null}
           onPick={(id) => setPicked(`row:${id}`)}
-          mark={(m) => <MarkIcon mark={m} />}
           fixAll={fixAll}
           empty={running ? 'Nothing found so far; the local run may add some.' : 'Nothing found.'}
           detail={selRow ? detailOfRow(selRow) : detailOfStage(selStage ?? 'plan')}

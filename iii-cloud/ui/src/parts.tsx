@@ -210,43 +210,56 @@ export function ListRow({
 }
 
 /**
- * A card with a header: the title (`onTitle` makes it a link), its `count` beside it, a right-hand `note`
- * (faint) and `end` (an action); then the body (`flush`: a list or table fills it). The look of "You",
- * "Your agent" and "Deployments".
+ * A card with a header: the title (a heading; `onTitle` makes it a link), its `count` beside it, a faint `sub`
+ * line after that (a window, a total, "6 found"), a right-hand `note` (faint) and `end` (an action); then the body
+ * (`flush`: a list or table fills it). The look of "You", "Your agent", "Deployments", the chart and the lines of
+ * Logs. `label` is what a screen reader names the card, when it is not the title (a day's name).
  */
 export function SectionCard({
   title,
+  label,
   count,
-  afterTitle,
+  sub,
   note,
   onTitle,
   end,
   flush,
+  className,
+  busy,
   children,
 }: {
   title: string
+  label?: string
   count?: number
-  /** Faint words right after the title ("6 found"). */
-  afterTitle?: ReactNode
+  sub?: ReactNode
   note?: ReactNode
   onTitle?: () => void
   end?: ReactNode
   flush?: boolean
+  className?: string
+  busy?: boolean
   children: ReactNode
 }) {
   return (
-    <Panel className="iii-cloud-panel" role="region" aria-label={title}>
+    <Panel
+      className={className ? `iii-cloud-panel ${className}` : 'iii-cloud-panel'}
+      role="region"
+      aria-label={label ?? title}
+      aria-busy={busy || undefined}
+    >
       <PanelHeader className="iii-cloud-panel-head">
         <span className="iii-cloud-row">
-          {onTitle ? (
-            <button type="button" className="iii-cloud-titlelink" onClick={onTitle}>
-              {title}
-            </button>
-          ) : (
-            <span>{title}</span>
-          )}
+          <h2>
+            {onTitle ? (
+              <button type="button" className="iii-cloud-titlelink" onClick={onTitle}>
+                {title}
+              </button>
+            ) : (
+              title
+            )}
+          </h2>
           {count != null ? <span className="iii-cloud-count">{count}</span> : null}
-          {afterTitle ? <span className="iii-cloud-desc">{afterTitle}</span> : null}
+          {sub ? <span className="iii-cloud-desc">{sub}</span> : null}
         </span>
         {note || end ? (
           <span className="iii-cloud-panel-end">

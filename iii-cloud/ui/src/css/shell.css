@@ -223,6 +223,11 @@
   font-size: 13px;
   font-weight: 600;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-panel-head h2 {
+  margin: 0;
+  font-size: inherit;
+  font-weight: inherit;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-panel-end {
   display: inline-flex;
   align-items: center;
@@ -264,11 +269,6 @@
   background: none;
   font-size: 15px;
   font-weight: 600;
-}
-[data-iii-ui='iii-cloud'] .iii-cloud-place .iii-cloud-panel-head h2 {
-  margin: 0;
-  font-size: inherit;
-  font-weight: inherit;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-place .iii-cloud-panel-head .iii-cloud-desc,
 [data-iii-ui='iii-cloud'] .iii-cloud-place .iii-cloud-panel-end {

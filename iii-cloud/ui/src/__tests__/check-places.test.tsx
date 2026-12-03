@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { AgentFloat, OnItButton, pillWords } from '../AgentFloat'
 import { type AgentStep, agentSteps } from '../agentView'
 import { CheckFound, FILTER_FROM, type FoundFilter, type FoundRow, filterFound } from '../CheckFound'
-import { FilterPill, FindField } from '../Find'
+import { FindField } from '../Find'
 import type { AgentRun } from '../types'
 import { btn, click, el, flush, root, text, type, usePage } from './util'
 
@@ -59,7 +59,6 @@ function Card({
       onQuery={setQuery}
       picked={at}
       onPick={setAt}
-      mark={(m) => <i data-mark={m} />}
       empty={empty}
       detail={<h3 id="iii-cloud-cs-dh">{at ?? 'none'}</h3>}
     />
@@ -82,7 +81,7 @@ describe('What the check found', () => {
       "Doesn't lock Deploy · 1",
       'Notes · 3',
     ])
-    expect(el.querySelector('.iii-cloud-fpill')).toBeNull()
+    expect(el.querySelector('[role=tab]')).toBeNull()
     expect(el.querySelector('input[aria-label="Find in the findings"]')).toBeNull()
     await mount(<Card rows={many(2, 0, 0)} />)
     expect(text()).toContain('2 of them lock Deploy')
@@ -90,9 +89,9 @@ describe('What the check found', () => {
 
   it(`from ${FILTER_FROM}: a pill per kind with its count, a find box, and every group named`, async () => {
     await mount(<Card rows={many(0, 2, 4)} />)
-    const pills = [...el.querySelectorAll('.iii-cloud-fpill')].map((p) => p.textContent)
-    expect(pills).toEqual(['All6', 'Locks Deploy0', 'Warnings2', 'Notes4'])
-    expect(el.querySelector('.iii-cloud-fpill[aria-pressed=true]')?.textContent).toBe('All6')
+    const pills = [...el.querySelectorAll('.iii-cloud-cs-ftools [role=tab]')].map((p) => p.textContent)
+    expect(pills).toEqual(['All 6', 'Locks Deploy 0', 'Warnings 2', 'Notes 4'])
+    expect(el.querySelector('[role=tab][aria-selected=true]')?.textContent).toBe('All 6')
     expect(el.querySelector('input[aria-label="Find in the findings"]')?.getAttribute('placeholder')).toBe('Find in 6')
     // An empty group is named too, folded.
     const heads = [...el.querySelectorAll('.iii-cloud-cs-fhead')]
@@ -131,9 +130,9 @@ describe('What the check found', () => {
 
   it('narrows by a pill and by a word, says when nothing matches, and picks a row for the detail', async () => {
     await mount(<Card rows={many(0, 6, 6)} />)
-    await click(btn('Notes6'))
+    await click([...el.querySelectorAll('[role=tab]')].find((t) => t.textContent === 'Notes 6'))
     expect(groups()).toHaveLength(1)
-    expect(el.querySelector('.iii-cloud-fpill[aria-pressed=true]')?.textContent).toBe('Notes6')
+    expect(el.querySelector('[role=tab][aria-selected=true]')?.textContent).toBe('Notes 6')
     await type(el.querySelector('input[aria-label="Find in the findings"]'), 'note 3')
     expect(groups().flatMap(titles)).toEqual(['Note 3'])
     await click(el.querySelector('.iii-cloud-cs-found'))
@@ -151,7 +150,7 @@ describe('What the check found', () => {
 })
 
 describe('the search field, shared', () => {
-  it('says its text on Enter and on leaving, or on every key when live; and follows the page', async () => {
+  it('says its text on Enter and on leaving; and follows the page', async () => {
     const said = vi.fn()
     await mount(<FindField label="Search" value="" onCommit={said} />)
     const input = () => el.querySelector('input[aria-label="Search"]') as HTMLInputElement
@@ -165,24 +164,8 @@ describe('the search field, shared', () => {
     said.mockClear()
     await act(async () => void input().dispatchEvent(new FocusEvent('focusout', { bubbles: true })))
     expect(said).not.toHaveBeenCalled()
-    await mount(<FindField label="Search" value="" onCommit={said} live />)
-    await type(input(), ' x ')
-    expect(said).toHaveBeenLastCalledWith('x')
-    await mount(<FindField label="Search" value="back" onCommit={said} live />)
+    await mount(<FindField label="Search" value="back" onCommit={said} />)
     expect(input().value).toBe('back')
-  })
-
-  it('a pill says it is on and how many', async () => {
-    const on = vi.fn()
-    await mount(
-      <FilterPill on count={3} onClick={on}>
-        Notes
-      </FilterPill>,
-    )
-    expect(el.querySelector('button')?.getAttribute('aria-pressed')).toBe('true')
-    await click(el.querySelector('button'))
-    expect(on).toHaveBeenCalled()
-    await flush()
   })
 })
 

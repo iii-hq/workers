@@ -3648,8 +3648,8 @@ describe('the check as a place of its own', () => {
   it('with more than a few findings: a pill per kind with its count and a find box narrow the list', async () => {
     await stage(findingsOf(6, 16))
     expect(countOf('What the check found')).toBe('22')
-    const pills = () => [...el.querySelectorAll('.iii-cloud-fpill')]
-    expect(pills().map((p) => p.textContent)).toEqual(['All22', 'Locks Deploy0', 'Warnings6', 'Notes16'])
+    const pills = () => [...el.querySelectorAll('.iii-cloud-cs-ftools [role=tab]')]
+    expect(pills().map((p) => p.textContent)).toEqual(['All 22', 'Locks Deploy 0', 'Warnings 6', 'Notes 16'])
     // Five of a group, then Show more; and the first warning is the one in evidence.
     expect(foundRows().filter((r) => whereOf(r) === 'Warning')).toHaveLength(5)
     expect(btn('Show 1 more warning')).toBeTruthy()
@@ -3668,7 +3668,7 @@ describe('the check as a place of its own', () => {
 
   it('with few findings: the sum in the header, and no filters', async () => {
     await stage(findingsOf(2, 1))
-    expect(el.querySelector('.iii-cloud-fpill')).toBeNull()
+    expect(el.querySelector('[role=tab]')).toBeNull()
     expect(region('What the check found')?.textContent).toContain('None of them locks Deploy')
   })
 

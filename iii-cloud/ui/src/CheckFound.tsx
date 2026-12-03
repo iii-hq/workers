@@ -1,12 +1,12 @@
 // What the check found, as a card that is built to grow: a header with its counts (filters and a find box once there
 // are more than a few), one fold per group (what locks Deploy first), five of a group then "Show more", the list
 // scrolling with its group heads pinned, and the one in evidence beside it.
-import { Panel, PanelHeader } from '@iii-dev/console-ui'
+import { SearchField, SegmentedControl } from '@iii-dev/console-ui'
 import { ChevronDown } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
-import { FilterPill, FindField } from './Find'
-import type { Mark } from './marks'
+import { type Mark, MarkIcon } from './marks'
 import { plural } from './model'
+import { SectionCard } from './parts'
 
 export type FoundGroup = 'lock' | 'nolock' | 'note'
 /** What the card needs of a finding to list it; the page keeps the rest. */
@@ -47,7 +47,6 @@ export function CheckFound({
   onQuery,
   picked,
   onPick,
-  mark,
   fixAll,
   empty,
   detail,
@@ -63,7 +62,6 @@ export function CheckFound({
   /** The finding in evidence (its `id`), if one is. */
   picked: string | null
   onPick: (id: string) => void
-  mark: (m: Mark) => ReactNode
   fixAll?: ReactNode
   /** What the list says with nothing to list. */
   empty: string
@@ -81,38 +79,50 @@ export function CheckFound({
     { id: 'note', label: 'Notes' },
   ]
 
+  const tools = long ? (
+    <span className="iii-cloud-cs-ftools">
+      <SegmentedControl<FoundFilter>
+        variant="radio"
+        aria-label="Which findings"
+        value={filter}
+        onChange={onFilter}
+        options={[
+          {
+            value: 'all',
+            label: (
+              <>
+                All <span className="iii-cloud-seg-n">{rows.length}</span>
+              </>
+            ),
+            icon: false,
+          },
+          ...groups.map((g) => ({
+            value: g.id,
+            label: (
+              <>
+                {g.label} <span className="iii-cloud-seg-n">{count(g.id)}</span>
+              </>
+            ),
+            icon: false as const,
+          })),
+        ]}
+      />
+      <SearchField
+        className="iii-cloud-find iii-cloud-find-small"
+        aria-label="Find in the findings"
+        placeholder={`Find in ${rows.length}`}
+        value={query}
+        onChange={onQuery}
+      />
+    </span>
+  ) : rows.length ? (
+    <span className="iii-cloud-desc">
+      {locks ? `${locks} of them lock${locks === 1 ? 's' : ''} Deploy` : 'None of them locks Deploy'}
+    </span>
+  ) : null
+
   return (
-    <Panel className="iii-cloud-panel iii-cloud-cs-found-card" role="region" aria-label="What the check found">
-      <PanelHeader className="iii-cloud-panel-head">
-        <span className="iii-cloud-row">
-          <h2>What the check found</h2>
-          <span className="iii-cloud-count">{rows.length}</span>
-        </span>
-        {long ? (
-          <span className="iii-cloud-cs-ftools">
-            <FilterPill on={filter === 'all'} count={rows.length} onClick={() => onFilter('all')}>
-              All
-            </FilterPill>
-            {groups.map((g) => (
-              <FilterPill key={g.id} on={filter === g.id} count={count(g.id)} onClick={() => onFilter(g.id)}>
-                {g.label}
-              </FilterPill>
-            ))}
-            <FindField
-              small
-              live
-              label="Find in the findings"
-              placeholder={`Find in ${rows.length}`}
-              value={query}
-              onCommit={onQuery}
-            />
-          </span>
-        ) : rows.length ? (
-          <span className="iii-cloud-desc">
-            {locks ? `${locks} of them lock${locks === 1 ? 's' : ''} Deploy` : 'None of them locks Deploy'}
-          </span>
-        ) : null}
-      </PanelHeader>
+    <SectionCard title="What the check found" count={rows.length} end={tools} flush>
       <div className="iii-cloud-cs-split">
         <div className="iii-cloud-cs-flist">
           {fixAll ? <div className="iii-cloud-cs-fixall">{fixAll}</div> : null}
@@ -154,7 +164,7 @@ export function CheckFound({
                               aria-current={picked === r.id ? 'true' : undefined}
                               onClick={() => onPick(r.id)}
                             >
-                              {mark(r.mark)}
+                              <MarkIcon mark={r.mark} />
                               <span className="iii-cloud-cs-fname">
                                 <span>{r.title}</span>
                                 <span className="iii-cloud-cs-fwhere">{r.where}</span>
@@ -185,6 +195,6 @@ export function CheckFound({
           {detail}
         </section>
       </div>
-    </Panel>
+    </SectionCard>
   )
 }

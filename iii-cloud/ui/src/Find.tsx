@@ -1,49 +1,40 @@
 // The search and the filters of the pages that list things (Logs, and what the check found): one search field,
-// the filter controls that sit beside it, and the count pills. A page brings its own rows.
-import { Input, Select } from '@iii-dev/console-ui'
-import { ListFilter, Search } from 'lucide-react'
+// and the filter controls that sit beside it. A page brings its own rows.
+import { SearchField, Select } from '@iii-dev/console-ui'
+import { ListFilter } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 
 /**
- * A search field. It says its text on Enter and on leaving the field (`live`: on every key), and follows `value`
- * when the page changes it (a filter taken off clears the field).
+ * The console's SearchField that says its text on Enter and on leaving the field (the pages that list lines),
+ * and follows `value` when the page changes it (a filter taken off clears the field). A page that reads every key
+ * uses SearchField itself.
  */
 export function FindField({
   label,
   placeholder,
   value,
   onCommit,
-  live,
-  small,
 }: {
   label: string
   placeholder?: string
   value: string
   onCommit: (text: string) => void
-  live?: boolean
-  /** The header's size (28 tall) instead of the page's (36). */
-  small?: boolean
 }) {
   const [draft, setDraft] = useState(value)
   useEffect(() => setDraft(value), [value])
   const say = (text: string) => text.trim() !== value && onCommit(text.trim())
   return (
-    <span className="iii-cloud-find" data-small={small ? '' : undefined}>
-      <Search aria-hidden />
-      <Input
-        aria-label={label}
-        placeholder={placeholder ?? label}
-        value={draft}
-        onChange={(t) => {
-          setDraft(t)
-          if (live) say(t)
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') say(draft)
-        }}
-        onBlur={() => say(draft)}
-      />
-    </span>
+    <SearchField
+      className="iii-cloud-find"
+      aria-label={label}
+      placeholder={placeholder ?? label}
+      value={draft}
+      onChange={setDraft}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') say(draft)
+      }}
+      onBlur={() => say(draft)}
+    />
   )
 }
 
@@ -83,26 +74,6 @@ export function FilterToggle({ open, n, onClick }: { open: boolean; n: number; o
     <button type="button" className="iii-cloud-ftoggle" aria-expanded={open} onClick={onClick}>
       <ListFilter aria-hidden />
       {n ? `Filters · ${n}` : 'Filters'}
-    </button>
-  )
-}
-
-/** A count pill that narrows a list to one kind: "Warnings 6". */
-export function FilterPill({
-  on,
-  count,
-  onClick,
-  children,
-}: {
-  on: boolean
-  count: number
-  onClick: () => void
-  children: ReactNode
-}) {
-  return (
-    <button type="button" className="iii-cloud-fpill" aria-pressed={on} onClick={onClick}>
-      {children}
-      <span>{count}</span>
     </button>
   )
 }

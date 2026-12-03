@@ -662,7 +662,7 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
                       value: 'unset',
                       label: (
                         <>
-                          Not set <span className="iii-cloud-val-n">{unset}</span>
+                          Not set <span className="iii-cloud-seg-n">{unset}</span>
                         </>
                       ),
                       icon: false,
@@ -671,7 +671,7 @@ function Editor(props: ValuesEditorProps & { read: ValuesRead }) {
                       value: 'all',
                       label: (
                         <>
-                          All <span className="iii-cloud-val-n">{items.length}</span>
+                          All <span className="iii-cloud-seg-n">{items.length}</span>
                         </>
                       ),
                       icon: false,

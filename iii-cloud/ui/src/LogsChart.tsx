@@ -1,7 +1,8 @@
-import { Panel, PanelHeader, Skeleton } from '@iii-dev/console-ui'
+import { Skeleton } from '@iii-dev/console-ui'
 import { type KeyboardEvent, type PointerEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { axisTicks, barAt, barsWindow, brief, dayOf, rangeWords, stamp, stepWords, sum } from './loglines'
 import { plural } from './model'
+import { SectionCard } from './parts'
 import { LOG_LEVELS, type LogsFilter } from './route'
 import type { LogHistogram } from './types'
 
@@ -264,20 +265,16 @@ export function LogsChart({
     )
   }
 
+  const shown = !!data && !!count && !failed
   return (
-    <Panel
-      className="iii-cloud-panel iii-cloud-hist"
-      aria-label="Lines per bucket"
-      role="region"
-      aria-busy={loading || undefined}
-    >
-      <PanelHeader className="iii-cloud-panel-head iii-cloud-hist-head">
-        <h2>{title}</h2>
-        {data && count && !failed ? (
-          <span className="iii-cloud-desc">{`every ${stepWords(data.step_seconds)}`}</span>
-        ) : null}
-        <span className="iii-cloud-grow" />
-        {data && count && !failed ? (
+    <SectionCard
+      title={title}
+      label="Lines per bucket"
+      className="iii-cloud-hist"
+      busy={loading}
+      sub={shown ? `every ${stepWords(data.step_seconds)}` : undefined}
+      end={
+        shown ? (
           <span className="iii-cloud-hist-legend">
             {kinds.includes('error') ? (
               <span data-level="error">
@@ -293,9 +290,11 @@ export function LogsChart({
             {kinds.includes('warn') ? <span data-level="warn">{plural(warns, 'warning')}</span> : null}
             {kinds.includes('info') ? <span data-level="info">{plural(infos, 'info line')}</span> : null}
           </span>
-        ) : null}
-      </PanelHeader>
+        ) : undefined
+      }
+      flush
+    >
       <div className="iii-cloud-hist-body">{body}</div>
-    </Panel>
+    </SectionCard>
   )
 }

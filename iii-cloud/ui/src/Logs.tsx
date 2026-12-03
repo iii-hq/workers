@@ -30,7 +30,7 @@ import {
   zoneName,
 } from './loglines'
 import { envPageUrl, plural } from './model'
-import { Dot, ErrorPanel, InShell, NewTabHint, Notice, PathBar, StaleNotice } from './parts'
+import { Dot, ErrorPanel, InShell, NewTabHint, Notice, PathBar, SectionCard, StaleNotice } from './parts'
 import { type AreaProps, LOG_LEVELS, LOG_SOURCES, type LogsFilter, pathOf, type RouteAt } from './route'
 import type { CloudLogPage, Health, LogHistogram } from './types'
 
@@ -453,18 +453,14 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
   )
 
   const linesCard = (
-    <Panel className="iii-cloud-panel iii-cloud-logs-lines" aria-label="Lines" role="region">
-      <PanelHeader className="iii-cloud-panel-head iii-cloud-logs-head">
-        <h2>{trace ? 'Lines' : (firstDay ?? 'Lines')}</h2>
-        <span className="iii-cloud-desc">
-          {trace ? 'the whole trace, oldest first' : 'Newest first'}
-          {narrow && !trace ? '' : ` · ${trace ? 'every level' : `your time (${zoneName()})`}`}
-        </span>
-        <span className="iii-cloud-grow" />
-        {narrow || (total === null && !rows.length) ? null : (
-          <span className="iii-cloud-logs-total">{trace ? lines.length : (total ?? lines.length)}</span>
-        )}
-      </PanelHeader>
+    <SectionCard
+      title={trace ? 'Lines' : (firstDay ?? 'Lines')}
+      label="Lines"
+      className="iii-cloud-logs-lines"
+      count={narrow || (total === null && !rows.length) ? undefined : trace ? lines.length : (total ?? lines.length)}
+      sub={`${trace ? 'the whole trace, oldest first' : 'Newest first'}${narrow && !trace ? '' : ` · ${trace ? 'every level' : `your time (${zoneName()})`}`}`}
+      flush
+    >
       {first.error ? (
         <div className="iii-cloud-logs-note">
           <ErrorPanel error={first.error} />
@@ -500,7 +496,7 @@ export function LogsPage({ host, status, route, go, narrow, blocked }: Props) {
         />
       )}
       {first.error || loading ? null : foot}
-    </Panel>
+    </SectionCard>
   )
 
   const bar = narrow ? (

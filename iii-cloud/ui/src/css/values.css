@@ -30,7 +30,7 @@
   margin: 0;
   font-size: 13px;
 }
-[data-iii-ui='iii-cloud'] .iii-cloud-val-n {
+[data-iii-ui='iii-cloud'] .iii-cloud-seg-n {
   font-weight: 400;
   color: var(--color-ink-faint);
 }

@@ -83,7 +83,7 @@ export function FolderStep({
       ) : (
         <SectionCard
           title={`Git folders in ${here}`}
-          afterTitle={data ? `${git.length} found` : undefined}
+          sub={data ? `${git.length} found` : undefined}
           flush
           end={
             <IconButton label="Read the folders again" variant="ghost" onClick={refetch}>
