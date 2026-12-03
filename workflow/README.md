@@ -298,6 +298,12 @@ between agents: drop nulls, dedupe, flatten, count votes.
   input>`: what a session node with the same `reads`, `fanout` or `loop`
   receives. fp's transforms take their input at `value`, so `call.args` must
   not hold one.
+- **`at`.** A JSON pointer into that input (`""` or starting with `/`), or a
+  non-empty array of them. `value` then carries the value there, or for an
+  array the array of the values, in order; a pointer that finds nothing gives
+  `null`. A node of a loop receives `{"input", "loop_previous",
+  "own_previous"}` and a fanout copy with `reads` `{"input", "fanout_item"}`,
+  so `"at": "/input"` hands a transform the array itself.
 - **Result.** The function's response as is: `{"value": <the transformed
   value>}` for a transform. Readers pick the field: `"reads": "dedupe.value"`,
   `"fanout": "flat.value"`, a loop `while` on `"field": "value…"`. The result
@@ -314,9 +320,9 @@ between agents: drop nulls, dedupe, flatten, count votes.
 - **Skips.** A function node is skipped when a node it reads or gates on was
   skipped, as if it set `skip_if_read_skipped: true`, since a transform cannot
   take the `null` that node delivers; `skip_if_read_skipped: false` does not
-  turn this off. In a loop it is not: it receives `null` and its transform
-  fails, as a node of a loop cannot be skipped, so the run fails unless the
-  node has `on_error: "continue"`.
+  turn this off. In a loop it is not: it reads `null` for the skipped node and
+  a transform that needs an array fails on it, as a node of a loop cannot be
+  skipped, so the run fails unless the node has `on_error: "continue"`.
 - **Which functions.** fp value transforms only, the ones that answer
   `{"value": …}` (`fp::compact`, `fp::flatten`, `fp::uniqBy`, `fp::countBy`,
   …), since the call skips the approval gate and every pre-call hook.
@@ -361,6 +367,40 @@ Findings deduped by key before one node fixes them:
 
 `fp::uniqBy` keeps the first element per `id`; `"path": ""` compares whole
 elements, as `fp::uniq` does.
+
+Parallel finders, repeated until a pass finds nothing new. Each pass dedupes
+its findings, drops those an earlier pass found, and verifies only the fresh
+ones:
+
+```jsonc
+{"nodes": {
+   "find":   {"fanout": ["security", "performance", "api"],
+              "task": "Find problems from the angle in fanout_item, each {\"id\", \"text\"}. loop_previous.value.known.value lists what earlier passes found.",
+              "schema": {"type": "array"}},
+   "flat":   {"reads": "find", "call": {"function_id": "fp::flatten", "at": "/input"}},
+   "uniq":   {"reads": "flat.value", "call": {"function_id": "fp::uniqBy", "args": {"path": "/id"}, "at": "/input"}},
+   "prev":   {"call": {"function_id": "fp::getOr", "args": {"path": "/loop_previous/value/known/value", "default": []}}},
+   "fresh":  {"reads": ["uniq.value", "prev.value"],
+              "call": {"function_id": "fp::differenceBy", "args": {"path": "/id"},
+                       "at": ["/input/uniq.value", "/input/prev.value"]}},
+   "verify": {"fanout": "fresh.value", "task": "Check this finding."},
+   "known":  {"reads": ["prev.value", "fresh.value"],
+              "call": {"function_id": "fp::flatten", "at": ["/input/prev.value", "/input/fresh.value"]}},
+   "count":  {"reads": "fresh.value", "call": {"function_id": "fp::size", "at": "/input"}},
+   "state":  {"reads": ["known", "count", "verify"], "call": {"function_id": "fp::get", "args": {"path": "/input"}},
+              "loop": {"body": ["find", "flat", "uniq", "prev", "fresh", "verify", "known", "count"],
+                       "while": {"field": "value.count.value", "gt": 0}, "max_repeats": 5}}}}
+```
+
+`prev` is `[]` in the first pass (`loop_previous` is `null`, so the pointer
+misses) and the `known` list of the pass before in every later one. `fresh`
+keeps the findings `prev` does not list (`fp::differenceBy`), `verify` runs
+one copy per fresh finding, and `known` adds them to the list. The loop node
+`state` delivers `{"value": {"known": {"value": […]}, "count": {"value": n},
+"verify": […]}}`; a pass with no fresh finding has no `verify` copy and a
+`count` of 0, which ends the loop. `state` reads `verify` because every body
+node must feed the loop node. A node after the loop reads
+`state.value.known.value`.
 
 A fanout over the files every copy of another fanout listed:
 

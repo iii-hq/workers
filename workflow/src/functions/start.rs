@@ -249,13 +249,15 @@ struct Node {
     /// A function node, in place of `task`: `{"function_id": "fp::uniqBy",
     /// "args": {"path": "/id"}}` calls an fp value transform with `args` plus
     /// `"value": <the node's input>` and stores its response (`{"value": …}`) as
-    /// the node's JSON result, checked against `schema`. No session, no tokens:
+    /// the node's JSON result, checked against `schema`. `"at": "/input"` (a JSON
+    /// pointer, or an array of them) passes the value there instead: in a loop the
+    /// input is `{"input", "loop_previous", "own_previous"}`. No session, no tokens:
     /// it settles in the tick. It takes no `task`, `model`, `profile`,
     /// `provider`, `system_prompt`, `functions`, `filesystem_root`,
     /// `timeout_ms`, `retries`, `read_only` or `effort`. From an agent turn the function
     /// must be one your session may call. Outside a loop it is skipped when a node
     /// it reads was skipped, since a transform cannot take `null`, even with
-    /// `skip_if_read_skipped: false`. In a loop it receives `null` and fails.
+    /// `skip_if_read_skipped: false`. In a loop it reads `null` there.
     call: Option<CallSpec>,
     /// Reasoning effort of the node's session: `off`, `minimal`, `low`, `medium`,
     /// `high` or `xhigh` (the provider maps a level the model lacks), or a
@@ -827,10 +829,25 @@ fn call_problems(id: &str, n: &Map<String, Value>, typed: bool, p: &mut Vec<Stri
     };
     for k in call
         .keys()
-        .filter(|k| !matches!(k.as_str(), "function_id" | "args"))
+        .filter(|k| !matches!(k.as_str(), "function_id" | "args" | "at"))
     {
         p.push(format!(
-            "node `{id}`: unknown `call` field `{k}` (fields: function_id, args)"
+            "node `{id}`: unknown `call` field `{k}` (fields: function_id, args, at)"
+        ));
+    }
+    let pointer = |v: &Value| {
+        v.as_str()
+            .is_some_and(|s| s.is_empty() || s.starts_with('/'))
+    };
+    let at_ok = match call.get("at") {
+        None | Some(Value::Null) => true,
+        Some(Value::Array(ps)) => !ps.is_empty() && ps.iter().all(pointer),
+        Some(at) => pointer(at),
+    };
+    if !at_ok {
+        p.push(format!(
+            "node `{id}`: `call.at` must be a JSON pointer into the node's input (\"\" or \
+             starting with \"/\", for example \"/input\"), or a non-empty array of them"
         ));
     }
     if !call
@@ -1534,6 +1551,7 @@ const CALLABLE: &[&str] = &[
     "fp::join",
     "fp::uniq",
     "fp::uniqBy",
+    "fp::differenceBy",
     "fp::size",
     "fp::compact",
     "fp::nth",
@@ -5879,6 +5897,15 @@ mod tests {
         // A node named like a top-level key is a node when it has `call`.
         let req = parse(json!({"nodes": {"output": {"call": {"function_id": "fp::compact"}}}}));
         assert!(req.definition.nodes["output"].call.is_some());
+        // `at` is one pointer or several.
+        for at in [json!("/input"), json!(""), json!(["/input/a", ""])] {
+            let req =
+                parse(json!({"nodes": {"n": {"call": {"function_id": "fp::size", "at": at}}}}));
+            assert_eq!(
+                serde_json::to_value(&req.definition.nodes["n"].call).unwrap()["at"],
+                at
+            );
+        }
     }
 
     #[test]
@@ -5906,7 +5933,24 @@ mod tests {
             ),
             (
                 json!({"function_id": "fp::take", "fn": 1}),
-                "unknown `call` field `fn` (fields: function_id, args)",
+                "unknown `call` field `fn` (fields: function_id, args, at)",
+            ),
+            (
+                json!({"function_id": "fp::size", "at": "input"}),
+                "`call.at` must be a JSON pointer into the node's input (\"\" or starting with \
+                 \"/\", for example \"/input\"), or a non-empty array of them",
+            ),
+            (
+                json!({"function_id": "fp::size", "at": []}),
+                "`call.at` must be",
+            ),
+            (
+                json!({"function_id": "fp::size", "at": ["/a", 1]}),
+                "`call.at` must be",
+            ),
+            (
+                json!({"function_id": "fp::size", "at": {"p": "/a"}}),
+                "`call.at` must be",
             ),
         ];
         for (call, want) in cases {

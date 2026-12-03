@@ -6,7 +6,9 @@ use crate::{
     dag,
     error::WorkflowError,
     ids, state,
-    types::{NodeCheckpoint, NodeDef, NodeState, RunStatus, WorkflowDef, WorkflowRunRecord},
+    types::{
+        CallAt, NodeCheckpoint, NodeDef, NodeState, RunStatus, WorkflowDef, WorkflowRunRecord,
+    },
 };
 
 use super::Deps;
@@ -102,8 +104,8 @@ fn is_call(def: &WorkflowDef, uid: &str) -> bool {
 }
 
 /// The call a function node uid makes: its function and `args` plus `"value"`,
-/// the input a session node with the same wiring would receive. `None` for a
-/// session node. Pure.
+/// the input a session node with the same wiring would receive, or the value(s)
+/// `call.at` points at in it. `None` for a session node. Pure.
 pub fn call_request(
     def: &WorkflowDef,
     record: &WorkflowRunRecord,
@@ -113,7 +115,14 @@ pub fn call_request(
     let node = def.nodes.get(uid.split('#').next().unwrap_or(uid))?;
     let call = node.call.as_ref()?;
     let mut payload = call.args.clone().unwrap_or_default();
-    payload.insert("value".into(), node_input(def, record, node, uid, results));
+    let input = node_input(def, record, node, uid, results);
+    let at = |p: &String| input.pointer(p).cloned().unwrap_or(Value::Null);
+    let value = match &call.at {
+        None => input,
+        Some(CallAt::One(p)) => at(p),
+        Some(CallAt::Many(ps)) => Value::Array(ps.iter().map(at).collect()),
+    };
+    payload.insert("value".into(), value);
     Some((call.function_id.clone(), Value::Object(payload)))
 }
 
@@ -3035,6 +3044,41 @@ mod tests {
         assert_eq!(
             call_request(&def, &record, "tally#it1", &results).map(|(_, p)| p),
             Some(json!({"value": {"input": {"topic": "rust"}, "loop_previous": {"value": 1}}}))
+        );
+    }
+
+    #[test]
+    fn call_at_passes_the_value_at_each_pointer() {
+        let def = |at: Value| {
+            start_def(json!({"nodes": {
+                "count": {"call": {"function_id": "fp::size", "at": at}},
+                "v": {"call": {"function_id": "fp::get", "args": {"path": "/input"}},
+                      "reads": "count",
+                      "loop": {"body": ["count"], "while": {"field": "value", "lt": 3},
+                               "max_repeats": 2}}
+            }}))
+        };
+        let record = fresh_record();
+        let results = BTreeMap::from([("v".to_string(), json!({"value": 1}))]);
+        let value = |at: Value| {
+            call_request(&def(at), &record, "count#it1", &results).map(|(_, p)| p["value"].clone())
+        };
+        assert_eq!(value(json!("/input")), Some(json!({"topic": "rust"})));
+        assert_eq!(
+            value(json!([
+                "/loop_previous/value",
+                "/own_previous",
+                "/input/topic"
+            ])),
+            Some(json!([1, null, "rust"]))
+        );
+        assert_eq!(value(json!("/missing")), Some(Value::Null));
+        assert_eq!(
+            value(json!("")),
+            Some(
+                json!({"input": {"topic": "rust"}, "loop_previous": {"value": 1},
+                        "own_previous": null})
+            )
         );
     }
 
