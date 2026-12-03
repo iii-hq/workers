@@ -939,12 +939,13 @@ class ProfileContractTests(unittest.TestCase):
         self.assertHasAll(self.profile, [
             "Budget left: L = budget_tokens − Tok",
             "Ticket estimate E = (Tok − T0) ÷ D", "E = 300000",
-            "F = L ÷ E, rounded down",
+            "F = L ÷ E, rounded down", "at least 1 until one of those waves ended",
             "In one reply: the budget gate, then F (Names and rules): this wave takes at most F of the ready tickets, and F = 0 goes to Step F."])
 
     def test_no_round_starts_when_one_more_ticket_does_not_fit(self):
         self.assertHasAll(self.profile, [
-            "the budget is spent, or budget_tokens is set and L < E while R still has a `todo` subtask or a batch awaiting repair"])
+            "the budget is spent, or budget_tokens is set, a wave of this session ended and L < E while R still has a `todo` subtask or a batch awaiting repair"])
+        self.assertIn("the first wave always takes one", self.readme)
         self.assertEqual(self.profile.count("Tok ≥ budget_tokens"), 0)
 
     def test_every_start_carries_the_budget_left_as_its_ceiling(self):
