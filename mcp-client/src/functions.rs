@@ -703,8 +703,19 @@ mod tests {
         );
         let lower = body.to_lowercase();
         for banned in [
-            "<script", "<link", "<img", "<iframe", "<form", "@import", "url(", "http:",
-            "https:", "//", "javascript:", "src=", "href=",
+            "<script",
+            "<link",
+            "<img",
+            "<iframe",
+            "<form",
+            "@import",
+            "url(",
+            "http:",
+            "https:",
+            "//",
+            "javascript:",
+            "src=",
+            "href=",
         ] {
             assert!(!lower.contains(banned), "the page holds {banned:?}");
         }
