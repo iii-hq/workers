@@ -184,8 +184,13 @@ pub(crate) fn register(iii: &Arc<IIIClient>, deps: &Deps) {
         async move {
             crate::events::refuse_spawn_target(obs.clone()).await?;
             tokio::spawn(async move {
-                if obs.accepted().await.is_ok() {
-                    catch_up(&deps, obs.id()).await;
+                if obs.accepted().await.is_ok()
+                    && catch_up(&deps, obs.id())
+                        .await
+                        .is_some_and(|r| r.gate.as_deref() == Some("store"))
+                {
+                    // No later event comes for an ending this missed: retry it here.
+                    retry(deps, obs.id().to_string()).await;
                 }
             });
             Ok::<(), ObserveRejection>(())
@@ -359,6 +364,8 @@ pub(crate) async fn gate(deps: &Deps, b: &Binding, event: Value) -> Result<Value
     // computes the same leader, and a late one finds its record gone.
     retire(deps, rest).await;
     if first.id != b.id {
+        // The leader's own activation may never come (refused or dropped observer).
+        tokio::spawn(catch_up_detached(deps.clone(), first.id.clone()));
         return Err(stop("an earlier report on this child speaks"));
     }
     if mode(first) == Some(Mode::Failures)
@@ -373,24 +380,35 @@ pub(crate) async fn gate(deps: &Deps, b: &Binding, event: Value) -> Result<Value
 }
 
 /// Deliver an ending an observer missed: the child ended for good after the report was
-/// armed. Run once the report's observer is active, and as the retry of a store error.
+/// armed. Run once the report's observer is active, and as the retry of a store error,
+/// so a failed read is a `store` stop, not `None`.
 pub(crate) async fn catch_up(deps: &Deps, binding_id: &str) -> Option<DeliverResult> {
-    let b = deps.bindings().await.get(binding_id).await.ok()??;
+    let store = |error: HarnessError| Some(DeliverResult::stopped("store", error.to_string()));
+    let b = match deps.bindings().await.get(binding_id).await {
+        Ok(b) => b?,
+        Err(error) => return store(error),
+    };
     if mode(&b).is_none() || b.fires != 0 {
         return None;
     }
     let child = child_of(&b)?.to_string();
-    if !read_turn(deps, &child).await.ok()??.status.is_terminal() {
-        return None;
+    match read_turn(deps, &child).await {
+        Ok(Some(record)) if record.status.is_terminal() => {}
+        Ok(_) => return None,
+        Err(error) => return store(error),
     }
     // Every completion site holds the child's lock: this waits out a finalize still
-    // between its terminal write and its late drain.
-    let record = {
+    // between its terminal write and its late drain. Its best-effort
+    // `exchange_finished` write is not required: a lost one must not lose the report.
+    let read = {
         let _guard = deps.locks.guard(&child).await;
-        read_turn(deps, &child).await.ok()??
+        read_turn(deps, &child).await
     };
-    // `exchange_finished` is the emitter's own terminal decision.
-    if !record.exchange_finished || record.continues || record.updated_at < b.created_at {
+    let record = match read {
+        Ok(record) => record?,
+        Err(error) => return store(error),
+    };
+    if !record.status.is_terminal() || record.continues || record.updated_at < b.created_at {
         return None;
     }
     let event = json!(ended(&record, true)?);
@@ -401,6 +419,17 @@ pub(crate) async fn catch_up(deps: &Deps, binding_id: &str) -> Option<DeliverRes
             Err(error) => DeliverResult::stopped("store", error.to_string()),
         },
     )
+}
+
+/// [`catch_up`] as a named `Send` future: spawned from the gate it calls, the
+/// compiler cannot prove an inferred one `Send` through that cycle.
+fn catch_up_detached(
+    deps: Deps,
+    binding_id: String,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        catch_up(&deps, &binding_id).await;
+    })
 }
 
 /// Whether `binding_id` names a child report.

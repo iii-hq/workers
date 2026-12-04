@@ -13,6 +13,10 @@ struct Data {
     fail_appends: usize,
     /// Failures for the next binding-store lists.
     fail_lists: usize,
+    /// Binding-store lists that pass before `fail_lists` applies.
+    pass_lists: usize,
+    /// The observers `functionregistered` lists, by function id.
+    observers: BTreeMap<String, Vec<Value>>,
     /// Failures for the next binding-record reads.
     fail_binding_gets: usize,
     /// Failures for the next binding-record compare-and-sets.
@@ -70,6 +74,16 @@ impl Data {
             "state::list" | "harness::state::list"
                 if scope == crate::state::BINDING_SCOPE && self.fail_lists > 0 =>
             {
+                if self.pass_lists > 0 {
+                    self.pass_lists -= 1;
+                    return Ok(json!(
+                        self.state
+                            .iter()
+                            .filter(|((s, _), _)| s == scope)
+                            .map(|(_, v)| v)
+                            .collect::<Vec<_>>()
+                    ));
+                }
                 self.fail_lists -= 1;
                 Err("binding list unavailable".into())
             }
@@ -176,7 +190,14 @@ impl Stack {
                 };
                 let reply = if request["type"] == "registerfunction" {
                     revision += 1;
-                    json!({"type":"functionregistered","id":request["id"],"namespace":"default","revision":revision,"local_dispatch":true,"observers":[]})
+                    let observers = shared
+                        .lock()
+                        .unwrap()
+                        .observers
+                        .get(request["id"].as_str().unwrap_or_default())
+                        .cloned()
+                        .unwrap_or_default();
+                    json!({"type":"functionregistered","id":request["id"],"namespace":"default","revision":revision,"local_dispatch":true,"observers":observers})
                 } else if request["type"] == "invokefunction" {
                     let function = request["function_id"].as_str().unwrap();
                     let result =
@@ -2582,7 +2603,7 @@ mod child_reports {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_report_lookup_that_fails_once_still_delivers() {
+    async fn a_child_wake_read_that_fails_once_is_retried_after_delivery() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
@@ -2590,6 +2611,24 @@ mod child_reports {
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         observe_end(&stack, &c).await;
         assert_eq!(fires_after_retry(&stack, "p", 1).await.len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_report_lookup_that_fails_once_is_retried_in_the_gate() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        {
+            // The child wake read passes; the report lookup after it fails once.
+            let mut data = stack.data.lock().unwrap();
+            data.pass_lists = 1;
+            data.fail_lists = 1;
+        }
+        let event = json!(crate::child_report::ended(&c, true).unwrap());
+        let result = deliver_one(&stack, "cr_t_call-1", "p", event).await;
+        assert!(result.delivered, "{result:?}");
+        assert_eq!(fires(&stack, "p").len(), 1);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2711,7 +2750,7 @@ mod child_reports {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_non_leader_report_retires_itself() {
+    async fn a_non_leader_activation_retires_itself_and_delivers_its_leader() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
         arm_report(&stack, "cr_t1_call-1", "p", "c", Mode::All).await;
@@ -2719,18 +2758,21 @@ mod child_reports {
         arm_report(&stack, "cr_t1_call-2", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         let event = json!(crate::child_report::ended(&c, true).unwrap());
+        // Only the non-leader's activation comes: the leader's observer may be refused.
         let late = deliver_one(&stack, "cr_t1_call-2", "p", event.clone()).await;
         assert!(!late.delivered, "{late:?}");
+        assert!(stored_binding(&stack, "cr_t1_call-2").await.is_none());
+        let fired = fires_after_retry(&stack, "p", 1).await;
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert_eq!(fired[0].0, "e_fire_cr_t1_call-1_1");
+        // The leader's own late activation reports nothing more.
         assert!(
-            deliver_one(&stack, "cr_t1_call-1", "p", event)
+            !deliver_one(&stack, "cr_t1_call-1", "p", event)
                 .await
                 .delivered
         );
-        let fired = fires(&stack, "p");
-        assert_eq!(fired.len(), 1, "{fired:?}");
-        assert_eq!(fired[0].0, "e_fire_cr_t1_call-1_1");
+        assert_eq!(fires(&stack, "p").len(), 1);
         assert!(stored_binding(&stack, "cr_t1_call-1").await.is_none());
-        assert!(stored_binding(&stack, "cr_t1_call-2").await.is_none());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2820,23 +2862,94 @@ mod child_reports {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn catch_up_skips_an_ending_still_finalizing() {
+    async fn catch_up_delivers_an_ending_whose_finished_mark_was_lost() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
-        arm_report(&stack, "cr_t_call-2", "p", "c", Mode::All).await;
+        // Its best-effort `exchange_finished` write failed, or a restart cut it.
         let mut c = store_end(&stack, "p", "c", "completed", "42").await;
         c.exchange_finished = false;
         put(&stack, &c).await;
-        for id in ["cr_t_call-1", "cr_t_call-2"] {
-            assert!(
-                crate::child_report::catch_up(&stack.deps, id)
-                    .await
-                    .is_none()
-            );
-            assert!(stored_binding(&stack, id).await.is_some());
-        }
+        let result = crate::child_report::catch_up(&stack.deps, "cr_t_call-1").await;
+        assert!(result.unwrap().delivered);
+        assert_eq!(fires(&stack, "p").len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn catch_up_skips_a_child_that_continues() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let mut c = store_end(&stack, "p", "c", "completed", "42").await;
+        c.exchange_finished = false;
+        c.continues = true;
+        put(&stack, &c).await;
+        assert!(
+            crate::child_report::catch_up(&stack.deps, "cr_t_call-1")
+                .await
+                .is_none()
+        );
+        assert!(stored_binding(&stack, "cr_t_call-1").await.is_some());
         assert!(fires(&stack, "p").is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn catch_up_reports_a_failed_read_as_a_store_stop() {
+        // `retry` keeps going only on a store stop: `None` would end it.
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        store_end(&stack, "p", "c", "completed", "42").await;
+        stack.data.lock().unwrap().fail_binding_gets = 1;
+        let r = crate::child_report::catch_up(&stack.deps, "cr_t_call-1").await;
+        assert_eq!(r.unwrap().gate.as_deref(), Some("store"));
+        stack.data.lock().unwrap().fail_turn_gets.insert("c".into());
+        let r = crate::child_report::catch_up(&stack.deps, "cr_t_call-1").await;
+        assert_eq!(r.unwrap().gate.as_deref(), Some("store"));
+        assert!(fires(&stack, "p").is_empty());
+    }
+
+    /// The engine lists report `id`'s observer when the report event registers.
+    fn list_report_observer(stack: &Stack, id: &str, child: &str) {
+        stack.data.lock().unwrap().observers.insert(
+            crate::child_report::SOURCE_ID.into(),
+            vec![json!({
+                "id": id,
+                "target": crate::functions::observer_deliver::DELIVER_ID,
+                "filters": {},
+                "args": { "session_id": child },
+            })],
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_observer_added_after_the_end_catches_it_up() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        store_end(&stack, "p", "c", "completed", "42").await;
+        list_report_observer(&stack, "cr_t_call-1", "c");
+        crate::child_report::register(&stack.deps.iii, &stack.deps);
+        let fired = fires_after_retry(&stack, "p", 1).await;
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert_eq!(fired[0].0, "e_fire_cr_t_call-1_1");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_catch_up_on_activation_that_hits_the_store_is_retried() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        store_end(&stack, "p", "c", "completed", "42").await;
+        // Longer than the child read's own 1 s and 2 s retries.
+        stack.data.lock().unwrap().fail_turn_gets.insert("c".into());
+        list_report_observer(&stack, "cr_t_call-1", "c");
+        crate::child_report::register(&stack.deps.iii, &stack.deps);
+        tokio::time::sleep(std::time::Duration::from_millis(3500)).await;
+        assert!(fires(&stack, "p").is_empty());
+        stack.data.lock().unwrap().fail_turn_gets.remove("c");
+        let fired = fires_after_retry(&stack, "p", 1).await;
+        assert_eq!(fired.len(), 1, "{fired:?}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3041,6 +3154,18 @@ mod child_reports {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_redriven_spawn_reopens_an_observer_its_first_run_lost() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        let args = json!({"task": "say hi", "model": "m"});
+        spawn(&stack, &parent, args.clone()).await.unwrap();
+        // The first run died between its reserve and its observe.
+        stack.deps.observer_handles.remove("cr_t_p_call-1");
+        spawn(&stack, &parent, args).await.unwrap();
+        assert!(stack.deps.observer_handles.contains("cr_t_p_call-1"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_redriven_spawn_into_a_new_session_moves_its_report_there() {
         let stack = Stack::new().await;
         let parent = spawning_parent(&stack).await;
@@ -3057,6 +3182,11 @@ mod child_reports {
             source.filters.unwrap()["input.session_id"],
             json!({"$eq": "created-child"})
         );
+        // The old observer is disposed before the new one opens under the same id.
+        assert!(stack.data.lock().unwrap().calls.iter().any(|(f, p)| {
+            f == crate::bindings::OBSERVERS_DISPOSE_ID && p["id"] == "cr_t_p_call-1"
+        }));
+        assert!(stack.deps.observer_handles.contains("cr_t_p_call-1"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
