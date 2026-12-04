@@ -1122,9 +1122,12 @@ class ProfileContractTests(unittest.TestCase):
             "batched with nothing, not even a read;",
             "Call it: when item 3 finds the goal is not direct, before the brief;",
             "Never act on a run step without the section in your prompt.",
-            "When your preloaded functions name it as not available, or its call is refused as an unknown function, "
-            "the harness worker is older than this kit needs:",
-            "reply `blocked: update the harness worker` and stop. Any other refusal of it: reply `blocked: <the refusal's text>` and stop.",
+            "When you need it and your preloaded functions name it as not available, or its call is refused as an unknown function, "
+            "this session cannot load the section: its function policy does not allow the call, "
+            "or the harness worker is older than this kit needs.",
+            "Reply `blocked: harness::agent::extend is not available in this session "
+            "(its function policy, or an older harness worker)` and stop. "
+            "Any other refusal of it: reply `blocked: <the refusal's text>` and stop.",
             "Any other goal is a run: load the run protocol (Run protocol, below) and take item 2 from there.",
             "A message with `resume=` loads the run protocol first (Run protocol), then takes only this step's four scout calls (Step A-R);",
             "is never stale: load the run protocol (Run protocol) and handle it there;"])
