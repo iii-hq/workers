@@ -284,7 +284,9 @@ the completion but never lose it.
 
 ### Child reports: harness-owned wakes
 
-Each spawn from a turn arms one once wake for the parent, id
+Each spawn from a turn arms one once wake for the parent (none when the parent
+already holds `MAX_BINDINGS_PER_SESSION` bindings: `Armed::Capacity`, and the
+spawn result says no report will come), id
 `cr_<turn>_<call>`, source `harness::child-report` with args
 `{ session_id, name, report }` (`session_id` is the child). A harness-owned
 engine observer backs it, on the private, internal event `harness::child-report`
@@ -301,9 +303,11 @@ through the parent's wake), and, with none of them left,
 any once wake of its own (timers included) that is still armed. An observer added later (at arm, at boot or after an
 engine restart) catches up from the child's record, and a store error during
 delivery is retried the same way after 1, 2 and 4 s. A cancelled
-child or a stopped parent retires it silently. `report: "failures"` (the parent
-armed its own wake in the same turn; a timer, a workflow run's end and a shell
-job's end do not count) does not park the parent and
+child or a stopped parent retires it silently. If a store error blocks that
+retirement, the report stays armed, and its 6 h deadline notice reaches a parent
+that is not stopped. `report: "failures"` (the parent
+armed its own wake in the same turn; a timer, a cron tick, a workflow run's end
+and a shell job's end do not count) does not park the parent and
 speaks only on `failed` or `max_turns`. A parking report's 6 h deadline has its
 own expiry notice; a failures-only one expires silently. It is listed and disposable like any wake, and agents cannot observe its
 source.

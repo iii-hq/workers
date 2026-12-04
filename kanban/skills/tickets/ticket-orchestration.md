@@ -27,8 +27,8 @@ only wire between you and them. Everything below exists to keep that wire honest
 ## The ticket is the only channel
 
 Agents cannot call `harness::send`: it is internal, and denied to agents by policy. A child's
-final reply wakes you as a `[notification] child …` wake, but nothing you say reaches the child
-that way, and its reply is not a durable record, so the ticket stays the one shared wire:
+final reply wakes you as a `[notification] child …` wake (only a failed child does, if you armed
+your ticket wake in the same turn as the spawn), but nothing you say reaches the child that way, and its reply is not a durable record, so the ticket stays the one shared wire:
 
 1. **The task text is the child's whole brief.** It cannot infer a path, a function id, a
    convention, or who else is working on the feature. Name them literally or it guesses.

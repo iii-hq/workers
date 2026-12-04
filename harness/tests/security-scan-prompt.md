@@ -112,7 +112,13 @@ SETUP — do all of this in THIS turn, then stop:
 5. End the turn: say what you wired and how many children you started. Do not
    poll. Do not wait.
 
-FINISH — when the wake arrives, it carries every file's summary:
+FINISH — the barrier wake carries every file's summary:
+
+   A wake that starts with `[notification] child ended: session <run id>-w<i> …`
+   is NOT the barrier: one child failed or ran out of turns. Look up file i in
+   <scope>/_worklist. If its marker is missing, respawn only that file with the
+   same task. Keep the armed barrier (do not re-arm it), do not query the table
+   yet, and stop.
 
 6. Verify against the table, not against the notification:
    database::query { "db": "primary", "sql":

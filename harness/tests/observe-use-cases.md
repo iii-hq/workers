@@ -370,7 +370,10 @@ recorded as a barrier skip (an `observer_fired` record with
 `outcome: "skipped"`), and the second wakes the owner ONCE with both arrivals in
 the notification. The spawn results carry `report: "failures"`: the wake
 carries the outcome, a child that succeeds injects nothing, and one that ends
-failed or at max_turns injects `[notification] child ended: …`.
+failed or at max_turns injects `[notification] child ended: …` only while the
+owner still waits (running, or parked on a wake of its own). If the barrier wake
+already ran and the owner ended before the failure, the report is retired
+silently.
 
 ---
 
@@ -411,8 +414,9 @@ from a turn and observe what they write." Nothing is created.
 
 ### UC-13 — turn events are not agent-observable, in any shape
 
-*Proves:* a child's end reaches its parent only through the harness-owned child
-report, never through an observer on their turns — and the source check runs before the target is looked at.
+*Proves:* an agent cannot observe turn events in any shape, so a child's end
+can only reach its parent through the harness-owned child report (not
+exercised here) — and the source check runs before the target is looked at.
 
 ```text
 harness::observe { "function_id": "harness::on-turn-completed",

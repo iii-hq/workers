@@ -1556,7 +1556,7 @@ translated at boot, or retired with a notice to their owner. `harness::observers
 read and teardown over a session's observers; new transcript records use the
 custom type `observer_fired`.
 
-A spawn from a turn also gives the parent a harness-owned once wake: source
+A spawn from a turn also gives the parent a harness-owned once wake (none when the parent already holds 64 bindings; the spawn result then says no report will come): source
 `harness::child-report`, args `{ session_id, name, report }`, 6 h deadline,
 backed by an engine observer on the private event `harness::child-report`. The
 child's end delivers its final reply through it. `harness::observers::list`

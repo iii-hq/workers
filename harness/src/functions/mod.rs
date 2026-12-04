@@ -58,7 +58,7 @@ pub const SPAWN_ID: &str = "harness::spawn";
 pub const SPAWN_DESC: &str = "Spawn a sub-agent in a child session (never an observer target) and return \
      { child_session_id, child_turn_id } immediately. When the child ends, its final reply \
      wakes you as `[notification] child <name> finished: …`; if you armed another wake in \
-     the same turn (a timer, a workflow run's end or a shell job's end does not count), only a \
+     the same turn (a timer, a cron tick, a workflow run's end or a shell job's end does not count), only a \
      failed or max_turns end wakes you (`[notification] child ended: …`). End your turn once every child is spawned; never \
      poll. `harness::status` gives child health; a child transcript read while its status \
      is running is partial. Children are leaves unless options.orchestrator is true.";
@@ -907,7 +907,7 @@ mod tests {
             "Spawn a sub-agent in a child session (never an observer target) and return \
              { child_session_id, child_turn_id } immediately. When the child ends, its final reply \
              wakes you as `[notification] child <name> finished: …`; if you armed another wake in \
-             the same turn (a timer, a workflow run's end or a shell job's end does not count), only a \
+             the same turn (a timer, a cron tick, a workflow run's end or a shell job's end does not count), only a \
              failed or max_turns end wakes you (`[notification] child ended: …`). End your turn once every child is spawned; never \
              poll. `harness::status` gives child health; a child transcript read while its status \
              is running is partial. Children are leaves unless options.orchestrator is true."
