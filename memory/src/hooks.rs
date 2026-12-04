@@ -954,7 +954,7 @@ const SEMANTIC_Z: f32 = 2.0;
 // recall_limit admitted hits, and a list question's siblings past them are
 // never told; widen it if the eval shows a newer fact ranked past it
 // (stale_alone > 0) or lists outgrow it.
-const POOL_PER_SLOT: usize = 4;
+pub(crate) const POOL_PER_SLOT: usize = 4;
 
 /// What a memory is about: its entities but `user`, which every user fact
 /// carries and is no subject of its own.
@@ -975,7 +975,7 @@ fn unrelated(a: &Memory, b: &Memory) -> bool {
 
 /// Memories an entity may tag and still link a told line to its update: one
 /// more lines carry (a repo-wide service, a team) is a topic, not a subject.
-const LINK_MAX_TAGGED: usize = 5;
+pub(crate) const LINK_MAX_TAGGED: usize = 5;
 
 /// `told` with, right after each line, every newer statement made later on its
 /// [`subjects`] alone, oldest first: "dana left the company" after "dana is the
