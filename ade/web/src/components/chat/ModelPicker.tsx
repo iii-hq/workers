@@ -25,6 +25,7 @@ import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { Hint } from '@/components/ui/Hint'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
 import {
   discoveryBlocksModels,
   type ProviderListEntry,
@@ -79,6 +80,8 @@ import {
   SpeedControl,
   speedLabel,
   speedOptionsFor,
+  TOGGLE_FAST_BINDING,
+  toggledSpeed,
 } from './SpeedControl'
 import { XaiDiscoveryStatus } from './XaiDiscoveryStatus'
 
@@ -685,10 +688,25 @@ export function ModelPicker({
   // rather than absolute positioning lets the models page size the
   // desktop popover to its rows; the subpages mount only when open, so
   // they add no height until then.
+  // ⌘⇧E inside the menu: the Fast row names the chord, and the menu renders
+  // outside the chat pane where the composer listens for it.
+  const toggleFastInMenu = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!handleSpeedChange || !bindingMatchesEvent(TOGGLE_FAST_BINDING, event))
+      return false
+    const next = toggledSpeed(selected, speed)
+    if (!next) return false
+    event.preventDefault()
+    event.stopPropagation()
+    handleSpeedChange(next)
+    return true
+  }
   const pickerPages = (
     // biome-ignore lint/a11y/noStaticElementInteractions: only shields its text fields' keys from the menu
     <div
-      onKeyDown={mobileSheet ? undefined : keepKeysInTextFields}
+      onKeyDown={(event) => {
+        if (toggleFastInMenu(event)) return
+        if (!mobileSheet) keepKeysInTextFields(event)
+      }}
       className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] overflow-hidden"
     >
       <div

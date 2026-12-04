@@ -1074,10 +1074,18 @@ export function Composer({
   }
   const toggleFastRef = useRef(toggleFast)
   toggleFastRef.current = toggleFast
+  // Both chords reach the whole chat pane, not just the editor: pressed with
+  // the transcript focused (a click in the message area focuses the pane) they
+  // still apply. In a split each pane answers only for itself; a composer
+  // outside a workspace pane (an aside) keeps to its own card. The model menu
+  // renders outside the pane and answers ⌘⇧E itself (ModelPicker).
   useEffect(() => {
     const node = shell.current
     if (!node) return
+    const scope = node.closest<HTMLElement>('[data-workspace-pane-id]') ?? node
     const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.target instanceof Node) || !scope.contains(event.target))
+        return
       if (bindingMatchesEvent(TOGGLE_FAST_BINDING, event)) {
         if (toggleFastRef.current()) event.preventDefault()
         return
@@ -1086,8 +1094,8 @@ export function Composer({
       event.preventDefault()
       cycleEffortRef.current()
     }
-    node.addEventListener('keydown', onKeyDown)
-    return () => node.removeEventListener('keydown', onKeyDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
   }, [])
 
   const reduceMotion = useReducedMotion()
