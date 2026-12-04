@@ -5649,27 +5649,50 @@ fn reassembly_deficit(final_request_tokens: u64, believed_token_count: u64) -> u
 /// recorded (the process died between dispatch and append), so the model is
 /// told the call ran at most once with an unknown outcome instead of "it
 /// completed earlier".
-fn elided_function_result(call_id: &str, function_id: &str, at_tail: bool) -> Value {
+///
+/// `not_sent` names an orphan whose stored arguments are degraded (a stream
+/// cut while the call was written): dispatch refuses those with a recorded
+/// result, so an orphaned one was never sent, wherever it sits.
+fn elided_function_result(
+    call_id: &str,
+    function_id: &str,
+    at_tail: bool,
+    not_sent: Option<&str>,
+) -> Value {
     use crate::types::message::{FunctionResultMessage, FunctionResultRoleTag};
-    let (text, is_error) = if at_tail {
+    let (text, is_error, error) = if let Some(name) = not_sent {
+        (
+            format!(
+                "{name} did not run: the response was cut while this call was being written, so \
+                 it was never sent. Nothing ran. Send the complete call again if you still need \
+                 it."
+            ),
+            true,
+            "not_dispatched",
+        )
+    } else if at_tail {
         (
             "result unknown: the harness did not record this call's outcome (it was interrupted \
-             after dispatch); it ran at most once — verify its effect before repeating it",
+             after dispatch); it ran at most once — verify its effect before repeating it"
+                .to_string(),
             true,
+            "interrupted",
         )
     } else {
         (
             "result elided from the assembled context (compaction); the call completed in an \
-             earlier turn — consult the transcript if its output matters",
+             earlier turn — consult the transcript if its output matters"
+                .to_string(),
             false,
+            "elided",
         )
     };
     let message = AgentMessage::FunctionResult(FunctionResultMessage {
         role: FunctionResultRoleTag::FunctionResult,
         function_call_id: call_id.to_string(),
         function_id: function_id.to_string(),
-        content: vec![ContentBlock::text(text.to_string())],
-        details: json!({ "error": if at_tail { "interrupted" } else { "elided" } }),
+        content: vec![ContentBlock::text(text)],
+        details: json!({ "error": error }),
         is_error,
         timestamp: AgentMessage::now_ms(),
     });
@@ -5696,7 +5719,7 @@ fn patch_orphaned_calls(messages: &mut Vec<Value>) -> usize {
     let mut patched = 0usize;
     let mut i = 0;
     while i < messages.len() {
-        let mut missing: Vec<(String, String)> = Vec::new();
+        let mut missing: Vec<(String, String, Option<String>)> = Vec::new();
         if messages[i].get("role").and_then(Value::as_str) == Some("assistant")
             && let Some(blocks) = messages[i].get("content").and_then(Value::as_array)
         {
@@ -5714,7 +5737,16 @@ fn patch_orphaned_calls(messages: &mut Vec<Value>) -> usize {
                     .get("function_id")
                     .and_then(Value::as_str)
                     .unwrap_or("unknown");
-                missing.push((id.to_string(), fid.to_string()));
+                let arguments = b.get("arguments");
+                let not_sent = arguments.is_some_and(call::arguments_degraded).then(|| {
+                    arguments
+                        .filter(|_| policy::is_agent_call_name(fid))
+                        .and_then(|a| a.get("function"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(fid)
+                        .to_string()
+                });
+                missing.push((id.to_string(), fid.to_string(), not_sent));
             }
         }
         let inserted = missing.len();
@@ -5724,8 +5756,11 @@ fn patch_orphaned_calls(messages: &mut Vec<Value>) -> usize {
         let at_tail = !messages[i + 1..]
             .iter()
             .any(|m| m.get("role").and_then(Value::as_str) == Some("assistant"));
-        for (off, (id, fid)) in missing.into_iter().enumerate() {
-            messages.insert(i + 1 + off, elided_function_result(&id, &fid, at_tail));
+        for (off, (id, fid, not_sent)) in missing.into_iter().enumerate() {
+            messages.insert(
+                i + 1 + off,
+                elided_function_result(&id, &fid, at_tail, not_sent.as_deref()),
+            );
             patched += 1;
         }
         i += 1 + inserted;
@@ -8372,6 +8407,61 @@ mod tests {
             "an interrupted tail call is reported as unknown/errored"
         );
         assert_eq!(tail.details["error"], "interrupted");
+    }
+
+    /// Prevents: a call cut mid-stream (never sent) reported as "ran at most
+    /// once" or "completed earlier", so the model trusts an effect that
+    /// never happened.
+    #[test]
+    fn patched_degraded_calls_report_that_they_never_ran() {
+        use crate::types::message::AgentMessage;
+        use serde_json::json;
+        let mut msgs = vec![
+            json!({"role": "user", "content": [{"type": "text", "text": "hi"}]}),
+            json!({"role": "assistant", "content": [
+                {"type": "function_call", "id": "c_old", "function_id": "shell::exec",
+                 "arguments": {"_raw": "{\"cmd\":\"ls"}},
+                {"type": "function_call", "id": "c_ok", "function_id": "a::b", "arguments": {}},
+            ]}),
+            json!({"role": "user", "content": [{"type": "text", "text": "later"}]}),
+            json!({"role": "assistant", "content": [
+                {"type": "function_call", "id": "c_tail", "function_id": "agent_call",
+                 "arguments": {"function": "harness::spawn", "_partial": true}},
+            ]}),
+        ];
+        assert_eq!(super::patch_orphaned_calls(&mut msgs), 3);
+        let result = |i: usize| match serde_json::from_value(msgs[i].clone()).unwrap() {
+            AgentMessage::FunctionResult(r) => r,
+            _ => panic!("patch is a function_result"),
+        };
+        let text = |r: &crate::types::message::FunctionResultMessage| match &r.content[0] {
+            ContentBlock::Text { text, .. } => text.clone(),
+            other => panic!("text block, got {other:?}"),
+        };
+        let cut = |name: &str| {
+            format!(
+                "{name} did not run: the response was cut while this call was being written, so \
+                 it was never sent. Nothing ran. Send the complete call again if you still need it."
+            )
+        };
+
+        let old = result(2);
+        assert_eq!(old.function_call_id, "c_old");
+        assert!(old.is_error);
+        assert_eq!(old.details, json!({"error": "not_dispatched"}));
+        assert_eq!(text(&old), cut("shell::exec"));
+
+        let ok = result(3);
+        assert_eq!(ok.function_call_id, "c_ok");
+        assert!(!ok.is_error);
+        assert_eq!(ok.details["error"], "elided");
+        assert!(text(&ok).starts_with("result elided from the assembled context"));
+
+        let tail = result(6);
+        assert_eq!(tail.function_call_id, "c_tail");
+        assert!(tail.is_error);
+        assert_eq!(tail.details, json!({"error": "not_dispatched"}));
+        assert_eq!(text(&tail), cut("harness::spawn"));
     }
 
     #[test]
