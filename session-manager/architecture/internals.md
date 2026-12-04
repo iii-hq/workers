@@ -175,7 +175,7 @@ Record per line, discriminated by `type`:
 ```json
 {"type":"meta","meta":{ ...SessionMeta }}
 {"type":"entry","entry":{ ...SessionEntry }}
-{"type":"leaf","entry_id":"e_..."}
+{"type":"leaf","entry_id":"e_...","settled":true}   // settled: snapshots only, omitted when false
 ```
 
 - **Append-only writes.** Every mutation appends one line — meta rewrites,

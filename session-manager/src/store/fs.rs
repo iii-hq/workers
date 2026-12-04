@@ -10,7 +10,7 @@
 //! ```json
 //! {"type":"meta","meta":{ ...SessionMeta }}
 //! {"type":"entry","entry":{ ...SessionEntry }}
-//! {"type":"leaf","entry_id":"e_..."}
+//! {"type":"leaf","entry_id":"e_..."}          // "settled":true from a snapshot
 //! {"type":"append","entry":{ ...SessionEntry },"meta":{ ...SessionMeta }}
 //! ```
 //!
@@ -57,6 +57,12 @@ enum Record {
     },
     Leaf {
         entry_id: Option<String>,
+        /// Written by a snapshot when no legacy append was pending: the
+        /// leaf does not start one. Omitted when false, so other leaf
+        /// lines keep their bytes; a version that does not know it starts
+        /// one, as before.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        settled: bool,
     },
     Append {
         entry: SessionEntry,
@@ -94,9 +100,9 @@ impl LoadedSession {
             Record::Entry { entry } => {
                 self.entries.insert(entry.id().to_string(), entry);
             }
-            Record::Leaf { entry_id } => {
+            Record::Leaf { entry_id, settled } => {
                 self.leaf = entry_id;
-                self.pending_legacy_append = true;
+                self.pending_legacy_append = !settled;
             }
             Record::Append { entry, meta } => {
                 let id = entry.id().to_string();
@@ -129,20 +135,11 @@ impl LoadedSession {
         }
     }
 
-    /// All live records, in a stable replayable order.
-    ///
-    /// With no legacy append pending, the leaf goes first: the meta after it
-    /// clears the flag the leaf sets, so the flag replays as it was, and it
-    /// marks nothing, since no entry is loaded yet. Otherwise the leaf goes
-    /// last and leaves the flag set.
+    /// All live records, in a stable replayable order. The leaf goes last
+    /// and carries whether a legacy append is pending (`settled`), so the
+    /// flag replays as it was even with no meta after it.
     fn snapshot_records(&self) -> Vec<Record> {
         let mut records = Vec::with_capacity(self.entries.len() + 2);
-        let leaf_first = !self.pending_legacy_append && self.leaf.is_some();
-        if leaf_first {
-            records.push(Record::Leaf {
-                entry_id: self.leaf.clone(),
-            });
-        }
         if let Some(meta) = &self.meta {
             records.push(Record::Meta { meta: meta.clone() });
         }
@@ -156,9 +153,10 @@ impl LoadedSession {
                 entry_id: entry_id.clone(),
             });
         }
-        if self.leaf.is_some() && !leaf_first {
+        if self.leaf.is_some() {
             records.push(Record::Leaf {
                 entry_id: self.leaf.clone(),
+                settled: !self.pending_legacy_append,
             });
         }
         records
@@ -1244,6 +1242,7 @@ impl SessionStore for FsStore {
     async fn set_active_leaf(&self, session_id: &str, entry_id: &str) -> Result<(), StoreError> {
         let record = Record::Leaf {
             entry_id: Some(entry_id.to_string()),
+            settled: false,
         };
         self.append_and_apply(session_id, record).await
     }
@@ -2573,12 +2572,13 @@ mod tests {
         assert_eq!(names, ["s_1.jsonl"]);
     }
 
-    /// After `delete_entries`, a reload must not change what later writes
-    /// do: re-adding the deleted leaf's id and writing the meta, then
-    /// committing that id, commits it either way.
+    /// After `delete_entries` (with or without `delete_meta`), a reload
+    /// must not change what later writes do: re-adding the deleted leaf's
+    /// id and writing the meta, then committing that id, commits it either
+    /// way.
     #[tokio::test]
     async fn a_reload_after_delete_entries_changes_nothing_later_writes_do() {
-        async fn run(reload: bool) -> bool {
+        async fn run(delete_meta: bool, reload: bool) -> bool {
             let dir = tempfile::tempdir().unwrap();
             let mut store = FsStore::new(dir.path()).unwrap();
             store.put_meta(&meta("s_1", "session")).await.unwrap();
@@ -2587,6 +2587,9 @@ mod tests {
                 .await
                 .unwrap();
             store.delete_entries("s_1").await.unwrap();
+            if delete_meta {
+                store.delete_meta("s_1").await.unwrap();
+            }
             let cached = store.lock().session("s_1").clone();
             let path = dir
                 .path()
@@ -2606,7 +2609,13 @@ mod tests {
                 .unwrap()
                 .committed
         }
-        assert_eq!(run(true).await, run(false).await);
+        for delete_meta in [false, true] {
+            assert!(run(delete_meta, false).await, "delete_meta={delete_meta}");
+            assert!(
+                run(delete_meta, true).await,
+                "delete_meta={delete_meta}, reloaded"
+            );
+        }
     }
 
     /// An `append` keeps supplying the leaf and a commit after later
