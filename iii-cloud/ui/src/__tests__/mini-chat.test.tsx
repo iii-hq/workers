@@ -1,6 +1,6 @@
 // The mini chat: one small window on every project place. No agent: a pill and a composer that starts one; at
 // work: its steps, its last lines and the composer; asking: the question with its choices; done: what it made and
-// the next action. It hides while the full chat is open beside the page.
+// the next action. It is never hidden: while the full chat is open beside the page it is its pill.
 
 import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -9,7 +9,7 @@ import { agent, agentStatus, base, DEPLOY_BASE, pr, ready, T } from '../fixtures
 import type { AgentFeed, Status } from '../types'
 import { ui } from './hooks-mock'
 import { fakeHost } from './host'
-import { btn, click, cloudAnswers, ctx, el, flush, mount, root, usePage } from './util'
+import { btn, click, cloudAnswers, ctx, el, flush, mount, root, usePage, where } from './util'
 
 usePage()
 
@@ -87,6 +87,15 @@ describe('the mini chat on a place that is not the Check', () => {
     expect(String(made?.payload?.text)).toContain('Fix the compose file and tell me what you changed')
     // The page sends it itself: the person already wrote it.
     expect(made?.payload).not.toHaveProperty('draft')
+  })
+})
+
+describe('the mini chat on Home', () => {
+  it('is there with a project selected, as on its places', async () => {
+    await mount(idle, ctx({ at: 'start' }), answers(feedOf()))
+    await settle()
+    expect(where()).toBe('Projects')
+    expect(pill()?.textContent).toBe('Ask your agent…')
   })
 })
 
@@ -428,7 +437,7 @@ describe('the status dot', () => {
 })
 
 describe('the full chat', () => {
-  it('opens beside the page, and the mini chat hides until the person is back on the page', async () => {
+  it('opens beside the page, and the mini chat becomes its pill, never nothing', async () => {
     const openScreen = vi.fn()
     const h = fakeHost(withAgent('working'), answers(feedOf()))
     ;(h.host.panels as unknown as Record<string, unknown>).openScreen = openScreen
@@ -437,16 +446,14 @@ describe('the full chat', () => {
     await click(btn('Open full chat'))
     expect(openScreen).toHaveBeenCalledWith({ screen: 'chat:sess-1', relativeTo: 'ext:iii-cloud', reuseBeside: true })
     expect(region()).toBeNull()
-    expect(pill()).toBeNull()
-    await act(
-      async () => void el.querySelector('.iii-cloud-shell')?.dispatchEvent(new Event('pointerdown', { bubbles: true })),
-    )
+    expect(pill()).toBeTruthy()
+    await click(pill())
     expect(region()).toBeTruthy()
   })
 })
 
 describe('the full chat placed beside the page by a start', () => {
-  it('hides the mini chat the same way once Start the agent put its chat there', async () => {
+  it('leaves the pill the same way once Start the agent put its chat there', async () => {
     await mount(idle, place, answers(feedOf()))
     await settle()
     await click(pill())
@@ -454,12 +461,12 @@ describe('the full chat placed beside the page by a start', () => {
     await click(btn('Start the agent'))
     await settle()
     expect(region()).toBeNull()
-    expect(pill()).toBeNull()
+    expect(pill()).toBeTruthy()
   })
 })
 
 describe('the full chat placed beside the page by a draft chat', () => {
-  it('hides the mini chat when the start moved a new chat beside the page', async () => {
+  it('leaves the pill when the start moved a new chat beside the page', async () => {
     const openScreen = vi.fn()
     const h = fakeHost(idle, answers(feedOf()))
     Object.assign(h.host.chat as object, { openDraft: () => 'draft-1', requestWorkingDirectoryChange: () => true })
@@ -472,7 +479,7 @@ describe('the full chat placed beside the page by a draft chat', () => {
     await settle()
     expect(openScreen).toHaveBeenCalledWith({ screen: 'chat:draft-1', relativeTo: 'ext:iii-cloud' })
     expect(region()).toBeNull()
-    expect(pill()).toBeNull()
+    expect(pill()).toBeTruthy()
   })
 })
 

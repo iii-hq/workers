@@ -1,5 +1,5 @@
 // The mini chat, once for the whole page: one small window over every project place (the Check, the Overview, a
-// deployment, Logs, Settings...), always there. With no agent it is the pill "Ask your agent…" and a composer that
+// deployment, Logs, Settings...) and Home, always there: never hidden, at least its pill. With no agent it is the pill "Ask your agent…" and a composer that
 // starts it; while the agent works it shows its steps, the last lines of its chat and the composer; when it asks, its
 // question with the choices as buttons; when it is done, what it made and the next action. What it says of the agent
 // comes from agentView (the same words as the bars); the lines and the questions come from `iii-cloud::agent::feed`.
@@ -93,11 +93,12 @@ export function WithMiniChat({
 }) {
   const [open, setOpen] = useState(false)
   const [focus, setFocus] = useState(0)
-  // A new piece of work (a new hand-off, or the agent going back to work) opens the window.
+  // A new piece of work (a new hand-off, or the agent going back to work) opens the window; a message still waiting
+  // in a chat for the person to send is that chat's, and leaves the pill.
   const a = status.agent
   const working = agentOn(status) && a?.state === 'working'
   useEffect(() => {
-    if (agentOn(status)) setOpen(true)
+    if (agentOn(status) && !(a?.draft && !a.session_id)) setOpen(true)
   }, [a?.handoff_id, working])
   const show = useCallback(() => {
     setOpen(true)
@@ -136,37 +137,25 @@ export function WithMiniChat({
 }
 
 /**
- * The console has no signal that a screen it placed is still open, so the mini chat hides when "Open full chat"
- * opens that chat beside the page, and comes back at the person's next press or focus on the page.
+ * Always there: when "Open full chat" (or a hand-off) puts the chat beside the page, the window becomes its pill,
+ * never nothing, so the agent stays one press away.
  */
 function MiniChat(p: Omit<Shared, 'onAway'>) {
-  const [away, setAway] = useState(false)
   const slot = useRef<HTMLDivElement>(null)
   useFit(slot)
-  // A hand-off that places its chat beside the page hides the window the same way.
+  const { setOpen } = p
   const beside = useChatBeside()
   const seen = useRef(beside)
   useEffect(() => {
     if (beside === seen.current) return
     seen.current = beside
-    setAway(true)
-  }, [beside])
-  useEffect(() => {
-    if (!away) return
-    const page: EventTarget = slot.current?.closest('.iii-cloud-shell') ?? document
-    const back = () => setAway(false)
-    page.addEventListener('pointerdown', back)
-    page.addEventListener('focusin', back)
-    return () => {
-      page.removeEventListener('pointerdown', back)
-      page.removeEventListener('focusin', back)
-    }
-  }, [away])
+    setOpen(false)
+  }, [beside, setOpen])
   const a = p.status.agent
-  const shared = { ...p, onAway: () => setAway(true) }
+  const shared = { ...p, onAway: () => setOpen(false) }
   return (
     <div className="iii-cloud-mini-slot" ref={slot}>
-      {away ? null : !a || a.state === 'stopped' ? <Idle {...shared} /> : <Active {...shared} agent={a} />}
+      {!a || a.state === 'stopped' ? <Idle {...shared} /> : <Active {...shared} agent={a} />}
     </div>
   )
 }
@@ -660,9 +649,10 @@ function Active({
     if (newest && (open || seen === null)) setSeen(newest)
   }, [newest, open, seen, setSeen])
   // A done agent that was closed or whose pull request merged leaves the pill for the next one. One that only needs a
-  // word (a message to send, a chat that is lost) has its bar on the page.
+  // word (a message to send, a chat that is lost) has its bar on the page, and the pill stays: the agent is always
+  // one press away.
   if (!mode)
-    return done ? (
+    return (
       <Idle
         host={host}
         status={s}
@@ -675,7 +665,7 @@ function Active({
         close={close}
         next={next}
       />
-    ) : null
+    )
 
   const doing = mode === 'working' && kind === 'auto'
   const since = minutesLabel(now - Date.parse(a.started_at))
