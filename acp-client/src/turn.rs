@@ -49,6 +49,8 @@ It connects to the engine over the local network: if your shell runs in a sandbo
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List the connected workers: `iii call engine::workers::list`.
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
 - When the `directory::` functions exist, the full guide to iii is `iii call directory::skills::get id=iii`.
+- Workers (the programs that provide these functions) are managed by Compose, when the `compose::` functions exist. See what runs: `iii call compose::status`. Add a worker: `iii call compose::add worker=<name>`. Update one: `iii call compose::update worker=<name>`. Remove one: `iii call compose::remove worker=<name>`. Each of these three answers at once with an `operation_id` and works in the background: read `iii call compose::operation operation_id=<id>` until its `status` is `succeeded`, `failed` or `cancelled`, then confirm with `iii call engine::functions::list worker=<name>`. Restart one worker: `iii call compose::restart container=<name>`.
+- Adding a worker runs new code and removing one takes its functions away: say what you are about to add, update, remove or restart before you do it. Always name one `container` when you restart, and never restart `acp-client`: a restart of the whole project, `compose::down` and `compose::stop` end this conversation.
 Use these only when the person's request is about iii or needs one of its functions. The person's message follows."#;
 
 /// Why a turn ended before the agent answered its prompt.
