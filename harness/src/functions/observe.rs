@@ -451,6 +451,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == "kanban::question::answer"
         || function_id == crate::state::CLAIM_NAMESPACE_ID
         || function_id == crate::bindings::OBSERVERS_DISPOSE_ID
+        // A forged child-report event would use up a sibling's report.
+        || function_id == crate::child_report::SOURCE_ID
         || function_id == crate::functions::EDIT_QUEUED_ID
         // Console controls that name any session: removing another session's
         // queued message, or disposing a whole session tree's observers.
@@ -901,11 +903,10 @@ async fn handle(
     let cfg = deps.cfg().await;
     // Leafness is lineage, not a policy shape: a root under a narrow
     // allow-list cannot spawn either, and must keep both binding shapes.
-    let has_parent = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
-        .await?
-        .is_some_and(|record| {
-            record.parent.is_some() || record.display_parent_session_id.is_some()
-        });
+    let turn = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    let has_parent = turn
+        .as_ref()
+        .is_some_and(|r| r.parent.is_some() || r.display_parent_session_id.is_some());
     reject_leaf_control_plane(
         policy,
         has_parent,
@@ -1017,11 +1018,21 @@ async fn handle(
             crate::bindings::dispose_observer(deps, &binding.id).await;
             let _ = store.delete(&binding.id).await;
             return Err(HarnessError::InvalidRequest(format!(
-                "observing `{}` failed: {reason}",
-                req.function_id
+                "observing `{}` failed: {reason}{}",
+                req.function_id,
+                no_args_hint(&reason)
             )));
         }
     };
+
+    // A wake of its own on the work: this turn's children report only failures.
+    // shortcut: a child ending during the readiness wait still reports success, accepted as one extra report.
+    if crate::bindings::is_armed_wake(&binding, 0)
+        && crate::child_report::is_own_wake(&binding)
+        && let Some(turn) = &turn
+    {
+        crate::child_report::report_failures_only(deps, session_id, turn.created_at).await;
+    }
 
     let notes: Vec<String> = [
         pending
@@ -1052,6 +1063,16 @@ enum Readiness {
     Pending,
     /// Ended in `error` or `disposed`: the reason's code and message.
     Failed(String),
+}
+
+/// The engine's reason carries no closing period, so the hint brings its own.
+fn no_args_hint(reason: &str) -> &'static str {
+    if reason.starts_with("INVALID_ARGS") && reason.contains("takes no args") {
+        ". Drop `args` and choose calls with `filters` on its `input.<field>` instead, e.g. \
+         {\"input.scope\": {\"$eq\": \"<scope>\"}, \"input.key\": {\"$eq\": \"<key>\"}}."
+    } else {
+        ""
+    }
 }
 
 async fn readiness(handle: &ObserverHandle) -> Readiness {
@@ -1133,16 +1154,19 @@ fn compose_note(notes: Vec<String>, can_unobserve: bool) -> Option<String> {
 
 /// Turn events (and every other harness function but the timer; the post-turn
 /// validator is handled before this guard) are not agent-observable in ANY
-/// shape: child outcomes reach a parent through the medium the children
-/// write, never through an observer on their turns. Runs before target
+/// shape: a child's end reaches its parent through the harness-owned
+/// `harness::child-report` wake, never through an observer on its turns. Runs before target
 /// resolution, so wake, call, and would-be spawn shapes all hit it.
 fn reject_forbidden_source(function_id: &str) -> Result<(), HarnessError> {
     if subscriptions::is_forbidden_source(function_id) {
         return Err(HarnessError::InvalidRequest(format!(
             "cannot observe harness function `{function_id}`: turn events are not \
              agent-observable. Watch what the work WRITES instead — observe the state keys or \
-             database rows the tasks update (omit `target` for a wake). To wait on a child, \
-             arm this BEFORE `harness::spawn`: `harness::observe {{ \"function_id\": \
+             database rows the tasks update (omit `target` for a wake). A spawned child's end \
+             already wakes you, except a success when its spawn result said only a failed end \
+             wakes you, or at all when it said no report will come; to wait on \
+             what a child writes, arm this BEFORE \
+             `harness::spawn`: `harness::observe {{ \"function_id\": \
              \"state::on-changed\", \"filters\": {{ \"input.scope\": {{ \"$eq\": \"<scope>\" }}, \
              \"input.key\": {{ \"$eq\": \"<key the child writes>\" }} }} }}`. An agent observes only \
              `{}`, and `{}` with a validator `target` scoped to its own session or to \
@@ -2122,9 +2146,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// Turn events are not agent-observable in ANY shape — child outcomes
-    /// flow through the medium children write, never through an observer on
-    /// their turns. The guard runs before target resolution, so wake, call,
+    /// Turn events are not agent-observable in ANY shape — a child's end
+    /// reaches its parent through the harness-owned `harness::child-report`
+    /// wake, never through an observer on its turns. The guard runs before target resolution, so wake, call,
     /// and would-be spawn shapes all hit it. The timer is the one exception.
     #[test]
     fn turn_events_are_not_observable_in_any_shape() {
@@ -2133,9 +2157,15 @@ pub(crate) mod tests {
             crate::events::ON_TURN_COMPLETED_FN,
             crate::hooks::ON_PRE_GENERATE_FN,
             "harness::notify_agent",
+            "harness::child-report",
         ] {
             let err = reject_forbidden_source(id).unwrap_err().to_string();
             assert!(err.contains("not agent-observable"), "{id}: {err}");
+            assert!(
+                err.contains("except a success when its spawn result said only a failed end")
+                    && err.contains("no report will come"),
+                "{id}: {err}"
+            );
             assert!(
                 err.contains("observe the state keys"),
                 "{id} must point at the medium instead: {err}"
@@ -2898,6 +2928,7 @@ pub(crate) mod tests {
         "harness::state::compare-and-set",
         "state::claim-namespace",
         "engine::observers::dispose",
+        "harness::child-report",
         "provider::openai-codex::login::start",
         "provider::openai-codex::login::poll",
         "provider::openai-codex::login::cancel",
@@ -3695,6 +3726,21 @@ pub(crate) mod tests {
                 assert!(msg.contains(field), "{msg}");
             }
         }
+    }
+
+    #[test]
+    fn a_no_args_refusal_points_at_filters_and_others_get_no_hint() {
+        let reason = "INVALID_ARGS: `state::on-changed` takes no args: it declares no args_format";
+        assert_eq!(
+            format!("{reason}{}", no_args_hint(reason)),
+            "INVALID_ARGS: `state::on-changed` takes no args: it declares no args_format. Drop \
+             `args` and choose calls with `filters` on its `input.<field>` instead, e.g. \
+             {\"input.scope\": {\"$eq\": \"<scope>\"}, \"input.key\": {\"$eq\": \"<key>\"}}."
+        );
+        assert_eq!(
+            no_args_hint("FORBIDDEN: `state::on-changed` takes no args"),
+            ""
+        );
     }
 
     /// The registered functions only answer calls that bypassed the turn

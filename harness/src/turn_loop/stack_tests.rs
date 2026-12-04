@@ -1165,12 +1165,88 @@ async fn a_failed_reseed_ends_the_exchange() {
     assert_eq!(turn["turn_id"], "t1");
     assert_eq!(turn["status"], "completed");
     assert!(turn.get("continues").is_none(), "{turn}");
+    assert_eq!(turn["exchange_finished"], true, "{turn}");
     assert!(!status.expects_wake);
     assert_eq!(
         turn["took_wakes"],
         json!(["sub"]),
         "its finalize drained the wake"
     );
+}
+
+/// A turn that completes terminally stores it: a stop's closer that dropped a wake
+/// the turn no longer waited on must not complete it a second time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_terminal_completion_marks_its_exchange_finished() {
+    let hooks = json!({ "harness::on-turn-completed": {} });
+    let (result, calls, turn) =
+        run_on_fake_engine(json!({}), json!([]), None, hooks, |deps| async move {
+            let cfg = deps.cfg().await;
+            let mut record =
+                crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            finalize_completed(&deps, &deps.session().await, &mut record, None).await
+        })
+        .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed);
+    assert_eq!(completions(&calls), [(json!("t1"), json!(true))]);
+    assert_eq!(turn["exchange_finished"], true, "{turn}");
+}
+
+/// A sub-agent's end for good emits the report event stamped for its parent: the
+/// deliver hop admits only a call made for the report's owner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_terminal_child_end_emits_a_stamped_report_event() {
+    let hooks = json!({ crate::child_report::SOURCE_ID: {} });
+    let (result, calls, _) =
+        run_on_fake_engine(json!({}), json!([]), None, hooks, |deps| async move {
+            crate::child_report::register(&deps.iii, &deps);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !deps.iii.is_observed(crate::child_report::SOURCE_ID) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the report event's observer activates");
+            let cfg = deps.cfg().await;
+            let mut record =
+                crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            record.parent = Some(crate::types::turn::ParentLink {
+                session_id: "p".into(),
+                turn_id: "t_p".into(),
+                function_call_id: "call-1".into(),
+            });
+            let result = finalize_completed(&deps, &deps.session().await, &mut record, None).await;
+            // The emit is detached from the finalize.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            result.map(|r| (r, record.updated_at))
+        })
+        .await;
+    let (result, ended_at) = result.unwrap();
+    assert_eq!(result.status, TurnStatus::Completed);
+    let emitted: Vec<&Value> = calls
+        .iter()
+        .filter(|(f, _)| f == crate::child_report::SOURCE_ID)
+        .map(|(_, data)| data)
+        .collect();
+    assert_eq!(
+        emitted,
+        [
+            &json!({"session_id": "s", "parent_session_id": "p", "turn_id": "t1",
+            "ended_at": ended_at})
+        ]
+    );
+    let stamps: Vec<&Value> = calls
+        .iter()
+        .filter(|(f, _)| *f == format!("metadata of {}", crate::child_report::SOURCE_ID))
+        .map(|(_, metadata)| metadata)
+        .collect();
+    assert_eq!(stamps, [&json!({"__harness_session": "p"})]);
 }
 
 /// A step whose drain fails after it delivered a wake still notes the wake:
@@ -2659,6 +2735,10 @@ async fn run_on_misleading_engine<T, F: std::future::Future<Output = T>>(
                 observed.push((
                     format!("namespace of {function}"),
                     message["namespace"].clone(),
+                ));
+                observed.push((
+                    format!("metadata of {function}"),
+                    message["metadata"].clone(),
                 ));
             }
             if refuse(&function, &data) {

@@ -1558,7 +1558,7 @@ pub(crate) async fn deliver(
         .await?;
     drop(topology);
     // Every whole-record seed/merge writer uses the turn loop's session lock.
-    // An in-turn spawn targeting its own session already holds that
+    // An in-turn send targeting its own session already holds that
     // non-reentrant lock; every other target acquires it here.
     let outcome = with_delivery_guard(&deps.locks, session_id, d.caller_holds_session_lock, || {
         seed_or_merge(deps, cfg, session_id, options, &d)

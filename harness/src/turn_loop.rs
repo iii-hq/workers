@@ -2689,8 +2689,9 @@ async fn finish_step(
             };
 
             // harness::spawn is fire-and-forget: seed a child and return its
-            // ids immediately (never invoke a target, never park). The child's
-            // result reaches consumers only through observers and state.
+            // ids immediately (never invoke a target, never park).
+            // spawn_from_turn arms the parent's child report first; the
+            // child's end reaches the parent through it.
             // Guard failures skip post_call.
             if call.function_id == crate::functions::SPAWN_ID && namespace == implicit {
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
@@ -3290,9 +3291,7 @@ async fn settle_unreseeded(
     record.owes_completion = true;
     let terminal = turn_is_terminal(deps, record).await;
     let failed = record.status == TurnStatus::Failed;
-    if failed {
-        record.exchange_finished = terminal;
-    }
+    record.exchange_finished = terminal;
     // Written before the completion: the orphan redrive reseeds a stored
     // `continues`, which must not happen after a terminal completion.
     crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
@@ -3314,6 +3313,12 @@ async fn settle_unreseeded(
             record.account.as_ref(),
         )
         .await;
+    crate::child_report::on_completed(
+        deps,
+        record,
+        terminal,
+        if failed { "failed" } else { "completed" },
+    );
     // A failed write leaves the marker: the completion can repeat, never be lost.
     record.owes_completion = false;
     crate::state::put_turn(&deps.iii, record, timeout_ms).await
@@ -3626,8 +3631,18 @@ async fn finalize_completed(
     crate::side_chat::record_summary_reply(session, record).await;
     // One decision for the proof and the event: a wake can retire in between.
     let terminal = !woke && turn_is_terminal(deps, record).await;
+    if terminal {
+        // Stored before the event: a stop's closer must not complete this exchange again.
+        record.exchange_finished = true;
+        if let Err(error) = crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await
+        {
+            tracing::warn!(session_id = %record.session_id, %error, "could not mark the finished turn's exchange as over");
+        }
+    }
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     crate::session_status::project(session, record).await;
+    // Before the event: a failed ask read below must not strand the parent until the report's deadline.
+    crate::child_report::on_completed(deps, record, terminal, "completed");
     deps.events
         .emit_completed(
             &record.session_id,
@@ -4007,6 +4022,8 @@ async fn finalize_failed(
         )
         .await;
     crate::session_status::project(session, record).await;
+    // Before the event: a failed ask read below must not strand the parent until the report's deadline.
+    crate::child_report::on_completed(deps, record, terminal, "failed");
     deps.events
         .emit_completed(
             &record.session_id,
@@ -4025,13 +4042,9 @@ async fn finalize_failed(
         .await;
     crate::usage_report::report(deps, record, "failed", Some(failure_class(failure))).await;
     if let Some(parent) = record.parent.clone() {
-        // Settle any parked parent call. Fire-and-forget spawns settled `Done`
-        // at spawn time, so this usually no-ops — and that is the whole story:
-        // a child's failure reaches its parent only through the medium the
-        // child was told to write (an `error` status it managed to record) or
-        // through the parent's own deadlines (a `timer` wake, a binding
-        // `lifecycle`, a `harness::status` poll). Nothing is injected into the
-        // parent session on a child's behalf.
+        // Settle any parked parent call. Spawns from a turn settled `Done` at spawn
+        // time, so this usually no-ops; the child's end reaches its parent through
+        // its child report (`child_report`), not here.
         crate::deferred::resolve_parent(
             deps,
             &parent,
@@ -4372,6 +4385,12 @@ pub(crate) async fn finalize_cancelled(
     // send rather than auto-waking a turn they just cancelled.
     let _ = drain_queued_best_effort(deps, session, record).await;
     let cfg = deps.cfg().await;
+    // A stopped session's children are cancelled with it: no report is coming.
+    Box::pin(crate::child_report::drop_own_reports(
+        deps,
+        &record.session_id,
+    ))
+    .await;
     let terminal = turn_is_terminal(deps, record).await;
     record.status = TurnStatus::Cancelled;
     record.exchange_finished = terminal;
@@ -4398,6 +4417,7 @@ pub(crate) async fn finalize_cancelled(
             record.account.as_ref(),
         )
         .await;
+    crate::child_report::on_completed(deps, record, terminal, "cancelled");
     crate::usage_report::report(deps, record, "cancelled", None).await;
     if let Some(parent) = record.parent.clone() {
         crate::deferred::resolve_parent(deps, &parent, "cancelled", None, Some(reason)).await;
@@ -4541,6 +4561,7 @@ pub(crate) async fn end_stopped_exchange(
             record.account.as_ref(),
         )
         .await;
+    crate::child_report::on_completed(deps, record, true, status);
     record.exchange_finished = true;
     record.owes_completion = false;
     crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
@@ -5717,27 +5738,51 @@ fn reassembly_deficit(final_request_tokens: u64, believed_token_count: u64) -> u
 /// recorded (the process died between dispatch and append), so the model is
 /// told the call ran at most once with an unknown outcome instead of "it
 /// completed earlier".
-fn elided_function_result(call_id: &str, function_id: &str, at_tail: bool) -> Value {
+///
+/// `not_sent` names an orphan whose stored arguments are degraded (a stream
+/// cut while the call was written): dispatch refuses those with a recorded
+/// result, so an orphaned one was never sent, wherever it sits. `submit_result`
+/// skips dispatch and can be recorded with degraded arguments, so it is excluded.
+fn elided_function_result(
+    call_id: &str,
+    function_id: &str,
+    at_tail: bool,
+    not_sent: Option<&str>,
+) -> Value {
     use crate::types::message::{FunctionResultMessage, FunctionResultRoleTag};
-    let (text, is_error) = if at_tail {
+    let (text, is_error, error) = if let Some(name) = not_sent {
+        (
+            format!(
+                "{name} did not run: the response was cut while this call was being written, so \
+                 it was never sent. Nothing ran. Send the complete call again if you still need \
+                 it."
+            ),
+            true,
+            "not_dispatched",
+        )
+    } else if at_tail {
         (
             "result unknown: the harness did not record this call's outcome (it was interrupted \
-             after dispatch); it ran at most once — verify its effect before repeating it",
+             after dispatch); it ran at most once — verify its effect before repeating it"
+                .to_string(),
             true,
+            "interrupted",
         )
     } else {
         (
             "result elided from the assembled context (compaction); the call completed in an \
-             earlier turn — consult the transcript if its output matters",
+             earlier turn — consult the transcript if its output matters"
+                .to_string(),
             false,
+            "elided",
         )
     };
     let message = AgentMessage::FunctionResult(FunctionResultMessage {
         role: FunctionResultRoleTag::FunctionResult,
         function_call_id: call_id.to_string(),
         function_id: function_id.to_string(),
-        content: vec![ContentBlock::text(text.to_string())],
-        details: json!({ "error": if at_tail { "interrupted" } else { "elided" } }),
+        content: vec![ContentBlock::text(text)],
+        details: json!({ "error": error }),
         is_error,
         timestamp: AgentMessage::now_ms(),
     });
@@ -5764,7 +5809,7 @@ fn patch_orphaned_calls(messages: &mut Vec<Value>) -> usize {
     let mut patched = 0usize;
     let mut i = 0;
     while i < messages.len() {
-        let mut missing: Vec<(String, String)> = Vec::new();
+        let mut missing: Vec<(String, String, Option<String>)> = Vec::new();
         if messages[i].get("role").and_then(Value::as_str) == Some("assistant")
             && let Some(blocks) = messages[i].get("content").and_then(Value::as_array)
         {
@@ -5782,7 +5827,18 @@ fn patch_orphaned_calls(messages: &mut Vec<Value>) -> usize {
                     .get("function_id")
                     .and_then(Value::as_str)
                     .unwrap_or("unknown");
-                missing.push((id.to_string(), fid.to_string()));
+                let arguments = b.get("arguments");
+                let not_sent = (fid != policy::SUBMIT_RESULT_NAME
+                    && arguments.is_some_and(call::arguments_degraded))
+                .then(|| {
+                    arguments
+                        .filter(|_| policy::is_agent_call_name(fid))
+                        .and_then(|a| a.get("function"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(fid)
+                        .to_string()
+                });
+                missing.push((id.to_string(), fid.to_string(), not_sent));
             }
         }
         let inserted = missing.len();
@@ -5792,8 +5848,11 @@ fn patch_orphaned_calls(messages: &mut Vec<Value>) -> usize {
         let at_tail = !messages[i + 1..]
             .iter()
             .any(|m| m.get("role").and_then(Value::as_str) == Some("assistant"));
-        for (off, (id, fid)) in missing.into_iter().enumerate() {
-            messages.insert(i + 1 + off, elided_function_result(&id, &fid, at_tail));
+        for (off, (id, fid, not_sent)) in missing.into_iter().enumerate() {
+            messages.insert(
+                i + 1 + off,
+                elided_function_result(&id, &fid, at_tail, not_sent.as_deref()),
+            );
             patched += 1;
         }
         i += 1 + inserted;
@@ -8440,6 +8499,68 @@ mod tests {
             "an interrupted tail call is reported as unknown/errored"
         );
         assert_eq!(tail.details["error"], "interrupted");
+    }
+
+    /// Prevents: a call cut mid-stream (never sent) reported as "ran at most
+    /// once" or "completed earlier", so the model trusts an effect that
+    /// never happened.
+    #[test]
+    fn patched_degraded_calls_report_that_they_never_ran() {
+        use crate::types::message::AgentMessage;
+        use serde_json::json;
+        let mut msgs = vec![
+            json!({"role": "user", "content": [{"type": "text", "text": "hi"}]}),
+            json!({"role": "assistant", "content": [
+                {"type": "function_call", "id": "c_old", "function_id": "shell::exec",
+                 "arguments": {"_raw": "{\"cmd\":\"ls"}},
+                {"type": "function_call", "id": "c_ok", "function_id": "a::b", "arguments": {}},
+                {"type": "function_call", "id": "c_sub", "function_id": "submit_result",
+                 "arguments": {"answer": 1, "_partial": true}},
+            ]}),
+            json!({"role": "user", "content": [{"type": "text", "text": "later"}]}),
+            json!({"role": "assistant", "content": [
+                {"type": "function_call", "id": "c_tail", "function_id": "agent_call",
+                 "arguments": {"function": "harness::spawn", "_partial": true}},
+            ]}),
+        ];
+        assert_eq!(super::patch_orphaned_calls(&mut msgs), 4);
+        let result = |i: usize| match serde_json::from_value(msgs[i].clone()).unwrap() {
+            AgentMessage::FunctionResult(r) => r,
+            _ => panic!("patch is a function_result"),
+        };
+        let text = |r: &crate::types::message::FunctionResultMessage| match &r.content[0] {
+            ContentBlock::Text { text, .. } => text.clone(),
+            other => panic!("text block, got {other:?}"),
+        };
+        let cut = |name: &str| {
+            format!(
+                "{name} did not run: the response was cut while this call was being written, so \
+                 it was never sent. Nothing ran. Send the complete call again if you still need it."
+            )
+        };
+
+        let old = result(2);
+        assert_eq!(old.function_call_id, "c_old");
+        assert!(old.is_error);
+        assert_eq!(old.details, json!({"error": "not_dispatched"}));
+        assert_eq!(text(&old), cut("shell::exec"));
+
+        let ok = result(3);
+        assert_eq!(ok.function_call_id, "c_ok");
+        assert!(!ok.is_error);
+        assert_eq!(ok.details["error"], "elided");
+        assert!(text(&ok).starts_with("result elided from the assembled context"));
+
+        // A degraded submit_result can still have been recorded as the turn's result.
+        let sub = result(4);
+        assert_eq!(sub.function_call_id, "c_sub");
+        assert_eq!(sub.details["error"], "elided");
+
+        let tail = result(7);
+        assert_eq!(tail.function_call_id, "c_tail");
+        assert!(tail.is_error);
+        assert_eq!(tail.details, json!({"error": "not_dispatched"}));
+        assert_eq!(text(&tail), cut("harness::spawn"));
     }
 
     #[test]

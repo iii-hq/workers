@@ -343,7 +343,7 @@
         ]
       },
       "session_id": {
-        "description": "Session id to spawn into, created if absent; an existing id may be reused only inside the caller's own tree.",
+        "description": "Session id to spawn into, created if absent; an in-turn spawn may reuse an existing id only for a child the caller spawned, never the caller's own session.",
         "type": [
           "string",
           "null"

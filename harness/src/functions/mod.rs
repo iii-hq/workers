@@ -56,11 +56,12 @@ pub const COMPACT_DESC: &str = "Compact a session's conversation now and wait fo
 
 pub const SPAWN_ID: &str = "harness::spawn";
 pub const SPAWN_DESC: &str = "Spawn a sub-agent in a child session (never an observer target) and return \
-     { child_session_id, child_turn_id } immediately; the child's outcome reaches you only \
-     through whatever destination its task names. Arm a wake on that destination (e.g. `harness::observe` \
-     on `state::on-changed`) BEFORE spawning, then end your turn once every child is spawned. \
-     `harness::status` gives child health; a child transcript read while its status is running is partial. Children are \
-     leaves unless options.orchestrator is true.";
+     { child_session_id, child_turn_id } immediately. When the child ends, its final reply \
+     wakes you as `[notification] child <name> finished: …`; if you armed another wake in \
+     the same turn (a timer, a cron tick, a workflow run's end or a shell job's end does not count), only a \
+     failed or max_turns end wakes you (`[notification] child ended: …`). End your turn once every child is spawned; never \
+     poll. `harness::status` gives child health; a child transcript read while its status \
+     is running is partial. Children are leaves unless options.orchestrator is true.";
 
 pub const ASK_ID: &str = "harness::ask";
 pub const ASK_DESC: &str = "Ask the user for a decision between discrete options: 1-4 questions, 2-4 options each; \
@@ -283,6 +284,7 @@ fn register_with_metadata_meta<Req, Resp, F, Fut>(
 }
 
 pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
+    crate::child_report::register(iii, deps);
     register_internal(
         iii,
         deps,
@@ -908,15 +910,16 @@ mod tests {
     }
 
     #[test]
-    fn spawn_tool_description_includes_a_one_shot_child_health_cue() {
+    fn spawn_tool_description_says_the_child_reports_back() {
         assert_eq!(
             SPAWN_DESC,
             "Spawn a sub-agent in a child session (never an observer target) and return \
-             { child_session_id, child_turn_id } immediately; the child's outcome reaches you only \
-             through whatever destination its task names. Arm a wake on that destination (e.g. `harness::observe` \
-             on `state::on-changed`) BEFORE spawning, then end your turn once every child is spawned. \
-             `harness::status` gives child health; a child transcript read while its status is running is partial. Children are \
-             leaves unless options.orchestrator is true."
+             { child_session_id, child_turn_id } immediately. When the child ends, its final reply \
+             wakes you as `[notification] child <name> finished: …`; if you armed another wake in \
+             the same turn (a timer, a cron tick, a workflow run's end or a shell job's end does not count), only a \
+             failed or max_turns end wakes you (`[notification] child ended: …`). End your turn once every child is spawned; never \
+             poll. `harness::status` gives child health; a child transcript read while its status \
+             is running is partial. Children are leaves unless options.orchestrator is true."
         );
     }
 }

@@ -1,16 +1,17 @@
 //! Sub-agent spawning (harness.md § Sub-agents). A child is an ordinary
 //! harness run in a child session, seeded through the same CAS as
-//! `harness::send`. Spawning is fire-and-forget: the caller gets the child's
-//! ids immediately and never its result — delegation flows one way, downward,
-//! and outcomes come back only through the state the child writes and the
-//! `harness::on-turn-completed` event its finalize emits. The `ParentLink` is
-//! kept for event filters and console nesting, not for result delivery.
+//! `harness::send`. A spawn returns the child's ids at once. An in-turn spawn
+//! first arms a harness-owned once wake for the parent (`child_report`), so
+//! the child's end wakes the parent with its final reply, or only with a
+//! failure when the parent armed its own wake in that turn. The `ParentLink`
+//! serves event filters, console nesting and the stop cascade.
 
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
 use crate::call::ResultData;
+use crate::child_report::{Armed, Mode, Report};
 use crate::clients::SessionClient;
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
@@ -32,8 +33,9 @@ pub struct ChildIds {
     pub session_id: String,
     pub turn_id: String,
     /// The named session already existed — its transcript and parent linkage
-    /// were retained (in-turn reuse is confined to the caller's own tree).
+    /// were retained (in-turn reuse is confined to a child the caller spawned).
     pub reused: bool,
+    pub report: Report,
 }
 
 /// Guarded spawn from a live turn (the dispatch path AND the approval-release
@@ -151,20 +153,45 @@ pub fn spawned_result(child: &ChildIds) -> ResultData {
     } else {
         ""
     };
-    let text = format!(
-        "{ids}{reuse_note}\nTo wait for its result: arm a wake on the destination its task \
-         writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
-         arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` gives \
-         child health; its transcript is partial while status is running."
-    );
+    let (wait, report) = match child.report {
+        Report::On(Mode::All) => (
+            "\nWhen it ends, its final reply wakes you as `[notification] child <name> finished: …` \
+             (a failed or max_turns end as `[notification] child ended: …`). End your turn once \
+             every child is spawned; do not poll, and do not state its result before that \
+             notification. `harness::status` gives child health; its transcript is partial \
+             while status is running.",
+            "all",
+        ),
+        Report::On(Mode::Failures) => (
+            "\nThe wake you armed carries its result; only a failed or max_turns end also wakes \
+             you, as `[notification] child ended: …`. End your turn once every child is spawned. \
+             `harness::status` gives child health; its transcript is partial while status is \
+             running.",
+            "failures",
+        ),
+        Report::Capacity => (
+            "\nNo report will come: this session already holds 64 observers. To wait for its \
+             result, arm a wake on the destination its task writes and read it once, or \
+             unobserve one you no longer need. `harness::status` gives child health; its \
+             transcript is partial while status is running.",
+            "capacity",
+        ),
+        Report::Off => (
+            "\nTo wait for its result: arm a wake on the destination its task \
+             writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
+             arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` gives \
+             child health; its transcript is partial while status is running.",
+            "off",
+        ),
+    };
     ResultData {
-        content: vec![ContentBlock::text(text)],
+        content: vec![ContentBlock::text(format!("{ids}{reuse_note}{wait}"))],
         is_error: false,
         details: json!({
             "child_session_id": child.session_id,
             "child_turn_id": child.turn_id,
-            "fire_and_forget": true,
             "reused": child.reused,
+            "report": report,
         }),
     }
 }
@@ -770,8 +797,8 @@ async fn seed_child(
                 // Reuse is legitimate for a parentless caller (a fork, or
                 // delivering a reaction into an existing chat). From a live
                 // turn it is almost always a cross-run id collision — models
-                // re-invent the same "random" ids — so it is confined to the
-                // caller's own tree and reported back either way (`reused`).
+                // re-invent the same "random" ids — so it is confined to a
+                // child the caller spawned and reported back either way (`reused`).
                 if let Some(p) = parent {
                     validate_turn_reuse(
                         &p.session_id,
@@ -860,7 +887,26 @@ async fn seed_child(
     // opening task. Seeding by hand here is what let a spawn into an ALREADY
     // RUNNING session overwrite that session's turn record; the merge path
     // steers it instead.
-    let (outcome, _) = send::deliver(
+    let armed = match (parent, parent_record) {
+        (Some(link), Some(record)) => {
+            let _topology = deps.topology.lock().await;
+            crate::functions::delete_session_tree::ensure_live(deps, &link.session_id).await?;
+            Some(
+                crate::child_report::arm(
+                    deps,
+                    link,
+                    record,
+                    &child_session_id,
+                    title.unwrap_or(&child_session_id),
+                )
+                .await?,
+            )
+        }
+        // A direct spawn has no turn to park.
+        _ => None,
+    };
+    let report = armed.as_ref().map_or(Report::Off, Armed::report);
+    let delivered = send::deliver(
         deps,
         cfg,
         &child_session_id,
@@ -872,16 +918,22 @@ async fn seed_child(
             entry_id: entry_id.as_deref(),
             origin: origin.as_ref(),
             lineage: &lineage,
-            caller_holds_session_lock: caller_holds_child_session_lock(
-                parent_record,
-                &child_session_id,
-            ),
+            caller_holds_session_lock: false,
             skills_explicit: requested_skills.is_some(),
             inherits_prompt: false,
             budget_ledger: None,
         },
     )
-    .await?;
+    .await;
+    let (outcome, _) = match delivered {
+        Ok(delivered) => delivered,
+        Err(e) => {
+            if let Some(Armed::Created(b)) = &armed {
+                crate::child_report::disarm(deps, b).await;
+            }
+            return Err(e);
+        }
+    };
 
     // A reused session's project follows the root only once a turn really
     // runs there: after every fallible step above, and only for a freshly
@@ -918,6 +970,7 @@ async fn seed_child(
         session_id: outcome.session_id,
         turn_id: outcome.turn_id,
         reused,
+        report,
     })
 }
 
@@ -925,13 +978,6 @@ fn child_skill_previous(reused: bool, previous_child: Option<&TurnRecord>) -> Op
     reused
         .then(|| previous_child.map(|record| &record.options))
         .flatten()
-}
-
-fn caller_holds_child_session_lock(
-    parent_record: Option<&TurnRecord>,
-    child_session_id: &str,
-) -> bool {
-    parent_record.is_some_and(|parent| parent.session_id == child_session_id)
 }
 
 /// Display defaults from the agent profile: no explicit display → the
@@ -1196,10 +1242,10 @@ fn keeps_own_root(explicit_root: Option<&str>, previous_child: Option<&TurnRecor
 }
 
 /// Reuse guard for an in-turn spawn that named an EXISTING session. Reuse is
-/// confined to the caller's own tree — itself (the merge path) or a child it
-/// spawned (re-task/retry). Anything else is a cross-owner collision:
-/// agent-invented ids repeat across runs (the same prompt re-invents the same
-/// "random" suffix), and silent reuse appends the new task to the old
+/// confined to a child the caller spawned (re-task/retry); the caller's own
+/// session is refused, since a task merged there creates no child. Anything
+/// else is a cross-owner collision: agent-invented ids repeat across runs
+/// (the same prompt re-invents the same "random" suffix), and silent reuse appends the new task to the old
 /// transcript and leaves the console nesting under the original parent.
 /// Parentless (direct) spawns are not guarded — forks and reaction delivery
 /// legitimately target foreign sessions, and there is no caller to check.
@@ -1208,7 +1254,14 @@ fn validate_turn_reuse(
     target_session_id: &str,
     existing_parent: Option<&str>,
 ) -> Result<(), HarnessError> {
-    if target_session_id == caller_session_id || existing_parent == Some(caller_session_id) {
+    if target_session_id == caller_session_id {
+        return Err(HarnessError::InvalidRequest(format!(
+            "spawn `session_id` `{target_session_id}` is your own session: no child was \
+             created. A spawn needs a NEW id for the child (a readable slug plus a random \
+             suffix); or omit `session_id`."
+        )));
+    }
+    if existing_parent == Some(caller_session_id) {
         return Ok(());
     }
     let owner = match existing_parent {
@@ -1217,7 +1270,7 @@ fn validate_turn_reuse(
     };
     Err(HarnessError::InvalidRequest(format!(
         "spawn session_id `{target_session_id}` already exists and {owner}: an in-turn spawn \
-         may reuse only its own session (`{caller_session_id}`) or a child it spawned itself. \
+         may reuse only a child it spawned itself. \
          Reuse keeps the existing transcript and parent, so a colliding id hijacks another \
          run's session — pick a fresh id, or omit session_id and the harness will generate one"
     )))
@@ -1489,18 +1542,6 @@ mod tests {
             options.unwrap()["openai-codex"],
             json!({ "reasoning_effort": "ultra" })
         );
-    }
-
-    #[test]
-    fn only_an_in_turn_self_session_spawn_inherits_the_callers_lock() {
-        let parent = parent_record(None);
-
-        assert!(caller_holds_child_session_lock(
-            Some(&parent),
-            &parent.session_id
-        ));
-        assert!(!caller_holds_child_session_lock(Some(&parent), "s_child"));
-        assert!(!caller_holds_child_session_lock(None, &parent.session_id));
     }
 
     fn spawn_request(model: Option<&str>, provider: Option<&str>) -> SpawnRequest {
@@ -2290,17 +2331,23 @@ mod tests {
         assert!(!compiled.allows("engine::functions::list"));
     }
 
-    #[test]
-    fn spawned_result_is_compact_for_fresh_and_reused_children() {
-        const WAIT: &str = "\nTo wait for its result: arm a wake on the destination its task \
-             writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
-             arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` \
-             gives child health; its transcript is partial while status is running.";
-        let fresh = spawned_result(&ChildIds {
+    fn ids(reused: bool, report: Report) -> ChildIds {
+        ChildIds {
             session_id: "s_child".into(),
             turn_id: "t_child".into(),
-            reused: false,
-        });
+            reused,
+            report,
+        }
+    }
+
+    #[test]
+    fn spawned_result_is_compact_for_fresh_and_reused_children() {
+        const WAIT: &str = "\nWhen it ends, its final reply wakes you as `[notification] child <name> \
+             finished: …` (a failed or max_turns end as `[notification] child ended: …`). End your \
+             turn once every child is spawned; do not poll, and do not state its result before \
+             that notification. `harness::status` gives child health; its transcript is partial \
+             while status is running.";
+        let fresh = spawned_result(&ids(false, Report::On(Mode::All)));
         assert_eq!(
             fresh.content,
             vec![ContentBlock::text(format!(
@@ -2312,16 +2359,12 @@ mod tests {
             json!({
                 "child_session_id": "s_child",
                 "child_turn_id": "t_child",
-                "fire_and_forget": true,
                 "reused": false,
+                "report": "all",
             })
         );
 
-        let reused = spawned_result(&ChildIds {
-            session_id: "s_child".into(),
-            turn_id: "t_child".into(),
-            reused: true,
-        });
+        let reused = spawned_result(&ids(true, Report::On(Mode::All)));
         assert_eq!(
             reused.content,
             vec![ContentBlock::text(format!(
@@ -2335,19 +2378,57 @@ mod tests {
             json!({
                 "child_session_id": "s_child",
                 "child_turn_id": "t_child",
-                "fire_and_forget": true,
                 "reused": true,
+                "report": "all",
             })
+        );
+    }
+
+    #[test]
+    fn spawned_result_tail_follows_the_report() {
+        const IDS: &str = r#"{"child_session_id":"s_child","child_turn_id":"t_child"}"#;
+        const FAILURES: &str = "\nThe wake you armed carries its result; only a failed or \
+             max_turns end also wakes you, as `[notification] child ended: …`. End your turn once \
+             every child is spawned. `harness::status` gives child health; its transcript is \
+             partial while status is running.";
+        const CAPACITY: &str = "\nNo report will come: this session already holds 64 \
+             observers. To wait for its result, arm a wake on the destination its task writes and \
+             read it once, or unobserve one you no longer need. `harness::status` gives child \
+             health; its transcript is partial while status is running.";
+        const OFF: &str = "\nTo wait for its result: arm a wake on the destination its task \
+             writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
+             arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` \
+             gives child health; its transcript is partial while status is running.";
+        for (report, tail, key) in [
+            (Report::On(Mode::Failures), FAILURES, "failures"),
+            (Report::Capacity, CAPACITY, "capacity"),
+            (Report::Off, OFF, "off"),
+        ] {
+            let result = spawned_result(&ids(false, report));
+            assert_eq!(
+                result.content,
+                vec![ContentBlock::text(format!("{IDS}{tail}"))]
+            );
+            assert_eq!(result.details["report"], key);
+        }
+        assert_eq!(
+            spawned_result(&ids(false, Report::On(Mode::All))).details["report"],
+            "all"
         );
     }
 
     /// Prevents: the courier-k3m7 mis-nesting — an in-turn spawn naming an id
     /// that an EARLIER run created must fail loudly (naming the owner and the
-    /// remedy), never silently hijack that run's session. Reuse inside the
-    /// caller's own tree stays legal for retry/re-task flows.
+    /// remedy), never silently hijack that run's session. Reuse of the
+    /// caller's own child stays legal for retry/re-task flows; the caller's
+    /// own session is refused, as merging there creates no child.
     #[test]
     fn turn_reuse_is_confined_to_the_callers_tree() {
-        assert!(validate_turn_reuse("s_parent", "s_parent", None).is_ok());
+        let err = validate_turn_reuse("s_parent", "s_parent", None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`s_parent` is your own session"), "{err}");
+        assert!(err.contains("NEW id"), "{err}");
         assert!(validate_turn_reuse("s_parent", "courier-1", Some("s_parent")).is_ok());
 
         let err = validate_turn_reuse("s_parent", "courier-1", Some("console-old"))
@@ -2355,7 +2436,6 @@ mod tests {
             .to_string();
         assert!(err.contains("courier-1"), "{err}");
         assert!(err.contains("console-old"), "{err}");
-        assert!(err.contains("s_parent"), "{err}");
         assert!(err.contains("omit session_id"), "{err}");
 
         // An existing ROOT session (no linkage) is someone's chat, not a
@@ -2369,20 +2449,12 @@ mod tests {
 
     #[test]
     fn spawned_result_reports_reuse() {
-        let fresh = spawned_result(&ChildIds {
-            session_id: "s".into(),
-            turn_id: "t".into(),
-            reused: false,
-        });
+        let fresh = spawned_result(&ids(false, Report::Off));
         assert_eq!(fresh.details["reused"], false);
         let text = serde_json::to_string(&fresh.content).unwrap();
         assert!(!text.contains("already existed"), "{text}");
 
-        let reused = spawned_result(&ChildIds {
-            session_id: "s".into(),
-            turn_id: "t".into(),
-            reused: true,
-        });
+        let reused = spawned_result(&ids(true, Report::Off));
         assert_eq!(reused.details["reused"], true);
         let text = serde_json::to_string(&reused.content).unwrap();
         assert!(text.contains("already existed"), "{text}");

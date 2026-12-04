@@ -254,13 +254,22 @@ pub async fn deliver(
     metadata: Option<Value>,
 ) -> Result<DeliverResult, crate::error::HarnessError> {
     let (binding, event, origin) = delivered(input.0, metadata.as_ref());
-    handle(
+    let result = handle(
         deps,
         event,
-        binding.map(|binding| json!({ "__binding": binding })),
+        binding
+            .as_ref()
+            .map(|binding| json!({ "__binding": binding })),
         origin.as_ref(),
     )
-    .await
+    .await;
+    // The engine does not retry a failed activation: a report that hit the store retries itself.
+    if let Some(binding) = binding.filter(|id| crate::child_report::is_report_id(id))
+        && !matches!(&result, Ok(r) if r.gate.as_deref() != Some("store"))
+    {
+        tokio::spawn(crate::child_report::retry(deps.clone(), binding));
+    }
+    result
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -283,7 +292,7 @@ impl DeliverResult {
             note: None,
         }
     }
-    fn stopped(gate: impl Into<String>, note: impl Into<String>) -> Self {
+    pub(crate) fn stopped(gate: impl Into<String>, note: impl Into<String>) -> Self {
         Self {
             delivered: false,
             gate: Some(gate.into()),
@@ -379,6 +388,12 @@ pub async fn handle(
         return Ok(stop_spent(deps, &binding, "binding already spent").await);
     }
 
+    // A child report's event only points at an ending: the gate rebuilds the report.
+    let event = match crate::child_report::gate(deps, &binding, event).await {
+        Ok(event) => event,
+        Err(stopped) => return Ok(stopped),
+    };
+
     let event = match conditions::evaluate(deps, &binding, event).await {
         Ok(event) => event,
         Err(skip) => {
@@ -444,6 +459,13 @@ pub async fn handle(
                 format!("claim failed: {e}"),
             ));
         }
+    };
+    // Counted after the claim: two reports ending at once must not see each other as pending.
+    let event = match event {
+        Value::String(text) if crate::child_report::mode(&claimed).is_some() => {
+            Value::String(text + &crate::child_report::tail(deps, &claimed).await)
+        }
+        event => event,
     };
     let fires_after = claimed.fires;
     let retiring = binding.retires_after_fire(fires_after);
@@ -709,11 +731,16 @@ async fn call_target(
 /// Ceiling on the rendered event inside a wake (the label prefix is extra).
 /// Fits 100 UUID primary keys — the native `database::on-row-changed` cap —
 /// whole; only wider rows or larger composite keys shrink.
-const WAKE_TEXT_MAX: usize = 8_000;
+pub(crate) const WAKE_TEXT_MAX: usize = 8_000;
 
 /// What the woken owner reads. Bounded by [`WAKE_TEXT_MAX`]; the shape rules
 /// (array shedding vs. plain cut) are [`render_bounded`]'s.
 fn notification_text(binding: &Binding, event: &Value) -> String {
+    if crate::child_report::mode(binding).is_some()
+        && let Value::String(text) = event
+    {
+        return text.clone(); // pre-capped by child_report::text
+    }
     let (summary, shortened) = match event {
         Value::Null => ("event fired".to_string(), false),
         Value::String(s) => (
@@ -828,7 +855,7 @@ fn render_bounded(event: &Value, budget: usize) -> String {
 }
 
 /// `s` cut after `max` chars with an explicit tail; unchanged when it fits.
-fn truncate_chars(s: &str, max: usize) -> String {
+pub(crate) fn truncate_chars(s: &str, max: usize) -> String {
     match s.char_indices().nth(max) {
         None => s.to_string(),
         Some((cut, _)) => format!("{} …(truncated)", &s[..cut]),
@@ -1144,6 +1171,18 @@ mod tests {
     fn fire_entry_ids_are_stable_per_ordinal() {
         assert_eq!(fire_entry_id("sub_1", 2), "e_fire_sub_1_2");
         assert_ne!(fire_entry_id("sub_1", 2), fire_entry_id("sub_1", 3));
+    }
+
+    #[test]
+    fn a_child_report_text_is_delivered_verbatim() {
+        let b = crate::child_report::tests::report_binding(
+            "cr_1",
+            "s_p",
+            "s_c",
+            crate::child_report::Mode::All,
+        );
+        let event = "[notification] child Reader finished: x";
+        assert_eq!(notification_text(&b, &json!(event)), event);
     }
 
     #[test]
@@ -1951,6 +1990,22 @@ mod tests {
         assert!(admitted(
             &origin("coder::read-file", Some("harness-2"), None),
             "s_root"
+        ));
+    }
+
+    /// The report event must be stamped for the parent: unstamped, it could be any
+    /// session's, so it never delivers; stamped, it reaches that parent only.
+    #[test]
+    fn an_unstamped_child_report_from_the_harness_is_refused() {
+        let report = crate::child_report::SOURCE_ID;
+        assert!(!admitted(&origin(report, Some("harness"), None), "s_root"));
+        assert!(admitted(
+            &origin(report, Some("harness"), Some("s_root")),
+            "s_root"
+        ));
+        assert!(!admitted(
+            &origin(report, Some("harness"), Some("s_root")),
+            "s_child"
         ));
     }
 

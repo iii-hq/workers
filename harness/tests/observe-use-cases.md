@@ -200,7 +200,7 @@ with NO target. Report the exact error text, then stop.
 *Expect:* an error — "cannot observe harness function
 `harness::on-turn-completed`: turn events are not agent-observable. Watch what
 the work WRITES instead …". The same refusal covers every `harness::*`
-function except `harness::on-timer`.
+function except `harness::on-timer` (`harness::child-report` included).
 
 ---
 
@@ -368,9 +368,12 @@ harness::spawn { "task": "Write {\"ok\":true} to state scope rtuc-10 key a via s
 *Expect:* the session parks (a wake is once by default), the first write is
 recorded as a barrier skip (an `observer_fired` record with
 `outcome: "skipped"`), and the second wakes the owner ONCE with both arrivals in
-the notification. The spawn results carry `fire_and_forget: true` — the
-children's outcomes reach the owner only through the state they write, and no
-`[child-failure]` or child result is ever injected.
+the notification. The spawn results carry `report: "failures"`: the wake
+carries the outcome, a child that succeeds injects nothing, and one that ends
+failed or at max_turns injects `[notification] child ended: …` only while the
+owner still waits (running, or parked on a wake of its own). If the barrier wake
+already ran and the owner ended before the failure, the report is retired
+silently.
 
 ---
 
@@ -411,8 +414,9 @@ from a turn and observe what they write." Nothing is created.
 
 ### UC-13 — turn events are not agent-observable, in any shape
 
-*Proves:* child outcomes flow through the medium, never through an observer on
-their turns — and the source check runs before the target is looked at.
+*Proves:* an agent cannot observe turn events in any shape, so a child's end
+can only reach its parent through the harness-owned child report (not
+exercised here) — and the source check runs before the target is looked at.
 
 ```text
 harness::observe { "function_id": "harness::on-turn-completed",
@@ -490,8 +494,11 @@ Run these two observes and report each error verbatim, then stop:
 
 *Expect:*
 1. the cron worker's `INVALID_CRON_EXPRESSION`, as the observe call's error.
-2. `INVALID_ARGS`: `state::on-changed` takes no args — select it with
-   `filters` on `input.scope` / `input.key`.
+2. `INVALID_ARGS`, with the way out appended:
+
+   ```text
+   observing `state::on-changed` failed: INVALID_ARGS: `state::on-changed` takes no args: it declares no args_format. Drop `args` and choose calls with `filters` on its `input.<field>` instead, e.g. {"input.scope": {"$eq": "<scope>"}, "input.key": {"$eq": "<key>"}}.
+   ```
 
 `harness::observers::list` is empty afterwards: a refused observer is disposed
 and its record deleted.

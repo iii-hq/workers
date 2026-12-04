@@ -629,9 +629,8 @@ async fn find_call_description(
 /// Returns whether the parent turn actually consumed the resolution. A
 /// fire-and-forget spawn settles its call `Done` at spawn time and the parent
 /// turn has usually completed by the time the child finishes, so both
-/// `resolve` gates return `not_resolved` — the caller must then pick another
-/// channel if the outcome matters (see the child-failure notification in
-/// `finalize_failed`).
+/// `resolve` gates return `not_resolved` — the child's end reaches the parent
+/// through its child report (`child_report`).
 pub async fn resolve_parent(
     deps: &Deps,
     parent: &crate::types::turn::ParentLink,

@@ -50,6 +50,8 @@ impl ScenarioRunner<'_> {
                             .wait_for_parked_completions(parked, deadline)
                             .await
                     }
+                    // A call-count action alone waits on no completion.
+                    None if action.after_turns == 0 => Ok(()),
                     None => services
                         .probe()
                         .wait_for_completion_turns(action.after_turns, deadline)
@@ -278,6 +280,12 @@ impl ScenarioRunner<'_> {
         if action.function_id == crate::fixtures::SIDE_CHAT_ACTION {
             return side_chat_probe_action(services, &self.session_id, &payload, deadline).await;
         }
+        if action.function_id == crate::fixtures::GATE_ACTION {
+            return gate_probe_action(services, &payload, deadline).await;
+        }
+        if action.function_id == crate::fixtures::CALL_WHEN_PARKED_ACTION {
+            return call_when_parked_probe_action(services, &payload, deadline).await;
+        }
         let output = if action.function_id == crate::fixtures::ANSWER_RACE_ACTION {
             let (first, second) = tokio::join!(
                 services.client().call_until_deadline(
@@ -419,6 +427,93 @@ async fn side_chat_probe_action(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Wait for a generation at the payload's `gate`, make its optional `call`,
+/// then release the gate ([`crate::fixtures::GATE_ACTION`]).
+async fn gate_probe_action(
+    services: &RunServices,
+    payload: &Value,
+    deadline: Deadline,
+) -> Result<(), RunError> {
+    let gate = payload["gate"].as_str().ok_or_else(|| {
+        RunError::runner(
+            RunPhase::Await,
+            "gate probe action",
+            anyhow::anyhow!("needs a gate: {payload}"),
+        )
+    })?;
+    services
+        .router()
+        .wait_for_gate(gate, 1, deadline)
+        .await
+        .map_err(|error| RunError::runner(RunPhase::Await, "wait for the probe gate", error))?;
+    if !payload["call"].is_null() {
+        probe_call(services, &payload["call"], deadline).await?;
+    }
+    services
+        .router()
+        .release_gate(gate)
+        .map_err(|error| RunError::runner(RunPhase::Await, "release the probe gate", error))
+}
+
+/// Poll the payload session's status until it is parked (`completed` with
+/// `expects_wake: true`), then make the payload's `call`
+/// ([`crate::fixtures::CALL_WHEN_PARKED_ACTION`]).
+async fn call_when_parked_probe_action(
+    services: &RunServices,
+    payload: &Value,
+    deadline: Deadline,
+) -> Result<(), RunError> {
+    let failed = |error: anyhow::Error| {
+        RunError::runner(RunPhase::Await, "call-when-parked probe action", error)
+    };
+    let session_id = payload["session_id"]
+        .as_str()
+        .ok_or_else(|| failed(anyhow::anyhow!("needs a session_id: {payload}")))?;
+    loop {
+        let status = services
+            .client()
+            .call_with_deadline(
+                "harness::status",
+                json!({ "session_id": session_id }),
+                deadline,
+                DEFAULT_CALL_TIMEOUT_MS,
+            )
+            .await
+            .map_err(|error| failed(anyhow::anyhow!(error)))?;
+        if status["status"].as_str() == Some("completed") && status["expects_wake"] == json!(true) {
+            break;
+        }
+        if deadline.is_expired() {
+            return Err(failed(anyhow::anyhow!(
+                "{session_id} did not park before the deadline: {status}"
+            )));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    probe_call(services, &payload["call"], deadline).await
+}
+
+/// Make one `{function_id, payload}` call for a probe action.
+async fn probe_call(
+    services: &RunServices,
+    call: &Value,
+    deadline: Deadline,
+) -> Result<(), RunError> {
+    let function_id = call["function_id"].as_str().ok_or_else(|| {
+        RunError::runner(
+            RunPhase::Await,
+            "probe call",
+            anyhow::anyhow!("needs a function_id: {call}"),
+        )
+    })?;
+    services
+        .client()
+        .call_until_deadline(function_id, call["payload"].clone(), deadline)
+        .await
+        .map(drop)
+        .map_err(|error| RunError::runner(RunPhase::Await, "probe call", anyhow::anyhow!(error)))
 }
 
 fn answer_race_output(

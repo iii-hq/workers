@@ -238,7 +238,10 @@ pub fn is_armed_wake(binding: &Binding, _now_ms: i64) -> bool {
     // terminal while the notice was still coming (live-caught by the
     // `subagent_validation_failure` e2e: the suite finalized in that window
     // and the notice was lost with the teardown).
-    binding.lifecycle.once && binding.target.function_id == crate::functions::SEND_ID
+    binding.lifecycle.once
+        && binding.target.function_id == crate::functions::SEND_ID
+        // A failures-only child report is a conditional notice: the parent waits on its own wake.
+        && crate::child_report::mode(binding) != Some(crate::child_report::Mode::Failures)
 }
 
 /// Whether `binding` parks the session's turn created at `turn_created_at`. An
@@ -748,6 +751,40 @@ mod tests {
         let b: Binding = serde_json::from_value(stored).unwrap();
         assert_eq!(b.observer_id.as_deref(), Some("sdk:sub_1"));
         assert!(b.source.is_none(), "the boot pass translates the source");
+    }
+
+    #[test]
+    fn a_failures_only_child_report_parks_no_turn() {
+        use crate::child_report::{Mode, tests::report_binding};
+        let all = report_binding("cr_a", "p", "c", Mode::All);
+        let failures = report_binding("cr_f", "p", "c", Mode::Failures);
+        assert!(is_armed_wake(&all, 0) && parks_turn(&all, 0, &[]));
+        assert!(!is_armed_wake(&failures, 0) && !parks_turn(&failures, 0, &[]));
+        assert!(!expiry::is_unfired_wake(&failures));
+        assert!(expiry::is_unfired_wake(&all));
+    }
+
+    #[test]
+    fn a_child_report_is_observable() {
+        use crate::child_report::{Mode, tests::report_binding};
+        let report = report_binding("cr_a", "p", "c", Mode::All);
+        let source = report.source.as_ref().expect("a report has a source");
+        let filters = json!({
+            "input.session_id": { "$eq": "c" },
+            "input.parent_session_id": { "$eq": "p" },
+        });
+        assert_eq!(
+            source.to_source(),
+            Source::function(crate::child_report::SOURCE_ID)
+                .capture([
+                    Capture::Input,
+                    Capture::Output,
+                    Capture::Caller,
+                    Capture::Metadata
+                ])
+                .args(source.args.clone().unwrap())
+                .filters(filters)
+        );
     }
 
     #[test]
