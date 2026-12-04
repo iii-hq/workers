@@ -98,7 +98,7 @@ With `auto_allow` on (the key absent, or `true`), every permission request an ag
 
 The setting is read when each request arrives, so a change reaches the next request, also in agents that are already running. If the worker cannot re-read the entry after a change, it turns the setting off until it reads a later change to the entry. A value that is not `true` or `false` also reads as off. A card that is already open stays open until the person answers it or the turn ends.
 
-With `auto_allow` on, every agent runs any command and changes any file on this computer as the worker's user, with no iii approval. The agent's own permission rules are the only check: the same as an agent's `auto` mode, but for every agent, including one that has no such mode. It does not change an agent's mode: an agent that does not ask (already in its own automatic mode) is unaffected, and an agent may still sandbox what it runs.
+The agent's own permission rules are then the only check: the same as an agent's `auto` mode, but for every agent, including one that has no such mode. `auto_allow` does not change an agent's mode: an agent that does not ask (already in its own automatic mode) is unaffected, and an agent may still sandbox what it runs.
 
 ## iii functions for the agent
 
