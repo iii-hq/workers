@@ -559,7 +559,13 @@ impl FsStore {
                             meta_at = Some(at);
                             lasting_at.push(at);
                         }
-                        Record::Meta { .. } => meta_at = Some(at),
+                        Record::Meta { .. } => {
+                            meta_at = Some(at);
+                            // It commits a pending legacy append: lasting.
+                            if loaded.pending_legacy_append {
+                                lasting_at.push(at);
+                            }
+                        }
                         // A leaf move can commit a path (legacy append).
                         Record::Leaf { .. } => lasting_at.push(at),
                         Record::Commit { .. } => lasting_at.push(at),
@@ -2743,6 +2749,52 @@ mod tests {
             meta: meta("s_1", "session"),
         })
         .unwrap();
+        std::fs::write(&path, body.join("\n") + "\n").unwrap();
+        assert!(FsStore::replay_file(&path, "s_1").unwrap().prune);
+    }
+
+    #[test]
+    fn an_unknown_field_on_a_meta_that_commits_a_legacy_append_blocks_pruning() {
+        let text = "r".repeat(20_000);
+        let record = |r: Record| serde_json::to_string(&r).unwrap();
+        let mut committing = serde_json::to_value(Record::Meta {
+            meta: meta("s_1", "session"),
+        })
+        .unwrap();
+        committing["added_by_a_newer_version"] = serde_json::json!(true);
+        // A legacy append (entry, leaf, meta), then streamed revisions and
+        // a later meta that replaces the committing one.
+        let mut body = vec![
+            record(Record::Entry {
+                entry: entry("e_1", None, "first", 0),
+            }),
+            record(Record::Leaf {
+                entry_id: Some("e_1".into()),
+                settled: false,
+            }),
+            serde_json::to_string(&committing).unwrap(),
+        ];
+        body.extend((1..80).map(|revision| {
+            record(Record::Entry {
+                entry: entry("e_1", None, &text, revision),
+            })
+        }));
+        body.push(record(Record::Meta {
+            meta: meta("s_1", "renamed"),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join(format!("{}.jsonl", encode_session_id("s_1")));
+        std::fs::write(&path, body.join("\n") + "\n").unwrap();
+        let replayed = FsStore::replay_file(&path, "s_1").unwrap();
+        assert!(replayed.session.committed.contains("e_1"));
+        assert!(!replayed.prune);
+
+        // Without the field, the same file is pruned.
+        body[2] = record(Record::Meta {
+            meta: meta("s_1", "session"),
+        });
         std::fs::write(&path, body.join("\n") + "\n").unwrap();
         assert!(FsStore::replay_file(&path, "s_1").unwrap().prune);
     }
