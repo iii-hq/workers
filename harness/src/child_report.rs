@@ -137,15 +137,17 @@ pub fn text(b: &Binding, child: &str, e: &Ending) -> String {
 /// delivery takes the parent's (AB-BA, see `deferred::resolve_parent`).
 pub(crate) fn on_completed(deps: &Deps, record: &TurnRecord, terminal: bool, status: &'static str) {
     use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
-    let Some(parent) = record.parent.as_ref().filter(|_| terminal) else {
+    // A direct spawn's display parent may re-task it in-turn; its turn keeps no parent link.
+    let parent = record
+        .parent
+        .as_ref()
+        .map(|p| &p.session_id)
+        .or(record.display_parent_session_id.as_ref());
+    let Some(parent) = parent.filter(|_| terminal) else {
         return;
     };
     let ending = Ending::of(record, status);
-    let (deps, parent, child) = (
-        deps.clone(),
-        parent.session_id.clone(),
-        record.session_id.clone(),
-    );
+    let (deps, parent, child) = (deps.clone(), parent.clone(), record.session_id.clone());
     tokio::spawn(
         async move { settle(&deps, &parent, &child, ending).await }
             .with_context(Context::current()),

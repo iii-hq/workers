@@ -2139,6 +2139,27 @@ mod child_reports {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_retask_merged_into_a_display_child_still_reports() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        // A direct spawn that names `p` runs with no parent link of its own.
+        let mut c = crate::types::turn::tests::record();
+        c.session_id = "c".into();
+        c.turn_id = "t-c".into();
+        c.status = TurnStatus::Completed;
+        c.display_parent_session_id = Some("p".into());
+        c.result = Some(json!("42"));
+        c.updated_at = AgentMessage::now_ms();
+        crate::child_report::on_completed(&stack.deps, &c, true, "completed");
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while fires(&stack, "p").is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(fires(&stack, "p").len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_merged_retask_is_reported_once() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
