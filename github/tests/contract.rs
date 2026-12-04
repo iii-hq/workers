@@ -98,11 +98,11 @@ fn gh_bin_prefers_the_configured_path() {
     assert_eq!(c.gh_bin(), "/opt/homebrew/bin/gh");
 }
 
-/// 30 curated functions + exec + api + 4 webhook monitoring operations. The exact ids and order are pinned in
+/// 32 curated functions + exec + api + 5 webhook monitoring operations. The exact ids and order are pinned in
 /// tests/schemas.rs; this is the cheap headcount.
 #[test]
 fn catalog_covers_the_full_surface() {
-    assert_eq!(catalog().len(), 37);
+    assert_eq!(catalog().len(), 39);
 }
 
 /// The registry publishes `iii.worker.yaml`'s `config:` block, not config.yaml.

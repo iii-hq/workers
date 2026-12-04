@@ -50,6 +50,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "github::pr::review",
             "github::pr::diff",
             "github::pr::checks",
+            "github::pr::attention",
+            "github::pr::reply",
             "github::issue::list",
             "github::issue::view",
             "github::issue::create",
