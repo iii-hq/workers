@@ -320,10 +320,14 @@ the code as the design read it, before Part 2.
 
 An ACP agent's permission request becomes that question card. When the
 `acp-client` entry's `auto_allow` is on (it is off by default), the worker
-answers every request at once with its first `allow_once` option, else its
-first `allow_always` option, and opens no card: the agent then acts with no
-approval from iii, as in its own `auto` mode. The setting is read per
-request, and a request with no allow option still gets the card.
+answers every request made during a turn at once with its first `allow_once`
+option, else its first `allow_always` option, and opens no card: the agent
+then acts with no approval from iii, as in its own `auto` mode. The setting
+is read per request, and a re-read of the entry that fails turns it off. A
+request with no allow option takes the usual path: a card, or declined when
+it cannot be one or a card is already open. A request made while the worker
+probes the agent or replays a loaded session is answered `cancelled`, as it
+is with the setting off.
 
 ### 6. Sending to another harness
 

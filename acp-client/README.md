@@ -74,7 +74,7 @@ The key of an agent is its id: it matches `[a-z][a-z0-9-]*`, `acp-<key>` is at m
 | `idle_timeout_s` | Seconds an agent process stays up after a turn before it is stopped. Default 600. |
 | `turn_idle_timeout_s` | Seconds a turn may go without a word from the agent before it fails. Default 900. |
 | `iii_cli` | `true` tells each agent how to call iii functions with the `iii` command line tool and points its shell at this engine; see [iii functions for the agent](#iii-functions-for-the-agent). Default `true`. |
-| `auto_allow` | `true` answers every permission request Allow, with no card; see [Allow everything](#allow-everything). Default `false`. |
+| `auto_allow` | `true` answers the permission requests agents make during a turn Allow, with no card; see [Allow everything](#allow-everything). Default `false`. |
 
 Of the worker's own environment the agent CLI gets only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (on Windows: `APPDATA`, `HOMEDRIVE`, `HOMEPATH`, `LOCALAPPDATA`, `PATH`, `PROCESSOR_ARCHITECTURE`, `SYSTEMDRIVE`, `SYSTEMROOT`, `TEMP`, `USERNAME`, `USERPROFILE`), plus `III_URL` while `iii_cli` is on. Anything else the agent needs goes in the entry's `env`, API keys included: a key exported in the shell that started the worker does not reach the agent. The agent's own sign-in keeps a key out of the configuration.
 
@@ -92,9 +92,9 @@ A Chat conversation in the harness `acp-<agent>` runs in that agent's CLI. The h
 
 ### Allow everything
 
-With `"auto_allow": true`, every permission request from every agent is answered at once with its first `allow_once` option, or its first `allow_always` option when it has no `allow_once`. No card opens, no notice is written, and the agent's own tool call shows in the Chat as usual. Nothing about the request is looked at: not the tool, not the command. A request with no allow option still gets a card, or is declined, as above. A request that comes after the turn was stopped is still answered `cancelled`.
+With `"auto_allow": true`, every permission request an agent makes during a turn is answered at once with its first `allow_once` option, or its first `allow_always` option when it has no `allow_once`. No card opens, no notice is written, and the agent's own tool call shows in the Chat as usual. Nothing about the request is looked at: not the tool, not the command. A request with no allow option still gets a card, or is declined, as above. A request that comes after the turn was stopped, while the worker probes the agent, or while a loaded session's earlier messages are replayed is still answered `cancelled`.
 
-The setting is read when each request arrives, so a change reaches the next request, also in agents that are already running. A card that is already open stays open until the person answers it or the turn ends.
+The setting is read when each request arrives, so a change reaches the next request, also in agents that are already running. If the worker cannot re-read the entry after a change, it turns the setting off until it reads a later change to the entry. A card that is already open stays open until the person answers it or the turn ends.
 
 **Warning:** with `auto_allow` on, every agent runs any command and changes any file on this computer as the worker's user, with no iii approval. The agent's own permission rules are the only check: the same as an agent's `auto` mode, but for every agent, including one that has no such mode. It does not change an agent's mode: an agent that does not ask (already in its own automatic mode) is unaffected, and an agent may still sandbox what it runs.
 
