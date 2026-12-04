@@ -619,7 +619,7 @@ pub(crate) async fn child_gone(deps: &Deps, child: &str) {
 /// What a spawn's result tells the parent about its report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Report {
-    /// No report: a direct spawn, or a self-target one.
+    /// No report: a direct spawn.
     Off,
     On(Mode),
     /// The parent already holds `MAX_BINDINGS_PER_SESSION` bindings.

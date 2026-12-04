@@ -157,8 +157,9 @@ pub fn spawned_result(child: &ChildIds) -> ResultData {
         Report::On(Mode::All) => (
             "\nWhen it ends, its final reply wakes you as `[notification] child <name> finished: …` \
              (a failed or max_turns end as `[notification] child ended: …`). End your turn once \
-             every child is spawned; do not poll. `harness::status` gives child health; its \
-             transcript is partial while status is running.",
+             every child is spawned; do not poll, and do not state its result before that \
+             notification. `harness::status` gives child health; its transcript is partial \
+             while status is running.",
             "all",
         ),
         Report::On(Mode::Failures) => (
@@ -860,9 +861,7 @@ async fn seed_child(
     // RUNNING session overwrite that session's turn record; the merge path
     // steers it instead.
     let armed = match (parent, parent_record) {
-        (Some(link), Some(record))
-            if !caller_holds_child_session_lock(parent_record, &child_session_id) =>
-        {
+        (Some(link), Some(record)) => {
             let _topology = deps.topology.lock().await;
             crate::functions::delete_session_tree::ensure_live(deps, &link.session_id).await?;
             Some(
@@ -876,7 +875,7 @@ async fn seed_child(
                 .await?,
             )
         }
-        // A direct spawn has no turn to park; a self-target spawn would park on itself.
+        // A direct spawn has no turn to park.
         _ => None,
     };
     let report = armed.as_ref().map_or(Report::Off, Armed::report);
@@ -892,10 +891,7 @@ async fn seed_child(
             entry_id: entry_id.as_deref(),
             origin: origin.as_ref(),
             lineage: &lineage,
-            caller_holds_session_lock: caller_holds_child_session_lock(
-                parent_record,
-                &child_session_id,
-            ),
+            caller_holds_session_lock: false,
             skills_explicit: requested_skills.is_some(),
             budget_ledger: None,
         },
@@ -954,13 +950,6 @@ fn child_skill_previous(reused: bool, previous_child: Option<&TurnRecord>) -> Op
     reused
         .then(|| previous_child.map(|record| &record.options))
         .flatten()
-}
-
-fn caller_holds_child_session_lock(
-    parent_record: Option<&TurnRecord>,
-    child_session_id: &str,
-) -> bool {
-    parent_record.is_some_and(|parent| parent.session_id == child_session_id)
 }
 
 /// Display defaults from the agent profile: no explicit display → the
@@ -1225,10 +1214,10 @@ fn keeps_own_root(explicit_root: Option<&str>, previous_child: Option<&TurnRecor
 }
 
 /// Reuse guard for an in-turn spawn that named an EXISTING session. Reuse is
-/// confined to the caller's own tree — itself (the merge path) or a child it
-/// spawned (re-task/retry). Anything else is a cross-owner collision:
-/// agent-invented ids repeat across runs (the same prompt re-invents the same
-/// "random" suffix), and silent reuse appends the new task to the old
+/// confined to a child the caller spawned (re-task/retry); the caller's own
+/// session is refused, since a task merged there creates no child. Anything
+/// else is a cross-owner collision: agent-invented ids repeat across runs
+/// (the same prompt re-invents the same "random" suffix), and silent reuse appends the new task to the old
 /// transcript and leaves the console nesting under the original parent.
 /// Parentless (direct) spawns are not guarded — forks and reaction delivery
 /// legitimately target foreign sessions, and there is no caller to check.
@@ -1237,7 +1226,14 @@ fn validate_turn_reuse(
     target_session_id: &str,
     existing_parent: Option<&str>,
 ) -> Result<(), HarnessError> {
-    if target_session_id == caller_session_id || existing_parent == Some(caller_session_id) {
+    if target_session_id == caller_session_id {
+        return Err(HarnessError::InvalidRequest(format!(
+            "spawn `session_id` `{target_session_id}` is your own session: no child was \
+             created. A spawn needs a NEW id for the child (a readable slug plus a random \
+             suffix); or omit `session_id`."
+        )));
+    }
+    if existing_parent == Some(caller_session_id) {
         return Ok(());
     }
     let owner = match existing_parent {
@@ -1246,7 +1242,7 @@ fn validate_turn_reuse(
     };
     Err(HarnessError::InvalidRequest(format!(
         "spawn session_id `{target_session_id}` already exists and {owner}: an in-turn spawn \
-         may reuse only its own session (`{caller_session_id}`) or a child it spawned itself. \
+         may reuse only a child it spawned itself. \
          Reuse keeps the existing transcript and parent, so a colliding id hijacks another \
          run's session — pick a fresh id, or omit session_id and the harness will generate one"
     )))
@@ -1517,18 +1513,6 @@ mod tests {
             options.unwrap()["openai-codex"],
             json!({ "reasoning_effort": "ultra" })
         );
-    }
-
-    #[test]
-    fn only_an_in_turn_self_session_spawn_inherits_the_callers_lock() {
-        let parent = parent_record(None);
-
-        assert!(caller_holds_child_session_lock(
-            Some(&parent),
-            &parent.session_id
-        ));
-        assert!(!caller_holds_child_session_lock(Some(&parent), "s_child"));
-        assert!(!caller_holds_child_session_lock(None, &parent.session_id));
     }
 
     fn spawn_request(model: Option<&str>, provider: Option<&str>) -> SpawnRequest {
@@ -2331,8 +2315,9 @@ mod tests {
     fn spawned_result_is_compact_for_fresh_and_reused_children() {
         const WAIT: &str = "\nWhen it ends, its final reply wakes you as `[notification] child <name> \
              finished: …` (a failed or max_turns end as `[notification] child ended: …`). End your \
-             turn once every child is spawned; do not poll. `harness::status` gives child health; \
-             its transcript is partial while status is running.";
+             turn once every child is spawned; do not poll, and do not state its result before \
+             that notification. `harness::status` gives child health; its transcript is partial \
+             while status is running.";
         let fresh = spawned_result(&ids(false, Report::On(Mode::All)));
         assert_eq!(
             fresh.content,
@@ -2405,11 +2390,16 @@ mod tests {
 
     /// Prevents: the courier-k3m7 mis-nesting — an in-turn spawn naming an id
     /// that an EARLIER run created must fail loudly (naming the owner and the
-    /// remedy), never silently hijack that run's session. Reuse inside the
-    /// caller's own tree stays legal for retry/re-task flows.
+    /// remedy), never silently hijack that run's session. Reuse of the
+    /// caller's own child stays legal for retry/re-task flows; the caller's
+    /// own session is refused, as merging there creates no child.
     #[test]
     fn turn_reuse_is_confined_to_the_callers_tree() {
-        assert!(validate_turn_reuse("s_parent", "s_parent", None).is_ok());
+        let err = validate_turn_reuse("s_parent", "s_parent", None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`s_parent` is your own session"), "{err}");
+        assert!(err.contains("NEW id"), "{err}");
         assert!(validate_turn_reuse("s_parent", "courier-1", Some("s_parent")).is_ok());
 
         let err = validate_turn_reuse("s_parent", "courier-1", Some("console-old"))
@@ -2417,7 +2407,6 @@ mod tests {
             .to_string();
         assert!(err.contains("courier-1"), "{err}");
         assert!(err.contains("console-old"), "{err}");
-        assert!(err.contains("s_parent"), "{err}");
         assert!(err.contains("omit session_id"), "{err}");
 
         // An existing ROOT session (no linkage) is someone's chat, not a

@@ -3096,17 +3096,22 @@ mod child_reports {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_self_spawn_arms_no_report() {
+    async fn a_self_spawn_is_refused_and_appends_nothing() {
         let stack = Stack::new().await;
         let parent = spawning_parent(&stack).await;
-        let child = spawn(
+        let Err(refused) = spawn(
             &stack,
             &parent,
             json!({"task": "say hi", "model": "m", "session_id": "parent"}),
         )
         .await
-        .unwrap();
-        assert_eq!(child.report, crate::child_report::Report::Off);
+        else {
+            panic!("a spawn into the caller's own session must be refused");
+        };
+        let text = refused.details["message"].as_str().unwrap_or_default();
+        assert!(text.contains("your own session"), "{text}");
+        assert!(text.contains("NEW id"), "{text}");
+        assert!(!stack.data.lock().unwrap().messages.contains_key("parent"));
         assert!(report_keys(&stack).is_empty());
     }
 
