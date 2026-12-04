@@ -8,16 +8,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::AgentEntry;
 use crate::manager::Manager;
 use crate::probe::initialize_params;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
-use crate::report::{self, Context, ErrorKind, Report, TurnOutcome};
+use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::runtime::{
     CLOSE_TIMEOUT, Conversation, Live, Phase, RunTimings, SessionRow, TurnEvent, TurnRequest,
@@ -52,6 +52,11 @@ struct Turn {
     writer: TranscriptWriter,
     context: Option<Context>,
     last_progress: Option<Instant>,
+    /// For the progress reports, which learn first that the turn is stale.
+    events: UnboundedSender<TurnEvent>,
+    /// The harness ended this turn already: nothing more is written, saved
+    /// or reported.
+    stale: bool,
 }
 
 pub(crate) async fn run(
@@ -60,7 +65,7 @@ pub(crate) async fn run(
     entry: AgentEntry,
     req: TurnRequest,
     row: SessionRow,
-    mut events: UnboundedReceiver<TurnEvent>,
+    (sender, mut events): (UnboundedSender<TurnEvent>, UnboundedReceiver<TurnEvent>),
 ) {
     let writer = TranscriptWriter::new(
         manager.host().clone(),
@@ -74,6 +79,8 @@ pub(crate) async fn run(
         writer,
         context: None,
         last_progress: None,
+        events: sender,
+        stale: false,
         manager,
         entry,
         req,
@@ -81,6 +88,10 @@ pub(crate) async fn run(
     };
     let mut live = None;
     let result = turn.drive(&conv, &mut live, &mut events).await;
+    // A progress report may have learned it after the prompt answered.
+    while let Ok(event) = events.try_recv() {
+        turn.note(&event);
+    }
     let report = turn.end(result).await;
     // Back before the report goes out, so the next turn finds it.
     if let Some(mut live) = live {
@@ -91,11 +102,13 @@ pub(crate) async fn run(
     if let Some(handle) = lock(&conv.turn).as_mut().filter(|h| h.turn_id == turn_id) {
         handle.phase = Phase::Reporting;
     }
-    turn.row.report = Some(report.clone());
-    turn.save().await;
     let host = turn.manager.host().as_ref();
-    // Delivered or stale, the turn is over for this worker either way.
-    report::send_until_delivered(host, &report, &turn.timings().report_backoff).await;
+    if !turn.stale {
+        turn.row.report = Some(report.clone());
+        turn.save().await;
+        // Delivered or stale, the turn is over for this worker either way.
+        report::send_until_delivered(host, &report, &turn.timings().report_backoff).await;
+    }
     clear_turn(host, &turn.req.session_id, &turn_id).await;
     let mut slot = lock(&conv.turn);
     if slot.as_ref().is_some_and(|h| h.turn_id == turn_id) {
@@ -108,10 +121,12 @@ impl Turn {
         &self.manager.options.run
     }
 
+    /// `slot` holds the process while the turn runs; it is left empty when
+    /// the process was stopped.
     async fn drive(
         &mut self,
         conv: &Conversation,
-        live: &mut Option<Live>,
+        slot: &mut Option<Live>,
         events: &mut UnboundedReceiver<TurnEvent>,
     ) -> Result<StopReason, Failure> {
         let cwd = self.folder()?;
@@ -121,23 +136,29 @@ impl Turn {
             None => None,
         };
         let live = match kept {
-            Some(kept) => live.insert(kept),
-            None => {
-                let started = tokio::select! {
-                    started = self.start(&cwd) => started?,
-                    Some(TurnEvent::Cancel) = events.recv() => return Ok(StopReason::Aborted),
-                };
-                live.insert(started)
-            }
+            Some(kept) => slot.insert(kept),
+            None => match self.start(&cwd, events).await? {
+                Some(started) => slot.insert(started),
+                None => return Ok(StopReason::Aborted),
+            },
         };
         self.apply(live).await?;
         let model = live.values.model().and_then(|m| m.current);
         self.writer.set_model(model.as_deref().unwrap_or_default());
         // A turn stopped before its prompt never prompts.
-        if let Ok(TurnEvent::Cancel) = events.try_recv() {
+        if let Ok(event) = events.try_recv() {
+            self.note(&event);
             return Ok(StopReason::Aborted);
         }
-        self.prompt(live).await
+        self.prompt(slot, events).await
+    }
+
+    /// A stale turn writes and saves nothing more.
+    fn note(&mut self, event: &TurnEvent) {
+        if let TurnEvent::Stale = event {
+            self.stale = true;
+            self.writer.mute();
+        }
     }
 
     fn folder(&self) -> Result<String, Failure> {
@@ -173,7 +194,13 @@ impl Turn {
         None
     }
 
-    async fn start(&mut self, cwd: &str) -> Result<Live, Failure> {
+    /// `None` when the turn was stopped before the agent was ready; its
+    /// process is stopped then.
+    async fn start(
+        &mut self,
+        cwd: &str,
+        events: &mut UnboundedReceiver<TurnEvent>,
+    ) -> Result<Option<Live>, Failure> {
         let entry = &self.entry;
         let spec = SpawnSpec {
             command: &entry.command,
@@ -188,8 +215,16 @@ impl Turn {
             )),
             SpawnError::Failed(error) => Failure::Other(error),
         })?;
-        match self.open(&process, &mut inbound, cwd).await {
-            Ok((acp_session_id, values)) => Ok(Live {
+        let opened = tokio::select! {
+            opened = self.open(&process, &mut inbound, cwd) => opened,
+            Some(event) = events.recv() => {
+                self.note(&event);
+                process.stop(self.timings().stop_grace).await;
+                return Ok(None);
+            }
+        };
+        match opened {
+            Ok((acp_session_id, values)) => Ok(Some(Live {
                 process,
                 inbound,
                 acp_session_id,
@@ -197,7 +232,7 @@ impl Turn {
                 fingerprint: self.entry.fingerprint(),
                 cwd: cwd.to_string(),
                 idle: None,
-            }),
+            })),
             Err(failure) => {
                 process.stop(self.timings().stop_grace).await;
                 Err(failure)
@@ -396,26 +431,55 @@ impl Turn {
         Ok(())
     }
 
-    async fn prompt(&mut self, live: &mut Live) -> Result<StopReason, Failure> {
+    /// A stopped turn sends `session/cancel` once, and stops the process
+    /// when the prompt has not answered within the cancel grace. It ends
+    /// aborted whatever the prompt answers.
+    async fn prompt(
+        &mut self,
+        slot: &mut Option<Live>,
+        events: &mut UnboundedReceiver<TurnEvent>,
+    ) -> Result<StopReason, Failure> {
+        let live = slot.as_mut().expect("the turn's process is up");
         let prompt = prompt_blocks(&self.req.message, live.values.caps.prompt_image);
         let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
         let rpc = live.process.rpc.clone();
         let mut answer = pin!(rpc.request("session/prompt", params));
         let batch = self.timings().stream_batch;
+        let mut kill_at: Option<Instant> = None;
         let answer = loop {
+            // Never polled while `kill_at` is unset.
+            let kill = sleep_until(kill_at.unwrap_or_else(Instant::now));
             tokio::select! {
                 Some(message) = live.inbound.recv() => {
                     self.route(live, message).await;
                     self.writer.tick().await;
                 }
-                answer = &mut answer => break answer,
+                answer = &mut answer => break Some(answer),
+                Some(event) = events.recv() => {
+                    self.note(&event);
+                    if kill_at.is_none() {
+                        let params = json!({"sessionId": live.acp_session_id});
+                        let _ = rpc.notify("session/cancel", params);
+                        kill_at = Some(Instant::now() + self.timings().cancel_grace);
+                    }
+                }
+                () = kill, if kill_at.is_some() => break None,
                 () = sleep(batch) => self.writer.tick().await,
             }
+        };
+        let Some(answer) = answer else {
+            if let Some(live) = slot.take() {
+                live.process.stop(self.timings().stop_grace).await;
+            }
+            return Ok(StopReason::Aborted);
         };
         // The reader hands over every update that came before the answer
         // before it resolves the answer.
         while let Ok(message) = live.inbound.try_recv() {
             self.route(live, message).await;
+        }
+        if kill_at.is_some() {
+            return Ok(StopReason::Aborted);
         }
         Ok(stop_reason(
             answer?.get("stopReason").and_then(Value::as_str),
@@ -479,9 +543,16 @@ impl Turn {
         self.last_progress = Some(Instant::now());
         let host = self.manager.host().clone();
         let report = Report::progress(&self.req.session_id, &self.req.turn_id, context);
+        let events = self.events.clone();
         tokio::spawn(async move {
-            if let Err(error) = report::send_once(host.as_ref(), &report).await {
-                tracing::warn!(session_id = %report.session_id, turn_id = %report.turn_id, %error, "a progress report failed");
+            match report::send_once(host.as_ref(), &report).await {
+                Ok(Delivery::Ok) => {}
+                Ok(Delivery::Stale { .. }) => {
+                    let _ = events.send(TurnEvent::Stale);
+                }
+                Err(error) => {
+                    tracing::warn!(session_id = %report.session_id, turn_id = %report.turn_id, %error, "a progress report failed");
+                }
             }
         });
     }
@@ -528,8 +599,12 @@ impl Turn {
         )
     }
 
-    /// A lost row write costs only the boot sweep's view of this turn.
+    /// A lost row write costs only the boot sweep's view of this turn. A
+    /// stale turn's row may name the next turn already.
     async fn save(&self) {
+        if self.stale {
+            return;
+        }
         if let Err(error) = save_row(self.manager.host().as_ref(), &self.row).await {
             tracing::warn!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, %error, "could not save the session row");
         }

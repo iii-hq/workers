@@ -14,7 +14,7 @@ use crate::config::AgentEntry;
 use crate::host::{CallFuture, FunctionDef, Handler};
 use crate::manager::{AgentRow, AgentsList, Manager};
 use crate::reconcile::{Wanted, WantedSet};
-use crate::runtime::TurnRequest;
+use crate::runtime::{CancelRequest, TurnRequest};
 
 pub const AGENTS_LIST: &str = "acp-client::agents::list";
 pub const AGENTS_PROBE: &str = "acp-client::agents::probe";
@@ -74,8 +74,7 @@ fn no_fields() -> Value {
     json!({"type": "object", "properties": {}})
 }
 
-/// The functions of one enabled agent. The runtime adds `cancel` and
-/// `answer` here.
+/// The functions of one enabled agent. The runtime adds `answer` here.
 pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet {
     WantedSet::from([
         wanted(
@@ -107,6 +106,18 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
                 let request: TurnRequest = serde_json::from_value(input)
                     .map_err(|e| format!("Not a turn request: {e}"))?;
                 Ok(json!(m.turn(&key, request).await?))
+            }),
+        ),
+        wanted(
+            entry,
+            "cancel",
+            "Stop the running turn of this ACP agent in a Chat session.".to_string(),
+            serde_json::to_value(schemars::schema_for!(CancelRequest))
+                .expect("a schema serializes"),
+            handler(manager, &entry.key, |m, key, input| async move {
+                let request: CancelRequest = serde_json::from_value(input)
+                    .map_err(|e| format!("Not a cancel request: {e}"))?;
+                Ok(json!(m.cancel(&key, request).await))
             }),
         ),
     ])

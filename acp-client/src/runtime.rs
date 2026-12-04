@@ -1,7 +1,7 @@
 //! The conversations the worker runs: one state row per iii session, the
-//! live agent process of each, the turn that runs in it, and
+//! live agent process of each, the turn that runs in it,
 //! `<ns>::harness::turn`, which accepts a turn and leaves the work to
-//! `turn::run`.
+//! `turn::run`, and `<ns>::harness::cancel`, which stops it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -13,6 +13,7 @@ use serde_json::Value;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use tokio::time::timeout;
 
 use crate::cache::AgentCache;
 use crate::host::{Host, state_get, state_set};
@@ -114,6 +115,18 @@ pub struct TurnResponse {
     pub accepted: bool,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CancelRequest {
+    pub session_id: String,
+    pub turn_id: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CancelResponse {
+    /// False when that turn is not running here.
+    pub cancelling: bool,
+}
+
 #[derive(Default)]
 pub struct Runs {
     conversations: Mutex<HashMap<String, Arc<Conversation>>>,
@@ -180,14 +193,15 @@ pub(crate) enum Phase {
 pub(crate) struct TurnHandle {
     pub(crate) turn_id: String,
     pub(crate) phase: Phase,
-    #[expect(dead_code, reason = "the cancel function sends on it")]
     events: UnboundedSender<TurnEvent>,
     task: JoinHandle<()>,
 }
 
 pub(crate) enum TurnEvent {
-    #[expect(dead_code, reason = "the cancel function sends it")]
+    /// The person stopped the turn.
     Cancel,
+    /// The harness ended the turn already: stop it and write nothing more.
+    Stale,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -221,19 +235,35 @@ impl Manager {
         let (go, row_rx) = oneshot::channel();
         {
             let mut slot = lock(&conv.turn);
-            match slot.as_ref() {
+            // The harness starts a turn only once it ended the last one, so a
+            // turn still running here outlived the harness's Stop deadline,
+            // or its turn call timed out: the harness's view wins.
+            let previous = match slot.take() {
+                Some(h) if h.phase == Phase::Running && h.turn_id == turn_id => {
+                    *slot = Some(h);
+                    return Ok(TurnResponse { accepted: true });
+                }
                 Some(h) if h.phase == Phase::Running => {
-                    return Err("a turn is already running for this session".into());
+                    let _ = h.events.send(TurnEvent::Stale);
+                    Some(h.task)
                 }
                 // Its report is stale once the harness starts the next turn.
-                Some(h) => h.task.abort(),
-                None => {}
-            }
-            let (manager, conv) = (self.clone(), conv.clone());
-            let task = tokio::spawn(async move {
-                if let Ok(row) = row_rx.await {
-                    turn::run(manager, conv, entry, req, row, events_rx).await;
+                Some(h) => {
+                    h.task.abort();
+                    Some(h.task)
                 }
+                None => None,
+            };
+            let timings = &self.options.run;
+            let wait = timings.cancel_grace + timings.stop_grace;
+            let (manager, conv, sender) = (self.clone(), conv.clone(), events.clone());
+            let task = tokio::spawn(async move {
+                let Ok(row) = row_rx.await else { return };
+                // The last turn hands its process back as it ends.
+                if let Some(previous) = previous {
+                    let _ = timeout(wait, previous).await;
+                }
+                turn::run(manager, conv, entry, req, row, (sender, events_rx)).await;
             });
             *slot = Some(TurnHandle {
                 turn_id: turn_id.clone(),
@@ -248,7 +278,7 @@ impl Manager {
             let row = SessionRow {
                 session_id: session_id.clone(),
                 agent: key.to_string(),
-                turn_id: Some(turn_id),
+                turn_id: Some(turn_id.clone()),
                 assistant_entry_id: None,
                 question_id: None,
                 report: None,
@@ -262,12 +292,30 @@ impl Manager {
                 Ok(TurnResponse { accepted: true })
             }
             Err(error) => {
-                // Still ours: a running handle is never replaced. Dropping
-                // `go` ends its task.
-                lock(&conv.turn).take();
+                // Dropping `go` ends its task; a newer call may own the slot.
+                let mut slot = lock(&conv.turn);
+                if slot.as_ref().is_some_and(|h| h.turn_id == turn_id) {
+                    *slot = None;
+                }
                 Err(format!("Could not save the conversation's state: {error}"))
             }
         }
+    }
+
+    /// Asks the running turn `turn_id` to stop; the turn reports its end.
+    pub async fn cancel(&self, key: &str, req: CancelRequest) -> CancelResponse {
+        let conv = lock(&self.runs.conversations)
+            .get(&req.session_id)
+            .filter(|c| c.key == key)
+            .cloned();
+        let cancelling = conv.is_some_and(|conv| {
+            lock(&conv.turn).as_ref().is_some_and(|h| {
+                h.phase == Phase::Running
+                    && h.turn_id == req.turn_id
+                    && h.events.send(TurnEvent::Cancel).is_ok()
+            })
+        });
+        CancelResponse { cancelling }
     }
 }
 

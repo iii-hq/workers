@@ -309,23 +309,6 @@ async fn a_missing_command_fails_with_install_text() {
 }
 
 #[tokio::test]
-async fn a_second_turn_while_one_runs_is_refused() {
-    let s = boot(
-        json!({"prompts": [{"then": "stall"}]}),
-        json!({}),
-        fast_run(),
-    )
-    .await;
-    s.turn("s1", "t1", json!({})).await.unwrap();
-    eventually("the first turn prompts", || async {
-        s.methods().contains(&"session/prompt".to_string())
-    })
-    .await;
-    let refused = s.turn("s1", "t2", json!({})).await.unwrap_err();
-    assert!(refused.contains("already running"), "{refused}");
-}
-
-#[tokio::test]
 async fn turn_tolerates_underscore_keys_and_checks_the_harness() {
     let s = boot(says("ok"), json!({}), fast_run()).await;
     let accepted = s.turn("s1", "t1", json!({"_caller_worker_id": "w"})).await;
