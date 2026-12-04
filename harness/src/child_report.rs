@@ -37,12 +37,20 @@ pub fn mode(b: &Binding) -> Option<Mode> {
     })
 }
 
-/// A wake the parent armed on the work itself; a deadline timer is not one.
+/// Wakes on the parent's other work: none of them can carry a child's result.
+const UNRELATED_WAKES: [&str; 3] = [
+    crate::timer::ON_TIMER_FN,
+    "workflow::on-run-completed",
+    "shell::on-job-finished",
+];
+
+/// A wake the parent armed on the child's work; a deadline timer, a workflow
+/// run's end and a shell job's end are not one.
 pub(crate) fn is_own_wake(b: &Binding) -> bool {
     mode(b).is_none()
         && b.source
             .as_ref()
-            .is_some_and(|s| s.function_id != crate::timer::ON_TIMER_FN)
+            .is_some_and(|s| !UNRELATED_WAKES.contains(&s.function_id.as_str()))
 }
 
 /// Failures when the parent already waits, in this turn, on a wake of its own.
@@ -1131,11 +1139,13 @@ pub(crate) mod tests {
             Mode::All,
             "a wake from an earlier turn"
         );
-        assert_eq!(
-            spawn_mode(&[wake(crate::timer::ON_TIMER_FN, 1000)], &parent),
-            Mode::All,
-            "a deadline timer"
-        );
+        for unrelated in UNRELATED_WAKES {
+            assert_eq!(
+                spawn_mode(&[wake(unrelated, 1000)], &parent),
+                Mode::All,
+                "{unrelated} cannot carry a child's result"
+            );
+        }
         for m in [Mode::All, Mode::Failures] {
             assert_eq!(
                 spawn_mode(&[report_binding("cr_a", "p", "c", m)], &parent),

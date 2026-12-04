@@ -302,7 +302,8 @@ any once wake of its own (timers included) that is still armed. An observer adde
 engine restart) catches up from the child's record, and a store error during
 delivery is retried the same way after 1, 2 and 4 s. A cancelled
 child or a stopped parent retires it silently. `report: "failures"` (the parent
-armed its own wake, not a timer, in the same turn) does not park the parent and
+armed its own wake in the same turn; a timer, a workflow run's end and a shell
+job's end do not count) does not park the parent and
 speaks only on `failed` or `max_turns`. A parking report's 6 h deadline has its
 own expiry notice; a failures-only one expires silently. It is listed and disposable like any wake, and agents cannot observe its
 source.
