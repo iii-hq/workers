@@ -55,12 +55,15 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
                 'One of the agent’s own modes. Empty: its default. In a mode that does not ask, such as auto, the agent runs commands on this computer as the worker’s user with no iii approval.',
                 { optional: true },
               ),
-              text('cwd', 'Working folder', 'Absolute path, used when a conversation has no folder.', {
-                optional: true,
-              }),
+              text(
+                'cwd',
+                'Working folder',
+                'Absolute path (`~` is not expanded), used when a conversation has no folder.',
+                { optional: true },
+              ),
               toggle('disabled', 'Disabled', 'Keep the entry and register nothing.', { defaultValue: false }),
             ],
-            'The key is the agent id: lowercase letters, digits and dashes.',
+            'The agent id: starts with a lowercase letter, then lowercase letters, digits and dashes, at most 60 characters. `client` is reserved.',
             { keyLabel: 'Agent id', summaryPaths: [['name'], ['command']] },
           ),
         ],
@@ -70,6 +73,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
         fields: [
           number('idle_timeout_s', 'Idle stop (s)', 'An idle agent process stops after this long.', {
             min: 1,
+            max: 604800,
             optional: true,
             placeholder: '600',
           }),
@@ -79,6 +83,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             'A turn fails when the agent says nothing for this long.',
             {
               min: 1,
+              max: 604800,
               optional: true,
               placeholder: '900',
             },

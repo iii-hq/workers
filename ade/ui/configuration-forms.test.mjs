@@ -180,6 +180,19 @@ test('acp-client says next to mode that the agent runs commands with no iii appr
   assert.match(mode.description, /no iii approval/)
 })
 
+test('acp-client states the checks an agent entry must pass', async () => {
+  const manifest = await loadManifest()
+  const spec = manifest.workerConfigurationSpecs.get('acp-client')
+  const agents = spec.sections[0].fields[0]
+  assert.match(agents.description, /`client` is reserved/)
+  assert.match(agents.description, /at most 60 characters/)
+  assert.match(agents.description, /starts with a lowercase letter/)
+  const field = (path) => agents.fields.find((f) => f.path.join('.') === path)
+  assert.match(field('name').description, /At most 48 characters/)
+  assert.match(field('cwd').description, /`~` is not expanded/)
+  for (const timeout of spec.sections[1].fields) assert.equal(timeout.max, 604800, timeout.path.join('.'))
+})
+
 test('the ide configuration entry (ui_form "ide") renders the shell spec', async () => {
   const entry = await readFile('config-form.tsx', 'utf8')
   assert.match(entry, /host\.configForms\.register\('ide', configurationForm\('shell'\)\)/)
