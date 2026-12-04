@@ -88,6 +88,10 @@ fn deserialize_timeout_ms<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>
 // types up front instead of guessing from the description.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ExecRequest {
+    /// Save host stdout/stderr for shell::recall. Requires output_retention,
+    /// harness >= 1.14 metadata, and policy permission for shell::recall.
+    #[serde(default)]
+    pub retain_output: bool,
     /// Program name (PATH-resolved) or path to an executable, as a string; put
     /// arguments in `args`.
     #[serde(deserialize_with = "deserialize_command")]
@@ -187,6 +191,16 @@ pub struct ExecBgRequest {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ExecResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_ref: Option<crate::exec::output::OutputRef>,
+    /// One-line action hint for the calling model, present only with `output_ref`
+    /// when a stream preview was cut. Never spliced into stdout or stderr;
+    /// retained text previews may end early at a UTF-8 character boundary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_note: Option<String>,
+    /// The command already ran. Do not re-execute it on storage failure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_retention_error: Option<String>,
     pub exit_code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
@@ -197,13 +211,16 @@ pub struct ExecResponse {
 }
 
 // `ExecOutcome` (backend-side) and `ExecResponse` (wire-side) hold the
-// same 7 fields; the conversion is a structural copy. Going through
+// same 7 execution fields; the handler populates retention metadata. Going through
 // `From` instead of an inline manual copy in handlers means a future
 // field added to one but not the other surfaces as a compile error
 // rather than a silent drop.
 impl From<ExecOutcome> for ExecResponse {
     fn from(o: ExecOutcome) -> Self {
         Self {
+            output_ref: None,
+            output_note: None,
+            output_retention_error: None,
             exit_code: o.exit_code,
             stdout: o.stdout,
             stderr: o.stderr,

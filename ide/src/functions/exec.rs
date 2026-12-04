@@ -57,12 +57,37 @@ pub async fn handle(
     // was asked for so a kill can say why it happened (see `timeout_note`).
     let requested = req.timeout_ms;
 
-    let backend = pick_exec_backend(req.target, cfg, iii);
-
-    let mut out = backend
-        .run(&argv, timeout, &overrides)
+    // Reject policy/config errors before spawning a stateful command.
+    let (mut out, retained) = if req.retain_output {
+        if req.target != crate::target::Target::Host {
+            return Err(crate::exec::ExecError::new("S210", "retain_output is host-only").into());
+        }
+        let owner = crate::exec::output::owner()?;
+        crate::exec::output::prepare(&cfg.output_retention).await?;
+        let (out, captured) = crate::exec::host::run_with_capture(
+            &argv,
+            &cfg,
+            timeout,
+            &overrides,
+            Some(cfg.output_retention.max_stream_bytes),
+        )
         .await
-        .map_err(iii_sdk::errors::Error::from)?;
+        .map_err(crate::exec::host::host_exec_error)?;
+        let retained = crate::exec::output::persist(
+            &cfg.output_retention,
+            &owner,
+            captured.expect("capture was requested"),
+        )
+        .await;
+        (out, Some(retained))
+    } else {
+        let backend = pick_exec_backend(req.target, cfg, iii);
+        let out = backend
+            .run(&argv, timeout, &overrides)
+            .await
+            .map_err(iii_sdk::errors::Error::from)?;
+        (out, None)
+    };
 
     if out.timed_out {
         let note = timeout_note(requested, timeout);
@@ -75,7 +100,26 @@ pub async fn handle(
         }
     }
 
-    Ok(ExecResponse::from(out))
+    let mut response = ExecResponse::from(out);
+    match retained {
+        Some(Ok(reference)) => {
+            // Keep recovery instructions separate from preview text. Saved
+            // streams can be incomplete even when persistence succeeds.
+            if response.stdout_truncated || response.stderr_truncated {
+                response.output_note = Some(format!(
+                    "Captured stdout/stderr is retained; check each stream's incomplete flag \
+                     before assuming completeness; do not re-run the command. Read it with \
+                     shell::recall(id=\"{}\", stream: \"stdout\"|\"stderr\", offset_bytes, \
+                     max_bytes) and continue from next_offset_bytes.",
+                    reference.id
+                ));
+            }
+            response.output_ref = Some(reference);
+        }
+        Some(Err(error)) => response.output_retention_error = Some(error.message),
+        None => {}
+    }
+    Ok(response)
 }
 
 /// Why the command was killed, and what to reach for instead.

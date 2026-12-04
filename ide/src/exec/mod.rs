@@ -5,6 +5,7 @@ pub mod backend;
 pub mod confine;
 pub mod error;
 pub mod host;
+pub mod output;
 pub mod policy;
 pub mod sandbox;
 
