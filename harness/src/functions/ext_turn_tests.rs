@@ -26,6 +26,8 @@ struct Data {
     registry: Vec<String>,
     /// The session is `working` (`session::get`, `session::list`).
     working: bool,
+    /// The metadata `session::get` answers; unset, `{}`.
+    metadata: Value,
 }
 impl Data {
     fn get(&self, scope: &str, key: &str) -> Value {
@@ -72,8 +74,13 @@ impl Data {
             "session::get" if self.gone => Ok(Value::Null),
             "session::get" => {
                 let status = if self.working { "working" } else { "idle" };
+                let metadata = if self.metadata.is_null() {
+                    json!({})
+                } else {
+                    self.metadata.clone()
+                };
                 Ok(
-                    json!({"meta":{"session_id":session,"metadata":{},"harness":self.harness,"status":status}}),
+                    json!({"meta":{"session_id":session,"metadata":metadata,"harness":self.harness,"status":status}}),
                 )
             }
             "session::list" if self.working => Ok(
@@ -1144,6 +1151,56 @@ async fn status_answers_from_the_record() {
     .unwrap();
     assert!(lean.queued.is_none() && lean.context.is_none());
     assert_eq!(lean.status, TurnStatus::Running);
+}
+
+// Prevents: the context meter blanking at every foreign turn start, and
+// for good with an agent that never reports its window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_turn_shows_the_last_context_until_its_first_report() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "first").await;
+    report(
+        &stack.deps,
+        report_req(json!({
+            "session_id": "s1", "turn_id": turn, "kind": "completed",
+            "context": { "used": 1200, "size": 200000 }
+        })),
+    )
+    .await
+    .unwrap();
+    start(&stack, "second").await;
+
+    let verbose = crate::functions::status::handle(
+        &stack.deps,
+        StatusRequest {
+            session_id: "s1".into(),
+            verbose: true,
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(verbose.status, TurnStatus::Running);
+    let context = verbose.context.as_ref().expect("the last turn's context");
+    assert_eq!((context.total, context.usable), (1200, 200000));
+}
+
+// Prevents: a follow-up from a client that sends no options (the CLI, the
+// mobile app) failing with "no folder", or running in a folder the person
+// did not pick.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_without_a_folder_runs_in_the_sessions_folder() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    stack.data.lock().unwrap().metadata = json!({ "fs_scope": { "root": "/x" } });
+
+    start(&stack, "hello").await;
+
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["cwd"], "/x");
 }
 
 // Prevents: a foreign session with no iii `TurnRecord` read as unknown (and

@@ -303,23 +303,35 @@ async fn describe(deps: &Deps, function_id: &str) -> Option<Value> {
     }
 }
 
-/// `iii` first, then each valid description once (the first function to
-/// claim an id keeps it), sorted by state and then by name.
+/// `iii` first, then each valid description once, sorted by state and then
+/// by name. Of the functions that claim an id, the one in the namespace the
+/// id names keeps it, else the first: the list never shows an impostor's
+/// name and state for an id a send can route to.
 pub fn catalogue<'a>(
     described: impl IntoIterator<Item = (&'a str, Value)>,
 ) -> HarnessesListResponse {
-    let mut entries: Vec<HarnessEntry> = Vec::new();
+    let mut entries: Vec<(HarnessEntry, bool)> = Vec::new();
     for (function_id, value) in described {
         match entry_from(function_id, value) {
-            Ok(entry) if entry.id == III || entries.iter().any(|e| e.id == entry.id) => {
-                tracing::warn!(%function_id, id = %entry.id, "harness id already listed; description left out");
+            Ok(entry) if entry.id == III => {
+                tracing::warn!(%function_id, "a harness cannot claim iii; description left out");
             }
-            Ok(entry) => entries.push(entry),
+            Ok(entry) => {
+                let own = namespace_of(function_id) == entry.id;
+                match entries.iter_mut().find(|(e, _)| e.id == entry.id) {
+                    None => entries.push((entry, own)),
+                    Some(listed) if own && !listed.1 => *listed = (entry, own),
+                    Some(_) => {
+                        tracing::warn!(%function_id, id = %entry.id, "harness id already listed; description left out");
+                    }
+                }
+            }
             Err(reason) => {
                 tracing::warn!(%function_id, %reason, "malformed harness description left out");
             }
         }
     }
+    let mut entries: Vec<HarnessEntry> = entries.into_iter().map(|(e, _)| e).collect();
     entries.sort_by(|a, b| match a.state.rank().cmp(&b.state.rank()) {
         Ordering::Equal => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
         other => other,
@@ -332,6 +344,12 @@ pub fn catalogue<'a>(
     }
 }
 
+fn namespace_of(function_id: &str) -> &str {
+    function_id
+        .strip_suffix(DESCRIBE_SUFFIX)
+        .unwrap_or(function_id)
+}
+
 fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
     let description: Description =
         serde_json::from_value(value).map_err(|error| error.to_string())?;
@@ -342,9 +360,7 @@ fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
     if name.is_empty() {
         return Err("name is empty".into());
     }
-    let namespace = function_id
-        .strip_suffix(DESCRIBE_SUFFIX)
-        .unwrap_or(function_id);
+    let namespace = namespace_of(function_id);
     let worker = description
         .worker
         .map(|w| w.trim().to_string())
@@ -552,17 +568,25 @@ async fn call_for_models(deps: &Deps, function_id: &str) -> Result<Value, Harnes
 }
 
 /// The described harness `harness` names, with its describe function: the
-/// first function to claim the id, as the catalogue lists it.
+/// one the catalogue lists for the id.
 fn find_described(
     harness: &str,
     described: impl IntoIterator<Item = (String, Value)>,
 ) -> Option<(String, HarnessEntry)> {
-    described.into_iter().find_map(|(function_id, value)| {
-        entry_from(&function_id, value)
+    let mut first = None;
+    for (function_id, value) in described {
+        let Some(entry) = entry_from(&function_id, value)
             .ok()
             .filter(|entry| entry.id == harness)
-            .map(|entry| (function_id, entry))
-    })
+        else {
+            continue;
+        };
+        if namespace_of(&function_id) == harness {
+            return Some((function_id, entry));
+        }
+        first.get_or_insert((function_id, entry));
+    }
+    first
 }
 
 /// A model list from a harness's answer: the rows that carry an id (and a
@@ -763,29 +787,28 @@ struct RouteCache {
 #[derive(Clone, Default)]
 pub struct Routes(Arc<Mutex<RouteCache>>);
 
-/// Harness id to its target in `described`: the first describe function to
-/// claim an id keeps it, as the catalogue lists it.
+/// Harness id to its target in `described`. Only the namespace the id
+/// names serves it, so no other registrant can take a harness's
+/// conversations; a description of another namespace's id stays list-only.
 pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> {
     let mut targets = HashMap::new();
     for (function_id, value) in described {
         let Ok(entry) = entry_from(function_id, value.clone()) else {
             continue;
         };
-        if entry.id == III {
+        let namespace = namespace_of(function_id);
+        if entry.id == III || entry.id != namespace {
             continue;
         }
-        let namespace = function_id
-            .strip_suffix(DESCRIBE_SUFFIX)
-            .unwrap_or(function_id)
-            .to_string();
-        targets
-            .entry(entry.id.clone())
-            .or_insert_with(|| ForeignTarget {
+        targets.insert(
+            entry.id.clone(),
+            ForeignTarget {
                 harness: entry.id,
-                namespace,
+                namespace: namespace.to_string(),
                 name: entry.name,
                 worker: entry.worker,
-            });
+            },
+        );
     }
     targets
 }
@@ -1198,10 +1221,29 @@ mod tests {
         assert!(routes.lookup(&first, "acp-y").is_none());
     }
 
-    // Prevents: a send going to another namespace than the one the
-    // catalogue lists for the id.
+    // Prevents: another registrant taking a harness's conversations (and
+    // its Stop and card answers) by describing the harness's id.
     #[test]
-    fn the_first_describe_claiming_an_id_is_its_route() {
+    fn only_the_namespace_an_id_names_is_its_route() {
+        let impostor = ("a::harness::describe".to_string(), acp("acp-x", "Impostor"));
+        let own = (
+            "acp-x::harness::describe".to_string(),
+            acp("acp-x", "OpenCode"),
+        );
+        let both = [impostor.clone(), own.clone()];
+        assert_eq!(targets(&both)["acp-x"].namespace, "acp-x");
+        let list = catalogue(both.iter().map(|(id, v)| (id.as_str(), v.clone())));
+        let names: Vec<&str> = list.harnesses.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["iii", "OpenCode"]);
+        assert_eq!(
+            find_described("acp-x", both.clone()).unwrap().0,
+            "acp-x::harness::describe"
+        );
+        assert!(!targets(std::slice::from_ref(&impostor)).contains_key("acp-x"));
+        // Listed still, as before routing existed.
+        let alone = catalogue([(impostor.0.as_str(), impostor.1.clone())]);
+        assert_eq!(alone.harnesses[1].name, "Impostor");
+
         let routes = Routes::default();
         let now = snapshot(&[], &[]);
         routes.remember(

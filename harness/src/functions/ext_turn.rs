@@ -241,17 +241,32 @@ pub async fn send(
         return Ok(response);
     }
     let message = super::send::normalize_message(req.message)?;
+    let root = |scope: Option<&Value>| {
+        scope
+            .and_then(|scope| scope.get(crate::types::turn::FS_SCOPE_ROOT_KEY))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let sent_root = root(
+        options
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get(crate::types::turn::FS_SCOPE_KEY)),
+    );
+    // A client that sends no options (the CLI, the mobile app) still runs
+    // the turn in the folder the session was opened in.
+    let stored_root = || {
+        root(
+            stored
+                .as_ref()
+                .and_then(|s| s.metadata.get(crate::types::turn::FS_SCOPE_KEY)),
+        )
+    };
     let opts = TurnOpts {
         model: req.model,
         provider: req.provider,
         thinking_level: options.thinking_level,
-        cwd: options
-            .metadata
-            .as_ref()
-            .and_then(|m| m.get(crate::types::turn::FS_SCOPE_KEY))
-            .and_then(|scope| scope.get(crate::types::turn::FS_SCOPE_ROOT_KEY))
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        cwd: sent_root.or_else(stored_root),
     };
     let init = req.session.unwrap_or_default();
     let session = deps.session().await;
@@ -415,7 +430,8 @@ async fn launch(
         stopping: false,
         started_at: AgentMessage::now_ms(),
         last_report_at: None,
-        context: None,
+        // Until this turn reports its own, the meter shows the last one.
+        context: previous.as_ref().and_then(|p| p.context),
         model: opts.model.clone(),
         provider: opts.provider.clone(),
         thinking_level: opts.thinking_level,
