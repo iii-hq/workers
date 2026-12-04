@@ -2514,6 +2514,7 @@ async fn finish_step(
                     call_args,
                 ))
                 .await;
+                let extended = data.details["extended"].as_bool() == Some(true);
                 // A refusal is deterministic: let the breaker answer a third
                 // identical call without asking the directory again.
                 if let Some(key) = &failure_key {
@@ -2532,6 +2533,11 @@ async fn finish_step(
                     crate::reconcile::contract_in_context(&record, &namespace, &call.function_id),
                 )
                 .await;
+                // Store the extended prompt before the result says it is
+                // there: a failed save leaves no result claiming it.
+                if extended {
+                    crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                }
                 append_function_result(
                     &session,
                     &record,

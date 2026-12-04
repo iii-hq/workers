@@ -877,6 +877,7 @@ async fn seed_child(
                 &child_session_id,
             ),
             skills_explicit: requested_skills.is_some(),
+            inherits_prompt: false,
             budget_ledger: None,
         },
     )

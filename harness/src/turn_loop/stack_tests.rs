@@ -3329,7 +3329,22 @@ async fn extend_twice(
             .unwrap()
             .unwrap()
     };
+    run_as_workflow(&deps, read(deps.clone()).await).await;
+    let first = Box::pin(step_one(deps.clone())).await;
     let mut record = read(deps.clone()).await;
+    record.calls.clear();
+    crate::state::put_turn(&deps.iii, &record, timeout)
+        .await
+        .unwrap();
+    let payload =
+        serde_json::from_value(json!({"session_id": "s", "turn_id": "t1", "step": 2})).unwrap();
+    let second = Box::pin(run_step(&deps, payload)).await;
+    (first, second, read(deps).await)
+}
+
+/// Stores `record` as a turn that runs as `workflow`, preloads `shell::exec`
+/// and denies `denied::fn`.
+async fn run_as_workflow(deps: &Deps, mut record: TurnRecord) {
     record.options.agent = Some(crate::types::turn::AgentIdentity {
         id: "workflow".into(),
         name: None,
@@ -3347,19 +3362,50 @@ async fn extend_twice(
         deny: vec!["denied::fn".into()],
         expose: ExposeMode::AgentCall,
     });
+    let timeout = deps.cfg().await.session_timeout_ms;
     crate::state::put_turn(&deps.iii, &record, timeout)
         .await
         .unwrap();
-    let first = Box::pin(step_one(deps.clone())).await;
-    let mut record = read(deps.clone()).await;
-    record.calls.clear();
-    crate::state::put_turn(&deps.iii, &record, timeout)
-        .await
-        .unwrap();
-    let payload =
-        serde_json::from_value(json!({"session_id": "s", "turn_id": "t1", "step": 2})).unwrap();
-    let second = Box::pin(run_step(&deps, payload)).await;
-    (first, second, read(deps).await)
+}
+
+/// A save of the extended prompt that fails fails the step before any result
+/// tells the model the profile is in its prompt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_save_of_an_extension_leaves_no_successful_result() {
+    let (outcome, calls, stored) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        Some(extend_reply()),
+        extend_engine(),
+        |function, data| {
+            function == "state::set"
+                && data["scope"] == "harness_turn"
+                && data["value"]["options"]["agent_extensions"]
+                    .as_array()
+                    .is_some_and(|ids| !ids.is_empty())
+        },
+        |deps: Deps| async move {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            let record = crate::state::get_turn(&deps.iii, "s", timeout)
+                .await
+                .unwrap()
+                .unwrap();
+            run_as_workflow(&deps, record).await;
+            Box::pin(step_one(deps)).await
+        },
+    )
+    .await;
+    assert!(outcome.is_err(), "{outcome:?}");
+    // The step got as far as resolving the profile, so the refused save is
+    // what failed it.
+    assert!(
+        calls
+            .iter()
+            .any(|(function, _)| function == "directory::agents::get"),
+        "{calls:?}"
+    );
+    assert!(extend_results(&calls).is_empty(), "{calls:?}");
+    assert!(stored["options"]["agent_extensions"].is_null(), "{stored}");
 }
 
 /// The profile's text joins the frozen prompt after a blank line, durably,

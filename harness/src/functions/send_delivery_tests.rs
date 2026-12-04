@@ -989,6 +989,104 @@ async fn a_send_into_a_failed_session_continues_it_with_the_same_identity() {
     );
 }
 
+/// A send that inherited the prompt seeds over a turn that extended itself
+/// and ended after the send read it: the new turn takes the identity that
+/// turn left, extension included. A send that named its prompt, or a spawn,
+/// keeps the options it brought.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
+    let stack = Stack::new().await;
+    let cfg = stack.deps.cfg().await;
+    let mut ended = crate::types::turn::tests::record();
+    ended.session_id = "ext".into();
+    ended.status = TurnStatus::Completed;
+    ended.options.agent = Some(crate::types::turn::AgentIdentity {
+        id: "workflow".into(),
+        name: None,
+        icon: None,
+        color: None,
+        functions_policy: None,
+    });
+    ended.options.system_prompt = Some("Core.\n\n# Run protocol".into());
+    ended.options.preloaded_contracts = Some(BTreeMap::from([(
+        "ext::fn".into(),
+        Some("sha256:e".into()),
+    )]));
+    ended.options.agent_extensions = vec!["workflow-run".into()];
+    ended.options.seeded_contracts = Some("<preloaded_functions>run</preloaded_functions>".into());
+    // What the send copied at its start, before the turn extended itself.
+    let mut stale = ended.options.clone();
+    stale.system_prompt = Some("Core.".into());
+    stale.preloaded_contracts = None;
+    stale.seeded_contracts = None;
+    stale.agent_extensions.clear();
+    let message = normalize_message(MessageInput::Text("next".into())).unwrap();
+    for inherits_prompt in [true, false] {
+        crate::state::put_turn(&stack.deps.iii, &ended, 1000)
+            .await
+            .unwrap();
+        let d = Delivery {
+            channel: DeliveryChannel::Direct,
+            continuation_entry_id: None,
+            message: &message,
+            entry_id: None,
+            origin: None,
+            lineage: &TurnLineage::default(),
+            caller_holds_session_lock: false,
+            skills_explicit: false,
+            inherits_prompt,
+            budget_ledger: None,
+        };
+        seed_or_merge(&stack.deps, &cfg, "ext", stale.clone(), &d)
+            .await
+            .unwrap();
+        let seeded = crate::state::get_turn(&stack.deps.iii, "ext", 1000)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(seeded.turn_id, ended.turn_id);
+        let want = if inherits_prompt {
+            &ended.options
+        } else {
+            &stale
+        };
+        assert_eq!(seeded.options.system_prompt, want.system_prompt);
+        assert_eq!(seeded.options.preloaded_contracts, want.preloaded_contracts);
+        assert_eq!(seeded.options.seeded_contracts, want.seeded_contracts);
+        assert_eq!(seeded.options.agent_extensions, want.agent_extensions);
+    }
+
+    // A record that now runs as another agent is not this send's identity:
+    // the send keeps what it read, with the function ceiling clamped to it.
+    let mut other = stale.clone();
+    other.agent.as_mut().unwrap().id = "tech-leader".into();
+    crate::state::put_turn(&stack.deps.iii, &ended, 1000)
+        .await
+        .unwrap();
+    let d = Delivery {
+        channel: DeliveryChannel::Direct,
+        continuation_entry_id: None,
+        message: &message,
+        entry_id: None,
+        origin: None,
+        lineage: &TurnLineage::default(),
+        caller_holds_session_lock: false,
+        skills_explicit: false,
+        inherits_prompt: true,
+        budget_ledger: None,
+    };
+    seed_or_merge(&stack.deps, &cfg, "ext", other.clone(), &d)
+        .await
+        .unwrap();
+    let seeded = crate::state::get_turn(&stack.deps.iii, "ext", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(seeded.options.agent, other.agent);
+    assert_eq!(seeded.options.system_prompt, other.system_prompt);
+    assert!(seeded.options.agent_extensions.is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn existing_only_send_never_ensures_a_session() {
     let stack = Stack::new().await;
@@ -2017,6 +2115,7 @@ async fn deliver_on_ledger(
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
+            inherits_prompt: false,
             budget_ledger: Some(id),
         },
     )

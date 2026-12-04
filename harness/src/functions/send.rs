@@ -933,6 +933,7 @@ async fn start_with_delivery_lock(
                     .options
                     .as_ref()
                     .is_some_and(|options| options.skills.is_some()),
+                inherits_prompt,
                 budget_ledger: req
                     .options
                     .as_ref()
@@ -1047,6 +1048,7 @@ pub async fn inject(
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
+            inherits_prompt: true,
             budget_ledger: None,
         },
     )
@@ -1424,6 +1426,9 @@ pub(crate) struct Delivery<'a> {
     pub lineage: &'a TurnLineage,
     pub caller_holds_session_lock: bool,
     pub skills_explicit: bool,
+    /// The options carry the prior turn's prompt identity (the send named no
+    /// prompt field): a seed re-takes it from the record it seeds over.
+    pub inherits_prompt: bool,
     /// The run ledger id the send named (`options.budget_ledger`): checked
     /// against the session's turn before the message lands.
     pub budget_ledger: Option<&'a str>,
@@ -2020,8 +2025,14 @@ fn prompt_fields_omitted(opts: Option<&SendOptions>) -> bool {
 /// with the prompt: inherited together, shed together (an explicit prompt
 /// field also drops the identity).
 fn inherit_prior_system_prompt(options: &mut TurnOptions, prev: &TurnOptions) {
-    options.system_prompt = prev.system_prompt.clone();
+    inherit_prior_identity(options, prev);
     options.skills_prompt = prev.skills_prompt.clone();
+}
+
+/// [`inherit_prior_system_prompt`] without `skills_prompt`, which a seed over
+/// a finished turn leaves to its skill rebase.
+fn inherit_prior_identity(options: &mut TurnOptions, prev: &TurnOptions) {
+    options.system_prompt = prev.system_prompt.clone();
     options.agent = prev.agent.clone();
     options.preloaded_contracts = prev.preloaded_contracts.clone();
     options.seeded_contracts = prev.seeded_contracts.clone();
@@ -2204,9 +2215,7 @@ async fn seed_or_merge(
                 }
                 recheck => {
                     let previous = latest_seed_record(&rec, recheck.as_ref());
-                    if !skills_explicit {
-                        rebase_terminal_skill_options(&mut options, Some(previous), false)?;
-                    }
+                    rebase_seed_options(&mut options, Some(previous), d)?;
                     seed_new(
                         deps,
                         cfg,
@@ -2221,9 +2230,7 @@ async fn seed_or_merge(
             }
         }
         previous => {
-            if !skills_explicit {
-                rebase_terminal_skill_options(&mut options, previous.as_ref(), false)?;
-            }
+            rebase_seed_options(&mut options, previous.as_ref(), d)?;
             seed_new(
                 deps,
                 cfg,
@@ -2236,6 +2243,28 @@ async fn seed_or_merge(
             .await
         }
     }
+}
+
+/// A seed takes what the record it seeds over holds now, not what the send
+/// read at its start: the skill state and, for a send that inherited it, the
+/// prompt identity, which that turn may have extended in between.
+fn rebase_seed_options(
+    options: &mut TurnOptions,
+    previous: Option<&TurnRecord>,
+    d: &Delivery<'_>,
+) -> Result<(), HarnessError> {
+    // Only while that record runs as the agent the send inherited: the
+    // send's function ceiling was clamped to that agent at its start.
+    if d.inherits_prompt
+        && let Some(previous) = previous
+        && previous.options.agent == options.agent
+    {
+        inherit_prior_identity(options, &previous.options);
+    }
+    if !d.skills_explicit {
+        rebase_terminal_skill_options(options, previous, false)?;
+    }
+    Ok(())
 }
 
 fn rebase_terminal_skill_options(
