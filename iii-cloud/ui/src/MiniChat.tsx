@@ -410,7 +410,10 @@ function Idle({ host, status: s, open, setOpen, focus }: Shared) {
       const from = deploy ? s : await withCheck(host, s, actions)
       if (
         from &&
-        (await handOff(host, from, deploy ? 'deploy_fix' : 'ready', deploy, undefined, text.trim(), { auto: true }))
+        (await handOff(host, from, deploy ? 'deploy_fix' : 'ready', deploy, undefined, text.trim(), {
+          auto: true,
+          own: true,
+        }))
       )
         setText('')
     } finally {

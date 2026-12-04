@@ -98,6 +98,14 @@
         "default": null,
         "description": "Required for `auto` (`MODE_REQUIRED`): the person's choice on the page. `test` (see the deploy work, placeholders allowed in a non-production environment) or `production` (get it production-ready)."
       },
+      "own_words": {
+        "default": null,
+        "description": "`text` is the person's own words (the mini chat), not the page's request: the agent does what they ask, and the worker sends no \"continue\" and runs no check of its own when a turn ends.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "problem_ids": {
         "default": null,
         "description": "The items to fix: `Problem.id`s, and `\"local_run\"` for the check's failed local run. Absent or empty: all of them.",

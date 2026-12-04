@@ -495,6 +495,11 @@ pub struct HandoffRequest {
     /// (get it production-ready).
     #[serde(default)]
     pub mode: Option<AutoMode>,
+    /// `text` is the person's own words (the mini chat), not the page's request: the agent does
+    /// what they ask, and the worker sends no "continue" and runs no check of its own when a
+    /// turn ends.
+    #[serde(default)]
+    pub own_words: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -858,6 +863,13 @@ pub struct Handoff {
     /// (told without a send: the agent was working, the cap was reached, a wake was armed).
     #[serde(default)]
     pub person_check_sent: Option<String>,
+    /// The person's own words lead it (the mini chat, or the page's message rewritten before
+    /// it was sent): no "continue" and no check of the worker's own when a turn ends.
+    #[serde(default)]
+    pub own_words: bool,
+    /// The text the page gave, to tell whether the person rewrote it before sending.
+    #[serde(default)]
+    pub page_text: Option<String>,
 }
 
 impl Handoff {

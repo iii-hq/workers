@@ -82,7 +82,8 @@ describe('the mini chat on a place that is not the Check', () => {
     await click(btn('Start the agent'))
     await settle()
     const made = h.calls.find((c) => c.id === 'iii-cloud::handoff')
-    expect(made?.payload).toMatchObject({ kind: 'ready' })
+    // The person's own words: the agent does what they ask, and the worker does not push it on to the check.
+    expect(made?.payload).toMatchObject({ kind: 'ready', own_words: true })
     expect(String(made?.payload?.text)).toContain('Fix the compose file and tell me what you changed')
     // The page sends it itself: the person already wrote it.
     expect(made?.payload).not.toHaveProperty('draft')
