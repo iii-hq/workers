@@ -314,16 +314,10 @@ impl Engine for IIIEngine {
                 format!("OBSERVER_NOT_FOUND: no observer `{observer_id}` of a code-runner function")
             })?;
             // The observer's creator chose its target; the guest chooses
-            // what it receives. An operator-only target, and a send to a
-            // conversation in another harness, stay out of reach here as they
-            // do for a direct call.
-            crate::agent_dispatch::validate_guest_call(
-                &iii,
-                observer.target(),
-                &payload,
-                timeout_ms,
-            )
-            .await?;
+            // what it receives. An operator-only target stays out of reach
+            // here as it does for a direct call, and so does any
+            // `harness::send` target, whose namespace is not disclosed.
+            crate::agent_dispatch::validate_observer_call(observer.target())?;
             let action = action.map(|raw| parse_call_action(&raw)).transpose()?;
             let mut request = CallRequest::observer(&observer, payload)
                 .timeout(Duration::from_millis(timeout_ms));

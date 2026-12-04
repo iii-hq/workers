@@ -2,7 +2,7 @@
 //! must happen before a guest's request can cross the worker boundary.
 //! A guest's `harness::send` also reads the target session's harness, which
 //! `guest_send_check` takes as a reader the tests answer.
-use code_runner::agent_dispatch::guest_send_check;
+use code_runner::agent_dispatch::{guest_send_check, validate_observer_call};
 use code_runner::{node_bus::IIIEngine, python_bus::IIIBridge};
 use iii_node_core::engine::Engine;
 use iii_python_core::runner::GuestBridge;
@@ -284,4 +284,16 @@ async fn a_guest_observer_cannot_target_harness_send() {
     .expect("refused before the engine")
     .expect_err("refused");
     assert!(error.contains("harness::send"), "{error}");
+}
+
+/// A call through an observer another worker created with a `harness::send`
+/// target is refused with no session read: that target runs in a namespace
+/// this worker cannot see.
+#[test]
+fn a_call_through_an_observer_targeting_harness_send_is_refused() {
+    let error = validate_observer_call("harness::send").expect_err("refused");
+    assert!(error.contains("harness::send"), "{error}");
+    let error = validate_observer_call("state::claim-namespace").expect_err("refused");
+    assert!(error.contains("operator-only"), "{error}");
+    validate_observer_call("app::react").expect("an ordinary target is allowed");
 }

@@ -58,6 +58,14 @@ fn validate_function(function_id: &str) -> Result<(), String> {
 /// it with every call the guest's source makes.
 pub(crate) fn validate_observe(source: &str, target: &str) -> Result<(), String> {
     validate_function(source)?;
+    validate_observer_call(target)
+}
+
+/// Vet a guest's call through an observer, by the target its creator chose.
+/// A `harness::send` target is refused with no send check: the engine runs it
+/// in the namespace the observer's creator chose and does not disclose, so a
+/// `session::get` from here could read the wrong store.
+pub fn validate_observer_call(target: &str) -> Result<(), String> {
     validate_function(target)?;
     // A target receives what its source captured, which a guest that owns the
     // source chooses and this worker never sees: no send check could run.
