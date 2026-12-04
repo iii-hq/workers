@@ -36,8 +36,11 @@ struct State {
     /// `state::*`, keyed by (scope, key).
     store: BTreeMap<(String, String), Value>,
     answers: HashMap<String, Value>,
+    answer_fns: HashMap<String, AnswerFn>,
     calls: Vec<(String, Value)>,
 }
+
+type AnswerFn = Arc<dyn Fn(&Value) -> Result<Value, String> + Send + Sync>;
 
 /// An in-memory `Host`, copied without the secrets from
 /// `mcp-client/tests/support/mod.rs`. Like the SDK, it panics when a live id
@@ -100,6 +103,58 @@ impl FakeHost {
         self.state().answers.insert(function_id.into(), value);
     }
 
+    /// What `Host::call` of `function_id` answers from now on, computed from
+    /// the payload; it wins over `answer`.
+    pub fn answer_with(
+        &self,
+        function_id: &str,
+        f: impl Fn(&Value) -> Result<Value, String> + Send + Sync + 'static,
+    ) {
+        self.state()
+            .answer_fns
+            .insert(function_id.into(), Arc::new(f));
+    }
+
+    /// The session's entries as `{id, message|custom}`, replayed from the
+    /// `session::append` and `session::update-message` calls so far.
+    pub fn transcript(&self, session_id: &str) -> Vec<Value> {
+        let mut entries: Vec<Value> = Vec::new();
+        for (function_id, payload) in self.calls() {
+            if payload["session_id"] != session_id {
+                continue;
+            }
+            let id = &payload["entry_id"];
+            match function_id.as_str() {
+                // Idempotent on `entry_id`, so a retried append lands once.
+                "session::append" if !entries.iter().any(|e| e["id"] == *id) => {
+                    let mut entry = json!({"id": id});
+                    for kind in ["message", "custom"] {
+                        if let Some(value) = payload.get(kind) {
+                            entry[kind] = value.clone();
+                        }
+                    }
+                    entries.push(entry);
+                }
+                "session::update-message" => {
+                    let Some(message) = entries
+                        .iter_mut()
+                        .find(|e| e["id"] == *id)
+                        .and_then(|e| e.get_mut("message"))
+                    else {
+                        continue;
+                    };
+                    message["content"] = payload["content"].clone();
+                    if let Some(reason) = payload.get("stop_reason") {
+                        message["stop_reason"] = reason.clone();
+                        message.as_object_mut().unwrap().remove("streaming");
+                    }
+                }
+                _ => {}
+            }
+        }
+        entries
+    }
+
     /// Every `Host::call` so far, in order.
     pub fn calls(&self) -> Vec<(String, Value)> {
         self.state().calls.clone()
@@ -140,6 +195,10 @@ impl Host for FakeHost {
     ) -> Result<Value, String> {
         let mut s = self.state();
         s.calls.push((function_id.into(), payload.clone()));
+        if let Some(f) = s.answer_fns.get(function_id).cloned() {
+            drop(s);
+            return f(&payload);
+        }
         let scope = payload["scope"].as_str().unwrap_or_default().to_string();
         let key = payload["key"].as_str().unwrap_or_default().to_string();
         let at = (scope.clone(), key);
