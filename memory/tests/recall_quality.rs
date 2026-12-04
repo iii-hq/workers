@@ -1066,19 +1066,22 @@ async fn injection_gate(vectors_file: &str, baseline_file: &str) {
             stale_alone, 0,
             "{mode}: a stale line injected without the current one\n{report}"
         );
-        // A superseded English line beside its update. Recall's word rules
-        // are English only, so the Portuguese ones (`lang:pt`) are a tracked
-        // non-goal: counted in the snapshot, never asserted.
-        let stale_en: Vec<&str> = rows
+        // A superseded line beside its update, in either language. Only
+        // `q-upd-manager` stays: its update names the value it left before
+        // the verb ("o Ricardo Teixeira deixou de ser seu gestor"), which the
+        // change rule reads in neither language; consolidation retires it.
+        let stale_beside: Vec<&str> = rows
             .iter()
-            .filter(|(m, s)| {
-                m.slices[1] == "lang:en" && s.as_ref().is_some_and(|s| s.stale && s.current)
-            })
+            .filter(|(_, s)| s.as_ref().is_some_and(|s| s.stale && s.current))
             .map(|(m, _)| m.id)
             .collect();
-        assert!(
-            stale_en.is_empty(),
-            "{mode}: a stale English line injected beside its update: {stale_en:?}\n{report}"
+        let known_stale: &[&str] = match mode {
+            "hybrid-consolidated" => &[],
+            _ => &["q-upd-manager"],
+        };
+        assert_eq!(
+            stale_beside, known_stale,
+            "{mode}: a stale line injected beside its update\n{report}"
         );
         // A needed line recall ranks but the hook drops: only the three
         // paraphrases that share no word with their question, reached through

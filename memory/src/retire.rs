@@ -130,6 +130,12 @@ mod tests {
             },
             // It may hide "The nightly backup runs at 02:00.": retired, 02:00 is told again.
             line("change", change, 40, now),
+            line(
+                "change-pt",
+                "O KAN-158 mudou o backup noturno para 04:00.",
+                40,
+                now,
+            ),
         ] {
             bank.commit(m).await.unwrap();
         }
@@ -140,7 +146,14 @@ mod tests {
             old.invalid_at.is_some(),
             "tombstoned, still readable: {old:?}"
         );
-        for id in ["pinned", "recent", "fact", "transient", "change"] {
+        for id in [
+            "pinned",
+            "recent",
+            "fact",
+            "transient",
+            "change",
+            "change-pt",
+        ] {
             assert!(bank.get(id).await.unwrap().is_live(), "{id} stays");
         }
         // Nothing left to retire: the next sweep writes nothing.

@@ -152,13 +152,21 @@ pub fn ticket_keys(text: &str) -> Vec<String> {
         .collect()
 }
 
+static PR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:pr|pull request)\s*#?\d+\b|#\d{2,5}\b").unwrap());
+
+/// The pull requests a text names (`PR 12`, `#1895`), by number.
+pub fn pull_requests(text: &str) -> Vec<String> {
+    PR.find_iter(text)
+        .map(|m| m.as_str().chars().filter(char::is_ascii_digit).collect())
+        .collect()
+}
+
 /// Whether a text names a work item, whose state ends with the work: a ticket
 /// key ([`ticket_keys`]), a pull request (`PR 12`, `#1895`) or a commit hash.
 // shortcut: `#` takes 2-5 digits so colours pass; a 3-digit colour ("#333")
 // reads as a pull request.
 pub fn names_work_item(text: &str) -> bool {
-    static PR: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b(?:pr|pull request)\s*#?\d+\b|#\d{2,5}\b").unwrap());
     static HASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[0-9a-f]{7,40}\b").unwrap());
     let bytes = text.as_bytes();
     !ticket_keys(text).is_empty()
