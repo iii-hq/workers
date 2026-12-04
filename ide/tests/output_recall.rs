@@ -1,0 +1,841 @@
+//! Host execution + retained output recovery regression coverage.
+#![cfg(unix)]
+use base64::{Engine, engine::general_purpose::STANDARD};
+use ide::config::ShellConfig;
+use ide::exec::output::{self, OutputRetentionConfig, RecallRequest};
+use ide::functions::{exec, types::ExecRequest};
+use iii_sdk::{IIIClient, InvocationCtx};
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+fn context(session: &str) -> InvocationCtx {
+    InvocationCtx {
+        function_id: "shell::exec".into(),
+        invocation_id: "test".into(),
+        caller: None,
+        activation: None,
+        observe_depth: 0,
+        metadata: Some(json!({"__harness_session": session})),
+        traceparent: None,
+        baggage: None,
+    }
+}
+fn config(dir: &tempfile::TempDir) -> ShellConfig {
+    ShellConfig {
+        max_output_bytes: 4,
+        output_retention: OutputRetentionConfig {
+            enabled: true,
+            data_dir: dir.path().join("output").to_string_lossy().into_owned(),
+            max_stream_bytes: 4096,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+async fn execute(
+    cfg: &ShellConfig,
+    session: &str,
+    script: &str,
+) -> ide::functions::types::ExecResponse {
+    let req: ExecRequest =
+        serde_json::from_value(json!({"command":"sh","args":["-c",script],"retain_output":true}))
+            .unwrap();
+    iii_sdk::scope(
+        Some(context(session)),
+        exec::handle(Arc::new(cfg.clone()), IIIClient::new("ws://unused:0"), req),
+    )
+    .await
+    .unwrap()
+}
+async fn recall(
+    cfg: &ShellConfig,
+    session: &str,
+    request: Value,
+) -> Result<output::RecallResponse, ide::exec::ExecError> {
+    let req: RecallRequest = serde_json::from_value(request).unwrap();
+    iii_sdk::scope(
+        Some(context(session)),
+        output::recall(&cfg.output_retention, req),
+    )
+    .await
+}
+#[tokio::test]
+async fn one_execution_recovers_both_streams_after_preview_truncation() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(&dir);
+    let counter = dir.path().join("count");
+    let script = format!(
+        "printf x >> '{}'; printf 'first\\nmiddle\\nlast\\n'; printf 'error-detail' >&2; exit 7",
+        counter.display()
+    );
+    let response = execute(&cfg, "session-a", &script).await;
+    assert_eq!(response.exit_code, Some(7));
+    assert!(response.stdout_truncated && response.stderr_truncated);
+    assert_eq!(response.stdout, "firs");
+    assert_eq!(response.stderr, "erro");
+    let reference = response.output_ref.unwrap();
+    assert!(!reference.stdout.incomplete);
+    let mut offset = 0;
+    let mut recovered = String::new();
+    loop {
+        let page = recall(
+            &cfg,
+            "session-a",
+            json!({"id":reference.id,"stream":"stdout","offset_bytes":offset,"max_bytes":4}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.encoding, "utf8");
+        recovered.push_str(&page.content);
+        if page.eof {
+            break;
+        }
+        assert!(page.next_offset_bytes > offset);
+        offset = page.next_offset_bytes;
+    }
+    assert_eq!(recovered, "first\nmiddle\nlast\n");
+    assert_eq!(
+        recall(
+            &cfg,
+            "session-a",
+            json!({"id":reference.id,"stream":"stderr"})
+        )
+        .await
+        .unwrap()
+        .content,
+        "error-detail"
+    );
+    assert_eq!(std::fs::read_to_string(counter).unwrap(), "x");
+}
+#[tokio::test]
+async fn cjk_pages_preserve_boundaries_and_binary_pages_preserve_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(&dir);
+    let id = execute(&cfg, "s", "printf '中🙂文abc'; printf '\\377\\000X' >&2")
+        .await
+        .output_ref
+        .unwrap()
+        .id;
+    let a = recall(&cfg, "s", json!({"id":id,"stream":"stdout","max_bytes":4}))
+        .await
+        .unwrap();
+    assert_eq!(a.content, "中");
+    assert_eq!(a.next_offset_bytes, 3);
+    let b = recall(
+        &cfg,
+        "s",
+        json!({"id":id,"stream":"stdout","max_bytes":4,"offset_bytes":3}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(b.content, "🙂");
+    assert_eq!(b.next_offset_bytes, 7);
+    assert_eq!(
+        recall(
+            &cfg,
+            "s",
+            json!({"id":id,"stream":"stdout","offset_bytes":1})
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "S210"
+    );
+    let binary = recall(&cfg, "s", json!({"id":id,"stream":"stderr"}))
+        .await
+        .unwrap();
+    assert_eq!(binary.encoding, "base64");
+    assert_eq!(STANDARD.decode(binary.content).unwrap(), vec![255, 0, b'X']);
+}
+#[tokio::test]
+async fn end_of_saved_bytes_does_not_claim_full_original_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.output_retention.max_stream_bytes = 7;
+    let r = execute(&cfg, "s", "printf 1234567890")
+        .await
+        .output_ref
+        .unwrap();
+    assert_eq!(r.stdout.bytes_seen, 10);
+    assert_eq!(r.stdout.bytes_stored, 7);
+    assert!(r.stdout.incomplete);
+    let p = recall(&cfg, "s", json!({"id":r.id,"stream":"stdout"}))
+        .await
+        .unwrap();
+    assert_eq!(p.content, "1234567");
+    assert!(p.eof && p.incomplete);
+    let e = recall(&cfg, "s", json!({"id":r.id,"stream":"stderr"}))
+        .await
+        .unwrap();
+    assert!(e.eof && !e.incomplete);
+    assert_eq!(e.content, "");
+}
+#[tokio::test]
+async fn ownership_comes_from_metadata_never_model_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(&dir);
+    let id = execute(&cfg, "owner", "printf private")
+        .await
+        .output_ref
+        .unwrap()
+        .id;
+    assert_eq!(
+        recall(
+            &cfg,
+            "other",
+            json!({"id":id,"stream":"stdout","session_id":"owner"})
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "S223"
+    );
+    let req =
+        serde_json::from_value(json!({"id":id,"stream":"stdout","session_id":"owner"})).unwrap();
+    assert_eq!(
+        output::recall(&cfg.output_retention, req)
+            .await
+            .unwrap_err()
+            .code,
+        "S210"
+    );
+    assert_eq!(
+        recall(
+            &cfg,
+            "owner",
+            json!({"id":"../../elsewhere","stream":"stdout"})
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "S223"
+    );
+}
+#[tokio::test]
+async fn opt_out_preserves_the_original_seven_field_response() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.max_output_bytes = 16384;
+    cfg.output_retention.preview_bytes = 8;
+    let req = serde_json::from_value(
+        json!({"command":"sh","args":["-c","awk 'BEGIN {for(i=0;i<100;i++)printf \"a\"}'"]}),
+    )
+    .unwrap();
+    let response = exec::handle(Arc::new(cfg), IIIClient::new("ws://unused:0"), req)
+        .await
+        .unwrap();
+    let wire = serde_json::to_value(response).unwrap();
+    assert_eq!(wire.as_object().unwrap().len(), 7);
+    assert_eq!(wire["stdout"].as_str().unwrap().len(), 100);
+    assert_eq!(wire["stdout_truncated"], false);
+    assert!(!dir.path().join("output").exists());
+}
+#[tokio::test]
+async fn disabled_retention_or_missing_identity_rejects_before_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    let marker = dir.path().join("not-run");
+    let request = json!({"command":"sh","args":["-c",format!("touch '{}'",marker.display())],"retain_output":true});
+    cfg.output_retention.enabled = false;
+    assert!(
+        iii_sdk::scope(
+            Some(context("s")),
+            exec::handle(
+                Arc::new(cfg.clone()),
+                IIIClient::new("ws://unused:0"),
+                serde_json::from_value(request.clone()).unwrap()
+            )
+        )
+        .await
+        .is_err()
+    );
+    cfg.output_retention.enabled = true;
+    assert!(
+        exec::handle(
+            Arc::new(cfg.clone()),
+            IIIClient::new("ws://unused:0"),
+            serde_json::from_value(request.clone()).unwrap()
+        )
+        .await
+        .is_err()
+    );
+    for preview in [0, 8193] {
+        cfg.output_retention.preview_bytes = preview;
+        assert!(
+            iii_sdk::scope(
+                Some(context("s")),
+                exec::handle(
+                    Arc::new(cfg.clone()),
+                    IIIClient::new("ws://unused:0"),
+                    serde_json::from_value(request.clone()).unwrap()
+                )
+            )
+            .await
+            .is_err()
+        );
+    }
+    assert!(!marker.exists());
+}
+#[tokio::test]
+async fn persistence_failure_reports_that_execution_already_finished() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.output_retention.max_total_bytes = 1024;
+    let r = execute(
+        &cfg,
+        "s",
+        "i=0; while [ $i -lt 2000 ]; do printf x; i=$((i+1)); done",
+    )
+    .await;
+    assert_eq!(r.exit_code, Some(0));
+    assert!(r.output_ref.is_none());
+    assert!(r.output_retention_error.unwrap().contains("budget"));
+}
+#[tokio::test]
+async fn retention_survives_reopening_and_expiry_is_distinct() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(&dir);
+    let r = execute(&cfg, "s", "printf durable")
+        .await
+        .output_ref
+        .unwrap();
+    let reopened = config(&dir);
+    assert_eq!(
+        recall(&reopened, "s", json!({"id":r.id,"stream":"stdout"}))
+            .await
+            .unwrap()
+            .content,
+        "durable"
+    );
+    let path = dir.path().join("output").join(format!("{}.json", r.id));
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    record["reference"]["expires_at"] = json!(0);
+    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    assert_eq!(
+        recall(&cfg, "s", json!({"id":r.id,"stream":"stdout"}))
+            .await
+            .unwrap_err()
+            .code,
+        "S224"
+    );
+    assert!(!path.exists());
+}
+#[tokio::test]
+async fn capacity_evicts_without_exceeding_encoded_disk_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    let a = execute(
+        &cfg,
+        "s",
+        "i=0; while [ $i -lt 600 ]; do printf a; i=$((i+1)); done",
+    )
+    .await
+    .output_ref
+    .unwrap();
+    cfg.output_retention.max_total_bytes = 1024;
+    let b = execute(
+        &cfg,
+        "s",
+        "i=0; while [ $i -lt 300 ]; do printf x; i=$((i+1)); done",
+    )
+    .await
+    .output_ref
+    .unwrap();
+    let total: u64 = std::fs::read_dir(dir.path().join("output"))
+        .unwrap()
+        .map(|p| p.unwrap().metadata().unwrap().len())
+        .sum();
+    assert!(total <= 1024);
+    assert_eq!(
+        recall(&cfg, "s", json!({"id":a.id,"stream":"stdout"}))
+            .await
+            .unwrap_err()
+            .code,
+        "S223"
+    );
+    assert_eq!(
+        recall(&cfg, "s", json!({"id":b.id,"stream":"stdout"}))
+            .await
+            .unwrap()
+            .bytes_seen,
+        300
+    );
+}
+#[tokio::test]
+async fn recall_rejects_record_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(&dir);
+    let id = execute(&cfg, "s", "printf private")
+        .await
+        .output_ref
+        .unwrap()
+        .id;
+    let path = dir.path().join("output").join(format!("{id}.json"));
+    let moved = dir.path().join("outside.json");
+    std::fs::rename(&path, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &path).unwrap();
+    assert!(
+        recall(&cfg, "s", json!({"id":id,"stream":"stdout"}))
+            .await
+            .is_err()
+    );
+    // Directory permissions are also checked before the next execution.
+    use std::os::unix::fs::PermissionsExt;
+    let output_dir = dir.path().join("output");
+    for mode in [0o755, 0o600] {
+        std::fs::set_permissions(&output_dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert!(output::prepare(&cfg.output_retention).await.is_err());
+    }
+    std::fs::set_permissions(&output_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+#[tokio::test]
+async fn concurrent_commits_keep_both_session_ownership_and_total_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.output_retention.max_total_bytes = 1024;
+    let (a, b) = tokio::join!(
+        execute(&cfg, "a", "printf aaa"),
+        execute(&cfg, "b", "printf bbb")
+    );
+    for (s, r) in [("a", a), ("b", b)] {
+        let id = r.output_ref.unwrap().id;
+        if let Ok(p) = recall(&cfg, s, json!({"id":id,"stream":"stdout"})).await {
+            assert_eq!(p.content, s.repeat(3));
+        }
+        assert_eq!(
+            recall(&cfg, "other", json!({"id":id,"stream":"stdout"}))
+                .await
+                .unwrap_err()
+                .code,
+            "S223"
+        );
+    }
+    let total: u64 = std::fs::read_dir(dir.path().join("output"))
+        .unwrap()
+        .map(|p| p.unwrap().metadata().unwrap().len())
+        .sum();
+    assert!(total <= 1024);
+}
+#[tokio::test]
+async fn page_limits_offsets_and_small_outputs_have_explicit_semantics() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(&dir);
+    let r = execute(&cfg, "s", "printf abc").await;
+    assert!(!r.stdout_truncated);
+    let id = r.output_ref.unwrap().id;
+    for request in [
+        json!({"id":id,"stream":"stdout","max_bytes":0}),
+        json!({"id":id,"stream":"stdout","max_bytes":65537}),
+        json!({"id":id,"stream":"stdout","offset_bytes":4}),
+    ] {
+        assert_eq!(recall(&cfg, "s", request).await.unwrap_err().code, "S210");
+    }
+    let end = recall(
+        &cfg,
+        "s",
+        json!({"id":id,"stream":"stdout","offset_bytes":3}),
+    )
+    .await
+    .unwrap();
+    assert!(end.eof && end.content.is_empty());
+    let schema = serde_json::to_value(schemars::schema_for!(RecallRequest)).unwrap();
+    assert!(schema["properties"].get("session_id").is_none());
+}
+#[tokio::test]
+async fn retained_timeout_keeps_raw_partial_output_without_reexecuting() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.default_timeout_ms = 100;
+    let r = execute(&cfg, "s", "printf before; sleep 2").await;
+    assert!(r.timed_out);
+    assert!(r.stderr.contains("timeout"));
+    let p = recall(
+        &cfg,
+        "s",
+        json!({"id":r.output_ref.unwrap().id,"stream":"stdout"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(p.content, "before");
+    assert!(!p.incomplete);
+}
+#[tokio::test]
+async fn draining_continues_after_both_preview_and_capture_caps() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.max_output_bytes = 1024 * 1024;
+    cfg.output_retention.max_stream_bytes = 131072;
+    // Both streams exceed the 8 KiB preview; JSON escaping of NUL is worst
+    // case for the harness's serialized (content, details) byte calculation.
+    let r = execute(
+        &cfg,
+        "s",
+        "head -c 131072 /dev/zero; head -c 131072 /dev/zero >&2",
+    )
+    .await;
+    assert_eq!(r.exit_code, Some(0));
+    assert_eq!(r.stdout.len(), 8192);
+    assert_eq!(r.stderr.len(), 8192);
+    assert!(r.stdout_truncated && r.stderr_truncated);
+    let wire = serde_json::to_value(&r).unwrap();
+    let id = r.output_ref.as_ref().unwrap().id.clone();
+    // Mirrors normalized_result + cap_result in the pinned harness baseline.
+    // This is a serialization contract test, not a live engine E2E test.
+    let content = vec![json!({"type":"text","text":serde_json::to_string(&wire).unwrap()})];
+    let envelope = serde_json::to_vec(&(&content, &wire)).unwrap();
+    assert!(envelope.len() < 262144);
+    assert!(content[0]["text"].as_str().unwrap().contains(&id));
+    let p = recall(
+        &cfg,
+        "s",
+        json!({"id":id,"stream":"stdout","offset_bytes":8192,"max_bytes":4096}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(p.content.len(), 4096);
+    assert!(!p.incomplete);
+    cfg.output_retention.max_stream_bytes = 7;
+    let capped = execute(
+        &cfg,
+        "s",
+        "head -c 131072 /dev/zero; head -c 131072 /dev/zero >&2",
+    )
+    .await
+    .output_ref
+    .unwrap();
+    for stream in [&capped.stdout, &capped.stderr] {
+        assert_eq!(stream.bytes_seen, 131072);
+        assert_eq!(stream.bytes_stored, 7);
+        assert!(stream.incomplete);
+    }
+    cfg.output_retention.preview_bytes = 16;
+    let small = execute(&cfg, "s", "printf 12345678901234567890").await;
+    assert_eq!(small.stdout.len(), 16);
+}
+
+#[tokio::test]
+async fn truncated_preview_reports_a_recall_note_without_touching_the_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.max_output_bytes = 32 * 1024;
+    let r = execute(
+        &cfg,
+        "s",
+        "yes a | head -c 32768; yes b | head -c 32768 >&2",
+    )
+    .await;
+    // The preview stays raw bytes: no hint text is spliced into either stream.
+    assert_eq!(r.stdout.len(), 8192);
+    assert!(r.stdout.bytes().all(|b| b == b'a' || b == b'\n'));
+    assert_eq!(r.stderr.len(), 8192);
+    assert!(r.stdout_truncated && r.stderr_truncated);
+    let id = r.output_ref.as_ref().unwrap().id.clone();
+    let note = r.output_note.as_deref().unwrap();
+    assert!(note.contains(&id), "note names the retained id: {note}");
+    assert!(note.contains("shell::recall"));
+    assert!(note.contains("do not re-run"));
+    // The whole retained response still fits the default harness result cap.
+    let wire = serde_json::to_value(&r).unwrap();
+    let content = vec![json!({"type":"text","text":serde_json::to_string(&wire).unwrap()})];
+    assert!(serde_json::to_vec(&(&content, &wire)).unwrap().len() < 262_144);
+    // Untruncated retained output carries no note (compatibility of the field).
+    cfg.output_retention.preview_bytes = 64;
+    let small = execute(&cfg, "s", "printf short").await;
+    assert!(small.output_ref.is_some());
+    assert!(small.output_note.is_none());
+}
+
+#[tokio::test]
+async fn cjk_preview_cut_stays_on_char_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.max_output_bytes = 7;
+    let r = execute(&cfg, "s", "printf '\u{20bb7}\u{20bb7}\u{20bb7}\u{20bb7}'").await;
+    assert!(r.stdout_truncated);
+    assert_eq!(r.stdout, "\u{20bb7}");
+    assert!(
+        !r.stdout.contains('\u{fffd}'),
+        "no replacement glyph at the cut"
+    );
+    assert_eq!(r.output_ref.as_ref().unwrap().stdout.bytes_stored, 16);
+}
+
+#[tokio::test]
+async fn default_page_adapts_to_serialized_envelope() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.max_output_bytes = 8192;
+    cfg.output_retention.max_stream_bytes = 200_000;
+    // Ordinary text: the default request returns a full 32 KiB page.
+    let text = execute(&cfg, "s", "yes x | head -c 100000").await;
+    let id = text.output_ref.as_ref().unwrap().id.clone();
+    let page = recall(&cfg, "s", json!({"id":id,"stream":"stdout"}))
+        .await
+        .unwrap();
+    assert_eq!(page.content.len(), 32 * 1024);
+    assert_eq!(page.encoding, "utf8");
+    assert_eq!(page.next_offset_bytes, 32 * 1024);
+    // NUL-heavy text: escaping would blow the cap, so the span is returned as
+    // base64 (or a shorter UTF-8 page) and the caller keeps paging.
+    let nul = execute(&cfg, "s", "head -c 100000 /dev/zero").await;
+    let id = nul.output_ref.as_ref().unwrap().id.clone();
+    let page = recall(&cfg, "s", json!({"id":id,"stream":"stdout"}))
+        .await
+        .unwrap();
+    assert!(page.next_offset_bytes > 0);
+    assert!(page.next_offset_bytes <= 32 * 1024);
+    let wire = serde_json::to_value(&page).unwrap();
+    let content = vec![json!({"type":"text","text":serde_json::to_string(&wire).unwrap()})];
+    let envelope = serde_json::to_vec(&(&content, &wire)).unwrap();
+    assert!(
+        envelope.len() < 262_144,
+        "a default page must fit the harness result cap, got {}",
+        envelope.len()
+    );
+}
+
+#[tokio::test]
+async fn escape_heavy_utf8_base64_pages_round_trip_at_character_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.max_output_bytes = 1024 * 1024;
+    cfg.output_retention.max_stream_bytes = 100_000;
+    // Both default and maximum-sized pages would split this four-byte
+    // character if base64 fallback used requested_end instead of aligned end.
+    for (nul_bytes, max_bytes) in [(32767, None), (65535, Some(65536))] {
+        let script = format!("head -c {nul_bytes} /dev/zero; printf '🙂tail'");
+        let response = execute(&cfg, "s", &script).await;
+        let reference = response.output_ref.unwrap();
+        assert!(!reference.stdout.incomplete);
+        let mut expected = vec![0; nul_bytes];
+        expected.extend_from_slice("🙂tail".as_bytes());
+        let expected_text = std::str::from_utf8(&expected).unwrap();
+        let mut recovered = Vec::new();
+        let mut offset = 0;
+        let mut pages = 0;
+        loop {
+            let mut req = json!({"id":reference.id,"stream":"stdout","offset_bytes":offset});
+            if let Some(max_bytes) = max_bytes {
+                req["max_bytes"] = json!(max_bytes);
+            }
+            let page = recall(&cfg, "s", req).await.unwrap();
+            let decoded = match page.encoding {
+                "utf8" => page.content.as_bytes().to_vec(),
+                "base64" => STANDARD.decode(&page.content).unwrap(),
+                encoding => panic!("unexpected encoding: {encoding}"),
+            };
+            if pages == 0 {
+                assert_eq!(page.encoding, "base64");
+                assert_eq!(page.next_offset_bytes, nul_bytes);
+            }
+            assert_eq!(page.offset_bytes, offset);
+            assert_eq!(page.next_offset_bytes, offset + decoded.len());
+            assert!(expected_text.is_char_boundary(page.next_offset_bytes));
+            let wire = serde_json::to_value(&page).unwrap();
+            let content = vec![json!({"type":"text","text":serde_json::to_string(&wire).unwrap()})];
+            assert!(serde_json::to_vec(&(&content, &wire)).unwrap().len() < 262_144);
+            recovered.extend_from_slice(&decoded);
+            pages += 1;
+            assert!(pages <= 4, "paging must make progress");
+            if page.eof {
+                break;
+            }
+            assert!(page.next_offset_bytes > offset);
+            offset = page.next_offset_bytes;
+        }
+        assert_eq!(pages, 2);
+        assert_eq!(recovered, expected);
+    }
+}
+
+#[tokio::test]
+async fn opt_out_preserves_truncated_multibyte_preview_behavior() {
+    let cfg = ShellConfig {
+        max_output_bytes: 7,
+        ..Default::default()
+    };
+    let req: ExecRequest = serde_json::from_value(json!({
+        "command":"sh", "args":["-c","printf '𠮷𠮷'"]
+    }))
+    .unwrap();
+    let response = exec::handle(Arc::new(cfg), IIIClient::new("ws://unused:0"), req)
+        .await
+        .unwrap();
+    // Match the original implementation, including its replacement glyph.
+    let original = String::from_utf8_lossy(&"𠮷𠮷".as_bytes()[..7]);
+    assert_eq!(response.stdout, original);
+    assert!(response.stdout_truncated);
+    assert!(response.output_ref.is_none());
+    assert!(response.output_note.is_none());
+    assert_eq!(
+        serde_json::to_value(response)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .len(),
+        7
+    );
+}
+
+#[tokio::test]
+async fn truncated_capture_note_does_not_claim_full_output_was_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.output_retention.max_stream_bytes = 7;
+    let response = execute(&cfg, "s", "printf 1234567890").await;
+    let reference = response.output_ref.as_ref().unwrap();
+    assert!(reference.stdout.incomplete);
+    assert_eq!(reference.stdout.bytes_stored, 7);
+    assert_eq!(reference.stdout.bytes_seen, 10);
+    let note = response.output_note.as_deref().unwrap();
+    assert!(note.contains("Captured stdout/stderr"));
+    assert!(note.contains("incomplete"));
+    assert!(!note.contains("Full stdout/stderr"));
+    assert!(note.contains(&reference.id));
+    assert!(note.contains("shell::recall"));
+    assert!(note.contains("do not re-run"));
+}
+
+#[tokio::test]
+async fn default_retain_retains_a_call_that_omits_the_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.max_output_bytes = 8192;
+    cfg.output_retention.default_retain = true;
+    let req = serde_json::from_value(json!({
+        "command":"sh","args":["-c","printf hello"]
+    }))
+    .unwrap();
+    let response = iii_sdk::scope(
+        Some(context("s")),
+        exec::handle(Arc::new(cfg), IIIClient::new("ws://unused:0"), req),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.stdout, "hello");
+    assert!(
+        response.output_ref.is_some(),
+        "default_retain captured the call"
+    );
+    assert!(
+        response.output_note.is_none(),
+        "nothing was cut, so no note"
+    );
+    assert!(dir.path().join("output").exists());
+}
+
+#[tokio::test]
+async fn explicit_opt_out_wins_over_default_retain() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.max_output_bytes = 8192;
+    cfg.output_retention.default_retain = true;
+    let req = serde_json::from_value(json!({
+        "command":"sh","args":["-c","printf hello"],"retain_output":false
+    }))
+    .unwrap();
+    let response = iii_sdk::scope(
+        Some(context("s")),
+        exec::handle(Arc::new(cfg), IIIClient::new("ws://unused:0"), req),
+    )
+    .await
+    .unwrap();
+    assert!(response.output_ref.is_none());
+    let wire = serde_json::to_value(&response).unwrap();
+    assert_eq!(
+        wire.as_object().unwrap().len(),
+        7,
+        "the seven original fields"
+    );
+    assert!(!dir.path().join("output").exists());
+}
+
+#[tokio::test]
+async fn default_retain_does_not_retain_on_a_disabled_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.output_retention.enabled = false;
+    cfg.max_output_bytes = 8192;
+    cfg.output_retention.default_retain = true;
+    let req = serde_json::from_value(json!({
+        "command":"sh","args":["-c","printf hello"]
+    }))
+    .unwrap();
+    let response = iii_sdk::scope(
+        Some(context("s")),
+        exec::handle(Arc::new(cfg), IIIClient::new("ws://unused:0"), req),
+    )
+    .await
+    .unwrap();
+    assert!(
+        response.output_ref.is_none(),
+        "disabled wins over the default"
+    );
+    assert_eq!(
+        serde_json::to_value(&response)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .len(),
+        7
+    );
+}
+
+#[tokio::test]
+async fn default_retain_leaves_sandbox_calls_on_the_existing_dispatch_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.output_retention.default_retain = true;
+    // A disabled backend gives a deterministic dispatch sentinel without RPC.
+    cfg.sandbox.enabled = false;
+    for flag in [None, Some(Value::Null), Some(json!(false))] {
+        let mut request = json!({
+            "command":"echo", "args":["hello"],
+            "target":{"kind":"sandbox", "sandbox_id":uuid::Uuid::new_v4().to_string()}
+        });
+        if let Some(flag) = flag {
+            request["retain_output"] = flag;
+        }
+        let error = iii_sdk::scope(
+            Some(context("s")),
+            exec::handle(
+                Arc::new(cfg.clone()),
+                IIIClient::new("ws://unused:0"),
+                serde_json::from_value(request).unwrap(),
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{error:?}").contains("sandbox target disabled in config"),
+            "{error:?}"
+        );
+    }
+    assert!(!dir.path().join("output").exists());
+}
+
+#[tokio::test]
+async fn explicit_retention_on_sandbox_still_rejects_before_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.output_retention.default_retain = true;
+    let request = json!({
+        "command":"echo", "args":["hello"], "retain_output":true,
+        "target":{"kind":"sandbox", "sandbox_id":uuid::Uuid::new_v4().to_string()}
+    });
+    let error = iii_sdk::scope(
+        Some(context("s")),
+        exec::handle(
+            Arc::new(cfg),
+            IIIClient::new("ws://unused:0"),
+            serde_json::from_value(request).unwrap(),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{error:?}").contains("retain_output is host-only"),
+        "{error:?}"
+    );
+    assert!(!dir.path().join("output").exists());
+}

@@ -209,6 +209,19 @@ pub async fn run_to_completion(
     timeout_ms: u64,
     overrides: &ExecOverrides,
 ) -> Result<ExecOutcome, String> {
+    run_with_capture(argv, cfg, timeout_ms, overrides, None)
+        .await
+        .map(|(out, _)| out)
+}
+
+/// Single execution with an optional independent capture of raw streams.
+pub async fn run_with_capture(
+    argv: &[String],
+    cfg: &ShellConfig,
+    timeout_ms: u64,
+    overrides: &ExecOverrides,
+    capture_limit: Option<usize>,
+) -> Result<(ExecOutcome, Option<super::output::CapturedOutput>), String> {
     let started = std::time::Instant::now();
     let mut cmd = build_command(argv, cfg, overrides)?;
     let mut child = cmd.spawn().map_err(|e| {
@@ -226,11 +239,19 @@ pub async fn run_to_completion(
     let mut stdout_reader = child.stdout.take().ok_or("no stdout pipe")?;
     let mut stderr_reader = child.stderr.take().ok_or("no stderr pipe")?;
 
-    let limit = cfg.max_output_bytes;
+    // Only retained calls use the small preview; ordinary callers keep the
+    // original max_output_bytes contract. Never widen an existing smaller cap.
+    let limit = if capture_limit.is_some() {
+        cfg.max_output_bytes.min(cfg.output_retention.preview_bytes)
+    } else {
+        cfg.max_output_bytes
+    };
     let timeout = Duration::from_millis(timeout_ms);
 
-    let stdout_task = tokio::spawn(async move { read_bounded(&mut stdout_reader, limit).await });
-    let stderr_task = tokio::spawn(async move { read_bounded(&mut stderr_reader, limit).await });
+    let stdout_task =
+        tokio::spawn(async move { read_bounded(&mut stdout_reader, limit, capture_limit).await });
+    let stderr_task =
+        tokio::spawn(async move { read_bounded(&mut stderr_reader, limit, capture_limit).await });
 
     let wait_res = tokio::time::timeout(timeout, child.wait()).await;
 
@@ -248,30 +269,51 @@ pub async fn run_to_completion(
         }
     };
 
-    let (stdout_bytes, stdout_truncated) =
+    let (stdout_bytes, stdout_truncated, stdout_capture) =
         stdout_task.await.map_err(|e| format!("stdout: {}", e))?;
-    let (stderr_bytes, stderr_truncated) =
+    let (stderr_bytes, stderr_truncated, stderr_capture) =
         stderr_task.await.map_err(|e| format!("stderr: {}", e))?;
 
-    Ok(ExecOutcome {
-        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
-        exit_code,
-        duration_ms: started.elapsed().as_millis() as u64,
-        timed_out,
-        stdout_truncated,
-        stderr_truncated,
-    })
+    let output = capture_limit.map(|_| super::output::CapturedOutput {
+        stdout: stdout_capture,
+        stderr: stderr_capture,
+    });
+    Ok((
+        ExecOutcome {
+            stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+            exit_code,
+            duration_ms: started.elapsed().as_millis() as u64,
+            timed_out,
+            stdout_truncated,
+            stderr_truncated,
+        },
+        output,
+    ))
 }
 
-async fn read_bounded<R: AsyncReadExt + Unpin>(reader: &mut R, limit: usize) -> (Vec<u8>, bool) {
+async fn read_bounded<R: AsyncReadExt + Unpin>(
+    reader: &mut R,
+    limit: usize,
+    capture_limit: Option<usize>,
+) -> (Vec<u8>, bool, super::output::CapturedStream) {
     let mut buf = Vec::with_capacity(limit.min(8192));
     let mut chunk = [0u8; 8192];
     let mut truncated = false;
+    let mut capture = super::output::CapturedStream {
+        bytes: Vec::new(),
+        bytes_seen: 0,
+        read_failed: false,
+    };
     loop {
         match reader.read(&mut chunk).await {
             Ok(0) => break,
             Ok(n) => {
+                capture.bytes_seen = capture.bytes_seen.saturating_add(n as u64);
+                if let Some(cap) = capture_limit {
+                    let take = cap.saturating_sub(capture.bytes.len()).min(n);
+                    capture.bytes.extend_from_slice(&chunk[..take]);
+                }
                 if !truncated {
                     if buf.len() + n > limit {
                         let take = limit.saturating_sub(buf.len());
@@ -288,10 +330,24 @@ async fn read_bounded<R: AsyncReadExt + Unpin>(reader: &mut R, limit: usize) -> 
                 }
                 // truncated == true: discard everything past `limit`.
             }
-            Err(_) => break,
+            Err(_) => {
+                capture.read_failed = true;
+                break;
+            }
         }
     }
-    (buf, truncated)
+    // A cut inside a multi-byte character would render a replacement glyph in an
+    // otherwise textual retained preview. Only an incomplete tail is trimmed;
+    // genuinely invalid bytes are left for `from_utf8_lossy`. Opt-out calls
+    // keep their original bounded-bytes + from_utf8_lossy behavior.
+    if capture_limit.is_some()
+        && truncated
+        && let Err(e) = std::str::from_utf8(&buf)
+        && e.error_len().is_none()
+    {
+        buf.truncate(e.valid_up_to());
+    }
+    (buf, truncated, capture)
 }
 
 pub struct HostExecBackend {
@@ -328,7 +384,7 @@ impl ExecBackend for HostExecBackend {
 
 /// Lift a host exec failure to its S-code: the confinement refusal carries its
 /// own (see `confine::unavailable`), everything else is the generic S216.
-fn host_exec_error(e: String) -> ExecError {
+pub(crate) fn host_exec_error(e: String) -> ExecError {
     let code = crate::exec::confine::UNAVAILABLE_CODE;
     match e
         .strip_prefix(code)

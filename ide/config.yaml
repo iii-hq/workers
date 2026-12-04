@@ -8,6 +8,16 @@ max_bg_timeout_ms: 0  # host bg job hard cap in ms; 0 = unbounded (foreground us
 # that workload.
 default_timeout_ms: 30000
 max_output_bytes: 1048576
+# Optional host-only output recovery. Requires harness >=1.14 metadata and
+# shell::recall permission in the calling agent's policy (including parents).
+output_retention:
+  enabled: false
+  data_dir: data/shell/output  # single-worker directory; Unix mode must be 0700
+  preview_bytes: 8192         # per stream, 1..8192; never widens max_output_bytes
+  default_retain: false       # retain when a call omits retain_output (opt out per call)
+  max_stream_bytes: 8388608   # independent raw capture cap per stream
+  max_total_bytes: 268435456 # disk budget including JSON/base64 overhead
+  retention_secs: 3600       # maximum lifetime; capacity eviction may win
 working_dir: null
 # Environment policy for spawned commands.
 env:

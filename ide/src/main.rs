@@ -345,11 +345,34 @@ async fn main() -> Result<()> {
                 })
             })
             .description(
-                "Run a command in the foreground and return its full output. Put the program in \
+                "Run a foreground command and return bounded stdout/stderr previews. Put the program in \
                  `command` (string) and arguments in `args` (string[]), never argv in \
-                 `command`. Host-only cwd/env/stdin reject S210 on a sandbox target. Errors \
+                 `command`. Host retention uses small previews and returns output_ref for shell::recall: \
+                 retain_output:true requires output_retention enabled; absent/null follows the worker \
+                 default, false opts out. Host-only cwd/env/stdin reject S210 on a sandbox target. Errors \
                  return { code, message }; common: S216 host exec error, S300 VM boot failed, \
                  S200 in-VM failure.",
+            ),
+        );
+    }
+    {
+        let st = state.clone();
+        iii.register_function(
+            "shell::recall",
+            RegisterFunction::new_async(move |req: exec::output::RecallRequest| {
+                let st = st.clone();
+                telemetry::record_call("shell::recall", async move {
+                    let cfg = { st.runtime.read().await.config.clone() };
+                    exec::output::recall(&cfg.output_retention, req).await.map_err(Error::from)
+                })
+            }).description(
+                "Read saved host shell::exec output without re-executing it. Pass output_ref.id, \
+                 stream (stdout/stderr), offset_bytes (default 0), max_bytes (4..65536, default 32768). \
+                 Continue with next_offset_bytes; eof ends stored bytes, incomplete flags capture loss. \
+                 A page may come back shorter than max_bytes (base64 for binary or escape-heavy \
+                 content) so it fits the default 256 KiB harness result cap; keep paging, do not re-run the \
+                 command. Requires enabled retention, owning-session metadata (harness >=1.14), and \
+                 shell::recall policy permission. S223 unknown/evicted, S224 expired.",
             ),
         );
     }

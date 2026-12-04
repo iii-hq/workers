@@ -133,6 +133,154 @@ With no `--config` file and no value stored in the `configuration` worker, the w
 
 Host `shell::exec` is not a security boundary: any interpreter (`sh`, `node`, `python3`) can construct a denylisted token at runtime and bypass the regex. Run untrusted input with `target: { kind: "sandbox", sandbox_id }`, which forwards through the `iii-sandbox` microVM. The denylist still applies on top of either backend.
 
+### Retained foreground output (host only)
+
+Enable `output_retention` in the live worker configuration and request
+`retain_output: true` on `shell::exec`. This provides output recovery without
+re-executing the command; it does not automatically remove historical context
+or promise a particular cost reduction. The file pre-image store under
+`turns/objects` is unrelated and is not reused.
+
+#### Host requirements
+
+- **Supported harness baseline: 1.14 or newer**, carrying
+  `__harness_session` in invocation metadata. The worker checks the metadata,
+  not a version string. Calls/carriers without it fail closed; a model-written
+  `session_id` cannot authorize access. The pinned harness 1.14.0 source
+  supplies this stamp. Direct engine clients remain trusted operators.
+- **Allow `shell::recall`** in the calling agent's function policy as well as
+  `shell::exec`; a child cannot widen its parent's policy. Preserve existing
+  grants and deny rules. A policy enumerating only `shell::exec` cannot recall.
+- On Unix, **`output_retention.data_dir` must have mode 0700** and must not
+  be a symlink. A newly created directory uses 0700 and records use 0600;
+  an existing unsafe directory is rejected before executing the command.
+- Every worker instance must own a separate store directory. Set distinct
+  `data_dir` values for replicas in the same Compose project. The default
+  path is suitable for one worker, not a shared multi-process store.
+
+Example policy fragment (merge into the actual agent/parent policies):
+
+```yaml
+functions:
+  allow: ['shell::exec', 'shell::recall', 'file::*']
+```
+
+Configuration (retention is disabled by default):
+
+```yaml
+output_retention:
+  enabled: true
+  data_dir: data/shell/output
+  preview_bytes: 8192
+  default_retain: false      # retain when a call omits retain_output
+  max_stream_bytes: 8388608
+  max_total_bytes: 268435456
+  retention_secs: 3600
+```
+
+```jsonc
+// shell::exec, through the harness
+{"command":"sh","args":["-c","your-command"],"retain_output":true}
+// shell::recall: use output_ref.id from that result
+{"id":"out_<uuid>","stream":"stderr","offset_bytes":0,"max_bytes":32768}
+```
+
+`stdout`/`stderr` are inline previews. For retained calls their byte cap is
+`min(max_output_bytes, output_retention.preview_bytes)`, with `preview_bytes`
+defaulting to 8192 and constrained to 1..8192. For calls that are not retained,
+the original cap and seven-field response are unchanged; no output store is
+created.
+
+`retain_output` is optional. Omitted, it follows `output_retention.default_retain`
+(off by default) once retention is enabled, so an operator can make foreground
+host `shell::exec` recoverable without every caller knowing the flag;
+`retain_output: false` opts a single call out, and an explicit `true` on a
+disabled worker still rejects before execution. The default never enables
+sandbox retention: sandbox calls with an omitted/null flag keep their existing
+dispatch path, while an explicit `true` rejects before dispatch.
+`stdout_truncated`/`stderr_truncated` describe
+**the preview**, not whether the saved stream is complete.
+
+`output_ref` names both saved raw streams, including each stream's
+`bytes_seen`, `bytes_stored` and `incomplete`. It is returned even for small
+retained outputs. `max_stream_bytes` independently caps capture (default
+8 MiB per stream, configurable from 1 byte to 64 MiB). The preview can be
+truncated while the saved stream remains complete.
+
+`recall` returns `content`, `encoding`, `next_offset_bytes`, `eof` and capture
+metadata. Offsets are zero-based bytes; follow `next_offset_bytes`. Page size
+is 4..65536 (default 32768). UTF-8 pages end on character boundaries and reject
+an offset inside a character; binary/partial UTF-8 streams use base64. A page is
+shrunk — or switched to base64 — when its serialized result would exceed the
+default 256 KiB harness cap (NUL and other escape-heavy bytes are
+counted twice: once inside the content text, once in `details`), so keep paging
+from `next_offset_bytes` instead of re-running the command.
+`eof` ends **saved bytes**; `incomplete` still warns that original bytes were
+lost at the capture cap or because a pipe read failed. Timeout explanations
+are appended only to inline stderr, not to the saved raw stream.
+
+When a retained preview is truncated, the response carries `output_note` — a
+one-line instruction naming the reference id and `shell::recall`, and reminding
+the caller to check each stream's `incomplete` flag. No hint text is appended
+to stdout or stderr. A retained textual preview can end before its raw-byte
+cap to avoid an incomplete UTF-8 character; genuinely invalid bytes still use
+the existing lossy text rendering. Use recall's declared encoding when exact
+original bytes are needed. Calls without retention keep their prior rendering.
+For a valid UTF-8 stream, even a base64 fallback ends on a character boundary,
+so its `next_offset_bytes` is usable on the next call.
+
+Configuration/identity errors reject before spawning. A later storage failure
+returns the real command result plus `output_retention_error`, without
+`output_ref`: **the command already ran**, so do not repeat it to recover output.
+
+#### Known limitations
+
+- The harness defaults to a **256 KiB result cap**, calculated across the
+  serialized normalized `content` plus `details`, not just raw stdout. Its
+  current cap replaces both and would discard `output_ref`. **This PR avoids
+  that default-cap case by limiting retained-call previews to at most 8 KiB
+  per stream**, including tests for worst-case JSON escaping. It does not
+  change harness cap behavior. Smaller custom caps or hooks that enlarge the
+  result can still remove the reference; structural preservation is follow-up
+  harness work. Large escaped recall pages can also exceed the result budget:
+  start with the default 32 KiB page, or retry **recall** with a smaller page, never
+  re-execute the original command. Increase neither the preview nor the harness
+  cap as a substitute.
+- **Context-manager prune/cap/compaction can still discard the reference.**
+  Pointer-preserving pruning and recovery wording are next-step integration
+  work. A caller that needs the handle later should retain it separately.
+  This PR alone does not resolve iii-hq/iii#2574.
+- Bounded buffers are persisted after execution, so a worker crash during
+  execution does not guarantee recovery. Saved completed records survive a
+  restart. JSON/base64 includes encoding overhead in the disk budget; a
+  record exceeding that entire budget cannot be retained.
+- Page reads currently load/decode a record under a process-wide lock.
+  Capacity cleanup scans the directory. This implementation is not intended
+  for high-concurrency bulk log paging; binary range files/streaming capture
+  are future improvements, not changes claimed by this PR.
+- Expiry cleanup is lazy. `expires_at` is an upper bound, not a minimum
+  guarantee: new writes can evict the oldest records earlier. `S223` means
+  unknown/evicted/not owned; `S224` identifies an expired record still present.
+- Foreground host calls only: no sandbox/background-job retention. The recall
+  function remains registered for configuration hot reload; disabled retention
+  rejects calls. Changing `data_dir` switches stores; no automatic replica
+  isolation or cross-process lock is supplied.
+
+#### Validation
+
+Run from the repository root using its pinned Rust toolchain:
+
+```bash
+cargo check --manifest-path ide/Cargo.toml --tests
+cargo test --manifest-path ide/Cargo.toml --test output_recall
+cargo test --manifest-path ide/Cargo.toml --lib --test function_handlers --test sandbox_exec_dispatch
+cargo fmt --manifest-path ide/Cargo.toml -- --check
+cargo clippy --manifest-path ide/Cargo.toml --all-targets -- -D warnings
+```
+
+Version-specific platform results belong in the PR validation record rather
+than this usage guide. Run the permission tests on macOS without a skip.
+
 ### Per-call `cwd`, `env`, and `stdin` (host target)
 
 `shell::exec` and `shell::exec_bg` each accept optional fields so an agent can scope a single command to a directory, set specific env values, and feed it standard input without wrapping everything in `sh -lc` (which would blur what the argv actually was):
@@ -719,6 +867,8 @@ Returned error bodies carry a stable `code` field. Denylist rejections come back
 | `S218` | `fs.max_read_bytes` / `fs.max_write_bytes` cap exceeded. |
 | `S220` | Path (or a per-call `cwd`) is inside an allowed root but outside the session's `fs_scope.root` and grants (`workspace` boundary). |
 | `S222` | A scoped host exec under `fs.exec_confinement: landlock` could not be confined (no Landlock: kernel, seccomp, non-Linux); it did not run. Set `fs.exec_confinement: off` to run unconfined. |
+| `S223` | Retained output missing, evicted, or owned by another session. |
+| `S224` | Retained output expired. |
 | `S300` | Sandbox VM boot failed (needs a virtualization host: Apple Silicon or `/dev/kvm`). |
 
 Sandbox-forwarded `fs::*`/`exec` errors can also surface engine codes verbatim instead of collapsing to `S216`: `S001`–`S004` (sandbox lifecycle), `S100`–`S102` (image/VM/resource), `S300`, `S400`, and the sandbox router's `S301` (adapter not connected; retryable), `S302` (adapter on another contract major), `S303` (no adapter bound) and `S304` (adapter lacks the operation). Branch on the specific code where relevant; only an unrecognized engine code falls back to `S216`.
