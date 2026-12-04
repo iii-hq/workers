@@ -297,7 +297,7 @@ rules below, so a forged call cannot change what the parent reads. The report
 carries the child's final reply, or `[notification] child ended: …` for a
 failed or `max_turns` end. After the claim it ends with what is still pending:
 the parent's other unfired reports (a failures-only one named as coming
-through the parent's wake), and, after a final reply with none of them left,
+through the parent's wake), and, with none of them left,
 any once wake of its own (timers included) that is still armed. An observer added later (at arm, at boot or after an
 engine restart) catches up from the child's record, and a store error during
 delivery is retried the same way after 1, 2 and 4 s. A cancelled

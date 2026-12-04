@@ -203,9 +203,9 @@ pub fn tail_text(delivered: &Binding, all: &[Binding]) -> String {
             silent.join(", ")
         ));
     }
-    // A failures report's result arrives through one of these wakes, and so does a pending sibling's.
-    let last = running.is_empty() && silent.is_empty() && mode(delivered) == Some(Mode::All);
-    if last {
+    // A pending sibling's result may still arrive through one of the parent's wakes.
+    let last = running.is_empty() && silent.is_empty();
+    if last && mode(delivered) == Some(Mode::All) {
         out.push_str(
             "\n[No other child report is pending: if this was the last result you needed, answer now.]",
         );
@@ -1187,8 +1187,8 @@ pub(crate) mod tests {
             tail_text(&a, &[a.clone(), timer.clone()]),
             format!("{last}{timer_line}")
         );
-        // The wake a failures report came through is never offered for removal.
-        assert_eq!(tail_text(&f, &[f.clone(), timer.clone()]), "");
+        // A lone failed child's result will never reach the wake that waited for it.
+        assert_eq!(tail_text(&f, &[f.clone(), timer.clone()]), timer_line);
         // A pending failures sibling is named, and keeps the wake that brings its result.
         let g = named("cr_g", "g", "G", Mode::Failures);
         let silent =
