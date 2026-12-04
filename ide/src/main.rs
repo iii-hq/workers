@@ -347,8 +347,9 @@ async fn main() -> Result<()> {
             .description(
                 "Run a foreground command and return bounded stdout/stderr previews. Put the program in \
                  `command` (string) and arguments in `args` (string[]), never argv in \
-                 `command`. Opt-in retain_output:true (output_retention enabled) uses small previews \
-                 and returns output_ref for shell::recall. Host-only cwd/env/stdin reject S210 on a sandbox target. Errors \
+                 `command`. Host retention uses small previews and returns output_ref for shell::recall: \
+                 retain_output:true requires output_retention enabled; absent/null follows the worker \
+                 default, false opts out. Host-only cwd/env/stdin reject S210 on a sandbox target. Errors \
                  return { code, message }; common: S216 host exec error, S300 VM boot failed, \
                  S200 in-VM failure.",
             ),

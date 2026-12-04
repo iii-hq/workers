@@ -35,6 +35,10 @@ pub struct OutputRetentionConfig {
     /// Per-stream retained-call preview cap (1..8192 bytes). The smaller of
     /// this and max_output_bytes applies. Does not limit stored raw output.
     pub preview_bytes: usize,
+    /// Retain when the call omits `retain_output`. Off by default so a worker
+    /// never changes its response shape until an operator asks for it; an
+    /// explicit `retain_output: false` still opts a call out.
+    pub default_retain: bool,
     /// Per-stream capture cap, independent of the inline preview cap.
     pub max_stream_bytes: usize,
     /// Total on-disk budget, including JSON/base64 overhead (minimum 1024).
@@ -49,6 +53,7 @@ impl Default for OutputRetentionConfig {
             enabled: false,
             data_dir: iii_worker_paths::default_path("data/shell/output"),
             preview_bytes: MAX_PREVIEW_BYTES,
+            default_retain: false,
             max_stream_bytes: 8 * 1024 * 1024,
             max_total_bytes: 256 * 1024 * 1024,
             retention_secs: 3600,

@@ -40,7 +40,7 @@ pub struct ShellConfig {
     pub max_output_bytes: usize,
 
     /// Optional host foreground-output retention. Disabled by default;
-    /// callers also opt in with retain_output: true.
+    /// callers opt in with retain_output: true, or operators enable default_retain.
     #[serde(default)]
     pub output_retention: crate::exec::output::OutputRetentionConfig,
 

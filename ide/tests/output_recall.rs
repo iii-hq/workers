@@ -695,3 +695,147 @@ async fn truncated_capture_note_does_not_claim_full_output_was_saved() {
     assert!(note.contains("shell::recall"));
     assert!(note.contains("do not re-run"));
 }
+
+#[tokio::test]
+async fn default_retain_retains_a_call_that_omits_the_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.max_output_bytes = 8192;
+    cfg.output_retention.default_retain = true;
+    let req = serde_json::from_value(json!({
+        "command":"sh","args":["-c","printf hello"]
+    }))
+    .unwrap();
+    let response = iii_sdk::scope(
+        Some(context("s")),
+        exec::handle(Arc::new(cfg), IIIClient::new("ws://unused:0"), req),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.stdout, "hello");
+    assert!(
+        response.output_ref.is_some(),
+        "default_retain captured the call"
+    );
+    assert!(
+        response.output_note.is_none(),
+        "nothing was cut, so no note"
+    );
+    assert!(dir.path().join("output").exists());
+}
+
+#[tokio::test]
+async fn explicit_opt_out_wins_over_default_retain() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.max_output_bytes = 8192;
+    cfg.output_retention.default_retain = true;
+    let req = serde_json::from_value(json!({
+        "command":"sh","args":["-c","printf hello"],"retain_output":false
+    }))
+    .unwrap();
+    let response = iii_sdk::scope(
+        Some(context("s")),
+        exec::handle(Arc::new(cfg), IIIClient::new("ws://unused:0"), req),
+    )
+    .await
+    .unwrap();
+    assert!(response.output_ref.is_none());
+    let wire = serde_json::to_value(&response).unwrap();
+    assert_eq!(
+        wire.as_object().unwrap().len(),
+        7,
+        "the seven original fields"
+    );
+    assert!(!dir.path().join("output").exists());
+}
+
+#[tokio::test]
+async fn default_retain_does_not_retain_on_a_disabled_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.output_retention.enabled = false;
+    cfg.max_output_bytes = 8192;
+    cfg.output_retention.default_retain = true;
+    let req = serde_json::from_value(json!({
+        "command":"sh","args":["-c","printf hello"]
+    }))
+    .unwrap();
+    let response = iii_sdk::scope(
+        Some(context("s")),
+        exec::handle(Arc::new(cfg), IIIClient::new("ws://unused:0"), req),
+    )
+    .await
+    .unwrap();
+    assert!(
+        response.output_ref.is_none(),
+        "disabled wins over the default"
+    );
+    assert_eq!(
+        serde_json::to_value(&response)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .len(),
+        7
+    );
+}
+
+#[tokio::test]
+async fn default_retain_leaves_sandbox_calls_on_the_existing_dispatch_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.output_retention.default_retain = true;
+    // A disabled backend gives a deterministic dispatch sentinel without RPC.
+    cfg.sandbox.enabled = false;
+    for flag in [None, Some(Value::Null), Some(json!(false))] {
+        let mut request = json!({
+            "command":"echo", "args":["hello"],
+            "target":{"kind":"sandbox", "sandbox_id":uuid::Uuid::new_v4().to_string()}
+        });
+        if let Some(flag) = flag {
+            request["retain_output"] = flag;
+        }
+        let error = iii_sdk::scope(
+            Some(context("s")),
+            exec::handle(
+                Arc::new(cfg.clone()),
+                IIIClient::new("ws://unused:0"),
+                serde_json::from_value(request).unwrap(),
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{error:?}").contains("sandbox target disabled in config"),
+            "{error:?}"
+        );
+    }
+    assert!(!dir.path().join("output").exists());
+}
+
+#[tokio::test]
+async fn explicit_retention_on_sandbox_still_rejects_before_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.output_retention.default_retain = true;
+    let request = json!({
+        "command":"echo", "args":["hello"], "retain_output":true,
+        "target":{"kind":"sandbox", "sandbox_id":uuid::Uuid::new_v4().to_string()}
+    });
+    let error = iii_sdk::scope(
+        Some(context("s")),
+        exec::handle(
+            Arc::new(cfg),
+            IIIClient::new("ws://unused:0"),
+            serde_json::from_value(request).unwrap(),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{error:?}").contains("retain_output is host-only"),
+        "{error:?}"
+    );
+    assert!(!dir.path().join("output").exists());
+}

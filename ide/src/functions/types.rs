@@ -88,10 +88,12 @@ fn deserialize_timeout_ms<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>
 // types up front instead of guessing from the description.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ExecRequest {
-    /// Save host stdout/stderr for shell::recall. Requires output_retention,
-    /// harness >= 1.14 metadata, and policy permission for shell::recall.
+    /// Save host stdout/stderr for shell::recall. `null`/absent leaves the
+    /// host decision to `output_retention.default_retain`; `false` opts this call out
+    /// even when that default is on. Requires output_retention, harness >= 1.14
+    /// metadata, and policy permission for shell::recall.
     #[serde(default)]
-    pub retain_output: bool,
+    pub retain_output: Option<bool>,
     /// Program name (PATH-resolved) or path to an executable, as a string; put
     /// arguments in `args`.
     #[serde(deserialize_with = "deserialize_command")]

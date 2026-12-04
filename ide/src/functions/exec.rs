@@ -58,7 +58,22 @@ pub async fn handle(
     let requested = req.timeout_ms;
 
     // Reject policy/config errors before spawning a stateful command.
-    let (mut out, retained) = if req.retain_output {
+    //
+    // Retention is the worker operator's decision (`output_retention.enabled`)
+    // unless the call says otherwise: `retain_output: false` opts one call out,
+    // and `output_retention.default_retain` makes omitting the field mean "yes"
+    // for host calls once the feature is on; sandbox dispatch is unaffected.
+    // A default never silently changes a disabled
+    // worker: with retention off and no explicit `true`, nothing is captured.
+    let retain = match req.retain_output {
+        Some(explicit) => explicit,
+        None => {
+            req.target == crate::target::Target::Host
+                && cfg.output_retention.enabled
+                && cfg.output_retention.default_retain
+        }
+    };
+    let (mut out, retained) = if retain {
         if req.target != crate::target::Target::Host {
             return Err(crate::exec::ExecError::new("S210", "retain_output is host-only").into());
         }

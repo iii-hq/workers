@@ -14,6 +14,9 @@
   result cap. Base64 pages of valid UTF-8 preserve character boundaries for
   continuous paging. UTF-8 preview trimming applies only to retained calls;
   output notes distinguish captured data from complete original output.
+  `retain_output` may be omitted for host calls:
+  `output_retention.default_retain` decides, and an explicit `false` opts one
+  call out.
   Requires harness >=1.14 metadata,
   recall policy permission, and a private 0700 store directory. Ordinary
   execution responses stay unchanged. Context-manager reference preservation

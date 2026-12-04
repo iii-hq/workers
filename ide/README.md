@@ -172,6 +172,7 @@ output_retention:
   enabled: true
   data_dir: data/shell/output
   preview_bytes: 8192
+  default_retain: false      # retain when a call omits retain_output
   max_stream_bytes: 8388608
   max_total_bytes: 268435456
   retention_secs: 3600
@@ -186,9 +187,18 @@ output_retention:
 
 `stdout`/`stderr` are inline previews. For retained calls their byte cap is
 `min(max_output_bytes, output_retention.preview_bytes)`, with `preview_bytes`
-defaulting to 8192 and constrained to 1..8192. For calls without
-`retain_output: true`, the original cap and seven-field response are unchanged;
-no output store is created. `stdout_truncated`/`stderr_truncated` describe
+defaulting to 8192 and constrained to 1..8192. For calls that are not retained,
+the original cap and seven-field response are unchanged; no output store is
+created.
+
+`retain_output` is optional. Omitted, it follows `output_retention.default_retain`
+(off by default) once retention is enabled, so an operator can make foreground
+host `shell::exec` recoverable without every caller knowing the flag;
+`retain_output: false` opts a single call out, and an explicit `true` on a
+disabled worker still rejects before execution. The default never enables
+sandbox retention: sandbox calls with an omitted/null flag keep their existing
+dispatch path, while an explicit `true` rejects before dispatch.
+`stdout_truncated`/`stderr_truncated` describe
 **the preview**, not whether the saved stream is complete.
 
 `output_ref` names both saved raw streams, including each stream's
