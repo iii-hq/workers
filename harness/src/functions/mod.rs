@@ -284,6 +284,7 @@ fn register_with_metadata_meta<Req, Resp, F, Fut>(
 }
 
 pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
+    crate::child_report::register(iii, deps);
     register_internal(
         iii,
         deps,

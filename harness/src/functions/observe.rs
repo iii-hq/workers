@@ -450,6 +450,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == "kanban::question::answer"
         || function_id == crate::state::CLAIM_NAMESPACE_ID
         || function_id == crate::bindings::OBSERVERS_DISPOSE_ID
+        // A forged child-report event would use up a sibling's report.
+        || function_id == crate::child_report::SOURCE_ID
         || function_id == crate::functions::EDIT_QUEUED_ID
         // Console controls that name any session: removing another session's
         // queued message, or disposing a whole session tree's observers.
@@ -2907,6 +2909,7 @@ pub(crate) mod tests {
         "harness::state::compare-and-set",
         "state::claim-namespace",
         "engine::observers::dispose",
+        "harness::child-report",
         "provider::openai-codex::login::start",
         "provider::openai-codex::login::poll",
         "provider::openai-codex::login::cancel",

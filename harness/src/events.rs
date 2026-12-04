@@ -178,7 +178,7 @@ fn register_event(iii: &IIIClient, id: &str, description: &str, format: Value) {
     iii.register_function(id, event_registration(description, format));
 }
 
-fn event_registration(description: &str, format: Value) -> RegisterFunction {
+pub(crate) fn event_registration(description: &str, format: Value) -> RegisterFunction {
     RegisterFunction::new(|event: Value| Ok::<Value, Error>(event))
         .description(description)
         .request_format(format.clone())
@@ -223,7 +223,7 @@ fn register_capture_events(iii: &IIIClient) {
 /// An observer of a turn event never targets `harness::spawn`: delivery
 /// never creates an agent, so the observer is refused when it is added
 /// rather than no-op (or worse) on every turn.
-async fn refuse_spawn_target(obs: Observer) -> Result<(), ObserveRejection> {
+pub(crate) async fn refuse_spawn_target(obs: Observer) -> Result<(), ObserveRejection> {
     if obs.target() == crate::functions::SPAWN_ID {
         return Err(ObserveRejection::new(
             "FORBIDDEN",

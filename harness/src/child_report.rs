@@ -1,16 +1,20 @@
 //! A spawned child's report: a harness-owned once wake on the parent, armed by
-//! an in-turn `harness::spawn` before the child is seeded and settled here when
-//! the child's turn ends for good. Its source `harness::child-report` is no
-//! registered function: nothing observes it, and agents cannot
-//! (`subscriptions::is_forbidden_source`).
+//! an in-turn `harness::spawn` before the child is seeded. Its source is a
+//! private event the harness emits at the child's end, observed per report;
+//! the deliver hop's report gate ([`gate`]) rebuilds the report from the
+//! child's record. Agents can neither call nor observe it.
 
 use crate::bindings::{Binding, BindingTarget, Lifecycle, OwnerScope, ReserveOutcome, SourceSpec};
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::observer_deliver::{self, WAKE_TEXT_MAX, truncate_chars};
+use crate::functions::observer_deliver::{self, DeliverResult, WAKE_TEXT_MAX, truncate_chars};
 use crate::types::message::AgentMessage;
-use crate::types::turn::{ParentLink, TurnRecord};
+use crate::types::turn::{ParentLink, TurnRecord, TurnStatus};
+use iii_sdk::{CallAction, CallRequest, IIIClient, ObserveRejection, Observer};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 pub const SOURCE_ID: &str = "harness::child-report";
 pub const EXPIRY_MS: i64 = 6 * 60 * 60 * 1000;
@@ -51,11 +55,44 @@ pub fn spawn_mode(bindings: &[Binding], parent: &TurnRecord) -> Mode {
     if own { Mode::Failures } else { Mode::All }
 }
 
+/// The report event: which child ended, for which parent, and which ending. A
+/// pointer only: the gate reads everything else from the child's record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ChildEnded {
+    /// The child session whose turn ended for good.
+    pub session_id: String,
+    /// The session the report is for: the child's parent, or the session it is displayed under.
+    pub parent_session_id: String,
+    /// The child's ended turn.
+    pub turn_id: String,
+    /// The child's terminal write (`updated_at` of its turn record).
+    pub ended_at: i64,
+}
+
+/// The session a child's report is for. A direct spawn's display parent may
+/// re-task it in-turn; its turn keeps no parent link.
+fn report_parent(record: &TurnRecord) -> Option<&str> {
+    record
+        .parent
+        .as_ref()
+        .map(|p| p.session_id.as_str())
+        .or(record.display_parent_session_id.as_deref())
+}
+
+/// The event a child's end emits; `None` for an end that is not for good, or a child of no one.
+pub(crate) fn ended(record: &TurnRecord, terminal: bool) -> Option<ChildEnded> {
+    let parent = report_parent(record).filter(|_| terminal)?;
+    Some(ChildEnded {
+        session_id: record.session_id.clone(),
+        parent_session_id: parent.to_string(),
+        turn_id: record.turn_id.clone(),
+        ended_at: record.updated_at,
+    })
+}
+
 /// How a child's turn ended, read from its final record.
 pub struct Ending {
     turn_id: String,
-    /// The terminal write: a report armed later is a re-task this turn never saw.
-    ended_at: i64,
     status: &'static str,
     stop_reason: Option<String>,
     error: Option<String>,
@@ -64,15 +101,18 @@ pub struct Ending {
 }
 
 impl Ending {
-    pub fn of(record: &TurnRecord, status: &'static str) -> Self {
+    pub fn of(record: &TurnRecord) -> Self {
         let full = record.result.as_ref().map(|v| match v {
             Value::String(s) => s.clone(),
             other => serde_json::to_string(other).unwrap_or_default(),
         });
         Self {
             turn_id: record.turn_id.clone(),
-            ended_at: record.updated_at,
-            status,
+            status: match record.status {
+                TurnStatus::Completed => "completed",
+                TurnStatus::Failed => "failed",
+                _ => "cancelled",
+            },
             stop_reason: record.stop_reason.clone(),
             error: record
                 .result_error
@@ -133,25 +173,69 @@ pub fn text(b: &Binding, child: &str, e: &Ending) -> String {
     out
 }
 
+const DESC: &str = "A spawned child's turn ended for good; the harness-owned report of its parent \
+     observes it. For the harness only: agents cannot call or observe it.";
+
+/// Register the report event: an observer added to it catches up an ending it missed.
+pub(crate) fn register(iii: &Arc<IIIClient>, deps: &Deps) {
+    let deps = deps.clone();
+    iii.on_observer_added_for(SOURCE_ID, move |obs: Observer| {
+        let deps = deps.clone();
+        async move {
+            crate::events::refuse_spawn_target(obs.clone()).await?;
+            tokio::spawn(async move {
+                if obs.accepted().await.is_ok() {
+                    catch_up(&deps, obs.id()).await;
+                }
+            });
+            Ok::<(), ObserveRejection>(())
+        }
+    });
+    let args = json!({
+        "type": "object",
+        "properties": {
+            "session_id": { "type": "string" },
+            "name": { "type": "string" },
+            MODE_KEY: { "type": "string", "enum": ["all", "failures"] },
+        },
+        "required": ["session_id"],
+    });
+    iii.register_function(
+        SOURCE_ID,
+        crate::events::event_registration(DESC, crate::surface::schema_value::<ChildEnded>())
+            .args_format_value(args)
+            .metadata(json!({ "internal": true })),
+    );
+}
+
 /// Beside every `emit_completed`. Detached: the caller holds the child's lock, and
 /// delivery takes the parent's (AB-BA, see `deferred::resolve_parent`).
-pub(crate) fn on_completed(deps: &Deps, record: &TurnRecord, terminal: bool, status: &'static str) {
+pub(crate) fn on_completed(
+    deps: &Deps,
+    record: &TurnRecord,
+    terminal: bool,
+    _status: &'static str,
+) {
     use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
-    // A direct spawn's display parent may re-task it in-turn; its turn keeps no parent link.
-    let parent = record
-        .parent
-        .as_ref()
-        .map(|p| &p.session_id)
-        .or(record.display_parent_session_id.as_ref());
-    let Some(parent) = parent.filter(|_| terminal) else {
+    let Some(event) = ended(record, terminal) else {
         return;
     };
-    let ending = Ending::of(record, status);
-    let (deps, parent, child) = (deps.clone(), parent.clone(), record.session_id.clone());
-    tokio::spawn(
-        async move { settle(&deps, &parent, &child, ending).await }
-            .with_context(Context::current()),
-    );
+    tokio::spawn(emit(deps.clone(), event).with_context(Context::current()));
+}
+
+/// The report event, stamped for the parent: the deliver hop admits a call made for its owner.
+async fn emit(deps: Deps, event: ChildEnded) {
+    if !deps.iii.is_observed(SOURCE_ID) {
+        return;
+    }
+    let request = CallRequest::new(SOURCE_ID, json!(event))
+        .metadata(crate::clients::engine::session_stamp(
+            &event.parent_session_id,
+        ))
+        .action(CallAction::Void);
+    if let Err(error) = deps.iii.call(request).await {
+        tracing::warn!(function_id = SOURCE_ID, %error, "harness event call failed");
+    }
 }
 
 /// The parent's unfired reports on `child`'s turn that ended at `ended_at`: one that
@@ -174,81 +258,174 @@ async fn reports_for(
     Ok(reports)
 }
 
+/// The child a report watches.
+fn child_of(b: &Binding) -> Option<&str> {
+    b.source.as_ref()?.args.as_ref()?["session_id"].as_str()
+}
+
 fn is_report_on(b: &Binding, child: &str) -> bool {
-    mode(b).is_some()
-        && b.fires == 0
-        && b.source
-            .as_ref()
-            .and_then(|s| s.args.as_ref())
-            .is_some_and(|a| a["session_id"] == child)
+    mode(b).is_some() && b.fires == 0 && child_of(b) == Some(child)
 }
 
 const RETRY_DELAYS_S: [u64; 3] = [1, 2, 4];
 
-/// Deliver one of the parent's reports on `child`, or retire them all quietly.
-pub(crate) async fn settle(deps: &Deps, parent: &str, child: &str, ending: Ending) {
-    let mut found = reports_for(deps, parent, child, ending.ended_at).await;
+/// The report gate of the deliver hop: a report's event only points at an ending, so
+/// the report is rebuilt from the child's record, or the delivery stops. A non-report
+/// binding passes its event through.
+pub(crate) async fn gate(deps: &Deps, b: &Binding, event: Value) -> Result<Value, DeliverResult> {
+    if mode(b).is_none() {
+        return Ok(event);
+    }
+    let stop = |note: &str| DeliverResult::stopped("child-report", note);
+    let Ok(end) = serde_json::from_value::<ChildEnded>(event) else {
+        return Err(stop("not a child's ending"));
+    };
+    let (owner, child) = (b.owner.session_id.as_str(), end.session_id.as_str());
+    if end.parent_session_id != owner || child_of(b) != Some(child) {
+        return Err(stop("an ending for another report"));
+    }
+    // A re-task armed after this ending: the child's next ending reports.
+    if b.created_at > end.ended_at {
+        return Err(stop("armed after this ending"));
+    }
+    let record = match read_turn(deps, child).await {
+        Ok(Some(record)) => record,
+        Ok(None) => return Err(stop("no record of the child")),
+        Err(error) => {
+            return Err(DeliverResult::stopped(
+                "store",
+                format!("child read failed: {error}"),
+            ));
+        }
+    };
+    // Nothing from the payload reaches the text: it must point at the child's final ending.
+    let final_end = record.turn_id == end.turn_id
+        && record.updated_at == end.ended_at
+        && record.status.is_terminal()
+        && !record.continues
+        && report_parent(&record) == Some(owner);
+    if !final_end {
+        return Err(stop("not the child's final ending"));
+    }
+    // A child parked on a wake of its own has not ended for good.
+    match deps.bindings().await.list_for_owner(child).await {
+        Ok(owned)
+            if owned
+                .iter()
+                .any(|w| crate::bindings::parks_turn(w, record.created_at, &record.took_wakes)) =>
+        {
+            return Err(stop("the child waits on a wake"));
+        }
+        Ok(_) => {}
+        Err(error) => {
+            return Err(DeliverResult::stopped(
+                "store",
+                format!("child wake read failed: {error}"),
+            ));
+        }
+    }
+    let ending = Ending::of(&record);
+    let mut found = reports_for(deps, owner, child, end.ended_at).await;
     for delay in RETRY_DELAYS_S {
         let Err(error) = &found else { break };
         // A transient store error must not strand the parent until the 6 h deadline.
-        tracing::warn!(parent, child, %error, "child report lookup failed; retrying");
+        tracing::warn!(owner, child, %error, "child report lookup failed; retrying");
         tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
-        found = reports_for(deps, parent, child, ending.ended_at).await;
+        found = reports_for(deps, owner, child, end.ended_at).await;
     }
     let reports = match found {
-        Ok(reports) if reports.is_empty() => return,
         Ok(reports) => reports,
         Err(error) => {
-            tracing::warn!(parent, child, %error, "child report lookup failed; its 6 h deadline tells the parent");
-            return;
+            return Err(DeliverResult::stopped(
+                "store",
+                format!("child report lookup failed: {error}"),
+            ));
         }
     };
+    if !reports.iter().any(|r| r.id == b.id) {
+        return Err(stop("report already claimed or retired"));
+    }
     // A cancelled child never speaks: nearly every cancel is a stop or a deletion.
-    if ending.cancelled() {
-        return retire_quietly(deps, parent, &reports).await;
-    }
-    if crate::bindings::expiry::stopped_turn(deps, parent)
-        .await
-        .is_some()
+    if ending.cancelled()
+        || crate::bindings::expiry::stopped_turn(deps, owner)
+            .await
+            .is_some()
     {
-        return retire_quietly(deps, parent, &reports).await;
+        retire_quietly(deps, owner, &reports).await;
+        return Err(stop("the child was cancelled or the parent stopped"));
     }
-    let (first, rest) = reports.split_first().expect("non-empty");
-    // Before the fire, so `first` keeps the parent parked meanwhile.
+    let (first, rest) = reports.split_first().expect("holds b");
+    // Before the claim, so `first` keeps the parent parked meanwhile; every activation
+    // computes the same leader, and a late one finds its record gone.
     retire(deps, rest).await;
+    if first.id != b.id {
+        return Err(stop("an earlier report on this child speaks"));
+    }
     if mode(first) == Some(Mode::Failures)
-        && (!ending.failure() || !parent_waits(deps, parent).await)
+        && (!ending.failure() || !parent_waits(deps, owner).await)
     {
         retire(deps, std::slice::from_ref(first)).await;
-        return;
+        return Err(stop(
+            "a failures-only report on a success or a parent done waiting",
+        ));
     }
-    let event = Value::String(text(first, child, &ending));
-    for delay in std::iter::once(0).chain(RETRY_DELAYS_S) {
+    Ok(Value::String(text(first, child, &ending)))
+}
+
+/// Deliver an ending an observer missed: the child ended for good after the report was
+/// armed. Run once the report's observer is active, and as the retry of a store error.
+pub(crate) async fn catch_up(deps: &Deps, binding_id: &str) -> Option<DeliverResult> {
+    let b = deps.bindings().await.get(binding_id).await.ok()??;
+    if mode(&b).is_none() || b.fires != 0 {
+        return None;
+    }
+    let child = child_of(&b)?.to_string();
+    if !read_turn(deps, &child).await.ok()??.status.is_terminal() {
+        return None;
+    }
+    // Every completion site holds the child's lock: this waits out a finalize still
+    // between its terminal write and its late drain.
+    let record = {
+        let _guard = deps.locks.guard(&child).await;
+        read_turn(deps, &child).await.ok()??
+    };
+    // `exchange_finished` is the emitter's own terminal decision.
+    if !record.exchange_finished || record.continues || record.updated_at < b.created_at {
+        return None;
+    }
+    let event = json!(ended(&record, true)?);
+    let metadata = Some(json!({ "__binding": b.id }));
+    Some(
+        match observer_deliver::handle(deps, event, metadata, None).await {
+            Ok(result) => result,
+            Err(error) => DeliverResult::stopped("store", error.to_string()),
+        },
+    )
+}
+
+/// Whether `binding_id` names a child report.
+pub(crate) fn is_report_id(binding_id: &str) -> bool {
+    binding_id.starts_with("cr_")
+}
+
+/// After a delivery that hit a store error: catch up again while the report is unfired.
+/// The claim keeps it once-only.
+pub(crate) async fn retry(deps: Deps, binding_id: String) {
+    for delay in RETRY_DELAYS_S {
         tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
-        match observer_deliver::handle(
-            deps,
-            event.clone(),
-            Some(json!({ "__binding": first.id })),
-            None,
-        )
-        .await
-        {
-            Ok(r) if r.delivered => return,
-            // `handle` reports a store error as a non-delivery: that one is transient.
-            Ok(r) if r.gate.as_deref() != Some("store") => {
-                tracing::info!(binding = %first.id, gate = ?r.gate, note = ?r.note, "child report not delivered");
+        match deps.bindings().await.get(&binding_id).await {
+            Ok(Some(b)) if b.fires == 0 => {}
+            Ok(_) => return,
+            Err(_) => continue,
+        }
+        match catch_up(&deps, &binding_id).await {
+            Some(r) if r.gate.as_deref() == Some("store") => {
+                tracing::warn!(binding = %binding_id, note = ?r.note, "child report delivery hit a store error");
+            }
+            r => {
+                tracing::info!(binding = %binding_id, result = ?r, "child report retried");
                 return;
             }
-            Ok(r) => {
-                tracing::warn!(binding = %first.id, note = ?r.note, "child report delivery hit a store error")
-            }
-            Err(error) => {
-                tracing::warn!(binding = %first.id, %error, "child report delivery failed")
-            }
-        }
-        // Retry only before the claim: `handle` retires a claimed report whatever its dispatch did.
-        if !matches!(deps.bindings().await.get(&first.id).await, Ok(Some(b)) if b.fires == 0) {
-            return;
         }
     }
 }
@@ -268,15 +445,26 @@ async fn parent_waits(deps: &Deps, parent: &str) -> bool {
 
 /// Delete with no message and no record. True when this caller deleted one.
 async fn retire(deps: &Deps, reports: &[Binding]) -> bool {
-    let store = deps.bindings().await;
     let mut any = false;
     for b in reports {
-        match store.delete_if_unchanged(b).await {
+        match remove(deps, b).await {
             Ok(deleted) => any |= deleted,
             Err(error) => tracing::warn!(binding = %b.id, %error, "child report retirement failed"),
         }
     }
     any
+}
+
+/// Delete a report, then dispose its observer: a changed record keeps it. Detached,
+/// because callers hold a session lock; a late dispose is harmless, since the deleted
+/// record stops any delivery.
+async fn remove(deps: &Deps, b: &Binding) -> Result<bool, HarnessError> {
+    let deleted = deps.bindings().await.delete_if_unchanged(b).await?;
+    if deleted {
+        let (deps, id) = (deps.clone(), b.id.clone());
+        tokio::spawn(async move { crate::bindings::dispose_observer(&deps, &id).await });
+    }
+    Ok(deleted)
 }
 
 /// Retire under the parent's lock, so the parent's own finalize either ran first (parked:
@@ -342,7 +530,7 @@ pub(crate) async fn drop_own_reports(deps: &Deps, session_id: &str) -> Vec<Bindi
         .into_iter()
         .filter(|b| mode(b).is_some() && b.fires == 0)
     {
-        if matches!(store.delete_if_unchanged(&b).await, Ok(true)) {
+        if matches!(remove(deps, &b).await, Ok(true)) {
             dropped.push(b);
         }
     }
@@ -446,16 +634,7 @@ pub(crate) async fn arm(
     let binding = Binding {
         id: crate::ids::child_report_binding_id(&link.turn_id, &link.function_call_id),
         observer_id: None,
-        source: Some(SourceSpec {
-            function_id: SOURCE_ID.into(),
-            namespace: None,
-            args: Some(json!({
-                "session_id": child,
-                "name": name,
-                MODE_KEY: match report { Mode::All => "all", Mode::Failures => "failures" },
-            })),
-            filters: None,
-        }),
+        source: Some(source(child, &link.session_id, name, report)),
         owner: OwnerScope {
             session_id: link.session_id.clone(),
             root_session_id: None,
@@ -472,7 +651,8 @@ pub(crate) async fn arm(
             expires_at: Some(now + EXPIRY_MS),
         },
         capability: None,
-        // The ADE row's label and action; no duplicate probe matches a binding without an observer.
+        // The ADE row's label and action. Only `harness::observe` probes duplicates, and an
+        // agent's key (`registration_dedup_key`) never equals this one.
         dedup_key: Some(
             json!({ "label": format!("child {name}"), "action": format!("child {name} ends") }),
         ),
@@ -483,7 +663,7 @@ pub(crate) async fn arm(
     match store.reserve(&binding).await {
         Ok(ReserveOutcome::Reserved) => {
             crate::bindings::expiry::arm(deps, &binding);
-            Ok(Armed::Created(binding))
+            Ok(Armed::Created(observe(deps, binding).await?))
         }
         Ok(ReserveOutcome::Capacity) => Ok(Armed::Capacity),
         // The candidate itself is expired or spent: only a broken clock does that.
@@ -492,20 +672,79 @@ pub(crate) async fn arm(
         )),
         // A redriven step re-runs this call (a spawn is not checkpointed as dispatched).
         Err(e) => match store.get(&binding.id).await {
+            // The first run may have died between its reserve and its observe.
+            Ok(Some(b)) if is_report_on(&b, child) && !deps.observer_handles.contains(&b.id) => {
+                Ok(Armed::Standing(observe(deps, b).await?))
+            }
             Ok(Some(b)) if is_report_on(&b, child) || b.fires > 0 => Ok(Armed::Standing(b)),
             // A redriven spawn without a session id created a new child: the report follows it.
             Ok(Some(b)) => {
                 let mut next = b.clone();
-                if let Some(args) = next.source.as_mut().and_then(|s| s.args.as_mut()) {
-                    args["session_id"] = json!(child);
+                if let Some(s) = next.source.as_mut() {
+                    if let Some(args) = s.args.as_mut() {
+                        args["session_id"] = json!(child);
+                    }
+                    if let Some(filters) = s.filters.as_mut() {
+                        filters["input.session_id"] = json!({ "$eq": child });
+                    }
                 }
                 match store.replace_if_unchanged(&b, &next).await {
-                    Ok(true) => Ok(Armed::Standing(next)),
+                    Ok(true) => {
+                        // The same id with a new spec is an id conflict: the old one goes first.
+                        crate::bindings::dispose_observer(deps, &b.id).await;
+                        Ok(Armed::Standing(observe(deps, next).await?))
+                    }
                     _ => Err(e),
                 }
             }
             _ => Err(e),
         },
+    }
+}
+
+/// What a report on `child` for `owner` observes: the report event of that child for that owner.
+pub(crate) fn source(child: &str, owner: &str, name: &str, mode: Mode) -> SourceSpec {
+    SourceSpec {
+        function_id: SOURCE_ID.into(),
+        namespace: None,
+        args: Some(json!({
+            "session_id": child,
+            "name": name,
+            MODE_KEY: match mode { Mode::All => "all", Mode::Failures => "failures" },
+        })),
+        filters: Some(json!({
+            "input.session_id": { "$eq": child },
+            "input.parent_session_id": { "$eq": owner },
+        })),
+    }
+}
+
+/// Open a stored report's engine observer and record its id. No readiness wait: the
+/// catch-up on activation covers an ending before it.
+async fn observe(deps: &Deps, b: Binding) -> Result<Binding, HarnessError> {
+    let store = deps.bindings().await;
+    let Some(handle) = crate::bindings::observe_binding(deps, &b) else {
+        return Ok(b);
+    };
+    // Refused (the engine's per-connection observer cap): the 6 h deadline tells the parent.
+    let watched = handle.clone();
+    tokio::spawn(async move {
+        if watched.ready().await.is_err() && watched.state() == iii_sdk::ObserverState::Error {
+            tracing::warn!(binding = %watched.id(), reason = ?watched.reason(), "child report observer refused; its deadline tells the parent");
+        }
+    });
+    match store.attach_observer_id(&b, &b.id).await {
+        Ok(crate::bindings::AttachOutcome::Attached(current)) => Ok(*current),
+        // Delivered and retired before the attach landed.
+        Ok(crate::bindings::AttachOutcome::Gone) => {
+            crate::bindings::dispose_observer(deps, &b.id).await;
+            Ok(b)
+        }
+        Err(error) => {
+            crate::bindings::dispose_observer(deps, &b.id).await;
+            let _ = store.delete(&b.id).await;
+            Err(error)
+        }
     }
 }
 
@@ -531,7 +770,7 @@ pub(crate) async fn report_failures_only(deps: &Deps, owner: &str, turn_created_
 
 /// Roll back a report whose child was never seeded.
 pub(crate) async fn disarm(deps: &Deps, b: &Binding) {
-    let _ = deps.bindings().await.delete_if_unchanged(b).await;
+    let _ = remove(deps, b).await;
 }
 
 #[cfg(test)]
@@ -542,19 +781,10 @@ pub(crate) mod tests {
 
     /// The binding an in-turn spawn arms for its parent `owner` on `child`.
     pub(crate) fn report_binding(id: &str, owner: &str, child: &str, mode: Mode) -> Binding {
-        let report = match mode {
-            Mode::All => "all",
-            Mode::Failures => "failures",
-        };
         Binding {
             id: id.into(),
             observer_id: None,
-            source: Some(SourceSpec {
-                function_id: SOURCE_ID.into(),
-                namespace: None,
-                args: Some(json!({ "session_id": child, "name": "Reader", "report": report })),
-                filters: None,
-            }),
+            source: Some(source(child, owner, "Reader", mode)),
             owner: OwnerScope {
                 session_id: owner.into(),
                 root_session_id: None,
@@ -598,8 +828,9 @@ pub(crate) mod tests {
         turn
     }
 
-    /// The child's ended turn, with its `result`, `result_error` and `stop_reason`.
-    fn ended(
+    /// The child's ended turn, with its `result`, `result_error` and `stop_reason`:
+    /// failed when it has an error, else completed.
+    fn finished(
         result: Option<serde_json::Value>,
         error: Option<&str>,
         stop: Option<&str>,
@@ -607,6 +838,11 @@ pub(crate) mod tests {
         let mut r = crate::types::turn::tests::record();
         r.turn_id = "t_c".into();
         r.session_id = "s_c".into();
+        r.status = if error.is_some() {
+            TurnStatus::Failed
+        } else {
+            TurnStatus::Completed
+        };
         r.result = result;
         r.result_error = error.map(Into::into);
         r.stop_reason = stop.map(Into::into);
@@ -619,35 +855,32 @@ pub(crate) mod tests {
 
     #[test]
     fn a_success_names_the_child_and_carries_its_reply() {
-        let r = ended(Some(json!("42")), None, None);
+        let r = finished(Some(json!("42")), None, None);
         assert_eq!(
-            text(&all(), "s_c", &Ending::of(&r, "completed")),
+            text(&all(), "s_c", &Ending::of(&r)),
             "[notification] child Reader finished: session s_c (turn t_c) status=completed. Its final reply:\n42"
         );
     }
 
     #[test]
     fn a_json_result_is_compact_json() {
-        let r = ended(Some(json!({ "a": 1 })), None, None);
-        assert!(
-            text(&all(), "s_c", &Ending::of(&r, "completed"))
-                .ends_with("Its final reply:\n{\"a\":1}")
-        );
+        let r = finished(Some(json!({ "a": 1 })), None, None);
+        assert!(text(&all(), "s_c", &Ending::of(&r)).ends_with("Its final reply:\n{\"a\":1}"));
     }
 
     #[test]
     fn no_reply_says_so() {
-        let r = ended(None, None, None);
+        let r = finished(None, None, None);
         assert!(
-            text(&all(), "s_c", &Ending::of(&r, "completed"))
+            text(&all(), "s_c", &Ending::of(&r))
                 .ends_with("status=completed. Reader left no reply.")
         );
     }
 
     #[test]
     fn a_failure_opens_with_the_line_deepwork_parses() {
-        let r = ended(None, Some("boom\nline2"), None);
-        let t = text(&all(), "s_c", &Ending::of(&r, "failed"));
+        let r = finished(None, Some("boom\nline2"), None);
+        let t = text(&all(), "s_c", &Ending::of(&r));
         assert!(
             t.starts_with("[notification] child ended: session s_c (turn t_c) status=failed error=boom line2. Reader did not finish its task."),
             "{t}"
@@ -657,8 +890,8 @@ pub(crate) mod tests {
 
     #[test]
     fn max_turns_is_a_failure_with_its_last_reply() {
-        let r = ended(Some(json!("partial")), None, Some("max_turns"));
-        let e = Ending::of(&r, "completed");
+        let r = finished(Some(json!("partial")), None, Some("max_turns"));
+        let e = Ending::of(&r);
         assert!(e.failure());
         assert_eq!(
             text(&all(), "s_c", &e),
@@ -669,8 +902,8 @@ pub(crate) mod tests {
     #[test]
     fn a_failures_only_report_points_at_the_watched_destination() {
         let b = report_binding("cr_1", "s_p", "s_c", Mode::Failures);
-        let r = ended(None, Some("boom"), None);
-        let t = text(&b, "s_c", &Ending::of(&r, "failed"));
+        let r = finished(None, Some("boom"), None);
+        let t = text(&b, "s_c", &Ending::of(&r));
         assert!(
             t.ends_with("\nIf a wake of yours watches its work, read that destination now: its result is there, or it ended without writing it."),
             "{t}"
@@ -679,8 +912,8 @@ pub(crate) mod tests {
 
     #[test]
     fn an_error_is_one_line_and_capped() {
-        let r = ended(None, Some(&"x\n".repeat(500)), None);
-        let t = text(&all(), "s_c", &Ending::of(&r, "failed"));
+        let r = finished(None, Some(&"x\n".repeat(500)), None);
+        let t = text(&all(), "s_c", &Ending::of(&r));
         let header = t.split(". Reader").next().unwrap();
         assert!(!header.contains('\n'), "{header}");
         let error = header.split(" error=").nth(1).unwrap();
@@ -690,10 +923,10 @@ pub(crate) mod tests {
 
     #[test]
     fn a_long_reply_is_cut_with_the_verbose_status_hint() {
-        let exact = ended(Some(json!("y".repeat(8000))), None, None);
-        assert!(!text(&all(), "s_c", &Ending::of(&exact, "completed")).contains("[shortened"));
-        let long = ended(Some(json!("y".repeat(8001))), None, None);
-        let t = text(&all(), "s_c", &Ending::of(&long, "completed"));
+        let exact = finished(Some(json!("y".repeat(8000))), None, None);
+        assert!(!text(&all(), "s_c", &Ending::of(&exact)).contains("[shortened"));
+        let long = finished(Some(json!("y".repeat(8001))), None, None);
+        let t = text(&all(), "s_c", &Ending::of(&long));
         assert!(t.contains(" …(truncated)"));
         assert!(
             t.ends_with("\n[shortened: this shows only the first 8000 characters of the reply. Before answering anything about it, read it in full with harness::status {\"session_id\":\"s_c\",\"verbose\":true}.]"),
@@ -701,6 +934,67 @@ pub(crate) mod tests {
             &t[t.len() - 300..]
         );
         assert!(t.chars().count() < 8_700);
+    }
+
+    #[test]
+    fn ended_follows_the_display_parent() {
+        let mut r = finished(None, None, None);
+        r.parent = None;
+        r.display_parent_session_id = Some("s_d".into());
+        r.updated_at = 77;
+        assert_eq!(
+            ended(&r, true),
+            Some(ChildEnded {
+                session_id: "s_c".into(),
+                parent_session_id: "s_d".into(),
+                turn_id: "t_c".into(),
+                ended_at: 77,
+            })
+        );
+        r.parent = Some(ParentLink {
+            session_id: "s_p".into(),
+            turn_id: "t_p".into(),
+            function_call_id: "call-1".into(),
+        });
+        assert_eq!(ended(&r, true).unwrap().parent_session_id, "s_p");
+        r.parent = None;
+        r.display_parent_session_id = None;
+        assert_eq!(ended(&r, true), None, "a child of no one");
+    }
+
+    #[test]
+    fn a_non_terminal_end_emits_nothing() {
+        let mut r = finished(None, None, None);
+        r.display_parent_session_id = Some("s_p".into());
+        assert_eq!(ended(&r, false), None);
+    }
+
+    #[test]
+    fn an_ending_takes_its_status_from_the_record() {
+        let mut r = finished(None, None, None);
+        for (status, want) in [
+            (TurnStatus::Completed, "completed"),
+            (TurnStatus::Failed, "failed"),
+            (TurnStatus::Cancelled, "cancelled"),
+            (TurnStatus::Running, "cancelled"),
+        ] {
+            r.status = status;
+            assert_eq!(Ending::of(&r).status, want);
+        }
+        r.status = TurnStatus::Cancelled;
+        assert!(Ending::of(&r).cancelled());
+    }
+
+    #[test]
+    fn a_report_observes_its_child_for_its_parent() {
+        let s = source("s_c", "s_p", "Reader", Mode::Failures);
+        assert_eq!(s.function_id, SOURCE_ID);
+        assert_eq!(s.filter_eq("input.session_id"), Some(&json!("s_c")));
+        assert_eq!(s.filter_eq("input.parent_session_id"), Some(&json!("s_p")));
+        assert_eq!(
+            s.args,
+            Some(json!({ "session_id": "s_c", "name": "Reader", "report": "failures" }))
+        );
     }
 
     #[test]

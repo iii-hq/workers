@@ -119,10 +119,9 @@ impl ObservingAgain {
 /// deadline as a backstop. The handle is kept in [`Deps::observer_handles`].
 /// When the engine disposes the observer while the harness is away, the
 /// binding is observed again from its record ([`gc::observe_again`]).
-/// `None` for a binding without a source, or for a child report, which the
-/// harness fires itself (`crate::child_report`).
+/// `None` for a binding without a source.
 pub fn observe_binding(deps: &Deps, binding: &Binding) -> Option<ObserverHandle> {
-    let source = observable_source(binding)?;
+    let source = binding.source.as_ref()?;
     let mut options = ObserverOptions::default()
         .id(binding.id.clone())
         .metadata(json!({ "__binding": binding.id }));
@@ -182,14 +181,6 @@ pub async fn dispose_observer(deps: &Deps, binding_id: &str) -> bool {
 
 /// The engine builtin that disposes an observer by id.
 pub const OBSERVERS_DISPOSE_ID: &str = "engine::observers::dispose";
-
-/// The source an engine observer watches for `binding`, if any.
-fn observable_source(binding: &Binding) -> Option<&SourceSpec> {
-    binding
-        .source
-        .as_ref()
-        .filter(|s| s.function_id != crate::child_report::SOURCE_ID)
-}
 
 /// What a binding observes: the source half of its observer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -774,18 +765,26 @@ mod tests {
     }
 
     #[test]
-    fn a_child_report_opens_no_engine_observer() {
+    fn a_child_report_is_observable() {
         use crate::child_report::{Mode, tests::report_binding};
-        assert!(observable_source(&report_binding("cr_a", "p", "c", Mode::All)).is_none());
-        let mut state = binding();
-        state.source = Some(SourceSpec {
-            function_id: STATE_ON_CHANGED_FN.into(),
-            namespace: None,
-            args: None,
-            filters: None,
+        let report = report_binding("cr_a", "p", "c", Mode::All);
+        let source = report.source.as_ref().expect("a report has a source");
+        let filters = json!({
+            "input.session_id": { "$eq": "c" },
+            "input.parent_session_id": { "$eq": "p" },
         });
-        assert!(observable_source(&state).is_some());
-        assert!(observable_source(&binding()).is_none(), "no source");
+        assert_eq!(
+            source.to_source(),
+            Source::function(crate::child_report::SOURCE_ID)
+                .capture([
+                    Capture::Input,
+                    Capture::Output,
+                    Capture::Caller,
+                    Capture::Metadata
+                ])
+                .args(source.args.clone().unwrap())
+                .filters(filters)
+        );
     }
 
     #[test]

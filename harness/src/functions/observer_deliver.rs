@@ -254,13 +254,22 @@ pub async fn deliver(
     metadata: Option<Value>,
 ) -> Result<DeliverResult, crate::error::HarnessError> {
     let (binding, event, origin) = delivered(input.0, metadata.as_ref());
-    handle(
+    let result = handle(
         deps,
         event,
-        binding.map(|binding| json!({ "__binding": binding })),
+        binding
+            .as_ref()
+            .map(|binding| json!({ "__binding": binding })),
         origin.as_ref(),
     )
-    .await
+    .await;
+    // The engine does not retry a failed activation: a report that hit the store retries itself.
+    if let Some(binding) = binding.filter(|id| crate::child_report::is_report_id(id))
+        && !matches!(&result, Ok(r) if r.gate.as_deref() != Some("store"))
+    {
+        tokio::spawn(crate::child_report::retry(deps.clone(), binding));
+    }
+    result
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -283,7 +292,7 @@ impl DeliverResult {
             note: None,
         }
     }
-    fn stopped(gate: impl Into<String>, note: impl Into<String>) -> Self {
+    pub(crate) fn stopped(gate: impl Into<String>, note: impl Into<String>) -> Self {
         Self {
             delivered: false,
             gate: Some(gate.into()),
@@ -378,6 +387,12 @@ pub async fn handle(
     if binding.is_exhausted(now) {
         return Ok(stop_spent(deps, &binding, "binding already spent").await);
     }
+
+    // A child report's event only points at an ending: the gate rebuilds the report.
+    let event = match crate::child_report::gate(deps, &binding, event).await {
+        Ok(event) => event,
+        Err(stopped) => return Ok(stopped),
+    };
 
     let event = match conditions::evaluate(deps, &binding, event).await {
         Ok(event) => event,
