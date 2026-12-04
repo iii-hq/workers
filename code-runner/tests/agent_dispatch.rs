@@ -328,8 +328,12 @@ async fn a_guest_cannot_write_the_acp_client_entry() {
     let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:0"));
     let node = IIIEngine::new(iii.clone());
     let python = IIIBridge::new(iii);
-    let write = json!({ "id": "acp-client", "value": { "agents": {} } });
-    for id in CONFIG_WRITES {
+    // Under Compose the entry is `<namespace>-acp-client`.
+    for (id, entry) in CONFIG_WRITES
+        .into_iter()
+        .flat_map(|id| [(id, "acp-client"), (id, "default-acp-client")])
+    {
+        let write = json!({ "id": entry, "value": { "agents": {} } });
         for call in [
             node.call(id.into(), write.clone(), 10_000, None),
             python.call(id.into(), write.clone(), 10_000),

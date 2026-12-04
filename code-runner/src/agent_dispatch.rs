@@ -103,8 +103,14 @@ const CONFIG_WRITES: [&str; 3] = [
 ];
 
 /// Its value names the commands acp-client starts on the host, outside any
-/// sandbox, so writing it is the operator's alone.
+/// sandbox, so writing it is the operator's alone. Under Compose the entry is
+/// `<namespace>-acp-client` (acp-client reads `III_CONFIG_NAME`).
 const ACP_CLIENT_ENTRY: &str = "acp-client";
+
+fn is_acp_client_entry(id: &str) -> bool {
+    id.strip_suffix(ACP_CLIENT_ENTRY)
+        .is_some_and(|namespace| namespace.is_empty() || namespace.ends_with('-'))
+}
 
 /// [`validate_call`] for a call whose payload is in hand: a guest's
 /// `harness::send` also passes [`guest_send_check`], whose one read is
@@ -117,7 +123,10 @@ pub(crate) async fn validate_guest_call(
 ) -> Result<(), String> {
     validate_call(function_id)?;
     if CONFIG_WRITES.contains(&function_id)
-        && payload.get("id").and_then(Value::as_str) == Some(ACP_CLIENT_ENTRY)
+        && payload
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(is_acp_client_entry)
     {
         return Err(format!(
             "`{function_id}` of the `{ACP_CLIENT_ENTRY}` entry is not available through \
