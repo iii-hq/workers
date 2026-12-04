@@ -63,6 +63,7 @@ function controller(
       consoleConfig: null,
       browser: null,
       browserError: null,
+      waitingFor: [],
       ...snapshot,
     },
     scanning: false,

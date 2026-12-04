@@ -2558,6 +2558,7 @@ function resolveEmptyState(
     onStartHarness: harnessStatus.start,
     onUpdateHarness: harnessStatus.updateAndStart,
     onRetryInstall: harnessStatus.retry,
+    installNote: harnessStatus.note,
     onConfigureProvider,
     ...directory,
   }

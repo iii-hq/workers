@@ -17,6 +17,7 @@ import { isMissingFunction, storeKey } from '@/lib/secrets'
 import { fetchEngineWorkersList } from '@/pages/Workers/api/workers'
 import { JUDGE_HUB_WORKER, workerSource } from './catalog'
 import { type Done, type WakeSource, waitForEvents } from './event-wait'
+import { awaitFunctions } from './functions'
 import type { PlanStep, ProviderState, ToolScan } from './plan'
 import { setPath } from './plan'
 
@@ -83,6 +84,33 @@ const COMPOSE_OPERATION_PROGRESS_FN = 'compose::on-operation-progress'
 const WORKERS_CHANGED_FN = 'engine::on-workers-changed'
 /** ...and this when the function registry changes. */
 const FUNCTIONS_CHANGED_FN = 'engine::on-functions-changed'
+
+/**
+ * The functions each step calls, registered by other workers. A step waits
+ * for them first (see `./functions`): the Compose daemon may still be
+ * starting, the secrets worker the previous step added may not have
+ * registered yet, llm-router may be coming back from a restart. The engine's
+ * own `configuration::*` are listed too: one read, and the same path for
+ * every step.
+ */
+function stepFunctions(step: PlanStep): string[] {
+  switch (step.kind) {
+    case 'add-workers':
+      return ['compose::add', 'compose::operation']
+    case 'remove-workers':
+      return ['compose::remove', 'compose::operation']
+    case 'store-secret':
+      return step.input.mode === 'import'
+        ? ['secrets::import', 'secrets::access']
+        : ['secrets::set', 'secrets::access']
+    case 'set-config':
+      return ['configuration::list', 'configuration::get', 'configuration::set']
+    case 'wait-models':
+      return ['router::provider::list', 'router::models::list']
+    case 'check-judge':
+      return ['judge::models::list']
+  }
+}
 const CONFIGURATION_UPDATED_FN = 'configuration::on-updated'
 const ROUTER_MODELS_CHANGED_FN = 'router::models::on-changed'
 const ROUTER_PROVIDER_CHANGED_FN = 'router::provider::on-changed'
@@ -284,6 +312,7 @@ export async function runStep(
   step: PlanStep,
   context: RunContext,
 ): Promise<StepResult> {
+  await awaitFunctions(stepFunctions(step), context)
   switch (step.kind) {
     case 'add-workers':
       return addWorkers(step.workers, context)

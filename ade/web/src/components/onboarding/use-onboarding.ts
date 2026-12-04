@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { isFunctionNotFound } from '@/lib/errors'
 import {
   detectKeys,
   installedWorkerNames,
@@ -30,6 +31,7 @@ import {
   readChromiumState,
   setChromiumMissing,
 } from '@/lib/onboarding/chromium'
+import { awaitFunctions } from '@/lib/onboarding/functions'
 import {
   describeStep,
   type KeyDetection,
@@ -108,6 +110,13 @@ export interface MachineSnapshot {
    */
   browser: ChromiumState | null
   browserError: string | null
+  /**
+   * Functions a read needed that no worker has registered yet (the stack
+   * just started, or setup added the worker a moment ago): the scan reads
+   * again by itself once they register. Who is being waited on, for the
+   * steps to say.
+   */
+  waitingFor: string[]
 }
 
 const EMPTY: MachineSnapshot = {
@@ -123,6 +132,7 @@ const EMPTY: MachineSnapshot = {
   consoleConfig: null,
   browser: null,
   browserError: null,
+  waitingFor: [],
 }
 
 const PROVIDER_WORKERS = new Map(
@@ -183,13 +193,26 @@ function without(set: ReadonlySet<string>, value: string): ReadonlySet<string> {
 
 async function settle<T>(
   promise: Promise<T>,
-): Promise<{ value: T | null; error: string | null }> {
+): Promise<{ value: T | null; error: string | null; missing: boolean }> {
   try {
-    return { value: await promise, error: null }
+    return { value: await promise, error: null, missing: false }
   } catch (error) {
-    return { value: null, error: readableError(error) }
+    return {
+      value: null,
+      error: readableError(error),
+      // The worker is not registered (yet): not an error worth showing.
+      missing: isFunctionNotFound(error),
+    }
   }
 }
+
+/** The functions each scan read calls, for the wait when one is missing. */
+const SCAN_FUNCTIONS = {
+  tools: ['ade::onboarding::scan'],
+  providers: ['router::provider::list', 'router::models::list'],
+  detections: ['secrets::detect'],
+  secrets: ['secrets::status'],
+} as const
 
 /**
  * The wizard's live view of the machine plus the log of everything it did.
@@ -221,6 +244,8 @@ export function useOnboarding(
   const cancel = useRef({ cancelled: false })
   /** Ends the step running now, if any, and moves on to the next one. */
   const skipCurrent = useRef<(() => void) | null>(null)
+  /** The registry wait a scan left running, so one scan never starts two. */
+  const registryWait = useRef<Promise<void> | null>(null)
 
   const refresh = useCallback(async () => {
     setScanning(true)
@@ -238,26 +263,35 @@ export function useOnboarding(
       await Promise.all([
         names.has(SECRETS_WORKER)
           ? settle(detectKeys(DETECTED_KEY_NAMES))
-          : { value: null, error: null },
+          : { value: null, error: null, missing: false },
         names.has(SECRETS_WORKER)
           ? settle(getSecretsStatus())
-          : { value: undefined, error: null },
+          : { value: undefined, error: null, missing: false },
         names.has(BROWSER_WORKER)
           ? settle(readChromiumState())
-          : { value: null, error: null },
+          : { value: null, error: null, missing: false },
         names.has(JUDGE_HUB_WORKER) ? readJudgeProvider() : null,
         hostedJudges.length > 0
           ? readKeylessJudges(hostedJudges).catch(() => new Set<string>())
           : new Set<string>(),
       ])
     if (browser.value) setChromiumMissing(chromiumMissing(browser.value))
+    // A read whose function nobody has registered yet is not a failure:
+    // the worker is still starting. Say who is awaited, observe the
+    // registry, and scan again once it registers.
+    const waitingFor = [
+      ...(tools.missing ? SCAN_FUNCTIONS.tools : []),
+      ...(providers.missing ? SCAN_FUNCTIONS.providers : []),
+      ...(detections.missing ? SCAN_FUNCTIONS.detections : []),
+      ...(secrets.missing ? SCAN_FUNCTIONS.secrets : []),
+    ]
     const next: MachineSnapshot = {
       tools: tools.value ?? [],
-      toolsError: tools.error,
+      toolsError: tools.missing ? null : tools.error,
       providers: providers.value
         ? withWorkerPresence(providers.value, installed.value)
         : null,
-      providersError: providers.error,
+      providersError: providers.missing ? null : providers.error,
       detections: detections.value,
       envFile: envFileName(secrets.value?.env_file),
       installed: names,
@@ -266,10 +300,25 @@ export function useOnboarding(
       consoleConfig,
       browser: browser.value,
       browserError: browser.error,
+      waitingFor,
     }
     snapshotRef.current = next
     setSnapshot(next)
     setScanning(false)
+    if (waitingFor.length > 0 && !registryWait.current) {
+      const token = cancel.current
+      registryWait.current = awaitFunctions(waitingFor, { signal: token })
+        .then(() => {
+          registryWait.current = null
+          if (!token.cancelled) return refresh()
+        })
+        .catch(() => {
+          // The deadline, or the wizard went away: the next scan (a "Scan
+          // again", a step's own wait) says what is still missing.
+          registryWait.current = null
+        })
+        .then(() => undefined)
+    }
     return next
   }, [])
 

@@ -956,6 +956,61 @@ describe('projectFileFor', () => {
   })
 })
 
+describe('runStep waits for the functions a step calls', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    resetBus()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('observes the registry, waits for compose::add, then adds', async () => {
+    // The project just started: the Compose daemon has not registered yet.
+    const registry = new Set<string>(['compose::operation'])
+    const notes: string[] = []
+    call.mockImplementation(
+      async (fn: string, payload: Record<string, unknown>) => {
+        order.push(fn)
+        if (fn === 'engine::functions::list') {
+          const prefix = String(payload.prefix ?? '')
+          return {
+            functions: [...registry]
+              .filter((id) => id.startsWith(prefix))
+              .map((function_id) => ({ function_id })),
+          }
+        }
+        if (fn === 'compose::add') {
+          connected.add('secrets')
+          return { operation_id: 'op-1' }
+        }
+        if (fn === 'compose::operation') return { status: 'succeeded' }
+        return null
+      },
+    )
+    const done = runStep(
+      { kind: 'add-workers', workers: ['secrets'], why: {} },
+      {
+        ...context,
+        report: (progress) => void notes.push(progress.note ?? ''),
+      },
+    )
+    await settle()
+    expect(calls('compose::add')).toBe(0)
+    expect(notes).toContain(
+      'Waiting for the Compose daemon to register compose::add',
+    )
+    expect(live('engine::on-functions-changed')).toHaveLength(1)
+    registry.add('compose::add')
+    emit('engine::on-functions-changed', { event: 'functions_changed' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(done).resolves.toEqual({ note: 'secrets running' })
+    expect(order.indexOf('compose::add')).toBeGreaterThan(
+      order.lastIndexOf('engine::functions::list'),
+    )
+  })
+})
+
 describe('runStep remove-workers', () => {
   beforeEach(() => {
     vi.useFakeTimers()

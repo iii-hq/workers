@@ -144,6 +144,27 @@ export type Tone = 'ok' | 'warn' | 'neutral' | 'accent'
  * A small status: a bordered tag, with a dot for `ok` and `warn` so the
  * state reads from the shape before the text.
  */
+/**
+ * A quiet line for a read that is waiting on a worker to register its
+ * functions (the stack just started, or setup added the worker a moment
+ * ago): a spinner and who it waits for, never an error.
+ */
+export function WaitingNotice({ children }: { children: React.ReactNode }) {
+  return (
+    <p
+      role="status"
+      className="flex items-center gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 font-sans text-body leading-5 text-muted-foreground"
+    >
+      <LoaderCircle
+        strokeWidth={1.5}
+        className="size-4 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none"
+        aria-hidden
+      />
+      <span className="min-w-0">{children}</span>
+    </p>
+  )
+}
+
 export function StatusChip({
   tone,
   children,

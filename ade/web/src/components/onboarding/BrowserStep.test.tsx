@@ -60,6 +60,7 @@ function controller(
       consoleConfig: null,
       browser: MISSING,
       browserError: null,
+      waitingFor: [],
       ...snapshot,
     },
     scanning: false,

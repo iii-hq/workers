@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { DeviceSignIn } from '@/components/chat/DeviceSignIn'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { KEY_PROVIDERS, SUBSCRIPTION_PROVIDERS } from '@/lib/onboarding/catalog'
+import { ownersOf } from '@/lib/onboarding/functions'
 import {
   connectPlan,
   type KeyInput,
@@ -31,6 +32,7 @@ import {
   StepHeader,
   StepLayout,
   Terminal,
+  WaitingNotice,
 } from './parts'
 import { ScanButton } from './ScanButton'
 import type { OnboardingController } from './use-onboarding'
@@ -321,6 +323,13 @@ export function ModelsStep({
           />
         }
       />
+
+      {snapshot.waitingFor.length > 0 ? (
+        <WaitingNotice>
+          Waiting for {ownersOf(snapshot.waitingFor)} to start. The scan
+          continues on its own.
+        </WaitingNotice>
+      ) : null}
 
       {snapshot.toolsError ? (
         <p

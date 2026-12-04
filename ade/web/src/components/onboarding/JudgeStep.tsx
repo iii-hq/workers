@@ -17,6 +17,7 @@ import {
   type JudgeOption,
   type JudgeUseId,
 } from '@/lib/onboarding/catalog'
+import { ownersOf } from '@/lib/onboarding/functions'
 import {
   type JudgeSelection,
   judgePlan,
@@ -36,6 +37,7 @@ import {
   StepLayout,
   type StepPosition,
   stepEyebrow,
+  WaitingNotice,
 } from './parts'
 import type { OnboardingController } from './use-onboarding'
 
@@ -247,6 +249,13 @@ export function JudgeStep({
         title="Add a judge"
         lead="A small, fast model that takes the harness's little decisions off your main model's plate."
       />
+
+      {snapshot.waitingFor.length > 0 ? (
+        <WaitingNotice>
+          Waiting for {ownersOf(snapshot.waitingFor)} to start. The scan
+          continues on its own.
+        </WaitingNotice>
+      ) : null}
 
       <ul
         aria-label="What Judge does"
