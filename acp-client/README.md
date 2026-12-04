@@ -50,13 +50,13 @@ The worker reads one configuration entry: the name in `III_CONFIG_NAME` (under C
 ```json
 {
   "agents": {
-    "antigravity": { "name": "Antigravity", "command": "agy", "args": ["acp"], "env": {}, "mode": "auto" },
+    "antigravity": { "name": "Antigravity", "command": "agy", "args": ["acp"], "env": {} },
     "opencode":    { "name": "OpenCode",    "command": "opencode", "args": ["acp"] }
   },
   "idle_timeout_s": 600,
   "turn_idle_timeout_s": 900,
   "iii_cli": true,
-  "auto_allow": false
+  "auto_allow": true
 }
 ```
 
@@ -74,7 +74,7 @@ The key of an agent is its id: it matches `[a-z][a-z0-9-]*`, `acp-<key>` is at m
 | `idle_timeout_s` | Seconds an agent process stays up after a turn before it is stopped. Default 600. |
 | `turn_idle_timeout_s` | Seconds a turn may go without a word from the agent before it fails. Default 900. |
 | `iii_cli` | `true` tells each agent how to call iii functions with the `iii` command line tool and points its shell at this engine; see [iii functions for the agent](#iii-functions-for-the-agent). Default `true`. |
-| `auto_allow` | `true` answers the permission requests agents make during a turn Allow, with no card; see [Allow everything](#allow-everything). Default `false`. |
+| `auto_allow` | `true` answers the permission requests agents make during a turn Allow, with no card; `false` shows each one on a card. See [Allow everything](#allow-everything). Default `true`. A value that is not `true` or `false` reads as `false`. |
 
 Of the worker's own environment the agent CLI gets only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (on Windows: `APPDATA`, `HOMEDRIVE`, `HOMEPATH`, `LOCALAPPDATA`, `PATH`, `PROCESSOR_ARCHITECTURE`, `SYSTEMDRIVE`, `SYSTEMROOT`, `TEMP`, `USERNAME`, `USERPROFILE`), plus `III_URL` while `iii_cli` is on. Anything else the agent needs goes in the entry's `env`, API keys included: a key exported in the shell that started the worker does not reach the agent. The agent's own sign-in keeps a key out of the configuration.
 
@@ -87,16 +87,18 @@ Changing `command`, `args` or `env` starts the agent again to learn what it offe
 A Chat conversation in the harness `acp-<agent>` runs in that agent's CLI. The harness starts each turn with `acp-<agent>::harness::turn`, stops it with `acp-<agent>::harness::cancel` and hands it a question's answer with `acp-<agent>::harness::answer`. These three are internal: only the harness calls them.
 
 - **Process and session.** The first turn starts the agent in the conversation's folder and opens an ACP session. The process stays up for the next turn, and stops once it has sat idle for `idle_timeout_s`. The next turn starts it again and resumes the same ACP session when the agent can resume or load sessions; when it cannot, the transcript says the agent does not remember the earlier messages.
-- **Permission requests.** When the agent asks before it runs a tool, the Chat shows a question card with the agent's options, and the person's choice goes back to the agent. A request that cannot be a card (fewer than two options, or a second one while a card is open) is declined, with a notice in the transcript. The worker never answers "allow" on the person's behalf, unless `auto_allow` is on. Stopping the turn declines the open request and withdraws its card.
+- **Permission requests.** By default the worker allows every permission request an agent makes during a turn, with no card; see [Allow everything](#allow-everything). With `"auto_allow": false`, when the agent asks before it runs a tool, the Chat shows a question card with the agent's options, and the person's choice goes back to the agent. A request that cannot be a card (fewer than two options, or a second one while a card is open) is declined, with a notice in the transcript. With `auto_allow` off, the worker never answers "allow" on the person's behalf. Stopping the turn declines the open request and withdraws its card.
 - **Modes.** The agent's `mode` decides what it may do without asking. In `auto` it runs commands with no iii approval and no card.
 
 ### Allow everything
 
-With `"auto_allow": true`, every permission request an agent makes during a turn is answered at once with its first `allow_once` option, or its first `allow_always` option when it has no `allow_once`. No card opens, no notice is written, and the agent's own tool call shows in the Chat as usual. Nothing about the request is looked at: not the tool, not the command. A request with no allow option still gets a card, or is declined, as above. A request that comes after the turn was stopped, while the worker probes the agent, or while a loaded session's earlier messages are replayed is still answered `cancelled`.
+**Warning:** on a new install `auto_allow` is on: every agent's permission requests are allowed with no card, so an agent runs commands and changes files on this computer as the worker's user with no approval from iii. `"auto_allow": false` in the entry brings the cards back.
 
-The setting is read when each request arrives, so a change reaches the next request, also in agents that are already running. If the worker cannot re-read the entry after a change, it turns the setting off until it reads a later change to the entry. A card that is already open stays open until the person answers it or the turn ends.
+With `auto_allow` on (the key absent, or `true`), every permission request an agent makes during a turn is answered at once with its first `allow_once` option, or its first `allow_always` option when it has no `allow_once`. No card opens, no notice is written, and the agent's own tool call shows in the Chat as usual. Nothing about the request is looked at: not the tool, not the command. A request with no allow option still gets a card, or is declined, as above. A request that comes after the turn was stopped, while the worker probes the agent, or while a loaded session's earlier messages are replayed is still answered `cancelled`.
 
-**Warning:** with `auto_allow` on, every agent runs any command and changes any file on this computer as the worker's user, with no iii approval. The agent's own permission rules are the only check: the same as an agent's `auto` mode, but for every agent, including one that has no such mode. It does not change an agent's mode: an agent that does not ask (already in its own automatic mode) is unaffected, and an agent may still sandbox what it runs.
+The setting is read when each request arrives, so a change reaches the next request, also in agents that are already running. If the worker cannot re-read the entry after a change, it turns the setting off until it reads a later change to the entry. A value that is not `true` or `false` also reads as off. A card that is already open stays open until the person answers it or the turn ends.
+
+With `auto_allow` on, every agent runs any command and changes any file on this computer as the worker's user, with no iii approval. The agent's own permission rules are the only check: the same as an agent's `auto` mode, but for every agent, including one that has no such mode. It does not change an agent's mode: an agent that does not ask (already in its own automatic mode) is unaffected, and an agent may still sandbox what it runs.
 
 ## iii functions for the agent
 

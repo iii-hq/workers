@@ -319,7 +319,9 @@ screen, only to the Chat's question card. The file and line references are
 the code as the design read it, before Part 2.
 
 An ACP agent's permission request becomes that question card. When the
-`acp-client` entry's `auto_allow` is on (it is off by default), the worker
+`acp-client` entry's `auto_allow` is on (the default: an entry without the
+key reads as on, `false` brings the cards back, and a value that is not a
+boolean reads as off), the worker
 answers every request made during a turn at once with its first `allow_once`
 option, else its first `allow_always` option, and opens no card: the agent
 then acts with no approval from iii, as in its own `auto` mode. The setting
