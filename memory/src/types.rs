@@ -196,9 +196,29 @@ pub struct BankInfo {
     pub description: String,
     /// Live memory (memory) count.
     pub memories: usize,
+    /// Live memories with a vector in the current embedding space (the model
+    /// the provider last reported; any vector before its first reply since
+    /// boot). Below `memories` while backfill has work left.
+    #[serde(default)]
+    pub vectors: usize,
     pub pinned: usize,
     /// Rule (always-injected markdown) count.
     pub rules: usize,
+    /// The entity on the most live memories, `user` aside (recall links on
+    /// the rest); `""` when none.
+    #[serde(default)]
+    pub largest_entity: String,
+    /// Live memories on `largest_entity`.
+    #[serde(default)]
+    pub largest_entity_memories: usize,
+    /// Entities on more than 5 live memories: topics, which link no update
+    /// to a told line.
+    #[serde(default)]
+    pub entities_over_link: usize,
+    /// Entities on more than 4 x `recall_limit` live memories (24 by
+    /// default): more than the pair passes read.
+    #[serde(default)]
+    pub entities_over_pool: usize,
 }
 
 /// Milliseconds since the Unix epoch.

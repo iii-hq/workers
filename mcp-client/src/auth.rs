@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
-use rmcp::transport::auth::AuthError;
+use rmcp::transport::auth::{AuthError, AuthorizationMetadata};
 use serde_json::Value;
 
 use crate::server::{ErrorCode, ServerError};
@@ -73,6 +73,59 @@ pub fn login_error_text(error: &AuthError) -> String {
     .into()
 }
 
+/// What a callback's `iss` must be, recorded when the sign-in starts: the
+/// rule rmcp applies to the `iss` of a callback that carries a code.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct IssuerRule {
+    /// The issuer of the provider's metadata.
+    pub expected: Option<String>,
+    /// The metadata sets `authorization_response_iss_parameter_supported`.
+    pub required: bool,
+}
+
+impl IssuerRule {
+    pub fn of(metadata: &AuthorizationMetadata) -> IssuerRule {
+        let required = metadata
+            .additional_fields
+            .get("authorization_response_iss_parameter_supported")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        IssuerRule {
+            expected: metadata.issuer.clone(),
+            required,
+        }
+    }
+
+    /// Whether `received` passes: the expected issuer exactly, or none when
+    /// the provider does not require it. Without a recorded issuer, only a
+    /// callback with no `iss` to a provider that requires none passes.
+    pub fn accepts(&self, received: Option<&str>) -> bool {
+        match (self.expected.as_deref(), received) {
+            (None, None) | (Some(_), None) => !self.required,
+            (None, Some(_)) => false,
+            (Some(expected), Some(received)) => expected == received,
+        }
+    }
+}
+
+/// Whether `callback_url` holds no `code` pair at all (an empty one is a
+/// code) and an `iss` that `rule` accepts.
+pub fn answered_without_code(callback_url: &str, rule: &IssuerRule) -> bool {
+    let Ok(url) = url::Url::parse(callback_url) else {
+        return false;
+    };
+    let has_code = url.query_pairs().any(|(k, _)| k == "code");
+    !has_code && rule.accepts(issuer_of(callback_url).as_deref())
+}
+
+/// The `iss` pair of a callback address; `None` without one.
+pub fn issuer_of(callback_url: &str) -> Option<String> {
+    let url = url::Url::parse(callback_url).ok()?;
+    url.query_pairs()
+        .find(|(k, _)| k == "iss")
+        .map(|(_, v)| v.into_owned())
+}
+
 struct Pending<S> {
     server: String,
     session: S,
@@ -124,6 +177,24 @@ impl<S> PendingLogins<S> {
     pub fn take(&self, state: &str, now: Instant) -> Option<(String, S)> {
         let p = self.by_state.lock().unwrap().remove(state)?;
         (now.saturating_duration_since(p.started) < LOGIN_TTL).then_some((p.server, p.session))
+    }
+
+    /// The server and session `state` started, when `pass` accepts that
+    /// session; once. A refused entry stays; an expired one is dropped.
+    pub fn take_if(
+        &self,
+        state: &str,
+        now: Instant,
+        pass: impl FnOnce(&S) -> bool,
+    ) -> Option<(String, S)> {
+        let mut by_state = self.by_state.lock().unwrap();
+        let p = by_state.get(state)?;
+        let live = now.saturating_duration_since(p.started) < LOGIN_TTL;
+        if live && !pass(&p.session) {
+            return None;
+        }
+        let p = by_state.remove(state)?;
+        live.then_some((p.server, p.session))
     }
 
     /// Whether a login was pending for `server`.
@@ -309,6 +380,11 @@ mod tests {
         assert_eq!(p.take("s1", t0), Some(("linear".into(), 7)));
         assert_eq!(p.take("s1", t0), None, "a replay");
         assert_eq!(p.pending("linear", t0), None);
+        p.insert("s2".into(), "linear", 8u32, t0);
+        assert_eq!(p.take_if("s2", t0, |_| false), None);
+        assert!(p.pending("linear", t0).is_some(), "a refused take keeps it");
+        assert_eq!(p.take_if("s2", t0, |_| true), Some(("linear".into(), 8)));
+        assert_eq!(p.take_if("s2", t0, |_| true), None, "a replay");
     }
 
     #[test]
@@ -418,6 +494,45 @@ mod tests {
         for (error, text) in rows {
             assert_eq!(login_error_text(&error), text);
         }
+    }
+
+    #[test]
+    fn the_issuer_rule_of_a_codeless_answer_is_the_code_path_rule() {
+        const AS: &str = "https://as.example";
+        let rule = |expected: Option<&str>, required| IssuerRule {
+            expected: expected.map(String::from),
+            required,
+        };
+        let rows = [
+            (rule(Some(AS), true), Some(AS), true),
+            (rule(Some(AS), true), Some("https://evil.example"), false),
+            (rule(Some(AS), true), None, false),
+            (rule(Some(AS), false), None, true),
+            (rule(Some(AS), false), Some("https://as.example/"), false),
+            (rule(None, false), None, true),
+            (rule(None, false), Some(AS), false),
+            (rule(None, true), None, false),
+        ];
+        for (rule, received, accepted) in rows {
+            assert_eq!(rule.accepts(received), accepted, "{rule:?} {received:?}");
+        }
+        let strict = rule(Some(AS), true);
+        let denied = format!("{CB}?state=s&iss=https%3A%2F%2Fas.example");
+        assert!(answered_without_code(&denied, &strict));
+        let empty_code = format!("{CB}?code=&state=s&iss=https%3A%2F%2Fas.example");
+        assert!(
+            !answered_without_code(&empty_code, &strict),
+            "an empty code is a code"
+        );
+        assert!(!answered_without_code(&format!("{CB}?state=s"), &strict));
+        let metadata: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
+            "authorization_endpoint": "https://as.example/authorize",
+            "token_endpoint": "https://as.example/token",
+            "issuer": AS,
+            "authorization_response_iss_parameter_supported": true
+        }))
+        .unwrap();
+        assert_eq!(IssuerRule::of(&metadata), strict);
     }
 
     #[test]

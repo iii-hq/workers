@@ -382,13 +382,18 @@ Reasoning is sticky the same way: a send that names neither
 `thinking_level` nor `provider_options` keeps the prior turn's pair, so an
 omitted field never silently resets the effort (which would also bust the
 provider's messages cache). Naming either field replaces the pair —
-`provider_options: {}` resets to the provider default.
+`provider_options: {}` resets to the provider default. The provider's
+`speed` (fast mode, see llm-router § Speed) rides in the same
+`provider_options` slice, so it is sticky with the effort: a send that names
+neither field keeps the prior turn's speed, and naming either replaces it.
 
 `options.reasoning: "lowest"` asks the harness to choose the effort instead:
 the first entry other than `none` in the model's `reasoning_efforts`, else
 `minimal` for a model that only reports `supports_thinking`, else no effort
-(the provider decides). It cannot be combined with `thinking_level` or
-`provider_options`, fails the send when the router has no catalog row for
+(the provider decides). It cannot be combined with `thinking_level` or a
+`provider_options` reasoning key (`reasoning_effort`, `thinking`); other
+provider knobs, such as `speed`, ride along and survive the resolution. It
+fails the send when the router has no catalog row for
 the model, and the send response reports the choice as `reasoning`
 (`thinking_level` and the native `reasoning_effort`). Later sends inherit it
 like any explicit effort, and it beats an agent profile's `reasoning_effort`.
@@ -673,7 +678,17 @@ run ends, and its waiters wait for their node's timeout. A session's own
 budget does not wait: a generation it cannot fit fails at once. A provider
 call that fails in transport, or whose failed response reports no complete
 usage, charges its full reservation; a failed response that reports complete
-usage is charged that usage. A deployment whose workflow worker runs under
+usage is charged that usage. A refusal that comes alone, before any other
+frame and with no output or usage, charges nothing when its kind is
+`auth_expired`, `rate_limited` or `context_overflow` (a failed sign-in, a
+rate or usage limit the provider reports as one, a context too large): the
+provider never took the request. Any other kind is charged, such as Codex's
+subscription cap, which arrives as `permanent`. The router pings the caller
+before it retries an attempt that may have reached the provider, so a
+refusal after such a retry is charged like a transport failure. The usage a
+retried attempt reported (`retried_usage` on the router's response) is
+charged on top of the send's own.
+A deployment whose workflow worker runs under
 another name than `workflow` cannot join ledgers.
 
 ## Compacting a conversation (`/compact`)

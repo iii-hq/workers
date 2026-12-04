@@ -363,6 +363,17 @@
       "provider": {
         "type": "string"
       },
+      "retried_usage": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Usage"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "What the attempts the router retried reported, summed: spent, but not part of `usage`, which is the final attempt's alone."
+      },
       "stop_reason": {
         "anyOf": [
           {

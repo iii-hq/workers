@@ -14,7 +14,7 @@ use crate::error::MemoryError;
 use crate::extract::{CURSOR_SCOPE, ModelReason, PassHealth};
 use crate::hooks::EXTRACTION_QUEUE;
 use crate::store::Store;
-use crate::types::{Confidence, Memory, fingerprint, now_ms};
+use crate::types::{BankInfo, Confidence, Memory, fingerprint, now_ms};
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct DoctorRequest {}
@@ -95,11 +95,23 @@ pub async fn doctor(deps: &Deps, _req: DoctorRequest) -> Result<DoctorResponse, 
     };
     checks.push(embeddings_check(embedded));
 
-    // 6. Advisory: extraction passes succeed (a failing one only logs).
+    // 6. Advisory: every bank's live memories have a vector, or why not.
+    let banks = if cfg.embeddings_enabled {
+        let listed = super::banks::list(deps, Default::default()).await;
+        Some(listed.map(|l| l.banks).unwrap_or_default())
+    } else {
+        None
+    };
+    checks.push(coverage_check(
+        banks.as_deref(),
+        crate::embed_client::last_embed_error,
+    ));
+
+    // 7. Advisory: extraction passes succeed (a failing one only logs).
     let health = crate::extract::pass_health();
     checks.push(extraction_check(cfg.extraction_enabled, &health));
 
-    // 7. Advisory: the model extraction calls, and why that one.
+    // 8. Advisory: the model extraction calls, and why that one.
     let model = if cfg.extraction_enabled {
         Some(crate::extract::resolve_model(&deps.iii, &cfg.extraction_model, 3_000).await)
     } else {
@@ -107,7 +119,7 @@ pub async fn doctor(deps: &Deps, _req: DoctorRequest) -> Result<DoctorResponse, 
     };
     checks.push(model_check(model));
 
-    // 8. Advisory: jobs the queue gave up on after its retries.
+    // 9. Advisory: jobs the queue gave up on after its retries.
     let stats = crate::hooks::queue_call(
         &deps.iii,
         "engine::queue::topic_stats",
@@ -144,6 +156,45 @@ fn embeddings_check(embedded: Option<Result<String, String>>) -> DoctorCheck {
     };
     DoctorCheck {
         name: "embeddings-available".into(),
+        ok,
+        detail,
+    }
+}
+
+/// `None` when embeddings are off by config. Per bank, its live memories
+/// with a vector in the current space, and the embed error that stalls its
+/// backfill (`error`, kept until a pass leaves nothing to embed, told only
+/// while a gap remains): only such an error fails the check, a gap alone is
+/// backfill work in flight.
+fn coverage_check(
+    banks: Option<&[BankInfo]>,
+    error: impl Fn(&str) -> Option<String>,
+) -> DoctorCheck {
+    let (ok, detail) = match banks {
+        None => (true, "embeddings disabled by config".to_string()),
+        Some([]) => (true, "no banks".to_string()),
+        Some(banks) => {
+            let mut ok = true;
+            let mut rows = Vec::new();
+            for b in banks {
+                let mut row = format!("{} {}/{}", b.name, b.vectors, b.memories);
+                // A bank covered again (emptied, recreated) keeps no stale error.
+                if b.vectors < b.memories
+                    && let Some(e) = error(&b.name)
+                {
+                    ok = false;
+                    row += &format!(" (last embed error: {e})");
+                }
+                rows.push(row);
+            }
+            (
+                ok,
+                format!("live memories with a vector: {}", rows.join("; ")),
+            )
+        }
+    };
+    DoctorCheck {
+        name: "vector-coverage".into(),
         ok,
         detail,
     }
@@ -483,6 +534,46 @@ mod tests {
             "{}",
             none.detail
         );
+    }
+
+    #[test]
+    fn a_stalled_backfill_fails_the_coverage_check() {
+        let bank = |name: &str, vectors, memories| BankInfo {
+            name: name.into(),
+            description: String::new(),
+            memories,
+            vectors,
+            pinned: 0,
+            rules: 0,
+            largest_entity: String::new(),
+            largest_entity_memories: 0,
+            entities_over_link: 0,
+            entities_over_pool: 0,
+        };
+        let banks = [bank("main", 120, 130), bank("work", 5, 5)];
+        let down = |_: &str| Some("router::embed timed out".to_string());
+        let check = coverage_check(Some(&banks), down);
+        assert_eq!(check.name, "vector-coverage");
+        assert!(!check.ok);
+        assert_eq!(
+            check.detail,
+            "live memories with a vector: main 120/130 (last embed error: router::embed timed \
+             out); work 5/5"
+        );
+
+        let in_flight = coverage_check(Some(&banks), |_| None);
+        assert!(
+            in_flight.ok,
+            "a gap with no error is backfill work in flight"
+        );
+        assert_eq!(
+            in_flight.detail,
+            "live memories with a vector: main 120/130; work 5/5"
+        );
+        assert_eq!(coverage_check(Some(&[]), down).detail, "no banks");
+        let off = coverage_check(None, down);
+        assert!(off.ok);
+        assert_eq!(off.detail, "embeddings disabled by config");
     }
 
     #[test]

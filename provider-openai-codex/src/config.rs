@@ -45,6 +45,18 @@ pub enum ConfigError {
     InvalidApiUrl(String),
 }
 
+impl ConfigError {
+    /// A missing or unusable sign-in is an auth failure, so the caller asks
+    /// for a new sign-in; only a bad endpoint url is a rejected request.
+    pub fn kind(&self) -> llm_router::types::events::ErrorKind {
+        use llm_router::types::events::ErrorKind;
+        match self {
+            ConfigError::InvalidApiUrl(_) => ErrorKind::Permanent,
+            _ => ErrorKind::AuthExpired,
+        }
+    }
+}
+
 impl std::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -224,6 +236,22 @@ mod tests {
     fn namespaced_router_ids_map_to_upstream() {
         assert_eq!(upstream_model_id("codex/gpt-5.6-luna"), "gpt-5.6-luna");
         assert_eq!(upstream_model_id("gpt-5.6-luna"), "gpt-5.6-luna");
+    }
+
+    /// Prevents: a signed-out Codex failing as a rejected request, which the
+    /// caller reads as a bad model instead of a sign-in to redo.
+    #[test]
+    fn a_missing_sign_in_is_an_auth_failure_and_a_bad_url_a_rejection() {
+        use llm_router::types::events::ErrorKind;
+        let err = build_config("codex/gpt-5.5", None, &resolved(None, None), None).unwrap_err();
+        assert_eq!(err, ConfigError::NotConfigured);
+        assert_eq!(err.kind(), ErrorKind::AuthExpired);
+        assert_eq!(ConfigError::MissingAccountId.kind(), ErrorKind::AuthExpired);
+        assert_eq!(ConfigError::ApiKeyRejected.kind(), ErrorKind::AuthExpired);
+        assert_eq!(
+            ConfigError::InvalidApiUrl("x".into()).kind(),
+            ErrorKind::Permanent
+        );
     }
 
     #[test]

@@ -132,6 +132,25 @@ pub struct Usage {
     pub cost_usd: Option<f64>, // filled by llm-router from catalog pricing
 }
 
+impl Usage {
+    /// Adds `other` count by count; a count neither side has stays absent.
+    pub fn add(&mut self, other: &Usage) {
+        fn sum(total: &mut Option<u64>, more: Option<u64>) {
+            if let Some(more) = more {
+                *total = Some(total.unwrap_or(0).saturating_add(more));
+            }
+        }
+        sum(&mut self.input, other.input);
+        sum(&mut self.output, other.output);
+        sum(&mut self.cache_read, other.cache_read);
+        sum(&mut self.cache_write, other.cache_write);
+        sum(&mut self.reasoning, other.reasoning);
+        if let Some(cost) = other.cost_usd {
+            self.cost_usd = Some(self.cost_usd.unwrap_or(0.0) + cost);
+        }
+    }
+}
+
 /// Small, bounded view of the top-level agent_call identity observed while
 /// its JSON arguments are still forming. The router adds this to relayed
 /// deltas; providers leave it absent.
@@ -262,6 +281,30 @@ impl AssistantMessageEvent {
 mod tests {
     use super::*;
     use crate::types::messages::{AssistantMessage, AssistantRoleTag};
+
+    #[test]
+    fn adding_usage_sums_each_count_and_leaves_an_unreported_one_absent() {
+        let mut total = Usage {
+            input: Some(7),
+            cost_usd: Some(0.5),
+            ..Usage::default()
+        };
+        total.add(&Usage {
+            input: Some(3),
+            output: Some(2),
+            cost_usd: Some(0.25),
+            ..Usage::default()
+        });
+        assert_eq!(
+            total,
+            Usage {
+                input: Some(10),
+                output: Some(2),
+                cost_usd: Some(0.75),
+                ..Usage::default()
+            }
+        );
+    }
 
     fn partial() -> AssistantMessage {
         AssistantMessage {

@@ -75,6 +75,39 @@ describe('lowest effort request', () => {
   })
 })
 
+describe('speed in provider options', () => {
+  it('leaves the request unchanged for a model without speed tiers', () => {
+    expect(toProviderOptions('openai', 'high', undefined)).toEqual({
+      openai: { reasoning_effort: 'high' },
+    })
+    expect(toProviderOptions('openai', 'lowest', undefined)).toBeUndefined()
+  })
+
+  it('rides fast beside the effort in the provider slice', () => {
+    expect(toProviderOptions('anthropic', 'high', 'fast')).toEqual({
+      anthropic: { reasoning_effort: 'high', speed: 'fast' },
+    })
+    expect(toProviderOptions('anthropic', 'default', 'fast')).toEqual({
+      anthropic: { speed: 'fast' },
+    })
+    expect(toProviderOptions('anthropic', 'off', 'fast')).toEqual({
+      anthropic: { speed: 'fast' },
+    })
+    expect(toProviderOptions('anthropic', 'lowest', 'fast')).toEqual({
+      anthropic: { speed: 'fast' },
+    })
+  })
+
+  it('names standard explicitly so a previous Fast is not carried forward', () => {
+    expect(toProviderOptions('anthropic', 'off', 'standard')).toEqual({})
+    expect(toProviderOptions('anthropic', 'lowest', 'standard')).toEqual({})
+    expect(toProviderOptions('anthropic', 'default', 'standard')).toEqual({})
+    expect(toProviderOptions('anthropic', 'high', 'standard')).toEqual({
+      anthropic: { reasoning_effort: 'high' },
+    })
+  })
+})
+
 describe('harness send error formatting', () => {
   it('keeps the useful message from a structured SDK error', () => {
     const error = toHarnessSendError({

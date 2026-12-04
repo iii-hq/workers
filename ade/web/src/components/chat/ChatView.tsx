@@ -214,6 +214,7 @@ import {
   type AssistantMessage,
   type Attachment,
   type Conversation,
+  DEFAULT_SPEED,
   DEFAULT_THINKING_LEVEL,
   type FunctionCallMessage,
   type Message,
@@ -221,6 +222,7 @@ import {
   type ModelId,
   type ModelOption,
   type ObserverFiredData,
+  type SpeedLevel,
   type SystemMessage,
   type ThinkingLevel,
   type ThoughtMessage,
@@ -273,6 +275,7 @@ import type { OffscreenQuestions, QuestionJumps } from './question-jump'
 import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
+import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
 import {
   draftWithPulledBack,
   pullBackQueued,
@@ -376,6 +379,8 @@ interface ChatViewProps {
   onBack?: () => void
   onUpdateModel: (id: string, model: ModelId) => void
   onUpdateThinkingLevel: (id: string, level: ThinkingLevel) => void
+  /** Persist the chat's inference speed; absent hides the Speed switch. */
+  onUpdateSpeed?: (id: string, speed: SpeedLevel) => void
   onUpdateWorkingDir: (id: string, dir: string | null) => void
   onAppendMessage: (id: string, message: Message) => void
   onPatchMessage: (id: string, messageId: string, patch: MessagePatch) => void
@@ -445,6 +450,7 @@ export function ChatView({
   onBack,
   onUpdateModel,
   onUpdateThinkingLevel,
+  onUpdateSpeed,
   onUpdateWorkingDir,
   onAppendMessage,
   onPatchMessage,
@@ -509,6 +515,14 @@ export function ChatView({
   const handleThinkingLevelChange = useCallback(
     (next: ThinkingLevel) => onUpdateThinkingLevel(conversation.id, next),
     [conversation.id, onUpdateThinkingLevel],
+  )
+  const speed = conversation.speed ?? DEFAULT_SPEED
+  const handleSpeedChange = useMemo(
+    () =>
+      onUpdateSpeed
+        ? (next: SpeedLevel) => onUpdateSpeed(conversation.id, next)
+        : undefined,
+    [conversation.id, onUpdateSpeed],
   )
   /* Lives on the conversation record, not in local state: the interactive
  picker is on the new-session screen, so a reset on a tab switch (ChatPanel
@@ -1531,6 +1545,17 @@ export function ChatView({
     const match = modelOptions.find((o) => o.id === effectiveModel)
     return match?.contextWindow
   }, [modelOptions, effectiveModel])
+
+  /* The speed a send names: only for a model that advertises speed tiers
+ (anything else keeps today's request byte-for-byte), and then always,
+ standard included, so switching back from Fast takes effect on the next
+ turn instead of the harness carrying the last turn's choice forward. */
+  const sendSpeed = useMemo(() => {
+    const match = modelOptions.find((o) => o.id === effectiveModel)
+    return speedOptionsFor(match).length > 0
+      ? effectiveSpeed(match, speed)
+      : undefined
+  }, [modelOptions, effectiveModel, speed])
 
   /* What the send path may do with an attached picture. `undefined` when the
  catalog has no row or the router said nothing — the attachment router
@@ -2646,6 +2671,7 @@ export function ChatView({
               sessionId,
               messageId,
               thinkingLevel,
+              speed: sendSpeed,
               systemPrompt,
               skills,
               ...(agentId ? { agent: agentId } : {}),
@@ -2711,6 +2737,7 @@ export function ChatView({
             sessionId,
             messageId,
             thinkingLevel,
+            speed: sendSpeed,
             systemPrompt,
             skills,
             ...(agentId ? { agent: agentId } : {}),
@@ -3043,6 +3070,7 @@ export function ChatView({
       conversation.workingDir,
       effectiveModel,
       thinkingLevel,
+      sendSpeed,
       handleThinkingLevelChange,
       effectiveSystemPrompt,
       sessionId,
@@ -4460,6 +4488,8 @@ export function ChatView({
                 showPermissionMode={approvalEnabled}
                 thinkingLevel={thinkingLevel}
                 onThinkingLevelChange={handleThinkingLevelChange}
+                speed={speed}
+                onSpeedChange={side ? undefined : handleSpeedChange}
                 onModelChange={modelSwitch.request}
                 showWorkingDir={workingDirEnabled && !side}
                 workingDir={conversation.workingDir ?? null}

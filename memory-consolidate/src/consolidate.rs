@@ -42,12 +42,13 @@ pub trait ConsolidationTransport: Send + Sync {
         max_tokens: u32,
     ) -> TransportFuture<'a, Value>;
 
-    /// The judge's reply and the router's `usage` for the call.
+    /// The judge's parsed reply (or why it did not parse) and the router's
+    /// `usage` for the call.
     fn judge<'a>(
         &'a self,
         model: &'a str,
         prompt: String,
-    ) -> TransportFuture<'a, (crate::llm::JudgeReply, Value)>;
+    ) -> TransportFuture<'a, (Result<crate::llm::JudgeReply, String>, Value)>;
 }
 
 impl ConsolidationTransport for IIIClient {
@@ -84,7 +85,7 @@ impl ConsolidationTransport for IIIClient {
         &'a self,
         model: &'a str,
         prompt: String,
-    ) -> TransportFuture<'a, (crate::llm::JudgeReply, Value)> {
+    ) -> TransportFuture<'a, (Result<crate::llm::JudgeReply, String>, Value)> {
         Box::pin(crate::llm::judge(self, model, prompt))
     }
 }
@@ -663,14 +664,45 @@ pub async fn run_llm_tier<T: ConsolidationTransport + ?Sized>(
     budget: &mut usize,
     opts: &LlmOptions,
 ) {
-    let reorder: Vec<&PlannedGroup> = report.groups.iter().filter(|g| g.report_only).collect();
-    let mut ledger = BTreeSet::new();
-    let mut candidates = Vec::new();
-    if opts.promote_threshold > 0
+    // Owned: the report is written while these are still in use. A group
+    // whose other members are all pinned has nothing to merge, so no question.
+    let all_reorder: Vec<PlannedGroup> = report
+        .groups
+        .iter()
+        .filter(|g| g.report_only && !g.loser_ids.is_empty())
+        .cloned()
+        .collect();
+    let promotable = opts.promote_threshold > 0
         && rows
             .iter()
-            .any(|r| r.corroboration >= opts.promote_threshold)
-    {
+            .any(|r| r.corroboration >= opts.promote_threshold);
+    if all_reorder.is_empty() && !promotable {
+        return;
+    }
+    // A failed read must not pass for "nothing judged": it would re-ask all.
+    let read = crate::functions::state_try_get(iii, &judged_key(bank))
+        .await
+        .and_then(|v| {
+            v.map(serde_json::from_value::<Judged>)
+                .transpose()
+                .map_err(|e| e.to_string())
+        });
+    let mut judged = match read {
+        Ok(j) => j.unwrap_or_default(),
+        Err(e) => {
+            report
+                .notes
+                .push(format!("llm tier skipped: judged ledger unreadable: {e}"));
+            return;
+        }
+    };
+    let reorder: Vec<&PlannedGroup> = all_reorder
+        .iter()
+        .filter(|g| !judged.declined.contains(&members(g)))
+        .collect();
+    let mut ledger = BTreeSet::new();
+    let mut candidates = Vec::new();
+    if promotable {
         let read = crate::functions::state_try_get(iii, &ledger_key(bank))
             .await
             .and_then(|v| {
@@ -681,8 +713,12 @@ pub async fn run_llm_tier<T: ConsolidationTransport + ?Sized>(
         match read {
             Ok(ids) => {
                 ledger = ids.unwrap_or_default();
-                candidates =
-                    crate::llm::promotion_candidates(rows, opts.promote_threshold, &ledger);
+                candidates = crate::llm::promotion_candidates(
+                    rows,
+                    opts.promote_threshold,
+                    &ledger,
+                    &judged.rejected,
+                );
             }
             Err(e) => report
                 .notes
@@ -713,19 +749,33 @@ pub async fn run_llm_tier<T: ConsolidationTransport + ?Sized>(
         return;
     };
     report.llm_calls += 1;
-    let (reply, usage) = match iii.judge(&opts.model, prompt).await {
+    let reply = iii
+        .judge(&opts.model, prompt)
+        .await
+        .and_then(|(reply, usage)| {
+            tally_usage(report, &usage);
+            reply
+        });
+    let reply = match reply {
         Ok(r) => r,
         Err(e) => {
-            // An unavailable optional decision provider remains a soft skip;
-            // it does not turn already-applied deterministic work into a retry.
+            // An unavailable optional decision provider, or a reply that did
+            // not parse, remains a soft skip that records nothing; it does not
+            // turn already-applied deterministic work into a retry.
             report.notes.push(format!("llm tier skipped: {e}"));
             return;
         }
     };
+    let read = judged.clone();
+    judged.record(&reorder, &candidates, &reply);
+    judged.prune(rows, &all_reorder);
+    if judged != read
+        && let Err(e) = crate::functions::state_set(iii, &judged_key(bank), json!(judged)).await
+    {
+        report.notes.push(format!("judged ledger not saved: {e}"));
+    }
 
-    // Confirmed merges: clone the groups first (report holds them).
     let confirmed = confirmed_groups(&reply.merge_groups, &reorder);
-    tally_usage(report, &usage);
     for group in &confirmed {
         let applied = apply_group(iii, bank, group, rows, budget, report, REASON_REORDER).await;
         report.llm_merged += applied;
@@ -800,6 +850,79 @@ pub async fn run_llm_tier<T: ConsolidationTransport + ?Sized>(
     report
         .notes
         .push("promotion deferred: the learned rule kept changing".into());
+}
+
+/// What the judge declined in a reply that parsed (`judged:{bank}`). Each
+/// member is `id -> normalized text`, so an edit asks the judge again.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+struct Judged {
+    /// Offered promotion candidates the reply named neither as a promotion
+    /// nor as covered.
+    #[serde(default)]
+    rejected: BTreeMap<String, String>,
+    /// Offered reorder groups (winner and losers) the reply did not confirm.
+    #[serde(default)]
+    declined: BTreeSet<BTreeMap<String, String>>,
+}
+
+/// A reorder group as the judge saw it: its winner and losers.
+fn members(group: &PlannedGroup) -> BTreeMap<String, String> {
+    std::iter::once((&group.winner_id, &group.winner_text))
+        .chain(group.loser_ids.iter().zip(&group.loser_texts))
+        .map(|(id, text)| (id.clone(), normalize(text)))
+        .collect()
+}
+
+impl Judged {
+    /// Adds what a parsed reply declined: offered groups it did not confirm,
+    /// offered candidates it named neither as a promotion nor as covered.
+    fn record(
+        &mut self,
+        groups: &[&PlannedGroup],
+        candidates: &[&MemoryRow],
+        reply: &crate::llm::JudgeReply,
+    ) {
+        for (i, group) in groups.iter().enumerate() {
+            if !reply.merge_groups.contains(&i) {
+                self.declined.insert(members(group));
+            }
+        }
+        let named: BTreeSet<&str> = reply
+            .promotions
+            .iter()
+            .map(|p| p.id.as_str())
+            .chain(
+                reply
+                    .covered
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
+            )
+            .collect();
+        for row in candidates.iter().filter(|r| !named.contains(r.id.as_str())) {
+            self.rejected.insert(row.id.clone(), normalize(&row.text));
+        }
+    }
+
+    /// Keeps only entries still live as recorded: a retired or edited memory
+    /// and a group that no longer forms leave, so the ledger never outgrows
+    /// the bank.
+    fn prune(&mut self, rows: &[MemoryRow], groups: &[PlannedGroup]) {
+        let live: BTreeMap<&str, String> = rows
+            .iter()
+            .map(|r| (r.id.as_str(), normalize(&r.text)))
+            .collect();
+        self.rejected
+            .retain(|id, text| live.get(id.as_str()) == Some(text));
+        let groups: Vec<BTreeMap<String, String>> = groups.iter().map(members).collect();
+        self.declined.retain(|g| groups.contains(g));
+    }
+}
+
+/// State key of what the judge declined in the bank (see [`Judged`]).
+fn judged_key(bank: &str) -> String {
+    format!("judged:{bank}")
 }
 
 /// Tries per pass at the guarded `learned` write before deferring.

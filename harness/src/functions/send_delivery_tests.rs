@@ -1361,6 +1361,77 @@ async fn a_send_without_a_ledger_is_unchanged_for_any_caller() {
     );
 }
 
+/// Prevents: the turn loop charging a refusal that spent nothing, or charging
+/// a send's final attempt alone when the router retried one that reported
+/// usage.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_settles_its_reservation_by_how_it_ended() {
+    use crate::budget::{ReserveOutcome, reserve, settle_send};
+    use crate::clients::router::{ChatError, ChatOutcome};
+    use crate::types::event::{ErrorKind, Usage};
+    let stack = Stack::new().await;
+    let ledger = tokens_ledger("wf:r1", 100);
+    let turn = ledger_turn(&stack, "a", None, &ledger).await;
+    let hold = || async {
+        let ReserveOutcome::Reserved(hold) = reserve(&stack.deps, &turn, 50, 10).await.unwrap()
+        else {
+            panic!("the send has room");
+        };
+        hold
+    };
+    let charged = || async {
+        let tokens = crate::budget::report(&stack.deps, "wf:r1")
+            .await
+            .unwrap()
+            .unwrap()
+            .tokens;
+        (tokens.used, tokens.reserved)
+    };
+    let outcome = |ok: bool, usage: Usage, retried_usage: Option<Usage>| {
+        let mut message = crate::types::message::empty_assistant("anthropic", "m");
+        message.usage = Some(usage);
+        ChatOutcome {
+            generation_id: None,
+            message,
+            ok,
+            stop_reason: None,
+            error: (!ok).then(|| ChatError {
+                code: None,
+                message: "signed out".into(),
+                detail: None,
+                kind: Some(ErrorKind::AuthExpired),
+                retryable: None,
+                error_details: None,
+            }),
+            streamed: false,
+            retried_usage,
+        }
+    };
+    let counts = |input, output| Usage {
+        input,
+        output,
+        ..Default::default()
+    };
+
+    // A lone sign-in refusal with Anthropic's empty usage spent nothing.
+    let refused = outcome(false, Usage::default(), None);
+    settle_send(&stack.deps, &hold().await, &refused)
+        .await
+        .unwrap();
+    assert_eq!(charged().await, (0, 0));
+
+    // 25 for the final attempt, 20 for the one the router retried.
+    let done = outcome(
+        true,
+        counts(Some(20), Some(5)),
+        Some(counts(Some(20), None)),
+    );
+    settle_send(&stack.deps, &hold().await, &done)
+        .await
+        .unwrap();
+    assert_eq!(charged().await, (45, 0));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sessions_on_one_ledger_share_its_cap_and_both_budgets_must_hold() {
     use crate::budget::{BudgetRejection, ReserveOutcome, reconcile, release, reserve};
@@ -1393,7 +1464,9 @@ async fn sessions_on_one_ledger_share_its_cap_and_both_budgets_must_hold() {
         output: Some(5),
         ..Default::default()
     };
-    reconcile(&stack.deps, &first, Some(&usage)).await.unwrap();
+    reconcile(&stack.deps, &first, Some(&usage), None)
+        .await
+        .unwrap();
     let ReserveOutcome::Reserved(second) = reserve(&stack.deps, &b, 50, 10).await.unwrap() else {
         panic!("reconciling gives the room back");
     };
@@ -1439,7 +1512,7 @@ async fn sessions_on_one_ledger_share_its_cap_and_both_budgets_must_hold() {
             .await
             .unwrap()
     );
-    reconcile(&stack.deps, &in_flight, Some(&usage))
+    reconcile(&stack.deps, &in_flight, Some(&usage), None)
         .await
         .unwrap();
     release(&stack.deps, &cancelled).await.unwrap();
@@ -1510,7 +1583,9 @@ async fn a_generation_waits_for_other_reservations_on_its_run_ledger() {
         output: Some(2),
         ..Default::default()
     };
-    reconcile(&stack.deps, &first, Some(&usage)).await.unwrap();
+    reconcile(&stack.deps, &first, Some(&usage), None)
+        .await
+        .unwrap();
     let granted = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
         .await
         .expect("granted once a holder settles")
@@ -1537,7 +1612,9 @@ async fn a_generation_the_used_amount_leaves_no_room_for_fails_at_once() {
         output: Some(50),
         ..Default::default()
     };
-    reconcile(&stack.deps, &first, Some(&usage)).await.unwrap();
+    reconcile(&stack.deps, &first, Some(&usage), None)
+        .await
+        .unwrap();
     // 200 used + 140 > 300: no settlement can make room.
     let refused = tokio::time::timeout(
         std::time::Duration::from_secs(1),
@@ -1738,7 +1815,9 @@ async fn a_cost_only_ledger_needs_pricing_and_caps_spend_by_itself() {
         cost_usd: Some(0.125),
         ..Default::default()
     };
-    reconcile(&stack.deps, &first, Some(&usage)).await.unwrap();
+    reconcile(&stack.deps, &first, Some(&usage), None)
+        .await
+        .unwrap();
     let ReserveOutcome::Reserved(_) = reserve(&stack.deps, &a, 500, 50).await.unwrap() else {
         panic!("$0.1 fits in the $0.125 left");
     };
@@ -1788,7 +1867,7 @@ async fn a_failed_session_settlement_still_settles_the_run_ledger() {
         ..Default::default()
     };
     for error in [
-        reconcile(&stack.deps, &holds[0], Some(&usage))
+        reconcile(&stack.deps, &holds[0], Some(&usage), None)
             .await
             .unwrap_err(),
         release(&stack.deps, &holds[1]).await.unwrap_err(),

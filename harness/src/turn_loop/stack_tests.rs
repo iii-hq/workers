@@ -181,6 +181,8 @@ async fn complete_child(parent_prompt_present: bool) {
             ok: true,
             stop_reason: None,
             error: None,
+            streamed: false,
+            retried_usage: None,
         },
         durable_abort: false,
         guard: deps.locks.guard("child").await,
