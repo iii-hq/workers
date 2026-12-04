@@ -1,0 +1,710 @@
+//! Maps one turn's ACP `session/update`s to the transcript writes the harness
+//! expects, in the order they must land: a call, then its result, then what
+//! the agent says next.
+
+use serde::Serialize;
+use serde_json::{Value, json};
+
+/// Tool results are capped like iii's own.
+pub const MAX_RESULT_BYTES: usize = 256 * 1024;
+const TRUNCATED: &str = "\n… [truncated]";
+const NO_RESULT: &str = "The agent did not report a result for this call.";
+const WAITING: &str = "Waiting for the person's answer.";
+const ASK: &str = "harness::ask";
+
+/// session-manager's `StopReason`, as it goes on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    End,
+    Length,
+    FunctionCall,
+    Aborted,
+    Error,
+}
+
+/// ACP's `stopReason`; one the worker does not know ends the turn normally.
+pub fn stop_reason(acp: Option<&str>) -> StopReason {
+    match acp {
+        Some("max_tokens" | "max_turn_requests") => StopReason::Length,
+        Some("refusal") => StopReason::Error,
+        Some("cancelled") => StopReason::Aborted,
+        _ => StopReason::End,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Write {
+    /// Append the assistant message, streaming.
+    OpenAssistant {
+        entry_id: String,
+        content: Vec<Value>,
+    },
+    /// The message's full content so far; the writer coalesces these.
+    Stream {
+        entry_id: String,
+        content: Vec<Value>,
+    },
+    CloseAssistant {
+        entry_id: String,
+        content: Vec<Value>,
+        stop_reason: StopReason,
+    },
+    AppendResult {
+        entry_id: String,
+        call_id: String,
+        function_id: String,
+        content: Vec<Value>,
+        details: Value,
+        is_error: bool,
+    },
+    /// A custom entry of type `notice`.
+    Notice { entry_id: String, data: Value },
+}
+
+pub enum End {
+    Stop(StopReason),
+    Error(String),
+}
+
+struct Message {
+    entry_id: String,
+    blocks: Vec<Value>,
+    /// Calls in this message; the first result closes it, so none has one yet.
+    calls: Vec<String>,
+}
+
+struct Call {
+    id: String,
+    function_id: String,
+    done: bool,
+}
+
+pub struct Mapper {
+    turn_id: String,
+    n: u64,
+    open: Option<Message>,
+    calls: Vec<Call>,
+}
+
+impl Mapper {
+    pub fn new(turn_id: &str) -> Mapper {
+        Mapper {
+            turn_id: turn_id.to_string(),
+            n: 0,
+            open: None,
+            calls: Vec::new(),
+        }
+    }
+
+    /// One `session/update`'s `update`. Kinds that are not transcript write nothing.
+    pub fn update(&mut self, update: &Value) -> Vec<Write> {
+        match update.get("sessionUpdate").and_then(Value::as_str) {
+            Some("agent_message_chunk") => self.chunk(update, "text"),
+            Some("agent_thought_chunk") => self.chunk(update, "thinking"),
+            Some("tool_call" | "tool_call_update") => self.tool_call(update),
+            _ => vec![],
+        }
+    }
+
+    /// The question card: a `harness::ask` call and, at once, its result.
+    pub fn card(&mut self, question_id: &str, arguments: Value, details: Value) -> Vec<Write> {
+        let mut out = vec![self.add_call(question_id, ASK.into(), arguments)];
+        out.extend(self.result(question_id, vec![text(WAITING)], details, false));
+        out
+    }
+
+    pub fn notice(&mut self, suffix: &str, data: Value) -> Vec<Write> {
+        vec![Write::Notice {
+            entry_id: format!("e_{}_{suffix}", self.turn_id),
+            data,
+        }]
+    }
+
+    pub fn finish(&mut self, end: End) -> Vec<Write> {
+        let mut out = Vec::new();
+        match end {
+            End::Stop(reason) => out.extend(self.close(reason)),
+            End::Error(message) => {
+                out.push(self.edit(|m| m.blocks.push(text(&message))));
+                out.extend(self.close(StopReason::Error));
+            }
+        }
+        let pending: Vec<String> = self
+            .calls
+            .iter()
+            .filter(|c| !c.done)
+            .map(|c| c.id.clone())
+            .collect();
+        for id in pending {
+            out.extend(self.result(&id, vec![text(NO_RESULT)], Value::Null, true));
+        }
+        out
+    }
+
+    fn chunk(&mut self, update: &Value, kind: &str) -> Vec<Write> {
+        let Some(chunk) = update.pointer("/content/text").and_then(Value::as_str) else {
+            return vec![];
+        };
+        let mut out = Vec::new();
+        if self.open.as_ref().is_some_and(|m| !m.calls.is_empty()) {
+            out.extend(self.close(StopReason::FunctionCall));
+        }
+        out.push(self.edit(|m| match m.blocks.last_mut() {
+            Some(last) if last["type"] == kind => {
+                if let Some(Value::String(s)) = last.get_mut("text") {
+                    s.push_str(chunk);
+                }
+            }
+            _ => m.blocks.push(json!({"type": kind, "text": chunk})),
+        }));
+        out
+    }
+
+    /// `tool_call` and `tool_call_update` alike: an id not seen yet is a new
+    /// call, a known one is merged, and a final status adds its result.
+    fn tool_call(&mut self, update: &Value) -> Vec<Write> {
+        let Some(id) = update.get("toolCallId").and_then(Value::as_str) else {
+            return vec![];
+        };
+        let mut out = Vec::new();
+        if !self.calls.iter().any(|c| c.id == id) {
+            let kind = update
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("other");
+            let mut arguments = json!({
+                "title": update.get("title").and_then(Value::as_str).unwrap_or_default(),
+                "kind": kind,
+            });
+            if let Some(locations) = present(update, "locations") {
+                arguments["locations"] = locations.clone();
+            }
+            if let Some(input) = present(update, "rawInput") {
+                arguments["input"] = input.clone();
+            }
+            out.push(self.add_call(id, format!("agent::{kind}"), arguments));
+        } else if let Some(m) = &mut self.open
+            && let Some(block) = m.blocks.iter_mut().find(|b| b["id"] == id)
+            && (present(update, "title").is_some() || present(update, "rawInput").is_some())
+        {
+            if let Some(title) = present(update, "title") {
+                block["arguments"]["title"] = title.clone();
+            }
+            if let Some(input) = present(update, "rawInput") {
+                block["arguments"]["input"] = input.clone();
+            }
+            out.push(self.stream());
+        }
+        if let Some(status @ ("completed" | "failed")) =
+            update.get("status").and_then(Value::as_str)
+        {
+            let content = vec![text(&cap(result_text(update)))];
+            out.extend(self.result(id, content, Value::Null, status == "failed"));
+        }
+        out
+    }
+
+    fn add_call(&mut self, id: &str, function_id: String, arguments: Value) -> Write {
+        let block = json!({"type": "function_call", "id": id, "function_id": function_id, "arguments": arguments});
+        self.calls.push(Call {
+            id: id.to_string(),
+            function_id,
+            done: false,
+        });
+        self.edit(|m| {
+            m.blocks.push(block);
+            m.calls.push(id.to_string());
+        })
+    }
+
+    /// A call's result, once: closes the message that holds the call first.
+    fn result(
+        &mut self,
+        id: &str,
+        content: Vec<Value>,
+        details: Value,
+        is_error: bool,
+    ) -> Vec<Write> {
+        let Some(call) = self.calls.iter_mut().find(|c| c.id == id && !c.done) else {
+            return vec![];
+        };
+        call.done = true;
+        let function_id = call.function_id.clone();
+        let mut out = Vec::new();
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|m| m.calls.iter().any(|c| c == id))
+        {
+            out.extend(self.close(StopReason::FunctionCall));
+        }
+        out.push(Write::AppendResult {
+            entry_id: format!("e_{}_{}", self.turn_id, sanitize(id)),
+            call_id: id.to_string(),
+            function_id,
+            content,
+            details,
+            is_error,
+        });
+        out
+    }
+
+    /// Changes the open message, opening one first when none is, and returns
+    /// the write that carries its content so far.
+    fn edit(&mut self, change: impl FnOnce(&mut Message)) -> Write {
+        let opening = self.open.is_none();
+        let message = self.open.get_or_insert_with(|| {
+            self.n += 1;
+            Message {
+                entry_id: format!("e_{}_{}_assistant", self.turn_id, self.n),
+                blocks: Vec::new(),
+                calls: Vec::new(),
+            }
+        });
+        change(message);
+        if opening {
+            Write::OpenAssistant {
+                entry_id: message.entry_id.clone(),
+                content: message.blocks.clone(),
+            }
+        } else {
+            self.stream()
+        }
+    }
+
+    fn stream(&self) -> Write {
+        let m = self.open.as_ref().expect("a message is open");
+        Write::Stream {
+            entry_id: m.entry_id.clone(),
+            content: m.blocks.clone(),
+        }
+    }
+
+    fn close(&mut self, stop_reason: StopReason) -> Option<Write> {
+        self.open.take().map(|m| Write::CloseAssistant {
+            entry_id: m.entry_id,
+            content: m.blocks,
+            stop_reason,
+        })
+    }
+}
+
+/// The notice the worker writes when the person stops a turn.
+pub fn stopped_notice() -> Value {
+    json!({"reason": "stopped", "message": "stopped by user."})
+}
+
+fn text(t: &str) -> Value {
+    json!({"type": "text", "text": t})
+}
+
+fn present<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    v.get(key).filter(|v| !v.is_null())
+}
+
+/// The text content of a finished call and one line per diff; without
+/// either, its raw output as JSON.
+fn result_text(update: &Value) -> String {
+    let lines: Vec<String> = update
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| match item.get("type")?.as_str()? {
+            "content" => item.pointer("/content/text")?.as_str().map(str::to_string),
+            "diff" => Some(format!("Edited {}", item.get("path")?.as_str()?)),
+            _ => None,
+        })
+        .collect();
+    if !lines.is_empty() {
+        return lines.join("\n");
+    }
+    match present(update, "rawOutput") {
+        Some(raw) => raw.to_string(),
+        None => "(no output)".to_string(),
+    }
+}
+
+fn cap(mut text: String) -> String {
+    if text.len() > MAX_RESULT_BYTES {
+        text.truncate(text.floor_char_boundary(MAX_RESULT_BYTES));
+        text.push_str(TRUNCATED);
+    }
+    text
+}
+
+// Copied from harness/src/ids.rs: result entry ids must match the harness's.
+fn sanitize(s: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+    let mut encoded = String::with_capacity(s.len());
+    for byte in s.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push('~');
+            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+            encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+    }
+    encoded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn text(t: &str) -> Value {
+        json!({"type": "text", "text": t})
+    }
+
+    fn message(t: &str) -> Value {
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": t}})
+    }
+
+    fn thought(t: &str) -> Value {
+        json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": t}})
+    }
+
+    fn ls_call() -> Value {
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "c1",
+            "title": "Run ls",
+            "kind": "execute",
+            "status": "pending",
+            "rawInput": {"command": "ls"},
+        })
+    }
+
+    fn completed(id: &str, out: &str) -> Value {
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": id,
+            "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": out}}],
+        })
+    }
+
+    fn results(writes: &[Write]) -> Vec<&Write> {
+        writes
+            .iter()
+            .filter(|w| matches!(w, Write::AppendResult { .. }))
+            .collect()
+    }
+
+    #[test]
+    fn stop_reasons_follow_the_design_map() {
+        assert_eq!(stop_reason(Some("end_turn")), StopReason::End);
+        assert_eq!(stop_reason(Some("max_tokens")), StopReason::Length);
+        assert_eq!(stop_reason(Some("max_turn_requests")), StopReason::Length);
+        assert_eq!(stop_reason(Some("refusal")), StopReason::Error);
+        assert_eq!(stop_reason(Some("cancelled")), StopReason::Aborted);
+        assert_eq!(stop_reason(Some("x")), StopReason::End);
+        assert_eq!(stop_reason(None), StopReason::End);
+        assert_eq!(
+            serde_json::to_value(StopReason::FunctionCall).unwrap(),
+            json!("function_call")
+        );
+    }
+
+    #[test]
+    fn chunks_open_one_message_and_merge_text_and_thinking() {
+        let mut m = Mapper::new("t1");
+        assert_eq!(
+            m.update(&thought("Th")),
+            vec![Write::OpenAssistant {
+                entry_id: "e_t1_1_assistant".into(),
+                content: vec![json!({"type": "thinking", "text": "Th"})],
+            }]
+        );
+        m.update(&message("Hel"));
+        assert_eq!(
+            m.update(&message("lo")),
+            vec![Write::Stream {
+                entry_id: "e_t1_1_assistant".into(),
+                content: vec![json!({"type": "thinking", "text": "Th"}), text("Hello")],
+            }]
+        );
+    }
+
+    #[test]
+    fn a_tool_call_is_an_agent_kind_function_call() {
+        let mut m = Mapper::new("t1");
+        assert_eq!(
+            m.update(&ls_call()),
+            vec![Write::OpenAssistant {
+                entry_id: "e_t1_1_assistant".into(),
+                content: vec![json!({
+                    "type": "function_call",
+                    "id": "c1",
+                    "function_id": "agent::execute",
+                    "arguments": {"title": "Run ls", "kind": "execute", "input": {"command": "ls"}},
+                })],
+            }]
+        );
+        let writes =
+            m.update(&json!({"sessionUpdate": "tool_call", "toolCallId": "c2", "title": "Think"}));
+        let Write::Stream { content, .. } = &writes[0] else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(content[1]["function_id"], "agent::other");
+        assert_eq!(
+            content[1]["arguments"],
+            json!({"title": "Think", "kind": "other"})
+        );
+    }
+
+    #[test]
+    fn a_non_terminal_update_merges_title_and_input() {
+        let mut m = Mapper::new("t1");
+        m.update(&ls_call());
+        let writes = m.update(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "c1",
+            "status": "in_progress",
+            "title": "Run ls -la",
+            "rawInput": {"command": "ls -la"},
+        }));
+        let Write::Stream { content, .. } = &writes[0] else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(
+            content[0]["arguments"],
+            json!({"title": "Run ls -la", "kind": "execute", "input": {"command": "ls -la"}})
+        );
+    }
+
+    #[test]
+    fn the_first_result_closes_the_message_then_appends_the_result() {
+        let mut m = Mapper::new("t1");
+        m.update(&ls_call());
+        let writes = m.update(&completed("c1", "a.txt"));
+        assert_eq!(writes.len(), 2, "{writes:?}");
+        assert!(matches!(
+            &writes[0],
+            Write::CloseAssistant { entry_id, stop_reason: StopReason::FunctionCall, .. }
+                if entry_id == "e_t1_1_assistant"
+        ));
+        assert_eq!(
+            writes[1],
+            Write::AppendResult {
+                entry_id: "e_t1_c1".into(),
+                call_id: "c1".into(),
+                function_id: "agent::execute".into(),
+                content: vec![text("a.txt")],
+                details: Value::Null,
+                is_error: false,
+            }
+        );
+    }
+
+    #[test]
+    fn an_update_for_an_unknown_call_is_a_call_first() {
+        let mut m = Mapper::new("t1");
+        let mut update = completed("c9", "done");
+        update["kind"] = json!("read");
+        let writes = m.update(&update);
+        assert!(
+            matches!(&writes[0], Write::OpenAssistant { content, .. } if content[0]["function_id"] == "agent::read")
+        );
+        assert!(matches!(&writes[1], Write::CloseAssistant { .. }));
+        assert!(matches!(&writes[2], Write::AppendResult { call_id, .. } if call_id == "c9"));
+    }
+
+    #[test]
+    fn text_after_unresolved_calls_starts_a_new_message() {
+        let mut m = Mapper::new("t1");
+        m.update(&ls_call());
+        let writes = m.update(&message("next"));
+        assert_eq!(writes.len(), 2, "{writes:?}");
+        assert!(matches!(
+            &writes[0],
+            Write::CloseAssistant { entry_id, stop_reason: StopReason::FunctionCall, .. }
+                if entry_id == "e_t1_1_assistant"
+        ));
+        assert_eq!(
+            writes[1],
+            Write::OpenAssistant {
+                entry_id: "e_t1_2_assistant".into(),
+                content: vec![text("next")],
+            }
+        );
+        // The call's late result leaves the new message open.
+        assert_eq!(results(&m.update(&completed("c1", "x"))).len(), 1);
+        assert!(matches!(&m.update(&message("!"))[0], Write::Stream { .. }));
+    }
+
+    #[test]
+    fn a_failed_update_is_an_error_result_and_a_diff_is_one_line() {
+        let mut m = Mapper::new("t1");
+        m.update(&ls_call());
+        let writes = m.update(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "c1",
+            "status": "failed",
+            "content": [
+                {"type": "content", "content": {"type": "text", "text": "partly"}},
+                {"type": "diff", "path": "a.rs", "oldText": "a", "newText": "b"},
+            ],
+        }));
+        let Write::AppendResult {
+            content, is_error, ..
+        } = &writes[1]
+        else {
+            panic!("{writes:?}")
+        };
+        assert!(is_error);
+        assert_eq!(content, &vec![text("partly\nEdited a.rs")]);
+    }
+
+    #[test]
+    fn a_result_without_content_falls_back_to_raw_output() {
+        let mut m = Mapper::new("t1");
+        let update = |id: &str, raw: Value| json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed", "rawOutput": raw});
+        let content = |writes: Vec<Write>| match writes.into_iter().last() {
+            Some(Write::AppendResult { content, .. }) => content,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            content(m.update(&update("a", json!({"n": 1})))),
+            vec![text(r#"{"n":1}"#)]
+        );
+        assert_eq!(
+            content(m.update(&update("b", Value::Null))),
+            vec![text("(no output)")]
+        );
+    }
+
+    #[test]
+    fn results_are_capped_at_256_kib() {
+        let mut m = Mapper::new("t1");
+        m.update(&ls_call());
+        // A multi-byte char straddles the cap, so the cut has to step back.
+        let big = format!("a{}", "é".repeat(150 * 1024));
+        let writes = m.update(&completed("c1", &big));
+        let Write::AppendResult { content, .. } = &writes[1] else {
+            panic!("{writes:?}")
+        };
+        let out = content[0]["text"].as_str().unwrap();
+        assert!(out.len() <= MAX_RESULT_BYTES + "\n… [truncated]".len());
+        assert!(out.ends_with("… [truncated]"));
+    }
+
+    #[test]
+    fn ids_are_sanitized_like_the_harness() {
+        let mut m = Mapper::new("t1");
+        let writes = m.update(&completed("a/b c", "x"));
+        assert!(matches!(
+            results(&writes)[0],
+            Write::AppendResult { entry_id, .. } if entry_id == "e_t1_a~2Fb~20c"
+        ));
+    }
+
+    #[test]
+    fn finish_error_without_a_message_opens_one() {
+        let mut m = Mapper::new("t1");
+        assert_eq!(
+            m.finish(End::Error("boom".into())),
+            vec![
+                Write::OpenAssistant {
+                    entry_id: "e_t1_1_assistant".into(),
+                    content: vec![text("boom")],
+                },
+                Write::CloseAssistant {
+                    entry_id: "e_t1_1_assistant".into(),
+                    content: vec![text("boom")],
+                    stop_reason: StopReason::Error,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn finish_gives_unresolved_calls_an_error_result() {
+        let mut m = Mapper::new("t1");
+        m.update(&ls_call());
+        m.update(&message("waiting"));
+        let writes = m.finish(End::Stop(StopReason::Aborted));
+        assert_eq!(writes.len(), 2, "{writes:?}");
+        assert!(matches!(
+            &writes[0],
+            Write::CloseAssistant { entry_id, stop_reason: StopReason::Aborted, .. }
+                if entry_id == "e_t1_2_assistant"
+        ));
+        assert_eq!(
+            writes[1],
+            Write::AppendResult {
+                entry_id: "e_t1_c1".into(),
+                call_id: "c1".into(),
+                function_id: "agent::execute".into(),
+                content: vec![text("The agent did not report a result for this call.")],
+                details: Value::Null,
+                is_error: true,
+            }
+        );
+    }
+
+    #[test]
+    fn finish_stop_with_nothing_open_writes_nothing() {
+        let mut m = Mapper::new("t1");
+        assert_eq!(m.finish(End::Stop(StopReason::End)), vec![]);
+        m.update(&ls_call());
+        m.update(&completed("c1", "x"));
+        assert_eq!(m.finish(End::Stop(StopReason::End)), vec![]);
+    }
+
+    #[test]
+    fn plan_session_info_and_unknown_updates_are_ignored() {
+        let mut m = Mapper::new("t1");
+        for kind in ["plan", "session_info_update", "user_message_chunk", "zzz"] {
+            let update = json!({"sessionUpdate": kind, "content": {"type": "text", "text": "x"}, "entries": []});
+            assert_eq!(m.update(&update), vec![], "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_card_is_a_harness_ask_call_and_its_result() {
+        let mut m = Mapper::new("t1");
+        let details = json!({"question_id": "q_t1_1", "status": "awaiting_answer"});
+        let writes = m.card("q_t1_1", json!({"questions": []}), details.clone());
+        assert_eq!(writes.len(), 3, "{writes:?}");
+        assert!(matches!(
+            &writes[0],
+            Write::OpenAssistant { content, .. }
+                if content[0] == json!({"type": "function_call", "id": "q_t1_1", "function_id": "harness::ask", "arguments": {"questions": []}})
+        ));
+        assert!(matches!(
+            &writes[1],
+            Write::CloseAssistant {
+                stop_reason: StopReason::FunctionCall,
+                ..
+            }
+        ));
+        assert_eq!(
+            writes[2],
+            Write::AppendResult {
+                entry_id: "e_t1_q_t1_1".into(),
+                call_id: "q_t1_1".into(),
+                function_id: "harness::ask".into(),
+                content: vec![text("Waiting for the person's answer.")],
+                details,
+                is_error: false,
+            }
+        );
+    }
+
+    #[test]
+    fn a_notice_has_a_turn_scoped_id() {
+        let mut m = Mapper::new("t1");
+        assert_eq!(
+            m.notice("stopped", stopped_notice()),
+            vec![Write::Notice {
+                entry_id: "e_t1_stopped".into(),
+                data: json!({"reason": "stopped", "message": "stopped by user."}),
+            }]
+        );
+    }
+}

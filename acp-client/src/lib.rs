@@ -9,3 +9,4 @@ pub mod probe;
 pub mod process;
 pub mod reconcile;
 pub mod rpc;
+pub mod transcript;
