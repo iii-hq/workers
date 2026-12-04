@@ -293,8 +293,13 @@ Such an agent can call iii functions with the `iii` command line tool: the
 worker sets `III_URL` to its engine in the agent's environment and, on the
 first prompt of a new agent session, adds a note on how to use `iii call`,
 which iii's transcript does not keep. There is no access policy on those
-calls (H18 binds iii's own agents, not these); an operator who wants one
-points the entry's `III_URL` at `rbac-proxy` or turns `iii_cli` off.
+calls (H18 binds iii's own agents, not these): `iii_cli` and `III_URL` decide
+only what the agent is told and which engine its shell addresses by default.
+An agent with a shell on this machine can pass `--engine` or unset
+`III_URL`, so it can reach any engine this machine can connect to; an
+`rbac-proxy` address is a policy only where the agent cannot reach the
+engine's own listener. A worker whose own engine URL carries a credential
+(userinfo or a query) gives its agents no `III_URL` and no note.
 
 | # | Decision | Why |
 |---|---|---|
