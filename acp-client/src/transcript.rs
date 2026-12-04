@@ -5,12 +5,17 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::permission::single_line;
+
 /// Tool results are capped like iii's own.
 pub const MAX_RESULT_BYTES: usize = 256 * 1024;
 const TRUNCATED: &str = "\n… [truncated]";
 const NO_RESULT: &str = "The agent did not report a result for this call.";
 const WAITING: &str = "Waiting for the person's answer.";
 const ASK: &str = "harness::ask";
+const PLAN: &str = "agent::plan";
+pub const MAX_PLAN_ENTRIES: usize = 50;
+pub const MAX_PLAN_ENTRY_CHARS: usize = 200;
 
 /// session-manager's `StopReason`, as it goes on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -58,6 +63,11 @@ pub enum Write {
         details: Value,
         is_error: bool,
     },
+    /// Replace a written result's content; the writer coalesces these.
+    UpdateResult {
+        entry_id: String,
+        content: Vec<Value>,
+    },
     /// A custom entry of type `notice`.
     Notice { entry_id: String, data: Value },
 }
@@ -85,6 +95,8 @@ pub struct Mapper {
     n: u64,
     open: Option<Message>,
     calls: Vec<Call>,
+    /// This turn's plan call id and the plan text last given to the writer.
+    plan: Option<(String, String)>,
 }
 
 impl Mapper {
@@ -94,6 +106,7 @@ impl Mapper {
             n: 0,
             open: None,
             calls: Vec::new(),
+            plan: None,
         }
     }
 
@@ -103,6 +116,7 @@ impl Mapper {
             Some("agent_message_chunk") => self.chunk(update, "text"),
             Some("agent_thought_chunk") => self.chunk(update, "thinking"),
             Some("tool_call" | "tool_call_update") => self.tool_call(update),
+            Some("plan") => self.plan(update),
             _ => vec![],
         }
     }
@@ -210,6 +224,43 @@ impl Mapper {
         out
     }
 
+    /// One call per turn whose result is rewritten as the plan changes. Its id
+    /// is unique in the session, since the ADE matches calls by id across the
+    /// conversation, and skips an agent call of this turn that took it.
+    fn plan(&mut self, update: &Value) -> Vec<Write> {
+        let entries = update
+            .get("entries")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        let t = plan_text(entries);
+        match &mut self.plan {
+            Some((_, last)) if *last == t => vec![],
+            Some((id, last)) => {
+                *last = t;
+                vec![Write::UpdateResult {
+                    entry_id: format!("e_{}_{}", self.turn_id, sanitize(id)),
+                    content: vec![text(last)],
+                }]
+            }
+            None if entries.is_empty() => vec![],
+            None => {
+                let base = format!("plan_{}", self.turn_id);
+                let id = (1..)
+                    .map(|n| match n {
+                        1 => base.clone(),
+                        n => format!("{base}_{n}"),
+                    })
+                    .find(|id| !self.calls.iter().any(|c| c.id == *id))
+                    .expect("an unbounded range has a free id");
+                let arguments = json!({"title": "Plan", "kind": "plan"});
+                let mut out = vec![self.add_call(&id, PLAN.into(), arguments)];
+                out.extend(self.result(&id, vec![text(&t)], Value::Null, false));
+                self.plan = Some((id, t));
+                out
+            }
+        }
+    }
+
     fn add_call(&mut self, id: &str, function_id: String, arguments: Value) -> Write {
         let block = json!({"type": "function_call", "id": id, "function_id": function_id, "arguments": arguments});
         self.calls.push(Call {
@@ -302,6 +353,36 @@ pub fn stopped_notice() -> Value {
 
 fn text(t: &str) -> Value {
     json!({"type": "text", "text": t})
+}
+
+/// The plan as a checklist: a count, then one line per entry, bounded.
+fn plan_text(entries: &[Value]) -> String {
+    if entries.is_empty() {
+        return "The plan is empty.".into();
+    }
+    fn status(entry: &Value) -> Option<&str> {
+        entry.get("status").and_then(Value::as_str)
+    }
+    let done = entries
+        .iter()
+        .filter(|e| status(e) == Some("completed"))
+        .count();
+    let mut lines = vec![format!("Plan: {done} of {} done", entries.len())];
+    for entry in entries.iter().take(MAX_PLAN_ENTRIES) {
+        let mark = match status(entry) {
+            Some("completed") => "[x] ",
+            Some("in_progress") => "[>] ",
+            Some("pending") => "[ ] ",
+            _ => "[?] ",
+        };
+        let content = entry.get("content").and_then(Value::as_str);
+        let content = single_line(content.unwrap_or_default(), MAX_PLAN_ENTRY_CHARS);
+        lines.push(format!("{mark}{content}"));
+    }
+    if entries.len() > MAX_PLAN_ENTRIES {
+        lines.push(format!("… and {} more", entries.len() - MAX_PLAN_ENTRIES));
+    }
+    lines.join("\n")
 }
 
 fn present<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
@@ -662,12 +743,167 @@ mod tests {
     }
 
     #[test]
-    fn plan_session_info_and_unknown_updates_are_ignored() {
+    fn session_info_and_unknown_updates_are_ignored() {
         let mut m = Mapper::new("t1");
-        for kind in ["plan", "session_info_update", "user_message_chunk", "zzz"] {
+        for kind in [
+            "session_info_update",
+            "user_message_chunk",
+            "plan_update",
+            "plan_removed",
+            "zzz",
+        ] {
             let update = json!({"sessionUpdate": kind, "content": {"type": "text", "text": "x"}, "entries": []});
             assert_eq!(m.update(&update), vec![], "{kind}");
         }
+    }
+
+    fn plan(entries: &[(&str, &str)]) -> Value {
+        let entries: Vec<Value> = entries
+            .iter()
+            .map(|(content, status)| json!({"content": content, "priority": "medium", "status": status}))
+            .collect();
+        json!({"sessionUpdate": "plan", "entries": entries})
+    }
+
+    fn plan_a() -> Value {
+        plan(&[
+            ("Read", "completed"),
+            ("Test", "in_progress"),
+            ("Ship", "pending"),
+        ])
+    }
+
+    fn plan_b() -> Value {
+        plan(&[
+            ("Read", "completed"),
+            ("Test", "completed"),
+            ("Ship", "pending"),
+        ])
+    }
+
+    #[test]
+    fn a_plan_is_one_call_whose_result_follows_the_latest_plan() {
+        let mut m = Mapper::new("t1");
+        let call = json!({"type": "function_call", "id": "plan_t1", "function_id": "agent::plan", "arguments": {"title": "Plan", "kind": "plan"}});
+        assert_eq!(
+            m.update(&plan_a()),
+            vec![
+                Write::OpenAssistant {
+                    entry_id: "e_t1_1_assistant".into(),
+                    content: vec![call.clone()],
+                },
+                Write::CloseAssistant {
+                    entry_id: "e_t1_1_assistant".into(),
+                    content: vec![call],
+                    stop_reason: StopReason::FunctionCall,
+                },
+                Write::AppendResult {
+                    entry_id: "e_t1_plan_t1".into(),
+                    call_id: "plan_t1".into(),
+                    function_id: "agent::plan".into(),
+                    content: vec![text("Plan: 1 of 3 done\n[x] Read\n[>] Test\n[ ] Ship")],
+                    details: Value::Null,
+                    is_error: false,
+                },
+            ]
+        );
+        assert_eq!(m.update(&plan_a()), vec![]);
+        assert_eq!(
+            m.update(&plan_b()),
+            vec![Write::UpdateResult {
+                entry_id: "e_t1_plan_t1".into(),
+                content: vec![text("Plan: 2 of 3 done\n[x] Read\n[x] Test\n[ ] Ship")],
+            }]
+        );
+        assert_eq!(m.finish(End::Stop(StopReason::End)), vec![]);
+    }
+
+    #[test]
+    fn a_plan_after_an_agent_call_with_its_id_takes_the_next_id() {
+        let mut m = Mapper::new("t1");
+        m.update(&json!({"sessionUpdate": "tool_call", "toolCallId": "plan_t1", "title": "x"}));
+        let writes = m.update(&plan_a());
+        let Some(Write::AppendResult {
+            entry_id, call_id, ..
+        }) = writes.last()
+        else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(call_id, "plan_t1_2");
+        assert_eq!(entry_id, "e_t1_plan_t1_2");
+        let writes = m.update(&completed("plan_t1", "ok"));
+        assert_eq!(
+            results(&writes),
+            [&Write::AppendResult {
+                entry_id: "e_t1_plan_t1".into(),
+                call_id: "plan_t1".into(),
+                function_id: "agent::other".into(),
+                content: vec![text("ok")],
+                details: Value::Null,
+                is_error: false,
+            }]
+        );
+    }
+
+    #[test]
+    fn plan_text_marks_statuses_and_is_bounded() {
+        let long = format!("a\nb{}", "c".repeat(297));
+        let entries = vec![
+            json!({"content": "x", "status": "skipped"}),
+            json!({"status": "pending"}),
+            json!("not an object"),
+            json!({"content": long, "status": "pending"}),
+        ];
+        let out = plan_text(&entries);
+        let lines: Vec<&str> = out.split('\n').collect();
+        assert_eq!(lines[0], "Plan: 0 of 4 done");
+        assert_eq!(lines[1], "[?] x");
+        assert_eq!(lines[2], "[ ] ");
+        assert_eq!(lines[3], "[?] ");
+        let cut = lines[4].strip_prefix("[ ] ").unwrap();
+        assert!(cut.starts_with("a bc"), "{cut}");
+        assert_eq!(cut.chars().count(), 200);
+        assert_eq!(lines.len(), 5);
+
+        let many: Vec<Value> = (0..60)
+            .map(|i| json!({"content": format!("s{i}"), "status": if i < 55 { "completed" } else { "pending" }}))
+            .collect();
+        let out = plan_text(&many);
+        let lines: Vec<&str> = out.split('\n').collect();
+        assert_eq!(lines.len(), 1 + 50 + 1);
+        assert_eq!(lines[0], "Plan: 55 of 60 done");
+        assert_eq!(lines[50], "[x] s49");
+        assert_eq!(lines[51], "… and 10 more");
+    }
+
+    #[test]
+    fn an_empty_first_plan_writes_nothing_and_a_later_empty_plan_says_so() {
+        let mut m = Mapper::new("t1");
+        let empty = json!({"sessionUpdate": "plan", "entries": []});
+        assert_eq!(m.update(&empty), vec![]);
+        assert_eq!(m.update(&json!({"sessionUpdate": "plan"})), vec![]);
+        assert!(m.wrote_nothing());
+        m.update(&plan_a());
+        let emptied = vec![Write::UpdateResult {
+            entry_id: "e_t1_plan_t1".into(),
+            content: vec![text("The plan is empty.")],
+        }];
+        assert_eq!(m.update(&empty), emptied);
+        m.update(&plan_a());
+        assert_eq!(m.update(&json!({"sessionUpdate": "plan"})), emptied);
+    }
+
+    #[test]
+    fn text_after_a_plan_opens_a_new_message() {
+        let mut m = Mapper::new("t1");
+        m.update(&plan_a());
+        assert_eq!(
+            m.update(&message("hi")),
+            vec![Write::OpenAssistant {
+                entry_id: "e_t1_2_assistant".into(),
+                content: vec![text("hi")],
+            }]
+        );
     }
 
     #[test]

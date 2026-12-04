@@ -1,6 +1,6 @@
-//! Writes one turn's transcript to session-manager. Streams are coalesced
-//! into at most one write per batch; every other write lands in order and is
-//! retried, because the next write builds on it.
+//! Writes one turn's transcript to session-manager. Streams and result
+//! rewrites are coalesced into at most one write per batch; every other write
+//! lands in order and is retried, because the next write builds on it.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -29,6 +29,8 @@ pub struct TranscriptWriter {
     batch: Duration,
     /// The latest full content of a streaming entry not written yet.
     pending: Option<(String, Vec<Value>)>,
+    /// The latest content of a result entry not written yet.
+    pending_result: Option<(String, Vec<Value>)>,
     last_stream: Option<Instant>,
     muted: bool,
 }
@@ -49,6 +51,7 @@ impl TranscriptWriter {
             model: String::new(),
             batch,
             pending: None,
+            pending_result: None,
             last_stream: None,
             muted: false,
         }
@@ -70,6 +73,16 @@ impl TranscriptWriter {
                     }
                     self.pending = Some((entry_id, content));
                 }
+                Write::UpdateResult { entry_id, content } => {
+                    if self
+                        .pending_result
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id != entry_id)
+                    {
+                        self.flush().await;
+                    }
+                    self.pending_result = Some((entry_id, content));
+                }
                 write => {
                     // The close carries the full content, so its stream is moot.
                     if let Write::CloseAssistant { entry_id, .. } = &write
@@ -84,23 +97,32 @@ impl TranscriptWriter {
         }
     }
 
-    /// Writes the pending stream once a batch has passed since the last one.
+    /// Writes what is pending once a batch has passed since the last write.
     pub async fn tick(&mut self) {
         if self.last_stream.is_none_or(|at| at.elapsed() >= self.batch) {
             self.flush().await;
         }
     }
 
-    /// Writes the pending stream now. Not retried: the next stream or the
-    /// close carries the full content again.
+    /// Writes the pending stream, then the pending result, now.
     pub async fn flush(&mut self) {
-        let Some((entry_id, content)) = self.pending.take() else {
-            return;
-        };
-        if self.muted {
+        let stream = self.pending.take();
+        let result = self.pending_result.take();
+        if self.muted || (stream.is_none() && result.is_none()) {
             return;
         }
         self.last_stream = Some(Instant::now());
+        if let Some((entry_id, content)) = stream {
+            self.write_stream(entry_id, content).await;
+        }
+        // Retried: no later write carries this content again.
+        if let Some((entry_id, content)) = result {
+            self.write(Write::UpdateResult { entry_id, content }).await;
+        }
+    }
+
+    /// Not retried: the next stream or the close carries the full content again.
+    async fn write_stream(&self, entry_id: String, content: Vec<Value>) {
         let payload = json!({
             "session_id": self.session_id,
             "entry_id": entry_id,
@@ -117,6 +139,7 @@ impl TranscriptWriter {
     pub fn mute(&mut self) {
         self.muted = true;
         self.pending = None;
+        self.pending_result = None;
     }
 
     fn origin(&self) -> Value {
@@ -170,6 +193,9 @@ impl TranscriptWriter {
                     "timestamp": now_ms(),
                 });
                 (APPEND, entry_id, json!({"message": message}))
+            }
+            Write::UpdateResult { entry_id, content } => {
+                (UPDATE, entry_id, json!({"content": content}))
             }
             Write::Notice { entry_id, data } => (
                 APPEND,

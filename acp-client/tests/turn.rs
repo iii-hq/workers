@@ -596,3 +596,95 @@ async fn the_second_turn_of_the_same_process_carries_no_note() {
         "the probe's process and one turn's"
     );
 }
+
+fn plan(steps: &[(&str, &str)]) -> Value {
+    let entries: Vec<Value> = steps
+        .iter()
+        .map(
+            |(content, status)| json!({"content": content, "priority": "medium", "status": status}),
+        )
+        .collect();
+    json!({"sessionUpdate": "plan", "entries": entries})
+}
+
+fn ids(s: &Started) -> Vec<String> {
+    let entries = s.host.transcript("s1");
+    entries
+        .iter()
+        .map(|e| e["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn entry_text(s: &Started, id: &str) -> Value {
+    let entries = s.host.transcript("s1");
+    let entry = entries.iter().find(|e| e["id"] == id);
+    let entry = entry.unwrap_or_else(|| panic!("no {id}: {entries:?}"));
+    entry["message"]["content"][0]["text"].clone()
+}
+
+fn writes_to(s: &Started, function_id: &str, entry_id: &str) -> usize {
+    let calls = s.host.calls();
+    calls
+        .iter()
+        .filter(|(id, payload)| id == function_id && payload["entry_id"] == entry_id)
+        .count()
+}
+
+#[tokio::test]
+async fn the_agents_plan_is_one_entry_that_follows_the_latest_plan() {
+    let a = plan(&[("Read", "completed"), ("Test", "in_progress")]);
+    let b = plan(&[("Read", "completed"), ("Test", "completed")]);
+    let updates = [a, msg("Working"), b, msg("Done")];
+    let s = boot(
+        json!({"prompts": [{"updates": updates}]}),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(
+        ids(&s),
+        ["e_t1_1_assistant", "e_t1_plan_t1", "e_t1_2_assistant"]
+    );
+    assert_eq!(
+        entry_text(&s, "e_t1_plan_t1"),
+        "Plan: 2 of 2 done\n[x] Read\n[x] Test"
+    );
+    assert_eq!(writes_to(&s, "session::append", "e_t1_plan_t1"), 1);
+}
+
+#[tokio::test]
+async fn a_burst_of_plans_is_written_a_few_times() {
+    let updates: Vec<Value> = (1..=100)
+        .map(|i| plan(&[(&format!("step {i}"), "pending")]))
+        .collect();
+    let s = boot(
+        json!({"prompts": [{"updates": updates}]}),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let writes = writes_to(&s, "session::update-message", "e_t1_plan_t1");
+    assert!(writes <= 3, "{writes} rewrites");
+    assert_eq!(
+        entry_text(&s, "e_t1_plan_t1"),
+        "Plan: 0 of 1 done\n[ ] step 100"
+    );
+}
+
+#[tokio::test]
+async fn a_plan_in_each_turn_is_its_own_entry() {
+    let first = plan(&[("One", "pending")]);
+    let second = plan(&[("Two", "completed")]);
+    let script = json!({"prompts": [{"updates": [first]}, {"updates": [second]}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    s.completed("s1", "t2").await;
+    assert_eq!(entry_text(&s, "e_t1_plan_t1"), "Plan: 0 of 1 done\n[ ] One");
+    assert_eq!(entry_text(&s, "e_t2_plan_t2"), "Plan: 1 of 1 done\n[x] Two");
+}

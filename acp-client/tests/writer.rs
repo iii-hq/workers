@@ -204,7 +204,12 @@ async fn a_failed_structural_write_is_retried() {
 async fn a_muted_writer_writes_nothing() {
     let host = FakeHost::new();
     let mut w = writer(&host);
-    w.apply(vec![open("e1"), stream("e1", "ab")]).await;
+    w.apply(vec![
+        open("e1"),
+        stream("e1", "ab"),
+        update_result("r1", "plan"),
+    ])
+    .await;
     w.mute();
     w.flush().await;
     w.apply(vec![stream("e1", "abc"), close("e1")]).await;
@@ -213,4 +218,77 @@ async fn a_muted_writer_writes_nothing() {
 
     let calls = host.calls();
     assert_eq!(calls.len(), 1, "only the open before the mute: {calls:?}");
+}
+
+fn update_result(entry_id: &str, t: &str) -> Write {
+    Write::UpdateResult {
+        entry_id: entry_id.into(),
+        content: text(t),
+    }
+}
+
+#[tokio::test]
+async fn an_updated_result_is_written_at_the_next_flush_with_only_its_content() {
+    let host = FakeHost::new();
+    let mut w = writer(&host);
+    w.apply(vec![open("e1"), stream("e1", "ab")]).await;
+    w.apply(vec![update_result("r1", "plan")]).await;
+    assert!(calls_to(&host, UPDATE).is_empty(), "nothing before a flush");
+
+    w.flush().await;
+    let updates = calls_to(&host, UPDATE);
+    assert_eq!(updates.len(), 2, "{updates:?}");
+    assert_eq!(
+        updates[0]["entry_id"], "e1",
+        "the pending stream goes first"
+    );
+    let result = &updates[1];
+    let mut keys: Vec<&str> = result
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["content", "entry_id", "origin", "session_id"]);
+    assert_eq!(result["entry_id"], "r1");
+    assert_eq!(result["content"], json!(text("plan")));
+    assert_eq!(result["origin"], json!({"turn_id": "t1"}));
+}
+
+#[tokio::test]
+async fn updated_results_within_one_batch_coalesce() {
+    let host = FakeHost::new();
+    let mut w = writer(&host);
+    for n in 1..=100 {
+        w.apply(vec![update_result("r1", &n.to_string())]).await;
+        w.tick().await;
+    }
+    w.flush().await;
+    let updates: Vec<Value> = calls_to(&host, UPDATE)
+        .into_iter()
+        .filter(|p| p["entry_id"] == "r1")
+        .collect();
+    assert!(updates.len() <= 2, "{} writes", updates.len());
+    assert_eq!(updates.last().unwrap()["content"], json!(text("100")));
+}
+
+#[tokio::test]
+async fn a_structural_write_flushes_a_pending_updated_result_first() {
+    let host = FakeHost::new();
+    let mut w = writer(&host);
+    let notice = Write::Notice {
+        entry_id: "n1".into(),
+        data: json!({"message": "m"}),
+    };
+    w.apply(vec![update_result("r1", "plan"), notice]).await;
+    let order: Vec<(String, Value)> = host
+        .calls()
+        .into_iter()
+        .map(|(id, payload)| (id, payload["entry_id"].clone()))
+        .collect();
+    assert_eq!(
+        order,
+        [(UPDATE.into(), json!("r1")), (APPEND.into(), json!("n1"))]
+    );
 }
