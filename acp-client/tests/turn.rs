@@ -566,11 +566,10 @@ async fn the_first_prompt_of_a_new_session_carries_the_iii_note() {
     assert!(III_CLI_NOTE.starts_with("[Note from iii, the workspace"));
     let sandbox = "this workspace's engine.\nIt connects to the engine over the local network: if your shell runs in a sandbox, run `iii` with network access.\n- Call a function";
     assert!(III_CLI_NOTE.contains(sandbox), "{III_CLI_NOTE}");
-    // The agent is told how to add, update, remove and restart a worker,
-    // and that the first three finish in the background.
+    // The agent is told how to add, remove and restart a worker, and that
+    // the first two finish in the background.
     for call in [
         "iii call compose::add worker=<name>",
-        "iii call compose::update worker=<name>",
         "iii call compose::remove worker=<name>",
         "iii call compose::restart container=<name>",
         "iii call compose::operation operation_id=<id>",
