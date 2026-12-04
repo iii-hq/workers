@@ -136,6 +136,7 @@ impl ScenarioRunner<'_> {
                 terminal_turns: self.fixture.expected_terminal_turns,
                 traces: self.fixture.expected_traces(),
                 final_status: self.fixture.terminal_outside_traces.as_deref(),
+                child_errors_expected: self.fixture.child_errors_expected,
             },
         )
         .or_else(|| floor::verify_failure(self.fixture.verify, evidence));

@@ -69,6 +69,7 @@ pub(super) struct Scenario {
     expected_turn_statuses: Vec<String>,
     parked_completions: usize,
     terminal_outside_traces: Option<String>,
+    child_errors_expected: bool,
     verify: Option<VerifyFn>,
     probe_actions: Vec<crate::fixtures::ProbeAction>,
     harness_env: Vec<(String, String)>,
@@ -105,6 +106,7 @@ impl Scenario {
             expected_turn_statuses: vec!["completed".to_string()],
             parked_completions: 0,
             terminal_outside_traces: None,
+            child_errors_expected: false,
             verify: None,
             probe_actions: Vec::new(),
             harness_env: Vec::new(),
@@ -454,6 +456,13 @@ impl Scenario {
         self
     }
 
+    /// A spawned child is scripted to fail: the floor accepts error spans
+    /// stamped with another session's id.
+    pub(super) fn expects_child_failure(mut self) -> Self {
+        self.child_errors_expected = true;
+        self
+    }
+
     /// Extra environment for the harness process under test — integration
     /// knobs that tune the subject for one scenario without touching the
     /// others. No scenario needs one right now (the expiry scenario's sweep
@@ -541,6 +550,7 @@ impl Scenario {
             driver: self.driver,
             expected_terminal_turns: self.expected_turn_statuses.len() - self.parked_completions,
             terminal_outside_traces: self.terminal_outside_traces,
+            child_errors_expected: self.child_errors_expected,
             expected_turn_statuses: self.expected_turn_statuses,
             scenario: CompiledScenarioV1 {
                 schema_version: SchemaVersion1::V1,

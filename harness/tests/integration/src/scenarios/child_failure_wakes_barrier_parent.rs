@@ -38,6 +38,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             .allow_id("state::set"),
     )
     .match_any_dispatch()
+    .expects_child_failure()
     // Turn 1 parks on its own wake, turn 2 (the failure report) parks again,
     // and turn 3 (the verdict) is the terminal one.
     .terminal_turn_statuses(["completed", "completed", "completed"])

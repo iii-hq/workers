@@ -19,6 +19,9 @@ pub struct ScenarioFixture {
     /// The status of a terminal completion that comes from no turn, so
     /// `expected_terminal_turns` may be 0. The run still waits for it.
     pub terminal_outside_traces: Option<String>,
+    /// A spawned child's turn is scripted to fail, so error spans from other
+    /// sessions in the run's traces are the child's outcome, not the run's.
+    pub child_errors_expected: bool,
     /// Each completion's lifecycle status, in completion order — parked
     /// completions first, then terminal turns. The last status is also the
     /// durable outcome that the floor requires from `harness::status`.
