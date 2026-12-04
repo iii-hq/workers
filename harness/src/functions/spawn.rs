@@ -152,8 +152,8 @@ pub struct SpawnRequest {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    /// Session id to spawn into, created if absent; an existing id may be
-    /// reused only inside the caller's own tree.
+    /// Session id to spawn into, created if absent; an in-turn spawn may reuse
+    /// an existing id only for a child the caller spawned, never the caller's own session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     /// Display-only parent for the console tree when there is no live parent

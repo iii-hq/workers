@@ -33,7 +33,7 @@ pub struct ChildIds {
     pub session_id: String,
     pub turn_id: String,
     /// The named session already existed — its transcript and parent linkage
-    /// were retained (in-turn reuse is confined to the caller's own tree).
+    /// were retained (in-turn reuse is confined to a child the caller spawned).
     pub reused: bool,
     pub report: Report,
 }
@@ -770,8 +770,8 @@ async fn seed_child(
                 // Reuse is legitimate for a parentless caller (a fork, or
                 // delivering a reaction into an existing chat). From a live
                 // turn it is almost always a cross-run id collision — models
-                // re-invent the same "random" ids — so it is confined to the
-                // caller's own tree and reported back either way (`reused`).
+                // re-invent the same "random" ids — so it is confined to a
+                // child the caller spawned and reported back either way (`reused`).
                 if let Some(p) = parent {
                     validate_turn_reuse(
                         &p.session_id,

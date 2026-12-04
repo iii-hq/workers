@@ -2518,13 +2518,15 @@ mod child_reports {
         let fired = fires(&stack, "p");
         assert_eq!(fired.len(), 2, "{fired:?}");
         assert!(
-            fired[0].1.ends_with("one\n[Still running: Beta. Each wakes you when it ends; give your full answer only after the last one, with every child's result.]"),
+            fired[0]
+                .1
+                .ends_with("one\n[Still running: Beta. Each wakes you when it ends.]"),
             "{}",
             fired[0].1
         );
         assert!(
             fired[1].1.ends_with(
-                "two\n[No other child report is pending: give your complete answer now.]"
+                "two\n[No other child report is pending: if this was the last result you needed, answer now.]"
             ),
             "{}",
             fired[1].1

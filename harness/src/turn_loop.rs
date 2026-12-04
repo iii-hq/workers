@@ -5652,7 +5652,8 @@ fn reassembly_deficit(final_request_tokens: u64, believed_token_count: u64) -> u
 ///
 /// `not_sent` names an orphan whose stored arguments are degraded (a stream
 /// cut while the call was written): dispatch refuses those with a recorded
-/// result, so an orphaned one was never sent, wherever it sits.
+/// result, so an orphaned one was never sent, wherever it sits. `submit_result`
+/// skips dispatch and can be recorded with degraded arguments, so it is excluded.
 fn elided_function_result(
     call_id: &str,
     function_id: &str,
@@ -5738,7 +5739,9 @@ fn patch_orphaned_calls(messages: &mut Vec<Value>) -> usize {
                     .and_then(Value::as_str)
                     .unwrap_or("unknown");
                 let arguments = b.get("arguments");
-                let not_sent = arguments.is_some_and(call::arguments_degraded).then(|| {
+                let not_sent = (fid != policy::SUBMIT_RESULT_NAME
+                    && arguments.is_some_and(call::arguments_degraded))
+                .then(|| {
                     arguments
                         .filter(|_| policy::is_agent_call_name(fid))
                         .and_then(|a| a.get("function"))
@@ -8422,6 +8425,8 @@ mod tests {
                 {"type": "function_call", "id": "c_old", "function_id": "shell::exec",
                  "arguments": {"_raw": "{\"cmd\":\"ls"}},
                 {"type": "function_call", "id": "c_ok", "function_id": "a::b", "arguments": {}},
+                {"type": "function_call", "id": "c_sub", "function_id": "submit_result",
+                 "arguments": {"answer": 1, "_partial": true}},
             ]}),
             json!({"role": "user", "content": [{"type": "text", "text": "later"}]}),
             json!({"role": "assistant", "content": [
@@ -8429,7 +8434,7 @@ mod tests {
                  "arguments": {"function": "harness::spawn", "_partial": true}},
             ]}),
         ];
-        assert_eq!(super::patch_orphaned_calls(&mut msgs), 3);
+        assert_eq!(super::patch_orphaned_calls(&mut msgs), 4);
         let result = |i: usize| match serde_json::from_value(msgs[i].clone()).unwrap() {
             AgentMessage::FunctionResult(r) => r,
             _ => panic!("patch is a function_result"),
@@ -8457,7 +8462,12 @@ mod tests {
         assert_eq!(ok.details["error"], "elided");
         assert!(text(&ok).starts_with("result elided from the assembled context"));
 
-        let tail = result(6);
+        // A degraded submit_result can still have been recorded as the turn's result.
+        let sub = result(4);
+        assert_eq!(sub.function_call_id, "c_sub");
+        assert_eq!(sub.details["error"], "elided");
+
+        let tail = result(7);
         assert_eq!(tail.function_call_id, "c_tail");
         assert!(tail.is_error);
         assert_eq!(tail.details, json!({"error": "not_dispatched"}));
