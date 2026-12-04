@@ -155,6 +155,15 @@ impl FakeHost {
         entries
     }
 
+    /// The `harness::turn::report` payloads for `session_id`, in order.
+    pub fn reports(&self, session_id: &str) -> Vec<Value> {
+        self.calls()
+            .into_iter()
+            .filter(|(id, p)| id == "harness::turn::report" && p["session_id"] == session_id)
+            .map(|(_, payload)| payload)
+            .collect()
+    }
+
     /// Every `Host::call` so far, in order.
     pub fn calls(&self) -> Vec<(String, Value)> {
         self.state().calls.clone()
