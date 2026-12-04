@@ -182,6 +182,9 @@ pub fn callback_url_from(query: &HashMap<String, String>, redirect_uri: &str) ->
     format!("{redirect_uri}?{}", pairs.finish())
 }
 
+/// The static HTML of the callback page, styled as one console `Cell`.
+const CALLBACK_PAGE: &str = include_str!("callback_page.html");
+
 /// The one page of the callback route, whatever the request held: it
 /// reflects nothing.
 pub fn callback_page() -> HttpReply {
@@ -191,7 +194,7 @@ pub fn callback_page() -> HttpReply {
             ("cache-control".into(), "no-store".into()),
             ("content-type".into(), "text/html; charset=utf-8".into()),
         ]),
-        body: "<!doctype html><meta charset=\"utf-8\"><title>MCP sign-in</title><p>You can close this tab and return to the MCP client page.</p>".into(),
+        body: CALLBACK_PAGE.into(),
     }
 }
 
@@ -686,10 +689,25 @@ mod tests {
                 ),
             ])
         );
+        let body = &page.body;
+        assert!(body.starts_with("<!doctype html>"), "{body}");
+        let heading = "<h1>Return to MCP Client</h1>";
+        let instruction = "<p>You can close this tab and check your connection in MCP Client.</p>";
+        assert_eq!(body.matches(heading).count(), 1, "{body}");
+        assert_eq!(body.matches(instruction).count(), 1, "{body}");
+        assert!(body.find(heading) < body.find(instruction), "{body}");
         assert_eq!(
-            page.body,
-            "<!doctype html><meta charset=\"utf-8\"><title>MCP sign-in</title><p>You can close this tab and return to the MCP client page.</p>"
+            body.matches("@media (prefers-color-scheme: dark)").count(),
+            1,
+            "{body}"
         );
+        let lower = body.to_lowercase();
+        for banned in [
+            "<script", "<link", "<img", "<iframe", "<form", "@import", "url(", "http:",
+            "https:", "//", "javascript:", "src=", "href=",
+        ] {
+            assert!(!lower.contains(banned), "the page holds {banned:?}");
+        }
     }
 
     #[test]
