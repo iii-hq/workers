@@ -8,7 +8,7 @@ import {
   Wrench,
 } from 'lucide-react'
 import type * as React from 'react'
-import { useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { ProviderIcon } from '@/components/chat/ProviderIcon'
 import { judgeMark } from '@/lib/judge-marks'
 import {
@@ -27,6 +27,7 @@ import { Button, Checkbox } from './controls'
 import {
   defaultKeyInput,
   EngineLog,
+  FooterHint,
   KeyField,
   keyInputReady,
   Section,
@@ -105,22 +106,45 @@ export function JudgeStep({
   const checked = (option: JudgeOption) =>
     drafts.get(option.id) ??
     (anyInstalled ? installed(option) : option.recommended === true)
-  // Running without a key (Jev comes in with the hub): it still needs one.
+  // Running without a key (Jev comes in with the hub): a key makes it
+  // answer, but setup never waits on one the person does not have.
   const keyless = (option: JudgeOption) =>
     installed(option) && snapshot.judgeKeyless.has(option.id)
+  /** A hosted judge being added needs its key before it can run. */
   const needsKey = (option: JudgeOption) =>
-    option.envVar !== undefined && (!installed(option) || keyless(option))
-  const keyFor = (option: JudgeOption) => {
-    if (!needsKey(option)) return undefined
+    option.envVar !== undefined && !installed(option)
+  /** The key field's draft, for every hosted judge that may take one. */
+  const draftKey = (option: JudgeOption) => {
+    if (!option.envVar || (!needsKey(option) && !keyless(option))) {
+      return undefined
+    }
     const detection =
       snapshot.detections?.find((entry) => entry.name === option.envVar) ?? null
     return keys.get(option.id) ?? defaultKeyInput(detection)
   }
+  /** The key the plan stores: required for a new judge, optional for a keyless one. */
+  const keyFor = (option: JudgeOption) => {
+    const draft = draftKey(option)
+    if (needsKey(option)) return draft
+    return draft && keyInputReady(draft) ? draft : undefined
+  }
 
   const chosen = JUDGE_OPTIONS.filter(checked)
   const current = snapshot.judgeProvider
+  // The default: the hub's current choice when it is still checked and can
+  // answer, else the first checked judge that can. A running judge with no
+  // key (Jev from the template) never stays the default over one that
+  // answers: the check that follows would ask it and fail.
+  const answers = (option: JudgeOption) => {
+    if (!keyless(option)) return true
+    const draft = draftKey(option)
+    return draft !== undefined && keyInputReady(draft)
+  }
   const primary =
-    chosen.find((option) => option.id === current) ?? chosen[0] ?? null
+    chosen.find((option) => option.id === current && answers(option)) ??
+    chosen.find(answers) ??
+    chosen[0] ??
+    null
   const ordered = primary
     ? [primary, ...chosen.filter((option) => option !== primary)]
     : []
@@ -135,9 +159,25 @@ export function JudgeStep({
     removals,
     currentDefault: current,
   })
-  const incomplete = selections.some(
+  const missingKey = selections.find(
     ({ option, key }) => needsKey(option) && !keyInputReady(key),
   )
+  const incomplete = missingKey !== undefined
+  /** The judges that answer if the person moves on without applying. */
+  const answering = ordered.filter(
+    (option) => installed(option) && !keyless(option),
+  )
+
+  // Arriving here by keyboard, Enter should move on, never back: the focus
+  // starts on the step's primary action (Continue, Skip, or Apply).
+  const footerRef = useRef<HTMLSpanElement>(null)
+  useEffect(() => {
+    const buttons = footerRef.current?.querySelectorAll<HTMLButtonElement>(
+      'button:not(:disabled)',
+    )
+    const primary = buttons?.[buttons.length - 1]
+    primary?.focus({ preventScroll: true })
+  }, [])
 
   // Once the strategies are set up, setup moves on; a failure stays here.
   const apply = async () => {
@@ -154,17 +194,26 @@ export function JudgeStep({
           <Button variant="outline" onClick={onBack} disabled={busy}>
             Back
           </Button>
-          <span className="flex items-center gap-2">
+          <span ref={footerRef} className="flex min-w-0 items-center gap-2">
             {plan.length === 0 ? (
-              <Button onClick={() => onNext(ordered)} disabled={busy}>
-                {ordered.length > 0 ? 'Continue' : 'Skip'}
+              <Button onClick={() => onNext(answering)} disabled={busy}>
+                {answering.length > 0 ? 'Continue' : 'Skip'}
               </Button>
             ) : (
               <>
-                {!anyInstalled ? (
+                {/* A key the person does not have never blocks setup: the
+                    hint says what Apply waits on, and Skip goes on without it. */}
+                {missingKey && !busy ? (
+                  <FooterHint target={`judge-${missingKey.option.id}`}>
+                    Paste your{' '}
+                    {missingKey.option.keyOwner ?? missingKey.option.title} key
+                    to apply
+                  </FooterHint>
+                ) : null}
+                {!anyInstalled || incomplete ? (
                   <Button
                     variant="ghost"
-                    onClick={() => onNext([])}
+                    onClick={() => onNext(answering)}
                     disabled={busy}
                   >
                     Skip
@@ -193,7 +242,8 @@ export function JudgeStep({
       }
     >
       <StepHeader
-        eyebrow={stepEyebrow(position, true)}
+        eyebrow={stepEyebrow(position)}
+        badge="Optional"
         title="Add a judge"
         lead="A small, fast model that takes the harness's little decisions off your main model's plate."
       />
@@ -256,7 +306,9 @@ export function JudgeStep({
                     )
                   }
                   keyField={
-                    checked(option) && option.envVar && needsKey(option) ? (
+                    checked(option) &&
+                    option.envVar &&
+                    (needsKey(option) || keyless(option)) ? (
                       <KeyField
                         envVar={option.envVar}
                         detection={
@@ -264,7 +316,7 @@ export function JudgeStep({
                             (entry) => entry.name === option.envVar,
                           ) ?? null
                         }
-                        value={keyFor(option)}
+                        value={draftKey(option)}
                         onChange={(next) =>
                           setKeys((current) =>
                             new Map(current).set(option.id, next),
@@ -327,6 +379,7 @@ function JudgeRow({
   return (
     <div
       data-selected={checked || undefined}
+      data-setup-target={`judge-${option.id}`}
       className={cn(
         'flex flex-col rounded-xl border transition-colors duration-(--motion-duration-control) ease-(--motion-ease-standard)',
         checked ? 'border-input bg-muted  ' : 'border-border bg-card  ',
@@ -361,7 +414,7 @@ function JudgeRow({
             {running && !checked ? (
               <StatusChip tone="warn">Will be removed</StatusChip>
             ) : running && keyless ? (
-              <StatusChip tone="warn">Needs a key</StatusChip>
+              <StatusChip tone="warn">No key yet</StatusChip>
             ) : running ? (
               <StatusChip tone="ok">Running</StatusChip>
             ) : showRecommended && option.recommended ? (

@@ -464,7 +464,7 @@ describe('JudgeStep', () => {
     expect(html).toContain('Continue')
   })
 
-  it('asks for a key when Jev runs without one (the hub brought it in)', async () => {
+  it('offers a key when Jev runs without one, and lets setup go on without it', async () => {
     const { JudgeStep } = await import('./JudgeStep')
     const html = renderToStaticMarkup(
       <JudgeStep
@@ -477,9 +477,48 @@ describe('JudgeStep', () => {
         onNext={noop}
       />,
     )
-    expect(html).toContain('Needs a key')
+    expect(html).toContain('No key yet')
     expect(html).toContain('TYPESAFE_API_KEY')
-    // The key is still missing, so the step cannot apply yet.
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>[^<]*Apply changes/)
+    // The template ships Jev with the hub: a person with no TypeSafe key
+    // must still get past this step (it was a dead end: Apply disabled, no
+    // Skip). Nothing changed and nothing answers yet, so Skip moves on.
+    expect(html).not.toContain('Apply changes')
+    expect(html).toMatch(/<button[^>]*>[^<]*Skip/)
+    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>[^<]*Skip/)
+  })
+
+  it('makes a judge that answers the default over a keyless one', async () => {
+    const { JudgeStep } = await import('./JudgeStep')
+    // The hub still points at Jev (no key); Laya runs too. Laya answers by
+    // default, and the plan says so — otherwise the check asks Jev and fails
+    // with "no key to use".
+    const html = renderToStaticMarkup(
+      <JudgeStep
+        onboarding={controller({
+          installed: new Set(['judge', 'judge-typesafe', 'judge-laya']),
+          judgeProvider: 'typesafe',
+          judgeKeyless: new Set(['typesafe']),
+        })}
+        onBack={noop}
+        onNext={noop}
+      />,
+    )
+    expect(html).toContain('Have Judge answer with Laya')
+    expect(html).toContain('Check that Laya answers')
+    expect(html).not.toContain('Check that Jev by TypeSafe answers')
+  })
+
+  it('says what Apply waits on and keeps Skip while a new hosted judge has no key', async () => {
+    const { JudgeStep } = await import('./JudgeStep')
+    // Fresh setup: the recommended hosted judge is ticked, its key empty.
+    const html = renderToStaticMarkup(
+      <JudgeStep onboarding={controller({})} onBack={noop} onNext={noop} />,
+    )
+    expect(html).toContain('Paste your TypeSafe key to apply')
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>[^<]*Set up Judge/)
+    expect(html).toMatch(/<button[^>]*>[^<]*Skip/)
+    expect(html).toContain('data-setup-target="judge-typesafe"')
+    // "Optional" once: the badge, not the eyebrow too.
+    expect(html.match(/Optional/g)?.length).toBe(1)
   })
 })

@@ -791,6 +791,27 @@ describe('runStep check-judge', () => {
     expect(sets).toEqual([{ id: 'default-judge', value: { provider: 'clef' } }])
   })
 
+  it('fails on a bus error instead of rewriting the default blindly', async () => {
+    // Laya answers by name; the hub's default read then fails at the bus
+    // level (a timeout, not a provider answer): that says nothing about the
+    // default, so it is an error, not four rewrites and wrong advice.
+    const sets: unknown[] = []
+    call.mockImplementation(
+      async (fn: string, payload: Record<string, unknown>) => {
+        if (fn === 'judge::models::list') {
+          if (payload.provider === 'laya') return { models: [{ name: 'laya' }] }
+          throw new Error('call timed out')
+        }
+        if (fn === 'configuration::set') sets.push(payload)
+        return null
+      },
+    )
+    const done = runStep(step, context)
+    await vi.advanceTimersByTimeAsync(5_000)
+    await expect(done).rejects.toThrow(/Laya answers, but Judge did not/)
+    expect(sets).toEqual([])
+  })
+
   it('reads the judge functions out of a registry event', () => {
     expect(
       judgeFunctionsSignature(
@@ -932,5 +953,75 @@ describe('projectFileFor', () => {
       undefined,
     )
     expect(projectFileFor(null, ['x'])).toBe(undefined)
+  })
+})
+
+describe('runStep remove-workers', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    resetBus()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('lets the judge hub start without a strategy before removing it', async () => {
+    // The template's hub waits for Jev (`start_after`): compose refuses to
+    // remove judge-typesafe while the file still names it. The reference
+    // goes first, through this ADE's compose edit, then the removal.
+    connected.add('judge')
+    connected.add('judge-typesafe')
+    const edits: unknown[] = []
+    call.mockImplementation(
+      async (fn: string, payload: Record<string, unknown>) => {
+        order.push(fn)
+        if (fn === 'ade::compose::container') {
+          return { name: 'judge', start_after: ['judge-typesafe'] }
+        }
+        if (fn === 'ade::compose::edit') {
+          edits.push(payload)
+          return { operation_id: 'op-edit', status: 'accepted' }
+        }
+        if (fn === 'compose::operation') return { status: 'succeeded' }
+        if (fn === 'compose::remove') {
+          connected.delete('judge-typesafe')
+          return {}
+        }
+        return null
+      },
+    )
+    const done = runStep(
+      { kind: 'remove-workers', workers: ['judge-typesafe'] },
+      context,
+    )
+    await vi.advanceTimersByTimeAsync(5_000)
+    await expect(done).resolves.toEqual({ note: 'judge-typesafe removed' })
+    expect(edits).toEqual([{ container: 'judge', start_after: [] }])
+    expect(order.indexOf('ade::compose::edit')).toBeLessThan(
+      order.indexOf('compose::remove'),
+    )
+  })
+
+  it('removes straight away when nothing waits on the worker', async () => {
+    connected.add('judge')
+    connected.add('judge-laya')
+    call.mockImplementation(async (fn: string) => {
+      order.push(fn)
+      if (fn === 'ade::compose::container') {
+        return { name: 'judge', start_after: ['judge-typesafe'] }
+      }
+      if (fn === 'compose::remove') {
+        connected.delete('judge-laya')
+        return {}
+      }
+      return null
+    })
+    const done = runStep(
+      { kind: 'remove-workers', workers: ['judge-laya'] },
+      context,
+    )
+    await vi.advanceTimersByTimeAsync(5_000)
+    await expect(done).resolves.toEqual({ note: 'judge-laya removed' })
+    expect(calls('ade::compose::edit')).toBe(0)
   })
 })

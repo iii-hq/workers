@@ -594,8 +594,9 @@ async function removeWorkers(
   const before = await installedWorkerNames()
   const present = workers.filter((worker) => before.has(worker))
   if (present.length === 0) return { note: 'already removed' }
-  report({ note: 'Removing from worker-compose.yaml' })
   const file = await composeProjectFile(present)
+  await detachDependents(present, before, file, { report, signal })
+  report({ note: 'Removing from worker-compose.yaml' })
   const accepted = await client.call<{ operation_id?: string }>(
     'compose::remove',
     { ...(file ? { file } : {}), workers: present },
@@ -615,6 +616,68 @@ async function removeWorkers(
   }
   await waitForWorkersGone(present, { report, signal })
   return { note: `${present.join(', ')} removed` }
+}
+
+/** How long a dependency edit may take to land before the removal goes on. */
+const DETACH_TIMEOUT_MS = 60_000
+
+/**
+ * A worker that stays may list one being removed under `start_after` (the
+ * template's judge hub waits for Jev): compose refuses the removal while
+ * the file names a container it no longer declares. Drop those references
+ * first, through this ADE's compose edit. Only the judge hub is looked at:
+ * it is the one dependency the wizard creates. An older ADE without the
+ * edit function changes nothing, and the removal reports as before.
+ */
+async function detachDependents(
+  removing: readonly string[],
+  installed: ReadonlySet<string>,
+  file: string | undefined,
+  { report, signal }: Pick<RunContext, 'report' | 'signal'>,
+): Promise<void> {
+  const dependent = JUDGE_HUB_WORKER
+  if (!installed.has(dependent) || removing.includes(dependent)) return
+  const client = await getIiiClient()
+  let entry: { start_after?: unknown } | null = null
+  try {
+    entry = await client.call<{ start_after?: unknown }>(
+      'ade::compose::container',
+      { container: dependent, ...(file ? { file } : {}) },
+      { timeoutMs: 10_000 },
+    )
+  } catch {
+    return
+  }
+  const startAfter = Array.isArray(entry?.start_after)
+    ? entry.start_after.filter(
+        (name): name is string => typeof name === 'string',
+      )
+    : []
+  const kept = startAfter.filter((name) => !removing.includes(name))
+  if (kept.length === startAfter.length) return
+  report({ note: `Letting ${dependent} start without ${removing.join(', ')}` })
+  const accepted = await client.call<{ operation_id?: string }>(
+    'ade::compose::edit',
+    { container: dependent, start_after: kept, ...(file ? { file } : {}) },
+    { timeoutMs: COMPOSE_ADD_TIMEOUT_MS },
+  )
+  const operationId = accepted?.operation_id
+  if (!operationId) return
+  const deadline = Date.now() + DETACH_TIMEOUT_MS
+  while (Date.now() < deadline && !signal.cancelled) {
+    const snapshot = await client
+      .call<OperationSnapshot>(
+        'compose::operation',
+        { operation_id: operationId },
+        { timeoutMs: 10_000 },
+      )
+      .catch(() => null)
+    if (snapshot?.status === 'failed') {
+      throw new Error(snapshot.last_event?.detail || 'compose failed')
+    }
+    if (snapshot && snapshot.status !== 'running') return
+    await new Promise((resolve) => setTimeout(resolve, 1_000))
+  }
 }
 
 async function addWorkers(
@@ -910,18 +973,29 @@ async function confirmJudgeDefault(
   expected: string,
   { report, signal }: RunContext,
 ): Promise<void> {
+  // A provider that lists no models leaves nothing to compare with.
+  if (!expected) return
   const client = await getIiiClient()
   for (let attempt = 0; attempt < JUDGE_DEFAULT_ATTEMPTS; attempt += 1) {
     if (signal.cancelled) return
-    const answer = await client
-      .call<JudgeAnswer>(
+    // The hub answers a provider failure as a result with `status: "error"`
+    // and the bus rejects with the same shape; anything else that fails
+    // (the bus, a timeout) says nothing about the default, so it is an error.
+    let answer: JudgeAnswer | null
+    try {
+      answer = await client.call<JudgeAnswer>(
         'judge::models::list',
         { timeout_ms: JUDGE_DEFAULT_WAIT_MS },
         { timeoutMs: JUDGE_DEFAULT_WAIT_MS + 10_000 },
       )
-      .catch((error: unknown) =>
-        error && typeof error === 'object' ? (error as JudgeAnswer) : null,
-      )
+    } catch (error) {
+      if (!isJudgeAnswer(error)) {
+        throw new Error(
+          `${title} answers, but Judge did not: ${readableError(error)}`,
+        )
+      }
+      answer = error
+    }
     if (answer?.status !== 'error' && judgeModelNames(answer) === expected) {
       return
     }
@@ -939,6 +1013,17 @@ async function confirmJudgeDefault(
   )
 }
 
+/** A `judge::*` answer, as a result or as the bus rejects it. */
+function isJudgeAnswer(value: unknown): value is JudgeAnswer {
+  if (!value || typeof value !== 'object') return false
+  const answer = value as JudgeAnswer
+  return (
+    answer.status === 'error' ||
+    answer.status === 'ok' ||
+    Array.isArray(answer.models)
+  )
+}
+
 /** Ask the hub for `provider`'s models until it answers; their names. */
 async function askJudge(
   title: string,
@@ -948,6 +1033,11 @@ async function askJudge(
 ): Promise<string> {
   const client = await getIiiClient()
   const deadlineAt = Date.now() + JUDGE_TIMEOUT_MS
+  // A local judge's first start downloads its model: say so, or the wait
+  // reads as a hang.
+  const waiting = hosted
+    ? `Waiting on response from ${title}`
+    : `Waiting for ${title} to load its model (the first start downloads it)`
   let last = ''
   let seen: string | null = null
   // A provider whose operator lowered its timeout cap refuses the long
@@ -979,7 +1069,7 @@ async function askJudge(
       return 'check'
     },
     check: async () => {
-      report({ note: `Waiting on response from ${title}` })
+      report({ note: waiting })
       last = ''
       // The hub answers a provider failure as a result with `status:
       // "error"`, and the bus rejects with the same shape; read both alike.
@@ -996,11 +1086,7 @@ async function askJudge(
         return { value: judgeModelNames(answer) }
       }
       last = answer?.provider_error?.detail?.message ?? last
-      report({
-        note: last
-          ? `Waiting on ${title}: ${last}`
-          : `Waiting on response from ${title}`,
-      })
+      report({ note: last ? `Waiting on ${title}: ${last}` : waiting })
       return null
     },
     timeoutMs: JUDGE_TIMEOUT_MS,

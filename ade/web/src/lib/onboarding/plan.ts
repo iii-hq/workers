@@ -551,10 +551,17 @@ export function judgePlan(
 ): PlanStep[] {
   const hubRunning = installedWorkers.has(JUDGE_HUB_WORKER)
   if (selections.length === 0) {
+    // The hub goes with the last strategy — but not while another judge
+    // worker this list does not know (one added by hand) still answers.
+    const removing = new Set(removals.map((option) => option.worker))
+    const othersStay = [...installedWorkers].some(
+      (worker) =>
+        worker.startsWith(`${JUDGE_HUB_WORKER}-`) && !removing.has(worker),
+    )
     return removeStep(
       [
-        ...removals.map((option) => option.worker),
-        ...(removals.length > 0 ? [JUDGE_HUB_WORKER] : []),
+        ...removing,
+        ...(removals.length > 0 && !othersStay ? [JUDGE_HUB_WORKER] : []),
       ],
       installedWorkers,
     )

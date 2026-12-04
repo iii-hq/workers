@@ -571,6 +571,14 @@ describe('judgePlan', () => {
         workers: ['judge-typesafe', 'judge-laya', 'judge'],
       },
     ])
+    // ...unless a judge worker this list does not know still answers.
+    expect(
+      judgePlan([], new Set([...running, 'judge-local-llm']), {
+        removals: [jev, laya, decider],
+      }),
+    ).toEqual([
+      { kind: 'remove-workers', workers: ['judge-typesafe', 'judge-laya'] },
+    ])
   })
 })
 

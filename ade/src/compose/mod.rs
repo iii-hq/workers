@@ -127,7 +127,13 @@ fn coded_error(fallback: &str, error: String) -> Error {
     }
 }
 
+/// The compose file a request means: the one it names, else this ADE's own
+/// project (`III_COMPOSE_FILE`), else whatever the daemon calls its default.
+/// A daemon running several projects would otherwise edit the one in its
+/// working directory, not the project this ADE belongs to.
 async fn compose_file(iii: &IIIClient, file: Option<&str>) -> Result<String, Error> {
+    let own = project_file();
+    let file = file.or(own.as_deref());
     compose_status(iii, file).await?.file.ok_or_else(|| {
         Error::Handler(
             "COMPOSE_UNAVAILABLE: compose::status answered without a compose file".to_string(),

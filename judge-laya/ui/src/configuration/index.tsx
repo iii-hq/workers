@@ -132,7 +132,7 @@ export function LayaConfigForm({ iii, ...props }: ConfigFormProps & { iii: Engin
     ) : (
       // The release date is the checkpoint's git revision: its short form says enough.
       <Chip tone="success">
-        Running {loaded?.name} · {loaded?.release_date.slice(0, 7)}
+        Running {loaded?.name} · {loaded?.release_date?.slice(0, 7)}
       </Chip>
     )
 
