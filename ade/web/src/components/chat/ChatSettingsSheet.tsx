@@ -17,7 +17,12 @@ import {
 } from '@/components/ui/SheetNavigation'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
-import type { ModelId, ModelOption, ThinkingLevel } from '@/types/chat'
+import type {
+  ModelId,
+  ModelOption,
+  SpeedLevel,
+  ThinkingLevel,
+} from '@/types/chat'
 import { AddProviderPanel } from './AddProviderPanel'
 import { BankPickerPanel } from './BankPicker'
 import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
@@ -48,6 +53,9 @@ interface ChatSettingsSheetProps {
   permissionModeLoading?: boolean
   showPermissionMode?: boolean
   thinkingLevel: ThinkingLevel
+  /** The chat's chosen speed; see `ModelPickerProps.speed`. */
+  speed?: SpeedLevel
+  onSpeedChange?: (next: SpeedLevel) => void
   showWorkingDir?: boolean
   workingDir?: string | null
   showMemoryBank?: boolean
@@ -122,6 +130,8 @@ export function ChatSettingsSheet({
   permissionModeLoading,
   showPermissionMode = true,
   thinkingLevel,
+  speed,
+  onSpeedChange,
   showWorkingDir,
   workingDir,
   showMemoryBank,
@@ -255,7 +265,7 @@ export function ChatSettingsSheet({
         {navigation.page === 'model' ? (
           <SheetPage
             title="Model & reasoning"
-            description="Choose the model and its reasoning effort."
+            description="Choose the model, its reasoning effort and speed."
             onBack={navigation.back}
             backLabel="Back to chat settings"
             contentClassName="flex overflow-hidden"
@@ -270,6 +280,8 @@ export function ChatSettingsSheet({
                 return result
               }}
               onThinkingLevelChange={onThinkingLevelChange}
+              speed={speed}
+              onSpeedChange={onSpeedChange}
               onConfigureProvider={openProviderConfiguration}
               onAddProvider={() => navigation.push('add-provider')}
               disabled={disabled || modelDisabled}

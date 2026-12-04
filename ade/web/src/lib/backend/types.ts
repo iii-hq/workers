@@ -130,6 +130,13 @@ export interface ChatStreamOptions {
    */
   thinkingLevel?: import('@/types/chat').ThinkingLevel
   /**
+   * Inference speed for the turn (`standard` | `fast`). Set only for a model
+   * that advertises speed tiers — then always, so Standard resets a prior
+   * Fast — and sent as `provider_options.<provider>.speed`; the provider maps
+   * it onto its own priority route. Absent keeps the request unchanged.
+   */
+  speed?: import('@/types/chat').SpeedLevel
+  /**
    * Per-session filesystem scope root. The real backend forwards it as
    * `harness::send` `options.metadata.fs_scope.root`.
    */

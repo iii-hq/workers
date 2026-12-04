@@ -129,6 +129,7 @@ export function ChatPanel({
     remove,
     setModel,
     setThinkingLevel,
+    setSpeed,
     setWorkingDir,
     setSystemPrompt,
     setAgentProfile,
@@ -748,6 +749,7 @@ export function ChatPanel({
             onBack={narrow && !pinned ? handleBack : undefined}
             onUpdateModel={setModel}
             onUpdateThinkingLevel={setThinkingLevel}
+            onUpdateSpeed={setSpeed}
             onUpdateWorkingDir={setWorkingDir}
             onAppendMessage={appendMessage}
             onPatchMessage={updateMessage}

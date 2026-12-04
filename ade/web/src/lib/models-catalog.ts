@@ -1,7 +1,11 @@
 import { makeCatalogModelKey } from '@/lib/catalog-model-key'
 import { getIiiClient } from '@/lib/iii-client'
 import { subscribeObserved } from '@/lib/observe-events'
-import type { ModelOption, ReasoningEffortOption } from '@/types/chat'
+import type {
+  ModelOption,
+  ReasoningEffortOption,
+  SpeedOption,
+} from '@/types/chat'
 
 /** Wire shape returned by `router::models::list` over the iii bus. */
 export interface CatalogModelRow {
@@ -14,6 +18,27 @@ export interface CatalogModelRow {
   supports_vision?: boolean
   reasoning_efforts?: ReasoningEffortOption[]
   supports_thinking_off?: boolean
+  speeds?: SpeedOption[]
+}
+
+/** `speeds` rows other than `standard` (always implied), deduplicated. */
+export function parseSpeeds(value: unknown): SpeedOption[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const seen = new Set<string>()
+  const speeds: SpeedOption[] = []
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object') continue
+    const row = raw as Record<string, unknown>
+    const speed = typeof row.speed === 'string' ? row.speed.trim() : ''
+    if (!speed || speed === 'standard' || seen.has(speed)) continue
+    seen.add(speed)
+    const description =
+      typeof row.description === 'string' && row.description.trim()
+        ? row.description.trim()
+        : undefined
+    speeds.push({ speed, description })
+  }
+  return speeds.length > 0 ? speeds : undefined
 }
 
 function parseReasoningEfforts(
@@ -74,6 +99,7 @@ export function parseModelRows(rows: unknown): CatalogModelRow[] {
         ? o.supports_thinking_off
         : undefined
     const reasoning_efforts = parseReasoningEfforts(o.reasoning_efforts)
+    const speeds = parseSpeeds(o.speeds)
     if (!id || !provider) continue
     out.push({
       id,
@@ -84,6 +110,7 @@ export function parseModelRows(rows: unknown): CatalogModelRow[] {
       supports_vision,
       supports_thinking_off,
       reasoning_efforts,
+      speeds,
     })
   }
   return out
@@ -143,6 +170,7 @@ export function catalogRowsToModelOptions(
     // Tri-state too: Off is offered, disabled, or hidden on true/unknown/false.
     supportsThinkingOff: m.supports_thinking_off,
     reasoningEfforts: m.reasoning_efforts,
+    speeds: m.speeds,
   }))
 }
 

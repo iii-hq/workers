@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Plus,
   RefreshCw,
+  Zap,
 } from 'lucide-react'
 import {
   type KeyboardEvent,
@@ -44,6 +45,7 @@ import {
   type ModelId,
   type ModelOption,
   type ReasoningEffortOption,
+  type SpeedLevel,
   THINKING_LEVELS,
   THINKING_OFF,
   type ThinkingLevel,
@@ -72,6 +74,12 @@ import { PinnedModelMenu } from './PinnedModelMenu'
 import { ProviderConfigurationPanel } from './ProviderConfigurationPanel'
 import { ProviderIcon } from './ProviderIcon'
 import { ReasoningEffortSlider } from './ReasoningEffortSlider'
+import {
+  effectiveSpeed,
+  SpeedControl,
+  speedLabel,
+  speedOptionsFor,
+} from './SpeedControl'
 import { XaiDiscoveryStatus } from './XaiDiscoveryStatus'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -94,6 +102,10 @@ export interface ModelPickerProps {
   thinkingLevel: ThinkingLevel
   onChange: (next: ModelId, thinkingLevel?: ThinkingLevel) => unknown
   onThinkingLevelChange: (next: ThinkingLevel) => void
+  /** The chat's chosen speed; shown only for models that advertise a tier. */
+  speed?: SpeedLevel
+  /** Absent hides the Speed switch (pickers that configure no sends). */
+  onSpeedChange?: (next: SpeedLevel) => void
   disabled?: boolean
   loading?: boolean
   showRefresh?: boolean
@@ -290,6 +302,8 @@ export function ModelPicker({
   thinkingLevel,
   onChange,
   onThinkingLevelChange,
+  speed,
+  onSpeedChange,
   disabled,
   loading,
   showRefresh = true,
@@ -342,6 +356,15 @@ export function ModelPicker({
       : undefined
   const selected = safeValue ? optionsById.get(safeValue) : undefined
   const selectedEfforts = useMemo(() => effortOptionsFor(selected), [selected])
+  const selectedSpeeds = speedOptionsFor(selected)
+  const shownSpeed = effectiveSpeed(selected, speed)
+  const fastLabel = onSpeedChange ? speedLabel(shownSpeed) : ''
+  const handleSpeedChange = onSpeedChange
+    ? (next: SpeedLevel) => {
+        playUiSound('tick')
+        onSpeedChange(next)
+      }
+    : undefined
   const pinned = useMemo(
     () => resolvePinnedModels(storedPinned, options, safeValue ?? null),
     [storedPinned, options, safeValue],
@@ -492,7 +515,7 @@ export function ModelPicker({
         loading
           ? 'model (loading catalog)'
           : selected
-            ? `model: ${selected.label}${provider.label ? ` via ${provider.label}` : ''}, reasoning effort: ${thinkingLevel}`
+            ? `model: ${selected.label}${provider.label ? ` via ${provider.label}` : ''}, reasoning effort: ${thinkingLevel}${fastLabel ? `, speed: ${shownSpeed}` : ''}`
             : automaticShown
               ? `model: ${automatic.label}`
               : 'model'
@@ -539,6 +562,15 @@ export function ModelPicker({
         {selected && showEffort ? (
           <span className="min-w-0 truncate text-ink-faint">{effortLabel}</span>
         ) : null}
+        {selected && fastLabel ? (
+          <span
+            data-speed-label
+            className="flex shrink-0 items-center gap-0.5 self-center text-ink-faint"
+          >
+            <Zap className="size-4" aria-hidden />
+            {fastLabel}
+          </span>
+        ) : null}
       </span>
       <ChevronDown
         aria-hidden
@@ -564,6 +596,8 @@ export function ModelPicker({
         return result
       }}
       onThinkingLevelChange={onThinkingLevelChange}
+      speed={speed}
+      onSpeedChange={handleSpeedChange}
       onConfigureProvider={
         showProviderConfiguration ? openProviderConfiguration : undefined
       }
@@ -593,6 +627,9 @@ export function ModelPicker({
       pinned={pinned}
       thinkingLevel={thinkingLevel}
       efforts={selectedEfforts}
+      speeds={selectedSpeeds}
+      speed={shownSpeed}
+      onSpeedChange={handleSpeedChange}
       disabled={disabled}
       loading={loading}
       onSelect={(next, pinEffort) => {
@@ -824,6 +861,9 @@ interface ModelPickerPanelProps {
   thinkingLevel: ThinkingLevel
   onChange: (next: ModelId, thinkingLevel?: ThinkingLevel) => unknown
   onThinkingLevelChange: (next: ThinkingLevel) => void
+  /** See `ModelPickerProps.speed`. */
+  speed?: SpeedLevel
+  onSpeedChange?: (next: SpeedLevel) => void
   onConfigureProvider?: (providerId: string) => void
   /** Opens the registry page; absent hides the add affordance. */
   onAddProvider?: () => void
@@ -853,6 +893,8 @@ export function ModelPickerPanel({
   thinkingLevel,
   onChange,
   onThinkingLevelChange,
+  speed,
+  onSpeedChange,
   onConfigureProvider,
   onAddProvider,
   showReasoningEffort = true,
@@ -1205,6 +1247,15 @@ export function ModelPickerPanel({
               </span>
             </div>
           )}
+          {selected && onSpeedChange ? (
+            <SpeedControl
+              speeds={speedOptionsFor(selected)}
+              value={effectiveSpeed(selected, speed)}
+              onChange={onSpeedChange}
+              disabled={disabled || loading}
+              className="mt-3 border-t border-edge pt-2.5 sm:mt-2.5 sm:pt-2"
+            />
+          ) : null}
         </div>
       ) : null}
     </div>

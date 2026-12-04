@@ -6,6 +6,7 @@ import {
   compareModelNames,
   type ProviderListEntry,
   parseProviderList,
+  parseSpeeds,
   preferredStartingModel,
   rememberedProvider,
   rememberProviderList,
@@ -101,6 +102,44 @@ describe('catalogRowsToModelOptions', () => {
     expect(byId.get('deepseek::deepseek-v4-flash')).toBe(false)
     expect(byId.get('anthropic::claude-haiku-4-5')).toBe(true)
     expect(byId.get('somewhere::mystery-1')).toBeUndefined()
+  })
+})
+
+describe('speeds', () => {
+  it('keeps advertised tiers, drops standard, blanks and duplicates', () => {
+    expect(
+      parseSpeeds([
+        { speed: 'fast', description: ' 2x speed ' },
+        { speed: 'standard' },
+        { speed: '' },
+        { speed: 'fast' },
+        'junk',
+        null,
+      ]),
+    ).toEqual([{ speed: 'fast', description: '2x speed' }])
+    expect(parseSpeeds([])).toBeUndefined()
+    expect(parseSpeeds(undefined)).toBeUndefined()
+  })
+
+  it("carries a row's tiers onto the model option", () => {
+    const rows: CatalogModelRow[] = [
+      {
+        id: 'claude-opus-5-5',
+        provider: 'anthropic',
+        display_name: 'Claude Opus 5.5',
+        speeds: [{ speed: 'fast', description: 'Up to 2.5x faster' }],
+      },
+      {
+        id: 'claude-sonnet-5-5',
+        provider: 'anthropic',
+        display_name: 'Claude Sonnet 5.5',
+      },
+    ]
+    const [opus, sonnet] = catalogRowsToModelOptions(rows)
+    expect(opus.speeds).toEqual([
+      { speed: 'fast', description: 'Up to 2.5x faster' },
+    ])
+    expect(sonnet.speeds).toBeUndefined()
   })
 })
 

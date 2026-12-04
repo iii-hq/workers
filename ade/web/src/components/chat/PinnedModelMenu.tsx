@@ -24,11 +24,14 @@ import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import { movePinnedModel, type PinnedModel } from '@/lib/pinned-models'
 import { cn } from '@/lib/utils'
-import type {
-  ModelId,
-  ModelOption,
-  ReasoningEffortOption,
-  ThinkingLevel,
+import {
+  type ModelId,
+  type ModelOption,
+  type ReasoningEffortOption,
+  SPEED_STANDARD,
+  type SpeedLevel,
+  type SpeedOption,
+  type ThinkingLevel,
 } from '@/types/chat'
 import { ModelMark } from './ModelMark'
 import {
@@ -49,6 +52,7 @@ import {
 } from './model-picker-presentation'
 import { ProviderIcon } from './ProviderIcon'
 import { ReasoningEffortSlider } from './ReasoningEffortSlider'
+import { SpeedControl } from './SpeedControl'
 import { XaiDiscoveryStatus } from './XaiDiscoveryStatus'
 
 /** The chord the composer listens for; the footer spells it. */
@@ -64,6 +68,11 @@ interface PinnedModelMenuProps {
   thinkingLevel: ThinkingLevel
   /** The effort levels the selected model offers; fewer than two = fixed. */
   efforts: ReasoningEffortOption[]
+  /** The selected model's speed tiers; empty hides the Speed switch. */
+  speeds?: SpeedOption[]
+  speed?: SpeedLevel
+  /** Absent hides the Speed switch (pickers that configure no sends). */
+  onSpeedChange?: (next: SpeedLevel) => void
   disabled?: boolean
   loading?: boolean
   /** Pick a model; `effort` is the favorite's, `undefined` lets the picker remember. */
@@ -216,6 +225,9 @@ export function PinnedModelMenu({
   pinned,
   thinkingLevel,
   efforts,
+  speeds = [],
+  speed = SPEED_STANDARD,
+  onSpeedChange,
   disabled,
   loading,
   onSelect,
@@ -815,6 +827,15 @@ export function PinnedModelMenu({
               </span>
             </div>
           )}
+          {value && onSpeedChange && speeds.length > 0 ? (
+            <SpeedControl
+              speeds={speeds}
+              value={speed}
+              onChange={onSpeedChange}
+              disabled={disabled || loading}
+              className="mt-2.5 border-t border-edge pt-2"
+            />
+          ) : null}
         </div>
       ) : null}
 

@@ -60,6 +60,7 @@ import type {
   Attachment,
   ModelId,
   ModelOption,
+  SpeedLevel,
   ThinkingLevel,
 } from '@/types/chat'
 import type {
@@ -91,6 +92,7 @@ import { $fillComposerMarkdown } from './lexical/composer-markdown'
 import { effortOptionsFor, ModelPicker } from './ModelPicker'
 import { CYCLE_EFFORT_BINDING } from './PinnedModelMenu'
 import { nextHistoryTarget } from './queue-history'
+import { TOGGLE_FAST_BINDING, toggledSpeed } from './SpeedControl'
 import { useFileDrop } from './use-file-drop'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -294,6 +296,10 @@ interface ComposerProps {
    */
   showPermissionMode?: boolean
   thinkingLevel: ThinkingLevel
+  /** This chat's inference speed; shown for models that advertise a tier. */
+  speed?: SpeedLevel
+  /** Absent hides the Speed switch. */
+  onSpeedChange?: (next: SpeedLevel) => void
   /** Show the per-session working-directory picker (real backend only). */
   showWorkingDir?: boolean
   workingDir?: string | null
@@ -525,6 +531,8 @@ export function Composer({
   permissionModeLoading,
   showPermissionMode = true,
   thinkingLevel,
+  speed,
+  onSpeedChange,
   showWorkingDir,
   workingDir,
   showMemoryBank,
@@ -1054,10 +1062,26 @@ export function Composer({
   // any picker inside the card alike.
   const cycleEffortRef = useRef(cycleEffort)
   cycleEffortRef.current = cycleEffort
+  // ⌘⇧E flips Fast on a model that offers it (the Fast row names the chord).
+  // True when it did: only then does the chord claim the key.
+  const toggleFast = (): boolean => {
+    if (optionsDisabled || modelLocked || lockedModel || !onSpeedChange)
+      return false
+    const next = toggledSpeed(selectedOption, speed)
+    if (!next) return false
+    onSpeedChange(next)
+    return true
+  }
+  const toggleFastRef = useRef(toggleFast)
+  toggleFastRef.current = toggleFast
   useEffect(() => {
     const node = shell.current
     if (!node) return
     const onKeyDown = (event: KeyboardEvent) => {
+      if (bindingMatchesEvent(TOGGLE_FAST_BINDING, event)) {
+        if (toggleFastRef.current()) event.preventDefault()
+        return
+      }
       if (!bindingMatchesEvent(CYCLE_EFFORT_BINDING, event)) return
       event.preventDefault()
       cycleEffortRef.current()
@@ -1345,6 +1369,8 @@ export function Composer({
                     thinkingLevel={thinkingLevel}
                     onChange={onModelChange}
                     onThinkingLevelChange={onThinkingLevelChange}
+                    speed={speed}
+                    onSpeedChange={onSpeedChange}
                     disabled={optionsDisabled || modelLocked}
                     loading={catalogLoading}
                     showRefresh={false}
@@ -1408,6 +1434,8 @@ export function Composer({
                   thinkingLevel={thinkingLevel}
                   onChange={onModelChange}
                   onThinkingLevelChange={onThinkingLevelChange}
+                  speed={speed}
+                  onSpeedChange={onSpeedChange}
                   disabled={optionsDisabled || modelLocked}
                   loading={catalogLoading}
                   showRefresh={false}
@@ -1523,6 +1551,8 @@ export function Composer({
         permissionModeLoading={permissionModeLoading}
         showPermissionMode={showPermissionMode}
         thinkingLevel={thinkingLevel}
+        speed={speed}
+        onSpeedChange={onSpeedChange}
         showWorkingDir={showWorkingDir}
         workingDir={workingDir}
         showMemoryBank={showMemoryBank}
