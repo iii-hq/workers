@@ -199,7 +199,7 @@ Record per line, discriminated by `type`:
   the snapshot replays to the identical state, and every record that still
   has an effect (each entry's last record, the last meta, and every
   `append`, `leaf` and `commit`, and each meta that commits a legacy
-  append) re-serializes to its exact bytes (a field
+  append, with the entry records on the path it commits) re-serializes to its exact bytes (a field
   from a newer version blocks it).
 - **Deletes rewrite or remove.** `delete_entries` / `delete_active_leaf` /
   `delete_meta` (the service calls all three when deleting a session) rewrite

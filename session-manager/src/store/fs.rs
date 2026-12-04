@@ -123,16 +123,27 @@ impl LoadedSession {
     /// whose entry was deleted must not come back committed, or a later
     /// commit of a re-added entry with that id would be taken as done.
     fn mark_active_path_committed(&mut self) {
-        let mut cursor = self.leaf.clone();
+        for id in self.active_path_to_commit() {
+            self.committed.insert(id);
+        }
+    }
+
+    /// The ids [`Self::mark_active_path_committed`] commits: from the leaf
+    /// up through parents, to the first one already committed or missing.
+    fn active_path_to_commit(&self) -> Vec<String> {
+        let mut ids = Vec::new();
+        let mut cursor = self.leaf.as_deref();
         while let Some(id) = cursor {
-            let Some(entry) = self.entries.get(&id) else {
+            let Some(entry) = self.entries.get(id) else {
                 break;
             };
-            cursor = entry.parent_id().map(str::to_string);
-            if !self.committed.insert(id) {
+            if self.committed.contains(id) {
                 break;
             }
+            ids.push(id.to_string());
+            cursor = entry.parent_id();
         }
+        ids
     }
 
     /// All live records, in a stable replayable order. The leaf goes last
@@ -561,9 +572,17 @@ impl FsStore {
                         }
                         Record::Meta { .. } => {
                             meta_at = Some(at);
-                            // It commits a pending legacy append: lasting.
+                            // It commits a pending legacy append: lasting,
+                            // and so are the entry records whose parents
+                            // chose the path it commits.
                             if loaded.pending_legacy_append {
                                 lasting_at.push(at);
+                                lasting_at.extend(
+                                    loaded
+                                        .active_path_to_commit()
+                                        .iter()
+                                        .filter_map(|id| entry_at.get(id).copied()),
+                                );
                             }
                         }
                         // A leaf move can commit a path (legacy append).
@@ -2794,6 +2813,57 @@ mod tests {
         // Without the field, the same file is pruned.
         body[2] = record(Record::Meta {
             meta: meta("s_1", "session"),
+        });
+        std::fs::write(&path, body.join("\n") + "\n").unwrap();
+        assert!(FsStore::replay_file(&path, "s_1").unwrap().prune);
+    }
+
+    #[test]
+    fn an_unknown_field_on_an_entry_a_legacy_commit_walked_blocks_pruning() {
+        let text = "r".repeat(20_000);
+        let record = |r: Record| serde_json::to_string(&r).unwrap();
+        let mut walked = serde_json::to_value(Record::Entry {
+            entry: entry("e_c", Some("e_a"), "c", 0),
+        })
+        .unwrap();
+        walked["entry"]["added_by_a_newer_version"] = serde_json::json!(true);
+        // A legacy append of C (parent A) commits C and A. Later revisions
+        // move C under B, so the first C record is not live, but its
+        // parent chose what was committed.
+        let mut body = vec![
+            record(Record::Entry {
+                entry: entry("e_a", None, "a", 0),
+            }),
+            record(Record::Entry {
+                entry: entry("e_b", None, "b", 0),
+            }),
+            serde_json::to_string(&walked).unwrap(),
+            record(Record::Leaf {
+                entry_id: Some("e_c".into()),
+                settled: false,
+            }),
+            record(Record::Meta {
+                meta: meta("s_1", "session"),
+            }),
+        ];
+        body.extend((1..80).map(|revision| {
+            record(Record::Entry {
+                entry: entry("e_c", Some("e_b"), &text, revision),
+            })
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join(format!("{}.jsonl", encode_session_id("s_1")));
+        std::fs::write(&path, body.join("\n") + "\n").unwrap();
+        let replayed = FsStore::replay_file(&path, "s_1").unwrap();
+        assert!(replayed.session.committed.contains("e_a"));
+        assert!(!replayed.session.committed.contains("e_b"));
+        assert!(!replayed.prune);
+
+        // Without the field, the same file is pruned.
+        body[2] = record(Record::Entry {
+            entry: entry("e_c", Some("e_a"), "c", 0),
         });
         std::fs::write(&path, body.join("\n") + "\n").unwrap();
         assert!(FsStore::replay_file(&path, "s_1").unwrap().prune);
