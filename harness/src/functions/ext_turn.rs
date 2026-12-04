@@ -262,13 +262,22 @@ pub async fn send(
                 .and_then(|s| s.metadata.get(crate::types::turn::FS_SCOPE_KEY)),
         )
     };
+    // With no folder anywhere, the default an iii chat gets, so a new ADE
+    // chat without a folder works on any harness.
+    let cwd = sent_root
+        .or_else(stored_root)
+        .or_else(|| cfg.resolved_default_filesystem_root());
     let opts = TurnOpts {
         model: req.model,
         provider: req.provider,
         thinking_level: options.thinking_level,
-        cwd: sent_root.or_else(stored_root),
+        cwd: cwd.clone(),
     };
-    let init = req.session.unwrap_or_default();
+    let mut init = req.session.unwrap_or_default();
+    // Stored with the session it creates, so a follow-up without options
+    // runs in the same folder. `session::ensure` keeps an existing session's.
+    let scope = cwd.as_deref().map(crate::types::turn::fs_scope_metadata);
+    init.metadata = crate::subagent::session_metadata_with_scope(init.metadata, scope.as_ref());
     let session = deps.session().await;
     let topology = deps.topology.lock().await;
     let session_id = match req.session_id {

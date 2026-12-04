@@ -971,9 +971,12 @@ fn normalize_display(
     }))
 }
 
-/// Merge the child's `fs_scope` into its session metadata (see the linkage
-/// in `seed_child`). No scope leaves the metadata as it is.
-fn session_metadata_with_scope(metadata: Option<Value>, scope: Option<&Value>) -> Option<Value> {
+/// Merge a `fs_scope` into session metadata: a child's (see the linkage in
+/// `seed_child`) or a foreign session's. No scope leaves the metadata as it is.
+pub(crate) fn session_metadata_with_scope(
+    metadata: Option<Value>,
+    scope: Option<&Value>,
+) -> Option<Value> {
     let Some(scope) = scope.and_then(Value::as_object) else {
         return metadata;
     };

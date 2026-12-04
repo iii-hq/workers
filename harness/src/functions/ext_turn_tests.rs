@@ -97,7 +97,13 @@ impl Data {
                     json!({"created":false,"meta":{"session_id":session,"metadata":{},"harness":harness}}),
                 )
             }
-            "session::create" => Ok(json!({"session_id":"s-new"})),
+            "session::create" => {
+                // What it stores is what a later `session::get` answers.
+                if !p["metadata"].is_null() {
+                    self.metadata = p["metadata"].clone();
+                }
+                Ok(json!({"session_id":"s-new"}))
+            }
             "session::set-meta" | "session::set-status" => Ok(json!({})),
             "session::append" => {
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
@@ -1201,6 +1207,83 @@ async fn a_send_without_a_folder_runs_in_the_sessions_folder() {
     let turns = stack.calls("acp-fake::harness::turn");
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0]["cwd"], "/x");
+}
+
+async fn set_default_root(stack: &Stack, root: &str) {
+    *stack.deps.config.write().await = Arc::new(WorkerConfig {
+        session_timeout_ms: 1000,
+        default_filesystem_root: Some(root.into()),
+        ..Default::default()
+    });
+}
+
+// Prevents: a new chat with no folder failing on an ACP harness while an iii
+// chat runs in the harness's default folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_with_no_folder_anywhere_runs_in_the_default_folder() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    set_default_root(&stack, "/default").await;
+
+    start(&stack, "hello").await;
+
+    assert_eq!(stack.calls("acp-fake::harness::turn")[0]["cwd"], "/default");
+    assert_eq!(
+        stack.calls("session::ensure")[0]["metadata"]["fs_scope"],
+        json!({ "root": "/default" })
+    );
+}
+
+// Prevents: a folder made up when the harness has no default, instead of
+// the worker's own "no folder" refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_with_no_folder_and_no_default_sends_none() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    set_default_root(&stack, "off").await;
+
+    start(&stack, "hello").await;
+
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert!(turns[0].get("cwd").is_none_or(Value::is_null), "{turns:?}");
+}
+
+// Prevents: a conversation `harness::send` created forgetting its folder, so
+// a follow-up without options (the CLI, the mobile app) has none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_created_session_keeps_the_folder_for_a_follow_up_without_options() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    set_default_root(&stack, "off").await;
+
+    let first = handle(
+        &stack.deps,
+        request(json!({
+            "message": "hello", "harness": "acp-fake",
+            "options": { "metadata": { "fs_scope": { "root": "/x" } } }
+        })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        stack.calls("session::create")[0]["metadata"]["fs_scope"],
+        json!({ "root": "/x" })
+    );
+    let completed = json!({
+        "session_id": first.session_id, "turn_id": first.turn_id, "kind": "completed"
+    });
+    report(&stack.deps, report_req(completed)).await.unwrap();
+
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": first.session_id, "message": "again" })),
+    )
+    .await
+    .unwrap();
+
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns.len(), 2, "{turns:?}");
+    assert_eq!(turns[1]["cwd"], "/x");
 }
 
 // Prevents: a foreign session with no iii `TurnRecord` read as unknown (and

@@ -1366,7 +1366,9 @@ is listed but never routed. For such a turn this worker keeps the turn record,
 idempotency, the queue, `harness::status`, `harness::stop` and the turn
 events; the owning worker runs the agent, writes what it says to the
 transcript and ends the turn with `harness::turn::report`. A send without
-`options` runs in the session's `metadata.fs_scope.root`. The contract is in
+`options` runs in the session's `metadata.fs_scope.root`; with no folder in
+either, in `default_filesystem_root`, as an iii chat does. A session such a
+send creates stores its folder there. The contract is in
 the spec, [sections 6 to 9](../tech-specs/2026-12-chat-harnesses/README.md#part-2-running-a-turn-in-another-harness-harness-1150):
 [sending](../tech-specs/2026-12-chat-harnesses/README.md#6-sending-to-another-harness),
 [what the owning worker registers](../tech-specs/2026-12-chat-harnesses/README.md#7-what-the-owning-worker-registers),

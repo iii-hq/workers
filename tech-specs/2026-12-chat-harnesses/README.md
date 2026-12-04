@@ -344,7 +344,8 @@ describe function:
   user_entry_id,
   model?, provider?,  // a row of the harness's own model list, as the send named them
   thinking_level?,
-  cwd?,               // options.metadata.fs_scope.root of the send, else the session's metadata.fs_scope.root
+  cwd?,               // options.metadata.fs_scope.root of the send, else the session's metadata.fs_scope.root,
+                      // else the harness's default_filesystem_root; a session the send creates stores it
 } -> { accepted: true }
 // Answered once the worker has recorded the turn, before the agent starts. An error, a timeout or an
 // answer without accepted: true means the turn did not start: the harness ends it as failed.
