@@ -127,6 +127,22 @@ async fn a_question_during_the_probe_is_cancelled() {
 }
 
 #[tokio::test]
+async fn a_question_after_the_window_or_during_close_is_cancelled() {
+    let usage = json!({"sessionUpdate": "usage_update", "used": 10, "size": 200000});
+    // The close never answers, so the agent is still there to read the
+    // answer to e2 when the probe stops it.
+    let script = json!({
+        "after": {"session/new": [usage, raw_question("e1", Some("fake-1"))]},
+        "before": {"session/close": [raw_question("e2", Some("fake-1"))]},
+        "answers": {"session/close": {"hang": true}},
+    });
+    let (cache, agent) = probe_script(script).await;
+    assert_eq!(answer_to(&agent, "e1").await, json!({"action": "cancel"}));
+    assert_eq!(answer_to(&agent, "e2").await, json!({"action": "cancel"}));
+    assert_eq!(cache.status, ProbeStatus::Ready, "{:?}", cache.detail);
+}
+
+#[tokio::test]
 async fn a_question_before_the_session_is_cancelled() {
     let script = json!({"before": {"session/new": [raw_question("e0", None)]}});
     let (cache, agent) = probe_script(script).await;

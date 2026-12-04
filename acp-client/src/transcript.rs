@@ -238,7 +238,7 @@ impl Mapper {
             Some((id, last)) => {
                 *last = t;
                 vec![Write::UpdateResult {
-                    entry_id: format!("e_{}_{}", self.turn_id, sanitize(id)),
+                    entry_id: result_id(&self.turn_id, id),
                     content: vec![text(last)],
                 }]
             }
@@ -296,7 +296,7 @@ impl Mapper {
             out.extend(self.close(StopReason::FunctionCall));
         }
         out.push(Write::AppendResult {
-            entry_id: format!("e_{}_{}", self.turn_id, sanitize(id)),
+            entry_id: result_id(&self.turn_id, id),
             call_id: id.to_string(),
             function_id,
             content,
@@ -418,6 +418,11 @@ fn cap(mut text: String) -> String {
         text.push_str(TRUNCATED);
     }
     text
+}
+
+/// The entry of the result for the call `id` in the turn `turn_id`.
+fn result_id(turn_id: &str, id: &str) -> String {
+    format!("e_{turn_id}_{}", sanitize(id))
 }
 
 // Copied from harness/src/ids.rs: result entry ids must match the harness's.

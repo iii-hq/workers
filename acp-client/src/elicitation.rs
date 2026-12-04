@@ -356,6 +356,35 @@ mod tests {
     }
 
     #[test]
+    fn four_choices_and_four_options_are_shown() {
+        let four = json!({"type": "string", "enum": ["a", "b", "c", "d"]});
+        let params = with(
+            json!({"q1": four, "q2": pick(), "q3": pick(), "q4": pick()}),
+            Value::Null,
+        );
+        let questions = request(&params)["questions"].clone();
+        assert_eq!(questions.as_array().map(Vec::len), Some(4));
+        assert_eq!(questions[0]["options"].as_array().map(Vec::len), Some(4));
+    }
+
+    #[test]
+    fn a_free_text_pairs_with_the_longest_choice_key_it_extends() {
+        let params = with(
+            json!({"q": pick(), "q_a": pick(), "q_a_custom": text()}),
+            Value::Null,
+        );
+        let form = form(&params).expect("the card can show it");
+        let typed = answer(
+            json!([{"header": "Question 1", "choice": "a"}, {"header": "Question 2", "other": "mine"}]),
+            false,
+        );
+        assert_eq!(
+            outcome(&form, &typed),
+            accept(json!({"q": "a", "q_a_custom": "mine"}))
+        );
+    }
+
+    #[test]
     fn forms_the_card_cannot_show_are_none() {
         let mut url = one_question();
         url["mode"] = json!("url");
@@ -441,6 +470,10 @@ mod tests {
             (
                 "a required key that is no property",
                 with(json!({"q": pick()}), json!(["missing"])),
+            ),
+            (
+                "a required that is no array",
+                with(json!({"q": pick()}), json!("q")),
             ),
         ];
         for (case, params) in cases {

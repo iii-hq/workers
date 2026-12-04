@@ -322,7 +322,9 @@ impl Turn {
         };
         match opened {
             Ok((acp_session_id, values, new)) => {
-                // A reopened session has the note only if its first prompt carried it.
+                // A reopened session has the note only if an earlier prompt
+                // carried it: a first slash command leaves it to the next
+                // prompt, which never comes if the process stops first.
                 let note_owed = new && engine_url.is_some() && self.iii_on_path(cwd);
                 Ok(Some(Live {
                     process,
@@ -896,7 +898,8 @@ impl Turn {
     }
 
     /// `harness::ask::open`'s `AskResponse` for the card `request`; `None`
-    /// when it failed.
+    /// when it failed, the card then withdrawn in case the harness opened
+    /// it after the wait ran out.
     async fn open_card(&self, question_id: &str, request: &Value) -> Option<Value> {
         let payload = json!({
             "session_id": self.req.session_id,
@@ -911,11 +914,19 @@ impl Turn {
             Ok(opened) => opened,
             Err(_) => Err("no answer in time".to_string()),
         };
-        opened
-            .inspect_err(|error| {
+        match opened {
+            Ok(details) => Some(details),
+            Err(error) => {
                 tracing::warn!(session_id = %self.req.session_id, %question_id, %error, "could not open the question card");
-            })
-            .ok()
+                // A timeout reads like any other error, so every failure withdraws.
+                let payload =
+                    json!({"session_id": self.req.session_id, "question_id": question_id});
+                if let Err(error) = host.call(ASK_WITHDRAW_FN, payload, WRITE_TIMEOUT_MS).await {
+                    tracing::debug!(session_id = %self.req.session_id, %question_id, %error, "no card to withdraw");
+                }
+                None
+            }
+        }
     }
 
     /// The person's answer: `true` when it is for the open card, whose

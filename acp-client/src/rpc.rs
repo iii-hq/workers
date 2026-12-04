@@ -130,8 +130,10 @@ impl Shared {
                 let _ = inbound.send(Inbound::Notification { method, params });
             }
             (Some(Value::String(method)), Some(id)) => {
-                // Only one outside any session can come while nothing reads
-                // the receiver (`initialize`, `auth/status`, `session/new`).
+                // A question outside any session is answered here, since a
+                // session-less wait (`initialize`, `auth/status`,
+                // `session/new`) may be reading nothing. A question with a
+                // sessionId goes on and is read once the current wait ends.
                 if method == elicitation::METHOD && !params["sessionId"].is_string() {
                     let answer = elicitation::cancel();
                     let _ = self.send(json!({"jsonrpc": "2.0", "id": id, "result": answer}));

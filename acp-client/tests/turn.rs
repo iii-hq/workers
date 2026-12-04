@@ -262,6 +262,31 @@ async fn the_option_answer_is_kept_before_the_next_option() {
 }
 
 #[tokio::test]
+async fn a_value_the_agent_answers_otherwise_is_asked_again_next_turn() {
+    let options = json!([
+        select("model", "fake-smart", &["fake-fast", "fake-smart"]),
+        select("thought_level", "medium", &["low", "medium", "high", "max"]),
+        select("mode", "default", &["default", "auto"]),
+    ]);
+    let s = boot(set_config_answers(options), json!({}), fast_run()).await;
+    let turn = json!({"model": "fake-fast", "thinking_level": "max"});
+    s.turn("s1", "t1", turn).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    // The transcript shows what the agent says it runs, not what was asked.
+    assert_eq!(s.host.transcript("s1")[0]["message"]["model"], "fake-smart");
+    // The same process: only the effort differs from the agent's answer.
+    let turn = json!({"model": "fake-smart", "thinking_level": "max"});
+    s.turn("s1", "t2", turn).await.unwrap();
+    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+    let model = json!({"sessionId": "fake-1", "configId": "model", "value": "fake-fast"});
+    let effort = json!({"sessionId": "fake-1", "configId": "thought_level", "value": "max"});
+    assert_eq!(
+        logged(&s, "session/set_config_option"),
+        [model, effort.clone(), effort]
+    );
+}
+
+#[tokio::test]
 async fn an_empty_option_answer_records_the_requested_value() {
     let s = boot(set_config_answers(json!([])), json!({}), fast_run()).await;
     let turn = json!({"model": "fake-fast", "thinking_level": "high"});
@@ -718,10 +743,18 @@ async fn a_burst_of_plans_is_written_a_few_times() {
         fast_run(),
     )
     .await;
+    let started = std::time::Instant::now();
     s.turn("s1", "t1", json!({})).await.unwrap();
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    // One rewrite at once, one per stream batch after it, one at the end:
+    // bounded by how long the turn took, so a slow machine cannot fail it.
+    let batches = started.elapsed().as_millis() / fast_run().stream_batch.as_millis();
     let writes = writes_to(&s, "session::update-message", "e_t1_plan_t1");
-    assert!(writes <= 3, "{writes} rewrites");
+    assert!(
+        writes as u128 <= 2 + batches,
+        "{writes} rewrites in {batches} batches"
+    );
+    assert!(writes < 99, "{writes} rewrites: one per plan");
     assert_eq!(
         entry_text(&s, "e_t1_plan_t1"),
         "Plan: 0 of 1 done\n[ ] step 100"

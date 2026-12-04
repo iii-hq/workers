@@ -242,6 +242,10 @@ async fn a_failed_ask_open_declines_with_a_notice() {
     assert_eq!(notice["custom"]["data"]["reason"], "permission_declined");
     assert_eq!(calls_to(&s, OPEN).len(), 1);
     assert!(entry(&s, "e_t1_q_t1_1").is_none());
+    assert_eq!(
+        calls_to(&s, WITHDRAW),
+        [json!({"session_id": "s1", "question_id": "q_t1_1"})]
+    );
 }
 
 #[tokio::test]
@@ -517,6 +521,11 @@ async fn a_failed_ask_open_cancels_the_question() {
     let notice = entry(&s, "e_t1_unshown_1").expect("the unshown notice");
     assert_eq!(notice["custom"]["data"]["message"], NOT_SHOWN);
     assert!(entry(&s, "e_t1_q_t1_1").is_none());
+    // The harness may have opened it after the wait ran out.
+    assert_eq!(
+        calls_to(&s, WITHDRAW),
+        [json!({"session_id": "s1", "question_id": "q_t1_1"})]
+    );
 }
 
 #[tokio::test]
@@ -601,20 +610,36 @@ async fn a_question_after_stop_is_cancelled() {
 
 #[tokio::test]
 async fn a_question_left_open_at_the_turns_end_is_cancelled() {
-    let raw = [raw_question("e1", Some("fake-1"))];
-    let s = boot(json!({"prompts": [{"raw": raw}]}), json!({}), fast_run()).await;
+    // The loop reads the question, or the prompt's answer and then the
+    // question in the drain after it, at random (about one turn in three
+    // here). Six turns cover both ways all but every run.
+    const TURNS: usize = 6;
+    let prompts: Vec<Value> = (1..=TURNS)
+        .map(|i| {
+            let mut raw: Vec<Value> = (0..20)
+                .map(|n| {
+                    let chunk = json!({"sessionUpdate": "agent_message_chunk",
+                                       "content": {"type": "text", "text": format!("{n} ")}});
+                    json!({"jsonrpc": "2.0", "method": "session/update",
+                           "params": {"sessionId": "fake-1", "update": chunk}})
+                })
+                .collect();
+            raw.push(raw_question(&format!("e{i}"), Some("fake-1")));
+            json!({"raw": raw})
+        })
+        .collect();
+    let s = boot(json!({"prompts": prompts}), json!({}), fast_run()).await;
     ask_open_echo(&s.host);
-    s.turn("s1", "t1", json!({})).await.unwrap();
-
-    assert_eq!(answer_to(&s, "e1").await, cancel());
-    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
-    // The loop may read the prompt's answer before the question.
-    if !calls_to(&s, OPEN).is_empty() {
-        assert_eq!(
-            calls_to(&s, WITHDRAW),
-            [json!({"session_id": "s1", "question_id": "q_t1_1"})]
-        );
+    let mut withdrawn = Vec::new();
+    for i in 1..=TURNS {
+        let turn = format!("t{i}");
+        s.turn("s1", &turn, json!({})).await.unwrap();
+        assert_eq!(answer_to(&s, &format!("e{i}")).await, cancel(), "{turn}");
+        assert_eq!(s.completed("s1", &turn).await["status"], "completed");
+        withdrawn.push(json!({"session_id": "s1", "question_id": format!("q_{turn}_1")}));
     }
+    assert_eq!(calls_to(&s, OPEN).len(), TURNS);
+    assert_eq!(calls_to(&s, WITHDRAW), withdrawn);
 }
 
 #[tokio::test]
@@ -667,4 +692,99 @@ async fn a_permission_after_a_question_takes_the_next_id() {
     assert_eq!(answer(&s, second).await, json!({"delivered": true}));
     assert_eq!(answer_to(&s, "perm-1").await, selected("allow"));
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+}
+
+#[tokio::test]
+async fn an_unshown_question_notice_cuts_its_message_or_does_without_one() {
+    let mut untold = url_question("e1");
+    untold["params"].as_object_mut().unwrap().remove("message");
+    let mut long = url_question("e2");
+    long["params"]["message"] = json!(format!("line one\n{}", "x".repeat(300)));
+    let script = json!({"prompts": [{"raw": [untold, long]}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+
+    assert_eq!(answer_to(&s, "e1").await, cancel());
+    assert_eq!(answer_to(&s, "e2").await, cancel());
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let message = |id: &str| entry(&s, id).expect(id)["custom"]["data"]["message"].clone();
+    assert_eq!(
+        message("e_t1_unshown_1"),
+        "Fake asked a question that could not be shown as a question card, so the agent was told it went unanswered."
+    );
+    let cut = format!("line one {}", "x".repeat(111));
+    assert_eq!(
+        message("e_t1_unshown_2"),
+        format!(
+            "Fake asked “{cut}” and it could not be shown as a question card, so the agent was told it went unanswered."
+        )
+    );
+}
+
+/// A `$/cancel_request` for the agent's request `id`.
+fn cancel_request(id: &str) -> Value {
+    json!({"jsonrpc": "2.0", "method": "$/cancel_request", "params": {"requestId": id}})
+}
+
+#[tokio::test]
+async fn the_agent_withdrawing_another_request_leaves_the_card_open() {
+    let marker = json!({"sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "marker"}});
+    let script = json!({"prompts": [{
+        "raw": [raw_question("e1", Some("fake-1")), cancel_request("other")],
+        "updates": [marker],
+        "then": "stall",
+    }]});
+    let s = boot(script, json!({}), fast_run()).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+    // The marker comes after the withdrawal, so the worker has read it.
+    eventually("the marker is written", || async {
+        let entries = s.host.transcript("s1");
+        entries.iter().any(|e| e.to_string().contains("marker"))
+    })
+    .await;
+
+    assert!(calls_to(&s, WITHDRAW).is_empty());
+    assert_eq!(row_question_id(&s), "q_t1_1");
+    let postgres = pick(json!([{"header": "DB", "choice": "Postgres"}]));
+    assert_eq!(answer(&s, postgres).await, json!({"delivered": true}));
+    assert_eq!(
+        answer_to(&s, "e1").await,
+        accept(json!({"question_0": "Postgres"}))
+    );
+    cancel_turn(&s).await;
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn the_agent_withdrawing_a_permission_request_withdraws_its_card() {
+    let mut params = permission(allow_reject());
+    params["sessionId"] = json!("fake-1");
+    let ask = json!({"jsonrpc": "2.0", "id": "e1",
+                     "method": "session/request_permission", "params": params});
+    let script = json!({"prompts": [{
+        "raw": [ask],
+        "delay_ms": 300,
+        "updates": [cancel_request("e1")],
+        "then": "stall",
+    }]});
+    let s = boot(script, json!({}), fast_run()).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+
+    assert_eq!(
+        answer_to(&s, "e1").await,
+        json!({"outcome": {"outcome": "cancelled"}})
+    );
+    eventually("the card is withdrawn", || async {
+        calls_to(&s, WITHDRAW) == [json!({"session_id": "s1", "question_id": "q_t1_1"})]
+    })
+    .await;
+    assert_eq!(answer(&s, json!({})).await, json!({"delivered": false}));
+    cancel_turn(&s).await;
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
 }

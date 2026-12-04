@@ -174,26 +174,44 @@ async fn talk(
             Inbound::Notification { method, params } if method == "session/update" => {
                 cache.absorb_update(&params["update"]);
             }
-            // A permission request or a question: nobody can answer it here.
-            Inbound::Request { id, method, .. } => {
-                let _ = agent.rpc.respond(id, Ok(elicitation::unshown(&method)));
-            }
-            Inbound::Notification { .. } => {}
+            other => refuse(agent, other),
         }
     }
 
     // The cache is complete by now: a failed close does not unmake that.
-    if cache.caps.close {
+    let close = async {
         let params = json!({"sessionId": session_id});
-        if let Err(failure) = call(agent, "session/close", params, timings.close).await {
-            let error = match failure {
-                Failure::SignIn => "session/close asked for sign-in".to_string(),
-                Failure::Other(error) => error,
-            };
-            tracing::warn!(agent = %key, %error, "the probe could not close its session");
+        match cache.caps.close {
+            true => Some(call(agent, "session/close", params, timings.close).await),
+            false => None,
         }
+    };
+    tokio::pin!(close);
+    // A request after the window, or during the close, is answered too.
+    let closed = loop {
+        tokio::select! {
+            closed = &mut close => break closed,
+            Some(message) = inbound.recv() => refuse(agent, message),
+        }
+    };
+    while let Ok(message) = inbound.try_recv() {
+        refuse(agent, message);
+    }
+    if let Some(Err(failure)) = closed {
+        let error = match failure {
+            Failure::SignIn => "session/close asked for sign-in".to_string(),
+            Failure::Other(error) => error,
+        };
+        tracing::warn!(agent = %key, %error, "the probe could not close its session");
     }
     Ok(())
+}
+
+/// A permission request or a question: nobody can answer it in the probe.
+fn refuse(agent: &AgentProcess, message: Inbound) {
+    if let Inbound::Request { id, method, .. } = message {
+        let _ = agent.rpc.respond(id, Ok(elicitation::unshown(&method)));
+    }
 }
 
 async fn call(

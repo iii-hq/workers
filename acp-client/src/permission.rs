@@ -150,16 +150,21 @@ pub fn outcome_for(card: &Card, reject: Option<&str>, answer: &AnswerRequest) ->
 }
 
 /// The card labels for these names: each on one line, at most 80
-/// characters, and unique, a repeat getting ` (<n>)`.
+/// characters, and unique, a repeat getting ` (<n>)` that no other name's
+/// own label uses.
 pub(crate) fn unique_labels<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let natural: Vec<String> = names
+        .into_iter()
+        .map(|name| single_line(name, MAX_LABEL_CHARS))
+        .collect();
     let mut labels: Vec<String> = Vec::new();
-    for name in names {
-        let mut label = single_line(name, MAX_LABEL_CHARS);
+    for label in &natural {
+        let mut label = label.clone();
         if labels.contains(&label) {
             let stem = single_line(&label, REPEATED_LABEL_CHARS);
             label = (2..)
                 .map(|n| format!("{stem} ({n})"))
-                .find(|candidate| !labels.contains(candidate))
+                .find(|candidate| !labels.contains(candidate) && !natural.contains(candidate))
                 .expect("some number is free");
         }
         labels.push(label);
@@ -167,11 +172,11 @@ pub(crate) fn unique_labels<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec
     labels
 }
 
-/// On one line, trimmed, at most `max` characters.
+/// On one line with no control characters, trimmed, at most `max` characters.
 pub(crate) fn single_line(text: &str, max: usize) -> String {
     let line: String = text
         .chars()
-        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     line.trim()
         .chars()
@@ -270,6 +275,19 @@ mod tests {
             ["Allow once", &"x".repeat(80), &format!("{x74} (2)"), "d"]
         );
         assert!(card.labels.iter().all(|(l, _)| l.chars().count() <= 80));
+    }
+
+    #[test]
+    fn a_repeat_never_takes_a_label_another_name_has() {
+        assert_eq!(
+            unique_labels(["Yes", "Yes", "Yes (2)"]),
+            ["Yes", "Yes (3)", "Yes (2)"]
+        );
+    }
+
+    #[test]
+    fn control_characters_become_spaces() {
+        assert_eq!(single_line("a\tb\u{1b}[31mc\u{7}", 80), "a b [31mc");
     }
 
     #[test]
