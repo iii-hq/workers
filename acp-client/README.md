@@ -54,7 +54,8 @@ The worker reads one configuration entry: the name in `III_CONFIG_NAME` (under C
     "opencode":    { "name": "OpenCode",    "command": "opencode", "args": ["acp"] }
   },
   "idle_timeout_s": 600,
-  "turn_idle_timeout_s": 900
+  "turn_idle_timeout_s": 900,
+  "iii_cli": true
 }
 ```
 
@@ -71,8 +72,9 @@ The key of an agent is its id: it matches `[a-z][a-z0-9-]*`, `acp-<key>` is at m
 | `disabled` | `true` keeps the entry but registers nothing. |
 | `idle_timeout_s` | Seconds an agent process stays up after a turn before it is stopped. Default 600. |
 | `turn_idle_timeout_s` | Seconds a turn may go without a word from the agent before it fails. Default 900. |
+| `iii_cli` | `true` tells each agent how to call iii functions with the `iii` command line tool and points its shell at this engine; see [iii functions for the agent](#iii-functions-for-the-agent). Default `true`. |
 
-Of the worker's own environment the agent CLI gets only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (on Windows: `APPDATA`, `HOMEDRIVE`, `HOMEPATH`, `LOCALAPPDATA`, `PATH`, `PROCESSOR_ARCHITECTURE`, `SYSTEMDRIVE`, `SYSTEMROOT`, `TEMP`, `USERNAME`, `USERPROFILE`). Anything else the agent needs goes in the entry's `env`, API keys included: a key exported in the shell that started the worker does not reach the agent. The agent's own sign-in keeps a key out of the configuration.
+Of the worker's own environment the agent CLI gets only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (on Windows: `APPDATA`, `HOMEDRIVE`, `HOMEPATH`, `LOCALAPPDATA`, `PATH`, `PROCESSOR_ARCHITECTURE`, `SYSTEMDRIVE`, `SYSTEMROOT`, `TEMP`, `USERNAME`, `USERPROFILE`), plus `III_URL` while `iii_cli` is on. Anything else the agent needs goes in the entry's `env`, API keys included: a key exported in the shell that started the worker does not reach the agent. The agent's own sign-in keeps a key out of the configuration.
 
 **Warning:** an agent in `auto` mode runs commands on this computer as the worker's user, with no iii approval. The agent's own permission rules are the only check.
 
@@ -85,3 +87,18 @@ A Chat conversation in the harness `acp-<agent>` runs in that agent's CLI. The h
 - **Process and session.** The first turn starts the agent in the conversation's folder and opens an ACP session. The process stays up for the next turn, and stops once it has sat idle for `idle_timeout_s`. The next turn starts it again and resumes the same ACP session when the agent can resume or load sessions; when it cannot, the transcript says the agent does not remember the earlier messages.
 - **Permission requests.** When the agent asks before it runs a tool, the Chat shows a question card with the agent's options, and the person's choice goes back to the agent. A request that cannot be a card (fewer than two options, or a second one while a card is open) is declined, with a notice in the transcript. The worker never answers "allow" on the person's behalf. Stopping the turn declines the open request and withdraws its card.
 - **Modes.** The agent's `mode` decides what it may do without asking. In `auto` it runs commands with no iii approval and no card.
+
+## iii functions for the agent
+
+An agent can call iii functions from its shell with the `iii` command line tool. The worker tells it how, once per agent session, and points its shell at this engine.
+
+- **What the agent is told.** The first message of a new agent session starts with a short note from iii: how to call a function with `iii call`, how to find functions and what they take, and where the full guide is. A session the agent resumes or loads gets no note: it has it already. The note is not in iii's transcript; the person sees only their own message.
+- **The engine address.** The agent's environment has `III_URL`, the address of the engine this worker is connected to, so `iii call` reaches this engine and not another stack. An entry's own `env.III_URL` wins: set it to point the agent somewhere else.
+- **`iii` must be on the agent's PATH.** That is the entry's `env.PATH`, else the worker's. When `iii` is not found there, the agent gets no note, and the worker logs a warning with the agent and the PATH it searched. `III_URL` is still set.
+- **Turning it off.** `"iii_cli": false` sends no note and sets no `III_URL`.
+
+Limits:
+
+- **No access policy.** An agent's `iii call` reaches the engine with this computer's reach. It can call any function, including the ones that answer a Chat question card. Whether the agent asks before it runs a command is its own permission mode. For a policy, set the entry's `env.III_URL` to an `rbac-proxy` address, or turn `iii_cli` off.
+- **The note costs tokens** once per agent session.
+- **A first message that never reaches the agent** leaves that session without the note.

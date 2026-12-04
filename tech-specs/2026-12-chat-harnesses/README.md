@@ -289,6 +289,12 @@ agent and writes everything the agent says. The clients call `harness::send`,
 `harness::stop` and `harness::status` as for iii and observe the same events.
 The first such worker is `acp-client` (`acp-client/README.md`): each Agent
 Client Protocol agent it is configured with is a harness `acp-<key>`.
+Such an agent can call iii functions with the `iii` command line tool: the
+worker sets `III_URL` to its engine in the agent's environment and, on the
+first prompt of a new agent session, adds a note on how to use `iii call`,
+which iii's transcript does not keep. There is no access policy on those
+calls (H18 binds iii's own agents, not these); an operator who wants one
+points the entry's `III_URL` at `rbac-proxy` or turns `iii_cli` off.
 
 | # | Decision | Why |
 |---|---|---|
