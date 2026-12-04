@@ -13,6 +13,7 @@ import {
   useReducedMotion,
 } from 'motion/react'
 import {
+  type CSSProperties,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
@@ -650,10 +651,15 @@ export function PinnedModelMenu({
         id="model-picker-list"
         ref={listRef}
         data-model-menu-view={showCatalog ? 'catalog' : 'favorites'}
-        className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1.5"
+        className={cn(
+          'flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1.5',
+          searching &&
+            heldListHeight != null &&
+            'flex-[0_1_auto] h-(--held-list-height)',
+        )}
         style={
           searching && heldListHeight != null
-            ? { flex: '0 1 auto', height: heldListHeight }
+            ? ({ '--held-list-height': `${heldListHeight}px` } as CSSProperties)
             : undefined
         }
       >

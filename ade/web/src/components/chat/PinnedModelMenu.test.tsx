@@ -142,15 +142,15 @@ describe('PinnedModelMenu', () => {
       act(() => root.render(menu()))
       const list = () =>
         container.querySelector<HTMLElement>('#model-picker-list')!
-      expect(list().style.height).toBe('')
+      expect(list().style.getPropertyValue('--held-list-height')).toBe('')
       // jsdom lays nothing out, so the held height is the floor (5 rows).
       typeFilter(container, 'gpt')
-      expect(list().style.height).toBe('220px')
+      expect(list().style.getPropertyValue('--held-list-height')).toBe('220px')
       typeFilter(container, 'nothing matches this')
-      expect(list().style.height).toBe('220px')
+      expect(list().style.getPropertyValue('--held-list-height')).toBe('220px')
       // Cleared, the list is its own height again.
       typeFilter(container, '')
-      expect(list().style.height).toBe('')
+      expect(list().style.getPropertyValue('--held-list-height')).toBe('')
     } finally {
       act(() => root.unmount())
       container.remove()
