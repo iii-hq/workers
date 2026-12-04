@@ -111,6 +111,12 @@ Consumer-facing:
   final reply ends the turn on that reply with no extra step; when more work
   follows, pass true. A description the
   user wrote is never replaced (`The user wrote this description; leave it.`).
+- `harness::agent::extend { profile }` — add another directory agent profile's
+  prompt (with the contracts it preloads) to this session's system prompt,
+  from the next reply on. Model-facing and answered by the turn loop for the
+  turn's own session, so a direct call fails. Only in a session that runs as
+  an agent profile; at most 4 profiles per session, and a profile already
+  added answers `extended: false` and changes nothing.
 - `harness::projects::list { version: 2 }` — the chat projects: named,
   coloured groups of folders; a conversation's `metadata.project_id` names
   its project (`"none"` = kept out on purpose). Always send `version: 2`;

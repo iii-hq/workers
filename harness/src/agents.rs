@@ -144,6 +144,46 @@ pub async fn resolve(
     id: &str,
     functions: &mut Option<FunctionPolicy>,
 ) -> Result<ResolvedAgent, HarnessError> {
+    let (mut agent, unknown_skills) = fetch(deps, cfg, id).await?;
+    clamp_to_profile(&agent.identity, functions)?;
+    let policy = crate::policy::CompiledPolicy::from(functions.as_ref());
+    attach_preloaded_functions(deps, &mut agent, &policy).await;
+    attach_preloaded_skills(deps, &mut agent, &unknown_skills).await;
+    Ok(agent)
+}
+
+/// Another profile resolved for a session that already runs as one
+/// (`harness::agent::extend`): its body and preloaded blocks, rendered like
+/// [`resolve`] but under the session's own `policy`, which the profile's
+/// `functions_policy` never clamps, and without the ids the session already
+/// preloads (`preloaded`), so no contract is rendered twice. `skills_index`
+/// is the session's, not the profile's. The profile's model, effort and
+/// options are the caller's to ignore.
+pub(crate) async fn resolve_extension(
+    deps: &Deps,
+    cfg: &WorkerConfig,
+    id: &str,
+    policy: &crate::policy::CompiledPolicy,
+    preloaded: Option<&BTreeMap<String, Option<String>>>,
+    skills_index: bool,
+) -> Result<ResolvedAgent, HarnessError> {
+    let (mut agent, unknown_skills) = fetch(deps, cfg, id).await?;
+    agent
+        .functions
+        .retain(|function| preloaded.is_none_or(|ids| !ids.contains_key(function)));
+    agent.skills_index = skills_index;
+    attach_preloaded_functions(deps, &mut agent, policy).await;
+    attach_preloaded_skills(deps, &mut agent, &unknown_skills).await;
+    Ok(agent)
+}
+
+/// One `directory::agents::get`, checked and normalized, with the skill ids
+/// the directory already knows it cannot serve.
+async fn fetch(
+    deps: &Deps,
+    cfg: &WorkerConfig,
+    id: &str,
+) -> Result<(ResolvedAgent, Vec<String>), HarnessError> {
     let value = deps
         .iii
         .call(CallRequest {
@@ -159,12 +199,7 @@ pub async fn resolve(
     })?;
     check_resolvable(&wire)?;
     let unknown_skills = wire.unknown_skills.clone();
-    let mut agent = normalize(id, wire);
-    clamp_to_profile(&agent.identity, functions)?;
-    let policy = crate::policy::CompiledPolicy::from(functions.as_ref());
-    attach_preloaded_functions(deps, &mut agent, &policy).await;
-    attach_preloaded_skills(deps, &mut agent, &unknown_skills).await;
-    Ok(agent)
+    Ok((normalize(id, wire), unknown_skills))
 }
 
 /// One preloaded skill as rendered into the prompt: the directory's current
@@ -606,7 +641,7 @@ fn contracts_in_info_batch(response: &Value) -> Vec<PreloadedContract> {
 
 /// The prompt followed by a blank line and the block; a profile with no
 /// prompt of its own serves the block alone.
-fn append_block(prompt: &str, block: &str) -> String {
+pub(crate) fn append_block(prompt: &str, block: &str) -> String {
     let head = prompt.trim_end_matches('\n');
     if head.is_empty() {
         block.to_string()

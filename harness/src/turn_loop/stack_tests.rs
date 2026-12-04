@@ -1008,7 +1008,11 @@ async fn a_released_call_in_another_namespace_is_refused_under_an_old_gate() {
 /// refused: neither answered here nor dispatched to that namespace's harness.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_control_the_model_named_in_another_namespace_is_refused() {
-    for control in [crate::functions::ASK_ID, crate::functions::SPAWN_ID] {
+    for control in [
+        crate::functions::ASK_ID,
+        crate::functions::SPAWN_ID,
+        crate::agent_extend::EXTEND_ID,
+    ] {
         let mut reply = hold_reply_in("zz-a");
         reply["content"][0]["arguments"]["function"] = json!(control);
         let (_, calls, turn) = generate(reply).await;
@@ -3244,4 +3248,311 @@ async fn a_redelivered_final_reply_step_writes_the_description_once() {
     assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
     assert_eq!(turn["result"], "Fixed the login form.", "{turn}");
     assert!(patch_metas(&calls).is_empty(), "{calls:?}");
+}
+
+/// A reply that calls `harness::agent::extend` for `workflow-run`.
+fn extend_reply() -> Value {
+    json!({"role": "assistant", "stop_reason": "function_call",
+        "model": "fake", "provider": "fake", "timestamp": 2,
+        "usage": {"input": 10, "output": 2, "cost_usd": 0.1},
+        "content": [{"type": "function_call", "id": "call_extend",
+            "function_id": "agent_call",
+            "arguments": {"function": "harness::agent::extend",
+                "payload": {"profile": "workflow-run"}}}]})
+}
+
+/// The directory's `workflow-run`, and the engine's contract for the one
+/// function of it that is neither preloaded already nor denied. Its model and
+/// `functions_policy` must not reach the session.
+fn extend_engine() -> Value {
+    json!({
+        "directory::agents::get": {
+            "name": "Workflow run",
+            "system_prompt": "# Workflow run protocol\n\nSteps A to G.",
+            "functions": ["shell::exec", "ext::fn", "denied::fn"],
+            "model": "other::model",
+            "functions_policy": {"allow": ["shell::*"]},
+        },
+        "engine::functions::info": {"functions": [{
+            "function_id": "ext::fn",
+            "description": "Extended fn.",
+            "request_schema": {"type": "object", "properties": {"k": {"type": "string"}}},
+        }]},
+        // The engine no longer lists `shell::exec`: the stale notice that
+        // says so makes the request differ from its assembly.
+        "context::count-tokens": {"tokens": 10},
+    })
+}
+
+/// The `harness::agent::extend` results the turn wrote, in order.
+fn extend_results(calls: &[(String, Value)]) -> Vec<Value> {
+    calls
+        .iter()
+        .filter(|(function, data)| {
+            function == "session::append"
+                && data["message"]["role"] == "function_result"
+                && data["message"]["function_id"] == crate::agent_extend::EXTEND_ID
+        })
+        .map(|(_, data)| data["message"].clone())
+        .collect()
+}
+
+/// The system prompt every step assembled its request with, in order.
+fn assembled_prompts(calls: &[(String, Value)]) -> Vec<String> {
+    calls
+        .iter()
+        .filter(|(function, _)| function == "context::assemble")
+        .map(|(_, data)| {
+            data["system_prompt"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+/// Steps 1 and 2 of a turn that runs as `workflow`, preloads `shell::exec`
+/// and denies `denied::fn`, both replying with [`extend_reply`]; the call id
+/// is forgotten between them so step 2 runs the call again. Returns both
+/// outcomes and the record after step 2.
+async fn extend_twice(
+    deps: Deps,
+) -> (
+    Result<TurnStepResult, HarnessError>,
+    Result<TurnStepResult, HarnessError>,
+    TurnRecord,
+) {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let read = |deps: Deps| async move {
+        crate::state::get_turn(&deps.iii, "s", timeout)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    run_as_workflow(&deps, read(deps.clone()).await).await;
+    let first = Box::pin(step_one(deps.clone())).await;
+    let mut record = read(deps.clone()).await;
+    record.calls.clear();
+    crate::state::put_turn(&deps.iii, &record, timeout)
+        .await
+        .unwrap();
+    let payload =
+        serde_json::from_value(json!({"session_id": "s", "turn_id": "t1", "step": 2})).unwrap();
+    let second = Box::pin(run_step(&deps, payload)).await;
+    (first, second, read(deps).await)
+}
+
+/// Stores `record` as a turn that runs as `workflow`, preloads `shell::exec`
+/// and denies `denied::fn`.
+async fn run_as_workflow(deps: &Deps, mut record: TurnRecord) {
+    record.options.agent = Some(crate::types::turn::AgentIdentity {
+        id: "workflow".into(),
+        name: None,
+        icon: None,
+        color: None,
+        functions_policy: None,
+    });
+    record.options.system_prompt = Some("Core.".into());
+    record.options.preloaded_contracts = Some(std::collections::BTreeMap::from([(
+        "shell::exec".into(),
+        Some("sha256:core".into()),
+    )]));
+    record.options.functions = Some(FunctionPolicy {
+        allow: vec!["*".into()],
+        deny: vec!["denied::fn".into()],
+        expose: ExposeMode::AgentCall,
+    });
+    let timeout = deps.cfg().await.session_timeout_ms;
+    crate::state::put_turn(&deps.iii, &record, timeout)
+        .await
+        .unwrap();
+}
+
+/// A save of the extended prompt that fails fails the step before any result
+/// tells the model the profile is in its prompt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_save_of_an_extension_leaves_no_successful_result() {
+    let (outcome, calls, stored) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        Some(extend_reply()),
+        extend_engine(),
+        |function, data| {
+            function == "state::set"
+                && data["scope"] == "harness_turn"
+                && data["value"]["options"]["agent_extensions"]
+                    .as_array()
+                    .is_some_and(|ids| !ids.is_empty())
+        },
+        |deps: Deps| async move {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            let record = crate::state::get_turn(&deps.iii, "s", timeout)
+                .await
+                .unwrap()
+                .unwrap();
+            run_as_workflow(&deps, record).await;
+            Box::pin(step_one(deps)).await
+        },
+    )
+    .await;
+    assert!(outcome.is_err(), "{outcome:?}");
+    // The step got as far as resolving the profile, so the refused save is
+    // what failed it.
+    assert!(
+        calls
+            .iter()
+            .any(|(function, _)| function == "directory::agents::get"),
+        "{calls:?}"
+    );
+    assert!(extend_results(&calls).is_empty(), "{calls:?}");
+    assert!(stored["options"]["agent_extensions"].is_null(), "{stored}");
+}
+
+/// The profile's text joins the frozen prompt after a blank line, durably,
+/// and is what the next step sends: its body, then a preloaded block that
+/// renders only the contract the session did not already hold and names the
+/// denied one as unavailable. The session's model and policy stay its own; a
+/// second call changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_extend_appends_the_profile_to_the_prompt_the_next_step_sends() {
+    let (outcome, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(extend_reply()),
+        extend_engine(),
+        extend_twice,
+    )
+    .await;
+    let (first, second, record) = outcome;
+    assert_eq!(first.unwrap().next_step, Some(2));
+    assert_eq!(second.unwrap().next_step, Some(3));
+
+    let results = extend_results(&calls);
+    assert_eq!(results.len(), 2, "{calls:?}");
+    assert_eq!(results[0]["is_error"], false, "{}", results[0]);
+    assert_eq!(
+        results[0]["details"],
+        json!({"extended": true, "profile": "workflow-run", "functions": 1,
+            "unavailable": ["denied::fn"],
+            "note": "The `workflow-run` profile's text is in your system prompt from your next reply."})
+    );
+    assert_eq!(
+        results[1]["details"],
+        json!({"extended": false, "profile": "workflow-run", "functions": 0,
+            "unavailable": [],
+            "note": "The `workflow-run` profile's text is already in your system prompt."})
+    );
+
+    let prompt = record.options.system_prompt.as_deref().unwrap();
+    assert!(
+        prompt.starts_with(
+            "Core.\n\n# Workflow run protocol\n\nSteps A to G.\n\n<preloaded_functions>\n"
+        ),
+        "{prompt}"
+    );
+    assert!(prompt.contains("### `ext::fn`\nExtended fn.\nrequest_schema: "));
+    assert!(!prompt.contains("### `shell::exec`"), "already preloaded");
+    assert!(!prompt.contains("### `denied::fn`"), "denied");
+    assert!(prompt.contains("NOT available in this session — do not call: `denied::fn`."));
+    assert_eq!(prompt.matches("# Workflow run protocol").count(), 1);
+    assert_eq!(record.options.agent_extensions, ["workflow-run"]);
+    let preloaded = record.options.preloaded_contracts.as_ref().unwrap();
+    assert_eq!(preloaded["shell::exec"].as_deref(), Some("sha256:core"));
+    assert!(preloaded["ext::fn"].is_some());
+    assert_eq!(preloaded["denied::fn"], None);
+    assert_eq!(record.options.model, "fake");
+    assert_eq!(
+        record.options.functions.as_ref().unwrap().deny,
+        ["denied::fn"]
+    );
+
+    let prompts = assembled_prompts(&calls);
+    assert_eq!(prompts.len(), 2, "{calls:?}");
+    assert!(prompts[0].starts_with("Core."), "{}", prompts[0]);
+    assert!(
+        !prompts[0].contains("Workflow run protocol"),
+        "{}",
+        prompts[0]
+    );
+    assert!(
+        prompts[1].starts_with(prompt),
+        "step 2 sends the extended prompt: {}",
+        prompts[1]
+    );
+    // Step 2's stale check asks the engine about the added contract too.
+    let last_info = calls
+        .iter()
+        .rfind(|(function, _)| function == "engine::functions::info")
+        .map(|(_, data)| data["function_ids"].clone())
+        .unwrap();
+    assert!(
+        last_info.as_array().unwrap().contains(&json!("ext::fn")),
+        "{last_info}"
+    );
+}
+
+/// A session that runs as no profile is refused with a result the model
+/// reads; the turn goes on and the directory is never asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_extend_without_a_profile_is_refused_and_the_turn_goes_on() {
+    let (result, calls, turn) = generate_observed(extend_reply(), extend_engine()).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    let results = extend_results(&calls);
+    assert_eq!(results.len(), 1, "{calls:?}");
+    assert_eq!(results[0]["is_error"], true);
+    assert!(
+        results[0]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("runs as an agent profile"),
+        "{}",
+        results[0]
+    );
+    assert!(
+        !calls.iter().any(|(f, _)| f == "directory::agents::get"),
+        "{calls:?}"
+    );
+    assert!(turn["options"]["agent_extensions"].is_null(), "{turn}");
+}
+
+/// A profile whose inheritance no longer resolves is refused with a result
+/// the model reads; the turn goes on, the session is unchanged, and each
+/// identical refusal counts toward the repeated-failure breaker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_extend_whose_profile_does_not_resolve_is_refused_and_the_turn_goes_on() {
+    let mut engine = extend_engine();
+    engine["directory::agents::get"] = json!({"name": "Workflow run", "system_prompt": "",
+        "inheritance_error": "D415 parent `base` not found"});
+    let (outcome, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(extend_reply()),
+        engine,
+        extend_twice,
+    )
+    .await;
+    let (first, second, record) = outcome;
+    assert_eq!(first.unwrap().next_step, Some(2));
+    assert_eq!(second.unwrap().next_step, Some(3));
+    let results = extend_results(&calls);
+    assert_eq!(results.len(), 2, "{calls:?}");
+    for result in &results {
+        assert_eq!(result["is_error"], true, "{result}");
+        assert!(
+            result["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("agent profile resolution failed: D415"),
+            "{result}"
+        );
+    }
+    assert_eq!(record.options.system_prompt.as_deref(), Some("Core."));
+    assert!(record.options.agent_extensions.is_empty());
+    assert_eq!(
+        record.options.preloaded_contracts.as_ref().unwrap().len(),
+        1
+    );
+    // A third identical call is answered locally, without the directory.
+    let counts: Vec<u32> = record.failed_calls.values().map(|f| f.count).collect();
+    assert_eq!(counts, [crate::call::REPEATED_FAILURE_LIMIT]);
 }

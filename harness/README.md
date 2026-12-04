@@ -470,7 +470,9 @@ written to session metadata for clients that render established sessions. The fr
 travels with the prompt-stickiness rule: bare later sends
 inherit it, an explicit prompt field sheds it. Refused on an existing
 session or combined with either prompt field. Directory edits after
-resolution never reach a live session — start a new one to pick them up.
+resolution never reach a live session — start a new one to pick them up. A
+session can add another profile's prompt to its own mid-session with
+[`harness::agent::extend`](#extending-a-sessions-profile-harnessagentextend).
 
 `harness::spawn` takes the same id as a top-level `agent` field: the profile's
 resolved prompt (preloaded functions and skills included) is the child's whole identity, its model slots in the same way
@@ -1017,6 +1019,43 @@ with a valid default instead of ending `blocked`. Neither `harness::ask::answer`
 `kanban::question::answer` can be granted to an agent by policy; only a person
 through a console/operator surface answers.
 
+## Extending a session's profile (`harness::agent::extend`)
+
+`harness::agent::extend { profile }` lets a session that runs as an agent
+profile add another directory profile's resolved prompt to its own frozen
+system prompt, mid-session. Like `harness::ask` it is registered in the catalog
+but answered by the turn loop for the turn's own session: never dispatched,
+never parked, never seen by `on-pre-call` hooks. A direct call fails with
+`harness/invalid_request: harness::agent::extend only works inside an agent
+turn, for the session the turn runs in: call it from a model turn, not
+directly`.
+
+The profile is resolved by the code that resolves one at session start: its
+body, then the `<preloaded_functions>` block of its `functions` and the
+`<preloaded_skills>` block of its `skills`. The contracts render under the
+session's current policy (a denied or unknown id is named as unavailable) and
+skip every id the session already preloads, so no contract appears twice. The
+text is appended to the frozen prompt after a blank line, the contract
+digests join the session's preloaded contracts (the stale notice covers them),
+and the id joins the turn record's `options.agent_extensions`. The next
+generation step of the same turn sends the new prompt, so that step misses the
+provider's prompt cache once. The profile's `model`, `reasoning_effort`,
+`skills_index`, `functions_policy` and other options are not applied.
+
+The result is `{ extended, profile, functions, unavailable, note }`:
+`functions` counts the contracts rendered and `unavailable` lists the ids named
+as unavailable. A profile the session already added changes nothing and
+answers `extended: false`. The call is refused with an error result, and the
+turn goes on, when the session runs as no profile, when `profile` is empty or
+the session's own profile, when the directory cannot serve the profile or its
+`extends` chain does not resolve, and when the session already added 4
+profiles.
+
+The added profiles travel with the frozen identity: later sends and
+`harness::retry` inherit them, a send that names a prompt field sheds them
+with the identity, and a spawned child that continues its parent's profile
+resolves the parent's added profiles again, under its own policy.
+
 ## Chat projects, saved folders and descriptions
 
 **Saved folders** (`harness::folders::list | upsert | delete`) are the
@@ -1428,8 +1467,10 @@ hook input carried `own_namespace`. A target answers
 The handler returns the hook input, so the function's `request_format` and
 `response_format` are the input, and that is what observers observe. Every
 input carries `{ point, session_id, turn_id, step, depth, own_namespace,
-metadata? }` (`own_namespace` is the namespace the harness runs in, where a
-call without a namespace goes; `metadata` is the turn's `options.metadata`)
+metadata?, agent_id? }` (`own_namespace` is the namespace the harness runs in, where a
+call without a namespace goes; `metadata` is the turn's `options.metadata`;
+`agent_id` is the id of the agent profile the session runs as, absent when it
+runs as none, so an observer can filter on `input.agent_id`)
 plus the point's own fields. The harness gets back the merged outcome,
 `{ decision, reason?, held_by?, system_prompt?, append_messages?, arguments?,
 result?, prompt?, annotations? }`, with `decision` `continue`, `deny` or `hold`.
@@ -1460,7 +1501,7 @@ refused (`OVERFLOW`, `OBSERVER_NOT_ACTIVE`) follows `on_error`. `input` lists th
 input fields the target reads as dotted paths, `[]` mapping over a list
 (`generate.tools[].name` sends each tool as `{ name }`); the target gets those
 plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`,
-`metadata`, `own_namespace`). An `on-pre-generate` input carries the whole
+`metadata`, `own_namespace`, `agent_id`). An `on-pre-generate` input carries the whole
 prompt, every message and every tool schema, so a target that reads a few of
 them should list them.
 

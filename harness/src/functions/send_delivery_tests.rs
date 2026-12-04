@@ -16,6 +16,8 @@ struct Data {
     metadata: Value,
     /// `router::models::get`'s model; unset, the lookup fails as before.
     model: Value,
+    /// `directory::agents::get` answers by id; unset, the directory is down.
+    profiles: Value,
 }
 impl Data {
     fn get(&self, scope: &str, key: &str) -> Value {
@@ -92,6 +94,18 @@ impl Data {
                 Ok(json!({"entry_id":id}))
             }
             "router::models::get" if !self.model.is_null() => Ok(json!({"model":self.model})),
+            "directory::agents::get" if !self.profiles.is_null() => {
+                Ok(self.profiles[p["id"].as_str().unwrap_or_default()].clone())
+            }
+            "engine::functions::info" if !self.profiles.is_null() => {
+                Ok(json!({"functions": p["function_ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|id| json!({"function_id": id, "description": "Fn.",
+                    "request_schema": {"type": "object"}}))
+                .collect::<Vec<_>>()}))
+            }
             "engine::workers::register" => Ok(json!({"success":true})),
             "engine::functions::list" => Ok(json!({"functions":[]})),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
@@ -975,6 +989,104 @@ async fn a_send_into_a_failed_session_continues_it_with_the_same_identity() {
     );
 }
 
+/// A send that inherited the prompt seeds over a turn that extended itself
+/// and ended after the send read it: the new turn takes the identity that
+/// turn left, extension included. A send that named its prompt, or a spawn,
+/// keeps the options it brought.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
+    let stack = Stack::new().await;
+    let cfg = stack.deps.cfg().await;
+    let mut ended = crate::types::turn::tests::record();
+    ended.session_id = "ext".into();
+    ended.status = TurnStatus::Completed;
+    ended.options.agent = Some(crate::types::turn::AgentIdentity {
+        id: "workflow".into(),
+        name: None,
+        icon: None,
+        color: None,
+        functions_policy: None,
+    });
+    ended.options.system_prompt = Some("Core.\n\n# Run protocol".into());
+    ended.options.preloaded_contracts = Some(BTreeMap::from([(
+        "ext::fn".into(),
+        Some("sha256:e".into()),
+    )]));
+    ended.options.agent_extensions = vec!["workflow-run".into()];
+    ended.options.seeded_contracts = Some("<preloaded_functions>run</preloaded_functions>".into());
+    // What the send copied at its start, before the turn extended itself.
+    let mut stale = ended.options.clone();
+    stale.system_prompt = Some("Core.".into());
+    stale.preloaded_contracts = None;
+    stale.seeded_contracts = None;
+    stale.agent_extensions.clear();
+    let message = normalize_message(MessageInput::Text("next".into())).unwrap();
+    for inherits_prompt in [true, false] {
+        crate::state::put_turn(&stack.deps.iii, &ended, 1000)
+            .await
+            .unwrap();
+        let d = Delivery {
+            channel: DeliveryChannel::Direct,
+            continuation_entry_id: None,
+            message: &message,
+            entry_id: None,
+            origin: None,
+            lineage: &TurnLineage::default(),
+            caller_holds_session_lock: false,
+            skills_explicit: false,
+            inherits_prompt,
+            budget_ledger: None,
+        };
+        seed_or_merge(&stack.deps, &cfg, "ext", stale.clone(), &d)
+            .await
+            .unwrap();
+        let seeded = crate::state::get_turn(&stack.deps.iii, "ext", 1000)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(seeded.turn_id, ended.turn_id);
+        let want = if inherits_prompt {
+            &ended.options
+        } else {
+            &stale
+        };
+        assert_eq!(seeded.options.system_prompt, want.system_prompt);
+        assert_eq!(seeded.options.preloaded_contracts, want.preloaded_contracts);
+        assert_eq!(seeded.options.seeded_contracts, want.seeded_contracts);
+        assert_eq!(seeded.options.agent_extensions, want.agent_extensions);
+    }
+
+    // A record that now runs as another agent is not this send's identity:
+    // the send keeps what it read, with the function ceiling clamped to it.
+    let mut other = stale.clone();
+    other.agent.as_mut().unwrap().id = "tech-leader".into();
+    crate::state::put_turn(&stack.deps.iii, &ended, 1000)
+        .await
+        .unwrap();
+    let d = Delivery {
+        channel: DeliveryChannel::Direct,
+        continuation_entry_id: None,
+        message: &message,
+        entry_id: None,
+        origin: None,
+        lineage: &TurnLineage::default(),
+        caller_holds_session_lock: false,
+        skills_explicit: false,
+        inherits_prompt: true,
+        budget_ledger: None,
+    };
+    seed_or_merge(&stack.deps, &cfg, "ext", other.clone(), &d)
+        .await
+        .unwrap();
+    let seeded = crate::state::get_turn(&stack.deps.iii, "ext", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(seeded.options.agent, other.agent);
+    assert_eq!(seeded.options.system_prompt, other.system_prompt);
+    assert!(seeded.options.agent_extensions.is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn existing_only_send_never_ensures_a_session() {
     let stack = Stack::new().await;
@@ -1753,6 +1865,99 @@ async fn a_spawned_child_charges_its_parents_run_ledger() {
     );
 }
 
+/// A child that continues its parent's profile takes the profiles the parent
+/// added with `harness::agent::extend`, after its own text and without
+/// rendering a contract its own profile already preloads; a child that names
+/// its own `agent` or prompt takes none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spawned_child_inherits_its_parents_extensions_only_with_its_profile() {
+    let stack = Stack::new().await;
+    stack.data.lock().unwrap().profiles = json!({
+        "workflow": {"name": "Workflow", "system_prompt": "Core.", "functions": ["own::fn"]},
+        "workflow-run": {"name": "Workflow run", "system_prompt": "# Run protocol",
+            "functions": ["own::fn", "ext::fn"]},
+    });
+    let mut parent = crate::types::turn::tests::record();
+    parent.session_id = "parent".into();
+    parent.options.agent = Some(crate::types::turn::AgentIdentity {
+        id: "workflow".into(),
+        name: None,
+        icon: None,
+        color: None,
+        functions_policy: None,
+    });
+    parent.options.agent_extensions = vec!["workflow-run".into()];
+    parent.options.functions = Some(crate::types::turn::FunctionPolicy {
+        allow: vec!["*".into()],
+        deny: Vec::new(),
+        expose: Default::default(),
+    });
+    crate::state::put_turn(&stack.deps.iii, &parent, 1000)
+        .await
+        .unwrap();
+    let spawn = |arguments: Value| {
+        let (deps, parent) = (stack.deps.clone(), parent.clone());
+        // Every spawn here creates `created-child`: start each from no turn.
+        let data = stack.data.clone();
+        data.lock()
+            .unwrap()
+            .state
+            .retain(|(_, key), _| !key.contains("created-child"));
+        async move {
+            let child = crate::subagent::spawn_from_turn(&deps, &parent, "call-1", &arguments)
+                .await
+                .unwrap();
+            crate::state::get_turn(&deps.iii, &child.session_id, 1000)
+                .await
+                .unwrap()
+                .unwrap()
+                .options
+        }
+    };
+
+    let inherited = spawn(json!({"task": "check it", "model": "m"})).await;
+    let prompt = inherited.system_prompt.as_deref().unwrap();
+    assert!(
+        prompt.starts_with("Core.\n\n<preloaded_functions>"),
+        "{prompt}"
+    );
+    let (own, added) = prompt.split_once("\n\n# Run protocol\n\n").expect(prompt);
+    assert!(own.contains("### `own::fn`"), "{prompt}");
+    assert!(added.contains("### `ext::fn`"), "{prompt}");
+    assert!(!added.contains("own::fn"), "rendered once: {prompt}");
+    assert_eq!(inherited.agent_extensions, ["workflow-run"]);
+    let preloaded = inherited.preloaded_contracts.unwrap();
+    assert!(preloaded["own::fn"].is_some() && preloaded["ext::fn"].is_some());
+
+    let named = spawn(json!({"task": "check it", "model": "m", "agent": "workflow"})).await;
+    assert!(named.agent_extensions.is_empty());
+    assert!(!named.system_prompt.unwrap().contains("# Run protocol"));
+    let own_prompt = spawn(json!({"task": "check it", "model": "m",
+        "options": {"system_prompt": "Be brief."}}))
+    .await;
+    assert!(own_prompt.agent.is_none() && own_prompt.agent_extensions.is_empty());
+
+    // An added profile that no longer resolves fails the inheriting spawn,
+    // like the parent's own profile would, and says how to get past it.
+    stack.data.lock().unwrap().profiles["workflow-run"] =
+        json!({"name": "Workflow run", "system_prompt": "", "inheritance_error": "D415 gone"});
+    let refused = crate::subagent::spawn_from_turn(
+        &stack.deps,
+        &parent,
+        "call-1",
+        &json!({"task": "check it", "model": "m"}),
+    )
+    .await
+    .err()
+    .unwrap();
+    let text = crate::types::ContentBlock::join_text(&refused.content);
+    assert!(
+        text.contains("inherits the profile `workflow-run` its parent turn added")
+            && text.contains("Name `agent` explicitly"),
+        "{text}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cost_only_ledger_needs_pricing_and_caps_spend_by_itself() {
     use crate::budget::{ReserveOutcome, reconcile, reserve};
@@ -1910,6 +2115,7 @@ async fn deliver_on_ledger(
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
+            inherits_prompt: false,
             budget_ledger: Some(id),
         },
     )
