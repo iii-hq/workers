@@ -68,7 +68,7 @@ enum Record {
 }
 
 /// Materialized state of one session file.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq)]
 struct LoadedSession {
     meta: Option<SessionMeta>,
     entries: BTreeMap<String, SessionEntry>,
@@ -126,8 +126,19 @@ impl LoadedSession {
     }
 
     /// All live records, in a stable replayable order.
+    ///
+    /// With no legacy append pending, the leaf goes first: the meta after it
+    /// clears the flag the leaf sets, so the flag replays as it was. (The
+    /// meta also marks the leaf committed; [`Self::snapshot_is_faithful`]
+    /// catches the case where it was not.)
     fn snapshot_records(&self) -> Vec<Record> {
         let mut records = Vec::with_capacity(self.entries.len() + 2);
+        let leaf_first = !self.pending_legacy_append && self.leaf.is_some();
+        if leaf_first {
+            records.push(Record::Leaf {
+                entry_id: self.leaf.clone(),
+            });
+        }
         if let Some(meta) = &self.meta {
             records.push(Record::Meta { meta: meta.clone() });
         }
@@ -141,12 +152,22 @@ impl LoadedSession {
                 entry_id: entry_id.clone(),
             });
         }
-        if self.leaf.is_some() {
+        if self.leaf.is_some() && !leaf_first {
             records.push(Record::Leaf {
                 entry_id: self.leaf.clone(),
             });
         }
         records
+    }
+
+    /// Whether replaying [`Self::snapshot_records`] gives back exactly this
+    /// state, so a file rewritten from it loses nothing.
+    fn snapshot_is_faithful(&self) -> bool {
+        let mut replayed = LoadedSession::default();
+        for record in self.snapshot_records() {
+            replayed.apply(record);
+        }
+        replayed == *self
     }
 }
 
@@ -233,6 +254,25 @@ type ReplayHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
 // ponytail: counts serialized bytes, not heap bytes (parsed records take a
 // few times more); make it a config key if a host needs another size.
 const CACHE_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
+
+/// A session file at least this big is pruned when loaded, if superseded
+/// records make up most of it (see [`PRUNE_LIVE_RATIO`]).
+const PRUNE_MIN_FILE_BYTES: u64 = 1024 * 1024;
+/// Prune when the file is more than this many times its live size.
+const PRUNE_LIVE_RATIO: u64 = 2;
+
+/// What [`FsStore::replay_file`] found.
+#[derive(Default)]
+struct Replayed {
+    session: LoadedSession,
+    /// Size of each live entry's last record.
+    entry_bytes: HashMap<String, u64>,
+    file_bytes: u64,
+    /// Rewriting the file from `session` keeps everything and saves at least
+    /// half of it: big enough, no line skipped, the snapshot replays to the
+    /// same state, and every live record re-serializes to the same bytes.
+    prune: bool,
+}
 
 /// One cached session, with what the eviction needs.
 struct Slot {
@@ -426,55 +466,138 @@ impl FsStore {
     /// doubled the peak. A line that is not valid UTF-8 is skipped like any
     /// other malformed line, rather than failing the whole session.
     ///
-    /// Also returns the live size: the bytes of each entry's last record.
-    /// A file of streamed replies is mostly superseded revisions, so this
-    /// can be a small part of the file (14 MB of a 3.7 GB one seen live).
-    fn replay_file(
-        path: &Path,
-        session_id: &str,
-    ) -> Result<(LoadedSession, HashMap<String, u64>), StoreError> {
+    /// Also measures the live size (the bytes of each entry's last record)
+    /// and decides whether the file may be pruned (see [`Replayed`]).
+    fn replay_file(path: &Path, session_id: &str) -> Result<Replayed, StoreError> {
+        let read_err = |e: std::io::Error| StoreError(format!("read {}: {e}", path.display()));
         let file = match std::fs::File::open(path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok((LoadedSession::default(), HashMap::new()));
+                return Ok(Replayed::default());
             }
-            Err(e) => return Err(StoreError(format!("read {}: {e}", path.display()))),
+            Err(e) => return Err(read_err(e)),
         };
+        let file_bytes = file.metadata().map_err(read_err)?.len();
 
         let mut reader = std::io::BufReader::new(file);
         let mut loaded = LoadedSession::default();
-        let mut sizes: HashMap<String, u64> = HashMap::new();
+        // Where each record that can be live was last seen: (offset, len).
+        let mut entry_at: HashMap<String, (u64, u64)> = HashMap::new();
+        let mut meta_at = None;
+        let mut leaf_at = None;
+        let mut commits_at = Vec::new();
+        let mut skipped = 0usize;
         let mut line = Vec::new();
         let mut number = 0usize;
+        let mut offset = 0u64;
         loop {
             line.clear();
-            let read = reader
-                .read_until(b'\n', &mut line)
-                .map_err(|e| StoreError(format!("read {}: {e}", path.display())))?;
+            let read = reader.read_until(b'\n', &mut line).map_err(read_err)?;
             if read == 0 {
                 break;
             }
+            let at = (offset, read as u64);
+            offset += read as u64;
             number += 1;
             if line.trim_ascii().is_empty() {
                 continue;
             }
             match serde_json::from_slice::<Record>(&line) {
                 Ok(record) => {
-                    if let Record::Entry { entry } | Record::Append { entry, .. } = &record {
-                        sizes.insert(entry.id().to_string(), line.len() as u64);
+                    match &record {
+                        Record::Entry { entry } => {
+                            entry_at.insert(entry.id().to_string(), at);
+                        }
+                        Record::Append { entry, .. } => {
+                            entry_at.insert(entry.id().to_string(), at);
+                            meta_at = Some(at);
+                        }
+                        Record::Meta { .. } => meta_at = Some(at),
+                        Record::Leaf { .. } => leaf_at = Some(at),
+                        Record::Commit { .. } => commits_at.push(at),
                     }
                     loaded.apply(record);
                 }
-                Err(e) => tracing::warn!(
-                    session_id,
-                    line = number,
-                    error = %e,
-                    "skipping malformed session record (possibly a truncated tail)"
-                ),
+                Err(e) => {
+                    skipped += 1;
+                    tracing::warn!(
+                        session_id,
+                        line = number,
+                        error = %e,
+                        "skipping malformed session record (possibly a truncated tail)"
+                    );
+                }
             }
         }
-        sizes.retain(|id, _| loaded.entries.contains_key(id));
-        Ok((loaded, sizes))
+        let live_at: Vec<(u64, u64)> = loaded
+            .entries
+            .keys()
+            .filter_map(|id| entry_at.get(id).copied())
+            .collect();
+        let live: u64 = live_at.iter().map(|(_, len)| len).sum();
+        let entry_bytes = loaded
+            .entries
+            .keys()
+            .filter_map(|id| entry_at.get(id).map(|(_, len)| (id.clone(), *len)))
+            .collect();
+        let prune = file_bytes >= PRUNE_MIN_FILE_BYTES
+            && live.saturating_mul(PRUNE_LIVE_RATIO) < file_bytes
+            && skipped == 0
+            && !loaded.is_empty()
+            && loaded.snapshot_is_faithful()
+            && {
+                let mut lines: BTreeSet<(u64, u64)> = live_at.into_iter().collect();
+                lines.extend(meta_at);
+                lines.extend(leaf_at);
+                lines.extend(commits_at);
+                Self::lines_round_trip(path, &lines)?
+            };
+        Ok(Replayed {
+            session: loaded,
+            entry_bytes,
+            file_bytes,
+            prune,
+        })
+    }
+
+    /// Whether each line at `(offset, len)` re-serializes to the same bytes.
+    /// One that does not holds something this version does not model (a
+    /// field added by a newer one, say), and rewriting it would drop that.
+    /// Only the live records are checked: what a prune drops is gone anyway.
+    fn lines_round_trip(path: &Path, lines: &BTreeSet<(u64, u64)>) -> Result<bool, StoreError> {
+        let read_err = |e: std::io::Error| StoreError(format!("read {}: {e}", path.display()));
+        let mut file = std::fs::File::open(path).map_err(read_err)?;
+        let mut line = Vec::new();
+        for &(offset, len) in lines {
+            line.resize(len as usize, 0);
+            file.seek(SeekFrom::Start(offset))
+                .and_then(|_| file.read_exact(&mut line))
+                .map_err(read_err)?;
+            let exact = serde_json::from_slice::<Record>(&line)
+                .ok()
+                .and_then(|record| serde_json::to_vec(&record).ok())
+                .is_some_and(|bytes| bytes == line.trim_ascii());
+            if !exact {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Rewrite a session file with only its live records, dropping the
+    /// superseded revisions. Called with the cache lock held and the file
+    /// unchanged since `replayed` read it, so no write can be lost. A
+    /// failure only logs: the old file is still whole.
+    fn prune(&self, session_id: &str, replayed: &Replayed) {
+        match self.persist_snapshot(session_id, &replayed.session) {
+            Ok(()) => tracing::info!(
+                session_id,
+                before = replayed.file_bytes,
+                after = std::fs::metadata(self.file_path(session_id)).map_or(0, |m| m.len()),
+                "pruned superseded revisions from session file"
+            ),
+            Err(e) => tracing::warn!(session_id, error = %e, "could not prune session file"),
+        }
     }
 
     /// The meta a full replay of the file would end with, read without
@@ -614,7 +737,7 @@ impl FsStore {
             let id = session_id.to_string();
             #[cfg(test)]
             let after_replay = self.after_replay.clone();
-            let (replayed, entry_bytes) = tokio::task::spawn_blocking(move || {
+            let replayed = tokio::task::spawn_blocking(move || {
                 let loaded = Self::replay_file(&path, &id);
                 #[cfg(test)]
                 if let Some(hook) = &after_replay {
@@ -629,7 +752,13 @@ impl FsStore {
                 return Ok(cache);
             }
             if cache.evictions(session_id) == evictions {
-                cache.insert(session_id, replayed, entry_bytes);
+                // Nothing wrote the file since it was read: writes go
+                // through the cache, the session was not cached, and it was
+                // not evicted since. So the replayed state is the file's.
+                if replayed.prune {
+                    self.prune(session_id, &replayed);
+                }
+                cache.insert(session_id, replayed.session, replayed.entry_bytes);
                 return Ok(cache);
             }
         }
@@ -1730,7 +1859,7 @@ mod tests {
 
         // Each matches what a full replay ends with.
         for id in ["far", "renamed", "gone", "single"] {
-            let replayed = FsStore::replay_file(&path(id), id).unwrap().0.meta;
+            let replayed = FsStore::replay_file(&path(id), id).unwrap().session.meta;
             let scanned = FsStore::last_meta(&path(id)).unwrap();
             assert_eq!(scanned.map(|m| m.title), replayed.map(|m| m.title), "{id}");
         }
@@ -2057,8 +2186,151 @@ mod tests {
             .path()
             .join(format!("{}.jsonl", encode_session_id("s_1")));
         assert!(std::fs::metadata(&path).unwrap().len() > 50_000);
-        let live: u64 = FsStore::replay_file(&path, "s_1").unwrap().1.values().sum();
+        let live: u64 = FsStore::replay_file(&path, "s_1")
+            .unwrap()
+            .entry_bytes
+            .values()
+            .sum();
         assert!((1_000..2_000).contains(&live), "{live}");
+    }
+
+    /// A session file that is one live entry plus many streamed revisions:
+    /// over the prune size, and mostly superseded.
+    async fn bloated_session(dir: &Path) -> PathBuf {
+        let store = FsStore::new(dir).unwrap();
+        store.put_meta(&meta("s_1", "session")).await.unwrap();
+        let first = store
+            .commit_append("s_1", &entry("e_1", None, "first", 0), false)
+            .await
+            .unwrap();
+        assert!(first.committed);
+        let text = "r".repeat(20_000);
+        for revision in 1..80 {
+            store
+                .put_entry("s_1", &entry("e_2", Some("e_1"), &text, revision))
+                .await
+                .unwrap();
+        }
+        store.set_active_leaf("s_1", "e_2").await.unwrap();
+        let path = dir.join(format!("{}.jsonl", encode_session_id("s_1")));
+        assert!(std::fs::metadata(&path).unwrap().len() > PRUNE_MIN_FILE_BYTES);
+        path
+    }
+
+    fn file_len(path: &Path) -> u64 {
+        std::fs::metadata(path).unwrap().len()
+    }
+
+    #[tokio::test]
+    async fn a_mostly_superseded_file_is_pruned_on_load_and_keeps_its_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = bloated_session(dir.path()).await;
+        let before = FsStore::replay_file(&path, "s_1").unwrap();
+        assert!(before.prune);
+
+        let store = FsStore::new(dir.path()).unwrap();
+        assert_eq!(
+            store.get_meta("s_1").await.unwrap().unwrap().title,
+            "session"
+        );
+        assert!(file_len(&path) < 25_000, "pruned to {}", file_len(&path));
+
+        // The pruned file replays to the same state, and is not pruned again.
+        let after = FsStore::replay_file(&path, "s_1").unwrap();
+        assert_eq!(after.session, before.session);
+        assert!(!after.prune);
+
+        // It stays a normal session: writes append, a commit stays idempotent.
+        let again = store
+            .commit_append("s_1", &entry("e_1", None, "first", 0), false)
+            .await
+            .unwrap();
+        assert!(!again.committed, "the committed entry was forgotten");
+        store
+            .put_entry("s_1", &entry("e_3", Some("e_2"), "three", 0))
+            .await
+            .unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        assert_eq!(store.list_entries("s_1").await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_file_with_a_line_this_version_cannot_read_is_not_pruned() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = bloated_session(dir.path()).await;
+        // A record type from a newer version, say.
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(b"{\"type\":\"from_the_future\"}\n").unwrap();
+        drop(file);
+        let len = file_len(&path);
+
+        let store = FsStore::new(dir.path()).unwrap();
+        store.get_meta("s_1").await.unwrap();
+        assert_eq!(file_len(&path), len);
+    }
+
+    /// A state the snapshot cannot rebuild exactly is not pruned. Here a
+    /// cleared leaf leaves a legacy append pending, which a snapshot (no
+    /// leaf record for an empty leaf) would not carry.
+    #[tokio::test]
+    async fn a_state_the_snapshot_cannot_rebuild_is_not_pruned() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = bloated_session(dir.path()).await;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(b"{\"type\":\"leaf\",\"entry_id\":null}\n")
+            .unwrap();
+        drop(file);
+
+        let replayed = FsStore::replay_file(&path, "s_1").unwrap();
+        assert!(!replayed.session.snapshot_is_faithful());
+        assert!(!replayed.prune);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_field_blocks_pruning_only_on_a_live_record() {
+        let text = "r".repeat(20_000);
+        let line = |revision: u64| {
+            let mut value = serde_json::to_value(Record::Entry {
+                entry: entry("e_1", None, &text, revision),
+            })
+            .unwrap();
+            value["entry"]["added_by_a_newer_version"] = serde_json::json!(true);
+            serde_json::to_string(&value).unwrap()
+        };
+        let plain = |revision: u64| {
+            serde_json::to_string(&Record::Entry {
+                entry: entry("e_1", None, &text, revision),
+            })
+            .unwrap()
+        };
+        let meta_line = serde_json::to_string(&Record::Meta {
+            meta: meta("s_1", "session"),
+        })
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join(format!("{}.jsonl", encode_session_id("s_1")));
+
+        // Unknown field on the last revision: rewriting would drop it.
+        let mut body = vec![meta_line.clone()];
+        body.extend((0..80).map(plain));
+        body.push(line(80));
+        std::fs::write(&path, body.join("\n") + "\n").unwrap();
+        assert!(!FsStore::replay_file(&path, "s_1").unwrap().prune);
+
+        // Only on superseded revisions: nothing live is lost.
+        let mut body = vec![meta_line];
+        body.extend((0..80).map(line));
+        body.push(plain(80));
+        std::fs::write(&path, body.join("\n") + "\n").unwrap();
+        assert!(FsStore::replay_file(&path, "s_1").unwrap().prune);
     }
 
     /// A revision that grows an entry grows the session's size, so many

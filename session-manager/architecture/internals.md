@@ -182,7 +182,16 @@ Record per line, discriminated by `type`:
   entry writes *and* updates (full snapshot at the new revision), leaf moves.
   Replay is last-wins per key (last meta, last record per entry id, last
   leaf). Streaming a long reply therefore appends one entry record per
-  update; there is **no compaction** today (see §11).
+  update, so a file grows far past its live state (see pruning below).
+- **Pruning on load.** When a replay finds a file of at least 1 MiB that is
+  more than twice its live size, the file is rewritten with only its live
+  records (`persist_snapshot`, tmp + rename), under the cache lock and
+  before the session is cached, so no write can land in between. Not to be
+  confused with the harness's history compaction (an LLM summary record):
+  pruning drops only superseded revisions and never changes what a session
+  holds. It is skipped unless the rewrite is lossless: no line was skipped,
+  the snapshot replays to the identical state, and every live record
+  re-serializes to its exact bytes (a field from a newer version blocks it).
 - **Deletes rewrite or remove.** `delete_entries` / `delete_active_leaf` /
   `delete_meta` (the service calls all three when deleting a session) rewrite
   the file from the live snapshot via tmp-file + rename; when the session
@@ -489,10 +498,9 @@ III_ENGINE_WS_URL=ws://127.0.0.1:<port> cargo test --test bdd -- --tags @engine
 
 ## 11. Sharp edges and known limitations
 
-- **No JSONL compaction.** Heavy streaming appends one full entry snapshot
-  per update; files grow until the session is deleted (deletes rewrite). If
-  this bites, add compaction on load (rewrite when live records ≪ lines) —
-  the tmp+rename machinery already exists in `persist_snapshot`.
+- **Pruning runs only on load.** A session that stays cached while it
+  streams grows its file until it is next loaded (after an eviction or a
+  restart), which then prunes it.
 - **`session::list` is O(all sessions)** — full meta scan + in-memory sort
   per call. Fine for thousands of sessions; an index is a backend concern if
   it ever isn't.
