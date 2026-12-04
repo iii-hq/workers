@@ -13,6 +13,8 @@ struct Data {
     fail_appends: usize,
     /// Failures for the next binding-store lists.
     fail_lists: usize,
+    /// Failures for the next binding-record reads.
+    fail_binding_gets: usize,
     /// Sessions whose turn-record reads always fail.
     fail_turn_gets: std::collections::BTreeSet<String>,
     /// `session::list`'s children by parent, for `harness::stop`'s tree walk.
@@ -43,6 +45,12 @@ impl Data {
                 if scope == crate::state::TURN_SCOPE && self.fail_turn_gets.contains(key) =>
             {
                 Err("turn read unavailable".into())
+            }
+            "state::get" | "harness::state::get"
+                if scope == crate::state::BINDING_SCOPE && self.fail_binding_gets > 0 =>
+            {
+                self.fail_binding_gets -= 1;
+                Err("binding read unavailable".into())
             }
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
             "state::set" => {
@@ -2362,6 +2370,16 @@ mod child_reports {
         park(&stack, "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         stack.data.lock().unwrap().fail_lists = 1;
+        crate::child_report::settle(&stack.deps, "p", "c", ending("c", "completed", "42")).await;
+        assert_eq!(fires(&stack, "p").len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_report_read_that_fails_once_at_delivery_still_delivers() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        stack.data.lock().unwrap().fail_binding_gets = 1;
         crate::child_report::settle(&stack.deps, "p", "c", ending("c", "completed", "42")).await;
         assert_eq!(fires(&stack, "p").len(), 1);
     }

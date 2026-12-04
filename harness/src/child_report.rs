@@ -231,19 +231,22 @@ pub(crate) async fn settle(deps: &Deps, parent: &str, child: &str, ending: Endin
         )
         .await
         {
-            Ok(r) if !r.delivered => {
+            Ok(r) if r.delivered => return,
+            // `handle` reports a store error as a non-delivery: that one is transient.
+            Ok(r) if r.gate.as_deref() != Some("store") => {
                 tracing::info!(binding = %first.id, gate = ?r.gate, note = ?r.note, "child report not delivered");
                 return;
             }
-            Ok(_) => return,
-            Err(error) => {
-                tracing::warn!(binding = %first.id, %error, "child report delivery failed");
-                // Retry only before the claim: `handle` retires a claimed report whatever its dispatch did.
-                if !matches!(deps.bindings().await.get(&first.id).await, Ok(Some(b)) if b.fires == 0)
-                {
-                    return;
-                }
+            Ok(r) => {
+                tracing::warn!(binding = %first.id, note = ?r.note, "child report delivery hit a store error")
             }
+            Err(error) => {
+                tracing::warn!(binding = %first.id, %error, "child report delivery failed")
+            }
+        }
+        // Retry only before the claim: `handle` retires a claimed report whatever its dispatch did.
+        if !matches!(deps.bindings().await.get(&first.id).await, Ok(Some(b)) if b.fires == 0) {
+            return;
         }
     }
 }
