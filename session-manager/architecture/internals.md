@@ -185,8 +185,12 @@ Record per line, discriminated by `type`:
   update, so a file grows far past its live state (see pruning below).
 - **Pruning on load.** When a replay finds a file of at least 1 MiB that is
   more than twice its live size, the file is rewritten with only its live
-  records (`persist_snapshot`, tmp + rename), under the cache lock and
-  before the session is cached, so no write can land in between. Not to be
+  records. The pruned copy is written and flushed off the cache lock,
+  under a name of its own; under the lock, the store checks again that the
+  session is not cached and was not evicted since the replay (so no write
+  landed in between) and only then renames the copy in place. A load that
+  loses that check removes its copy. Leftover `*.jsonl.*.tmp` files from a
+  crash are removed when the store opens. Not to be
   confused with the harness's history compaction (an LLM summary record):
   pruning drops only superseded revisions and never changes what a session
   holds. It is skipped unless the rewrite is lossless: no line was skipped,
@@ -195,7 +199,10 @@ Record per line, discriminated by `type`:
 - **Deletes rewrite or remove.** `delete_entries` / `delete_active_leaf` /
   `delete_meta` (the service calls all three when deleting a session) rewrite
   the file from the live snapshot via tmp-file + rename; when the session
-  state becomes empty the file is removed.
+  state becomes empty the file is removed. Every rewrite flushes the tmp file
+  (`sync_all`, `F_FULLFSYNC` on macOS) before the rename and the directory
+  after it (Unix), so a power loss leaves either the old or the new file
+  whole.
 - **Lazy write-through cache, bounded.** `Mutex<Cache>`: a session's file is
   replayed on first access (read one line at a time, never whole), then kept
   in sync by writes. Past `CACHE_BUDGET_BYTES` (256 MiB of live JSONL: the
