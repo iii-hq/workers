@@ -2186,6 +2186,17 @@ mod child_reports {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cancelled_child_whose_parent_cannot_be_read_leaves_the_report_to_expire() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        stack.data.lock().unwrap().fail_turn_gets.insert("p".into());
+        crate::child_report::settle(&stack.deps, "p", "c", ending("c", "cancelled", "")).await;
+        // Its expiry still wakes or closes the parent; a silent retirement would strand it.
+        assert!(stored_binding(&stack, "cr_t_call-1").await.is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_cancelled_child_leaves_a_parent_with_other_wakes_parked() {
         let stack = Stack::new().await;
         park(&stack, "p").await;

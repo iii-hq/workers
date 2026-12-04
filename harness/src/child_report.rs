@@ -282,12 +282,15 @@ async fn retire(deps: &Deps, reports: &[Binding]) -> bool {
 /// Retire under the parent's lock, so the parent's own finalize either ran first (parked:
 /// end its exchange here) or runs after (it finds no wake and ends terminal).
 async fn retire_quietly(deps: &Deps, parent: &str, reports: &[Binding]) {
-    let timeout = deps.cfg().await.session_timeout_ms;
     let guard = deps.locks.guard(parent).await;
-    let Ok(Some(record)) = crate::state::get_turn_unhydrated(&deps.iii, parent, timeout).await
-    else {
-        retire(deps, reports).await;
-        return;
+    let record = match read_turn(deps, parent).await {
+        Ok(Some(record)) => record,
+        Ok(None) => {
+            retire(deps, reports).await;
+            return;
+        }
+        // Left armed: its expiry wakes or closes the parent; retired, nothing would.
+        Err(_) => return,
     };
     if !retire(deps, reports).await {
         return;
@@ -352,13 +355,27 @@ pub(crate) async fn close_parked(deps: &Deps, session_id: &str, dropped: &[Bindi
     if dropped.is_empty() {
         return;
     }
-    let timeout = deps.cfg().await.session_timeout_ms;
     let guard = deps.locks.guard(session_id).await;
-    if let Ok(Some(record)) =
-        crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await
-    {
-        close_if_parked(deps, session_id, &record, dropped, guard).await;
+    match read_turn(deps, session_id).await {
+        Ok(Some(record)) => close_if_parked(deps, session_id, &record, dropped, guard).await,
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(session_id, %error, "could not read a stopped session to end its exchange")
+        }
     }
+}
+
+/// A session's turn, read again after a transient failure: a lost read strands a parked parent.
+async fn read_turn(deps: &Deps, session_id: &str) -> Result<Option<TurnRecord>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let mut record = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await;
+    for delay in [1, 2] {
+        let Err(error) = &record else { break };
+        tracing::warn!(session_id, %error, "turn read failed; retrying");
+        tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+        record = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await;
+    }
+    record
 }
 
 /// A deleted child sends no completion when it was parked: release whoever waits on it.
