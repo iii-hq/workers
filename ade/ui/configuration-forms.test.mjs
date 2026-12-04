@@ -205,7 +205,23 @@ test('acp-client states the checks an agent entry must pass', async () => {
   const field = (path) => agents.fields.find((f) => f.path.join('.') === path)
   assert.match(field('name').description, /At most 48 characters/)
   assert.match(field('cwd').description, /`~` is not expanded/)
-  for (const timeout of spec.sections[1].fields) assert.equal(timeout.max, 604800, timeout.path.join('.'))
+  for (const timeout of spec.sections[1].fields.filter((f) => f.kind === 'number')) {
+    assert.equal(timeout.max, 604800, timeout.path.join('.'))
+  }
+})
+
+test('acp-client has a switch, on by default, for the iii command line note', async () => {
+  const manifest = await loadManifest()
+  const spec = manifest.workerConfigurationSpecs.get('acp-client')
+  const iiiCli = spec.sections[1].fields.find((f) => f.path.join('.') === 'iii_cli')
+  assert.equal(iiiCli.kind, 'switch')
+  assert.equal(iiiCli.label, 'Tell agents about the iii command line tool')
+  assert.equal(
+    iiiCli.description,
+    'On: each agent is told once per session how to call iii functions with `iii call`, and its shell points at this engine. Off: agents get no note and no engine address.',
+  )
+  assert.equal(iiiCli.defaultValue, true)
+  assert.ok(spec.expectedFields.includes('iii_cli'))
 })
 
 test('the ide configuration entry (ui_form "ide") renders the shell spec', async () => {

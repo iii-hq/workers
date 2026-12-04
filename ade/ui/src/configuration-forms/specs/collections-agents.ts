@@ -88,6 +88,12 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
               placeholder: '900',
             },
           ),
+          toggle(
+            'iii_cli',
+            'Tell agents about the iii command line tool',
+            'On: each agent is told once per session how to call iii functions with `iii call`, and its shell points at this engine. Off: agents get no note and no engine address.',
+            { defaultValue: true },
+          ),
         ],
       },
     ],
@@ -101,6 +107,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'agents.*.disabled',
       'idle_timeout_s',
       'turn_idle_timeout_s',
+      'iii_cli',
     ],
   },
   {
