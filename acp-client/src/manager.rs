@@ -220,7 +220,7 @@ impl Manager {
             .settings
             .agents
             .values()
-            .map(|e| row(e, inner.caches.get(&e.key)))
+            .map(|e| row(e, inner.caches.get(&e.key), self.runs.live_sessions(&e.key)))
             .collect();
         AgentsList {
             agents,
@@ -233,7 +233,7 @@ impl Manager {
         self.snapshot(key)?;
         self.run_probe(key).await;
         let (entry, cache) = self.snapshot(key)?;
-        Ok(row(&entry, cache.as_ref()))
+        Ok(row(&entry, cache.as_ref(), self.runs.live_sessions(key)))
     }
 
     /// The enabled entry of `key`.
@@ -288,7 +288,7 @@ impl Manager {
     }
 }
 
-fn row(entry: &AgentEntry, cache: Option<&AgentCache>) -> AgentRow {
+fn row(entry: &AgentEntry, cache: Option<&AgentCache>, live_sessions: usize) -> AgentRow {
     let (state, detail) = if entry.disabled {
         ("disabled".to_string(), None)
     } else {
@@ -305,6 +305,6 @@ fn row(entry: &AgentEntry, cache: Option<&AgentCache>) -> AgentRow {
         detail,
         agent_name: info.map(|i| i.title.clone().unwrap_or_else(|| i.name.clone())),
         agent_version: info.and_then(|i| i.version.clone()),
-        live_sessions: 0,
+        live_sessions,
     }
 }

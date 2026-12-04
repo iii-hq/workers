@@ -32,6 +32,8 @@ pub const RESUME_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a cancelled prompt has to answer before its process is stopped.
 pub const CANCEL_GRACE: Duration = Duration::from_secs(10);
 pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
+/// `session/close` at the idle stop; the process is stopped either way.
+pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One iii session's ACP side, keyed by the session id.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -118,17 +120,38 @@ pub struct Runs {
 }
 
 impl Runs {
-    fn conversation(&self, session_id: &str) -> Arc<Conversation> {
+    fn conversation(&self, session_id: &str, key: &str) -> Arc<Conversation> {
         lock(&self.conversations)
             .entry(session_id.to_string())
-            .or_default()
+            .or_insert_with(|| {
+                Arc::new(Conversation {
+                    key: key.to_string(),
+                    live: Mutex::default(),
+                    turn: Mutex::default(),
+                })
+            })
             .clone()
+    }
+
+    /// The conversations of `key` with a process up or a turn running.
+    pub(crate) fn live_sessions(&self, key: &str) -> usize {
+        lock(&self.conversations)
+            .values()
+            .filter(|c| c.key == key)
+            .filter(|c| {
+                lock(&c.live).is_some()
+                    || lock(&c.turn)
+                        .as_ref()
+                        .is_some_and(|h| h.phase == Phase::Running)
+            })
+            .count()
     }
 }
 
 /// Neither lock is ever held across an await.
-#[derive(Default)]
 pub(crate) struct Conversation {
+    /// The agent's key: a session's harness never changes.
+    key: String,
     pub(crate) live: Mutex<Option<Live>>,
     pub(crate) turn: Mutex<Option<TurnHandle>>,
 }
@@ -140,6 +163,11 @@ pub(crate) struct Live {
     pub(crate) acp_session_id: String,
     /// What the agent last told about this session's options.
     pub(crate) values: AgentCache,
+    /// Of the entry the process was started with.
+    pub(crate) fingerprint: String,
+    pub(crate) cwd: String,
+    /// The idle stop, armed while no turn holds the process.
+    pub(crate) idle: Option<JoinHandle<()>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -186,7 +214,7 @@ impl Manager {
             ));
         }
         let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
-        let conv = self.runs.conversation(&session_id);
+        let conv = self.runs.conversation(&session_id, key);
         let (events, events_rx) = mpsc::unbounded_channel();
         // The task waits for its row, so the slot is claimed before the
         // first await and a second call cannot slip in.
