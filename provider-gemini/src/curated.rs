@@ -8,7 +8,8 @@
 //! changes.
 use crate::PROVIDER_ID;
 use crate::reasoning::{longest_row, supported_levels, wire_level};
-use llm_router::types::model::{Model, Pricing, ReasoningEffort, ThinkingLevel};
+use llm_router::chat::speed::{FAST, scaled_card};
+use llm_router::types::model::{Model, Pricing, ReasoningEffort, SpeedTier, ThinkingLevel};
 
 /// Context window and max output for ids the live list does not describe.
 const UNKNOWN_CONTEXT_WINDOW: u64 = 1_048_576;
@@ -35,6 +36,46 @@ const PRICES: &[(&str, (f64, f64, f64))] = &[
     ("gemini-3.1-pro-preview", (2.00, 0.20, 12.00)),
     ("gemini-3-flash-preview", (0.50, 0.05, 3.00)),
 ];
+
+/// Priority inference (`service_tier: "priority"`, preview, Tier 2/3 paid
+/// projects) per the GenerateContent docs' model list; a row matches its id
+/// and any id that continues it with `-`. Billed 75-100% above standard per
+/// model, so the fast card is the standard card doubled: an upper bound that
+/// never under-reports a bill or a budget.
+const PRIORITY_MODELS: &[(&str, ())] = &[
+    ("gemini-4-carbon", ()),
+    ("gemini-4-argon", ()),
+    ("gemini-4-neon", ()),
+    ("gemini-4-hydrogen", ()),
+    ("gemini-3.8-flash", ()),
+    ("gemini-3.6-flash", ()),
+    ("gemini-3.5-flash-lite", ()),
+    ("gemini-3.1-flash-lite", ()),
+    ("gemini-3.1-pro-preview", ()),
+    ("gemini-3-flash-preview", ()),
+    ("gemini-3-pro-image", ()),
+    ("gemini-2.5-flash-image", ()),
+    ("gemini-2.5-flash-lite", ()),
+];
+
+/// Whether `service_tier: "priority"` may be sent for this model.
+pub fn supports_priority(id: &str) -> bool {
+    longest_row(PRIORITY_MODELS, canonical(id)).is_some()
+}
+
+/// The speed tiers a model advertises in the catalog.
+pub fn speed_tiers(id: &str) -> Option<Vec<SpeedTier>> {
+    supports_priority(id).then(|| {
+        vec![SpeedTier {
+            speed: FAST.into(),
+            description: Some(
+                "Priority inference: faster, more reliable responses at up to 2x the token price (Tier 2/3 projects)"
+                    .into(),
+            ),
+            pricing: pricing(id).map(|card| scaled_card(&card, 2.0)),
+        }]
+    })
+}
 
 /// Auto-routed ids → the model that answers and bills. Pricing only.
 fn canonical(id: &str) -> &str {
@@ -84,6 +125,7 @@ pub fn enrich(id: &str) -> Model {
         supports_structured_output: Some(true),
         thinking_budgets: None,
         pricing: pricing(id),
+        speeds: speed_tiers(id),
         speech: None,
     }
 }
@@ -94,6 +136,34 @@ mod tests {
 
     fn price(id: &str) -> Option<(f64, f64, f64)> {
         pricing(id).map(|p| (p.input.unwrap(), p.cache_read.unwrap(), p.output.unwrap()))
+    }
+
+    #[test]
+    fn priority_follows_the_docs_model_list() {
+        for id in [
+            "gemini-4-hydrogen",
+            "gemini-3.8-flash",
+            "gemini-3.5-flash",
+            "gemini-3.1-pro-preview-customtools",
+            "gemini-2.5-flash-lite",
+        ] {
+            assert!(supports_priority(id), "{id}");
+            assert_eq!(enrich(id).speeds.unwrap()[0].speed, "fast", "{id}");
+        }
+        for id in [
+            "gemini-2.5-pro",
+            "gemini-2.5-flash",
+            "gemma-4",
+            "gemini-4-carbonate",
+        ] {
+            assert!(!supports_priority(id), "{id}");
+            assert!(enrich(id).speeds.is_none(), "{id}");
+        }
+        let fast = speed_tiers("gemini-4-hydrogen").unwrap()[0]
+            .pricing
+            .clone()
+            .unwrap();
+        assert_eq!((fast.input, fast.output), (Some(3.0), Some(15.0)));
     }
 
     #[test]

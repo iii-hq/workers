@@ -382,13 +382,18 @@ Reasoning is sticky the same way: a send that names neither
 `thinking_level` nor `provider_options` keeps the prior turn's pair, so an
 omitted field never silently resets the effort (which would also bust the
 provider's messages cache). Naming either field replaces the pair —
-`provider_options: {}` resets to the provider default.
+`provider_options: {}` resets to the provider default. The provider's
+`speed` (fast mode, see llm-router § Speed) rides in the same
+`provider_options` slice, so it is sticky with the effort: a send that names
+neither field keeps the prior turn's speed, and naming either replaces it.
 
 `options.reasoning: "lowest"` asks the harness to choose the effort instead:
 the first entry other than `none` in the model's `reasoning_efforts`, else
 `minimal` for a model that only reports `supports_thinking`, else no effort
-(the provider decides). It cannot be combined with `thinking_level` or
-`provider_options`, fails the send when the router has no catalog row for
+(the provider decides). It cannot be combined with `thinking_level` or a
+`provider_options` reasoning key (`reasoning_effort`, `thinking`); other
+provider knobs, such as `speed`, ride along and survive the resolution. It
+fails the send when the router has no catalog row for
 the model, and the send response reports the choice as `reasoning`
 (`thinking_level` and the native `reasoning_effort`). Later sends inherit it
 like any explicit effort, and it beats an agent profile's `reasoning_effort`.

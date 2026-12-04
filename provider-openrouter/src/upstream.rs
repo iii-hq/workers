@@ -6,6 +6,7 @@ use crate::budget::{Shrink, shrink_from_error};
 use crate::errors::classify;
 use crate::sse::{PartialState, build_final, build_partial, handle_chunk, synthetic_error_event};
 use futures::StreamExt;
+use llm_router::chat::speed::{FAST, FastRequest, fallback_warning, refused_fast};
 use llm_router::provider_scaffold::sse_transport::{
     CloseFraming, StreamEnd, TailFlush, append_utf8_chunk, classify_stream_end, drain_sse_blocks,
     error_chain, flush_tail, truncated_stream_error,
@@ -21,6 +22,8 @@ pub struct UpstreamArgs {
     pub headers: Vec<(&'static str, String)>,
     /// Report-and-continue notices for the final message (spec § stream contract).
     pub warnings: Vec<String>,
+    /// Set when the body asks for a priority endpoint.
+    pub fast: Option<FastRequest>,
 }
 
 pub fn spawn_upstream(
@@ -89,6 +92,21 @@ async fn run_upstream(
             break resp;
         }
         let text = resp.text().await.unwrap_or_default();
+        // A rejected priority tier (a workspace policy 403, a 400 about the
+        // tier) runs once more without it.
+        if args.body.get("service_tier").is_some()
+            && let Some(reason) =
+                refused_fast(status.as_u16(), &text).filter(|_| status.as_u16() != 429)
+        {
+            tracing::warn!(model = %args.model, %status, "openrouter refused the priority tier; retrying at standard");
+            if let Some(object) = args.body.as_object_mut() {
+                object.remove("service_tier");
+            }
+            args.warnings
+                .push(fallback_warning(FAST, &args.model, reason));
+            args.fast = None;
+            continue;
+        }
         // A budget rejection (credits cannot cover the max_tokens
         // reservation, or prompt + max_tokens overflows the window) names
         // the budget that fits: retry with it instead of failing the turn.
@@ -124,7 +142,8 @@ async fn run_upstream(
         return;
     };
 
-    let mut state = PartialState::new(args.warnings);
+    let fast = args.fast.take();
+    let mut state = PartialState::new(args.warnings).with_fast(fast);
     if tx
         .send(AssistantMessageEvent::Start {
             partial: build_partial(&state, &args.model),
@@ -234,6 +253,7 @@ mod tests {
             body: serde_json::json!({ "stream": true }),
             headers: vec![("authorization", "Bearer sk-test".into())],
             warnings: vec![],
+            fast: None,
         }
     }
 

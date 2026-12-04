@@ -32,6 +32,25 @@ pub struct ReasoningEffort {
     pub description: Option<String>,
 }
 
+/// A faster inference route a model offers beyond its standard one (e.g.
+/// Anthropic's `speed: "fast"`, OpenAI's priority processing). A caller asks
+/// for it with `provider_options.<provider>.speed = <speed>`; the provider maps
+/// that neutral value onto its own wire field, so clients never carry
+/// provider-specific knobs. A model without tiers runs at standard speed only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SpeedTier {
+    /// The value a caller sends as `speed` (`fast`). Strings, like efforts,
+    /// so a provider can add a tier without a router-wide enum release.
+    pub speed: String,
+    /// What the tier trades, in the provider's words, shown beside the choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Per-MTok card billed when a request runs at this speed; `None` when
+    /// the provider does not know (cost then falls back to the model card).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<Pricing>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Pricing {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -117,12 +136,23 @@ pub struct Model {
     pub thinking_budgets: Option<BTreeMap<ThinkingLevel, u64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pricing: Option<Pricing>,
+    /// Faster inference routes beyond standard; `None`/empty = standard only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speeds: Option<Vec<SpeedTier>>,
     /// Set on speech models only; see [`SpeechModel`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speech: Option<SpeechModel>,
 }
 
 impl Model {
+    /// The tier this model advertises for `speed`, if any.
+    pub fn speed_tier(&self, speed: &str) -> Option<&SpeedTier> {
+        self.speeds
+            .iter()
+            .flatten()
+            .find(|tier| tier.speed == speed)
+    }
+
     /// `None` for chat models.
     pub fn speech_modality(&self) -> Option<SpeechModality> {
         self.speech.as_ref().map(|s| s.modality)

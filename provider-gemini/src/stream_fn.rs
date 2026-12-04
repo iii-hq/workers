@@ -4,7 +4,7 @@
 use crate::config::{config_from_resolve, upstream_timeout};
 use crate::errors::classify_bus_error;
 use crate::reasoning::thinking_level_for;
-use crate::request::{BodyArgs, build_body, build_headers};
+use crate::request::{BodyArgs, PRIORITY_TIER, build_body, build_headers};
 use crate::sse::synthetic_error_event;
 use crate::upstream::{HEARTBEAT, UpstreamArgs, spawn_upstream};
 use crate::{router_client, state};
@@ -13,6 +13,7 @@ use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
+use llm_router::chat::speed::{FAST, FastRequest, SpeedDecision, StandardFallback, decide_speed};
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
 use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, send_event};
@@ -143,6 +144,26 @@ async fn run_stream_call(
         &mut warnings,
     );
 
+    // Priority inference: only on the models the docs list (the catalog row
+    // decides when there is one).
+    let fast = match decide_speed(
+        input.provider_options.as_ref(),
+        &model,
+        model_meta.as_ref(),
+        |speed| speed == FAST && crate::curated::supports_priority(&model),
+    ) {
+        SpeedDecision::Standard => None,
+        SpeedDecision::Route(speed) => Some(FastRequest::new(
+            model_meta
+                .as_ref()
+                .and_then(|m| m.speed_tier(&speed))
+                .and_then(|tier| tier.pricing.clone()),
+        )),
+        SpeedDecision::Unsupported { warning } => {
+            warnings.push(warning);
+            None
+        }
+    };
     let body = match build_body(
         &BodyArgs {
             model: cfg.model.clone(),
@@ -155,6 +176,7 @@ async fn run_stream_call(
             // flowing while the model thinks (no keepalives are sent).
             thinking_summaries: thinks,
             response_format: input.response_format,
+            service_tier: fast.as_ref().map(|_| PRIORITY_TIER),
         },
         &mut warnings,
     ) {
@@ -168,6 +190,9 @@ async fn run_stream_call(
         }
     };
     let headers = build_headers(&cfg);
+    let standard_fallback = fast
+        .as_ref()
+        .and_then(|_| StandardFallback::without(&body, "service_tier", FAST));
 
     // Aborted while we were setting up — never start the upstream request.
     if abort_reg.is_some_and(|g| g.is_fired()) {
@@ -181,6 +206,8 @@ async fn run_stream_call(
             body,
             headers,
             warnings,
+            fast,
+            standard_fallback,
             first_token_timeout: upstream_timeout(),
             heartbeat: HEARTBEAT,
         },

@@ -98,6 +98,7 @@ fn enrich(id: &str, model_context_length: Option<u64>, props: &Props) -> Model {
         thinking_budgets: None,
         pricing: None, // self-hosted
         speech: None,
+        speeds: None,
     }
 }
 

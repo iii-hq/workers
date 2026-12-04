@@ -12,6 +12,7 @@ use crate::sse::{
 };
 use futures::StreamExt;
 use futures::future::BoxFuture;
+use llm_router::chat::speed::{StandardFallback, fallback_warning, refused_fast};
 use llm_router::provider_scaffold::sse_transport::{
     CloseFraming, StreamEnd, TailFlush, append_utf8_chunk, classify_stream_end, drain_sse_blocks,
     error_chain, tail_frame_is_partial, truncated_stream_error,
@@ -27,6 +28,10 @@ pub struct UpstreamArgs {
     pub headers: Vec<(&'static str, String)>,
     /// Report-and-continue notices for the final message (spec § stream contract).
     pub warnings: Vec<String>,
+    /// For a fast-mode request: the same body without `speed`, sent once if
+    /// the upstream refuses fast mode (its own rate limit, or a plan without
+    /// extra usage) so the turn still runs, at standard speed.
+    pub standard_fallback: Option<StandardFallback>,
     /// A token from an account source: one more request after a 401 (D140).
     /// None keeps a single attempt (the vault / `~/.claude` path).
     pub reauth: Option<Reauth>,
@@ -119,6 +124,7 @@ async fn run_upstream(
     mut args: UpstreamArgs,
     tx: mpsc::Sender<AssistantMessageEvent>,
 ) {
+    let started = std::time::Instant::now();
     let fetch_failed = |e: reqwest::Error, model: &str| {
         synthetic_error_event(
             &format!("claude-code fetch failed: {}", error_chain(&e)),
@@ -159,40 +165,92 @@ async fn run_upstream(
         }
     }
 
-    let status = resp.status();
-    if !status.is_success() {
+    // A refused fast request runs once more at standard speed. Reading the
+    // body consumes the response, so a refusal is held as (status, usage-limit
+    // details from the headers, body) for the error frame below.
+    let read_failure = |resp: reqwest::Response| async move {
+        let status = resp.status();
         // Headers first: reading the body consumes the response.
         let details = usage_limit_details(status.as_u16(), resp.headers());
         let text = resp.text().await.unwrap_or_default();
-        // A usage limit stays `rate_limited` on the wire (D147), whatever
-        // the body's error type says.
-        let kind = if details.is_some() {
-            ErrorKind::RateLimited
-        } else {
-            classify(Some(status.as_u16()), &text)
-        };
-        // Only a 401 means the token itself was turned down; a new sign-in
-        // does not fix a 403.
-        let msg = if status.as_u16() == 401 {
-            refused(&rejected, &text)
-        } else if details.is_some() {
-            refused(USAGE_LIMIT_REACHED, &text)
-        } else if kind == ErrorKind::AuthExpired {
-            refused(REQUEST_REFUSED, &text)
-        } else if text.is_empty() {
-            format!("claude-code http {status}")
-        } else {
-            text
-        };
-        let mut event = synthetic_error_event(&msg, &args.model, kind);
-        if let AssistantMessageEvent::Error { error } = &mut event {
-            error.error_details = details;
+        (status, details, text)
+    };
+    let mut fell_back_to_standard = false;
+    let settled = if resp.status().is_success() {
+        Ok(resp)
+    } else {
+        let failure = read_failure(resp).await;
+        let (status, details, text) = &failure;
+        // A plan usage limit is not about the speed: standard would hit it too.
+        let reason = refused_fast(status.as_u16(), text).filter(|_| details.is_none());
+        match (args.standard_fallback.take(), reason) {
+            (Some(fallback), Some(reason)) => {
+                tracing::warn!(
+                    model = %args.model,
+                    %status,
+                    upstream = %reason_text(text),
+                    "claude-code refused fast mode; retrying at standard speed"
+                );
+                args.warnings
+                    .push(fallback_warning(&fallback.speed, &args.model, reason));
+                fell_back_to_standard = true;
+                let headers = crate::request::without_fast_mode_beta(&args.headers);
+                match send(&client, &args.api_url, &headers, &fallback.body).await {
+                    Ok(r) if r.status().is_success() => Ok(r),
+                    Ok(r) => Err(read_failure(r).await),
+                    Err(e) => {
+                        let _ = tx.send(fetch_failed(e, &args.model)).await;
+                        return;
+                    }
+                }
+            }
+            _ => Err(failure),
         }
-        let _ = tx.send(event).await;
-        return;
-    }
+    };
+    let resp = match settled {
+        Ok(resp) => resp,
+        Err((status, details, text)) => {
+            // A usage limit stays `rate_limited` on the wire (D147), whatever
+            // the body's error type says.
+            let kind = if details.is_some() {
+                ErrorKind::RateLimited
+            } else {
+                classify(Some(status.as_u16()), &text)
+            };
+            // Only a 401 means the token itself was turned down; a new sign-in
+            // does not fix a 403.
+            let msg = if status.as_u16() == 401 {
+                refused(&rejected, &text)
+            } else if details.is_some() {
+                refused(USAGE_LIMIT_REACHED, &text)
+            } else if kind == ErrorKind::AuthExpired {
+                refused(REQUEST_REFUSED, &text)
+            } else if text.is_empty() {
+                format!("claude-code http {status}")
+            } else {
+                text
+            };
+            let mut event = synthetic_error_event(&msg, &args.model, kind);
+            if let AssistantMessageEvent::Error { error } = &mut event {
+                error.error_details = details;
+            }
+            let _ = tx.send(event).await;
+            return;
+        }
+    };
 
     let mut state = PartialState::new(args.warnings);
+    // What the body that actually ran asked for (a refused fast request
+    // retried at standard has no `speed`).
+    state.requested_speed = if fell_back_to_standard {
+        None
+    } else {
+        args.body
+            .get("speed")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let mut timing = StreamTiming::new(started);
     if tx
         .send(AssistantMessageEvent::Start {
             partial: build_partial(&state, &args.model),
@@ -222,7 +280,10 @@ async fn run_upstream(
             }
         };
         append_utf8_chunk(&mut byte_buf, &mut text, &chunk);
-        if drain_blocks(&mut text, &mut state, &args.model, &tx).await {
+        let terminal = drain_blocks(&mut text, &mut state, &args.model, &tx).await;
+        timing.observe(&state);
+        if terminal {
+            timing.log(&state, &args.model);
             return;
         }
     }
@@ -241,6 +302,8 @@ async fn run_upstream(
     } else {
         let remainder = std::mem::take(&mut text);
         if drain_blocks(&mut (remainder + "\n\n"), &mut state, &args.model, &tx).await {
+            timing.observe(&state);
+            timing.log(&state, &args.model);
             return;
         }
         TailFlush::Clean
@@ -255,7 +318,79 @@ async fn run_upstream(
             truncated_stream_error(build_partial(&state, &args.model), PROVIDER_ID, truncation)
         }
     };
+    timing.log(&state, &args.model);
     let _ = tx.send(event).await;
+}
+
+/// Stream timing for the debug log (`RUST_LOG=provider_claude_code=debug`):
+/// time to the first output block and to visible text, and generation speed
+/// over the stream, beside the speed asked for and the one Anthropic served.
+/// The numbers behind a Standard vs Fast comparison.
+struct StreamTiming {
+    started: std::time::Instant,
+    first_output: Option<std::time::Duration>,
+    first_text: Option<std::time::Duration>,
+}
+
+impl StreamTiming {
+    fn new(started: std::time::Instant) -> Self {
+        StreamTiming {
+            started,
+            first_output: None,
+            first_text: None,
+        }
+    }
+
+    fn observe(&mut self, state: &PartialState) {
+        if self.first_output.is_none() && state.output_started() {
+            self.first_output = Some(self.started.elapsed());
+        }
+        if self.first_text.is_none() && state.text_started() {
+            self.first_text = Some(self.started.elapsed());
+        }
+    }
+
+    fn log(&self, state: &PartialState, model: &str) {
+        let total = self.started.elapsed();
+        let output_tokens = state.usage().output.unwrap_or(0);
+        let generating = self
+            .first_output
+            .map(|first| total.saturating_sub(first))
+            .unwrap_or(total);
+        // A reply that lands in one burst has no measurable generation window;
+        // a rate over a few milliseconds would be noise, so it reads "-".
+        let tokens_per_s = if generating >= std::time::Duration::from_millis(250) {
+            format!("{:.1}", output_tokens as f64 / generating.as_secs_f64())
+        } else {
+            "-".to_string()
+        };
+        tracing::debug!(
+            model = %model,
+            requested_speed = %state.requested_speed.as_deref().unwrap_or("standard"),
+            served_speed = %state.served_speed.as_deref().unwrap_or("-"),
+            first_output_ms = self.first_output.map_or(0, |d| d.as_millis()),
+            first_text_ms = self.first_text.map_or(0, |d| d.as_millis()),
+            total_ms = total.as_millis(),
+            output_tokens,
+            tokens_per_s = %tokens_per_s,
+            "claude-code stream timing"
+        );
+    }
+}
+
+/// The upstream's own words for a refused fast request, for the log line:
+/// the error message when the body is the usual JSON envelope, else the
+/// first 300 characters.
+fn reason_text(body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/error/message")
+                .or_else(|| v.get("detail"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| body.chars().take(300).collect())
 }
 
 #[cfg(test)]
@@ -286,8 +421,118 @@ mod tests {
             body: serde_json::json!({ "stream": true }),
             headers: vec![("x-api-key", "sk-test".into())],
             warnings: vec![],
+            standard_fallback: None,
             reauth: None,
         }
+    }
+
+    /// Sequential HTTP stub: answers one connection per response, in order,
+    /// recording each request body.
+    async fn stub_seq(
+        responses: Vec<&'static str>,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = bodies.clone();
+        tokio::spawn(async move {
+            for response in responses {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 65536];
+                loop {
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    if let Some(head_end) = text.find("\r\n\r\n") {
+                        let len = text[..head_end]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if raw.len() >= head_end + 4 + len || n == 0 {
+                            let body = &text[head_end + 4..];
+                            seen.lock()
+                                .unwrap()
+                                .push(serde_json::from_str(body).unwrap_or(Value::Null));
+                            break;
+                        }
+                    } else if n == 0 {
+                        break;
+                    }
+                }
+                let _ = sock.write_all(response.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        (format!("http://{addr}/v1/messages"), bodies)
+    }
+
+    fn fast_args(api_url: String) -> UpstreamArgs {
+        let body = serde_json::json!({ "stream": true, "speed": "fast" });
+        UpstreamArgs {
+            standard_fallback: StandardFallback::without(&body, "speed", "fast"),
+            body,
+            ..args(api_url)
+        }
+    }
+
+    const FAST_REFUSED: &str = "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Fast mode requires extra usage to be enabled\"}}";
+    const OVERLOADED: &str = "HTTP/1.1 529 Overloaded\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}";
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_fast_request_retries_once_at_standard_speed() {
+        let (url, bodies) = stub_seq(vec![FAST_REFUSED, HAPPY]).await;
+        let events = drain(spawn_upstream(reqwest::Client::new(), fast_args(url))).await;
+        let Some(AssistantMessageEvent::Done { message }) = events.last() else {
+            panic!("want done, got {events:?}");
+        };
+        let warnings = message.warnings.clone().unwrap_or_default();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("retried at standard speed")),
+            "{warnings:?}"
+        );
+        let bodies = bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0]["speed"], "fast");
+        assert!(bodies[1].get("speed").is_none());
+    }
+
+    const USAGE_LIMITED: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nanthropic-ratelimit-unified-status: rejected\r\nanthropic-ratelimit-unified-representative-claim: seven_day\r\nanthropic-ratelimit-unified-reset: 1800000000\r\nconnection: close\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"usage limit\"}}";
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plan_usage_limit_on_a_fast_request_is_not_retried() {
+        let (url, bodies) = stub_seq(vec![USAGE_LIMITED, HAPPY]).await;
+        let events = drain(spawn_upstream(reqwest::Client::new(), fast_args(url))).await;
+        let [AssistantMessageEvent::Error { error }] = events.as_slice() else {
+            panic!("want one error, got {events:?}");
+        };
+        assert!(error.error_details.is_some(), "usage-limit details survive");
+        assert_eq!(bodies.lock().unwrap().len(), 1, "no standard retry");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unrelated_error_on_a_fast_request_surfaces_unchanged() {
+        let (url, bodies) = stub_seq(vec![OVERLOADED, HAPPY]).await;
+        let events = drain(spawn_upstream(reqwest::Client::new(), fast_args(url))).await;
+        let [AssistantMessageEvent::Error { error }] = events.as_slice() else {
+            panic!("want one error, got {events:?}");
+        };
+        assert!(
+            error
+                .error_message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Overloaded")
+        );
+        assert_eq!(bodies.lock().unwrap().len(), 1);
     }
 
     const UNAUTHORIZED: &str = "HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"message\":\"token revoked\"}}";

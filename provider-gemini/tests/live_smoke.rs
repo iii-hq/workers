@@ -114,6 +114,7 @@ async fn turn(messages: Vec<AgentMessage>, tools: Vec<AgentFunction>) -> Assista
             thinking_level: Some("low"),
             thinking_summaries: true,
             response_format: None,
+            service_tier: None,
         },
         &mut warnings,
     )
@@ -126,6 +127,8 @@ async fn turn(messages: Vec<AgentMessage>, tools: Vec<AgentFunction>) -> Assista
             body,
             headers: build_headers(&cfg),
             warnings,
+            fast: None,
+            standard_fallback: None,
             first_token_timeout: Duration::from_secs(120),
             heartbeat: HEARTBEAT,
         },

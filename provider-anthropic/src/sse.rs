@@ -59,6 +59,8 @@ pub struct PartialState {
     /// Part of `usage.cache_write` written with the 1-hour TTL; priced
     /// separately because it bills at 2x input (curated.rs).
     cache_write_1h: u64,
+    /// The response reported `usage.speed: "fast"`: bill on the fast card.
+    fast: bool,
     stop_reason: StopReason,
     native_stop_reason: Option<String>,
     error_message: Option<String>,
@@ -83,6 +85,7 @@ impl PartialState {
             block_slots: Vec::new(),
             usage: Usage::default(),
             cache_write_1h: 0,
+            fast: false,
             stop_reason: StopReason::End,
             native_stop_reason: None,
             error_message: None,
@@ -266,8 +269,11 @@ fn fold_usage(raw: &Value, state: &mut PartialState, model: &str) {
     {
         state.cache_write_1h = v;
     }
+    if let Some(speed) = raw.get("speed").and_then(Value::as_str) {
+        state.fast = speed == "fast";
+    }
     state.usage.cost_usd =
-        crate::curated::provider_cost_usd(model, &state.usage, state.cache_write_1h);
+        crate::curated::provider_cost_usd(model, &state.usage, state.cache_write_1h, state.fast);
 }
 
 /// Build a terminal error frame outside the SSE flow (fetch/HTTP failures).
@@ -827,6 +833,26 @@ mod tests {
         assert_eq!(build_partial(&state, "claude-opus-5-5").usage, Some(last));
         // Without 1h writes (or a price) the router prices the usage as before.
         let (_, events) = run(&[start]);
+        assert!(
+            matches!(&events[0], AssistantMessageEvent::Usage { usage } if usage.cost_usd.is_none())
+        );
+    }
+
+    #[test]
+    fn a_fast_response_is_priced_on_the_fast_card() {
+        let start = r#"data: {"type":"message_start","message":{"usage":{"input_tokens":1000,"output_tokens":0,"speed":"fast"}}}"#;
+        let delta = r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":100,"speed":"fast"}}"#;
+        let mut state = PartialState::new(vec![]);
+        handle_sse_event(start, &mut state, "claude-opus-5-5");
+        let events = handle_sse_event(delta, &mut state, "claude-opus-5-5");
+        let [AssistantMessageEvent::Usage { usage }] = events.as_slice() else {
+            panic!("expected one usage frame, got {events:?}");
+        };
+        // 1000*8 + 100*40 per MTok: Opus 5.5 at 2x.
+        assert!((usage.cost_usd.unwrap() - 12_000e-6).abs() < 1e-12);
+        // A standard response leaves pricing to the router.
+        let standard = start.replace(r#","speed":"fast""#, r#","speed":"standard""#);
+        let (_, events) = run(&[&standard]);
         assert!(
             matches!(&events[0], AssistantMessageEvent::Usage { usage } if usage.cost_usd.is_none())
         );

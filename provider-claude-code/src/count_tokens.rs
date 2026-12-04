@@ -110,6 +110,7 @@ fn build_count_body(
             messages,
             tools,
             thinking: thinking.config,
+            speed: None,
             effort: thinking.effort,
             cache_enabled: false,
             cache_ttl: None,
@@ -472,6 +473,7 @@ mod tests {
             supports_structured_output: Some(false),
             thinking_budgets: None,
             pricing: None,
+            speeds: None,
             speech: None,
         }
     }
@@ -516,6 +518,7 @@ mod tests {
                         messages: messages.clone(),
                         tools: vec![tool()],
                         thinking: thinking.config,
+                        speed: None,
                         effort: thinking.effort,
                         cache_enabled: false,
                         cache_ttl: None,

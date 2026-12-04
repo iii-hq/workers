@@ -228,20 +228,47 @@ fn lowest_reasoning(model: &Model) -> ResolvedReasoning {
     }
 }
 
+/// Provider-option keys that carry reasoning. Every other key (`speed`,
+/// `prompt_cache_key`, ...) is an independent knob that rides alongside.
+const REASONING_OPTION_KEYS: &[&str] = &["reasoning_effort", "thinking"];
+
+/// True when some provider's options name a native reasoning setting.
+fn names_native_reasoning(provider_options: Option<&BTreeMap<String, Value>>) -> bool {
+    provider_options.into_iter().flatten().any(|(_, options)| {
+        REASONING_OPTION_KEYS
+            .iter()
+            .any(|key| options.get(key).is_some())
+    })
+}
+
 /// Apply a resolved preset to the turn's reasoning fields: the native effort
 /// rides under the model's provider, exactly as an explicit send would.
+/// Merged into the provider's options so independent knobs sent with the
+/// preset (`speed`) survive; an effort-less preset clears only the reasoning
+/// keys.
 fn apply_resolved_reasoning(
     options: &mut TurnOptions,
     provider: &str,
     resolved: &ResolvedReasoning,
 ) {
     options.thinking_level = resolved.thinking_level;
-    options.provider_options = resolved.reasoning_effort.as_ref().map(|effort| {
-        BTreeMap::from([(
-            provider.to_string(),
-            serde_json::json!({ "reasoning_effort": effort }),
-        )])
-    });
+    let mut map = options.provider_options.take().unwrap_or_default();
+    for value in map.values_mut().filter_map(Value::as_object_mut) {
+        for key in REASONING_OPTION_KEYS {
+            value.remove(*key);
+        }
+    }
+    if let Some(effort) = &resolved.reasoning_effort {
+        let entry = map
+            .entry(provider.to_string())
+            .or_insert_with(|| serde_json::json!({}));
+        if !entry.is_object() {
+            *entry = serde_json::json!({});
+        }
+        entry["reasoning_effort"] = Value::String(effort.clone());
+    }
+    map.retain(|_, value| value.as_object().is_none_or(|object| !object.is_empty()));
+    options.provider_options = (!map.is_empty()).then_some(map);
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -670,7 +697,10 @@ async fn start_with_delivery_lock(
     // A new session that names neither reasoning field starts on the
     // provider's declared default level (`None` keeps today's "provider
     // decides"). An existing session inherits its prior turn's instead.
-    if prev.is_none() && options.thinking_level.is_none() && options.provider_options.is_none() {
+    if prev.is_none()
+        && options.thinking_level.is_none()
+        && !names_native_reasoning(options.provider_options.as_ref())
+    {
         options.thinking_level = provider_default_thinking(deps, &options, provider_defaults).await;
     }
     options.functions = functions;
@@ -685,10 +715,15 @@ async fn start_with_delivery_lock(
     }
     let resolved_reasoning = match req.options.as_ref().and_then(|o| o.reasoning) {
         Some(ReasoningPreset::Lowest) => {
-            if !reasoning_fields_omitted(req.options.as_ref()) {
+            // Independent provider knobs (`speed`) may ride with the preset;
+            // a second effort may not.
+            let explicit_effort = req.options.as_ref().is_some_and(|o| {
+                o.thinking_level.is_some() || names_native_reasoning(o.provider_options.as_ref())
+            });
+            if explicit_effort {
                 return Err(HarnessError::InvalidRequest(
                     "options.reasoning names the effort itself; send it without \
-                     thinking_level or provider_options"
+                     thinking_level or a provider_options reasoning_effort"
                         .into(),
                 ));
             }
@@ -705,6 +740,15 @@ async fn start_with_delivery_lock(
                 })?;
             let resolved = lowest_reasoning(&model);
             let provider = options.provider.clone().unwrap_or(model.provider);
+            // Only knobs this send names ride with the preset: options the
+            // prior turn left (a `speed` it chose) are not carried forward.
+            if req
+                .options
+                .as_ref()
+                .is_none_or(|o| o.provider_options.is_none())
+            {
+                options.provider_options = None;
+            }
             apply_resolved_reasoning(&mut options, &provider, &resolved);
             Some(resolved)
         }
@@ -2460,6 +2504,57 @@ mod tests {
         apply_resolved_reasoning(&mut options, "openai-codex", &ResolvedReasoning::default());
         assert_eq!(options.thinking_level, None);
         assert_eq!(options.provider_options, None);
+    }
+
+    #[test]
+    fn a_resolved_effort_keeps_the_speed_sent_with_it() {
+        let mut options = bare_options();
+        options.provider_options = Some(BTreeMap::from([(
+            "anthropic".to_string(),
+            serde_json::json!({ "speed": "fast", "reasoning_effort": "high" }),
+        )]));
+        let resolved = ResolvedReasoning {
+            thinking_level: Some(ThinkingLevel::Low),
+            reasoning_effort: Some("low".into()),
+        };
+        apply_resolved_reasoning(&mut options, "anthropic", &resolved);
+        assert_eq!(
+            options.provider_options,
+            Some(BTreeMap::from([(
+                "anthropic".to_string(),
+                serde_json::json!({ "speed": "fast", "reasoning_effort": "low" })
+            )]))
+        );
+        // An effort-less preset clears only the reasoning keys.
+        apply_resolved_reasoning(&mut options, "anthropic", &ResolvedReasoning::default());
+        assert_eq!(
+            options.provider_options,
+            Some(BTreeMap::from([(
+                "anthropic".to_string(),
+                serde_json::json!({ "speed": "fast" })
+            )]))
+        );
+    }
+
+    #[test]
+    fn only_reasoning_keys_count_as_a_native_effort() {
+        let speed_only = BTreeMap::from([(
+            "anthropic".to_string(),
+            serde_json::json!({ "speed": "fast", "prompt_cache_key": "k" }),
+        )]);
+        assert!(!names_native_reasoning(Some(&speed_only)));
+        assert!(!names_native_reasoning(None));
+        assert!(!names_native_reasoning(Some(&BTreeMap::new())));
+        let effort = BTreeMap::from([(
+            "openai".to_string(),
+            serde_json::json!({ "reasoning_effort": "high", "speed": "fast" }),
+        )]);
+        assert!(names_native_reasoning(Some(&effort)));
+        let thinking = BTreeMap::from([(
+            "custom".to_string(),
+            serde_json::json!({ "thinking": "enabled" }),
+        )]);
+        assert!(names_native_reasoning(Some(&thinking)));
     }
 
     #[test]

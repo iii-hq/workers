@@ -224,6 +224,7 @@ fn to_model(r: &Row) -> Model {
             cache_read: Some(cached),
             cache_write: None,
         }),
+        speeds: None,
         speech: None,
     }
 }

@@ -81,6 +81,21 @@ rows mapped to full catalog records → `router::models::reconcile`).
   headers (`HTTP-Referer: https://iii.dev`, `X-OpenRouter-Title: iii`),
   identifying the harness stack, never the end user.
 
+## Fast mode
+
+OpenRouter lists each tier as its own endpoint of a model, so discovery
+probes every admitted model's `GET /api/v1/models/{id}/endpoints` (16 at a
+time) and gives the models with a `service_tier: "priority"` endpoint (e.g.
+`anthropic/fast`, `openai/fast`) a `fast` speed tier carrying that endpoint's
+price. The slice is reconciled first with the tiers already known; the probes
+run behind it and reconcile again only when a tier changed. A failed or
+throttled probe keeps the model's last known tier. `provider_options.openrouter.speed: "fast"` then sends
+`service_tier: "priority"`. OpenRouter falls back to a standard endpoint
+silently; the response's `service_tier` says which served, and anything but
+`priority` adds a warning. `usage.cost` is the real bill either way. A
+rejected tier (a workspace policy 403, a 400 about it) is retried once
+without it.
+
 ## Tests
 
 ```bash

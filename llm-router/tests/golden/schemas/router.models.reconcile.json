@@ -127,6 +127,16 @@
             ],
             "description": "Set on speech models only; see [`SpeechModel`]."
           },
+          "speeds": {
+            "description": "Faster inference routes beyond standard; `None`/empty = standard only.",
+            "items": {
+              "$ref": "#/definitions/SpeedTier"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "supports_cache": {
             "type": [
               "boolean",
@@ -281,6 +291,37 @@
         },
         "required": [
           "modality"
+        ],
+        "type": "object"
+      },
+      "SpeedTier": {
+        "description": "A faster inference route a model offers beyond its standard one (e.g. Anthropic's `speed: \"fast\"`, OpenAI's priority processing). A caller asks for it with `provider_options.<provider>.speed = <speed>`; the provider maps that neutral value onto its own wire field, so clients never carry provider-specific knobs. A model without tiers runs at standard speed only.",
+        "properties": {
+          "description": {
+            "description": "What the tier trades, in the provider's words, shown beside the choice.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pricing": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Pricing"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Per-MTok card billed when a request runs at this speed; `None` when the provider does not know (cost then falls back to the model card)."
+          },
+          "speed": {
+            "description": "The value a caller sends as `speed` (`fast`). Strings, like efforts, so a provider can add a tier without a router-wide enum release.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "speed"
         ],
         "type": "object"
       }

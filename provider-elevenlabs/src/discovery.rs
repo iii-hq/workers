@@ -51,6 +51,7 @@ fn speech_model(
         supports_structured_output: None,
         thinking_budgets: None,
         pricing: None,
+        speeds: None,
         speech: Some(SpeechModel {
             modality,
             languages,

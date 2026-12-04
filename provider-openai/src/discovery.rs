@@ -153,9 +153,17 @@ pub async fn refresh_models(iii: &IIIClient, http: &reqwest::Client) -> Result<u
     };
     let credential_value = crate::config::credential_parts(&credential);
 
-    let url = models_url(resolved.api_url.as_deref().unwrap_or(DEFAULT_API_URL));
+    let api_url = resolved.api_url.as_deref().unwrap_or(DEFAULT_API_URL);
+    let url = models_url(api_url);
     match fetch_live_models(http, &url, credential_value).await {
-        FetchOutcome::Ok(models) => {
+        FetchOutcome::Ok(mut models) => {
+            // Fast mode is an api.openai.com feature; a compatible gateway
+            // may reject `service_tier`, so its rows advertise no tiers.
+            if !crate::request::is_official_endpoint(api_url) {
+                for model in &mut models {
+                    model.speeds = None;
+                }
+            }
             let count = models.len();
             router_client::reconcile(iii, models, token.as_deref()).await?;
             Ok(count)

@@ -124,6 +124,7 @@ fn to_chat_model(r: &Row) -> Model {
         // and `Pricing` is USD per MTok, so the rows stay unpriced on purpose:
         // router::chat reports usage counts without a cost_usd.
         pricing: None,
+        speeds: None,
         speech: None,
     }
 }
@@ -146,6 +147,7 @@ fn to_speech_model(r: &SpeechRow) -> Model {
         supports_structured_output: None,
         thinking_budgets: None,
         pricing: None,
+        speeds: None,
         speech: Some(SpeechModel {
             modality: r.modality,
             languages: r.languages.iter().map(|l| l.to_string()).collect(),

@@ -11,7 +11,8 @@
 //! as belonging to the sibling single-vendor providers in the picker. The
 //! prefix is stripped again on every upstream call.
 use crate::PROVIDER_ID;
-use llm_router::types::model::{Model, Pricing, ReasoningEffort};
+use llm_router::chat::speed::FAST;
+use llm_router::types::model::{Model, Pricing, ReasoningEffort, SpeedTier};
 use serde_json::Value;
 
 /// Catalog-id prefix; also what `upstream_id` strips before the wire.
@@ -61,6 +62,37 @@ fn str_array(v: Option<&Value>) -> impl Iterator<Item = &str> {
 
 fn supports(row: &Value, parameter: &str) -> bool {
     str_array(row.get("supported_parameters")).any(|p| p == parameter)
+}
+
+/// A model's `GET /api/v1/models/{id}/endpoints` answer → its fast tier,
+/// when one of its endpoints serves `service_tier: "priority"` (e.g.
+/// `anthropic/fast`, `openai/fast`). The tier carries that endpoint's own
+/// price; OpenRouter bills the endpoint that actually served the request and
+/// reports it in `usage.cost`, so the card is display only.
+pub fn priority_tier(endpoints: &Value) -> Option<SpeedTier> {
+    let endpoint = endpoints
+        .pointer("/data/endpoints")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|e| e.get("service_tier").and_then(Value::as_str) == Some("priority"))?;
+    let pricing_row = endpoint.get("pricing").cloned().unwrap_or(Value::Null);
+    let pricing = Pricing {
+        input: price_per_mtok(&pricing_row, "prompt"),
+        output: price_per_mtok(&pricing_row, "completion"),
+        cache_read: price_per_mtok(&pricing_row, "input_cache_read"),
+        cache_write: price_per_mtok(&pricing_row, "input_cache_write"),
+    };
+    let tag = endpoint
+        .get("tag")
+        .and_then(Value::as_str)
+        .unwrap_or("priority");
+    Some(SpeedTier {
+        speed: FAST.into(),
+        description: Some(format!(
+            "Routes to the priority endpoint {tag}: faster responses at that endpoint's price"
+        )),
+        pricing: (pricing.input.is_some() || pricing.output.is_some()).then_some(pricing),
+    })
 }
 
 /// One listing row → catalog Model. `None` when the row has no usable id.
@@ -145,6 +177,7 @@ pub fn model_from_row(row: &Value) -> Option<Model> {
         supports_structured_output: Some(supports(row, "structured_outputs")),
         thinking_budgets: None,
         pricing: if has_pricing { Some(pricing) } else { None },
+        speeds: None,
         speech: None,
     })
 }
@@ -173,6 +206,26 @@ mod tests {
             "supported_parameters": ["tools", "reasoning", "structured_outputs", "response_format"],
             "reasoning": { "supported_efforts": ["xhigh", "high", "medium", "low"] }
         })
+    }
+
+    #[test]
+    fn a_priority_endpoint_becomes_the_fast_tier() {
+        let endpoints = serde_json::json!({ "data": { "endpoints": [
+            { "tag": "anthropic", "service_tier": null, "pricing": { "prompt": "0.000004", "completion": "0.00002" } },
+            { "tag": "anthropic/fast", "service_tier": "priority", "pricing": { "prompt": "0.000008", "completion": "0.00004" } },
+            { "tag": "openai/flex", "service_tier": "flex" }
+        ] } });
+        let tier = priority_tier(&endpoints).unwrap();
+        assert_eq!(tier.speed, "fast");
+        assert!(tier.description.unwrap().contains("anthropic/fast"));
+        let card = tier.pricing.unwrap();
+        assert!((card.input.unwrap() - 8.0).abs() < 1e-9);
+        assert!((card.output.unwrap() - 40.0).abs() < 1e-9);
+        let none = serde_json::json!({ "data": { "endpoints": [
+            { "tag": "openai/flex", "service_tier": "flex" }, { "tag": "openai" }
+        ] } });
+        assert!(priority_tier(&none).is_none());
+        assert!(priority_tier(&serde_json::json!({})).is_none());
     }
 
     #[test]

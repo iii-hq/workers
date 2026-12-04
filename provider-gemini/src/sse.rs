@@ -10,6 +10,7 @@
 use crate::errors::classify_error;
 use crate::wire::names::decode_tool_name;
 use crate::{PROVIDER_ID, now_ms};
+use llm_router::chat::speed::FastRequest;
 use llm_router::provider_scaffold::sse_transport::{StreamEndView, arguments_incomplete};
 use llm_router::types::content::ContentBlock;
 use llm_router::types::events::{AssistantMessageEvent, ErrorKind, StopReason, Usage};
@@ -54,9 +55,35 @@ pub struct PartialState {
     error_message: Option<String>,
     warnings: Vec<String>,
     terminated: bool,
+    /// Set when the request asked for priority inference.
+    fast: Option<FastRequest>,
 }
 
 impl PartialState {
+    /// Track a priority request: `served` is the response's
+    /// `x-gemini-service-tier` header (absent = the API did not say).
+    pub fn with_fast(mut self, fast: Option<FastRequest>, served: Option<&str>) -> Self {
+        self.fast = fast;
+        if let Some(fast) = self.fast.as_mut() {
+            match served {
+                Some(served) => {
+                    if let Some(warning) = fast.note_tier(served) {
+                        self.warnings.push(warning);
+                    }
+                }
+                // No header: price as priority (the card is an upper bound).
+                None => fast.assume_fast(),
+            }
+        }
+        self
+    }
+
+    fn price_fast(&mut self) {
+        if let Some(fast) = &self.fast {
+            fast.price(&mut self.usage);
+        }
+    }
+
     pub fn new(warnings: Vec<String>) -> Self {
         PartialState {
             segments: Vec::new(),
@@ -69,6 +96,7 @@ impl PartialState {
             error_message: None,
             warnings,
             terminated: false,
+            fast: None,
         }
     }
 
@@ -597,6 +625,7 @@ pub fn handle_event(
             let interaction = &event["interaction"];
             if let Some(usage) = interaction.get("usage").filter(|u| u.is_object()) {
                 merge_usage(usage, &mut state.usage);
+                state.price_fast();
                 state.usage_seen = true;
                 events.push(AssistantMessageEvent::Usage {
                     usage: state.usage.clone(),
@@ -620,6 +649,7 @@ pub fn handle_event(
     // `interaction.status_update` and `step.stop` may carry usage (never seen live).
     if let Some(usage) = event.get("usage").filter(|u| u.is_object()) {
         merge_usage(usage, &mut state.usage);
+        state.price_fast();
         state.usage_seen = true;
         events.push(AssistantMessageEvent::Usage {
             usage: state.usage.clone(),
@@ -659,6 +689,24 @@ pub fn decode_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_served_tier_header_decides_the_warning() {
+        let served =
+            PartialState::new(vec![]).with_fast(Some(FastRequest::new(None)), Some("priority"));
+        assert!(served.warnings.is_empty());
+        let downgraded =
+            PartialState::new(vec![]).with_fast(Some(FastRequest::new(None)), Some("standard"));
+        assert_eq!(downgraded.warnings.len(), 1);
+        // No header: nothing to say, and it prices as priority.
+        let silent = PartialState::new(vec![]).with_fast(Some(FastRequest::new(None)), None);
+        assert!(silent.warnings.is_empty());
+        assert!(silent.fast.as_ref().unwrap().served_fast());
+        // Any case.
+        let upper =
+            PartialState::new(vec![]).with_fast(Some(FastRequest::new(None)), Some("PRIORITY"));
+        assert!(upper.warnings.is_empty());
+    }
     use serde_json::json;
 
     const MODEL: &str = "gemini-test";
@@ -1182,6 +1230,7 @@ mod tests {
                 thinking_level: None,
                 thinking_summaries: true,
                 response_format: None,
+                service_tier: None,
             },
             &mut Vec::new(),
         )

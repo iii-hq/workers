@@ -8,7 +8,19 @@
 //! other rows are best-effort and only affect cost display, never routing.
 //! A missing row degrades display polish, not behaviour.
 use crate::PROVIDER_ID;
-use llm_router::types::model::{Model, Pricing};
+use llm_router::chat::speed::{FAST, scaled_card};
+use llm_router::types::model::{Model, Pricing, SpeedTier};
+
+/// Priority processing (`service_tier: "priority"`) covers every text model
+/// on Chat Completions and Responses, billed at 2x the standard rate on all
+/// token classes — so the fast card is the model's card doubled.
+pub fn speed_tiers(pricing: Option<&Pricing>) -> Option<Vec<SpeedTier>> {
+    Some(vec![SpeedTier {
+        speed: FAST.into(),
+        description: Some("Priority processing: faster responses at 2x the token price".into()),
+        pricing: pricing.map(|card| scaled_card(card, 2.0)),
+    }])
+}
 
 fn price(input: f64, output: f64) -> Pricing {
     Pricing {
@@ -110,6 +122,7 @@ pub fn enrich(id: &str) -> Model {
             supports_cache: Some(true),
             supports_structured_output: Some(true), // native json_schema response_format
             thinking_budgets: None,                 // effort enum, not token budgets
+            speeds: speed_tiers(Some(&pricing)),
             pricing: Some(pricing),
             speech: None,
         },
@@ -130,6 +143,7 @@ pub fn enrich(id: &str) -> Model {
             supports_structured_output: None,
             thinking_budgets: None,
             pricing: None,
+            speeds: speed_tiers(None),
             speech: None,
         },
     }
@@ -155,6 +169,18 @@ pub fn base_id(id: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_chat_model_offers_fast_at_twice_its_card() {
+        let m = enrich("grok-4.5");
+        let tier = &m.speeds.as_ref().unwrap()[0];
+        assert_eq!(tier.speed, "fast");
+        let (std, fast) = (m.pricing.unwrap(), tier.pricing.clone().unwrap());
+        assert_eq!(fast.input, std.input.map(|v| v * 2.0));
+        assert_eq!(fast.output, std.output.map(|v| v * 2.0));
+        let unknown = enrich("grok-99-future");
+        assert!(unknown.speeds.unwrap()[0].pricing.is_none());
+    }
 
     #[test]
     fn legacy_generations_are_flagged_current_ones_are_not() {

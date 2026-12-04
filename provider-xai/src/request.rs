@@ -17,7 +17,12 @@ pub struct BodyArgs {
     /// Pre-resolved effort string (Task 6); None omits the param.
     pub reasoning_effort: Option<&'static str>,
     pub response_format: Option<ResponseFormat>,
+    /// `service_tier` (`"priority"` = fast mode); None omits it.
+    pub service_tier: Option<&'static str>,
 }
+
+/// The wire tier for fast mode.
+pub const PRIORITY_TIER: &str = "priority";
 
 /// `ResponseFormat { type: "json", schema? }` → native xAI knob.
 /// With a schema: strict json_schema mode (constrained decoding — a schema
@@ -57,6 +62,9 @@ pub fn build_body(args: &BodyArgs) -> Value {
     if let Some(rf) = &args.response_format {
         body["response_format"] = build_response_format(rf);
     }
+    if let Some(tier) = args.service_tier {
+        body["service_tier"] = json!(tier);
+    }
     body
 }
 
@@ -93,7 +101,16 @@ mod tests {
             tools: vec![],
             reasoning_effort: None,
             response_format: None,
+            service_tier: None,
         }
+    }
+
+    #[test]
+    fn service_tier_rides_only_for_fast() {
+        assert!(build_body(&args()).get("service_tier").is_none());
+        let mut a = args();
+        a.service_tier = Some(PRIORITY_TIER);
+        assert_eq!(build_body(&a)["service_tier"], "priority");
     }
 
     #[test]

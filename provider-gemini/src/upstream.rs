@@ -6,6 +6,7 @@ use crate::PROVIDER_ID;
 use crate::errors::{classify, error_message};
 use crate::sse::{PartialState, build_final, build_partial, decode_block, synthetic_error_event};
 use futures::StreamExt;
+use llm_router::chat::speed::{FastRequest, StandardFallback, fallback_warning, refused_fast};
 use llm_router::provider_scaffold::sse_transport::{
     CloseFraming, StreamEnd, TailFlush, append_utf8_chunk, classify_stream_end, drain_sse_blocks,
     error_chain, flush_tail, truncated_stream_error,
@@ -22,6 +23,11 @@ pub struct UpstreamArgs {
     pub headers: Vec<(&'static str, String)>,
     /// Report-and-continue notices for the final message (spec § stream contract).
     pub warnings: Vec<String>,
+    /// Set when the body asks for priority inference.
+    pub fast: Option<FastRequest>,
+    /// The same body without `service_tier`, sent once if the API rejects
+    /// the tier itself (a project not on Tier 2/3, a model without it).
+    pub standard_fallback: Option<StandardFallback>,
     /// Budget for generation to start, independent of transport keepalives.
     pub first_token_timeout: Duration,
     /// Period of the empty delta sent while a thought or text block is open.
@@ -60,30 +66,78 @@ async fn run_upstream(
     // started. One deadline covers response headers and all pre-content SSE.
     let first_token_deadline = tokio::time::sleep(args.first_token_timeout);
     tokio::pin!(first_token_deadline);
-    let mut req = client.post(&args.api_url);
-    for (name, value) in &args.headers {
-        req = req.header(*name, value);
-    }
+    let mut args = args;
+    let post = |body: &Value| {
+        let mut req = client.post(&args.api_url);
+        for (name, value) in &args.headers {
+            req = req.header(*name, value);
+        }
+        req.json(body).send()
+    };
+    let fetch_failed = |e: reqwest::Error| {
+        synthetic_error_event(
+            &format!("gemini fetch failed: {}", error_chain(&e)),
+            &args.model,
+            ErrorKind::Transient,
+        )
+    };
     let response = tokio::select! {
         _ = &mut first_token_deadline => {
             let _ = tx.send(generation_timeout(&args.model, args.first_token_timeout)).await;
             return;
         }
-        response = req.json(&args.body).send() => response,
+        response = post(&args.body) => response,
     };
-    let resp = match response {
+    let mut resp = match response {
         Ok(r) => r,
         Err(e) => {
-            let _ = tx
-                .send(synthetic_error_event(
-                    &format!("gemini fetch failed: {}", error_chain(&e)),
-                    &args.model,
-                    ErrorKind::Transient,
-                ))
-                .await;
+            let _ = tx.send(fetch_failed(e)).await;
             return;
         }
     };
+
+    // A rejected priority tier runs once more at standard, inside the same
+    // first-token budget. Reading the body consumes the response.
+    if !resp.status().is_success()
+        && let Some(fallback) = args.standard_fallback.take()
+    {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        match refused_fast(status.as_u16(), &text).filter(|_| status.as_u16() != 429) {
+            Some(reason) => {
+                tracing::warn!(model = %args.model, %status, "gemini refused the priority tier; retrying at standard");
+                args.warnings
+                    .push(fallback_warning(&fallback.speed, &args.model, reason));
+                args.fast = None;
+                let retried = tokio::select! {
+                    _ = &mut first_token_deadline => {
+                        let _ = tx.send(generation_timeout(&args.model, args.first_token_timeout)).await;
+                        return;
+                    }
+                    response = post(&fallback.body) => response,
+                };
+                resp = match retried {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let _ = tx.send(fetch_failed(e)).await;
+                        return;
+                    }
+                };
+            }
+            None => {
+                let status = Some(status.as_u16());
+                let kind = classify(status, &text);
+                let _ = tx
+                    .send(synthetic_error_event(
+                        &error_message(status, &text),
+                        &args.model,
+                        kind,
+                    ))
+                    .await;
+                return;
+            }
+        }
+    }
 
     let status = resp.status();
     if !status.is_success() {
@@ -100,7 +154,13 @@ async fn run_upstream(
         return;
     }
 
-    let mut state = PartialState::new(args.warnings);
+    let served_tier = resp
+        .headers()
+        .get("x-gemini-service-tier")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let fast = args.fast.take();
+    let mut state = PartialState::new(args.warnings).with_fast(fast, served_tier.as_deref());
     if tx
         .send(AssistantMessageEvent::Start {
             partial: build_partial(&state, &args.model),
@@ -356,6 +416,8 @@ mod tests {
             body: serde_json::json!({ "stream": true }),
             headers: vec![("x-goog-api-key", "sk-test".into())],
             warnings: vec![],
+            fast: None,
+            standard_fallback: None,
             first_token_timeout: Duration::from_secs(120),
             heartbeat: HEARTBEAT,
         }

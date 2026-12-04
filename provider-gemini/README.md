@@ -105,6 +105,18 @@ rate. Usage maps `total_cached_tokens` to `cache_read`, the rest of the input
 to `input`, and output plus thought tokens to `output` (Google bills thinking
 at the output rate); thought tokens are also reported as `reasoning`.
 
+## Fast mode
+
+`provider_options.gemini.speed: "fast"` sends `service_tier: "priority"`
+(Priority inference, preview, Tier 2/3 paid projects) on the models the docs
+list (`PRIORITY_MODELS` in `src/curated.rs`); the catalog marks them with a
+`fast` speed tier. The `x-gemini-service-tier` response header says which
+tier served: Google downgrades overflow to standard instead of failing it,
+and a downgrade adds a warning and keeps standard pricing. Served at priority,
+usage is priced at 2x the standard card (Google bills 75-100% more; the upper
+bound never under-reports a budget). A 400/403 about the tier is retried
+once without it.
+
 ## Known limits
 
 - **API key only.** OAuth credentials are refused with a clear error; the

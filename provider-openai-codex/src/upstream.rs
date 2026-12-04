@@ -6,6 +6,7 @@ use crate::errors::classify;
 use crate::session::{AuthManager, CredentialSource};
 use crate::sse::{PartialState, build_final, build_partial, handle_chunk, synthetic_error_event};
 use futures::StreamExt;
+use llm_router::chat::speed::{StandardFallback, fallback_warning, refused_fast};
 use llm_router::provider_scaffold::sse_transport::{
     CloseFraming, StreamEnd, TailFlush, append_utf8_chunk, classify_stream_end, drain_sse_blocks,
     error_chain, flush_tail, truncated_stream_error,
@@ -22,6 +23,10 @@ pub struct UpstreamArgs {
     pub headers: Vec<(&'static str, String)>,
     /// Report-and-continue notices for the final message (spec § stream contract).
     pub warnings: Vec<String>,
+    /// For a fast-mode request: the same body without `service_tier`, sent
+    /// once if the backend rejects the tier itself (the plan or model does
+    /// not allow it) so the turn still runs at standard speed.
+    pub standard_fallback: Option<StandardFallback>,
 }
 
 pub fn spawn_upstream(
@@ -55,7 +60,7 @@ fn data_line(block: &str) -> Option<&str> {
 
 async fn run_upstream(
     client: reqwest::Client,
-    args: UpstreamArgs,
+    mut args: UpstreamArgs,
     tx: mpsc::Sender<AssistantMessageEvent>,
     auth: Option<Arc<AuthManager>>,
 ) {
@@ -77,6 +82,8 @@ async fn run_upstream(
         }
     };
 
+    // A bearer renewed after a 401 below; a standard-speed retry reuses it.
+    let mut renewed: Option<String> = None;
     // This branch runs before Start or any content is emitted. A 401 after
     // streaming starts is terminal and is never replayed.
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED
@@ -114,6 +121,7 @@ async fn run_upstream(
                             }
                         }
                         drop(resp);
+                        renewed = Some(token.to_string());
                         resp = match retry.bearer_auth(token).json(&args.body).send().await {
                             Ok(response) => response,
                             Err(_) => {
@@ -144,20 +152,67 @@ async fn run_upstream(
         }
     }
 
-    let status = resp.status();
-    if !status.is_success() {
+    // A rejected priority tier runs once more at standard. The backend's
+    // fast and standard traffic share the plan's limits, so a 429 is not
+    // retried. Reading the body consumes the response: a failure is held as
+    // (status, text).
+    let settled = if resp.status().is_success() {
+        Ok(resp)
+    } else {
+        let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
-        let kind = classify(Some(status.as_u16()), &text);
-        let msg = if text.is_empty() {
-            format!("openai http {status}")
-        } else {
-            text
-        };
-        let _ = tx
-            .send(synthetic_error_event(&msg, &args.model, kind))
-            .await;
-        return;
-    }
+        let reason = refused_fast(status.as_u16(), &text).filter(|_| status.as_u16() != 429);
+        match (args.standard_fallback.take(), reason) {
+            (Some(fallback), Some(reason)) => {
+                tracing::warn!(model = %args.model, %status,
+                    upstream = %reason_text(&text), "codex refused the priority tier; retrying at standard");
+                args.warnings
+                    .push(fallback_warning(&fallback.speed, &args.model, reason));
+                let mut retry = client.post(&args.api_url);
+                for (name, value) in &args.headers {
+                    if renewed.is_none() || *name != "authorization" {
+                        retry = retry.header(*name, value);
+                    }
+                }
+                if let Some(token) = &renewed {
+                    retry = retry.bearer_auth(token);
+                }
+                match retry.json(&fallback.body).send().await {
+                    Ok(r) if r.status().is_success() => Ok(r),
+                    Ok(r) => {
+                        let status = r.status();
+                        Err((status, r.text().await.unwrap_or_default()))
+                    }
+                    Err(e) => {
+                        let _ = tx
+                            .send(synthetic_error_event(
+                                &format!("openai fetch failed: {}", error_chain(&e)),
+                                &args.model,
+                                ErrorKind::Transient,
+                            ))
+                            .await;
+                        return;
+                    }
+                }
+            }
+            _ => Err((status, text)),
+        }
+    };
+    let resp = match settled {
+        Ok(resp) => resp,
+        Err((status, text)) => {
+            let kind = classify(Some(status.as_u16()), &text);
+            let msg = if text.is_empty() {
+                format!("openai http {status}")
+            } else {
+                text
+            };
+            let _ = tx
+                .send(synthetic_error_event(&msg, &args.model, kind))
+                .await;
+            return;
+        }
+    };
 
     let mut state = PartialState::new(args.warnings);
     if tx
@@ -243,6 +298,21 @@ async fn run_upstream(
     let _ = tx.send(event).await;
 }
 
+/// The upstream's own words for a refused fast request, for the log line:
+/// the error message when the body is the usual JSON envelope, else the
+/// first 300 characters.
+fn reason_text(body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/error/message")
+                .or_else(|| v.get("detail"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| body.chars().take(300).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,7 +341,99 @@ mod tests {
             body: serde_json::json!({ "stream": true }),
             headers: vec![("authorization", "Bearer sk-test".into())],
             warnings: vec![],
+            standard_fallback: None,
         }
+    }
+
+    /// Sequential HTTP stub: answers one connection per response, in order,
+    /// recording each request body.
+    async fn stub_seq(
+        responses: Vec<&'static str>,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = bodies.clone();
+        tokio::spawn(async move {
+            for response in responses {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 65536];
+                loop {
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    if let Some(head_end) = text.find("\r\n\r\n") {
+                        let len = text[..head_end]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if raw.len() >= head_end + 4 + len || n == 0 {
+                            let body = &text[head_end + 4..];
+                            seen.lock()
+                                .unwrap()
+                                .push(serde_json::from_str(body).unwrap_or(Value::Null));
+                            break;
+                        }
+                    } else if n == 0 {
+                        break;
+                    }
+                }
+                let _ = sock.write_all(response.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        (format!("http://{addr}/backend-api/codex/responses"), bodies)
+    }
+
+    fn fast_args(api_url: String) -> UpstreamArgs {
+        let body = serde_json::json!({ "stream": true, "service_tier": "priority" });
+        UpstreamArgs {
+            standard_fallback: StandardFallback::without(&body, "service_tier", "fast"),
+            body,
+            ..args(api_url)
+        }
+    }
+
+    const TIER_REJECTED: &str = "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"detail\":\"Unsupported service_tier: priority\"}";
+    const OK_COMPLETED: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\n";
+    const RATE_LIMITED: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"detail\":\"usage limit\"}";
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_rejected_priority_tier_retries_once_at_standard() {
+        let (url, bodies) = stub_seq(vec![TIER_REJECTED, OK_COMPLETED]).await;
+        let events = drain(spawn_upstream(reqwest::Client::new(), fast_args(url), None)).await;
+        let Some(AssistantMessageEvent::Done { message }) = events.last() else {
+            panic!("want done, got {events:?}");
+        };
+        let warnings = message.warnings.clone().unwrap_or_default();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("retried at standard speed")),
+            "{warnings:?}"
+        );
+        let bodies = bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0]["service_tier"], "priority");
+        assert!(bodies[1].get("service_tier").is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_429_on_a_fast_request_is_not_retried() {
+        let (url, bodies) = stub_seq(vec![RATE_LIMITED, OK_COMPLETED]).await;
+        let events = drain(spawn_upstream(reqwest::Client::new(), fast_args(url), None)).await;
+        assert!(
+            matches!(events.as_slice(), [AssistantMessageEvent::Error { .. }]),
+            "{events:?}"
+        );
+        assert_eq!(bodies.lock().unwrap().len(), 1);
     }
 
     async fn drain(mut rx: mpsc::Receiver<AssistantMessageEvent>) -> Vec<AssistantMessageEvent> {

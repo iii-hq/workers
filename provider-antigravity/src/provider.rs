@@ -847,6 +847,7 @@ fn catalog_entry(id: &str, label: &str, model: &AgentModel) -> Model {
         supports_structured_output: Some(false),
         thinking_budgets: None,
         pricing: None,
+        speeds: None,
         speech: None,
     }
 }

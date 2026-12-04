@@ -25,7 +25,12 @@ pub struct BodyArgs {
     /// Send `thinking_summaries: "auto"` (thinking models only).
     pub thinking_summaries: bool,
     pub response_format: Option<ResponseFormat>,
+    /// `service_tier` (`"priority"` = fast mode); None omits the field.
+    pub service_tier: Option<&'static str>,
 }
+
+/// The wire tier for fast mode.
+pub const PRIORITY_TIER: &str = "priority";
 
 /// An input that ends in `model_output` or `thought` is a 400: "Requests
 /// ending with a model turn are not supported." The router sends such a
@@ -46,7 +51,7 @@ pub fn drop_trailing_model_steps(steps: &mut Vec<Value>) -> bool {
 }
 
 /// Not sent: `temperature`/`top_p`/`top_k` (deprecated), `tool_choice`
-/// (default auto), `safety_settings`, `service_tier`. An unknown top-level
+/// (default auto), `safety_settings`. `service_tier` only for fast mode. An unknown top-level
 /// field is a 400, so the key set is pinned by a test.
 pub fn build_body(args: &BodyArgs, warnings: &mut Vec<String>) -> Result<Value, Error> {
     let mut input = to_wire_steps(&args.messages, warnings);
@@ -94,6 +99,9 @@ pub fn build_body(args: &BodyArgs, warnings: &mut Vec<String>) -> Result<Value, 
     }
     if let Some(rf) = &args.response_format {
         body["response_format"] = response_format_to_wire(rf);
+    }
+    if let Some(tier) = args.service_tier {
+        body["service_tier"] = json!(tier);
     }
     Ok(body)
 }
@@ -151,7 +159,19 @@ mod tests {
             thinking_level: None,
             thinking_summaries: false,
             response_format: None,
+            service_tier: None,
         }
+    }
+
+    #[test]
+    fn service_tier_is_top_level_and_only_for_fast() {
+        let body = build_body(&args(vec![user("hi")]), &mut Vec::new()).unwrap();
+        assert!(body.get("service_tier").is_none());
+        let mut a = args(vec![user("hi")]);
+        a.service_tier = Some(PRIORITY_TIER);
+        let body = build_body(&a, &mut Vec::new()).unwrap();
+        assert_eq!(body["service_tier"], "priority");
+        assert!(body["generation_config"].get("service_tier").is_none());
     }
 
     fn keys(v: &Value) -> Vec<&str> {

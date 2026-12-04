@@ -93,6 +93,18 @@ and costs nothing).
   All of these models have 128,000-token output ceilings. Context-tiered
   pricing is intentionally omitted from the flat-rate catalog fields.
 
+## Fast mode
+
+`provider_options.openai.speed: "fast"` sends `service_tier: "priority"`
+(OpenAI's priority processing, renamed Fast mode) on both API modes, for the
+models OpenAI's fast pricing table lists (`src/curated.rs`), on
+api.openai.com only — a compatible gateway's rows advertise no tiers. The
+response's `service_tier` decides the bill: `priority` prices the usage on
+the fast card where the standard card is flat; `default` (OpenAI downgraded
+the request during a traffic ramp) keeps standard pricing and adds a
+warning. A 400/403 about the tier is retried once without it. A 429 is not:
+fast and standard traffic share one rate limit.
+
 ## Image generation
 
 `provider::openai::image::generate` and `provider::openai::image::read` are

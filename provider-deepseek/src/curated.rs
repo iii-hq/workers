@@ -145,6 +145,7 @@ fn base(id: &str) -> Model {
         supports_structured_output: Some(false),
         thinking_budgets: None, // toggle + effort enum, not token budgets
         pricing: None,
+        speeds: None,
         speech: None,
     }
 }

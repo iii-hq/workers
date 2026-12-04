@@ -5,7 +5,7 @@ use crate::config::config_from_resolve;
 use crate::configuration::ConfigCell;
 use crate::errors::classify_bus_error;
 use crate::reasoning::{is_reasoning_model, reasoning_effort_for};
-use crate::request::{BodyArgs, build_body, build_headers};
+use crate::request::{BodyArgs, PRIORITY_TIER, build_body, build_headers};
 use crate::responses::{
     ResponsesUpstreamArgs, build_responses_body, responses_url, spawn_responses_upstream,
 };
@@ -17,6 +17,7 @@ use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
+use llm_router::chat::speed::{FAST, FastRequest, SpeedDecision, StandardFallback, decide_speed};
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
 use llm_router::provider_scaffold::cache::derive_affinity_id;
@@ -175,6 +176,16 @@ async fn run_stream_call(
         if input.thinking_level.is_some() {
             warnings.push("thinking_level is not applied on the xAI Agent Tools path".to_string());
         }
+        if matches!(
+            decide_speed(input.provider_options.as_ref(), &model, None, |speed| speed
+                == FAST),
+            SpeedDecision::Route(_)
+        ) {
+            warnings.push(
+                "fast mode is not applied on the xAI Agent Tools path; ran at standard speed"
+                    .to_string(),
+            );
+        }
         let system_prompt = input.system_prompt.clone().unwrap_or_default();
         let tool_types: Vec<String> = wc
             .tool_sources
@@ -241,6 +252,24 @@ async fn run_stream_call(
         None
     };
 
+    let fast = match decide_speed(
+        input.provider_options.as_ref(),
+        &model,
+        model_meta.as_ref(),
+        |speed| speed == FAST,
+    ) {
+        SpeedDecision::Standard => None,
+        SpeedDecision::Route(speed) => Some(FastRequest::new(
+            model_meta
+                .as_ref()
+                .and_then(|m| m.speed_tier(&speed))
+                .and_then(|tier| tier.pricing.clone()),
+        )),
+        SpeedDecision::Unsupported { warning } => {
+            warnings.push(warning);
+            None
+        }
+    };
     let body = build_body(&BodyArgs {
         model: cfg.model.clone(),
         max_tokens: cfg.max_tokens,
@@ -249,7 +278,11 @@ async fn run_stream_call(
         tools: input.tools.unwrap_or_default(),
         reasoning_effort,
         response_format: input.response_format,
+        service_tier: fast.as_ref().map(|_| PRIORITY_TIER),
     });
+    let standard_fallback = fast
+        .as_ref()
+        .and_then(|_| StandardFallback::without(&body, "service_tier", FAST));
     let headers = build_headers(&cfg, affinity_id.as_deref());
 
     // Aborted while we were setting up — never start the upstream request.
@@ -264,6 +297,8 @@ async fn run_stream_call(
             body,
             headers,
             warnings,
+            fast,
+            standard_fallback,
         },
     );
     // An upstream auth terminal means the cached credential was rotated

@@ -30,6 +30,9 @@ pub struct BodyArgs {
     pub reasoning_effort: Option<String>,
     /// Cache-routing key for the Responses backend; None omits the field.
     pub prompt_cache_key: Option<String>,
+    /// `service_tier` (`"priority"` = fast mode); None omits the field and the
+    /// account's default tier applies, as before.
+    pub service_tier: Option<&'static str>,
 }
 
 /// Responses body: `input` items, `stream`, `store:false` (stateless — the
@@ -64,6 +67,9 @@ pub fn build_body(args: &BodyArgs) -> Value {
     }
     if let Some(key) = &args.prompt_cache_key {
         body["prompt_cache_key"] = json!(key);
+    }
+    if let Some(tier) = args.service_tier {
+        body["service_tier"] = json!(tier);
     }
     body
 }
@@ -163,7 +169,16 @@ mod tests {
             supports_thinking: true,
             reasoning_effort: None,
             prompt_cache_key: None,
+            service_tier: None,
         }
+    }
+
+    #[test]
+    fn service_tier_rides_only_for_fast() {
+        assert!(build_body(&args()).get("service_tier").is_none());
+        let mut a = args();
+        a.service_tier = Some("priority");
+        assert_eq!(build_body(&a)["service_tier"], "priority");
     }
 
     #[test]
