@@ -320,12 +320,11 @@ pub(super) fn scenario() -> ScenarioFixture {
             "recorder payload {:?} != denied-as-designed",
             run.target_calls[0]
         );
-        // And no denial leaked back into the parent as an injected message.
-        for item in &run.transcript {
-            let text = serde_json::to_string(item).unwrap_or_default();
+        // And no denial reached the parent as a failure report.
+        for notification in run.notifications() {
             anyhow::ensure!(
-                !text.contains("[notification] child ended:"),
-                "a child outcome was injected into the parent: {text}"
+                !notification.starts_with("[notification] child ended:"),
+                "a child failure was reported to the parent: {notification}"
             );
         }
         run.expect_no_duplicate_messages()
