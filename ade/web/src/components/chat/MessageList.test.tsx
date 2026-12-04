@@ -7,7 +7,12 @@ import type {
   ThoughtMessage,
   UserMessage,
 } from '@/types/chat'
-import { liveAppendedKeys, MessageList, unloadedEntryIds } from './MessageList'
+import {
+  liveAppendedKeys,
+  MessageList,
+  resolveEmptyState,
+  unloadedEntryIds,
+} from './MessageList'
 
 function call(id: string): FunctionCallMessage {
   return {
@@ -466,5 +471,23 @@ describe('MessageList paged history', () => {
         call('loaded'),
       ]),
     ).toEqual(['e_a1', 'e_r1', 'e_r9'])
+  })
+})
+
+describe('resolveEmptyState', () => {
+  const ctx = {
+    harnessStatus: { present: true, loading: false, installing: false },
+    modelOptions: [],
+    catalogLoading: false,
+  } as unknown as Parameters<typeof resolveEmptyState>[0]
+
+  it('asks for a provider when iii has no model', () => {
+    expect(resolveEmptyState(ctx, 'route').variant).toBe('no-provider')
+  })
+
+  it('does not ask a chat on another harness for an iii provider', () => {
+    expect(
+      resolveEmptyState(ctx, 'route', undefined, undefined, true).variant,
+    ).toBe('ready')
   })
 })

@@ -46,6 +46,8 @@ export function useModelPickerSource(
   catalogKeys: string[]
   catalogLoading: boolean
   presentProviders: ProviderListEntry[]
+  /** The harness the lists above were read for; `null` before the first read. */
+  listHarness: string | null
   refresh: () => Promise<void>
 } {
   const [modelOptions, setModelOptions] = useState<ModelOption[]>([])
@@ -55,6 +57,7 @@ export function useModelPickerSource(
   const [presentProviders, setPresentProviders] = useState<ProviderListEntry[]>(
     [],
   )
+  const [listHarness, setListHarness] = useState<string | null>(null)
   const providerEventVersion = useRef(0)
   const hasCatalog = useRef(false)
   const [catalogLoading, setCatalogLoading] = useState(
@@ -91,6 +94,7 @@ export function useModelPickerSource(
       setPresentProviders(providers)
       setModelOptions(catalogRowsToModelOptions(rows))
       setCatalogKeys(catalogKeysInRouterOrder(rows))
+      setListHarness(harness)
       hasCatalog.current = true
     } catch {
       // A transient read failure must not silently replace an existing selection.
@@ -196,6 +200,7 @@ export function useModelPickerSource(
     catalogKeys,
     catalogLoading,
     presentProviders,
+    listHarness,
     refresh,
   }
 }

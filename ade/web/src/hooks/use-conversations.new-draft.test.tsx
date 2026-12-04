@@ -134,6 +134,9 @@ describe('the new chat across a browser restart', () => {
       const { id } = newChat()
       await act(async () => api.setHarness(id, 'alpha', null))
       expect(newChat().harness).toBe('alpha')
+      // The harness's own starting model lands on the same draft.
+      await act(async () => api.setHarness(id, 'alpha', 'alpha/one'))
+      expect(newChat().model).toBe('alpha/one')
       const meta: SessionMeta = {
         session_id: id,
         title: 'hi',
