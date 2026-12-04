@@ -316,6 +316,13 @@ impl Manager {
         self.lock().settings.auto_allow
     }
 
+    /// Fails closed when the entry could not be re-read. Waits for an apply
+    /// in flight, so an older read cannot turn the switch back on after it.
+    pub(crate) async fn turn_auto_allow_off(&self) {
+        let _applying = self.applying.lock().await;
+        self.lock().settings.auto_allow = false;
+    }
+
     /// True while `key` has an enabled entry.
     pub(crate) fn is_enabled(&self, key: &str) -> bool {
         self.snapshot(key).is_ok()

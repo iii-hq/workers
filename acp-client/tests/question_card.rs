@@ -9,6 +9,7 @@ mod support;
 use std::time::Duration;
 
 use acp_client::config::RawConfig;
+use acp_client::configuration::reload;
 use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use serde_json::{Value, json};
 use support::{Started, ask_open_echo, boot, boot_with, eventually, fast_run};
@@ -273,6 +274,22 @@ async fn with_auto_allow_on_a_request_with_no_allow_option_keeps_the_card() {
     let never = json!({"answers": [{"header": "Permission", "choice": "Never"}]});
     assert_eq!(answer(&s, never).await, json!({"delivered": true}));
     assert_eq!(permission_answer(&s).await, selected("never"));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+}
+
+#[tokio::test]
+async fn a_settings_reload_that_fails_turns_auto_allow_off() {
+    let on = json!({"auto_allow": true});
+    let s = boot_with(asks(allow_reject()), json!({}), on, fast_run(), None).await;
+    ask_open_echo(&s.host);
+    reload(&s.manager, Err("timeout".into())).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
+    let allow = json!({"answers": [{"header": "Permission", "choice": "Allow"}]});
+    assert_eq!(answer(&s, allow).await, json!({"delivered": true}));
+    assert_eq!(permission_answer(&s).await, selected("allow"));
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
 }
 

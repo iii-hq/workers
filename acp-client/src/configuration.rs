@@ -111,16 +111,25 @@ pub fn register_config_observer(
         "Internal: reload the ACP agents from the configuration entry on change.",
         move || {
             let (engine, manager) = (engine.clone(), manager.clone());
-            async move {
-                match fetch_config(&engine).await {
-                    Ok(raw) => manager.apply_config(raw).await,
-                    Err(error) => {
-                        tracing::error!(%error, "config-change: keeping the previous agents")
-                    }
-                }
-            }
+            async move { reload(&manager, fetch_config(&engine).await).await }
         },
     )
+}
+
+/// Applies what a re-read of the entry returned. A failed read keeps the
+/// agents but turns `auto_allow` off: the change it missed may have been the
+/// person turning that switch off.
+pub async fn reload(manager: &Arc<Manager>, fetched: Result<RawConfig, String>) {
+    match fetched {
+        Ok(raw) => manager.apply_config(raw).await,
+        Err(error) => {
+            manager.turn_auto_allow_off().await;
+            tracing::error!(
+                %error,
+                "config-change: keeping the previous agents, with auto_allow off until the entry is read again"
+            )
+        }
+    }
 }
 
 #[cfg(test)]
