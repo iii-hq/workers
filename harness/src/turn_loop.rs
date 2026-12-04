@@ -3202,9 +3202,7 @@ async fn settle_unreseeded(
     record.owes_completion = true;
     let terminal = turn_is_terminal(deps, record).await;
     let failed = record.status == TurnStatus::Failed;
-    if failed {
-        record.exchange_finished = terminal;
-    }
+    record.exchange_finished = terminal;
     // Written before the completion: the orphan redrive reseeds a stored
     // `continues`, which must not happen after a terminal completion.
     crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
@@ -3544,6 +3542,14 @@ async fn finalize_completed(
     crate::side_chat::record_summary_reply(session, record).await;
     // One decision for the proof and the event: a wake can retire in between.
     let terminal = !woke && turn_is_terminal(deps, record).await;
+    if terminal {
+        // Stored before the event: a stop's closer must not complete this exchange again.
+        record.exchange_finished = true;
+        if let Err(error) = crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await
+        {
+            tracing::warn!(session_id = %record.session_id, %error, "could not mark the finished turn's exchange as over");
+        }
+    }
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     crate::session_status::project(session, record).await;
     deps.events

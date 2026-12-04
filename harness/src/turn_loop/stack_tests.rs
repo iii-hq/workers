@@ -1159,12 +1159,34 @@ async fn a_failed_reseed_ends_the_exchange() {
     assert_eq!(turn["turn_id"], "t1");
     assert_eq!(turn["status"], "completed");
     assert!(turn.get("continues").is_none(), "{turn}");
+    assert_eq!(turn["exchange_finished"], true, "{turn}");
     assert!(!status.expects_wake);
     assert_eq!(
         turn["took_wakes"],
         json!(["sub"]),
         "its finalize drained the wake"
     );
+}
+
+/// A turn that completes terminally stores it: a stop's closer that dropped a wake
+/// the turn no longer waited on must not complete it a second time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_terminal_completion_marks_its_exchange_finished() {
+    let hooks = json!({ "harness::on-turn-completed": {} });
+    let (result, calls, turn) =
+        run_on_fake_engine(json!({}), json!([]), None, hooks, |deps| async move {
+            let cfg = deps.cfg().await;
+            let mut record =
+                crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            finalize_completed(&deps, &deps.session().await, &mut record, None).await
+        })
+        .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed);
+    assert_eq!(completions(&calls), [(json!("t1"), json!(true))]);
+    assert_eq!(turn["exchange_finished"], true, "{turn}");
 }
 
 /// A step whose drain fails after it delivered a wake still notes the wake:
