@@ -7,9 +7,10 @@
 //! It pins the three claims of a parent-owned control plane:
 //!   * no observer ever creates an agent — the only spawn is the parent's own
 //!     direct `harness::spawn` call;
-//!   * child outcomes flow ONLY through the medium — the parent's transcript
-//!     gains exactly one `[notification]` (the barrier payload) and never a
-//!     `[child-failure]` or injected child result;
+//!   * a successful leaf's outcome flows only through the medium — the
+//!     parent's transcript gains exactly one `[notification]` (the barrier
+//!     payload); its failures-only report stays silent, and only a failed or
+//!     `max_turns` leaf would add `[notification] child ended: …`;
 //!   * the leaf runs on the shared identity and needs no observer
 //!     knowledge — its generations are plain task → `state::set` writes.
 //!
@@ -270,16 +271,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             notifications[0]
         );
 
-        // No second channel: nothing anywhere in the parent's transcript is a
-        // child-failure injection or a child result outside the medium.
-        for item in &run.transcript {
-            let text = serde_json::to_string(item).unwrap_or_default();
-            anyhow::ensure!(
-                !text.contains("[child-failure]"),
-                "a child outcome was injected outside the medium: {text}"
-            );
-        }
-        // The leaf succeeded, so its failures-only report stays silent.
+        // No second channel: the leaf succeeded, so its failures-only report stays silent.
         for notification in &notifications {
             anyhow::ensure!(
                 !notification.contains("[notification] child "),

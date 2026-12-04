@@ -292,8 +292,8 @@ backs it: when the child ends for good, the harness delivers it through
 or `[notification] child ended: …` for a failed or `max_turns` end. A cancelled
 child or a stopped parent retires it silently. `report: "failures"` (the parent
 armed its own wake, not a timer, in the same turn) does not park the parent and
-speaks only on `failed` or `max_turns`. Its 6 h deadline has its own expiry
-notice. It is listed and disposable like any wake, and agents cannot observe its
+speaks only on `failed` or `max_turns`. A parking report's 6 h deadline has its
+own expiry notice; a failures-only one expires silently. It is listed and disposable like any wake, and agents cannot observe its
 source.
 
 ## Restarts, the binding pass, and stored records

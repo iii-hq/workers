@@ -324,7 +324,7 @@ pub(super) fn scenario() -> ScenarioFixture {
         for item in &run.transcript {
             let text = serde_json::to_string(item).unwrap_or_default();
             anyhow::ensure!(
-                !text.contains("[child-failure]"),
+                !text.contains("[notification] child ended:"),
                 "a child outcome was injected into the parent: {text}"
             );
         }

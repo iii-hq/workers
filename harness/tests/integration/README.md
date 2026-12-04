@@ -15,7 +15,7 @@ No provider key or network access is required.
 | INT-001 | `streamed-text` | direct | streamed text reaches durable completion |
 | INT-002 | `exactly-once-function` | direct | a native function executes exactly once |
 | INT-003 | `reseed-parked-message` | direct | a message parked during a turn's failing final step is delivered by a harness-reseeded turn |
-| INT-005 | `direct-spawn-leaf-pipeline` | direct | the parent-owned control plane end to end: a barrier-gated wake, a directly spawned leaf writing the state medium, one wake with the aggregate, and no child-outcome injection |
+| INT-005 | `direct-spawn-leaf-pipeline` | direct | the parent-owned control plane end to end: a barrier-gated wake, a directly spawned leaf writing the state medium, one wake with the aggregate, and the successful leaf's failures-only report stays silent |
 | INT-006 | `state-worker-sidecar` | direct | a state-key wake fires through the standalone state worker with its metadata sidecar (probe-hook driven) |
 | INT-010 | `crash-recovery-507` | direct | SIGKILL and restart the engine while a controlled function is in flight, with `context::assemble` held out during boot; the side effect runs once, the interrupted call closes, and the turn completes |
 | INT-011 | `stop-cancel-cascade` | direct | stopping a running root turn cancels the root and spawned children while retaining a queued message |

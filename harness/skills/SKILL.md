@@ -219,7 +219,8 @@ them (see [Agent observers](#agent-observers)).
   (`completed` / `cancelled` / `failed`), carrying the result or error for
   chaining, failure toasts, auto-titling, and result delivery; `terminal` is
   `false` while the session still owns an armed wake (a turn that spawned
-  children owns one per child until each ends). A turn that ended with a
+  children owns one per child until each ends, unless it armed its own wake
+  in that turn). A turn that ended with a
   wake armed and was then stopped completes twice: `terminal: false`, then
   `terminal: true` when its last wake is gone.
 - `harness::on-message-queued`, `harness::on-observers-changed`,
@@ -288,8 +289,8 @@ Watch what the work writes instead. A sub-agent reports back by itself: when a
 child spawned in your turn ends, its final reply wakes you as
 `[notification] child <name> finished: …`. If you armed another wake (not a
 timer) in that turn, only a `failed` or `max_turns` end wakes you, as
-`[notification] child ended: …`. A cancelled child never does. No report within
-6 h wakes you with an expiry notice. When the result must land in shared state,
+`[notification] child ended: …`. A cancelled child never does. A report that would
+bring the final reply wakes you with an expiry notice if nothing came within 6 h. When the result must land in shared state,
 name a state key in its brief, have it write its result there, and observe that
 key with a deadline before you `harness::spawn` it, so a fast child cannot
 finish unobserved:
