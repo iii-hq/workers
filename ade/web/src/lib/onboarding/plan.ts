@@ -542,11 +542,17 @@ export function judgePlan(
   {
     removals = [],
     currentDefault = null,
+    defaultUnknown = false,
+    recheck = false,
   }: {
     /** Running strategies the user unchecked. */
     removals?: readonly JudgeOption[]
-    /** The hub's `provider` setting now, when it is running. */
+    /** The hub's `provider` setting now, when it is running (`null`: none set). */
     currentDefault?: string | null
+    /** The hub runs but its default could not be read: it is left alone. */
+    defaultUnknown?: boolean
+    /** The last check failed: run it again even when nothing else changes. */
+    recheck?: boolean
   } = {},
 ): PlanStep[] {
   const hubRunning = installedWorkers.has(JUDGE_HUB_WORKER)
@@ -591,7 +597,10 @@ export function judgePlan(
     })
   }
   const primary = selections[0].option
-  const changesDefault = !hubRunning || currentDefault !== primary.id
+  // An unknown default (the read failed) is never replaced on a guess; a
+  // hub that is not running yet has no default to keep.
+  const changesDefault =
+    !hubRunning || (!defaultUnknown && currentDefault !== primary.id)
   if (changesDefault) {
     steps.push({
       kind: 'set-config',
@@ -602,7 +611,7 @@ export function judgePlan(
     })
   }
   const keyed = selections.some(({ option, key }) => option.envVar && key)
-  if (workers.length > 0 || changesDefault || keyed) {
+  if (workers.length > 0 || changesDefault || keyed || recheck) {
     steps.push({
       kind: 'check-judge',
       title: primary.title,

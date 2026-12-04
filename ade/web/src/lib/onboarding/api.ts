@@ -236,8 +236,12 @@ export async function readConsoleConfig(): Promise<Record<
   }
 }
 
-/** The `provider` the judge hub answers with, or null when it is not set up or unreadable. */
-export async function readJudgeProvider(): Promise<string | null> {
+/**
+ * The `provider` the judge hub answers with: `null` when it has none set,
+ * `undefined` when the read failed — unknown is not the same as none, or
+ * an Apply would replace a default it could not see.
+ */
+export async function readJudgeProvider(): Promise<string | null | undefined> {
   try {
     const id = await configurationId(JUDGE_HUB_WORKER)
     if (!id) return null
@@ -247,7 +251,7 @@ export async function readJudgeProvider(): Promise<string | null> {
     })
     return asString(asRecord(entry?.value)?.provider) ?? null
   } catch {
-    return null
+    return undefined
   }
 }
 

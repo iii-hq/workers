@@ -132,7 +132,10 @@ struct ComposeFs {
 #[async_trait]
 impl WatchBackend for ComposeFs {
     async fn locate(&self) -> Result<Option<ProjectLocation>, Error> {
-        locate(&self.iii, None).await
+        // This ADE's own project: a daemon running several would otherwise
+        // report the one in its working directory, and this project's
+        // changes would go unseen.
+        locate(&self.iii, super::project_file().as_deref()).await
     }
 
     fn start(&self, location: ProjectLocation) -> notify::Result<WatchHandle> {

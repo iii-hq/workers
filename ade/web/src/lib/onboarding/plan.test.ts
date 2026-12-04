@@ -582,6 +582,30 @@ describe('judgePlan', () => {
   })
 })
 
+describe('judgePlan, the hub default', () => {
+  const laya = JUDGE_OPTIONS.find((option) => option.id === 'laya')!
+  const jev = JUDGE_OPTIONS.find((option) => option.id === 'typesafe')!
+
+  it('leaves an unknown default alone, and still checks on a retry', () => {
+    const running = new Set(['judge', 'judge-typesafe', 'judge-laya'])
+    // The read failed: nothing is written on a guess.
+    expect(
+      judgePlan([{ option: laya }, { option: jev }], running, {
+        defaultUnknown: true,
+      }),
+    ).toEqual([])
+    // ...but a failed check runs again, even with nothing else to change.
+    expect(
+      judgePlan([{ option: laya }], running, {
+        currentDefault: 'laya',
+        recheck: true,
+      }),
+    ).toEqual([
+      { kind: 'check-judge', title: 'Laya', hosted: false, provider: 'laya' },
+    ])
+  })
+})
+
 describe('setPath', () => {
   it('writes a nested value without touching siblings', () => {
     const value = {

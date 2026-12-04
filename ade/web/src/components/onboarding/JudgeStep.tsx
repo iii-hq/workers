@@ -157,11 +157,15 @@ export function JudgeStep({
     const draft = draftKey(option)
     return draft !== undefined && keyInputReady(draft)
   }
-  const primary =
-    chosen.find((option) => option.id === current && answers(option)) ??
-    chosen.find(answers) ??
-    chosen[0] ??
-    null
+  // While the hub's default is unknown (its read failed), nothing claims
+  // to be it: the plan leaves the setting alone and the step says so.
+  const defaultUnknown = current === undefined
+  const primary = defaultUnknown
+    ? (chosen[0] ?? null)
+    : (chosen.find((option) => option.id === current && answers(option)) ??
+      chosen.find(answers) ??
+      chosen[0] ??
+      null)
   const ordered = primary
     ? [primary, ...chosen.filter((option) => option !== primary)]
     : []
@@ -172,9 +176,14 @@ export function JudgeStep({
   const removals = JUDGE_OPTIONS.filter(
     (option) => installed(option) && !checked(option),
   )
+  // The last check failed (a judge that could not answer): the retry runs
+  // it again even when nothing else is left to change.
+  const lastFailed = log.at(-1)?.status === 'failed'
   const plan = judgePlan(selections, snapshot.installed, {
     removals,
-    currentDefault: current,
+    currentDefault: current ?? null,
+    defaultUnknown,
+    recheck: lastFailed,
   })
   const missingKey = selections.find(
     ({ option, key }) => needsKey(option) && !keyInputReady(key),
@@ -272,6 +281,16 @@ export function JudgeStep({
         </WaitingNotice>
       ) : null}
 
+      {defaultUnknown && anyInstalled ? (
+        <p
+          role="status"
+          className="rounded-xl border border-border bg-card px-3.5 py-2.5 font-sans text-body leading-5 text-muted-foreground"
+        >
+          Judge's default could not be read; it is left as it is. Scan again to
+          read it.
+        </p>
+      ) : null}
+
       <ul
         aria-label="What Judge does"
         className="-mt-2 flex flex-wrap gap-x-5 gap-y-2"
@@ -321,7 +340,9 @@ export function JudgeStep({
                   checked={checked(option)}
                   running={installed(option)}
                   keyless={keyless(option)}
-                  isDefault={primary === option && chosen.length > 1}
+                  isDefault={
+                    !defaultUnknown && primary === option && chosen.length > 1
+                  }
                   showRecommended={!anyInstalled}
                   disabled={busy}
                   onToggle={(next) =>

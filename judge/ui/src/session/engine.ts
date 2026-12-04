@@ -32,6 +32,8 @@ export function awaitFunction(
   functionId: string,
   onNote: (note: string | null) => void,
   timeoutMs = COMPOSE_REGISTER_TIMEOUT_MS,
+  /** Ends the wait early (the operation it served settled); it rejects as `aborted`. */
+  abort?: AbortSignal,
 ): Promise<void> {
   const registered = async (): Promise<boolean> => {
     try {
@@ -85,6 +87,8 @@ export function awaitFunction(
         ),
       timeoutMs,
     )
+    if (abort?.aborted) return finish(new Error('aborted'))
+    abort?.addEventListener('abort', () => finish(new Error('aborted')), { once: true })
     const check = async () => {
       if (settled) return
       if (checking) {
@@ -265,10 +269,12 @@ function runComposeOperation(
       offObserver = null
       offHandler()
     }
+    let stopWaitingRef: AbortController | null = null
     const settle = (snapshot: OperationSnapshot | null, error?: string) => {
       if (settled) return
       settled = true
       clearTimeout(giveUp)
+      stopWaitingRef?.abort()
       unobserve()
       resolve({ snapshot, error })
     }
@@ -307,16 +313,22 @@ function runComposeOperation(
     observe()
 
     // The daemon may still be registering right after the project started:
-    // wait for the function instead of failing with "not found".
-    awaitFunction(iii, functionId, onNote)
-      .then(() =>
-        iii.call<{ status?: string; operation_id?: string; error?: { message?: string } | null }>(
+    // wait for the function instead of failing with "not found". Never past
+    // this operation's own deadline: a registration after it settled must
+    // not dispatch an operation nobody is following any more.
+    const stopWaiting = new AbortController()
+    stopWaitingRef = stopWaiting
+    awaitFunction(iii, functionId, onNote, Math.min(COMPOSE_REGISTER_TIMEOUT_MS, deadline.ms), stopWaiting.signal)
+      .then(() => {
+        if (settled) return undefined
+        return iii.call<{ status?: string; operation_id?: string; error?: { message?: string } | null }>(
           functionId,
           { workers: [worker], operation_id: operationId },
           { timeoutMs: 600_000 },
-        ),
-      )
+        )
+      })
       .then((reply) => {
+        if (settled || reply === undefined) return
         if (settled) return
         if (reply?.status === 'failed') return settle(null, reply.error?.message ?? `${functionId} failed`)
         // A daemon that ignores the caller's id ran it under its own.

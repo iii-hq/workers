@@ -5,7 +5,7 @@ import { act, type ReactNode, useEffect, useState } from 'react'
 import type React from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Engine } from './engine'
+import { type Engine, REMOVE_GIVE_UP_MS, removeWorker } from './engine'
 import { JudgeSessionPicker, SESSION_PROVIDER_KEY } from './index'
 
 // The console provides these via its import map; the menu opens on mount,
@@ -557,6 +557,39 @@ describe('per-session judge provider', () => {
     await act(async () => button('Back to judges').click())
     expect(options()).toEqual(['typesafe', 'decider', 'semif'])
   }, 10_000)
+
+  it('never dispatches a removal after its deadline passed', async () => {
+    // compose::remove is not registered; the picker waits for it. The
+    // removal gives up first: a registration after that must not remove.
+    const iii = engine(['laya'])
+    iii.state.registered = ['laya']
+    const original = iii.call.getMockImplementation()!
+    let composeListed = false
+    iii.call.mockImplementation(async (id: string, payload?: Record<string, unknown>) => {
+      if (id === 'engine::functions::list' && typeof payload?.prefix === 'string' && payload.prefix.startsWith('compose::')) {
+        return { functions: composeListed ? [{ function_id: payload.prefix, worker_name: 'compose' }] : [] }
+      }
+      return original(id, payload)
+    })
+    vi.useFakeTimers()
+    try {
+      const outcome = removeWorker(iii as unknown as Engine, 'judge-laya').then(
+        () => 'resolved',
+        (error: Error) => error.message,
+      )
+      await vi.advanceTimersByTimeAsync(REMOVE_GIVE_UP_MS + 1_000)
+      await expect(outcome).resolves.toContain('did not finish')
+      // Compose registers late: the wait is over, nothing is dispatched.
+      composeListed = true
+      for (const [handlerId, handler] of iii.handlers) {
+        if (handlerId.includes('functions')) handler({ event: 'functions_changed' })
+      }
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(iii.call.mock.calls.filter(([id]) => id === 'compose::remove')).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('shows why an add failed and offers a retry', async () => {
     vi.stubGlobal('fetch', registry())

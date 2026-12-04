@@ -102,8 +102,11 @@ export interface MachineSnapshot {
   /** The secrets worker's env file, by name (`.env` unless configured). */
   envFile: string
   installed: ReadonlySet<string>
-  /** The judge hub's `provider`, `null` when Judge is not set up or unread. */
-  judgeProvider: string | null
+  /**
+   * The judge hub's `provider`: `null` when Judge is not set up or has none,
+   * `undefined` when the hub runs but the read failed (unknown).
+   */
+  judgeProvider: string | null | undefined
   /** Hosted judges that run without a key (Jev, brought in by the hub). */
   judgeKeyless: ReadonlySet<string>
   consoleConfig: Record<string, unknown> | null
@@ -545,7 +548,17 @@ export function useOnboarding(
         const connected = outcomes.some(
           (outcome) => outcome.status !== 'failed',
         )
-        const servingNow = servingProviders(snapshotRef.current).size > 0
+        // Read afresh: the snapshot is from before the run, and a provider
+        // it showed serving may have stopped since (no scan runs over a run).
+        const servingNow =
+          connected ||
+          (await readProviderStates()
+            .then((states) =>
+              withWorkerPresence(states, snapshotRef.current.installed).some(
+                servesUsableModels,
+              ),
+            )
+            .catch(() => servingProviders(snapshotRef.current).size > 0))
         if (!connected && !servingNow) {
           // Nothing serves models: now it is an error worth showing.
           ok = false
