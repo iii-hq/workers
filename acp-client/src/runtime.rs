@@ -189,6 +189,9 @@ pub(crate) struct Live {
     pub(crate) cwd: String,
     /// The idle stop, armed while no turn holds the process.
     pub(crate) idle: Option<JoinHandle<()>>,
+    /// The session was opened new with the iii note's conditions met, and no
+    /// prompt has carried the note yet.
+    pub(crate) note_owed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

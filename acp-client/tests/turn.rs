@@ -597,6 +597,59 @@ async fn the_second_turn_of_the_same_process_carries_no_note() {
     );
 }
 
+fn says_text(text: &str) -> Value {
+    json!({"message": {"role": "user", "timestamp": 0, "content": [{"type": "text", "text": text}]}})
+}
+
+#[tokio::test]
+async fn a_first_message_that_starts_with_a_slash_keeps_the_note_for_the_next_prompt() {
+    let path = path_folder(true);
+    let s = boot_iii(&path, json!({}), Some(ENGINE)).await;
+    s.turn("s1", "t1", says_text("/review")).await.unwrap();
+    s.completed("s1", "t1").await;
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    s.completed("s1", "t2").await;
+    assert_eq!(
+        prompts(&s),
+        [
+            json!([{"type": "text", "text": "/review"}]),
+            json!([note(), hi()])
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_slash_command_after_an_image_keeps_the_note() {
+    let path = path_folder(true);
+    let s = boot_iii(&path, json!({}), Some(ENGINE)).await;
+    let message = json!({"message": {"role": "user", "timestamp": 0, "content": [
+        {"type": "image", "mime": "image/png", "data": "iVBOR"},
+        {"type": "text", "text": "/review"},
+    ]}});
+    s.turn("s1", "t1", message).await.unwrap();
+    s.completed("s1", "t1").await;
+    let image = json!({"type": "image", "mimeType": "image/png", "data": "iVBOR"});
+    assert_eq!(
+        prompts(&s),
+        [json!([image, {"type": "text", "text": "/review"}])]
+    );
+}
+
+#[tokio::test]
+async fn a_slash_later_in_the_message_does_not_count() {
+    for text in ["hi /review", "  /review"] {
+        let path = path_folder(true);
+        let s = boot_iii(&path, json!({}), Some(ENGINE)).await;
+        s.turn("s1", "t1", says_text(text)).await.unwrap();
+        s.completed("s1", "t1").await;
+        assert_eq!(
+            prompts(&s),
+            [json!([note(), {"type": "text", "text": text}])],
+            "{text}"
+        );
+    }
+}
+
 fn plan(steps: &[(&str, &str)]) -> Value {
     let entries: Vec<Value> = steps
         .iter()

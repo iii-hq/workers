@@ -110,8 +110,6 @@ struct Turn {
     /// The turn was stopped, or its agent exited: a permission request is
     /// answered `cancelled` and a question `cancel`, never shown.
     cancelling: bool,
-    /// The prompt starts with `III_CLI_NOTE`.
-    iii_note: bool,
 }
 
 /// A permission request or a question shown as a card, its answer still
@@ -155,7 +153,6 @@ pub(crate) async fn run(
         unshown_questions: 0,
         question: None,
         cancelling: false,
-        iii_note: false,
         manager,
         entry,
         req,
@@ -326,7 +323,7 @@ impl Turn {
         match opened {
             Ok((acp_session_id, values, new)) => {
                 // A reopened session has the note only if its first prompt carried it.
-                self.iii_note = new && engine_url.is_some() && self.iii_on_path(cwd);
+                let note_owed = new && engine_url.is_some() && self.iii_on_path(cwd);
                 Ok(Some(Live {
                     process,
                     inbound,
@@ -335,6 +332,7 @@ impl Turn {
                     fingerprint: self.entry.fingerprint(),
                     cwd: cwd.to_string(),
                     idle: None,
+                    note_owed,
                 }))
             }
             Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
@@ -576,8 +574,11 @@ impl Turn {
         let grace = self.timings().stop_grace;
         let live = slot.as_mut().expect("the turn's process is up");
         let mut prompt = prompt_blocks(&self.req.message, live.values.caps.prompt_image);
-        if self.iii_note {
+        // The agent reads a first text block that starts with `/` as a slash
+        // command; a note in front would make it plain text.
+        if live.note_owed && !starts_with_slash(&prompt) {
             prompt.insert(0, json!({"type": "text", "text": III_CLI_NOTE}));
+            live.note_owed = false;
         }
         let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
         let rpc = live.process.rpc.clone();
@@ -1139,6 +1140,15 @@ fn label(kind: OptionKind) -> &'static str {
         OptionKind::Effort => "effort level",
         OptionKind::Mode => "mode",
     }
+}
+
+/// The first text block starts with `/`, as written.
+fn starts_with_slash(prompt: &[Value]) -> bool {
+    prompt
+        .iter()
+        .find(|block| block["type"] == "text")
+        .and_then(|block| block["text"].as_str())
+        .is_some_and(|text| text.starts_with('/'))
 }
 
 /// A user message as an ACP prompt: its text, its images when the agent
