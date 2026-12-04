@@ -224,6 +224,22 @@ test('acp-client has a switch, on by default, for the iii command line note', as
   assert.ok(spec.expectedFields.includes('iii_cli'))
 })
 
+test('acp-client has a switch, off by default, that allows every permission request', async () => {
+  const manifest = await loadManifest()
+  const spec = manifest.workerConfigurationSpecs.get('acp-client')
+  const paths = spec.sections[1].fields.map((f) => f.path.join('.'))
+  assert.equal(paths.indexOf('auto_allow'), paths.indexOf('iii_cli') + 1)
+  const autoAllow = spec.sections[1].fields.find((f) => f.path.join('.') === 'auto_allow')
+  assert.equal(autoAllow.kind, 'switch')
+  assert.equal(autoAllow.label, 'Allow every permission request')
+  assert.equal(
+    autoAllow.description,
+    'On: when an agent asks before it runs a command or changes a file, the answer is Allow and no card is shown, so the agent acts on this computer with no approval from iii. It applies from the next request, also in agents that are already running. Off: the person answers on a card.',
+  )
+  assert.equal(autoAllow.defaultValue, false)
+  assert.ok(spec.expectedFields.includes('auto_allow'))
+})
+
 test('the ide configuration entry (ui_form "ide") renders the shell spec', async () => {
   const entry = await readFile('config-form.tsx', 'utf8')
   assert.match(entry, /host\.configForms\.register\('ide', configurationForm\('shell'\)\)/)

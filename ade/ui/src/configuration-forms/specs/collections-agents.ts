@@ -94,6 +94,12 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             'On: each agent is told once per session how to call iii functions with `iii call`, and its shell points at this engine. Off: agents get no note and no engine address. A change reaches agents started after it: a running agent keeps its engine address until it stops, and a session that got the note keeps it.',
             { defaultValue: true },
           ),
+          toggle(
+            'auto_allow',
+            'Allow every permission request',
+            'On: when an agent asks before it runs a command or changes a file, the answer is Allow and no card is shown, so the agent acts on this computer with no approval from iii. It applies from the next request, also in agents that are already running. Off: the person answers on a card.',
+            { defaultValue: false },
+          ),
         ],
       },
     ],
@@ -108,6 +114,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'idle_timeout_s',
       'turn_idle_timeout_s',
       'iii_cli',
+      'auto_allow',
     ],
   },
   {
