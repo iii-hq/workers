@@ -128,6 +128,24 @@ pub struct Folder {
     pub branch: Option<String>,
 }
 
+/// `iii-cloud::clone` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CloneRequest {
+    /// `owner/name` on GitHub.
+    pub repository: String,
+    /// The folder to clone into, under the home folder: absolute, or starting with `~/`. Its
+    /// parent must exist; the folder itself must not, or be empty.
+    pub path: String,
+}
+
+/// The folder `iii-cloud::clone` made.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Cloned {
+    /// Absolute.
+    pub path: String,
+}
+
 /// `iii-cloud::project::resolve` input.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
