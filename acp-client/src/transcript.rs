@@ -114,6 +114,11 @@ impl Mapper {
         out
     }
 
+    /// No text, thought, call or card was written this turn.
+    pub fn wrote_nothing(&self) -> bool {
+        self.n == 0
+    }
+
     pub fn notice(&mut self, suffix: &str, data: Value) -> Vec<Write> {
         vec![Write::Notice {
             entry_id: format!("e_{}_{suffix}", self.turn_id),

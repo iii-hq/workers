@@ -65,12 +65,14 @@ The key of an agent is its id: it matches `[a-z][a-z0-9-]*`, `acp-<key>` is at m
 | `name` | The name the Chat shows, at most 48 characters. |
 | `command` | The agent CLI: a name found on the worker's `PATH`, or an absolute path. |
 | `args` | Its arguments, usually `["acp"]`. |
-| `env` | Extra environment variables for the CLI, in plain text. Not for secrets: the CLIs use their own sign-in. Of the worker's own environment the CLI gets only a short list, such as `HOME`, `PATH`, `XDG_*` and the locale. |
+| `env` | Extra environment variables for the CLI, stored in plain text in the configuration. See below for what the CLI gets from the worker's own environment. |
 | `mode` | One of the agent's own modes, such as Antigravity's `default`, `accept-edits`, `auto` or `plan`. Unset means the agent's default. A mode the agent does not offer fails the turn with the modes it does offer. |
-| `cwd` | The working folder of a conversation that has none. |
+| `cwd` | The working folder of a conversation that has none. The harness gives such a conversation its `default_filesystem_root`, so this applies only when that is `off`. |
 | `disabled` | `true` keeps the entry but registers nothing. |
 | `idle_timeout_s` | Seconds an agent process stays up after a turn before it is stopped. Default 600. |
 | `turn_idle_timeout_s` | Seconds a turn may go without a word from the agent before it fails. Default 900. |
+
+Of the worker's own environment the agent CLI gets only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (on Windows: `APPDATA`, `HOMEDRIVE`, `HOMEPATH`, `LOCALAPPDATA`, `PATH`, `PROCESSOR_ARCHITECTURE`, `SYSTEMDRIVE`, `SYSTEMROOT`, `TEMP`, `USERNAME`, `USERPROFILE`). Anything else the agent needs goes in the entry's `env`, API keys included: a key exported in the shell that started the worker does not reach the agent. The agent's own sign-in keeps a key out of the configuration.
 
 **Warning:** an agent in `auto` mode runs commands on this computer as the worker's user, with no iii approval. The agent's own permission rules are the only check.
 

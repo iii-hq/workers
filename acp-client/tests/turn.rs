@@ -318,3 +318,48 @@ async fn turn_tolerates_underscore_keys_and_checks_the_harness() {
     assert!(wrong.is_err());
     assert!(s.host.state_value(SESSION_SCOPE, "s2").is_none());
 }
+
+const EMPTY: &str = "e_t1_empty";
+
+fn has_entry(s: &Started, id: &str) -> bool {
+    s.host.transcript("s1").iter().any(|e| e["id"] == id)
+}
+
+// Prevents: an agent that refuses quietly (an end_turn with nothing said)
+// looking like a turn that succeeded with an empty reply.
+#[tokio::test]
+async fn a_turn_that_ends_with_nothing_written_gets_a_notice_and_completes() {
+    let script = json!({"prompts": [{"updates": [usage(0, 1000)], "stop_reason": "end_turn"}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let entries = s.host.transcript("s1");
+    let notice = entries.iter().find(|e| e["id"] == EMPTY);
+    let notice = notice.unwrap_or_else(|| panic!("no empty-turn notice: {entries:?}"));
+    assert_eq!(notice["custom"]["custom_type"], "notice");
+    assert_eq!(
+        notice["custom"]["data"]["message"],
+        "The agent ended the turn without writing anything. Its own log may say why."
+    );
+}
+
+#[tokio::test]
+async fn a_turn_that_wrote_something_or_did_not_end_normally_gets_no_empty_notice() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert!(!has_entry(&s, EMPTY));
+
+    let script = json!({"prompts": [{"updates": [], "stop_reason": "cancelled"}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert!(!has_entry(&s, EMPTY));
+
+    let error = json!({"code": -32603, "message": "boom"});
+    let script = json!({"prompts": [{"error": error}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "failed");
+    assert!(!has_entry(&s, EMPTY));
+}

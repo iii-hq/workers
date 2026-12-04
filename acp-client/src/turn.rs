@@ -841,6 +841,9 @@ impl Turn {
     /// Closes the transcript and answers the turn's completed report.
     async fn end(&mut self, result: Result<StopReason, Failure>) -> Report {
         use TurnOutcome::{Cancelled, Completed, Failed};
+        // An agent that refuses quietly (a free tier that turned the request
+        // down, say) ends its turn normally having said nothing.
+        let empty = matches!(result, Ok(StopReason::End)) && self.mapper.wrote_nothing();
         let (end, status, reason, error_kind) = match result {
             Ok(StopReason::Aborted) => (End::Stop(StopReason::Aborted), Cancelled, None, None),
             Ok(stop) => (End::Stop(stop), Completed, None, None),
@@ -871,6 +874,13 @@ impl Turn {
         self.writer.apply(writes).await;
         if status == Cancelled {
             let notice = self.mapper.notice("stopped", stopped_notice());
+            self.writer.apply(notice).await;
+        }
+        if empty {
+            let message =
+                "The agent ended the turn without writing anything. Its own log may say why.";
+            let data = json!({"reason": "empty_turn", "message": message, "tone": "warn"});
+            let notice = self.mapper.notice("empty", data);
             self.writer.apply(notice).await;
         }
         self.writer.flush().await;
