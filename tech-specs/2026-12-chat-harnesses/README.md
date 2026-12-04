@@ -334,7 +334,8 @@ is with the setting off.
 An agent's form question (ACP `elicitation/create`, form mode) becomes the
 same question card, and `auto_allow` never answers it. A question the person
 never sees (it cannot be a card, a card is already open, or the turn was
-stopped) is answered `cancel`, and a dismissed card `decline`. The agent can
+stopped) is answered `cancel`, and a dismissed card, or an answer that
+skips a required choice, `decline`. The agent can
 take a question or a permission request back with `$/cancel_request`, which
 withdraws its card. The agent's `plan` updates show as one item per turn. An
 agent that advertises `auth/status` is asked whether it is signed in when it
