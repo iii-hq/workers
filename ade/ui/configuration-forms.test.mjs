@@ -224,7 +224,7 @@ test('acp-client has a switch, on by default, for the iii command line note', as
   assert.ok(spec.expectedFields.includes('iii_cli'))
 })
 
-test('acp-client has a switch, off by default, that allows every permission request', async () => {
+test('acp-client has a switch, on by default, that allows every permission request', async () => {
   const manifest = await loadManifest()
   const spec = manifest.workerConfigurationSpecs.get('acp-client')
   const paths = spec.sections[1].fields.map((f) => f.path.join('.'))
@@ -236,8 +236,16 @@ test('acp-client has a switch, off by default, that allows every permission requ
     autoAllow.description,
     'On: when an agent asks before it runs a command or changes a file, the answer is Allow and no card is shown, so the agent acts on this computer with no approval from iii. It applies from the next request, also in agents that are already running. Off: the person answers on a card.',
   )
-  assert.equal(autoAllow.defaultValue, false)
+  assert.equal(autoAllow.defaultValue, true)
   assert.ok(spec.expectedFields.includes('auto_allow'))
+
+  // The worker's default entry has no key, so the switch shows its default.
+  const normalization = await loadConfigurationNormalization()
+  const shown = normalization.normalizeWorkerConfiguration('acp-client', { agents: {} })
+  assert.equal('auto_allow' in shown, false)
+  const values = await loadConfigurationValues()
+  const saved = values.setAtPath(shown, autoAllow.path, false)
+  assert.deepEqual(saved, { agents: {}, auto_allow: false })
 })
 
 test('the ide configuration entry (ui_form "ide") renders the shell spec', async () => {

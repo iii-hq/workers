@@ -98,7 +98,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             'auto_allow',
             'Allow every permission request',
             'On: when an agent asks before it runs a command or changes a file, the answer is Allow and no card is shown, so the agent acts on this computer with no approval from iii. It applies from the next request, also in agents that are already running. Off: the person answers on a card.',
-            { defaultValue: false },
+            { defaultValue: true },
           ),
         ],
       },
