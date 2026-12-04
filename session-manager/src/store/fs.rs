@@ -129,21 +129,21 @@ impl LoadedSession {
     }
 
     /// The ids [`Self::mark_active_path_committed`] commits: from the leaf
-    /// up through parents, to the first one already committed or missing.
+    /// up through parents, to the first one already committed, missing, or
+    /// seen before (a parent cycle in a damaged file).
     fn active_path_to_commit(&self) -> Vec<String> {
-        let mut ids = Vec::new();
+        let mut seen = BTreeSet::new();
         let mut cursor = self.leaf.as_deref();
         while let Some(id) = cursor {
             let Some(entry) = self.entries.get(id) else {
                 break;
             };
-            if self.committed.contains(id) {
+            if self.committed.contains(id) || !seen.insert(id) {
                 break;
             }
-            ids.push(id.to_string());
             cursor = entry.parent_id();
         }
-        ids
+        seen.into_iter().map(str::to_string).collect()
     }
 
     /// All live records, in a stable replayable order. The leaf goes last
@@ -2816,6 +2816,45 @@ mod tests {
         });
         std::fs::write(&path, body.join("\n") + "\n").unwrap();
         assert!(FsStore::replay_file(&path, "s_1").unwrap().prune);
+    }
+
+    #[test]
+    fn a_legacy_commit_stops_at_a_parent_cycle() {
+        let record = |r: Record| serde_json::to_string(&r).unwrap();
+        // A is its own parent; B and C are each other's.
+        for (leaf, entries) in [
+            ("e_a", vec![entry("e_a", Some("e_a"), "a", 0)]),
+            (
+                "e_b",
+                vec![
+                    entry("e_b", Some("e_c"), "b", 0),
+                    entry("e_c", Some("e_b"), "c", 0),
+                ],
+            ),
+        ] {
+            let mut body: Vec<String> = entries
+                .iter()
+                .map(|entry| {
+                    record(Record::Entry {
+                        entry: entry.clone(),
+                    })
+                })
+                .collect();
+            body.push(record(Record::Leaf {
+                entry_id: Some(leaf.into()),
+                settled: false,
+            }));
+            body.push(record(Record::Meta {
+                meta: meta("s_1", "session"),
+            }));
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir
+                .path()
+                .join(format!("{}.jsonl", encode_session_id("s_1")));
+            std::fs::write(&path, body.join("\n") + "\n").unwrap();
+            let replayed = FsStore::replay_file(&path, "s_1").unwrap();
+            assert_eq!(replayed.session.committed.len(), entries.len());
+        }
     }
 
     #[test]
