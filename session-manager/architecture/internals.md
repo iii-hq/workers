@@ -175,18 +175,39 @@ Record per line, discriminated by `type`:
 ```json
 {"type":"meta","meta":{ ...SessionMeta }}
 {"type":"entry","entry":{ ...SessionEntry }}
-{"type":"leaf","entry_id":"e_..."}
+{"type":"leaf","entry_id":"e_...","settled":true}   // settled: snapshots only, omitted when false
 ```
 
 - **Append-only writes.** Every mutation appends one line — meta rewrites,
   entry writes *and* updates (full snapshot at the new revision), leaf moves.
   Replay is last-wins per key (last meta, last record per entry id, last
   leaf). Streaming a long reply therefore appends one entry record per
-  update; there is **no compaction** today (see §11).
+  update, so a file grows far past its live state (see pruning below).
+- **Pruning on load.** When a replay finds a file of at least 1 MiB that is
+  more than twice the size of its snapshot (all live records: meta,
+  entries, commits and leaf), the file is rewritten with only those
+  records. The pruned copy is written and flushed off the cache lock,
+  under a name of its own; under the lock, the store checks again that the
+  session is not cached and was not evicted since the replay (so no write
+  landed in between) and only then renames the copy in place. A load that
+  loses that check, or whose caller cancels it, removes its copy (the
+  copy is removed when dropped). Leftover `*.jsonl.*.tmp` files from a
+  crash are removed when the store opens. Not to be
+  confused with the harness's history compaction (an LLM summary record):
+  pruning drops only superseded revisions and never changes what a session
+  holds. It is skipped unless the rewrite is lossless: no line was skipped,
+  the snapshot replays to the identical state, and every record that still
+  has an effect (each entry's last record, the last meta, and every
+  `append`, `leaf` and `commit`, and each meta that commits a legacy
+  append, with the entry records on the path it commits) re-serializes to its exact bytes (a field
+  from a newer version blocks it).
 - **Deletes rewrite or remove.** `delete_entries` / `delete_active_leaf` /
   `delete_meta` (the service calls all three when deleting a session) rewrite
   the file from the live snapshot via tmp-file + rename; when the session
-  state becomes empty the file is removed.
+  state becomes empty the file is removed. Every rewrite flushes the tmp file
+  (`sync_all`, `F_FULLFSYNC` on macOS) before the rename and the directory
+  after it (Unix), so a power loss leaves either the old or the new file
+  whole.
 - **Lazy write-through cache, bounded.** `Mutex<Cache>`: a session's file is
   replayed on first access (read one line at a time, never whole), then kept
   in sync by writes. Past `CACHE_BUDGET_BYTES` (256 MiB of live JSONL: the
@@ -489,10 +510,9 @@ III_ENGINE_WS_URL=ws://127.0.0.1:<port> cargo test --test bdd -- --tags @engine
 
 ## 11. Sharp edges and known limitations
 
-- **No JSONL compaction.** Heavy streaming appends one full entry snapshot
-  per update; files grow until the session is deleted (deletes rewrite). If
-  this bites, add compaction on load (rewrite when live records ≪ lines) —
-  the tmp+rename machinery already exists in `persist_snapshot`.
+- **Pruning runs only on load.** A session that stays cached while it
+  streams grows its file until it is next loaded (after an eviction or a
+  restart), which then prunes it.
 - **`session::list` is O(all sessions)** — full meta scan + in-memory sort
   per call. Fine for thousands of sessions; an index is a backend concern if
   it ever isn't.
