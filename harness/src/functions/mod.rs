@@ -713,6 +713,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         ext_turn::REPORT_DESC,
         |d, r| async move { ext_turn::report(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        ext_turn::ASK_OPEN_ID,
+        ext_turn::ASK_OPEN_DESC,
+        |d, r| async move { ext_turn::ask_open(&d, r).await },
+    );
     // Internal llm-router change observer — registered, kept off the catalog.
     register_internal(
         iii,
@@ -875,6 +882,7 @@ mod tests {
             "harness::harnesses::on-router-changed",
             "harness::harnesses::on-models-changed",
             "harness::turn::report",
+            "harness::ask::open",
         ] {
             assert_eq!(
                 seen.get(id),

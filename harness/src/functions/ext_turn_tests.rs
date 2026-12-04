@@ -112,6 +112,7 @@ impl Data {
                 "functions": self.registry.iter().map(|id| json!({"function_id": id})).collect::<Vec<_>>()
             })),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
+            crate::events::ON_ASK_SETTLED_FN => Ok(json!({})),
             _ => Err(format!("unexpected isolated foreign-turn RPC {function}")),
         }
     }
@@ -147,7 +148,15 @@ impl Stack {
                 };
                 let reply = if request["type"] == "registerfunction" {
                     revision += 1;
-                    json!({"type":"functionregistered","id":request["id"],"namespace":"default","revision":revision,"local_dispatch":true,"observers":[]})
+                    // An observed, engine-dispatched settle event, so its
+                    // calls reach this mock.
+                    let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN;
+                    let observers = if settled {
+                        json!([{"id":"settled","target":"test::settled"}])
+                    } else {
+                        json!([])
+                    };
+                    json!({"type":"functionregistered","id":request["id"],"namespace":"default","revision":revision,"local_dispatch":!settled,"observers":observers})
                 } else if request["type"] == "invokefunction" {
                     let function = request["function_id"].as_str().unwrap();
                     let result =
@@ -1406,4 +1415,180 @@ async fn deleting_a_session_cancels_its_foreign_turn_and_a_later_report_is_stale
         vec![json!({ "session_id": "s1", "turn_id": "t1" })]
     );
     assert!(stack.calls("session::set-status").is_empty());
+}
+
+fn ask_open_req(turn_id: &str, extra: Value) -> AskOpenRequest {
+    let mut request = json!({"questions":[{"header":"Permission","question":"Run ls",
+        "options":[{"label":"Allow once"},{"label":"Reject"}]}],"about":{"class":"security"}});
+    if let (Some(request), Value::Object(extra)) = (request.as_object_mut(), extra) {
+        request.extend(extra);
+    }
+    serde_json::from_value(json!({
+        "session_id": "s1", "turn_id": turn_id, "question_id": "q", "request": request
+    }))
+    .unwrap()
+}
+
+async fn cards(stack: &Stack) -> Vec<crate::ask_store::Entry> {
+    crate::ask_store::list(
+        &stack.deps,
+        crate::ask_store::ListRequest {
+            session_id: Some("s1".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .entries
+}
+
+#[test]
+fn the_ask_open_request_tolerates_engine_keys() {
+    let req: AskOpenRequest = serde_json::from_value(json!({
+        "_caller_worker_id": "w1", "session_id": "s1", "turn_id": "t1", "question_id": "q",
+        "request": {"questions":[{"header":"Permission","question":"Run ls",
+            "options":[{"label":"Allow once"},{"label":"Reject"}]}]}
+    }))
+    .unwrap();
+    assert_eq!(req.question_id, "q");
+}
+
+// Prevents: a worker's card stored without where its answer goes, so the
+// answer would start an iii turn on a foreign session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ask_open_stores_the_entry_for_the_live_turn() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+
+    let card = ask_open(&stack.deps, ask_open_req(&turn, json!({})))
+        .await
+        .unwrap();
+
+    assert_eq!(card.status, crate::ask::AskStatus::AwaitingAnswer);
+    assert_eq!(
+        (
+            card.session_id.as_str(),
+            card.turn_id.as_str(),
+            card.question_id.as_str()
+        ),
+        ("s1", turn.as_str(), "q")
+    );
+    assert_eq!(card.questions[0].header, "Permission");
+    let entries = cards(&stack).await;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].deliver_to.as_deref(), Some("acp-fake"));
+    assert_eq!(entries[0].state, crate::ask_store::AskState::Open);
+    assert_eq!(entries[0].turn_id, turn);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ask_open_refuses_a_stale_turn_or_an_iii_session() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    let iii = ask_open(&stack.deps, ask_open_req("t1", json!({})))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        iii.rejected_code().as_deref(),
+        Some("not_foreign_session"),
+        "{iii}"
+    );
+
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    let other = ask_open(&stack.deps, ask_open_req("t-other", json!({})))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        other.rejected_code().as_deref(),
+        Some("stale_turn"),
+        "{other}"
+    );
+
+    let invalid = ask_open(&stack.deps, ask_open_req(&turn, json!({"questions": []})))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&invalid, HarnessError::InvalidRequest(m) if m.contains("questions")),
+        "{invalid}"
+    );
+    let expiring = ask_open(
+        &stack.deps,
+        ask_open_req(&turn, json!({"expires_in_min": 5})),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&expiring, HarnessError::InvalidRequest(m)
+            if m == "A harness worker's question cannot expire: its request ends with the turn"),
+        "{expiring}"
+    );
+    assert!(cards(&stack).await.is_empty());
+}
+
+// Prevents: a card left open forever when the harness ends a turn its
+// worker cannot end itself, so it cannot withdraw its own card.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_the_harness_ends_withdraws_its_open_card() {
+    let open = |turn: &str| ask_open_req(turn, json!({}));
+    let settled = |stack: &Stack| stack.calls(crate::events::ON_ASK_SETTLED_FN);
+
+    // The worker is gone for 30 s.
+    let stack = Stack::new().await;
+    foreign_session(&stack);
+    put(&stack, &running("t1")).await;
+    crate::ask_store::accept_with(
+        &stack.deps,
+        "s1",
+        "t1",
+        "q",
+        &open("t1").request,
+        Some("acp-fake".into()),
+    )
+    .await
+    .unwrap();
+    liveness_pass(&stack.deps, T, ABSENCE_GRACE_MS).await;
+    let gone = liveness_pass(&stack.deps, T + 30_000, ABSENCE_GRACE_MS).await;
+    assert_eq!(gone.finalized, 1);
+    assert_eq!(
+        cards(&stack).await[0].state,
+        crate::ask_store::AskState::Withdrawn
+    );
+    assert_eq!(settled(&stack).len(), 1);
+    assert_eq!(settled(&stack)[0]["outcome"], "withdrawn");
+    drop(stack);
+
+    // The Stop deadline passes without a report.
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    ask_open(&stack.deps, open(&turn)).await.unwrap();
+    stop_with_deadline(&stack.deps, &stop_req(None), 50)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Cancelled);
+    assert_eq!(
+        cards(&stack).await[0].state,
+        crate::ask_store::AskState::Withdrawn
+    );
+    assert_eq!(settled(&stack).len(), 1);
+    drop(stack);
+
+    // The worker reports the end: it withdraws its own card.
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    ask_open(&stack.deps, open(&turn)).await.unwrap();
+    report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        cards(&stack).await[0].state,
+        crate::ask_store::AskState::Open
+    );
+    assert!(settled(&stack).is_empty());
 }

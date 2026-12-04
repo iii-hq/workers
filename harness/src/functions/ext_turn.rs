@@ -587,16 +587,12 @@ pub async fn report(
     let session_id = req.session_id.as_str();
     let _guard = deps.locks.guard(session_id).await;
     let Some(record) = get_record(deps, session_id).await? else {
-        let stored = deps.session().await.stored(session_id).await?;
-        if stored.is_some_and(|s| s.harness.as_deref().unwrap_or(III) == III) {
-            return Err(HarnessError::rejected(
-                "not_foreign_session",
-                format!(
-                    "Session {session_id} runs in the iii harness; only a harness worker's own turns are reported here."
-                ),
-                json!({ "session_id": session_id }),
-            ));
-        }
+        refuse_iii_session(
+            deps,
+            session_id,
+            "only a harness worker's own turns are reported here",
+        )
+        .await?;
         return Ok(TurnReportResponse::stale(None));
     };
     let live = (record.status == TurnStatus::Running).then(|| record.turn_id.clone());
@@ -643,6 +639,92 @@ pub async fn report(
         ok: true,
         stale: false,
         live_turn_id: None,
+    })
+}
+
+/// Refuse a session that runs in iii: a harness worker reaches only its own
+/// sessions through these functions.
+async fn refuse_iii_session(deps: &Deps, session_id: &str, what: &str) -> Result<(), HarnessError> {
+    let stored = deps.session().await.stored(session_id).await?;
+    if stored.is_some_and(|s| s.harness.as_deref().unwrap_or(III) == III) {
+        return Err(HarnessError::rejected(
+            "not_foreign_session",
+            format!("Session {session_id} runs in the iii harness; {what}."),
+            json!({ "session_id": session_id }),
+        ));
+    }
+    Ok(())
+}
+
+pub const ASK_OPEN_DESC: &str = "Internal: the owning harness worker opens a question card for its \
+running turn. The answer goes to <namespace>::harness::answer, never into a new turn; a card whose turn \
+the harness ends without the worker is withdrawn. A turn that is not the session's running one is \
+refused with stale_turn.";
+
+// No `deny_unknown_fields`: the engine injects `_caller_worker_id`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AskOpenRequest {
+    pub session_id: String,
+    pub turn_id: String,
+    /// The card's id, unique in the session.
+    pub question_id: String,
+    pub request: crate::ask::AskRequest,
+}
+
+/// `harness::ask::open`: store a card for the session's running foreign
+/// turn, answered through its namespace's `harness::answer`.
+pub async fn ask_open(
+    deps: &Deps,
+    req: AskOpenRequest,
+) -> Result<crate::ask::AskResponse, HarnessError> {
+    crate::ask::validate(&req.request).map_err(HarnessError::InvalidRequest)?;
+    // Also keeps the block-expiry notice, which is a send, off worker cards.
+    if req.request.expires_in_min.is_some() {
+        return Err(HarnessError::InvalidRequest(
+            "A harness worker's question cannot expire: its request ends with the turn".into(),
+        ));
+    }
+    let session_id = req.session_id.as_str();
+    // Held so the turn cannot end between the check and the store, which
+    // would leave a card nobody withdraws.
+    let _guard = deps.locks.guard(session_id).await;
+    let live = get_record(deps, session_id)
+        .await?
+        .filter(|r| r.status == TurnStatus::Running);
+    let Some(record) = live.filter(|r| r.turn_id == req.turn_id) else {
+        refuse_iii_session(
+            deps,
+            session_id,
+            "only a harness worker's own turns open cards here",
+        )
+        .await?;
+        return Err(HarnessError::rejected(
+            "stale_turn",
+            format!(
+                "Turn {} is not the running turn of session {session_id}, so its question cannot be shown.",
+                req.turn_id
+            ),
+            json!({ "session_id": session_id, "turn_id": req.turn_id }),
+        ));
+    };
+    crate::ask_store::accept_with(
+        deps,
+        session_id,
+        &req.turn_id,
+        &req.question_id,
+        &req.request,
+        Some(record.namespace),
+    )
+    .await?;
+    Ok(crate::ask::AskResponse {
+        status: crate::ask::AskStatus::AwaitingAnswer,
+        question_id: req.question_id,
+        session_id: req.session_id,
+        turn_id: req.turn_id,
+        questions: req.request.questions,
+        about: req.request.about,
+        expires_in_min: None,
+        on_expiry: req.request.on_expiry,
     })
 }
 
@@ -750,6 +832,9 @@ async fn settle(
             )
             .await;
     }
+    if end.harness_ended {
+        withdraw_worker_cards(deps, session_id).await;
+    }
     let timeout = deps.cfg().await.session_timeout_ms;
     let queued = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
     let open_asks = crate::ask_store::open_count(deps, session_id)
@@ -780,6 +865,40 @@ async fn settle(
         )
         .await;
     Ok(Some((done, queued)))
+}
+
+/// Withdraw the session's open worker cards when the harness ended the turn
+/// without its worker, which can no longer withdraw them itself. A failure is
+/// only logged: the turn still ends.
+async fn withdraw_worker_cards(deps: &Deps, session_id: &str) {
+    use crate::ask_store::{AskState, ListRequest, WithdrawRequest};
+    // shortcut: one page of 200; a worker keeps one card open at a time.
+    let open = crate::ask_store::list(
+        deps,
+        ListRequest {
+            session_id: Some(session_id.to_string()),
+            state: Some(AskState::Open),
+            limit: Some(200),
+            cursor: None,
+        },
+    )
+    .await;
+    let entries = match open {
+        Ok(page) => page.entries,
+        Err(error) => {
+            tracing::warn!(session_id, %error, "could not list the open questions of an ended foreign turn");
+            return;
+        }
+    };
+    for entry in entries.into_iter().filter(|e| e.deliver_to.is_some()) {
+        let req = WithdrawRequest {
+            session_id: entry.session_id,
+            question_id: entry.question_id,
+        };
+        if let Err(error) = crate::ask_store::withdraw(deps, req).await {
+            tracing::warn!(session_id, %error, "could not withdraw an ended foreign turn's question");
+        }
+    }
 }
 
 /// The context meter of a foreign turn: the three numbers the ADE reads
