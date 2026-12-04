@@ -54,6 +54,8 @@ pub fn spawn_mode(bindings: &[Binding], parent: &TurnRecord) -> Mode {
 /// How a child's turn ended, read from its final record.
 pub struct Ending {
     turn_id: String,
+    /// The terminal write: a report armed later is a re-task this turn never saw.
+    ended_at: i64,
     status: &'static str,
     stop_reason: Option<String>,
     error: Option<String>,
@@ -69,6 +71,7 @@ impl Ending {
         });
         Self {
             turn_id: record.turn_id.clone(),
+            ended_at: record.updated_at,
             status,
             stop_reason: record.stop_reason.clone(),
             error: record
@@ -80,6 +83,10 @@ impl Ending {
                 .is_some_and(|r| r.chars().nth(WAKE_TEXT_MAX).is_some()),
             reply: full.map(|r| truncate_chars(&r, WAKE_TEXT_MAX)),
         }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.status == "cancelled"
     }
 
     pub fn failure(&self) -> bool {
@@ -133,7 +140,7 @@ pub(crate) fn on_completed(deps: &Deps, record: &TurnRecord, terminal: bool, sta
     let Some(parent) = record.parent.as_ref().filter(|_| terminal) else {
         return;
     };
-    let ending = (status != "cancelled").then(|| Ending::of(record, status));
+    let ending = Ending::of(record, status);
     let (deps, parent, child) = (
         deps.clone(),
         parent.session_id.clone(),
@@ -145,15 +152,21 @@ pub(crate) fn on_completed(deps: &Deps, record: &TurnRecord, terminal: bool, sta
     );
 }
 
-/// The parent's unfired reports for `child`: one that reports everything first, then oldest.
-async fn reports_for(deps: &Deps, owner: &str, child: &str) -> Result<Vec<Binding>, HarnessError> {
+/// The parent's unfired reports on `child`'s turn that ended at `ended_at`: one that
+/// reports everything first, then oldest.
+async fn reports_for(
+    deps: &Deps,
+    owner: &str,
+    child: &str,
+    ended_at: i64,
+) -> Result<Vec<Binding>, HarnessError> {
     let mut reports: Vec<Binding> = deps
         .bindings()
         .await
         .list_for_owner(owner)
         .await?
         .into_iter()
-        .filter(|b| is_report_on(b, child))
+        .filter(|b| is_report_on(b, child) && b.created_at <= ended_at)
         .collect();
     reports.sort_by_key(|b| (mode(b) == Some(Mode::Failures), b.created_at));
     Ok(reports)
@@ -171,15 +184,14 @@ fn is_report_on(b: &Binding, child: &str) -> bool {
 const RETRY_DELAYS_S: [u64; 3] = [1, 2, 4];
 
 /// Deliver one of the parent's reports on `child`, or retire them all quietly.
-/// `ending` is `None` for a cancelled child.
-pub(crate) async fn settle(deps: &Deps, parent: &str, child: &str, ending: Option<Ending>) {
-    let mut found = reports_for(deps, parent, child).await;
+pub(crate) async fn settle(deps: &Deps, parent: &str, child: &str, ending: Ending) {
+    let mut found = reports_for(deps, parent, child, ending.ended_at).await;
     for delay in RETRY_DELAYS_S {
         let Err(error) = &found else { break };
         // A transient store error must not strand the parent until the 6 h deadline.
         tracing::warn!(parent, child, %error, "child report lookup failed; retrying");
         tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
-        found = reports_for(deps, parent, child).await;
+        found = reports_for(deps, parent, child, ending.ended_at).await;
     }
     let reports = match found {
         Ok(reports) if reports.is_empty() => return,
@@ -190,9 +202,9 @@ pub(crate) async fn settle(deps: &Deps, parent: &str, child: &str, ending: Optio
         }
     };
     // A cancelled child never speaks: nearly every cancel is a stop or a deletion.
-    let Some(ending) = ending else {
+    if ending.cancelled() {
         return retire_quietly(deps, parent, &reports).await;
-    };
+    }
     if crate::bindings::expiry::stopped_turn(deps, parent)
         .await
         .is_some()
