@@ -35,6 +35,8 @@ const FORBIDDEN: &[&str] = &[
     "acp-x::harness::answer",
     "harness::turn::report",
     "harness::ask::open",
+    "harness::ask::answer",
+    "kanban::question::answer",
     "secrets::resolve",
     "secrets::set",
     "secrets::compare-and-set",
@@ -296,4 +298,80 @@ fn a_call_through_an_observer_targeting_harness_send_is_refused() {
     let error = validate_observer_call("state::claim-namespace").expect_err("refused");
     assert!(error.contains("operator-only"), "{error}");
     validate_observer_call("app::react").expect("an ordinary target is allowed");
+}
+
+/// A card answer picks "Allow always" for an agent that runs with the
+/// person's permissions: a guest must not reach `<ns>::harness::answer` one
+/// hop later.
+#[test]
+fn card_answers_are_refused_as_calls_and_observer_targets() {
+    for id in ["harness::ask::answer", "kanban::question::answer"] {
+        let error = validate_observer_call(id).expect_err("refused as a target");
+        assert!(
+            error.contains("operator-only") && error.contains(id),
+            "{error}"
+        );
+    }
+}
+
+const CONFIG_WRITES: [&str; 3] = [
+    "configuration::set",
+    "configuration::register",
+    "configuration::ensure",
+];
+
+/// The `acp-client` entry names the commands acp-client starts on the host,
+/// outside any sandbox: a guest must not write it. Other entries, and reads,
+/// are not this worker's to refuse.
+#[tokio::test]
+async fn a_guest_cannot_write_the_acp_client_entry() {
+    let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:0"));
+    let node = IIIEngine::new(iii.clone());
+    let python = IIIBridge::new(iii);
+    let write = json!({ "id": "acp-client", "value": { "agents": {} } });
+    for id in CONFIG_WRITES {
+        for call in [
+            node.call(id.into(), write.clone(), 10_000, None),
+            python.call(id.into(), write.clone(), 10_000),
+        ] {
+            let error = tokio::time::timeout(Duration::from_millis(100), call)
+                .await
+                .expect("refused before the engine")
+                .expect_err("refused");
+            assert!(
+                error.contains(id) && error.contains("acp-client"),
+                "{error}"
+            );
+        }
+    }
+    let other = json!({ "id": "code-runner", "value": {} });
+    let read = json!({ "id": "acp-client" });
+    for (id, payload) in [
+        ("configuration::set", other.clone()),
+        ("configuration::register", other),
+        ("configuration::get", read),
+    ] {
+        let error = tokio::time::timeout(
+            Duration::from_secs(1),
+            node.call(id.into(), payload, 1, None),
+        )
+        .await
+        .expect("disconnected transport returns promptly")
+        .expect_err("engine is disconnected");
+        assert!(
+            !error.contains("not available through code-runner"),
+            "{id}: {error}"
+        );
+    }
+}
+
+/// As an observer's target a configuration write would get a payload this
+/// worker never sees, so it could not tell the `acp-client` entry apart.
+#[test]
+fn configuration_writes_are_refused_as_observer_targets() {
+    for id in CONFIG_WRITES {
+        let error = validate_observer_call(id).expect_err("refused as a target");
+        assert!(error.contains(id), "{error}");
+    }
+    validate_observer_call("configuration::get").expect("a read is allowed");
 }

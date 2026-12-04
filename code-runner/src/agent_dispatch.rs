@@ -34,6 +34,9 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             .any(|suffix| function_id.ends_with(suffix))
         || function_id == "harness::turn::report"
         || function_id == "harness::ask::open"
+        // A card answer reaches `<ns>::harness::answer` one hop later.
+        || function_id == "harness::ask::answer"
+        || function_id == "kanban::question::answer"
         || [
             "harness::state::",
             "provider::openai-codex::login::",
@@ -76,6 +79,13 @@ pub fn validate_observer_call(target: &str) -> Result<(), String> {
              send to one"
         ));
     }
+    if CONFIG_WRITES.contains(&target) {
+        return Err(format!(
+            "`{target}` is not available through code-runner as an observer target: the entry \
+             it would write could be `{ACP_CLIENT_ENTRY}`, which chooses the commands acp-client \
+             starts on the host"
+        ));
+    }
     Ok(())
 }
 
@@ -84,6 +94,17 @@ pub(crate) fn validate_call(function_id: &str) -> Result<(), String> {
 }
 
 const SEND_ID: &str = "harness::send";
+
+/// The configuration worker's writes; it has no delete.
+const CONFIG_WRITES: [&str; 3] = [
+    "configuration::set",
+    "configuration::register",
+    "configuration::ensure",
+];
+
+/// Its value names the commands acp-client starts on the host, outside any
+/// sandbox, so writing it is the operator's alone.
+const ACP_CLIENT_ENTRY: &str = "acp-client";
 
 /// [`validate_call`] for a call whose payload is in hand: a guest's
 /// `harness::send` also passes [`guest_send_check`], whose one read is
@@ -95,6 +116,15 @@ pub(crate) async fn validate_guest_call(
     timeout_ms: u64,
 ) -> Result<(), String> {
     validate_call(function_id)?;
+    if CONFIG_WRITES.contains(&function_id)
+        && payload.get("id").and_then(Value::as_str) == Some(ACP_CLIENT_ENTRY)
+    {
+        return Err(format!(
+            "`{function_id}` of the `{ACP_CLIENT_ENTRY}` entry is not available through \
+             code-runner: that entry chooses the commands acp-client starts on the host, so only \
+             the operator writes it"
+        ));
+    }
     if function_id != SEND_ID {
         return Ok(());
     }
