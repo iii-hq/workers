@@ -173,6 +173,65 @@ pub fn text(b: &Binding, child: &str, e: &Ending) -> String {
     out
 }
 
+/// How many of the parent's own armed wakes a report names one by one.
+const TAIL_WAKES_MAX: usize = 3;
+
+/// What else the parent waits on, appended to `delivered` once it is claimed: its
+/// other unfired reports, and its own armed wakes that keep the session open.
+pub fn tail_text(delivered: &Binding, all: &[Binding]) -> String {
+    let running: Vec<&str> = all
+        .iter()
+        .filter(|b| b.id != delivered.id && b.fires == 0 && mode(b) == Some(Mode::All))
+        .filter_map(|b| {
+            let args = b.source.as_ref()?.args.as_ref()?;
+            args["name"].as_str().or_else(|| child_of(b))
+        })
+        .collect();
+    let mut out = String::new();
+    if !running.is_empty() {
+        out.push_str(&format!(
+            "\n[Still running: {}. Each wakes you when it ends; give your full answer only after the last one, with every child's result.]",
+            running.join(", ")
+        ));
+    } else if mode(delivered) == Some(Mode::All) {
+        out.push_str("\n[No other child report is pending: give your complete answer now.]");
+    }
+    let wakes: Vec<&Binding> = all
+        .iter()
+        .filter(|b| mode(b).is_none() && crate::bindings::is_armed_wake(b, 0) && b.fires == 0)
+        .collect();
+    for w in wakes.iter().take(TAIL_WAKES_MAX) {
+        let source = w
+            .source
+            .as_ref()
+            .map_or("unknown", |s| s.function_id.as_str());
+        out.push_str(&format!(
+            "\n[Your wake `{source}` (id {id}) is still armed and keeps this session open. If it only guarded this work, remove it with harness::unobserve {{\"id\":\"{id}\"}} before you answer.]",
+            id = w.id
+        ));
+    }
+    if wakes.len() > TAIL_WAKES_MAX {
+        out.push_str(&format!(
+            "\n[+{} more of your wakes are armed.]",
+            wakes.len() - TAIL_WAKES_MAX
+        ));
+    }
+    out
+}
+
+/// [`tail_text`] over the owner's bindings; empty when they cannot be read.
+pub(crate) async fn tail(deps: &Deps, delivered: &Binding) -> String {
+    match deps
+        .bindings()
+        .await
+        .list_for_owner(&delivered.owner.session_id)
+        .await
+    {
+        Ok(all) => tail_text(delivered, &all),
+        Err(_) => String::new(),
+    }
+}
+
 const DESC: &str = "A spawned child's turn ended for good; the harness-owned report of its parent \
      observes it. For the harness only: agents cannot call or observe it.";
 
@@ -1079,6 +1138,50 @@ pub(crate) mod tests {
             spawn_mode(&[standing], &parent),
             Mode::All,
             "a standing observer"
+        );
+    }
+
+    #[test]
+    fn tail_text_names_pending_reports_and_own_armed_wakes() {
+        let named = |id: &str, child: &str, name: &str, m: Mode| {
+            let mut b = report_binding(id, "p", child, m);
+            b.source = Some(source(child, "p", name, m));
+            b
+        };
+        let a = named("cr_a", "a", "A", Mode::All);
+        let mut b = named("cr_b", "b", "B", Mode::All);
+        b.source.as_mut().unwrap().args.as_mut().unwrap()["name"] = Value::Null;
+        let c = named("cr_c", "c", "C", Mode::All);
+        let mut spent = named("cr_d", "d", "D", Mode::All);
+        spent.fires = 1;
+        assert_eq!(
+            tail_text(&a, &[a.clone(), b.clone(), c.clone(), spent.clone()]),
+            "\n[Still running: b, C. Each wakes you when it ends; give your full answer only after the last one, with every child's result.]"
+        );
+        assert_eq!(
+            tail_text(&a, &[a.clone(), spent]),
+            "\n[No other child report is pending: give your complete answer now.]"
+        );
+        let f = named("cr_f", "f", "F", Mode::Failures);
+        assert_eq!(tail_text(&f, &[f.clone()]), "");
+
+        let mut timer = wake(crate::timer::ON_TIMER_FN, 1000);
+        timer.id = "w_t".into();
+        assert_eq!(
+            tail_text(&f, &[f.clone(), timer.clone()]),
+            "\n[Your wake `harness::on-timer` (id w_t) is still armed and keeps this session open. If it only guarded this work, remove it with harness::unobserve {\"id\":\"w_t\"} before you answer.]"
+        );
+        let mut all = vec![f.clone()];
+        for i in 0..5 {
+            let mut w = wake(crate::bindings::STATE_ON_CHANGED_FN, 1000);
+            w.id = format!("w_{i}");
+            all.push(w);
+        }
+        let text = tail_text(&f, &all);
+        assert_eq!(text.matches("[Your wake ").count(), 3, "{text}");
+        assert!(
+            text.ends_with("\n[+2 more of your wakes are armed.]"),
+            "{text}"
         );
     }
 }

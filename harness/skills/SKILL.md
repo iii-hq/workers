@@ -289,7 +289,8 @@ Watch what the work writes instead. A sub-agent reports back by itself: when a
 child spawned in your turn ends, its final reply wakes you as
 `[notification] child <name> finished: …`. If you armed another wake (not a
 timer) in that turn, only a `failed` or `max_turns` end wakes you, as
-`[notification] child ended: …`. A cancelled child never does. A report that would
+`[notification] child ended: …`. A cancelled child never does. Each report ends with
+the other children still running and any wake of yours still armed. A report that would
 bring the final reply wakes you with an expiry notice if nothing came within 6 h. When the result must land in shared state,
 name a state key in its brief, have it write its result there, and observe that
 key with a deadline before you `harness::spawn` it, so a fast child cannot

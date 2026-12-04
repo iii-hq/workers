@@ -2314,8 +2314,8 @@ mod child_reports {
         let fired = fires(&stack, "p");
         let ids: Vec<_> = fired.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids, ["e_fire_cr_t1_call-1_1", "e_fire_cr_t2_call-2_1"]);
-        assert!(fired[0].1.ends_with("one"));
-        assert!(fired[1].1.ends_with("two"));
+        assert!(fired[0].1.contains("reply:\none\n"));
+        assert!(fired[1].1.contains("reply:\ntwo\n"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2496,6 +2496,38 @@ mod child_reports {
             payload.chars().count() < 8_700,
             "{}",
             payload.chars().count()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_report_ends_with_what_is_still_pending() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        for (id, child, name) in [("cr_t_call-1", "a", "Alpha"), ("cr_t_call-2", "b", "Beta")] {
+            let mut b = report_binding(id, "p", child, Mode::All);
+            b.source = Some(crate::child_report::source(child, "p", name, Mode::All));
+            b.created_at = AgentMessage::now_ms();
+            b.lifecycle.expires_at = Some(b.created_at + crate::child_report::EXPIRY_MS);
+            reserve(&stack, b).await;
+        }
+        let a = store_end(&stack, "p", "a", "completed", "one").await;
+        observe_end(&stack, &a).await;
+        park(&stack, "p").await;
+        let b = store_end(&stack, "p", "b", "completed", "two").await;
+        observe_end(&stack, &b).await;
+        let fired = fires(&stack, "p");
+        assert_eq!(fired.len(), 2, "{fired:?}");
+        assert!(
+            fired[0].1.ends_with("one\n[Still running: Beta. Each wakes you when it ends; give your full answer only after the last one, with every child's result.]"),
+            "{}",
+            fired[0].1
+        );
+        assert!(
+            fired[1].1.ends_with(
+                "two\n[No other child report is pending: give your complete answer now.]"
+            ),
+            "{}",
+            fired[1].1
         );
     }
 

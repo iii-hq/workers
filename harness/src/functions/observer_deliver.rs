@@ -460,6 +460,13 @@ pub async fn handle(
             ));
         }
     };
+    // Counted after the claim: two reports ending at once must not see each other as pending.
+    let event = match event {
+        Value::String(text) if crate::child_report::mode(&claimed).is_some() => {
+            Value::String(text + &crate::child_report::tail(deps, &claimed).await)
+        }
+        event => event,
+    };
     let fires_after = claimed.fires;
     let retiring = binding.retires_after_fire(fires_after);
 
