@@ -326,6 +326,14 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::description::TOOL_DESC,
         |_d, r| async move { crate::description::direct_handle(r).await },
     );
+    // Same pattern: the turn loop answers it with the turn's own record.
+    register(
+        iii,
+        deps,
+        crate::agent_extend::EXTEND_ID,
+        crate::agent_extend::TOOL_DESC,
+        |_d, r| async move { crate::agent_extend::direct_handle(r).await },
+    );
     register_internal(
         iii,
         deps,
@@ -834,8 +842,8 @@ mod tests {
     /// control-plane function (agents still call it by id). The default
     /// catalog of `register_all` is the one of origin/main (which added
     /// `harness::ask::list`, `harness::ask::withdraw` and
-    /// `harness::link-card`) plus `harness::set-description`, which the
-    /// model must find. The sidechat
+    /// `harness::link-card`) plus `harness::set-description` and
+    /// `harness::agent::extend`, which the model must find. The sidechat
     /// functions of phase 2 are control-plane too (D37), and so are phase
     /// 4's `harness::retry` and `harness::metrics::account-split`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -881,6 +889,7 @@ mod tests {
         assert_eq!(
             public,
             [
+                "harness::agent::extend",
                 "harness::ask",
                 "harness::ask::list",
                 "harness::ask::withdraw",

@@ -190,6 +190,9 @@ impl HookRegistry {
         if let Some(m) = &record.options.metadata {
             v["metadata"] = m.clone();
         }
+        if let Some(agent) = &record.options.agent {
+            v["agent_id"] = Value::String(agent.id.clone());
+        }
         v
     }
 
@@ -1190,7 +1193,7 @@ async fn invoke(invoker: &dyn HookInvoker, binding: &HookBinding, input: Value) 
 }
 
 /// Hook-input fields every target gets, whatever its `input` paths say.
-const ENVELOPE: [&str; 7] = [
+const ENVELOPE: [&str; 8] = [
     "point",
     "session_id",
     "turn_id",
@@ -1198,6 +1201,7 @@ const ENVELOPE: [&str; 7] = [
     "depth",
     "metadata",
     "own_namespace",
+    "agent_id",
 ];
 
 /// The envelope of `input` plus the fields `paths` name ([`HookArgs::input`]).
@@ -1796,6 +1800,40 @@ mod tests {
                 "{point:?}"
             );
         }
+    }
+
+    /// Every envelope, and the input static injections are selected against,
+    /// names the session's profile (`input.agent_id`), and only when it runs
+    /// as one.
+    #[test]
+    fn the_envelope_names_the_profile_the_session_runs_as() {
+        let hooks = HookRegistry::new(Arc::new(IIIClient::new("ws://127.0.0.1:0")));
+        let mut record = crate::types::turn::tests::record();
+        for point in HookPoint::all() {
+            let envelope = project(&hooks.envelope(point, &record, 0), &[]);
+            assert!(envelope.get("agent_id").is_none(), "{point:?}");
+        }
+        assert!(
+            hooks
+                .static_injection_input(&record, 0)
+                .get("agent_id")
+                .is_none()
+        );
+        record.options.agent = Some(crate::types::turn::AgentIdentity {
+            id: "workflow".into(),
+            name: Some("Workflow".into()),
+            icon: None,
+            color: None,
+            functions_policy: None,
+        });
+        for point in HookPoint::all() {
+            let envelope = project(&hooks.envelope(point, &record, 0), &[]);
+            assert_eq!(envelope["agent_id"], "workflow", "{point:?}");
+        }
+        assert_eq!(
+            hooks.static_injection_input(&record, 0)["agent_id"],
+            "workflow"
+        );
     }
 
     #[test]

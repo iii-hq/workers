@@ -88,7 +88,7 @@ impl HookPoint {
     fn description(self) -> &'static str {
         match self {
             HookPoint::PreTurn => {
-                "Synchronous hook: first step of a turn, before any model spend. May veto. Observe it with args { sessions?, priority?, timeout_ms?, on_error? }. Each matching observer's target is called with the hook input { point, session_id, turn_id, step, depth, own_namespace, metadata? } and answers { decision, reason?, mutations?, annotations? }; the harness gets back the merged outcome { decision, reason? }."
+                "Synchronous hook: first step of a turn, before any model spend. May veto. Observe it with args { sessions?, priority?, timeout_ms?, on_error? }. Each matching observer's target is called with the hook input { point, session_id, turn_id, step, depth, own_namespace, metadata?, agent_id? } and answers { decision, reason?, mutations?, annotations? }; the harness gets back the merged outcome { decision, reason? }."
             }
             HookPoint::PreGenerate => {
                 "Synchronous hook: after context assembly, before generation. May extend the system prompt, append messages, or veto. Each matching observer's target is called with the hook input plus `generate` { system_prompt, messages, model, provider, functions_generation, tools, expose } as the previous target left it, and on a sub-agent's turn `parent` / `parent_session_id` as harness::on-turn-completed reports them; the harness gets back the merged outcome { decision, reason?, system_prompt?, append_messages?, annotations? }. An observer whose contribution is static passes it as args.inject_prompt; it joins the prompt before assembly of the turns its `sessions` globs and filters select, and its target is not called. A target that reads a few fields lists them as args.input (dotted paths, `[]` maps a list) and gets those plus the envelope."
@@ -141,6 +141,10 @@ pub struct HookTurn {
     /// The namespace the harness runs in; a call without a namespace goes there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own_namespace: Option<String>,
+    /// The id of the agent profile the session runs as (`options.agent`), so
+    /// an observer can filter on `input.agent_id`; absent when it runs as none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
 }
 
 /// `harness::hook::on-pre-turn` input.
@@ -299,7 +303,8 @@ pub struct HookArgs {
     /// The hook-input fields the target reads, as dotted paths; `[]` after a
     /// name maps over a list (`generate.tools[].name` sends each tool as
     /// `{ name }`). The target gets those plus the envelope (`point`,
-    /// `session_id`, `turn_id`, `step`, `depth`, `metadata`, `own_namespace`).
+    /// `session_id`, `turn_id`, `step`, `depth`, `metadata`, `own_namespace`,
+    /// `agent_id`).
     /// Omit to get the whole input. An on-pre-generate input carries the whole
     /// prompt, so a target that reads a few fields of it should list them.
     #[serde(default, skip_serializing_if = "Option::is_none")]

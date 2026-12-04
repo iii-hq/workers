@@ -8,6 +8,7 @@
 //! so a crash resumes mid-turn.
 
 pub mod accounts;
+pub mod agent_extend;
 pub mod agents;
 pub mod ask;
 pub mod ask_settlement;

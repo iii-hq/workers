@@ -1738,6 +1738,7 @@ fn build_options(
         max_transient_resumes: cfg.max_transient_resumes,
         preloaded_contracts: agent.map(|a| a.contract_digests.clone()),
         seeded_contracts: None,
+        agent_extensions: Vec::new(),
         // Resolved in `start` once the message is normalised.
         response_language: None,
         composer_args: None,
@@ -2024,6 +2025,7 @@ fn inherit_prior_system_prompt(options: &mut TurnOptions, prev: &TurnOptions) {
     options.agent = prev.agent.clone();
     options.preloaded_contracts = prev.preloaded_contracts.clone();
     options.seeded_contracts = prev.seeded_contracts.clone();
+    options.agent_extensions = prev.agent_extensions.clone();
 }
 
 /// True when a send names neither `thinking_level` nor `provider_options` —
@@ -3192,6 +3194,7 @@ mod tests {
             max_transient_resumes: 1,
             preloaded_contracts: None,
             seeded_contracts: None,
+            agent_extensions: Vec::new(),
             system_prompt_ref: None,
             response_language: None,
             composer_args: None,
@@ -3610,6 +3613,7 @@ mod tests {
             Some("sha256:frozen".to_string()),
         )]));
         prev.seeded_contracts = Some("<preloaded_functions>…</preloaded_functions>".into());
+        prev.agent_extensions = vec!["workflow-run".into()];
         inherit_prior_system_prompt(&mut options, &prev);
         assert_eq!(
             options.system_prompt.as_deref(),
@@ -3623,6 +3627,7 @@ mod tests {
         // spawned child's seeded contract block.
         assert_eq!(options.preloaded_contracts, prev.preloaded_contracts);
         assert_eq!(options.seeded_contracts, prev.seeded_contracts);
+        assert_eq!(options.agent_extensions, ["workflow-run"]);
 
         // A prior `disabled` turn's None inherits too — disabled stays disabled.
         let mut options = bare_options();
@@ -4519,6 +4524,63 @@ mod tests {
         );
         assert_eq!(explicit.agent, None);
     }
+
+    /// A profile added with `harness::agent::extend` is part of the frozen
+    /// identity: a bare later send inherits the extended prompt, its digests
+    /// and the list; a send naming a prompt field sheds all of them.
+    #[test]
+    fn an_extension_inherits_with_the_identity_and_sheds_with_it() {
+        let cfg = WorkerConfig::default();
+        let req = agent_send_request(SendOptions {
+            agent: Some("tech-leader".into()),
+            ..Default::default()
+        });
+        let mut prev = build_options(
+            &cfg,
+            &req,
+            "m".into(),
+            None,
+            Some(&resolved_agent(None)),
+            crate::prompt::DEFAULT,
+        );
+        assert!(prev.agent_extensions.is_empty());
+        let mut run = resolved_agent(None);
+        run.identity.id = "workflow-run".into();
+        run.prompt = "# Workflow run protocol".into();
+        run.contract_digests =
+            BTreeMap::from([("workflow::start".into(), Some("sha256:w".into()))]);
+        crate::agent_extend::apply(&mut prev, &run);
+
+        let mut next = bare_options();
+        inherit_prior_system_prompt(&mut next, &prev);
+        assert_eq!(
+            next.system_prompt.as_deref(),
+            Some("You are Tech Leader.\n\nDelegate everything.\n\n# Workflow run protocol")
+        );
+        assert_eq!(next.agent_extensions, ["workflow-run"]);
+        assert_eq!(next.preloaded_contracts, prev.preloaded_contracts);
+
+        let explicit = build_options(
+            &cfg,
+            &agent_send_request(SendOptions {
+                system_prompt: Some("be terse".into()),
+                ..Default::default()
+            }),
+            "m".into(),
+            None,
+            None,
+            crate::prompt::DEFAULT,
+        );
+        assert!(explicit.agent_extensions.is_empty());
+        assert_eq!(explicit.preloaded_contracts, None);
+        assert!(
+            !explicit
+                .system_prompt
+                .unwrap_or_default()
+                .contains("Workflow run protocol")
+        );
+    }
+
     #[test]
     fn a_later_send_stays_inside_the_frozen_profile_policy() {
         let mut prev = terminal_record_with_skill_state(1, true);

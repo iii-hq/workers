@@ -645,6 +645,7 @@ async fn seed_child(
         agent: agent.as_ref().map(|a| a.identity.clone()),
         preloaded_contracts,
         seeded_contracts,
+        agent_extensions: Vec::new(),
         // A child writes its progress labels for the same user, in the
         // language the root session pinned. A parentless spawn has none to
         // copy; a reused child session keeps its own (`send::seed_new`).
@@ -659,6 +660,32 @@ async fn seed_child(
             .unwrap_or(cfg.max_validation_retries),
         max_transient_resumes: cfg.max_transient_resumes,
     };
+    // A child continuing the parent's profile takes the profiles the parent
+    // added to it too (`harness::agent::extend`), resolved for the child like
+    // its own profile: under its policy, after its own contracts.
+    let parent_extensions = parent_record
+        .filter(|_| inherited)
+        .map(|p| p.options.agent_extensions.as_slice())
+        .unwrap_or_default();
+    for id in parent_extensions {
+        let extension = crate::agents::resolve_extension(
+            deps,
+            cfg,
+            id,
+            &preload_policy,
+            options.preloaded_contracts.as_ref(),
+            agent.as_ref().is_none_or(|profile| profile.skills_index),
+        )
+        .await
+        .map_err(|error| {
+            HarnessError::InvalidRequest(format!(
+                "sub-agent inherits the profile `{id}` its parent turn added, which no longer \
+                 resolves: {error}. Name `agent` explicitly, or give the child its own \
+                 `options.system_prompt`."
+            ))
+        })?;
+        crate::agent_extend::apply(&mut options, &extension);
+    }
     // Child session, with sub-agent linkage and optional display identity
     // merged into SessionMeta.metadata. The display name is also the title on
     // creation; `session::ensure` deliberately keeps an existing session's
@@ -1250,6 +1277,7 @@ mod tests {
                 max_transient_resumes: 1,
                 preloaded_contracts: None,
                 seeded_contracts: None,
+                agent_extensions: Vec::new(),
                 system_prompt_ref: None,
                 response_language: None,
                 composer_args: None,

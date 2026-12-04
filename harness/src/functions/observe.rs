@@ -310,6 +310,7 @@ pub async fn invoke(
             crate::functions::SPAWN_ID
                 | crate::functions::ASK_ID
                 | crate::description::SET_DESCRIPTION_ID
+                | crate::agent_extend::EXTEND_ID
         ) || is_locally_intercepted(
             function_id,
             arguments,

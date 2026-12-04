@@ -2502,6 +2502,55 @@ async fn finish_step(
                 continue;
             }
 
+            // harness::agent::extend is answered here too: it changes this
+            // turn's own frozen prompt, which the put_turn below makes what
+            // the next generation step sends. Never parks.
+            if call.function_id == crate::agent_extend::EXTEND_ID && namespace == implicit {
+                let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
+                let mut data = Box::pin(agent_extend_result(
+                    deps,
+                    &cfg,
+                    &mut record.options,
+                    call_args,
+                ))
+                .await;
+                // A refusal is deterministic: let the breaker answer a third
+                // identical call without asking the directory again.
+                if let Some(key) = &failure_key {
+                    call::note_call_result(&mut record.failed_calls, key, &data);
+                }
+                let mut annotations = serde_json::Map::new();
+                crate::reconcile::settle_result(
+                    deps,
+                    &cfg,
+                    &mut data,
+                    &mut annotations,
+                    reconciled.as_ref().map(|r| r.changes.as_slice()),
+                    &namespace,
+                    &call.function_id,
+                    call_args,
+                    crate::reconcile::contract_in_context(&record, &namespace, &call.function_id),
+                )
+                .await;
+                append_function_result(
+                    &session,
+                    &record,
+                    call,
+                    &data,
+                    &entry_id,
+                    &origin_with(&record.turn_id, &annotations),
+                )
+                .await?;
+                call::apply_contract_updates_after_append(
+                    &mut record.function_contract_ledger,
+                    &call.id,
+                    Vec::new(),
+                );
+                mark_done(&mut record, &call.id, &entry_id);
+                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                continue;
+            }
+
             // A bound approval gate too old to show a namespace could approve a
             // call in another one unseen: refuse it before any hook runs.
             let gate = if namespace != implicit
@@ -2996,6 +3045,38 @@ async fn set_description_result(
                 Err(error) => crate::description::write_failed(&error),
             }
         }
+    }
+}
+
+/// Answer one in-turn `harness::agent::extend`: decide against the turn's
+/// options, resolve the profile under the session's current policy without
+/// the contracts it already preloads, and add it to `options`, which the
+/// caller persists. A resolution failure is the model's to read.
+async fn agent_extend_result(
+    deps: &Deps,
+    cfg: &crate::config::WorkerConfig,
+    options: &mut crate::types::turn::TurnOptions,
+    args: &Value,
+) -> call::ResultData {
+    use crate::agent_extend::{Decision, apply, decide, refused, result};
+    let profile = match decide(options, args) {
+        Decision::Refuse(reason) => return refused(&reason),
+        Decision::Answer(response) => return result(&response),
+        Decision::Resolve(profile) => profile,
+    };
+    let policy = CompiledPolicy::from(options.functions.as_ref());
+    match crate::agents::resolve_extension(
+        deps,
+        cfg,
+        &profile,
+        &policy,
+        options.preloaded_contracts.as_ref(),
+        options.skill_context.is_some(),
+    )
+    .await
+    {
+        Ok(extension) => result(&apply(options, &extension)),
+        Err(error) => refused(&error.to_string()),
     }
 }
 
