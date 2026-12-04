@@ -343,7 +343,7 @@ impl ConsolidationTransport for Boundary {
         &'a self,
         _model: &'a str,
         prompt: String,
-    ) -> TransportFuture<'a, (memory_consolidate::llm::JudgeReply, Value)> {
+    ) -> TransportFuture<'a, (Result<memory_consolidate::llm::JudgeReply, String>, Value)> {
         Box::pin(async move {
             let mut inner = self.0.lock().unwrap();
             inner
@@ -2143,6 +2143,178 @@ async fn a_covered_verdict_without_learned_lines_is_not_recorded() {
     assert!(payloads(&boundary, "memory::rule::set").is_empty());
     // Not in the ledger, so the candidate is judged again.
     assert_eq!(payloads(&boundary, "offline::reorder-decision").len(), 2);
+}
+
+#[tokio::test]
+async fn a_reorder_pair_of_pinned_memories_is_never_judged() {
+    let mut rows = vec![
+        row("a", "Deploy runs on Fridays", 1),
+        row("b", "On Fridays deploy runs", 2),
+    ];
+    for r in &mut rows {
+        r["pinned"] = json!(true);
+    }
+    let boundary = Boundary::with_rows(rows);
+    // No reply queued: a judge call would surface as a note.
+    for _ in 0..2 {
+        let response = run(&boundary, promotion_only(), false).await;
+        let bank = &response.banks[0];
+        assert!(bank.errors.is_empty() && bank.notes.is_empty(), "{bank:?}");
+        assert_eq!(bank.llm_calls, 0, "nothing to merge, so no question");
+    }
+    assert!(payloads(&boundary, "offline::reorder-decision").is_empty());
+}
+
+/// Every model-backed tier on.
+fn every_tier() -> WorkerConfig {
+    WorkerConfig {
+        llm_assist_enabled: true,
+        semantic_enabled: true,
+        verify_enabled: true,
+        promote_decisions_enabled: true,
+        ..WorkerConfig::default()
+    }
+}
+
+/// The model calls and writes among `calls`: every memory mutation and every
+/// state write but the pass report and the last-run checkpoint.
+fn model_calls_and_writes(calls: &[(String, Value)]) -> Vec<String> {
+    calls
+        .iter()
+        .filter(|(f, p)| {
+            matches!(
+                f.as_str(),
+                "offline::reorder-decision"
+                    | "router::complete"
+                    | "memory::supersede"
+                    | "memory::update"
+                    | "memory::correct"
+                    | "memory::rule::set"
+            ) || (f == "state::set" && !matches!(p["key"].as_str(), Some("reports" | "last_run")))
+        })
+        .map(|(f, p)| format!("{f} {}", p["key"].as_str().unwrap_or("")))
+        .collect()
+}
+
+/// A role-swap pair, a fact corroborated past the promotion threshold, and a
+/// note with its transcript.
+fn role_swap_bank() -> Boundary {
+    let boundary = with_transcripts(vec![
+        row("alice", "Alice manages Bob", 1),
+        row("bob", "Bob manages Alice", 2),
+        corroborated("lisbon", "User lives in Lisbon", 3),
+        tea("inferred"),
+    ]);
+    boundary.0.lock().unwrap().guarded = true;
+    boundary
+}
+
+#[tokio::test]
+async fn a_second_pass_over_an_unchanged_bank_makes_no_model_call_and_no_write() {
+    let boundary = role_swap_bank();
+    boundary.judge_reply(json!({"merge_groups":[],"promotions":[],"covered":[]}));
+    boundary.decision(json!({"actions":[]}));
+    boundary.decision(json!({"verdict":"supported"}));
+    let first = run(&boundary, every_tier(), false).await;
+    let bank = &first.banks[0];
+    assert!(first.checkpointed, "{bank:?}");
+    assert_eq!(
+        bank.notes,
+        ["verify: skipped 3 (no recorded span 2, reinforced 1)"]
+    );
+    assert_eq!((bank.llm_calls, bank.verified, bank.superseded), (3, 1, 0));
+    assert_eq!(
+        boundary.snapshot()["state"]["judged:offline"],
+        json!({
+            "rejected": {"lisbon": "user lives in lisbon"},
+            "declined": [{"alice": "alice manages bob", "bob": "bob manages alice"}]
+        })
+    );
+    let seen = boundary.calls().len();
+
+    // No reply queued: any model call would surface as a note.
+    let second = run(&boundary, every_tier(), false).await;
+    let bank = &second.banks[0];
+    assert!(second.checkpointed, "{bank:?}");
+    assert!(bank.notes.is_empty(), "{bank:?}");
+    assert_eq!(bank.llm_calls, 0);
+    assert_eq!(
+        model_calls_and_writes(&boundary.calls()[seen..]),
+        Vec::<String>::new()
+    );
+    let ring = &boundary.snapshot()["state"]["reports"];
+    assert_eq!(ring[1]["banks"][0]["llm_calls"], 3);
+    assert_eq!(ring[0]["banks"][0].get("llm_calls"), None, "0 is left out");
+    assert!(
+        boundary.snapshot()["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["invalid_at"].is_null())
+    );
+}
+
+#[tokio::test]
+async fn only_a_parsed_reply_is_recorded_and_an_edit_is_judged_again() {
+    let boundary = Boundary::with_rows(vec![
+        row("alice", "Alice manages Bob", 1),
+        row("bob", "Bob manages Alice", 2),
+        corroborated("lisbon", "User lives in Lisbon", 3),
+    ]);
+    let judged = |b: &Boundary| b.snapshot()["state"]["judged:offline"].clone();
+    let asked = |b: &Boundary| payloads(b, "offline::reorder-decision").len();
+    boundary.judge_reply(json!("Sure: none of these are the same."));
+    boundary.judge_reply(json!({"merge_groups":[0],"promotions":[{"id":"lisbon"}]}));
+    for why in ["judge reply has no JSON object", "unparseable judge reply"] {
+        let response = run(&boundary, promotion_only(), false).await;
+        let bank = &response.banks[0];
+        assert!(bank.errors.is_empty(), "{bank:?}");
+        assert!(
+            bank.notes[0].starts_with(&format!("llm tier skipped: {why}")),
+            "{bank:?}"
+        );
+        assert_eq!(
+            bank.llm_input_tokens, 60,
+            "a malformed reply's usage counts"
+        );
+        assert!(
+            judged(&boundary).is_null(),
+            "a malformed reply records nothing"
+        );
+    }
+
+    // An empty reply declines both: the next pass asks nothing.
+    boundary.judge_reply(json!({"merge_groups":[],"promotions":[]}));
+    run(&boundary, promotion_only(), false).await;
+    run(&boundary, promotion_only(), false).await;
+    assert_eq!(asked(&boundary), 3);
+    assert_eq!(
+        judged(&boundary),
+        json!({
+            "rejected": {"lisbon": "user lives in lisbon"},
+            "declined": [{"alice": "alice manages bob", "bob": "bob manages alice"}]
+        })
+    );
+
+    // An edited text is judged again; a group that no longer forms leaves.
+    {
+        let mut inner = boundary.0.lock().unwrap();
+        inner.rows[2]["text"] = json!("User lives in Porto");
+        inner.rows[1]["invalid_at"] = json!(100);
+    }
+    boundary.judge_reply(json!({"merge_groups":[],"promotions":[]}));
+    run(&boundary, promotion_only(), false).await;
+    let judged_now = payloads(&boundary, "offline::reorder-decision");
+    let prompt: Value = serde_json::from_str(judged_now[3]["prompt"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        prompt["promotion_candidates"][0]["text"],
+        "User lives in Porto"
+    );
+    assert_eq!(prompt["reorder_groups"], json!([]));
+    assert_eq!(
+        judged(&boundary),
+        json!({"rejected": {"lisbon": "user lives in porto"}, "declined": []})
+    );
 }
 
 #[tokio::test]
