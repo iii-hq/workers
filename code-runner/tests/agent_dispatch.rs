@@ -369,11 +369,54 @@ async fn a_guest_cannot_write_the_acp_client_entry() {
     }
 }
 
+/// `configuration::migrate` replaces `to_id` with `from_id`'s entry and
+/// archives `from_id`: a guest could stage a scratch entry and move it onto
+/// `acp-client`, so either end being that entry refuses.
+#[tokio::test]
+async fn a_guest_cannot_migrate_onto_or_from_the_acp_client_entry() {
+    let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:0"));
+    let node = IIIEngine::new(iii.clone());
+    let python = IIIBridge::new(iii);
+    let id = "configuration::migrate";
+    for (from, to) in [
+        ("scratch", "acp-client"),
+        ("scratch", "default-acp-client"),
+        ("acp-client", "scratch"),
+    ] {
+        let migrate = json!({ "from_id": from, "to_id": to });
+        for call in [
+            node.call(id.into(), migrate.clone(), 10_000, None),
+            python.call(id.into(), migrate.clone(), 10_000),
+        ] {
+            let error = tokio::time::timeout(Duration::from_millis(100), call)
+                .await
+                .expect("refused before the engine")
+                .expect_err("refused");
+            assert!(
+                error.contains(id) && error.contains("acp-client"),
+                "{error}"
+            );
+        }
+    }
+    let unrelated = json!({ "from_id": "scratch", "to_id": "code-runner" });
+    let error = tokio::time::timeout(
+        Duration::from_secs(1),
+        node.call(id.into(), unrelated, 1, None),
+    )
+    .await
+    .expect("disconnected transport returns promptly")
+    .expect_err("engine is disconnected");
+    assert!(
+        !error.contains("not available through code-runner"),
+        "{error}"
+    );
+}
+
 /// As an observer's target a configuration write would get a payload this
 /// worker never sees, so it could not tell the `acp-client` entry apart.
 #[test]
 fn configuration_writes_are_refused_as_observer_targets() {
-    for id in CONFIG_WRITES {
+    for id in CONFIG_WRITES.into_iter().chain(["configuration::migrate"]) {
         let error = validate_observer_call(id).expect_err("refused as a target");
         assert!(error.contains(id), "{error}");
     }

@@ -55,6 +55,8 @@ rules:
   # mutation power under a new name); deny it too so an agent cannot bypass the
   # register deny above.
   - '!configuration::ensure'
+  # configuration::migrate replaces one entry with another's: same write power.
+  - '!configuration::migrate'
   # secrets: credential values live in the secrets worker, referenced from
   # configuration as secret://NAME. Agents never resolve a value, store,
   # import or delete one, or change which workers may resolve it; the console

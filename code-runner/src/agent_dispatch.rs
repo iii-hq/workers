@@ -96,11 +96,22 @@ pub(crate) fn validate_call(function_id: &str) -> Result<(), String> {
 const SEND_ID: &str = "harness::send";
 
 /// The configuration worker's writes; it has no delete.
-const CONFIG_WRITES: [&str; 3] = [
+const CONFIG_WRITES: [&str; 4] = [
     "configuration::set",
     "configuration::register",
     "configuration::ensure",
+    "configuration::migrate",
 ];
+
+/// The entries a configuration write changes: `migrate` replaces `to_id` with
+/// `from_id`'s entry and archives `from_id`.
+fn written_entries(function_id: &str) -> &'static [&'static str] {
+    if function_id == "configuration::migrate" {
+        &["from_id", "to_id"]
+    } else {
+        &["id"]
+    }
+}
 
 /// Its value names the commands acp-client starts on the host, outside any
 /// sandbox, so writing it is the operator's alone. Under Compose the entry is
@@ -123,10 +134,12 @@ pub(crate) async fn validate_guest_call(
 ) -> Result<(), String> {
     validate_call(function_id)?;
     if CONFIG_WRITES.contains(&function_id)
-        && payload
-            .get("id")
-            .and_then(Value::as_str)
-            .is_some_and(is_acp_client_entry)
+        && written_entries(function_id).iter().any(|key| {
+            payload
+                .get(key)
+                .and_then(Value::as_str)
+                .is_some_and(is_acp_client_entry)
+        })
     {
         return Err(format!(
             "`{function_id}` of the `{ACP_CLIENT_ENTRY}` entry is not available through \
