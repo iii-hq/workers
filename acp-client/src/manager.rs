@@ -16,6 +16,7 @@ use crate::functions::agent_functions;
 use crate::host::{Host, state_get, state_set};
 use crate::probe::{ProbeTimings, probe};
 use crate::reconcile::Registry;
+use crate::runtime::{RunTimings, Runs};
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct AgentRow {
@@ -43,6 +44,7 @@ pub struct AgentsList {
 #[derive(Default)]
 pub struct ManagerOptions {
     pub probe: ProbeTimings,
+    pub run: RunTimings,
 }
 
 struct Inner {
@@ -53,8 +55,10 @@ struct Inner {
 
 pub struct Manager {
     host: Arc<dyn Host>,
-    options: ManagerOptions,
+    pub(crate) options: ManagerOptions,
     registry: Registry,
+    /// The conversations, by iii session id.
+    pub(crate) runs: Runs,
     /// Never held across an await, so describe never waits on the engine.
     inner: Mutex<Inner>,
     applying: tokio::sync::Mutex<()>,
@@ -70,6 +74,7 @@ impl Manager {
             host,
             options,
             registry: Registry::default(),
+            runs: Runs::default(),
             inner: Mutex::new(Inner {
                 settings: parse(&RawConfig(Map::new())),
                 caches: HashMap::new(),

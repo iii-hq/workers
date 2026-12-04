@@ -1,0 +1,337 @@
+#![cfg(feature = "test-fixtures")]
+//! `acp-<key>::harness::turn` against the fake ACP agent: the first message,
+//! the options it applies, what the prompt carries, and how each failure
+//! ends the turn.
+
+mod support;
+
+use acp_client::probe::initialize_params;
+use acp_client::runtime::SESSION_SCOPE;
+use serde_json::{Value, json};
+use support::{Started, boot, eventually, fast_run};
+
+fn msg(text: &str) -> Value {
+    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+}
+
+fn thought(text: &str) -> Value {
+    json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": text}})
+}
+
+fn usage(used: u64, size: u64) -> Value {
+    json!({"sessionUpdate": "usage_update", "used": used, "size": size})
+}
+
+fn says(text: &str) -> Value {
+    json!({"prompts": [{"updates": [msg(text)]}]})
+}
+
+fn logged(s: &Started, method: &str) -> Vec<Value> {
+    s.log()
+        .into_iter()
+        .filter(|f| f["method"] == method)
+        .map(|f| f["params"].clone())
+        .collect()
+}
+
+async fn state(s: &Started) -> Value {
+    let described = s.host.invoke("acp-fake::harness::describe", json!({}));
+    described.await.unwrap()["state"].clone()
+}
+
+fn reason(report: &Value) -> &str {
+    report["reason"].as_str().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn the_first_message_streams_thinking_text_a_tool_call_and_reports_completed() {
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "execute", "title": "Run ls", "rawInput": {"command": "ls"}, "status": "pending"});
+    let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "a.txt"}}]});
+    let updates = [
+        thought("Thinking"),
+        msg("Hel"),
+        msg("lo"),
+        call,
+        done,
+        msg("Done"),
+        usage(1200, 200000),
+    ];
+    let script = json!({"prompts": [{"updates": updates, "stop_reason": "end_turn"}]});
+    let s = boot(script, json!({}), fast_run()).await;
+
+    assert_eq!(
+        s.turn("s1", "t1", json!({})).await.unwrap(),
+        json!({"accepted": true})
+    );
+    let completed = s.completed("s1", "t1").await;
+    assert_eq!(
+        completed,
+        json!({"session_id": "s1", "turn_id": "t1", "kind": "completed", "status": "completed",
+               "context": {"used": 1200, "size": 200000}})
+    );
+
+    assert_eq!(logged(&s, "initialize"), [initialize_params()]);
+    let folder = s.folder.path().to_str().unwrap();
+    assert_eq!(
+        logged(&s, "session/new"),
+        [json!({"cwd": folder, "mcpServers": []})]
+    );
+    assert_eq!(
+        logged(&s, "session/prompt"),
+        [json!({"sessionId": "fake-1", "prompt": [{"type": "text", "text": "hi"}]})]
+    );
+
+    let entries = s.host.transcript("s1");
+    let ids: Vec<&str> = entries.iter().map(|e| e["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["e_t1_1_assistant", "e_t1_c1", "e_t1_2_assistant"]);
+    let first = &entries[0]["message"];
+    assert_eq!(
+        first["content"],
+        json!([
+            {"type": "thinking", "text": "Thinking"},
+            {"type": "text", "text": "Hello"},
+            {"type": "function_call", "id": "c1", "function_id": "agent::execute",
+             "arguments": {"title": "Run ls", "kind": "execute", "input": {"command": "ls"}}},
+        ])
+    );
+    assert_eq!(first["stop_reason"], "function_call");
+    assert_eq!(first["agent"], "acp-fake");
+    assert_eq!(first["provider"], "acp-fake");
+    assert_eq!(first["model"], "fake-smart");
+    let result = &entries[1]["message"];
+    assert_eq!(result["role"], "function_result");
+    assert_eq!(
+        result["content"],
+        json!([{"type": "text", "text": "a.txt"}])
+    );
+    let last = &entries[2]["message"];
+    assert_eq!(last["content"], json!([{"type": "text", "text": "Done"}]));
+    assert_eq!(last["stop_reason"], "end");
+
+    eventually("the session row is cleared", || async {
+        let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap_or_default();
+        row["acp_session_id"] == "fake-1"
+            && row.get("turn_id").is_none()
+            && row.get("report").is_none()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn usage_is_reported_as_progress() {
+    // The delay lets the progress report go out while the prompt still runs.
+    let script = json!({"prompts": [{"delay_ms": 50, "updates": [usage(10, 1000), msg("ok")]}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let kinds: Vec<Value> = s
+        .host
+        .reports("s1")
+        .iter()
+        .map(|r| r["kind"].clone())
+        .collect();
+    assert_eq!(kinds, ["progress", "completed"]);
+    assert_eq!(
+        s.host.reports("s1")[0],
+        json!({"session_id": "s1", "turn_id": "t1", "kind": "progress", "context": {"used": 10, "size": 1000}})
+    );
+}
+
+#[tokio::test]
+async fn the_prompt_carries_text_and_images_and_drops_files() {
+    let file = json!({"type": "file", "attachment_id": "a1", "name": "n.txt", "mime": "text/plain", "size": 3});
+    let mixed = json!({"message": {"role": "user", "timestamp": 0, "content": [
+        {"type": "text", "text": "look"},
+        {"type": "image", "mime": "image/png", "data": "iVBOR"},
+        file,
+    ]}});
+    let text = json!({"type": "text", "text": "look"});
+    let image = json!({"type": "image", "mimeType": "image/png", "data": "iVBOR"});
+
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    s.turn("s1", "t1", mixed.clone()).await.unwrap();
+    s.completed("s1", "t1").await;
+    let only_file = json!({"message": {"role": "user", "timestamp": 0, "content": [file]}});
+    s.turn("s1", "t2", only_file).await.unwrap();
+    s.completed("s1", "t2").await;
+    let prompts: Vec<Value> = logged(&s, "session/prompt")
+        .iter()
+        .map(|p| p["prompt"].clone())
+        .collect();
+    assert_eq!(
+        prompts,
+        [json!([text, image]), json!([{"type": "text", "text": ""}])]
+    );
+
+    // An agent that does not take images gets the text alone.
+    let no_images = json!({"answers": {"initialize": {"result": {"protocolVersion": 1, "agentCapabilities": {}}}}});
+    let s = boot(no_images, json!({}), fast_run()).await;
+    s.turn("s1", "t1", mixed).await.unwrap();
+    s.completed("s1", "t1").await;
+    assert_eq!(logged(&s, "session/prompt")[0]["prompt"], json!([text]));
+}
+
+#[tokio::test]
+async fn model_effort_and_mode_are_applied_only_when_they_differ() {
+    let s = boot(says("ok"), json!({"mode": "auto"}), fast_run()).await;
+    let options = json!({"model": "fake-fast", "thinking_level": "medium"});
+    s.turn("s1", "t1", options).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(
+        logged(&s, "session/set_config_option"),
+        [
+            json!({"sessionId": "fake-1", "configId": "model", "value": "fake-fast"}),
+            json!({"sessionId": "fake-1", "configId": "mode", "value": "auto"}),
+        ]
+    );
+    let methods = s.methods();
+    let set = methods
+        .iter()
+        .position(|m| m == "session/set_config_option")
+        .unwrap();
+    let prompt = methods.iter().position(|m| m == "session/prompt").unwrap();
+    assert!(set < prompt, "{methods:?}");
+    assert_eq!(s.host.transcript("s1")[0]["message"]["model"], "fake-fast");
+}
+
+#[tokio::test]
+async fn legacy_models_and_modes_use_set_model_and_set_mode() {
+    let session = json!({
+        "sessionId": "leg-1",
+        "models": {"availableModels": [{"modelId": "m1", "name": "One"}, {"modelId": "m2", "name": "Two"}], "currentModelId": "m1"},
+        "modes": {"availableModes": [{"id": "default", "name": "Default"}, {"id": "auto", "name": "Auto"}], "currentModeId": "default"},
+    });
+    let script = json!({"answers": {"session/new": {"result": session}}, "prompts": [{"updates": [msg("ok")]}]});
+    let s = boot(script, json!({"mode": "auto"}), fast_run()).await;
+    s.turn("s1", "t1", json!({"model": "m2"})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(
+        logged(&s, "session/set_model"),
+        [json!({"sessionId": "leg-1", "modelId": "m2"})]
+    );
+    assert_eq!(
+        logged(&s, "session/set_mode"),
+        [json!({"sessionId": "leg-1", "modeId": "auto"})]
+    );
+    assert!(logged(&s, "session/set_config_option").is_empty());
+    assert_eq!(s.host.transcript("s1")[0]["message"]["model"], "m2");
+}
+
+#[tokio::test]
+async fn a_mode_the_agent_does_not_offer_fails_the_turn() {
+    let s = boot(says("ok"), json!({"mode": "yolo"}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    let completed = s.completed("s1", "t1").await;
+    assert_eq!(completed["status"], "failed");
+    assert!(
+        reason(&completed).contains("no mode \"yolo\""),
+        "{completed}"
+    );
+    assert!(reason(&completed).contains("default, auto"), "{completed}");
+    assert!(!s.methods().contains(&"session/prompt".to_string()));
+}
+
+#[tokio::test]
+async fn a_turn_with_no_folder_fails() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({"cwd": null})).await.unwrap();
+    let completed = s.completed("s1", "t1").await;
+    assert_eq!(completed["status"], "failed");
+    assert!(reason(&completed).contains("no folder"), "{completed}");
+    let entries = s.host.transcript("s1");
+    assert_eq!(entries[0]["message"]["stop_reason"], "error");
+    assert_eq!(
+        entries[0]["message"]["content"][0]["text"],
+        reason(&completed)
+    );
+}
+
+#[tokio::test]
+async fn a_folder_that_no_longer_exists_fails_naming_it() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    let gone = tempfile::tempdir().unwrap();
+    let path = gone.path().to_str().unwrap().to_string();
+    drop(gone);
+    s.turn("s1", "t1", json!({"cwd": path})).await.unwrap();
+    let completed = s.completed("s1", "t1").await;
+    assert_eq!(completed["status"], "failed");
+    assert!(reason(&completed).contains(&path), "{completed}");
+    assert!(
+        !reason(&completed).contains("was not found on the worker's PATH"),
+        "{completed}"
+    );
+    assert!(!s.methods().contains(&"initialize".to_string()));
+    assert_eq!(state(&s).await, "ready");
+}
+
+#[tokio::test]
+async fn not_signed_in_fails_with_the_agents_sign_in_text_until_it_works() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    assert_eq!(state(&s).await, "ready");
+    let auth = json!({"code": -32000, "message": "Authentication required"});
+    s.agent
+        .rewrite(json!({"answers": {"session/new": {"error": auth}}}));
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    let completed = s.completed("s1", "t1").await;
+    assert_eq!(completed["status"], "failed");
+    assert_eq!(completed["error_kind"], "auth_required");
+    let entry = &s.host.transcript("s1")[0]["message"];
+    assert_eq!(
+        entry["content"],
+        json!([{"type": "text", "text": "Run `fake login` in the terminal"}])
+    );
+    assert_eq!(entry["stop_reason"], "error");
+    assert_eq!(state(&s).await, "sign_in");
+
+    s.agent.rewrite(says("ok"));
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+    assert_eq!(state(&s).await, "ready");
+}
+
+#[tokio::test]
+async fn a_missing_command_fails_with_install_text() {
+    let s = boot(
+        json!({}),
+        json!({"command": "/nonexistent/acp-agent"}),
+        fast_run(),
+    )
+    .await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    let completed = s.completed("s1", "t1").await;
+    assert_eq!(completed["status"], "failed");
+    assert_eq!(
+        reason(&completed),
+        "`/nonexistent/acp-agent` was not found on the worker's PATH."
+    );
+    assert!(completed.get("error_kind").is_none());
+}
+
+#[tokio::test]
+async fn a_second_turn_while_one_runs_is_refused() {
+    let s = boot(
+        json!({"prompts": [{"then": "stall"}]}),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the first turn prompts", || async {
+        s.methods().contains(&"session/prompt".to_string())
+    })
+    .await;
+    let refused = s.turn("s1", "t2", json!({})).await.unwrap_err();
+    assert!(refused.contains("already running"), "{refused}");
+}
+
+#[tokio::test]
+async fn turn_tolerates_underscore_keys_and_checks_the_harness() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    let accepted = s.turn("s1", "t1", json!({"_caller_worker_id": "w"})).await;
+    assert_eq!(accepted.unwrap(), json!({"accepted": true}));
+    s.completed("s1", "t1").await;
+    let wrong = s.turn("s2", "t1", json!({"harness": "acp-other"})).await;
+    assert!(wrong.is_err());
+    assert!(s.host.state_value(SESSION_SCOPE, "s2").is_none());
+}

@@ -40,6 +40,14 @@ pub struct SelectOption {
     pub values: Vec<(String, String)>,
 }
 
+/// The options a turn sets on the agent's session.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OptionKind {
+    Model,
+    Effort,
+    Mode,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentCache {
     pub fingerprint: String,
@@ -187,16 +195,8 @@ impl AgentCache {
         match field(update, "sessionUpdate", "session_update").and_then(Value::as_str) {
             Some("config_option_update") => self.absorb_config_options(update),
             Some("current_mode_update") => {
-                let Some(mode) = text(update, "currentModeId", "current_mode_id") else {
-                    return;
-                };
-                if let Some(option) = self.option_mut("mode") {
-                    option.remove("current_value");
-                    option.insert("currentValue".into(), Value::String(mode.clone()));
-                }
-                if let Some(Value::Object(modes)) = &mut self.legacy_modes {
-                    modes.remove("current_mode_id");
-                    modes.insert("currentModeId".into(), Value::String(mode));
+                if let Some(mode) = text(update, "currentModeId", "current_mode_id") {
+                    self.set_current(OptionKind::Mode, &mode);
                 }
             }
             Some("usage_update") => {
@@ -236,6 +236,42 @@ impl AgentCache {
                 ("id", "id"),
             ))
         })
+    }
+
+    /// Records `value` as the current one of `kind`, in the config option
+    /// and in the legacy field alike.
+    pub fn set_current(&mut self, kind: OptionKind, value: &str) {
+        let (category, legacy) = match kind {
+            OptionKind::Model => (
+                "model",
+                Some((
+                    &mut self.legacy_models,
+                    "currentModelId",
+                    "current_model_id",
+                )),
+            ),
+            OptionKind::Effort => ("thought_level", None),
+            OptionKind::Mode => (
+                "mode",
+                Some((&mut self.legacy_modes, "currentModeId", "current_mode_id")),
+            ),
+        };
+        if let Some((Some(Value::Object(raw)), camel, snake)) = legacy {
+            raw.remove(snake);
+            raw.insert(camel.into(), Value::String(value.into()));
+        }
+        if let Some(option) = self.option_mut(category) {
+            option.remove("current_value");
+            option.insert("currentValue".into(), Value::String(value.into()));
+        }
+    }
+
+    /// True when `id` names one of the agent's config options, which are set
+    /// with `session/set_config_option`.
+    pub fn is_config_option(&self, id: &str) -> bool {
+        self.config_options
+            .iter()
+            .any(|o| o.get("id").and_then(Value::as_str) == Some(id))
     }
 
     pub fn sign_in_detail(&self) -> String {
@@ -500,6 +536,25 @@ mod tests {
         );
         cache.absorb_update(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}));
         assert_eq!(cache, before);
+    }
+
+    #[test]
+    fn set_current_moves_the_option_or_the_legacy_field() {
+        let mut cache = AgentCache::new("fp");
+        cache.absorb_session(&json!({
+            "configOptions": [select("effort", "thought_level", "low", json!([{"value": "low"}, {"value": "high"}]))],
+            "models": {"availableModels": [{"modelId": "m1"}, {"modelId": "m2"}], "current_model_id": "m1"},
+        }));
+        cache.set_current(OptionKind::Model, "m2");
+        cache.set_current(OptionKind::Effort, "high");
+        assert_eq!(cache.model().and_then(|m| m.current), Some("m2".into()));
+        assert_eq!(cache.effort().and_then(|e| e.current), Some("high".into()));
+        assert!(cache.is_config_option("effort"));
+        assert!(!cache.is_config_option("thought_level"));
+        assert!(!cache.is_config_option("models"));
+        // No mode at all: nothing to move.
+        cache.set_current(OptionKind::Mode, "auto");
+        assert_eq!(cache.mode(), None);
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use acp_client::host::{FunctionDef, Handler, Host, Registration};
+use acp_client::runtime::RunTimings;
 use serde_json::{Value, json};
 
 /// Polls `check` every 10 ms for 5 s, then panics with `what`. Copied from
@@ -227,6 +228,122 @@ impl Host for FakeHost {
                 .collect(),
             other => s.answers.get(other).cloned().unwrap_or_else(|| json!({})),
         })
+    }
+}
+
+/// Turn timings short enough for a test.
+pub fn fast_run() -> RunTimings {
+    RunTimings {
+        rpc: Duration::from_secs(3),
+        resume: Duration::from_secs(3),
+        cancel_grace: Duration::from_millis(500),
+        stop_grace: Duration::from_millis(300),
+        stream_batch: Duration::from_millis(100),
+        progress_every: Duration::from_millis(200),
+        report_backoff: vec![Duration::from_millis(50)],
+        idle: Some(Duration::from_secs(30)),
+        turn_idle: Some(Duration::from_secs(10)),
+    }
+}
+
+/// The fake agent configured as `fake` on a fake host, its first probe ended.
+#[cfg(feature = "test-fixtures")]
+pub struct Started {
+    pub host: Arc<FakeHost>,
+    pub manager: Arc<acp_client::manager::Manager>,
+    pub agent: fake_agent::Scripted,
+    /// The conversation's working folder.
+    pub folder: tempfile::TempDir,
+    /// The agent's log length when the probe ended.
+    mark: usize,
+}
+
+/// Applies `{"agents": {"fake": agent.entry() ∪ entry_extra}}` and waits for
+/// the first probe to end, whatever state it leaves.
+#[cfg(feature = "test-fixtures")]
+pub async fn boot(script: Value, entry_extra: Value, run: RunTimings) -> Started {
+    use acp_client::config::RawConfig;
+    use acp_client::manager::{Manager, ManagerOptions};
+    use acp_client::probe::ProbeTimings;
+
+    let host = FakeHost::new();
+    let probe = ProbeTimings {
+        initialize: Duration::from_secs(2),
+        session_new: Duration::from_secs(2),
+        usage_wait: Duration::from_millis(200),
+        close: Duration::from_secs(1),
+        stop_grace: Duration::from_millis(300),
+    };
+    let manager = Manager::new(host.clone(), ManagerOptions { probe, run });
+    let agent = fake_agent::Scripted::new(script);
+    let mut entry = agent.entry();
+    merge(&mut entry, entry_extra);
+    let raw = RawConfig::from_value(&json!({"agents": {"fake": entry}}));
+    manager.apply_config(raw).await;
+    eventually("the first probe ended", || async {
+        manager.cache("fake").await.is_some()
+    })
+    .await;
+    let mark = agent.log().len();
+    Started {
+        host,
+        manager,
+        agent,
+        folder: tempfile::tempdir().unwrap(),
+        mark,
+    }
+}
+
+/// Sets each key of `extra` on `target`; a null value is kept as null.
+fn merge(target: &mut Value, extra: Value) {
+    for (key, value) in extra.as_object().cloned().unwrap_or_default() {
+        target[key] = value;
+    }
+}
+
+#[cfg(feature = "test-fixtures")]
+impl Started {
+    /// The frames the agent received since the probe ended.
+    pub fn log(&self) -> Vec<Value> {
+        self.agent.log().split_off(self.mark)
+    }
+
+    /// The methods of `log()`, in order.
+    pub fn methods(&self) -> Vec<String> {
+        self.log()
+            .iter()
+            .filter_map(|f| f["method"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    /// Calls `acp-fake::harness::turn` with the message "hi" in `folder`;
+    /// each key of `extra` replaces the default one.
+    pub async fn turn(&self, session: &str, turn: &str, extra: Value) -> Result<Value, String> {
+        let mut payload = json!({
+            "session_id": session,
+            "turn_id": turn,
+            "harness": "acp-fake",
+            "message": {"role": "user", "content": [{"type": "text", "text": "hi"}], "timestamp": 0},
+            "user_entry_id": format!("e_{turn}_user"),
+            "cwd": self.folder.path(),
+        });
+        merge(&mut payload, extra);
+        self.host.invoke("acp-fake::harness::turn", payload).await
+    }
+
+    /// Waits for the `completed` report of `turn`.
+    pub async fn completed(&self, session: &str, turn: &str) -> Value {
+        let find = || {
+            self.host
+                .reports(session)
+                .into_iter()
+                .find(|r| r["turn_id"] == turn && r["kind"] == "completed")
+        };
+        eventually(&format!("turn {turn} reported completed"), || async {
+            find().is_some()
+        })
+        .await;
+        find().unwrap()
     }
 }
 

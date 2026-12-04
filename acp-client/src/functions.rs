@@ -14,6 +14,7 @@ use crate::config::AgentEntry;
 use crate::host::{CallFuture, FunctionDef, Handler};
 use crate::manager::{AgentRow, AgentsList, Manager};
 use crate::reconcile::{Wanted, WantedSet};
+use crate::runtime::TurnRequest;
 
 pub const AGENTS_LIST: &str = "acp-client::agents::list";
 pub const AGENTS_PROBE: &str = "acp-client::agents::probe";
@@ -37,14 +38,14 @@ fn internal() -> Value {
 /// holds no entry, so an edit that leaves the definition equal keeps it.
 fn handler<F, Fut>(manager: &Arc<Manager>, key: &str, answer: F) -> Handler
 where
-    F: Fn(Arc<Manager>, String) -> Fut + Send + Sync + 'static,
+    F: Fn(Arc<Manager>, String, Value) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<Value, String>> + Send + 'static,
 {
     let manager = Arc::downgrade(manager);
     let key = key.to_string();
-    Arc::new(move |_input: Value| -> CallFuture {
+    Arc::new(move |input: Value| -> CallFuture {
         match manager.upgrade() {
-            Some(manager) => Box::pin(answer(manager, key.clone())),
+            Some(manager) => Box::pin(answer(manager, key.clone(), input)),
             None => Box::pin(async { Err("The acp-client worker is shutting down.".to_string()) }),
         }
     })
@@ -54,21 +55,26 @@ fn wanted(
     entry: &AgentEntry,
     suffix: &str,
     description: String,
+    request_format: Value,
     handler: Handler,
 ) -> (String, Wanted) {
     let id = format!("{}::harness::{suffix}", entry.harness_id());
     let def = FunctionDef {
         id: id.clone(),
         description,
-        // No `additionalProperties: false`: the engine adds `_caller_worker_id`.
-        request_format: json!({"type": "object", "properties": {}}),
+        request_format,
         response_format: json!({"type": "object"}),
         metadata: internal(),
     };
     (id, Wanted { def, handler })
 }
 
-/// The functions of one enabled agent. The runtime adds `turn`, `cancel` and
+/// No `additionalProperties: false`: the engine adds `_caller_worker_id`.
+fn no_fields() -> Value {
+    json!({"type": "object", "properties": {}})
+}
+
+/// The functions of one enabled agent. The runtime adds `cancel` and
 /// `answer` here.
 pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet {
     WantedSet::from([
@@ -77,7 +83,8 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
             "describe",
             // Names the agent, so a rename registers it again.
             format!("The ACP agent {} as a Chat harness.", entry.name),
-            handler(manager, &entry.key, |m, key| async move {
+            no_fields(),
+            handler(manager, &entry.key, |m, key, _| async move {
                 m.describe(&key).await
             }),
         ),
@@ -85,11 +92,22 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
             entry,
             "models",
             "The models and efforts this ACP agent offers, from its last probe.".to_string(),
-            handler(
-                manager,
-                &entry.key,
-                |m, key| async move { m.models(&key).await },
-            ),
+            no_fields(),
+            handler(manager, &entry.key, |m, key, _| async move {
+                m.models(&key).await
+            }),
+        ),
+        wanted(
+            entry,
+            "turn",
+            format!("Start one turn of {} in a Chat session.", entry.name),
+            // Derived without `deny_unknown_fields`, so `_caller_worker_id` passes.
+            serde_json::to_value(schemars::schema_for!(TurnRequest)).expect("a schema serializes"),
+            handler(manager, &entry.key, |m, key, input| async move {
+                let request: TurnRequest = serde_json::from_value(input)
+                    .map_err(|e| format!("Not a turn request: {e}"))?;
+                Ok(json!(m.turn(&key, request).await?))
+            }),
         ),
     ])
 }
