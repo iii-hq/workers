@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use mcp_client::config::RawConfig;
 use mcp_client::functions::{
-    CallbackRequest, HttpReply, SecretChange, callback_page, handle_callback,
+    CallbackOutcome, CallbackRequest, HttpReply, SecretChange, callback_page, handle_callback,
 };
 use mcp_client::host::EventKind;
 use mcp_client::server::{Manager, State};
@@ -13,9 +13,10 @@ use serde_json::{Value, json};
 use support::as_mock::{
     AsMock, age_stored_token, challenged, frame, oauth, query, refreshes, sign_in, stored, with,
 };
-use support::mcp_mock::echo_mock;
+use support::mcp_mock::{McpMock, echo_mock};
 use support::{
-    ECHO, FakeHost, WAIT, connect, connect_unapproved, eventually, hi, server, unregistered,
+    ECHO, FakeHost, WAIT, connect, connect_unapproved, connect_with, eventually, fast_timings, hi,
+    server, unregistered,
 };
 
 const NONE_WAITING: &str = "no sign-in is waiting for this address; start again";
@@ -32,9 +33,22 @@ async fn settle(m: &Arc<Manager>, name: &str, state: State) -> Value {
     row
 }
 
-/// Whether `reply` is the one static page of the callback route.
-fn same_page(reply: &HttpReply) -> bool {
-    serde_json::to_value(reply).unwrap() == serde_json::to_value(callback_page()).unwrap()
+/// The whole reply, for comparing one with `callback_page(<outcome>)`.
+fn whole(reply: &HttpReply) -> Value {
+    serde_json::to_value(reply).unwrap()
+}
+
+fn page(outcome: CallbackOutcome) -> Value {
+    whole(&callback_page(outcome))
+}
+
+/// The callback address a provider sends for a denial of `authorize_url`'s
+/// sign-in: its `state`, `error=access_denied`, `iss` and a description.
+fn denial(as_mock: &AsMock, authorize_url: &str) -> String {
+    let good = as_mock.authorize_redirect(authorize_url);
+    let no_code = with(&good, "code", None);
+    let denied = with(&no_code, "error", Some("access_denied"));
+    with(&denied, "error_description", Some("The user said no"))
 }
 
 fn refresh_token(host: &FakeHost) -> String {
@@ -581,28 +595,212 @@ async fn the_callback_route_completes_a_sign_in() {
     let (_mock, as_mock, host, m) = challenged().await;
     let start = m.login_start("srv").await.unwrap();
     let good = as_mock.authorize_redirect(&start.authorize_url);
-    assert!(same_page(
-        &handle_callback(&m, host.as_ref(), frame(&good)).await
-    ));
+    let reply = handle_callback(&m, host.as_ref(), frame(&good)).await;
+    assert_eq!(whole(&reply), page(CallbackOutcome::Connected));
+    assert_eq!(server(&m, "srv").await["state"], "ready");
+}
+
+#[tokio::test]
+async fn the_callback_route_reports_an_unconfirmed_connection() {
+    let (mock, as_mock, host, m) = challenged().await;
+    let start = m.login_start("srv").await.unwrap();
+    let good = as_mock.authorize_redirect(&start.authorize_url);
+    mock.http_status("initialize", 503, &[]).await;
+    let reply = handle_callback(&m, host.as_ref(), frame(&good)).await;
+    assert_eq!(whole(&reply), page(CallbackOutcome::NotConfirmed));
+    assert_eq!(as_mock.token_requests().await.len(), 1);
+}
+
+#[tokio::test]
+async fn the_callback_route_answers_before_a_slow_connection_ends() {
+    let mock = echo_mock().await;
+    let as_mock = AsMock::start(&mock).await;
+    let host = FakeHost::new();
+    let timings = mcp_client::server::Timings {
+        callback_wait: Duration::from_millis(300),
+        ..fast_timings()
+    };
+    let m = connect_with(&host, support::as_mock::open(&mock), timings).await;
+    settle(&m, "srv", State::NeedsLogin).await;
+    let start = m.login_start("srv").await.unwrap();
+    let good = as_mock.authorize_redirect(&start.authorize_url);
+    mock.delay("initialize", Duration::from_secs(1)).await;
+    let began = std::time::Instant::now();
+    let reply = handle_callback(&m, host.as_ref(), frame(&good)).await;
+    let took = began.elapsed();
+    assert_eq!(whole(&reply), page(CallbackOutcome::NotConfirmed));
+    assert!(took < Duration::from_secs(1), "the route waited {took:?}");
     settle(&m, "srv", State::Ready).await;
 }
 
 #[tokio::test]
-async fn the_callback_route_answers_the_same_page_and_consumes_nothing_on_a_bad_state() {
+async fn the_callback_route_reports_a_denial() {
+    let (_mock, as_mock, host, m) = challenged().await;
+    let start = m.login_start("srv").await.unwrap();
+    let denied = denial(&as_mock, &start.authorize_url);
+    let reply = handle_callback(&m, host.as_ref(), frame(&denied)).await;
+    assert_eq!(whole(&reply), page(CallbackOutcome::Denied));
+    assert!(as_mock.token_requests().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_denial_from_another_issuer_gets_the_generic_page() {
+    let (_mock, as_mock, host, m) = challenged().await;
+    for iss in [Some("https://evil.example"), None] {
+        let start = m.login_start("srv").await.unwrap();
+        let denied = with(&denial(&as_mock, &start.authorize_url), "iss", iss);
+        let reply = handle_callback(&m, host.as_ref(), frame(&denied)).await;
+        assert_eq!(whole(&reply), page(CallbackOutcome::Failed), "{iss:?}");
+    }
+    assert!(as_mock.token_requests().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_denial_with_a_wrong_state_consumes_nothing() {
+    let (_mock, as_mock, host, m) = challenged().await;
+    let start = m.login_start("srv").await.unwrap();
+    let denied = with(
+        &denial(&as_mock, &start.authorize_url),
+        "state",
+        Some("not-the-state"),
+    );
+    let reply = handle_callback(&m, host.as_ref(), frame(&denied)).await;
+    assert_eq!(whole(&reply), page(CallbackOutcome::Failed));
+    assert_eq!(server(&m, "srv").await["login"]["pending"], true);
+}
+
+#[tokio::test]
+async fn another_provider_error_gets_the_generic_page() {
+    let (_mock, as_mock, host, m) = challenged().await;
+    let start = m.login_start("srv").await.unwrap();
+    let failed = with(
+        &denial(&as_mock, &start.authorize_url),
+        "error",
+        Some("server_error"),
+    );
+    let reply = handle_callback(&m, host.as_ref(), frame(&failed)).await;
+    assert_eq!(whole(&reply), page(CallbackOutcome::Failed));
+    assert!(as_mock.token_requests().await.is_empty());
+}
+
+#[tokio::test]
+async fn invalid_and_repeated_callbacks_get_the_same_generic_page() {
     let (_mock, as_mock, host, m) = challenged().await;
     let start = m.login_start("srv").await.unwrap();
     let good = as_mock.authorize_redirect(&start.authorize_url);
     let wrong = frame(&with(&good, "state", Some("not-the-state")));
-    assert!(same_page(&handle_callback(&m, host.as_ref(), wrong).await));
+    let wrong = whole(&handle_callback(&m, host.as_ref(), wrong).await);
     let empty = CallbackRequest {
         query_params: Default::default(),
     };
-    assert!(same_page(&handle_callback(&m, host.as_ref(), empty).await));
+    let empty = whole(&handle_callback(&m, host.as_ref(), empty).await);
     assert!(as_mock.token_requests().await.is_empty());
     assert_eq!(server(&m, "srv").await["login"]["pending"], true);
 
-    assert!(same_page(
-        &handle_callback(&m, host.as_ref(), frame(&good)).await
-    ));
-    settle(&m, "srv", State::Ready).await;
+    let first = handle_callback(&m, host.as_ref(), frame(&good)).await;
+    assert_eq!(whole(&first), page(CallbackOutcome::Connected));
+    let again = whole(&handle_callback(&m, host.as_ref(), frame(&good)).await);
+    assert_eq!(wrong, page(CallbackOutcome::Failed));
+    assert_eq!(empty, wrong);
+    assert_eq!(again, wrong);
+    assert_eq!(as_mock.token_requests().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_refused_code_gets_the_generic_page() {
+    let (_mock, as_mock, host, m) = challenged().await;
+    let start = m.login_start("srv").await.unwrap();
+    let good = as_mock.authorize_redirect(&start.authorize_url);
+    as_mock.reject_code().await;
+    let reply = handle_callback(&m, host.as_ref(), frame(&good)).await;
+    assert_eq!(whole(&reply), page(CallbackOutcome::Failed));
+    assert_eq!(as_mock.token_requests().await.len(), 1, "the code was sent");
+}
+
+#[tokio::test]
+async fn a_wrong_issuer_gets_the_generic_page() {
+    let (_mock, as_mock, host, m) = challenged().await;
+    let start = m.login_start("srv").await.unwrap();
+    let good = as_mock.authorize_redirect(&start.authorize_url);
+    let forged = with(&good, "iss", Some("https://evil.example"));
+    let reply = handle_callback(&m, host.as_ref(), frame(&forged)).await;
+    assert_eq!(whole(&reply), page(CallbackOutcome::Failed));
+    assert!(as_mock.token_requests().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_removed_server_gets_the_generic_page() {
+    let (_mock, as_mock, host, m) = challenged().await;
+    as_mock.hold_metadata(HOLD).await;
+    let started = m.clone();
+    let start = tokio::spawn(async move { started.login_start("srv").await });
+    eventually("discovery reached the mock", || async {
+        as_mock.metadata_gets().await > 0
+    })
+    .await;
+    m.apply_config(RawConfig::from_value(&json!({"mcpServers": {}})))
+        .await;
+    let start = start.await.unwrap().unwrap();
+    let good = as_mock.authorize_redirect(&start.authorize_url);
+    let reply = handle_callback(&m, host.as_ref(), frame(&good)).await;
+    assert_eq!(whole(&reply), page(CallbackOutcome::Failed));
+}
+
+#[tokio::test]
+async fn a_denial_keeps_the_manual_completion_text() {
+    let (_mock, as_mock, _host, m) = challenged().await;
+    let start = m.login_start("srv").await.unwrap();
+    let denied = denial(&as_mock, &start.authorize_url);
+    assert_eq!(
+        m.login_complete(&denied).await.unwrap_err(),
+        "sign-in failed: the authorization response was not accepted"
+    );
+    assert!(as_mock.token_requests().await.is_empty());
+}
+
+/// Two servers `a` and `b` waiting for their sign-in on one provider.
+async fn two_pending() -> (McpMock, AsMock, Arc<FakeHost>, Arc<Manager>, String, String) {
+    let mock = echo_mock().await;
+    let as_mock = AsMock::start(&mock).await;
+    let host = FakeHost::new();
+    let entry = json!({"type": "http", "url": mock.url()});
+    let m = connect(&host, json!({"mcpServers": {"a": entry, "b": entry}})).await;
+    settle(&m, "a", State::NeedsLogin).await;
+    settle(&m, "b", State::NeedsLogin).await;
+    let a = m.login_start("a").await.unwrap().authorize_url;
+    let b = m.login_start("b").await.unwrap().authorize_url;
+    (mock, as_mock, host, m, a, b)
+}
+
+/// A denial of `b`'s sign-in that also carries `code`: the generic page, no
+/// token request, `b`'s sign-in ended and `a`'s still pending.
+async fn a_denial_with_a_code_is_refused(code: impl Fn(&AsMock, &str) -> String) {
+    let (_mock, as_mock, host, m, a, b) = two_pending().await;
+    let denied = with(
+        &as_mock.authorize_redirect(&b),
+        "error",
+        Some("access_denied"),
+    );
+    let denied = with(&denied, "code", Some(&code(&as_mock, &b)));
+    let reply = handle_callback(&m, host.as_ref(), frame(&denied)).await;
+    assert_eq!(whole(&reply), page(CallbackOutcome::Failed));
+    assert!(as_mock.token_requests().await.is_empty());
+    assert_eq!(server(&m, "b").await["login"], Value::Null);
+    assert_eq!(server(&m, "a").await["login"]["pending"], true);
+    let good_a = as_mock.authorize_redirect(&a);
+    let done = handle_callback(&m, host.as_ref(), frame(&good_a)).await;
+    assert_eq!(whole(&done), page(CallbackOutcome::Connected));
+}
+
+#[tokio::test]
+async fn empty_code_with_denial_gets_the_generic_page_and_ends_only_that_attempt() {
+    a_denial_with_a_code_is_refused(|_, _| String::new()).await;
+}
+
+#[tokio::test]
+async fn nonempty_code_with_denial_gets_the_generic_page_and_ends_only_that_attempt() {
+    a_denial_with_a_code_is_refused(|as_mock, authorize_url| {
+        query(&as_mock.authorize_redirect(authorize_url))["code"].clone()
+    })
+    .await;
 }
