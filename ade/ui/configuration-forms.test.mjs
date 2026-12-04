@@ -218,7 +218,7 @@ test('acp-client has a switch, on by default, for the iii command line note', as
   assert.equal(iiiCli.label, 'Tell agents about the iii command line tool')
   assert.equal(
     iiiCli.description,
-    'On: each agent is told once per session how to call iii functions with `iii call`, and its shell points at this engine. Off: agents get no note and no engine address.',
+    'On: each agent is told once per session how to call iii functions with `iii call`, and its shell points at this engine. Off: agents get no note and no engine address. A change reaches agents started after it: a running agent keeps its engine address until it stops, and a session that got the note keeps it.',
   )
   assert.equal(iiiCli.defaultValue, true)
   assert.ok(spec.expectedFields.includes('iii_cli'))
