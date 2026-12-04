@@ -1286,6 +1286,55 @@ async fn a_created_session_keeps_the_folder_for_a_follow_up_without_options() {
     assert_eq!(turns[1]["cwd"], "/x");
 }
 
+// Prevents: a new conversation's folder scope, sent in its session metadata,
+// overwritten by the harness default, so it and its follow-ups run elsewhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_creating_send_keeps_the_folder_scope_its_session_metadata_carries() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    set_default_root(&stack, "/default").await;
+    let scope = json!({ "root": "/a", "grants": ["/b"] });
+
+    handle(
+        &stack.deps,
+        request(json!({
+            "message": "hello", "harness": "acp-fake",
+            "session": { "metadata": { "fs_scope": scope } }
+        })),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        stack.calls("session::create")[0]["metadata"]["fs_scope"],
+        scope
+    );
+    assert_eq!(stack.calls("acp-fake::harness::turn")[0]["cwd"], "/a");
+}
+
+// Prevents: the other keys of a sent folder scope with no root dropped when
+// the harness default fills in the root.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_creating_send_adds_only_the_root_to_a_folder_scope_without_one() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    set_default_root(&stack, "/default").await;
+
+    handle(
+        &stack.deps,
+        request(json!({
+            "message": "hello", "harness": "acp-fake",
+            "session": { "metadata": { "fs_scope": { "grants": ["/b"] } } }
+        })),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        stack.calls("session::create")[0]["metadata"]["fs_scope"],
+        json!({ "root": "/default", "grants": ["/b"] })
+    );
+    assert_eq!(stack.calls("acp-fake::harness::turn")[0]["cwd"], "/default");
+}
+
 // Prevents: a foreign session with no iii `TurnRecord` read as unknown (and
 // repaired) between its turns.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
