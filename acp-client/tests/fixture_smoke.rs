@@ -32,6 +32,7 @@ fn start_with(
         command: BIN,
         args: &[],
         env: &env,
+        engine_url: None,
         cwd: agent.dir.path(),
     };
     spawn(&spec).unwrap()
@@ -258,6 +259,7 @@ async fn a_missing_command_is_not_found() {
         command: "/nonexistent/acp-agent",
         args: &[],
         env: &env,
+        engine_url: None,
         cwd: &cwd,
     };
     let Err(error) = spawn(&spec) else {

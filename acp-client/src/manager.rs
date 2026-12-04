@@ -45,6 +45,9 @@ pub struct AgentsList {
 pub struct ManagerOptions {
     pub probe: ProbeTimings,
     pub run: RunTimings,
+    /// The engine the worker connected to, given to agents as `III_URL`.
+    /// `None` keeps agents from being told about the iii command line tool.
+    pub engine_url: Option<String>,
 }
 
 struct Inner {
@@ -190,7 +193,7 @@ impl Manager {
         let Some(entry) = self.entry(key).await else {
             return;
         };
-        let cache = probe(&entry, &self.options.probe).await;
+        let cache = probe(&entry, self.iii_url().as_deref(), &self.options.probe).await;
         let _write = self.writes.lock().await;
         {
             let mut inner = self.lock();
@@ -300,6 +303,12 @@ impl Manager {
             inner.settings.idle_timeout,
             inner.settings.turn_idle_timeout,
         )
+    }
+
+    /// The `III_URL` agents get: the engine's, unless `iii_cli` is off.
+    pub(crate) fn iii_url(&self) -> Option<String> {
+        let on = self.lock().settings.iii_cli;
+        self.options.engine_url.clone().filter(|_| on)
     }
 
     /// True while `key` has an enabled entry.

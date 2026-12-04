@@ -37,7 +37,8 @@ pub fn entry_schema() -> Value {
         "properties": {
             "agents": { "type": "object", "additionalProperties": { "type": "object" } },
             "idle_timeout_s": { "type": "integer" },
-            "turn_idle_timeout_s": { "type": "integer" }
+            "turn_idle_timeout_s": { "type": "integer" },
+            "iii_cli": { "type": "boolean" }
         }
     })
 }

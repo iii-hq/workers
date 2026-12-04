@@ -54,7 +54,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             ..InitOptions::default()
         },
     ));
-    let manager = Manager::new(EngineHost::new(iii.clone()), ManagerOptions::default());
+    let options = ManagerOptions {
+        engine_url: Some(cli.url.clone()),
+        ..ManagerOptions::default()
+    };
+    let manager = Manager::new(EngineHost::new(iii.clone()), options);
     let booted = tokio::select! {
         () = boot(&iii, &manager) => true,
         () = &mut shutdown => false,

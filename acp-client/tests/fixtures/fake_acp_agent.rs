@@ -2,7 +2,8 @@
 //! serde_json only, one thread per `session/prompt`.
 //!
 //! At each start it reads the JSON script named by `FAKE_ACP_SCRIPT` (none:
-//! `{}`) and appends every frame it receives, as one JSON line, to
+//! `{}`), appends its whole environment, as one JSON object line, to
+//! `FAKE_ACP_ENV`, and appends every frame it receives, as one JSON line, to
 //! `FAKE_ACP_LOG`. Every key of the script is optional:
 //!
 //! - `stderr`: lines written to stderr at start.
@@ -63,6 +64,12 @@ fn main() {
         }
         Err(_) => json!({}),
     };
+    if let Ok(path) = std::env::var("FAKE_ACP_ENV") {
+        let env: serde_json::Map<String, Value> = std::env::vars()
+            .map(|(k, v)| (k, Value::String(v)))
+            .collect();
+        append(&path, &Value::Object(env));
+    }
     for line in script["stderr"].as_array().into_iter().flatten() {
         eprintln!("{}", line.as_str().unwrap_or_default());
     }
@@ -95,15 +102,9 @@ fn main() {
 
 impl Agent {
     fn log(&self, frame: &Value) {
-        let Some(path) = &self.log else { return };
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .expect("FAKE_ACP_LOG is writable");
-        // One write per line: the test polls this file and must never see half a frame.
-        file.write_all(format!("{frame}\n").as_bytes())
-            .expect("FAKE_ACP_LOG is writable");
+        if let Some(path) = &self.log {
+            append(path, frame);
+        }
     }
 
     fn send(&self, frame: Value) {
@@ -287,6 +288,17 @@ impl Agent {
         }));
         let _ = answer.recv();
     }
+}
+
+fn append(path: &str, line: &Value) {
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap_or_else(|e| panic!("{path} is writable: {e}"));
+    // One write per line: the test polls this file and must never see half a frame.
+    file.write_all(format!("{line}\n").as_bytes())
+        .unwrap_or_else(|e| panic!("{path} is writable: {e}"));
 }
 
 fn select(id: &str, name: &str, current: &str, options: &[(&str, &str)]) -> Value {

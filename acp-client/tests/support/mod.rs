@@ -275,9 +275,23 @@ pub struct Started {
 }
 
 /// Applies `{"agents": {"fake": agent.entry() ∪ entry_extra}}` and waits for
-/// the first probe to end, whatever state it leaves.
+/// the first probe to end, whatever state it leaves. The `env` of
+/// `entry_extra` adds to the agent's own instead of replacing it.
 #[cfg(feature = "test-fixtures")]
 pub async fn boot(script: Value, entry_extra: Value, run: RunTimings) -> Started {
+    boot_with(script, entry_extra, json!({}), run, None).await
+}
+
+/// `boot`, with `top` merged into the configuration entry and the worker
+/// told it connected to `engine_url`.
+#[cfg(feature = "test-fixtures")]
+pub async fn boot_with(
+    script: Value,
+    entry_extra: Value,
+    top: Value,
+    run: RunTimings,
+    engine_url: Option<&str>,
+) -> Started {
     use acp_client::config::RawConfig;
     use acp_client::manager::{Manager, ManagerOptions};
     use acp_client::probe::ProbeTimings;
@@ -290,11 +304,22 @@ pub async fn boot(script: Value, entry_extra: Value, run: RunTimings) -> Started
         close: Duration::from_secs(1),
         stop_grace: Duration::from_millis(300),
     };
-    let manager = Manager::new(host.clone(), ManagerOptions { probe, run });
+    let options = ManagerOptions {
+        probe,
+        run,
+        engine_url: engine_url.map(str::to_string),
+    };
+    let manager = Manager::new(host.clone(), options);
     let agent = fake_agent::Scripted::new(script);
     let mut entry = agent.entry();
+    let mut entry_extra = entry_extra;
+    if let Some(env) = entry_extra.as_object_mut().and_then(|o| o.remove("env")) {
+        merge(&mut entry["env"], env);
+    }
     merge(&mut entry, entry_extra);
-    let raw = RawConfig::from_value(&json!({"agents": {"fake": entry}}));
+    let mut config = json!({"agents": {"fake": entry}});
+    merge(&mut config, top);
+    let raw = RawConfig::from_value(&config);
     manager.apply_config(raw).await;
     eventually("the first probe ended", || async {
         manager.cache("fake").await.is_some()
@@ -399,6 +424,10 @@ pub mod fake_agent {
             self.dir.path().join("log.jsonl")
         }
 
+        pub fn env_path(&self) -> PathBuf {
+            self.dir.path().join("env.jsonl")
+        }
+
         /// An `agents` configuration entry that runs this script.
         pub fn entry(&self) -> Value {
             json!({
@@ -408,8 +437,18 @@ pub mod fake_agent {
                 "env": {
                     "FAKE_ACP_SCRIPT": self.script_path().to_str().unwrap(),
                     "FAKE_ACP_LOG": self.log_path().to_str().unwrap(),
+                    "FAKE_ACP_ENV": self.env_path().to_str().unwrap(),
                 },
             })
+        }
+
+        /// The environment of each process the agent started, in order.
+        pub fn envs(&self) -> Vec<Value> {
+            let text = std::fs::read_to_string(self.env_path()).unwrap_or_default();
+            let done = &text[..text.rfind('\n').map_or(0, |end| end + 1)];
+            done.lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
         }
 
         /// Every frame the agent received so far, in order, across its processes.
@@ -422,4 +461,21 @@ pub mod fake_agent {
                 .collect()
         }
     }
+}
+
+/// A folder to put on an agent's PATH, holding an executable `iii` when
+/// `with_iii`, so no test depends on the iii of the machine it runs on.
+pub fn path_folder(with_iii: bool) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    if with_iii {
+        let name = if cfg!(windows) { "iii.exe" } else { "iii" };
+        let iii = dir.path().join(name);
+        std::fs::write(&iii, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&iii, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    dir
 }

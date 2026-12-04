@@ -1,5 +1,5 @@
-//! The `acp-client` configuration entry: the agents it launches and the
-//! timeouts. A wrong agent entry is reported as an [`Issue`] and skipped;
+//! The `acp-client` configuration entry: the agents it launches, the
+//! timeouts, and whether agents are told about the iii command line tool. A wrong agent entry is reported as an [`Issue`] and skipped;
 //! the others load.
 
 use schemars::JsonSchema;
@@ -73,6 +73,8 @@ pub struct Settings {
     pub agents: BTreeMap<String, AgentEntry>,
     pub idle_timeout: Duration,
     pub turn_idle_timeout: Duration,
+    /// Agents get `III_URL` and a note on how to call iii functions with `iii call`.
+    pub iii_cli: bool,
     pub issues: Vec<Issue>,
 }
 
@@ -115,10 +117,22 @@ pub fn parse(raw: &RawConfig) -> Settings {
         DEFAULT_TURN_IDLE_TIMEOUT_S,
         &mut issues,
     );
+    let iii_cli = match present(&raw.0, "iii_cli") {
+        None => true,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => {
+            issues.push(issue(
+                "iii_cli",
+                "Tell agents about the iii command line tool must be true or false.",
+            ));
+            true
+        }
+    };
     Settings {
         agents,
         idle_timeout,
         turn_idle_timeout,
+        iii_cli,
         issues,
     }
 }
@@ -540,6 +554,44 @@ mod tests {
         assert_eq!(changed(|e| e.cwd = Some("/w".into())), fp);
         assert_eq!(changed(|e| e.disabled = true), fp);
         assert_eq!(changed(|e| e.key = "other".into()), fp);
+    }
+
+    #[test]
+    fn iii_cli_is_on_by_default() {
+        assert!(settings(json!({})).iii_cli);
+        assert!(settings(json!({"iii_cli": null})).iii_cli);
+    }
+
+    #[test]
+    fn iii_cli_reads_true_and_false() {
+        let s = settings(json!({"iii_cli": false}));
+        assert_eq!((s.iii_cli, s.issues), (false, vec![]));
+        let s = settings(json!({"iii_cli": true}));
+        assert_eq!((s.iii_cli, s.issues), (true, vec![]));
+    }
+
+    #[test]
+    fn a_wrong_iii_cli_is_an_issue_and_reads_as_on() {
+        for bad in [json!("no"), json!(0), json!([])] {
+            let s = settings(json!({ "iii_cli": bad }));
+            assert!(s.iii_cli, "{bad}");
+            assert_eq!(
+                s.issues,
+                vec![issue(
+                    "iii_cli",
+                    "Tell agents about the iii command line tool must be true or false."
+                )],
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn iii_cli_does_not_change_an_agents_fingerprint() {
+        let agent = json!({"command": "agy", "env": {"A": "1"}});
+        let on = settings(json!({"iii_cli": true, "agents": {"k": agent}}));
+        let off = settings(json!({"iii_cli": false, "agents": {"k": agent}}));
+        assert_eq!(on.agents["k"].fingerprint(), off.agents["k"].fingerprint());
     }
 
     #[test]

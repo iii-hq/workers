@@ -7,8 +7,9 @@ mod support;
 
 use acp_client::probe::initialize_params;
 use acp_client::runtime::SESSION_SCOPE;
+use acp_client::turn::III_CLI_NOTE;
 use serde_json::{Value, json};
-use support::{Started, boot, eventually, fast_run};
+use support::{Started, boot, boot_with, eventually, fast_run, path_folder};
 
 fn msg(text: &str) -> Value {
     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
@@ -362,4 +363,99 @@ async fn a_turn_that_wrote_something_or_did_not_end_normally_gets_no_empty_notic
     s.turn("s1", "t1", json!({})).await.unwrap();
     assert_eq!(s.completed("s1", "t1").await["status"], "failed");
     assert!(!has_entry(&s, EMPTY));
+}
+
+const ENGINE: &str = "ws://127.0.0.1:49999";
+
+fn hi() -> Value {
+    json!({"type": "text", "text": "hi"})
+}
+
+fn note() -> Value {
+    json!({"type": "text", "text": III_CLI_NOTE})
+}
+
+fn prompts(s: &Started) -> Vec<Value> {
+    logged(s, "session/prompt")
+        .into_iter()
+        .map(|p| p["prompt"].clone())
+        .collect()
+}
+
+/// The fake agent with only `path` on its PATH, `top` in the configuration,
+/// on a worker that connected to `engine`.
+async fn boot_iii(path: &tempfile::TempDir, top: Value, engine: Option<&str>) -> Started {
+    let entry = json!({"env": {"PATH": path.path()}});
+    boot_with(says("ok"), entry, top, fast_run(), engine).await
+}
+
+/// The `III_URL` of the agent's `n`-th process; the probe's is the first.
+fn iii_url(s: &Started, n: usize) -> Value {
+    let envs = s.agent.envs();
+    assert!(envs.len() > n, "{} processes started", envs.len());
+    envs[n]["III_URL"].clone()
+}
+
+#[tokio::test]
+async fn the_first_prompt_of_a_new_session_carries_the_iii_note() {
+    let path = path_folder(true);
+    let s = boot_iii(&path, json!({}), Some(ENGINE)).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(prompts(&s), [json!([note(), hi()])]);
+    assert!(III_CLI_NOTE.starts_with("[Note from iii, the workspace"));
+    // The probe's process and the turn's get the same address.
+    assert_eq!(iii_url(&s, 0), ENGINE);
+    assert_eq!(iii_url(&s, 1), ENGINE);
+    let transcript = serde_json::to_string(&s.host.transcript("s1")).unwrap();
+    assert!(!transcript.contains("Note from iii"), "{transcript}");
+    let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap_or_default();
+    assert!(!row.to_string().contains("Note from iii"), "{row}");
+}
+
+#[tokio::test]
+async fn no_note_without_an_engine_url() {
+    let path = path_folder(true);
+    let s = boot_iii(&path, json!({}), None).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    assert_eq!(prompts(&s), [json!([hi()])]);
+    assert_eq!(iii_url(&s, 1), Value::Null);
+}
+
+#[tokio::test]
+async fn no_note_when_iii_cli_is_off() {
+    let path = path_folder(true);
+    let s = boot_iii(&path, json!({"iii_cli": false}), Some(ENGINE)).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    assert_eq!(prompts(&s), [json!([hi()])]);
+    assert_eq!(iii_url(&s, 0), Value::Null);
+    assert_eq!(iii_url(&s, 1), Value::Null);
+}
+
+#[tokio::test]
+async fn no_note_when_iii_is_not_on_the_agents_path() {
+    let path = path_folder(false);
+    let s = boot_iii(&path, json!({}), Some(ENGINE)).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(prompts(&s), [json!([hi()])]);
+    assert_eq!(iii_url(&s, 1), ENGINE);
+}
+
+#[tokio::test]
+async fn the_second_turn_of_the_same_process_carries_no_note() {
+    let path = path_folder(true);
+    let s = boot_iii(&path, json!({}), Some(ENGINE)).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    s.completed("s1", "t2").await;
+    assert_eq!(prompts(&s), [json!([note(), hi()]), json!([hi()])]);
+    assert_eq!(
+        s.agent.envs().len(),
+        2,
+        "the probe's process and one turn's"
+    );
 }

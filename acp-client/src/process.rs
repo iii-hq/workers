@@ -70,24 +70,64 @@ const SECRET_MIN_CHARS: usize = 8;
 const REDACTED: &str = "[redacted]";
 
 /// The agent's whole environment, sorted by name: the `BASE_ENV` names the
-/// parent has, then the entry's own `env` over them. Copied from
-/// `mcp-client/src/stdio.rs`.
+/// parent has, `III_URL` when `engine_url` is given, then the entry's own
+/// `env` over them, so an entry can point its agent at another address.
+/// Copied from `mcp-client/src/stdio.rs`.
 pub fn child_env(
     parent: &dyn Fn(&str) -> Option<String>,
     entry_env: &BTreeMap<String, String>,
+    engine_url: Option<&str>,
 ) -> Vec<(String, String)> {
     let mut env: BTreeMap<String, String> = BASE_ENV
         .iter()
         .filter_map(|k| parent(k).map(|v| (k.to_string(), v)))
         .collect();
+    if let Some(url) = engine_url {
+        env.insert("III_URL".into(), url.into());
+    }
     env.extend(entry_env.iter().map(|(k, v)| (k.clone(), v.clone())));
     env.into_iter().collect()
+}
+
+/// The PATH in an agent's environment, which its command is looked up on.
+fn path_of(env: &[(String, String)]) -> &str {
+    env.iter()
+        .find(|(k, _)| k == "PATH")
+        .map_or("", |(_, v)| v.as_str())
+}
+
+/// Whether `program` is an executable file on the PATH an agent with
+/// `entry_env` is started with; `Err` holds that PATH.
+pub fn find_on_agent_path(
+    program: &str,
+    entry_env: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let env = child_env(&|k| std::env::var(k).ok(), entry_env, None);
+    let path = path_of(&env);
+    let found = std::env::split_paths(path)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .any(|dir| is_executable(&dir.join(program)));
+    if found { Ok(()) } else { Err(path.to_string()) }
+}
+
+#[cfg(unix)]
+fn is_executable(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    file.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(file: &Path) -> bool {
+    file.is_file() || file.with_extension("exe").is_file()
 }
 
 pub struct SpawnSpec<'a> {
     pub command: &'a str,
     pub args: &'a [String],
     pub env: &'a BTreeMap<String, String>,
+    /// Set as `III_URL`, under the entry's own `env`.
+    pub engine_url: Option<&'a str>,
     pub cwd: &'a Path,
 }
 
@@ -125,7 +165,7 @@ pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inboun
             "working directory `{cwd}` does not exist"
         )));
     }
-    let env = child_env(&|k| std::env::var(k).ok(), spec.env);
+    let env = child_env(&|k| std::env::var(k).ok(), spec.env, spec.engine_url);
     let mut command = CommandWrap::with_new(spec.command, |c| {
         c.args(spec.args)
             .env_clear()
@@ -144,11 +184,7 @@ pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inboun
     let mut child = command.spawn().map_err(|e| match e.kind() {
         // With `env_clear`, the program is looked up on the child's PATH.
         ErrorKind::NotFound => {
-            let path = env
-                .iter()
-                .find(|(k, _)| k == "PATH")
-                .map(|(_, v)| v.as_str());
-            let path = path.unwrap_or_default();
+            let path = path_of(&env);
             SpawnError::NotFound(format!("command `{name}` not found on PATH `{path}`"))
         }
         _ => SpawnError::Failed(format!("could not start `{name}`: {e}")),
@@ -353,7 +389,7 @@ mod tests {
             ("SECRET", "s3cr3t-value"),
         ]);
         let entry = map(&[("PATH", "/opt/agent/bin"), ("AGENT_KEY", "k")]);
-        let env = child_env(&|k| parent.get(k).cloned(), &entry);
+        let env = child_env(&|k| parent.get(k).cloned(), &entry, None);
         let expected = map(&[
             ("AGENT_KEY", "k"),
             ("HOME", "/home/me"),
@@ -361,6 +397,28 @@ mod tests {
             ("XDG_CONFIG_HOME", "/home/me/.config"),
         ]);
         assert_eq!(env, expected.into_iter().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_engine_url_is_in_the_agents_environment_under_the_entrys_own() {
+        let parent = map(&[("PATH", "/usr/bin"), ("III_URL", "ws://parent:1")]);
+        let parent = |k: &str| parent.get(k).cloned();
+        let engine = Some("ws://engine:49134");
+        let entry = map(&[("ZED", "z")]);
+        assert_eq!(
+            child_env(&parent, &entry, engine),
+            vec![
+                ("III_URL".to_string(), "ws://engine:49134".to_string()),
+                ("PATH".to_string(), "/usr/bin".to_string()),
+                ("ZED".to_string(), "z".to_string()),
+            ]
+        );
+        let own = map(&[("III_URL", "ws://rbac-proxy:1")]);
+        let env = child_env(&parent, &own, engine);
+        assert!(env.contains(&("III_URL".into(), "ws://rbac-proxy:1".into())));
+        assert_eq!(env.len(), 2);
+        let env = child_env(&parent, &entry, None);
+        assert!(env.iter().all(|(k, _)| k != "III_URL"), "{env:?}");
     }
 
     #[test]
@@ -394,6 +452,7 @@ mod tests {
             command: "sh",
             args: &args,
             env: &env,
+            engine_url: None,
             cwd: &cwd,
         };
         let (process, _inbound) = spawn(&spec).unwrap();

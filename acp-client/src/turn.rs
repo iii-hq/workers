@@ -35,6 +35,17 @@ const EXIT_TAIL_LINES: usize = 20;
 const EXIT_TAIL_CHARS: usize = 2000;
 const REASON_CHARS: usize = 200;
 
+/// The first block of the first prompt of an agent session opened with
+/// `session/new`, when the agent's shell can reach this engine with `iii`:
+/// ACP has no system prompt.
+pub const III_CLI_NOTE: &str = r#"[Note from iii, the workspace this conversation runs in. The person did not write this note.]
+You can call iii functions from your shell with the `iii` command line tool. It is on your PATH and already points at this workspace's engine.
+- Call a function: `iii call <function::id> key=value`, or `iii call <function::id> --json '{"key": "value"}'`. The result is printed as JSON.
+- Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List the connected workers: `iii call engine::workers::list`.
+- See what a function takes: `iii call directory::engine::functions::info function_id=<function::id>`.
+- Read the full guide to iii: `iii call directory::skills::get id=iii`.
+Use these only when the person's request is about iii or needs one of its functions. The person's message follows."#;
+
 /// Why a turn ended before the agent answered its prompt.
 enum Failure {
     SignIn,
@@ -92,6 +103,8 @@ struct Turn {
     /// The turn was stopped, or its agent exited: a permission request is
     /// answered `cancelled`, never shown.
     cancelling: bool,
+    /// The prompt starts with `III_CLI_NOTE`.
+    iii_note: bool,
 }
 
 /// A permission request shown as a card, its answer still owed to the agent.
@@ -129,6 +142,7 @@ pub(crate) async fn run(
         permissions: 0,
         question: None,
         cancelling: false,
+        iii_note: false,
         manager,
         entry,
         req,
@@ -269,11 +283,13 @@ impl Turn {
         cwd: &str,
         events: &mut UnboundedReceiver<TurnEvent>,
     ) -> Result<Option<Live>, Failure> {
+        let engine_url = self.manager.iii_url();
         let entry = &self.entry;
         let spec = SpawnSpec {
             command: &entry.command,
             args: &entry.args,
             env: &entry.env,
+            engine_url: engine_url.as_deref(),
             cwd: Path::new(cwd),
         };
         let (process, mut inbound) = process::spawn(&spec).map_err(|error| match error {
@@ -295,15 +311,19 @@ impl Turn {
             }
         };
         match opened {
-            Ok((acp_session_id, values)) => Ok(Some(Live {
-                process,
-                inbound,
-                acp_session_id,
-                values,
-                fingerprint: self.entry.fingerprint(),
-                cwd: cwd.to_string(),
-                idle: None,
-            })),
+            Ok((acp_session_id, values, new)) => {
+                // A reopened session has the note from its first prompt.
+                self.iii_note = new && engine_url.is_some() && self.iii_on_path();
+                Ok(Some(Live {
+                    process,
+                    inbound,
+                    acp_session_id,
+                    values,
+                    fingerprint: self.entry.fingerprint(),
+                    cwd: cwd.to_string(),
+                    idle: None,
+                }))
+            }
             Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
             Err(failure) => {
                 process.stop(self.timings().stop_grace).await;
@@ -312,14 +332,26 @@ impl Turn {
         }
     }
 
+    /// Whether `iii` is on the PATH the agent was started with.
+    fn iii_on_path(&self) -> bool {
+        match process::find_on_agent_path("iii", &self.entry.env) {
+            Ok(()) => true,
+            Err(path) => {
+                tracing::warn!(agent = %self.entry.key, %path, "iii is not on the agent's PATH, so the agent is not told how to call iii functions");
+                false
+            }
+        }
+    }
+
     /// `initialize`, then the conversation's ACP session in `cwd`: the one
-    /// the row names when the agent can resume or load it, else a new one.
+    /// the row names when the agent can resume or load it, else a new one,
+    /// which the last value tells.
     async fn open(
         &mut self,
         process: &AgentProcess,
         inbound: &mut UnboundedReceiver<Inbound>,
         cwd: &str,
-    ) -> Result<(String, AgentCache), Failure> {
+    ) -> Result<(String, AgentCache, bool), Failure> {
         let key = self.entry.key.clone();
         let fingerprint = self.entry.fingerprint();
         let mut values = AgentCache::new(&fingerprint);
@@ -374,7 +406,7 @@ impl Turn {
             self.row.cwd = cwd.to_string();
             self.save().await;
         }
-        Ok((id, values))
+        Ok((id, values, new.is_some()))
     }
 
     /// Resumes, else loads, the ACP session `id`. `None` when the agent can
@@ -520,7 +552,10 @@ impl Turn {
         };
         let grace = self.timings().stop_grace;
         let live = slot.as_mut().expect("the turn's process is up");
-        let prompt = prompt_blocks(&self.req.message, live.values.caps.prompt_image);
+        let mut prompt = prompt_blocks(&self.req.message, live.values.caps.prompt_image);
+        if self.iii_note {
+            prompt.insert(0, json!({"type": "text", "text": III_CLI_NOTE}));
+        }
         let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
         let rpc = live.process.rpc.clone();
         let mut answer = pin!(rpc.request("session/prompt", params));
