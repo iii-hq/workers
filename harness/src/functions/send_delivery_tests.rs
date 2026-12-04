@@ -2291,14 +2291,17 @@ mod child_reports {
         let stack = Stack::new().await;
         stack.reset("p", TurnStatus::Running).await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
-        let dropped = crate::child_report::drop_own_reports(&stack.deps, "p").await;
-        assert_eq!(
-            dropped.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(),
-            ["cr_t_call-1"]
-        );
+        // A cancel that skips `harness::stop` (a fired token, a deletion): no drop ran first.
+        let mut record = stored(&stack, "p").await;
+        let session = stack.deps.session().await;
+        crate::turn_loop::finalize_cancelled(&stack.deps, &session, &mut record, "cancelled")
+            .await
+            .unwrap();
         assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
         let record = stored(&stack, "p").await;
-        assert!(!crate::bindings::session_expects_wake(&stack.deps, &record).await);
+        assert_eq!(record.status, TurnStatus::Cancelled);
+        // The stored flag is the `terminal` its one completion carried.
+        assert!(record.exchange_finished);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
