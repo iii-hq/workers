@@ -15,6 +15,8 @@ struct Data {
     fail_lists: usize,
     /// Failures for the next binding-record reads.
     fail_binding_gets: usize,
+    /// Failures for the next binding-record compare-and-sets.
+    fail_binding_cas: usize,
     /// Sessions whose turn-record reads always fail.
     fail_turn_gets: std::collections::BTreeSet<String>,
     /// `session::list`'s children by parent, for `harness::stop`'s tree walk.
@@ -78,6 +80,12 @@ impl Data {
                     .map(|(_, v)| v)
                     .collect::<Vec<_>>()
             )),
+            "harness::state::compare-and-set"
+                if scope == crate::state::BINDING_SCOPE && self.fail_binding_cas > 0 =>
+            {
+                self.fail_binding_cas -= 1;
+                Err("binding compare-and-set unavailable".into())
+            }
             "harness::state::compare-and-set" => {
                 let old = self.get(scope, key);
                 let swapped = old == p["expected"];
@@ -2085,43 +2093,10 @@ mod child_reports {
             .unwrap();
     }
 
-    /// The child's final record: ended for good just now, with `reply`.
-    fn ending(child: &str, status: &str, reply: &str) -> crate::types::turn::TurnRecord {
-        let mut r = crate::types::turn::tests::record();
-        r.session_id = child.into();
-        r.turn_id = format!("t-{child}");
-        r.status = match status {
-            "failed" => TurnStatus::Failed,
-            "cancelled" => TurnStatus::Cancelled,
-            _ => TurnStatus::Completed,
-        };
-        r.result = Some(json!(reply));
-        r.updated_at = AgentMessage::now_ms();
-        r.exchange_finished = true;
-        if status == "failed" {
-            r.result_error = Some("boom".into());
-        }
-        r
-    }
-
-    /// A child's end for `parent`: store its final record, then play the engine.
-    async fn settle(
-        stack: &Stack,
-        parent: &str,
-        child: &str,
-        mut record: crate::types::turn::TurnRecord,
-    ) {
-        assert_eq!(record.session_id, child);
-        if record.parent.is_none() {
-            record.display_parent_session_id = Some(parent.into());
-        }
-        put(stack, &record).await;
-        observe_end(stack, crate::child_report::ended(&record, true).unwrap()).await;
-    }
-
     /// The engine's delivery of the stamped report event: every report observing it gets
     /// its envelope through the deliver hop, all at once.
-    async fn observe_end(stack: &Stack, event: ChildEnded) {
+    async fn observe_end(stack: &Stack, child: &crate::types::turn::TurnRecord) {
+        let event: ChildEnded = crate::child_report::ended(child, true).unwrap();
         let ids: Vec<String> = stack
             .data
             .lock()
@@ -2177,17 +2152,32 @@ mod child_reports {
         .unwrap()
     }
 
-    /// `child`'s final record for display parent `parent`, stored.
+    /// `child`'s final record for display parent `parent`: ended for good just now,
+    /// with `reply`, stored.
     async fn store_end(
         stack: &Stack,
         parent: &str,
         child: &str,
         status: &str,
+        reply: &str,
     ) -> crate::types::turn::TurnRecord {
-        let mut record = ending(child, status, "42");
-        record.display_parent_session_id = Some(parent.into());
-        put(stack, &record).await;
-        record
+        let mut r = crate::types::turn::tests::record();
+        r.session_id = child.into();
+        r.turn_id = format!("t-{child}");
+        r.status = match status {
+            "failed" => TurnStatus::Failed,
+            "cancelled" => TurnStatus::Cancelled,
+            _ => TurnStatus::Completed,
+        };
+        r.result = Some(json!(reply));
+        r.updated_at = AgentMessage::now_ms();
+        r.exchange_finished = true;
+        if status == "failed" {
+            r.result_error = Some("boom".into());
+        }
+        r.display_parent_session_id = Some(parent.into());
+        put(stack, &r).await;
+        r
     }
 
     /// The wake messages `session` got, once `n` came or after 8 s.
@@ -2261,7 +2251,8 @@ mod child_reports {
         let stack = Stack::new().await;
         park(&stack, "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
-        settle(&stack, "p", "c", ending("c", "completed", "42")).await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        observe_end(&stack, &c).await;
         let fired = fires(&stack, "p");
         assert_eq!(fired.len(), 1, "{fired:?}");
         assert_eq!(fired[0].0, "e_fire_cr_t_call-1_1");
@@ -2281,7 +2272,8 @@ mod child_reports {
         park(&stack, "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         for _ in 0..2 {
-            settle(&stack, "p", "c", ending("c", "completed", "42")).await;
+            let c = store_end(&stack, "p", "c", "completed", "42").await;
+            observe_end(&stack, &c).await;
         }
         assert_eq!(fires(&stack, "p").len(), 1);
     }
@@ -2291,11 +2283,13 @@ mod child_reports {
         let stack = Stack::new().await;
         park(&stack, "p").await;
         arm_report(&stack, "cr_t1_call-1", "p", "c", Mode::All).await;
-        settle(&stack, "p", "c", ending("c", "completed", "one")).await;
+        let c = store_end(&stack, "p", "c", "completed", "one").await;
+        observe_end(&stack, &c).await;
         // The woken turn ran and parked again before the re-task.
         park(&stack, "p").await;
         arm_report(&stack, "cr_t2_call-2", "p", "c", Mode::All).await;
-        settle(&stack, "p", "c", ending("c", "completed", "two")).await;
+        let c = store_end(&stack, "p", "c", "completed", "two").await;
+        observe_end(&stack, &c).await;
         let fired = fires(&stack, "p");
         let ids: Vec<_> = fired.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids, ["e_fire_cr_t1_call-1_1", "e_fire_cr_t2_call-2_1"]);
@@ -2308,10 +2302,10 @@ mod child_reports {
         let stack = Stack::new().await;
         park(&stack, "p").await;
         arm_report(&stack, "cr_t1_call-1", "p", "c", Mode::Failures).await;
-        let first = ending("c", "completed", "one");
+        let first = store_end(&stack, "p", "c", "completed", "one").await;
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         arm_report(&stack, "cr_t2_call-2", "p", "c", Mode::All).await;
-        settle(&stack, "p", "c", first).await;
+        observe_end(&stack, &first).await;
         assert!(fires(&stack, "p").is_empty());
         assert!(stored_binding(&stack, "cr_t1_call-1").await.is_none());
         let pending = stored_binding(&stack, "cr_t2_call-2").await.unwrap();
@@ -2333,7 +2327,7 @@ mod child_reports {
         c.updated_at = AgentMessage::now_ms();
         c.exchange_finished = true;
         put(&stack, &c).await;
-        observe_end(&stack, crate::child_report::ended(&c, true).unwrap()).await;
+        observe_end(&stack, &c).await;
         assert_eq!(fires(&stack, "p").len(), 1);
     }
 
@@ -2344,7 +2338,8 @@ mod child_reports {
         arm_report(&stack, "cr_t1_call-1", "p", "c", Mode::All).await;
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         arm_report(&stack, "cr_t1_call-2", "p", "c", Mode::All).await;
-        settle(&stack, "p", "c", ending("c", "completed", "42")).await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        observe_end(&stack, &c).await;
         let fired = fires(&stack, "p");
         assert_eq!(fired.len(), 1, "{fired:?}");
         assert_eq!(fired[0].0, "e_fire_cr_t1_call-1_1");
@@ -2357,7 +2352,8 @@ mod child_reports {
         let stack = Stack::new().await;
         park(&stack, "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
-        settle(&stack, "p", "c", ending("c", "cancelled", "")).await;
+        let c = store_end(&stack, "p", "c", "cancelled", "").await;
+        observe_end(&stack, &c).await;
         assert!(fires(&stack, "p").is_empty());
         assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
         assert_closed_cancelled(&stack, "p").await;
@@ -2369,7 +2365,8 @@ mod child_reports {
         park(&stack, "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         stack.data.lock().unwrap().fail_turn_gets.insert("p".into());
-        settle(&stack, "p", "c", ending("c", "cancelled", "")).await;
+        let c = store_end(&stack, "p", "c", "cancelled", "").await;
+        observe_end(&stack, &c).await;
         // Its expiry still wakes or closes the parent; a silent retirement would strand it.
         assert!(stored_binding(&stack, "cr_t_call-1").await.is_some());
     }
@@ -2380,7 +2377,8 @@ mod child_reports {
         park(&stack, "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c1", Mode::All).await;
         arm_report(&stack, "cr_t_call-2", "p", "c2", Mode::All).await;
-        settle(&stack, "p", "c1", ending("c1", "cancelled", "")).await;
+        let c = store_end(&stack, "p", "c1", "cancelled", "").await;
+        observe_end(&stack, &c).await;
         let record = stored(&stack, "p").await;
         assert_eq!(record.status, TurnStatus::Completed);
         assert!(!record.exchange_finished);
@@ -2395,7 +2393,8 @@ mod child_reports {
         record.abort = true;
         put(&stack, &record).await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
-        settle(&stack, "p", "c", ending("c", "completed", "42")).await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        observe_end(&stack, &c).await;
         assert!(fires(&stack, "p").is_empty());
         assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
         assert_closed_cancelled(&stack, "p").await;
@@ -2407,7 +2406,8 @@ mod child_reports {
         park(&stack, "p").await;
         let before = stored(&stack, "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::Failures).await;
-        settle(&stack, "p", "c", ending("c", "completed", "42")).await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        observe_end(&stack, &c).await;
         let ids = entry_ids(&stack, "p");
         assert!(
             !ids.iter().any(|id| id.starts_with("e_fire_")
@@ -2425,7 +2425,8 @@ mod child_reports {
         park(&stack, "p").await;
         arm_own_wake(&stack, "w_own", "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::Failures).await;
-        settle(&stack, "p", "c", ending("c", "failed", "")).await;
+        let c = store_end(&stack, "p", "c", "failed", "").await;
+        observe_end(&stack, &c).await;
         let fired = fires(&stack, "p");
         assert_eq!(fired.len(), 1, "{fired:?}");
         assert!(
@@ -2445,7 +2446,8 @@ mod child_reports {
         record.exchange_finished = true;
         put(&stack, &record).await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::Failures).await;
-        settle(&stack, "p", "c", ending("c", "failed", "")).await;
+        let c = store_end(&stack, "p", "c", "failed", "").await;
+        observe_end(&stack, &c).await;
         assert!(entry_ids(&stack, "p").is_empty());
         assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
     }
@@ -2456,7 +2458,8 @@ mod child_reports {
         park(&stack, "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let reply = "y".repeat(50_000);
-        settle(&stack, "p", "c", ending("c", "completed", &reply)).await;
+        let c = store_end(&stack, "p", "c", "completed", &reply).await;
+        observe_end(&stack, &c).await;
         let data = stack.data.lock().unwrap();
         let record = data
             .calls
@@ -2515,7 +2518,8 @@ mod child_reports {
         )
         .await
         .unwrap();
-        settle(&stack, "p", "c", ending("c", "completed", "42")).await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        observe_end(&stack, &c).await;
         assert!(fires(&stack, "p").is_empty());
         assert_closed_cancelled(&stack, "p").await;
     }
@@ -2583,7 +2587,8 @@ mod child_reports {
         park(&stack, "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         stack.data.lock().unwrap().fail_lists = 1;
-        settle(&stack, "p", "c", ending("c", "completed", "42")).await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        observe_end(&stack, &c).await;
         assert_eq!(fires_after_retry(&stack, "p", 1).await.len(), 1);
     }
 
@@ -2593,8 +2598,53 @@ mod child_reports {
         park(&stack, "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         stack.data.lock().unwrap().fail_binding_gets = 1;
-        settle(&stack, "p", "c", ending("c", "completed", "42")).await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        observe_end(&stack, &c).await;
         assert_eq!(fires_after_retry(&stack, "p", 1).await.len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_report_claim_that_fails_once_still_delivers() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        stack.data.lock().unwrap().fail_binding_cas = 1;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        observe_end(&stack, &c).await;
+        // The claim-failure notice wakes the parent, so the retried report is queued to
+        // its running turn: its fired record is the proof.
+        let fired = "e_obsfired_cr_t_call-1_1".to_string();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        while !entry_ids(&stack, "p").contains(&fired) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let ids = entry_ids(&stack, "p");
+        assert!(ids.contains(&fired), "{ids:?}");
+        assert!(
+            ids.contains(&"e_claimfail_cr_t_call-1".to_string()),
+            "{ids:?}"
+        );
+        assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_retired_report_disposes_its_observer() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let c = store_end(&stack, "p", "c", "cancelled", "").await;
+        observe_end(&stack, &c).await;
+        assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
+        let disposed = || {
+            stack.data.lock().unwrap().calls.iter().any(|(f, p)| {
+                f == crate::bindings::OBSERVERS_DISPOSE_ID && p["id"] == "cr_t_call-1"
+            })
+        };
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !disposed() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(disposed());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2614,12 +2664,13 @@ mod child_reports {
         });
         put(&stack, &m).await;
         arm_report(&stack, "cr_m_call-1", "m", "g", Mode::All).await;
-        settle(&stack, "m", "g", ending("g", "cancelled", "")).await;
+        let c = store_end(&stack, "m", "g", "cancelled", "").await;
+        observe_end(&stack, &c).await;
         let m = stored(&stack, "m").await;
         assert_eq!(m.status, TurnStatus::Failed);
         assert!(m.exchange_finished);
         // The second hop: closing m emitted its own ending.
-        observe_end(&stack, crate::child_report::ended(&m, true).unwrap()).await;
+        observe_end(&stack, &m).await;
         let fired = fires(&stack, "r");
         assert_eq!(fired.len(), 1, "{fired:?}");
         assert!(
@@ -2646,7 +2697,7 @@ mod child_reports {
     async fn a_report_armed_after_the_ending_waits_for_the_next() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        let c = store_end(&stack, "p", "c", "completed").await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let event = json!(crate::child_report::ended(&c, true).unwrap());
@@ -2666,7 +2717,7 @@ mod child_reports {
         arm_report(&stack, "cr_t1_call-1", "p", "c", Mode::All).await;
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         arm_report(&stack, "cr_t1_call-2", "p", "c", Mode::All).await;
-        let c = store_end(&stack, "p", "c", "completed").await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
         let event = json!(crate::child_report::ended(&c, true).unwrap());
         let late = deliver_one(&stack, "cr_t1_call-2", "p", event.clone()).await;
         assert!(!late.delivered, "{late:?}");
@@ -2687,7 +2738,7 @@ mod child_reports {
         let stack = Stack::new().await;
         park(&stack, "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
-        let c = store_end(&stack, "p", "c", "completed").await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
         let event = json!(crate::child_report::ended(&c, true).unwrap());
         futures_util::future::join_all(
             (0..2).map(|_| deliver_one(&stack, "cr_t_call-1", "p", event.clone())),
@@ -2701,7 +2752,7 @@ mod child_reports {
         let stack = Stack::new().await;
         park(&stack, "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
-        let c = store_end(&stack, "q", "c", "completed").await;
+        let c = store_end(&stack, "q", "c", "completed", "42").await;
         let event = json!(crate::child_report::ended(&c, true).unwrap());
         let result = deliver_one(&stack, "cr_t_call-1", "p", event).await;
         assert_eq!(result.gate.as_deref(), Some("child-report"), "{result:?}");
@@ -2717,7 +2768,7 @@ mod child_reports {
         let stack = Stack::new().await;
         park(&stack, "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
-        let mut c = store_end(&stack, "p", "c", "completed").await;
+        let mut c = store_end(&stack, "p", "c", "completed", "42").await;
         // Another ending than the stored one.
         let mut forged = crate::child_report::ended(&c, true).unwrap();
         forged.ended_at += 1;
@@ -2747,7 +2798,7 @@ mod child_reports {
         let stack = Stack::new().await;
         park(&stack, "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
-        store_end(&stack, "p", "c", "completed").await;
+        store_end(&stack, "p", "c", "completed", "42").await;
         let result = crate::child_report::catch_up(&stack.deps, "cr_t_call-1").await;
         assert!(result.unwrap().delivered);
         assert_eq!(fires(&stack, "p").len(), 1);
@@ -2757,7 +2808,7 @@ mod child_reports {
     async fn catch_up_skips_a_child_that_ended_before_arm() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        store_end(&stack, "p", "c", "completed").await;
+        store_end(&stack, "p", "c", "completed", "42").await;
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         assert!(
@@ -2774,7 +2825,7 @@ mod child_reports {
         park(&stack, "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         arm_report(&stack, "cr_t_call-2", "p", "c", Mode::All).await;
-        let mut c = store_end(&stack, "p", "c", "completed").await;
+        let mut c = store_end(&stack, "p", "c", "completed", "42").await;
         c.exchange_finished = false;
         put(&stack, &c).await;
         for id in ["cr_t_call-1", "cr_t_call-2"] {
@@ -2793,7 +2844,7 @@ mod child_reports {
         let stack = Stack::new().await;
         park(&stack, "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
-        store_end(&stack, "p", "c", "completed").await;
+        store_end(&stack, "p", "c", "completed", "42").await;
         arm_own_wake(&stack, "w_c", "c").await;
         let result = crate::child_report::catch_up(&stack.deps, "cr_t_call-1").await;
         assert!(!result.is_some_and(|r| r.delivered));
@@ -2809,7 +2860,8 @@ mod child_reports {
         let stack = Stack::new().await;
         park(&stack, "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
-        settle(&stack, "p", "c", ending("c", "completed", "42")).await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        observe_end(&stack, &c).await;
         assert_eq!(fires(&stack, "p").len(), 1);
         assert!(
             crate::child_report::catch_up(&stack.deps, "cr_t_call-1")

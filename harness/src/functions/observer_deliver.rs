@@ -1986,6 +1986,22 @@ mod tests {
         ));
     }
 
+    /// The report event must be stamped for the parent: unstamped, it could be any
+    /// session's, so it never delivers; stamped, it reaches that parent only.
+    #[test]
+    fn an_unstamped_child_report_from_the_harness_is_refused() {
+        let report = crate::child_report::SOURCE_ID;
+        assert!(!admitted(&origin(report, Some("harness"), None), "s_root"));
+        assert!(admitted(
+            &origin(report, Some("harness"), Some("s_root")),
+            "s_root"
+        ));
+        assert!(!admitted(
+            &origin(report, Some("harness"), Some("s_root")),
+            "s_child"
+        ));
+    }
+
     /// The input format documents both shapes.
     #[test]
     fn the_input_format_names_the_envelope_and_a_payload() {
