@@ -252,6 +252,55 @@ impl Scenario {
         self
     }
 
+    /// Release `gate` once `parked` turns completed parked and a generation
+    /// entered the gate: holds a child until its parent has parked.
+    pub(super) fn release_gate_after_parked(self, parked: usize, gate: &str) -> Self {
+        self.probe_after_parked(
+            parked,
+            crate::fixtures::GATE_ACTION,
+            serde_json::json!({ "gate": gate }),
+        )
+    }
+
+    /// Once `parked` turns completed parked and a generation entered `gate`,
+    /// call `function_id(payload)`, then release the gate: the held generation
+    /// is consumed before the call, and answers only after it.
+    pub(super) fn call_at_gate_after_parked(
+        self,
+        parked: usize,
+        gate: &str,
+        function_id: &str,
+        payload: serde_json::Value,
+    ) -> Self {
+        self.probe_after_parked(
+            parked,
+            crate::fixtures::GATE_ACTION,
+            serde_json::json!({
+                "gate": gate,
+                "call": { "function_id": function_id, "payload": payload }
+            }),
+        )
+    }
+
+    /// Fire `function_id(payload)` once the controlled function served `calls`
+    /// invocations, with no completion boundary first.
+    pub(super) fn probe_after_target_calls(
+        mut self,
+        calls: usize,
+        function_id: &str,
+        payload: serde_json::Value,
+    ) -> Self {
+        self.probe_actions.push(crate::fixtures::ProbeAction {
+            after_turns: 0,
+            after_parked: None,
+            after_target_calls: Some(calls),
+            function_id: function_id.to_string(),
+            payload,
+            expected_output: None,
+        });
+        self
+    }
+
     /// Observe `function_id` (with `args` for the worker that hosts it) with
     /// `target` from the probe once `after_turns` terminal completions are
     /// observed, and wait until the observer is active.

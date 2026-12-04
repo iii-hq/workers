@@ -206,6 +206,11 @@ fn verify(run: &crate::evidence_data::RunEvidence) -> anyhow::Result<()> {
         transcript.contains("stopped by user"),
         "root transcript is missing the durable stop notice"
     );
+    anyhow::ensure!(
+        run.notifications().is_empty(),
+        "a stopped root heard from its cancelled children: {:?}",
+        run.notifications()
+    );
 
     let lifecycle_name = "execute integration-probe::turn-completed";
     let lifecycle = run.spans_named(lifecycle_name);

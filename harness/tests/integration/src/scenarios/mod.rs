@@ -16,6 +16,8 @@ mod call_argument_contract;
 mod call_argument_diagnosis;
 mod call_argument_reconciliation;
 mod child_discovery_granted;
+mod child_failure_wakes_barrier_parent;
+mod child_report_wakes_parent;
 mod compaction_anchor;
 mod condition_failure_notice;
 mod console_account_usage_limit;
@@ -49,6 +51,7 @@ mod standing_wake_delivery;
 mod state_worker_sidecar;
 mod stop_cancel_cascade;
 mod stop_held_call;
+mod stop_parent_waiting_on_child;
 mod stop_parked;
 mod streamed_text;
 mod timer_wake;
@@ -83,6 +86,8 @@ pub fn all() -> Vec<ScenarioFixture> {
         autocompact_turn_end::scenario(),
         binding_prefix_append_only::scenario(),
         child_discovery_granted::scenario(),
+        child_failure_wakes_barrier_parent::scenario(),
+        child_report_wakes_parent::scenario(),
         compaction_anchor::scenario(),
         condition_failure_notice::scenario(),
         console_account_usage_limit::scenario(),
@@ -116,6 +121,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         stop_cancel_cascade::scenario(),
         stop_parked::quiet_deadlines(),
         stop_parked::agent_stop(),
+        stop_parent_waiting_on_child::scenario(),
         stop_held_call::scenario(),
         call_argument_contract::scenario(),
         queued_message_edit_unqueue::scenario(),
@@ -135,7 +141,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 56);
+        assert_eq!(fixtures.len(), 59);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {

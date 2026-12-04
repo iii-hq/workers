@@ -42,9 +42,9 @@ pub(super) fn quiet_deadlines() -> ScenarioFixture {
     .verify(|run| {
         run.expect_assistant_texts(["armed and parked"])?;
         anyhow::ensure!(
-            notifications(run).is_empty(),
+            run.notifications().is_empty(),
             "a stopped session must not hear about its wake's deadline: {:?}",
-            notifications(run)
+            run.notifications()
         );
         expect_no_wake_left(run)?;
         // The turn's output was only its wiring, so it must not read as the result.
@@ -88,7 +88,7 @@ pub(super) fn agent_stop() -> ScenarioFixture {
     )
     .verify(|run| {
         run.expect_assistant_texts(["armed and parked", "deadline noted"])?;
-        let notices = notifications(run);
+        let notices = run.notifications();
         anyhow::ensure!(
             notices.len() == 1 && notices[0].contains("wake expired unfired"),
             "the deadline must still reach a session an agent stopped: {notices:?}"
@@ -167,24 +167,6 @@ fn parked_then_stopped(id: &str, slug: &str, description: &str, stop: Value) -> 
                 )
                 .respond(Response::text("armed and parked", 10, 2)),
         )
-}
-
-fn notifications(run: &RunEvidence) -> Vec<String> {
-    run.transcript
-        .iter()
-        .filter_map(|item| item.get("message"))
-        .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))
-        .map(|message| {
-            message
-                .get("content")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|block| block.get("text").and_then(Value::as_str))
-                .collect::<String>()
-        })
-        .filter(|text| text.contains("[notification]"))
-        .collect()
 }
 
 fn expect_no_wake_left(run: &RunEvidence) -> anyhow::Result<()> {

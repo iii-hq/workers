@@ -16,6 +16,8 @@
 //! The leaf runs in its own session (untracked by the probe), so its turns
 //! appear nowhere in the primary floor; its generations being consumed and
 //! the parent actually WAKING are the evidence it ran and wrote.
+//!
+//! A successful leaf in barrier mode is silent: its report is failures-only.
 
 use serde_json::{Value, json};
 
@@ -256,23 +258,7 @@ pub(super) fn scenario() -> ScenarioFixture {
 
         // Exactly one notification, carrying the barrier's aggregate — both
         // arrivals — because the condition's payload REPLACED the raw event.
-        let notifications: Vec<String> = run
-            .transcript
-            .iter()
-            .filter_map(|item| {
-                let msg = item.get("message")?;
-                if msg.get("role").and_then(Value::as_str) != Some("user") {
-                    return None;
-                }
-                let text: String = msg
-                    .get("content")
-                    .and_then(Value::as_array)?
-                    .iter()
-                    .filter_map(|b| b.get("text").and_then(Value::as_str))
-                    .collect();
-                text.contains("[notification]").then_some(text)
-            })
-            .collect();
+        let notifications = run.notifications();
         anyhow::ensure!(
             notifications.len() == 1,
             "the barrier must admit exactly ONE wake, got {}: {notifications:?}",
@@ -291,6 +277,13 @@ pub(super) fn scenario() -> ScenarioFixture {
             anyhow::ensure!(
                 !text.contains("[child-failure]"),
                 "a child outcome was injected outside the medium: {text}"
+            );
+        }
+        // The leaf succeeded, so its failures-only report stays silent.
+        for notification in &notifications {
+            anyhow::ensure!(
+                !notification.contains("[notification] child "),
+                "a successful leaf reported to its barrier parent: {notification}"
             );
         }
 

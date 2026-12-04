@@ -163,7 +163,13 @@ fn completed_errors_are_recovered(run: &RunEvidence) -> bool {
     run.traces
         .spans()
         .filter(|span| span.status.eq_ignore_ascii_case("error"))
-        .all(|span| recovered.contains(&(span.trace_id.clone(), span.span_id.clone())))
+        .all(|span| {
+            recovered.contains(&(span.trace_id.clone(), span.span_id.clone()))
+                // A spawned child's failed turn chains into this trace; it is the child's outcome.
+                || span
+                    .attribute("iii.session.id")
+                    .is_some_and(|session| session != run.session_id)
+        })
 }
 
 fn cancelled_or_recovered_errors_are_bound(
@@ -637,6 +643,31 @@ mod tests {
         error.traces.traces[0].roots[0].status = "error".into();
         error.traces = TraceEvidenceV1::new(error.traces.traces);
         assert!(floor_failure(&error).unwrap().contains("error spans: 1"));
+    }
+
+    /// A spawned child's failed turn chains into the run's trace; its errors
+    /// are the child's outcome, while the run's own errors still fail it.
+    #[test]
+    fn a_child_sessions_error_spans_do_not_fail_the_run() {
+        let mut evidence = clean_evidence();
+        let mut child = evidence.traces.traces[0].roots[0].clone();
+        child.span_id = "child-step".into();
+        child.status = "error".into();
+        child.children.clear();
+        child
+            .attributes
+            .insert("iii.session.id".into(), "session-1-child".into());
+        evidence.traces.traces[0].roots[0].children = vec![child.clone()];
+        evidence.traces = TraceEvidenceV1::new(evidence.traces.traces);
+        assert_eq!(evidence.traces.summary.error_count, 1);
+        assert_eq!(floor_failure(&evidence), None);
+
+        child
+            .attributes
+            .insert("iii.session.id".into(), "session-1".into());
+        evidence.traces.traces[0].roots[0].children = vec![child];
+        evidence.traces = TraceEvidenceV1::new(evidence.traces.traces);
+        assert!(floor_failure(&evidence).unwrap().contains("error spans: 1"));
     }
 
     #[test]

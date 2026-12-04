@@ -392,6 +392,15 @@ impl RunEvidence {
             .filter_map(|item| item.get("message"))
     }
 
+    /// Text of every user message carrying a `[notification]`, in transcript order.
+    pub fn notifications(&self) -> Vec<String> {
+        self.messages()
+            .filter(|message| role(message) == Some("user"))
+            .map(message_text)
+            .filter(|text| text.contains("[notification]"))
+            .collect()
+    }
+
     /// Durable `function_result` messages for one function id, in transcript
     /// order. For harness-intercepted controls (e.g. `harness::observe`)
     /// the transcript is the only evidence surface — they never produce
