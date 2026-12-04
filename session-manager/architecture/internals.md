@@ -190,7 +190,8 @@ Record per line, discriminated by `type`:
   under a name of its own; under the lock, the store checks again that the
   session is not cached and was not evicted since the replay (so no write
   landed in between) and only then renames the copy in place. A load that
-  loses that check removes its copy. Leftover `*.jsonl.*.tmp` files from a
+  loses that check, or whose caller cancels it, removes its copy (the
+  copy is removed when dropped). Leftover `*.jsonl.*.tmp` files from a
   crash are removed when the store opens. Not to be
   confused with the harness's history compaction (an LLM summary record):
   pruning drops only superseded revisions and never changes what a session

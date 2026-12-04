@@ -182,6 +182,21 @@ impl LoadedSession {
     }
 }
 
+/// A pruned copy of a session file, removed when dropped. Once renamed
+/// into place, the remove finds nothing. So a copy is never left behind,
+/// even when the load that wrote it is cancelled and its result dropped.
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_file(&self.0)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %self.0.display(), error = %e, "could not remove temporary session file");
+        }
+    }
+}
+
 fn with_parent(entry: &SessionEntry, parent_id: Option<String>) -> SessionEntry {
     match entry {
         SessionEntry::Message {
@@ -466,7 +481,7 @@ impl FsStore {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
             if name.ends_with(".tmp") && name.contains(".jsonl.") {
-                Self::discard(Some(entry.path()));
+                drop(TempFile(entry.path()));
             }
         }
     }
@@ -780,19 +795,18 @@ impl FsStore {
             .await
             .map_err(|e| StoreError(format!("replay {session_id}: {e}")))??;
             let mut cache = self.lock();
+            // A pruned copy not put in place below is removed on drop.
             if cache.touch(session_id).is_some() {
-                Self::discard(pruned);
                 return Ok(cache);
             }
             if cache.evictions(session_id) != evictions {
-                Self::discard(pruned);
                 continue;
             }
             // Nothing wrote the file since it was read: writes go through the
             // cache, the session was not cached, and it was not evicted since.
             // So the replayed state is the file's, and so is the pruned copy.
             if let Some(tmp) = pruned {
-                match Self::replace_file(&tmp, &path) {
+                match Self::replace_file(&tmp.0, &path) {
                     Ok(()) => tracing::info!(
                         session_id,
                         before = replayed.file_bytes,
@@ -801,7 +815,6 @@ impl FsStore {
                     ),
                     Err(e) => {
                         tracing::warn!(session_id, error = %e, "could not prune session file");
-                        Self::discard(Some(tmp));
                     }
                 }
             }
@@ -813,27 +826,16 @@ impl FsStore {
     /// Write the pruned copy of a replayed session beside its file, under
     /// a name no other writer uses. `None` (logged) if that fails: the
     /// session is then loaded unpruned.
-    fn write_pruned(path: &Path, session_id: &str, replayed: &Replayed) -> Option<PathBuf> {
+    fn write_pruned(path: &Path, session_id: &str, replayed: &Replayed) -> Option<TempFile> {
         static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = path.with_extension(format!("jsonl.prune-{n}.tmp"));
-        match Self::write_snapshot(&tmp, &replayed.session) {
+        let tmp = TempFile(path.with_extension(format!("jsonl.prune-{n}.tmp")));
+        match Self::write_snapshot(&tmp.0, &replayed.session) {
             Ok(()) => Some(tmp),
             Err(e) => {
                 tracing::warn!(session_id, error = %e, "could not prune session file");
-                Self::discard(Some(tmp));
                 None
             }
-        }
-    }
-
-    /// Remove a pruned copy that will not be used.
-    fn discard(tmp: Option<PathBuf>) {
-        if let Some(tmp) = tmp
-            && let Err(e) = std::fs::remove_file(&tmp)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(path = %tmp.display(), error = %e, "could not remove temporary session file");
         }
     }
 
@@ -948,12 +950,9 @@ impl FsStore {
             };
         }
 
-        let tmp = path.with_extension("jsonl.tmp");
-        if let Err(e) = Self::write_snapshot(&tmp, loaded) {
-            Self::discard(Some(tmp));
-            return Err(e);
-        }
-        Self::replace_file(&tmp, &path)
+        let tmp = TempFile(path.with_extension("jsonl.tmp"));
+        Self::write_snapshot(&tmp.0, loaded)?;
+        Self::replace_file(&tmp.0, &path)
     }
 
     /// Write `loaded`'s live records to `tmp` and flush them to the disk
@@ -2586,6 +2585,62 @@ mod tests {
             .collect();
         assert!(left.is_empty(), "temporary files left: {left:?}");
         assert_eq!(FsStore::replay_file(&path, "s_1").unwrap().session, before);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_load_removes_its_pruned_copy() {
+        use std::sync::{Arc, mpsc};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = bloated_session(dir.path()).await;
+        let bloated = file_len(&path);
+        let temporary = |dir: &Path| -> Vec<String> {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name.ends_with(".tmp"))
+                .collect()
+        };
+
+        let (parked_tx, parked_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Mutex::new(Some(release_rx));
+        let mut store = FsStore::new(dir.path()).unwrap();
+        store.after_replay = Some(Arc::new(move |_id: &str| {
+            parked_tx.send(()).unwrap();
+            if let Some(rx) = release_rx.lock().unwrap().take() {
+                rx.recv().unwrap();
+            }
+        }));
+        let store = Arc::new(store);
+
+        // The load replays and writes its pruned copy, then parks.
+        let load = tokio::spawn({
+            let store = Arc::clone(&store);
+            async move { store.list_entries("s_1").await }
+        });
+        tokio::task::spawn_blocking(move || parked_rx.recv_timeout(Duration::from_secs(5)))
+            .await
+            .unwrap()
+            .expect("the replay reached the seam");
+        assert_eq!(temporary(dir.path()).len(), 1);
+
+        // Its caller goes away; the blocking task finishes and is dropped.
+        load.abort();
+        assert!(load.await.unwrap_err().is_cancelled());
+        release_tx.send(()).unwrap();
+        for _ in 0..100 {
+            if temporary(dir.path()).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            temporary(dir.path()).is_empty(),
+            "temporary files left: {:?}",
+            temporary(dir.path())
+        );
+        assert_eq!(file_len(&path), bloated);
     }
 
     #[test]
