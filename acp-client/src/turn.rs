@@ -531,8 +531,18 @@ impl Turn {
                     json!({"sessionId": session_id, "modelId": value}),
                 )
             };
-            self.call(&live.process, method, params).await?;
-            live.values.set_current(kind, &value);
+            let answer = self.call(&live.process, method, params).await?;
+            // A new model can bring other effort levels: the next kind is
+            // checked against the agent's updated list.
+            if live.values.absorb_config_answer(&answer) {
+                self.manager
+                    .update_cache(&self.entry.key, |c| {
+                        c.absorb_config_answer(&answer);
+                    })
+                    .await;
+            } else {
+                live.values.set_current(kind, &value);
+            }
         }
         Ok(())
     }

@@ -272,6 +272,19 @@ impl AgentCache {
         }
     }
 
+    /// The answer to an option change. Only a non-empty list replaces the
+    /// options: the schema calls it the full set, and an empty or missing
+    /// one says nothing. Returns whether it did.
+    pub fn absorb_config_answer(&mut self, answer: &Value) -> bool {
+        match field(answer, "configOptions", "config_options").and_then(Value::as_array) {
+            Some(options) if !options.is_empty() => {
+                self.config_options = options.clone();
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn model(&self) -> Option<SelectOption> {
         self.config_option("model").or_else(|| {
             let raw = self.legacy_models.as_ref()?;
@@ -632,6 +645,39 @@ mod tests {
         );
         cache.absorb_update(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}));
         assert_eq!(cache, before);
+    }
+
+    #[test]
+    fn a_config_answer_replaces_the_options_only_when_it_lists_some() {
+        let mut cache = AgentCache::new("fp");
+        let models = json!({"availableModels": [{"modelId": "m1"}], "currentModelId": "m1"});
+        let modes = json!({"availableModes": [{"id": "default"}], "currentModeId": "default"});
+        cache.absorb_session(&json!({
+            "configOptions": [select("model", "model", "a", json!([{"value": "a"}]))],
+            "models": models,
+            "modes": modes,
+        }));
+        let before = cache.clone();
+        for answer in [
+            json!({}),
+            json!({"configOptions": null}),
+            json!({"configOptions": []}),
+            json!({"configOptions": "x"}),
+        ] {
+            assert!(!cache.absorb_config_answer(&answer), "{answer}");
+            assert_eq!(cache, before, "{answer}");
+        }
+
+        let camel = vec![select("model", "model", "b", json!([{"value": "b"}]))];
+        assert!(cache.absorb_config_answer(&json!({"configOptions": camel})));
+        assert_eq!(cache.config_options, camel);
+
+        let snake = vec![select("mode", "mode", "auto", json!([{"value": "auto"}]))];
+        assert!(cache.absorb_config_answer(&json!({"config_options": snake})));
+        assert_eq!(cache.config_options, snake);
+
+        assert_eq!(cache.legacy_models, Some(models));
+        assert_eq!(cache.legacy_modes, Some(modes));
     }
 
     #[test]

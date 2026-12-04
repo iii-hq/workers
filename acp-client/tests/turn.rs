@@ -219,6 +219,98 @@ async fn legacy_models_and_modes_use_set_model_and_set_mode() {
     assert_eq!(s.host.transcript("s1")[0]["message"]["model"], "m2");
 }
 
+fn select(id: &str, current: &str, values: &[&str]) -> Value {
+    let options: Vec<Value> = values
+        .iter()
+        .map(|v| json!({"value": v, "name": v}))
+        .collect();
+    json!({"id": id, "name": id, "category": id, "type": "select", "currentValue": current, "options": options})
+}
+
+fn set_config_answers(options: Value) -> Value {
+    json!({
+        "answers": {"session/set_config_option": {"result": {"configOptions": options}}},
+        "prompts": [{"updates": [msg("ok")]}],
+    })
+}
+
+#[tokio::test]
+async fn the_option_answer_is_kept_before_the_next_option() {
+    let options = json!([
+        select("model", "fake-fast", &["fake-fast", "fake-smart"]),
+        select("thought_level", "medium", &["low", "medium", "high", "max"]),
+        select("mode", "default", &["default", "auto"]),
+    ]);
+    let s = boot(set_config_answers(options), json!({}), fast_run()).await;
+    let turn = json!({"model": "fake-fast", "thinking_level": "max"});
+    s.turn("s1", "t1", turn).await.unwrap();
+    let completed = s.completed("s1", "t1").await;
+    assert_eq!(completed["status"], "completed", "{completed}");
+    assert_eq!(
+        logged(&s, "session/set_config_option"),
+        [
+            json!({"sessionId": "fake-1", "configId": "model", "value": "fake-fast"}),
+            json!({"sessionId": "fake-1", "configId": "thought_level", "value": "max"}),
+        ]
+    );
+    assert_eq!(s.host.transcript("s1")[0]["message"]["model"], "fake-fast");
+    let effort = s.manager.cache("fake").await.unwrap().effort().unwrap();
+    assert!(effort.values.iter().any(|(v, _)| v == "max"), "{effort:?}");
+    // The fake answers the effort call with the same list, effort still
+    // `medium`: the cache holds what the agent's last answer says.
+    assert_eq!(effort.current.as_deref(), Some("medium"));
+}
+
+#[tokio::test]
+async fn an_empty_option_answer_records_the_requested_value() {
+    let s = boot(set_config_answers(json!([])), json!({}), fast_run()).await;
+    let turn = json!({"model": "fake-fast", "thinking_level": "high"});
+    s.turn("s1", "t1", turn).await.unwrap();
+    let completed = s.completed("s1", "t1").await;
+    assert_eq!(completed["status"], "completed", "{completed}");
+    assert_eq!(
+        logged(&s, "session/set_config_option"),
+        [
+            json!({"sessionId": "fake-1", "configId": "model", "value": "fake-fast"}),
+            json!({"sessionId": "fake-1", "configId": "thought_level", "value": "high"}),
+        ]
+    );
+    assert_eq!(s.host.transcript("s1")[0]["message"]["model"], "fake-fast");
+}
+
+#[tokio::test]
+async fn a_set_model_answer_with_options_counts_too() {
+    let session = json!({
+        "sessionId": "leg-1",
+        "models": {"availableModels": [{"modelId": "m1", "name": "One"}, {"modelId": "m2", "name": "Two"}], "currentModelId": "m1"},
+        "modes": {"availableModes": [{"id": "default", "name": "Default"}, {"id": "auto", "name": "Auto"}], "currentModeId": "default"},
+    });
+    let options = json!([
+        select("model", "m2", &["m1", "m2"]),
+        select("thought_level", "medium", &["low", "medium", "high"]),
+    ]);
+    let script = json!({
+        "answers": {
+            "session/new": {"result": session},
+            "session/set_model": {"result": {"configOptions": options}},
+        },
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    let s = boot(script, json!({}), fast_run()).await;
+    let turn = json!({"model": "m2", "thinking_level": "high"});
+    s.turn("s1", "t1", turn).await.unwrap();
+    let completed = s.completed("s1", "t1").await;
+    assert_eq!(completed["status"], "completed", "{completed}");
+    assert_eq!(
+        logged(&s, "session/set_model"),
+        [json!({"sessionId": "leg-1", "modelId": "m2"})]
+    );
+    assert_eq!(
+        logged(&s, "session/set_config_option"),
+        [json!({"sessionId": "leg-1", "configId": "thought_level", "value": "high"})]
+    );
+}
+
 #[tokio::test]
 async fn a_mode_the_agent_does_not_offer_fails_the_turn() {
     let s = boot(says("ok"), json!({"mode": "yolo"}), fast_run()).await;
