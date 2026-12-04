@@ -14,9 +14,10 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::AgentEntry;
+use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::manager::Manager;
 use crate::permission::{
-    self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card,
+    self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card, single_line,
 };
 use crate::probe::initialize_params;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
@@ -34,6 +35,9 @@ use crate::writer::{TranscriptWriter, WRITE_TIMEOUT_MS};
 const EXIT_TAIL_LINES: usize = 20;
 const EXIT_TAIL_CHARS: usize = 2000;
 const REASON_CHARS: usize = 200;
+/// Questions the card could not show get a notice up to this many times a
+/// turn; later ones are only logged.
+const MAX_UNSHOWN_QUESTION_NOTICES: u32 = 3;
 
 /// The first block of the first prompt of an agent session opened with
 /// `session/new`, when the agent's shell can reach this engine with `iii`:
@@ -97,25 +101,32 @@ struct Turn {
     /// The harness ended this turn already: nothing more is written, saved
     /// or reported.
     stale: bool,
-    /// The agent's permission requests so far, card or not.
-    permissions: u32,
+    /// The agent's permission requests and questions so far, card or not.
+    requests: u32,
+    /// Questions answered `cancel` with a notice because no card showed them.
+    unshown_questions: u32,
     /// The card waiting for the person; one at a time.
     question: Option<OpenQuestion>,
     /// The turn was stopped, or its agent exited: a permission request is
-    /// answered `cancelled`, never shown.
+    /// answered `cancelled` and a question `cancel`, never shown.
     cancelling: bool,
     /// The prompt starts with `III_CLI_NOTE`.
     iii_note: bool,
 }
 
-/// A permission request shown as a card, its answer still owed to the agent.
+/// A permission request or a question shown as a card, its answer still
+/// owed to the agent.
 struct OpenQuestion {
     /// The agent's request id.
     id: Value,
     question_id: String,
-    card: Card,
-    reject: Option<String>,
+    asked: Asked,
     rpc: RpcClient,
+}
+
+enum Asked {
+    Permission { card: Card, reject: Option<String> },
+    Form(Form),
 }
 
 pub(crate) async fn run(
@@ -140,7 +151,8 @@ pub(crate) async fn run(
         last_progress: None,
         events: sender,
         stale: false,
-        permissions: 0,
+        requests: 0,
+        unshown_questions: 0,
         question: None,
         cancelling: false,
         iii_note: false,
@@ -712,9 +724,20 @@ impl Turn {
                 .get_mut("update")
                 .map(Value::take)
                 .unwrap_or_default(),
-            // The only request the reader hands over.
-            Inbound::Request { id, params, .. } => {
-                self.permission(&live.process.rpc, id, params).await;
+            Inbound::Request { id, method, params } => {
+                match method == elicitation::METHOD {
+                    true => self.question(&live.process.rpc, id, params).await,
+                    false => self.permission(&live.process.rpc, id, params).await,
+                }
+                return;
+            }
+            // The agent stopped waiting for the open card's request.
+            Inbound::Notification { method, params } if method == "$/cancel_request" => {
+                let id = params.get("requestId");
+                if self.question.as_ref().is_some_and(|q| Some(&q.id) == id) {
+                    self.withdraw().await;
+                    self.save().await;
+                }
                 return;
             }
             Inbound::Notification { .. } => return,
@@ -754,10 +777,10 @@ impl Turn {
     /// with an allow option is allowed at once, with no card. Otherwise the
     /// person answers on a card; a request that cannot be one, or that comes
     /// while a card is open, is declined, never allowed on the person's behalf.
-    async fn permission(&mut self, rpc: &RpcClient, id: Value, params: Value) {
+    async fn permission(&mut self, rpc: &RpcClient, mut id: Value, params: Value) {
         // Counted even when allowed, so the turn's question ids stay unique.
-        self.permissions += 1;
-        let n = self.permissions;
+        self.requests += 1;
+        let n = self.requests;
         // ACP: once the client cancelled, its answer is `cancelled`.
         if self.cancelling {
             let _ = rpc.respond(id, Ok(permission::cancelled()));
@@ -773,22 +796,13 @@ impl Turn {
         if self.question.is_none()
             && let Some(card) = permission::card(&params, &self.entry.name)
         {
-            let question_id = format!("q_{}_{n}", self.req.turn_id);
-            if let Some(details) = self.open_card(&question_id, &card).await {
-                let writes = self
-                    .mapper
-                    .card(&question_id, card.request.clone(), details);
-                self.write(writes).await;
-                self.row.question_id = Some(question_id.clone());
-                self.save().await;
-                self.question = Some(OpenQuestion {
-                    id,
-                    question_id,
-                    card,
-                    reject,
-                    rpc: rpc.clone(),
-                });
-                return;
+            let asked = Asked::Permission {
+                card,
+                reject: reject.clone(),
+            };
+            match self.show(rpc, id, n, asked).await {
+                Ok(()) => return,
+                Err(back) => id = back,
             }
         }
         let answer = match &reject {
@@ -808,13 +822,86 @@ impl Turn {
         self.writer.apply(writes).await;
     }
 
-    /// `harness::ask::open`'s `AskResponse`; `None` when it failed.
-    async fn open_card(&self, question_id: &str, card: &Card) -> Option<Value> {
+    /// The agent asks the person a question (a form); `auto_allow` never
+    /// answers it. A form the card can show opens one. Anything the person
+    /// does not see is answered `cancel`, never `decline`, which would say
+    /// the person refused.
+    async fn question(&mut self, rpc: &RpcClient, mut id: Value, params: Value) {
+        self.requests += 1;
+        let n = self.requests;
+        if self.cancelling {
+            let _ = rpc.respond(id, Ok(elicitation::cancel()));
+            return;
+        }
+        if self.question.is_none()
+            && let Some(form) = elicitation::form(&params)
+        {
+            match self.show(rpc, id, n, Asked::Form(form)).await {
+                Ok(()) => return,
+                Err(back) => id = back,
+            }
+        }
+        let _ = rpc.respond(id, Ok(elicitation::cancel()));
+        if self.unshown_questions >= MAX_UNSHOWN_QUESTION_NOTICES {
+            tracing::debug!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, n, "a question the card could not show was cancelled");
+            return;
+        }
+        self.unshown_questions += 1;
+        let name = &self.entry.name;
+        let message = params["message"].as_str().unwrap_or_default();
+        let message = single_line(message, MAX_NOTICE_MESSAGE_CHARS);
+        let message = match message.is_empty() {
+            true => format!(
+                "{name} asked a question that could not be shown as a question card, so the agent was told it went unanswered."
+            ),
+            false => format!(
+                "{name} asked “{message}” and it could not be shown as a question card, so the agent was told it went unanswered."
+            ),
+        };
+        let data = json!({"reason": "question_not_shown", "message": message, "tone": "warn"});
+        let writes = self.mapper.notice(&format!("unshown_{n}"), data);
+        self.writer.apply(writes).await;
+    }
+
+    /// Opens the card `q_<turn>_<n>` for the agent's request `id`, writes it
+    /// and names it in the row; gives `id` back when `harness::ask::open`
+    /// failed.
+    async fn show(
+        &mut self,
+        rpc: &RpcClient,
+        id: Value,
+        n: u32,
+        asked: Asked,
+    ) -> Result<(), Value> {
+        let request = match &asked {
+            Asked::Permission { card, .. } => &card.request,
+            Asked::Form(form) => &form.request,
+        };
+        let question_id = format!("q_{}_{n}", self.req.turn_id);
+        let Some(details) = self.open_card(&question_id, request).await else {
+            return Err(id);
+        };
+        let writes = self.mapper.card(&question_id, request.clone(), details);
+        self.write(writes).await;
+        self.row.question_id = Some(question_id.clone());
+        self.save().await;
+        self.question = Some(OpenQuestion {
+            id,
+            question_id,
+            asked,
+            rpc: rpc.clone(),
+        });
+        Ok(())
+    }
+
+    /// `harness::ask::open`'s `AskResponse` for the card `request`; `None`
+    /// when it failed.
+    async fn open_card(&self, question_id: &str, request: &Value) -> Option<Value> {
         let payload = json!({
             "session_id": self.req.session_id,
             "turn_id": self.req.turn_id,
             "question_id": question_id,
-            "request": card.request,
+            "request": request,
         });
         let host = self.manager.host();
         let call = host.call(ASK_OPEN_FN, payload, ASK_OPEN_TIMEOUT_MS);
@@ -836,21 +923,31 @@ impl Turn {
         let Some(q) = self.question.take_if(|q| q.question_id == req.question_id) else {
             return false;
         };
-        let outcome = permission::outcome_for(&q.card, q.reject.as_deref(), req);
+        let outcome = match &q.asked {
+            Asked::Permission { card, reject } => {
+                permission::outcome_for(card, reject.as_deref(), req)
+            }
+            Asked::Form(form) => elicitation::outcome(form, req),
+        };
         let delivered = q.rpc.respond(q.id, Ok(outcome)).is_ok();
         self.row.question_id = None;
         self.save().await;
         delivered
     }
 
-    /// The turn ends with its card open: the agent's request is answered
-    /// `cancelled` and the card is withdrawn.
+    /// The turn ends, or the agent takes its request back, with the card
+    /// open: the request is answered `cancelled` (a question `cancel`) and
+    /// the card is withdrawn.
     async fn withdraw(&mut self) {
         let Some(q) = self.question.take() else {
             return;
         };
+        let answer = match q.asked {
+            Asked::Permission { .. } => permission::cancelled(),
+            Asked::Form(_) => elicitation::cancel(),
+        };
         // A process that is gone has nothing to answer.
-        let _ = q.rpc.respond(q.id, Ok(permission::cancelled()));
+        let _ = q.rpc.respond(q.id, Ok(answer));
         self.row.question_id = None;
         let payload = json!({"session_id": self.req.session_id, "question_id": q.question_id});
         let host = self.manager.host();
@@ -1003,11 +1100,12 @@ fn stops(event: TurnEvent) -> Option<TurnEvent> {
 }
 
 /// Keeps what a replayed message says about the session's options and
-/// window; declines what it asks.
+/// window; answers what it asks, a permission request or a question, as
+/// unseen.
 fn replayed(rpc: &RpcClient, values: &mut AgentCache, message: Inbound) {
     match message {
-        Inbound::Request { id, .. } => {
-            let _ = rpc.respond(id, Ok(permission::cancelled()));
+        Inbound::Request { id, method, .. } => {
+            let _ = rpc.respond(id, Ok(elicitation::unshown(&method)));
         }
         Inbound::Notification { method, params } if method == "session/update" => {
             let update = &params["update"];

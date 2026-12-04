@@ -13,11 +13,14 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, watch};
 
+use crate::elicitation;
+
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 /// Requests from the agent that reach the receiver; any other method is
-/// answered `-32601` by the reader task.
-pub const HANDLED_REQUESTS: [&str; 1] = ["session/request_permission"];
+/// answered `-32601` by the reader task, and a question outside any session
+/// `cancel`.
+pub const HANDLED_REQUESTS: [&str; 2] = ["session/request_permission", elicitation::METHOD];
 
 const METHOD_NOT_FOUND: i64 = -32601;
 const INTERNAL_ERROR: i64 = -32603;
@@ -127,7 +130,12 @@ impl Shared {
                 let _ = inbound.send(Inbound::Notification { method, params });
             }
             (Some(Value::String(method)), Some(id)) => {
-                if HANDLED_REQUESTS.contains(&method.as_str()) {
+                // Only one outside any session can come while nothing reads
+                // the receiver (`initialize`, `auth/status`, `session/new`).
+                if method == elicitation::METHOD && !params["sessionId"].is_string() {
+                    let answer = elicitation::cancel();
+                    let _ = self.send(json!({"jsonrpc": "2.0", "id": id, "result": answer}));
+                } else if HANDLED_REQUESTS.contains(&method.as_str()) {
                     let _ = inbound.send(Inbound::Request { id, method, params });
                 } else {
                     let error = json!({
@@ -461,6 +469,47 @@ mod tests {
         assert_eq!(answer["jsonrpc"], json!("2.0"));
         assert_eq!(answer["id"], json!(7));
         assert_eq!(answer["error"]["code"], json!(-32601));
+        // The next frame is the first thing the receiver sees.
+        agent
+            .send(json!({"jsonrpc": "2.0", "method": "session/update", "params": {}}))
+            .await;
+        assert_eq!(
+            inbound.recv().await,
+            Some(Inbound::Notification {
+                method: "session/update".into(),
+                params: json!({}),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn elicitation_requests_reach_the_receiver() {
+        let (_client, mut inbound, mut agent) = connect(MAX_FRAME_BYTES);
+        let params = json!({"sessionId": "s", "mode": "form"});
+        agent
+            .send(json!({"jsonrpc": "2.0", "id": "e1", "method": "elicitation/create", "params": params}))
+            .await;
+        let handed = tokio::time::timeout(std::time::Duration::from_secs(5), inbound.recv());
+        assert_eq!(
+            handed.await.expect("handed over, not answered -32601"),
+            Some(Inbound::Request {
+                id: json!("e1"),
+                method: "elicitation/create".into(),
+                params,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_question_outside_a_session_is_cancelled_by_the_reader() {
+        let (_client, mut inbound, mut agent) = connect(MAX_FRAME_BYTES);
+        agent
+            .send(json!({"jsonrpc": "2.0", "id": "e0", "method": "elicitation/create", "params": {"mode": "form", "requestId": 4}}))
+            .await;
+        assert_eq!(
+            agent.next().await,
+            json!({"jsonrpc": "2.0", "id": "e0", "result": {"action": "cancel"}})
+        );
         // The next frame is the first thing the receiver sees.
         agent
             .send(json!({"jsonrpc": "2.0", "method": "session/update", "params": {}}))

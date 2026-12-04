@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use acp_client::process::{AgentProcess, SpawnError, SpawnSpec, spawn};
 use acp_client::rpc::{Inbound, RpcError};
 use serde_json::{Value, json};
-use support::eventually;
 use support::fake_agent::{BIN, Scripted};
+use support::{db_form, eventually};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 async fn within<T>(future: impl Future<Output = T>) -> T {
@@ -162,6 +162,58 @@ async fn a_permission_request_arrives_and_its_answer_is_logged() {
         agent.log().contains(&expected)
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_scripted_request_with_a_method_is_sent_with_it_and_waited_for() {
+    let agent = Scripted::new(json!({
+        "prompts": [{"permission": {"method": "elicitation/create", "params": db_form()}}],
+    }));
+    let (process, mut inbound) = start(&agent);
+    let session = session_new(&process).await;
+    let rpc = process.rpc.clone();
+    let params = json!({"sessionId": session, "prompt": []});
+    let prompt = tokio::spawn(async move { rpc.request("session/prompt", params).await });
+    let Some(Inbound::Request { id, method, params }) = within(inbound.recv()).await else {
+        panic!("a request");
+    };
+    assert_eq!(id, json!("perm-1"));
+    assert_eq!(method, "elicitation/create");
+    let mut expected = db_form();
+    expected["sessionId"] = json!(session);
+    assert_eq!(params, expected);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!prompt.is_finished(), "the prompt waits for the answer");
+    process
+        .rpc
+        .respond(id, Ok(json!({"action": "cancel"})))
+        .unwrap();
+    let answer = within(prompt).await.unwrap().unwrap();
+    assert_eq!(answer, json!({"stopReason": "end_turn"}));
+}
+
+#[tokio::test]
+async fn an_update_with_jsonrpc_is_sent_as_it_is() {
+    let withdraw =
+        json!({"jsonrpc": "2.0", "method": "$/cancel_request", "params": {"requestId": "e1"}});
+    let agent = Scripted::new(json!({
+        "prompts": [{"updates": [withdraw, message("one")]}],
+    }));
+    let (process, mut inbound) = start(&agent);
+    let session = session_new(&process).await;
+    let answer = within(process.rpc.request(
+        "session/prompt",
+        json!({"sessionId": session, "prompt": []}),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(answer, json!({"stopReason": "end_turn"}));
+    let cancel_request = Inbound::Notification {
+        method: "$/cancel_request".into(),
+        params: json!({"requestId": "e1"}),
+    };
+    assert_eq!(inbound.try_recv(), Ok(cancel_request));
+    assert_eq!(inbound.try_recv(), Ok(update(&session, message("one"))));
 }
 
 #[tokio::test]

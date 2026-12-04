@@ -9,7 +9,7 @@ use acp_client::probe::initialize_params;
 use acp_client::runtime::SESSION_SCOPE;
 use acp_client::turn::III_CLI_NOTE;
 use serde_json::{Value, json};
-use support::{Started, boot, boot_with, eventually, fast_run, path_folder};
+use support::{Started, boot, boot_with, eventually, fast_run, path_folder, raw_question};
 
 fn msg(text: &str) -> Value {
     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
@@ -437,6 +437,22 @@ async fn turn_tolerates_underscore_keys_and_checks_the_harness() {
     let wrong = s.turn("s2", "t1", json!({"harness": "acp-other"})).await;
     assert!(wrong.is_err());
     assert!(s.host.state_value(SESSION_SCOPE, "s2").is_none());
+}
+
+#[tokio::test]
+async fn a_question_before_the_session_opens_is_cancelled_with_no_card() {
+    let script = json!({
+        "before": {"session/new": [raw_question("e0", None)]},
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    let s = boot(script, json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let answer = s.log().into_iter().find(|f| f["id"] == "e0");
+    let answer = answer.expect("the question was answered");
+    assert_eq!(answer["result"], json!({"action": "cancel"}));
+    let calls = s.host.calls();
+    assert!(!calls.iter().any(|(id, _)| id == "harness::ask::open"));
 }
 
 const EMPTY: &str = "e_t1_empty";

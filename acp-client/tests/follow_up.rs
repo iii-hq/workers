@@ -11,7 +11,7 @@ use acp_client::config::RawConfig;
 use acp_client::runtime::RunTimings;
 use acp_client::turn::III_CLI_NOTE;
 use serde_json::{Value, json};
-use support::{Started, boot, boot_with, eventually, fast_run, path_folder};
+use support::{Started, boot, boot_with, eventually, fast_run, path_folder, raw_question};
 
 fn msg(text: &str) -> Value {
     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
@@ -133,6 +133,28 @@ async fn without_resume_it_loads_and_ignores_the_replay() {
     assert_eq!(count(&s, "session/new"), 1);
     assert!(texts(&s).contains("new"));
     assert!(!texts(&s).contains("old"), "{}", texts(&s));
+}
+
+#[tokio::test]
+async fn a_question_during_a_replay_is_cancelled() {
+    let script = json!({
+        "answers": caps(json!({"loadSession": true})),
+        "before": {"session/load": [raw_question("e1", Some("fake-1"))]},
+        "prompts": [{"updates": [msg("new")]}],
+    });
+    let s = boot(script, json!({}), idle(300)).await;
+    run_turn(&s, "t1").await;
+    idle_stopped(&s).await;
+    assert_eq!(run_turn(&s, "t2").await["status"], "completed");
+    let answer = s.log().into_iter().find(|f| f["id"] == "e1");
+    let answer = answer.expect("the question was answered");
+    assert_eq!(answer["result"], json!({"action": "cancel"}));
+    let opened = s.host.calls().into_iter();
+    assert!(
+        !opened
+            .map(|(id, _)| id)
+            .any(|id| id == "harness::ask::open")
+    );
 }
 
 #[tokio::test]

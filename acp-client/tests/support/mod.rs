@@ -247,6 +247,26 @@ pub fn ask_open_echo(host: &FakeHost) {
     });
 }
 
+/// The adapter's form for one question, as G3a's tests have it.
+pub fn db_form() -> Value {
+    let other = "Type your own answer, or add a note to the option you chose above (optional).";
+    json!({"mode": "form", "message": "Which database?",
+      "requestedSchema": {"type": "object", "properties": {
+        "question_0": {"type": "string", "title": "DB", "oneOf": [
+          {"const": "Postgres", "title": "Postgres", "description": "relational"},
+          {"const": "Redis", "title": "Redis"}]},
+        "question_0_custom": {"type": "string", "title": "Other", "description": other}}}})
+}
+
+/// `elicitation/create` with `db_form()` as request `id`, in `session` when given.
+pub fn raw_question(id: &str, session: Option<&str>) -> Value {
+    let mut params = db_form();
+    if let Some(session) = session {
+        params["sessionId"] = json!(session);
+    }
+    json!({"jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": params})
+}
+
 /// Turn timings short enough for a test.
 pub fn fast_run() -> RunTimings {
     RunTimings {

@@ -11,6 +11,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::cache::{AgentCache, ProbeStatus};
 use crate::config::AgentEntry;
+use crate::elicitation;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::rpc::Inbound;
 
@@ -47,6 +48,7 @@ pub fn initialize_params() -> Value {
             "fs": {"readTextFile": false, "writeTextFile": false},
             "terminal": false,
             "auth": {"terminal": true},
+            "elicitation": {"form": {}},
         },
         "clientInfo": {"name": "iii-acp-client", "version": env!("CARGO_PKG_VERSION")},
     })
@@ -172,11 +174,9 @@ async fn talk(
             Inbound::Notification { method, params } if method == "session/update" => {
                 cache.absorb_update(&params["update"]);
             }
-            Inbound::Request { id, .. } => {
-                // The only request that reaches here is a permission request.
-                let _ = agent
-                    .rpc
-                    .respond(id, Ok(json!({"outcome": {"outcome": "cancelled"}})));
+            // A permission request or a question: nobody can answer it here.
+            Inbound::Request { id, method, .. } => {
+                let _ = agent.rpc.respond(id, Ok(elicitation::unshown(&method)));
             }
             Inbound::Notification { .. } => {}
         }

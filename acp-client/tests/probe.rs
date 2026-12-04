@@ -10,8 +10,8 @@ use acp_client::cache::{AgentCache, ProbeStatus};
 use acp_client::config::{AgentEntry, check_agent};
 use acp_client::probe::{ProbeTimings, initialize_params, probe};
 use serde_json::{Value, json};
-use support::eventually;
 use support::fake_agent::Scripted;
+use support::{eventually, raw_question};
 
 fn timings() -> ProbeTimings {
     ProbeTimings {
@@ -102,6 +102,36 @@ async fn the_probe_sends_initialize_v1_without_fs_or_terminal() {
         log[0]["params"]["clientCapabilities"]["auth"],
         json!({"terminal": true})
     );
+    assert_eq!(
+        log[0]["params"]["clientCapabilities"]["elicitation"],
+        json!({"form": {}})
+    );
+}
+
+/// The worker's answer to the agent's request `id`, once it is logged.
+async fn answer_to(agent: &Scripted, id: &str) -> Value {
+    let find = || agent.log().into_iter().find(|f| f["id"] == id);
+    eventually(&format!("the agent got an answer to {id}"), || async {
+        find().is_some()
+    })
+    .await;
+    find().unwrap()["result"].clone()
+}
+
+#[tokio::test]
+async fn a_question_during_the_probe_is_cancelled() {
+    let script = json!({"after": {"session/new": [raw_question("e1", Some("fake-1"))]}});
+    let (cache, agent) = probe_script(script).await;
+    assert_eq!(answer_to(&agent, "e1").await, json!({"action": "cancel"}));
+    assert_eq!(cache.status, ProbeStatus::Ready, "{:?}", cache.detail);
+}
+
+#[tokio::test]
+async fn a_question_before_the_session_is_cancelled() {
+    let script = json!({"before": {"session/new": [raw_question("e0", None)]}});
+    let (cache, agent) = probe_script(script).await;
+    assert_eq!(answer_to(&agent, "e0").await, json!({"action": "cancel"}));
+    assert_eq!(cache.status, ProbeStatus::Ready, "{:?}", cache.detail);
 }
 
 /// The default initialize answer, advertising `auth/status` and a terminal

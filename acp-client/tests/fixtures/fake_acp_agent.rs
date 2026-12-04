@@ -22,7 +22,9 @@
 //!   `updates`; then `permission`
 //!   (`{toolCall, options}`), sent as request `perm-<n>` and waited for, or a
 //!   list of them, sent one after another with `delay_ms` before each but the
-//!   first; then
+//!   first; an entry with a `method` key (`{method, params}`) is sent with
+//!   that method and its `params` instead, `sessionId` set to the prompt's
+//!   session when `params` has none, still as `perm-<n>` and waited for; then
 //!   `then`: `end` (the default: answers `error` if set, else
 //!   `{"stopReason": stop_reason}`, default `end_turn`), `stall` (answers
 //!   `{"stopReason":"cancelled"}` once `session/cancel` names its session,
@@ -33,7 +35,8 @@
 //!   end the agent: it is stuck in its turn until a signal ends it.
 //!
 //! An `<update>` is the `update` object; it is sent as
-//! `session/update {sessionId, update}`.
+//! `session/update {sessionId, update}`. One with a `jsonrpc` key is a whole
+//! frame, sent as it is.
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -127,6 +130,10 @@ impl Agent {
     fn updates(&self, session: &Value, updates: &Value, delay: Duration) {
         for update in updates.as_array().into_iter().flatten() {
             std::thread::sleep(delay);
+            if update.get("jsonrpc").is_some() {
+                self.send(update.clone());
+                continue;
+            }
             self.send(json!({
                 "jsonrpc": "2.0",
                 "method": "session/update",
@@ -281,7 +288,8 @@ impl Agent {
         }
     }
 
-    /// Sends `permission` as request `perm-<n>` and waits for its answer.
+    /// Sends `permission` (or its `method` and `params`) as request
+    /// `perm-<n>` and waits for its answer.
     fn ask(&self, session: &Value, permission: &Value) {
         let n = self.permissions.fetch_add(1, Ordering::SeqCst) + 1;
         let request_id = format!("perm-{n}");
@@ -291,12 +299,20 @@ impl Agent {
             .lock()
             .unwrap()
             .insert(request_id.clone(), answered);
-        self.send(json!({
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "method": "session/request_permission",
-            "params": {"sessionId": session, "toolCall": permission["toolCall"], "options": permission["options"]},
-        }));
+        let (method, params) = match permission.get("method") {
+            Some(method) => {
+                let mut params = permission["params"].clone();
+                if params.get("sessionId").is_none() {
+                    params["sessionId"] = session.clone();
+                }
+                (method.clone(), params)
+            }
+            None => (
+                json!("session/request_permission"),
+                json!({"sessionId": session, "toolCall": permission["toolCall"], "options": permission["options"]}),
+            ),
+        };
+        self.send(json!({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}));
         let _ = answer.recv();
     }
 }
