@@ -24,7 +24,7 @@ approval_gate: false
 # (engine::functions::list, `iii call <fn> --help`). Per-turn override
 # via the iii_context payload field; a caller-supplied system_prompt
 # always wins and gets nothing appended. With mcp-server on the engine,
-# default-mcp and the iii MCP tools take the place of this CLI context.
+# The default profile and the iii MCP tools take the place of this CLI context.
 iii_context: true
 
 # Path to the Claude Code CLI binary. Empty = Agent SDK default resolution;
@@ -44,6 +44,6 @@ external_sessions: false
 terminal:
   executable: ""        # path to `claude` on the terminal host; empty = resolve on PATH there
   args: []              # extra argv for every terminal session
-  workspace_dir: ""     # the worker's own files (default-mcp.md); empty = `claude-code` under the ide root. Sessions run in the folder the page picks
+  workspace_dir: ""     # the worker's own files (iii-profile.md); empty = `claude-code` under the ide root. Sessions run in the folder the page picks
   auto_install: true    # install Claude Code from https://claude.ai/install.sh when missing
-  setup_workspace: true # install the iii plugin (iii@iii, scope local) in each session folder when missing; append default-mcp
+  setup_workspace: true # install the iii plugin (iii@iii, scope local) in each session folder when missing; append the default profile

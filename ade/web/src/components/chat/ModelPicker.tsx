@@ -635,6 +635,7 @@ export function ModelPicker({
         showProviderConfiguration ? openProviderConfiguration : undefined
       }
       onAddProvider={showProviderConfiguration ? openAddProvider : undefined}
+      showReasoningEffort={showReasoningEffort}
       onEdit={() => {
         setOpen(false)
         setLibraryOpen(true)
@@ -1069,7 +1070,7 @@ export function ModelPickerPanel({
                 className="pt-2 first:pt-0"
               >
                 {/* The group label: the provider's mark and its own name
-                    (`Anthropic`, `Claude Code (subscription)`), so the same
+                    (`Anthropic`, `Claude (subscription)`), so the same
  model family under two credentials reads as two. */}
                 <div className="flex h-8 items-center justify-between gap-3 px-2">
                   <h3 className="flex min-w-0 items-center gap-2 font-inter text-xs font-medium text-ink-faint">

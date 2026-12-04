@@ -32,7 +32,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::spawn::{SubagentColor, SubagentIcon};
 use crate::types::model::ThinkingLevel;
-use crate::types::turn::AgentIdentity;
+use crate::types::turn::{AgentIdentity, FunctionPolicy};
 
 const AGENTS_GET_ID: &str = "directory::agents::get";
 const FUNCTIONS_INFO_ID: &str = "engine::functions::info";
@@ -52,6 +52,10 @@ struct AgentGetWire {
     /// directory; older directories omit the field.
     #[serde(default)]
     functions: Vec<String>,
+    /// The profile's ENFORCED function policy, resolved through `extends`
+    /// (nearest wins) by the directory; older directories omit the field.
+    #[serde(default)]
+    functions_policy: Option<FunctionsPolicyWire>,
     /// `skills` entries the directory already knows it cannot serve — they
     /// render as unavailable without a `directory::skills::get` round-trip
     /// (which would fail, and paint an error span on the session's send).
@@ -74,6 +78,15 @@ struct AgentGetWire {
     /// resolve; the served prompt is then the file's own body only.
     #[serde(default)]
     inheritance_error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FunctionsPolicyWire {
+    /// Absent = the send's allow-list stays (a deny-only policy).
+    #[serde(default)]
+    allow: Option<Vec<String>>,
+    #[serde(default)]
+    deny: Vec<String>,
 }
 
 /// A profile resolved and normalized for turn seeding.
@@ -119,15 +132,17 @@ pub struct ResolvedAgent {
     pub contract_digests: BTreeMap<String, Option<String>>,
 }
 
-/// Fetch and normalize one agent profile. An unknown id or a profile whose
-/// `extends` chain does not resolve maps to `InvalidRequest` (the directory's
-/// D41x messages already carry the did-you-mean and next-action hints); any
-/// other failure is `Dependency`.
+/// Fetch and normalize one agent profile, and clamp `functions` — the
+/// session's dispatch policy — to the profile's `functions_policy`. An unknown
+/// id, a profile whose `extends` chain does not resolve, or a policy that does
+/// not compile maps to `InvalidRequest` (the directory's D41x messages already
+/// carry the did-you-mean and next-action hints); any other failure is
+/// `Dependency`.
 pub async fn resolve(
     deps: &Deps,
     cfg: &WorkerConfig,
     id: &str,
-    policy: &crate::policy::CompiledPolicy,
+    functions: &mut Option<FunctionPolicy>,
 ) -> Result<ResolvedAgent, HarnessError> {
     let value = deps
         .iii
@@ -145,7 +160,9 @@ pub async fn resolve(
     check_resolvable(&wire)?;
     let unknown_skills = wire.unknown_skills.clone();
     let mut agent = normalize(id, wire);
-    attach_preloaded_functions(deps, &mut agent, policy).await;
+    clamp_to_profile(&agent.identity, functions)?;
+    let policy = crate::policy::CompiledPolicy::from(functions.as_ref());
+    attach_preloaded_functions(deps, &mut agent, &policy).await;
     attach_preloaded_skills(deps, &mut agent, &unknown_skills).await;
     Ok(agent)
 }
@@ -670,6 +687,27 @@ fn check_resolvable(wire: &AgentGetWire) -> Result<(), HarnessError> {
     }
 }
 
+/// Narrow `functions` to the profile's enforced policy. A policy the harness
+/// cannot compile refuses the profile, instead of running it deny-all in
+/// silence.
+fn clamp_to_profile(
+    identity: &AgentIdentity,
+    functions: &mut Option<FunctionPolicy>,
+) -> Result<(), HarnessError> {
+    let Some(ceiling) = identity.functions_policy.as_ref() else {
+        return Ok(());
+    };
+    if !crate::policy::compiles(ceiling) {
+        return Err(HarnessError::InvalidRequest(format!(
+            "agent profile `{}` has a `functions_policy` with a glob the harness cannot \
+             compile (allow {:?}, deny {:?}); fix the profile's frontmatter",
+            identity.id, ceiling.allow, ceiling.deny
+        )));
+    }
+    crate::policy::clamp_to(functions, ceiling);
+    Ok(())
+}
+
 /// D41x is the directory's agent-profile error family (D410 not found, D414
 /// write conflicts) — the caller named a bad profile, not a broken
 /// dependency.
@@ -708,6 +746,11 @@ fn normalize(id: &str, wire: AgentGetWire) -> ResolvedAgent {
                     .ok()?
                     .as_str()
                     .map(str::to_string)
+            }),
+            functions_policy: wire.functions_policy.map(|p| FunctionPolicy {
+                allow: p.allow.unwrap_or_else(|| vec!["*".into()]),
+                deny: p.deny,
+                expose: Default::default(),
             }),
         },
         prompt: wire.system_prompt,
@@ -750,7 +793,7 @@ impl ResolvedAgent {
     /// Apply the profile's effort as both the compatibility enum (when it is
     /// one of the Harness levels) and the exact provider-native option. The
     /// latter preserves catalog additions such as `ultra` without a Harness
-    /// enum release.
+    /// enum release. Callers skip it when the call named its own level.
     pub fn apply_reasoning(
         &self,
         provider: Option<&str>,
@@ -860,6 +903,57 @@ mod tests {
             "inheritance_error": "  ",
         }));
         assert!(check_resolvable(&blank).is_ok());
+    }
+
+    /// The profile's `functions_policy` narrows the session's policy; a
+    /// deny-only one keeps the send's allow; an older directory (no field)
+    /// changes nothing; a glob the harness cannot compile refuses the profile.
+    #[test]
+    fn functions_policy_clamps_the_session_and_a_bad_glob_refuses_the_profile() {
+        let identity = |policy: serde_json::Value| {
+            let mut body = serde_json::json!({ "name": "Ro", "system_prompt": "Body." });
+            if !policy.is_null() {
+                body["functions_policy"] = policy;
+            }
+            normalize("ro-check", wire(body)).identity
+        };
+        let wide = || {
+            Some(FunctionPolicy {
+                allow: vec!["*".into()],
+                ..Default::default()
+            })
+        };
+
+        let mut functions = wide();
+        clamp_to_profile(
+            &identity(serde_json::json!({ "allow": ["state::get"], "deny": ["shell::*"] })),
+            &mut functions,
+        )
+        .unwrap();
+        let clamped = functions.unwrap();
+        assert_eq!(clamped.allow, vec!["state::get"]);
+        assert_eq!(clamped.deny, vec!["shell::*"]);
+
+        let deny_only = identity(serde_json::json!({ "deny": ["shell::*"] }));
+        assert_eq!(
+            deny_only.functions_policy.as_ref().unwrap().allow,
+            vec!["*"]
+        );
+        let mut functions = wide();
+        clamp_to_profile(&deny_only, &mut functions).unwrap();
+        assert_eq!(functions.unwrap().allow, vec!["*"]);
+
+        let mut functions = wide();
+        clamp_to_profile(&identity(serde_json::Value::Null), &mut functions).unwrap();
+        assert_eq!(functions, wide());
+
+        let err = clamp_to_profile(
+            &identity(serde_json::json!({ "allow": ["peer::laptop::shell::exec"] })),
+            &mut wide(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), "harness/invalid_request");
+        assert!(err.to_string().contains("ro-check"), "{err}");
     }
 
     #[test]

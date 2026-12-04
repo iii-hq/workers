@@ -94,6 +94,13 @@ pub struct SendOptions {
     /// Every model used by the tree must advertise catalog pricing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cost_usd: Option<f64>,
+    /// Reserved for the workflow worker: join this session tree to a run's
+    /// shared budget ledger, created by its first join with these limits.
+    /// Any other caller is refused. Fixed by the first send that names one
+    /// (a session whose turn finished without one may join); a later send
+    /// omits it and inherits it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_ledger: Option<crate::types::turn::BudgetLedger>,
     /// Omitting both reasoning fields on an existing session inherits the
     /// prior turn's; naming either resolves fresh (`provider_options: {}`
     /// resets to the provider default).
@@ -149,9 +156,12 @@ pub struct SendRequest {
     /// The incoming user message text.
     pub message: MessageInput,
     /// Required on a new session unless `options.agent` supplies a model;
-    /// an existing session inherits its last turn's model when omitted.
+    /// an existing session inherits its last turn's model when omitted. The
+    /// `id` of a row of `harness::harnesses::models`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The model's group: the `provider` of its `harness::harnesses::models`
+    /// row. Omit to let the model id pick it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     /// Webhook dedupe: a repeated key returns the original `{session_id,
@@ -163,6 +173,13 @@ pub struct SendRequest {
     pub session: Option<SessionInit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<SendOptions>,
+    /// The harness that runs the conversation (`harness::harnesses::list`).
+    /// Only `iii`, this worker's own loop, runs here: another id is refused
+    /// with `unsupported_harness`, and `iii` for a session another harness
+    /// runs with `harness_mismatch`. Omit for `iii`. Every session this
+    /// worker creates records `harness: "iii"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
 }
 
 /// An effort the harness resolves from the model's catalog row.
@@ -335,6 +352,7 @@ async fn handle_with_delivery_lock(
             "ask: and ask-expiry: idempotency keys are reserved for harness ask delivery".into(),
         ));
     }
+    super::harnesses::check_send_harness(req.harness.as_deref())?;
     if let Some(command) = compact_command(&req.message) {
         return start_compaction(deps, req, command).await;
     }
@@ -459,6 +477,18 @@ async fn start_with_delivery_lock(
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
 ) -> Result<StartOutcome, HarnessError> {
+    // Only the workflow worker's own direct send joins a run ledger: an
+    // agent's send is dispatched by the harness, so it cannot escape its cap.
+    if req
+        .options
+        .as_ref()
+        .is_some_and(|options| options.budget_ledger.is_some())
+    {
+        crate::budget::require_ledger_caller(
+            "options.budget_ledger",
+            channel == DeliveryChannel::Direct,
+        )?;
+    }
     if let Some(id) = req.session_id.as_deref() {
         super::delete_session_tree::ensure_live(deps, id).await?;
     }
@@ -547,6 +577,7 @@ async fn start_with_delivery_lock(
         prev.as_ref().and_then(|p| p.options.functions.as_ref()),
     )
     .cloned();
+    clamp_to_inherited_profile(&mut functions, &req, prev.as_ref());
     let is_side_chat = existing_metadata
         .as_ref()
         .or_else(|| {
@@ -600,7 +631,7 @@ async fn start_with_delivery_lock(
             .await?;
         }
     }
-    let agent = resolve_send_agent(deps, &cfg, &req, prev.as_ref(), functions.as_ref()).await?;
+    let agent = resolve_send_agent(deps, &cfg, &req, prev.as_ref(), &mut functions).await?;
 
     // A profile-associated model is authoritative for that profile. Console
     // locks its picker to the same value, while this server-side precedence
@@ -696,18 +727,20 @@ async fn start_with_delivery_lock(
     // Normalise the incoming message and validate its role.
     let message = normalize_message(req.message)?;
     tag_send_span_with_message(&message);
+    let settings = send_metadata(existing_metadata.as_ref(), req.session.as_ref());
     options.response_language = resolve_response_language(
-        existing_metadata
-            .as_ref()
-            .or(req
-                .session
-                .as_ref()
-                .and_then(|init| init.metadata.as_ref())
-                .and_then(Value::as_object))
-            .and_then(crate::language::from_metadata),
+        settings.and_then(crate::language::from_metadata),
         prev.as_ref().map(|record| &record.options),
         &message,
     );
+    // Re-read on every send that seeds a turn; a merged send keeps the
+    // running turn's (`seed_or_merge`), and `seed_new` never inherits it.
+    options.composer_args = settings.and_then(|metadata| {
+        crate::composer_args::from_metadata(
+            metadata,
+            options.agent.as_ref().map(|agent| agent.id.as_str()),
+        )
+    });
 
     // Resolve the session (ensure if id given, else create).
     let (title, metadata, kind) = req
@@ -734,6 +767,7 @@ async fn start_with_delivery_lock(
             let ensured = session
                 .ensure(id, title.as_deref(), metadata.as_ref(), kind.as_deref())
                 .await?;
+            super::harnesses::check_session_harness(req.harness.as_deref(), id, &ensured.harness)?;
             // Console materialises its draft before calling harness::send, so
             // ensure cannot apply the authoritative Directory snapshot, nor a
             // response language pinned by this send, on creation. Merge them
@@ -778,7 +812,14 @@ async fn start_with_delivery_lock(
     };
     tag_failed_send_with_session(
         &session_id,
-        crate::budget::prepare_root(deps, &session_id, &mut options, prev.as_ref()).await,
+        crate::budget::prepare_root(
+            deps,
+            &session_id,
+            &mut options,
+            prev.as_ref(),
+            req.options.as_ref().and_then(|o| o.budget_ledger.as_ref()),
+        )
+        .await,
     )?;
 
     drop(topology);
@@ -848,6 +889,11 @@ async fn start_with_delivery_lock(
                     .options
                     .as_ref()
                     .is_some_and(|options| options.skills.is_some()),
+                budget_ledger: req
+                    .options
+                    .as_ref()
+                    .and_then(|options| options.budget_ledger.as_ref())
+                    .map(|ledger| ledger.id.as_str()),
             },
         )
         .await,
@@ -957,6 +1003,7 @@ pub async fn inject(
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
+            budget_ledger: None,
         },
     )
     .await
@@ -982,6 +1029,16 @@ fn read_only_error(session_id: &str) -> HarnessError {
     HarnessError::InvalidRequest(format!(
         "session `{session_id}` is read-only and cannot accept messages"
     ))
+}
+
+/// The metadata a send reads its session settings (response language,
+/// composer args) from: the stored session's, else the metadata a send that
+/// creates the session carries.
+fn send_metadata<'a>(
+    existing: Option<&'a serde_json::Map<String, Value>>,
+    init: Option<&'a SessionInit>,
+) -> Option<&'a serde_json::Map<String, Value>> {
+    existing.or_else(|| init?.metadata.as_ref()?.as_object())
 }
 
 async fn writable_session_metadata(
@@ -1135,6 +1192,7 @@ async fn try_enqueue(
     if existing.status != TurnStatus::Running {
         return Ok(None);
     }
+    refuse_other_ledger(&existing, d.budget_ledger)?;
     validate_active_skill_request(true, d.skills_explicit)?;
 
     let id = d
@@ -1193,6 +1251,28 @@ async fn try_enqueue(
         _ => seed_or_merge_queued(deps, cfg, session_id, options, &d).await?,
     };
     Ok(Some((outcome, entry_id)))
+}
+
+/// A send that names a run ledger must not land on a turn charging another
+/// one, or on a live turn charging none: its work would run outside the
+/// run's cap. A finished turn without one is seeded over with the send's.
+fn refuse_other_ledger(turn: &TurnRecord, requested: Option<&str>) -> Result<(), HarnessError> {
+    let Some(id) = requested else {
+        return Ok(());
+    };
+    let stored = turn.options.budget_ledger.as_ref().map(|l| l.id.as_str());
+    if stored == Some(id) || (stored.is_none() && turn.status.is_terminal()) {
+        return Ok(());
+    }
+    Err(HarnessError::InvalidRequest(format!(
+        "options.budget_ledger {id} cannot join session {}: its turn charges {}; a session's \
+         budget ledger is fixed by the first send that names one",
+        turn.session_id,
+        stored.map_or_else(
+            || "no budget ledger".into(),
+            |s| format!("budget ledger {s}")
+        )
+    )))
 }
 
 fn filesystem_root_refresh_needed(current: &TurnOptions, incoming: &TurnOptions) -> bool {
@@ -1300,6 +1380,9 @@ pub(crate) struct Delivery<'a> {
     pub lineage: &'a TurnLineage,
     pub caller_holds_session_lock: bool,
     pub skills_explicit: bool,
+    /// The run ledger id the send named (`options.budget_ledger`): checked
+    /// against the session's turn before the message lands.
+    pub budget_ledger: Option<&'a str>,
 }
 
 async fn delivery_guard(
@@ -1384,23 +1467,33 @@ pub(crate) async fn deliver(
         ..d
     };
     record_recall_delivery(deps, session_id, &d).await?;
-    if d.skills_explicit {
+    // Both checks read the turn under the lock its seed or merge takes, so
+    // the message never lands on a turn they did not see.
+    if d.skills_explicit || d.budget_ledger.is_some() {
         return with_delivery_guard(
             &deps.locks,
             session_id,
             d.caller_holds_session_lock,
             || async move {
-                let _topology = deps.topology.lock().await;
+                let topology = deps.topology.lock().await;
                 super::delete_session_tree::ensure_live(deps, session_id).await?;
                 let mut options = options;
                 let previous =
                     crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+                if let Some(previous) = previous.as_ref() {
+                    refuse_other_ledger(previous, d.budget_ledger)?;
+                }
                 let session = deps.session().await;
-                let appended =
-                    append_explicit_after_terminal_rebase(&mut options, previous.as_ref(), || {
-                        session.append(session_id, d.message, d.entry_id, None, d.origin)
-                    })
-                    .await?;
+                let append = || session.append(session_id, d.message, d.entry_id, None, d.origin);
+                let appended = if d.skills_explicit {
+                    append_explicit_after_terminal_rebase(&mut options, previous.as_ref(), append)
+                        .await?
+                } else {
+                    append().await?
+                };
+                // As in ordinary delivery: topology guards liveness and the
+                // append, not the seed's enqueue retries.
+                drop(topology);
                 let outcome = seed_or_merge(deps, cfg, session_id, options, &d).await?;
                 Ok((outcome, appended))
             },
@@ -1553,7 +1646,12 @@ fn build_options(
             map
         })
         .filter(|map| !map.is_empty());
-    if let Some(agent) = agent {
+    let names_level = names_reasoning_level(
+        thinking_level,
+        provider_options.as_ref(),
+        provider.as_deref(),
+    );
+    if let Some(agent) = agent.filter(|_| !names_level) {
         agent.apply_reasoning(
             provider.as_deref(),
             &mut thinking_level,
@@ -1582,6 +1680,8 @@ fn build_options(
         max_total_tokens: opts.max_total_tokens,
         max_cost_usd: opts.max_cost_usd,
         budget_root_session_id: None,
+        // Set by `budget::prepare_root`, after the caller check.
+        budget_ledger: None,
         thinking_level,
         provider_options,
         output: opts.output.unwrap_or_default(),
@@ -1596,14 +1696,15 @@ fn build_options(
         seeded_contracts: None,
         // Resolved in `start` once the message is normalised.
         response_language: None,
+        composer_args: None,
     }
 }
 
 /// The options a send that names nothing would start the session's next
 /// turn on, after `prev`: its model, provider, reasoning, prompt, agent
-/// identity, skills, policy, budget and language, with the configured
-/// per-turn limits and none of the last send's own metadata (`seed_new`
-/// keeps its working folder). `harness::retry` runs a failed turn again on
+/// identity, skills, policy, budget, language and composer args, with the
+/// configured per-turn limits and none of the last send's own metadata
+/// (`seed_new` keeps its working folder). `harness::retry` runs a failed turn again on
 /// them (chat-projects §4.2.4), with the failed turn's output contract, the
 /// part of the exchange it re-runs. The Claude Code account is left for the
 /// turn's first step to resolve.
@@ -1620,6 +1721,7 @@ pub(crate) async fn next_turn_options(
         idempotency_key: None,
         session: None,
         options: None,
+        harness: None,
     };
     let functions = send_functions(cfg, &req, prev.options.functions.as_ref()).cloned();
     let (model, provider) = resolve_model_route(None, &req, Some(&prev.options), None)?;
@@ -1630,8 +1732,9 @@ pub(crate) async fn next_turn_options(
     inherit_prior_reasoning(&mut options, &prev.options);
     prepare_skill_context(deps, &mut options, Some(&prev.options), None, true).await?;
     options.response_language = prev.options.response_language.clone();
+    options.composer_args = prev.options.composer_args.clone();
     options.output = prev.options.output.clone();
-    crate::budget::prepare_root(deps, &prev.session_id, &mut options, Some(prev)).await?;
+    crate::budget::prepare_root(deps, &prev.session_id, &mut options, Some(prev), None).await?;
     if let Some(provider_options) = options.provider_options.as_mut() {
         crate::accounts::strip_account_option(provider_options);
     }
@@ -1711,6 +1814,25 @@ fn send_functions<'a>(
                 .and_then(|o| o.agent.as_ref())
                 .and(cfg.default_functions.as_ref())
         })
+}
+
+/// A later send that keeps the frozen identity (names no prompt field) stays
+/// inside its profile's `functions_policy`: an explicit `options.functions`
+/// wins over the prior turn's policy, so without this `allow: ["*"]` would
+/// undo the profile. A prompt field sheds the identity, and the ceiling with
+/// it. Idempotent, so an inherited (already clamped) policy is unchanged.
+fn clamp_to_inherited_profile(
+    functions: &mut Option<FunctionPolicy>,
+    req: &SendRequest,
+    prev: Option<&TurnRecord>,
+) {
+    if let Some(ceiling) = prev
+        .filter(|_| prompt_fields_omitted(req.options.as_ref()))
+        .and_then(|p| p.options.agent.as_ref())
+        .and_then(|agent| agent.functions_policy.as_ref())
+    {
+        policy::clamp_to(functions, ceiling);
+    }
 }
 
 fn cap_side_chat_functions(functions: &mut Option<FunctionPolicy>, ceiling: &[String]) -> bool {
@@ -1867,6 +1989,29 @@ fn reasoning_fields_omitted(opts: Option<&SendOptions>) -> bool {
     opts.is_none_or(|o| o.thinking_level.is_none() && o.provider_options.is_none())
 }
 
+/// True when a send names its own effort, which then beats the profile's
+/// `reasoning_effort`: `thinking_level`, or a native `reasoning_effort` /
+/// `thinking` under the turn's provider (under any provider when routing is
+/// automatic). Unlike `reasoning_fields_omitted`, an account-only or
+/// unrelated `provider_options` does not count.
+fn names_reasoning_level(
+    level: Option<ThinkingLevel>,
+    provider_options: Option<&BTreeMap<String, Value>>,
+    provider: Option<&str>,
+) -> bool {
+    level.is_some()
+        || provider_options
+            .into_iter()
+            .flatten()
+            .filter(|(id, _)| provider.is_none_or(|p| p == id.as_str()))
+            .any(|(_, v)| {
+                // A JSON null names no level, so it keeps the profile's.
+                ["reasoning_effort", "thinking"]
+                    .iter()
+                    .any(|key| v.get(key).is_some_and(|x| !x.is_null()))
+            })
+}
+
 /// Reasoning is sticky like model and prompt: a silent effort change also
 /// busts the provider's messages cache. The two fields travel as one unit so
 /// a stale native effort never overrides an explicit `thinking_level` (the
@@ -1876,20 +2021,20 @@ fn inherit_prior_reasoning(options: &mut TurnOptions, prev: &TurnOptions) {
     options.provider_options = prev.provider_options.clone();
 }
 
-/// Resolve `options.agent` for this send, or `None` when absent. Validation
-/// happens before any session/budget side effects.
+/// Resolve `options.agent` for this send, or `None` when absent, clamping
+/// `functions` to the profile's `functions_policy`. Validation happens before
+/// any session/budget side effects.
 async fn resolve_send_agent(
     deps: &Deps,
     cfg: &WorkerConfig,
     req: &SendRequest,
     prev: Option<&TurnRecord>,
-    functions: Option<&FunctionPolicy>,
+    functions: &mut Option<FunctionPolicy>,
 ) -> Result<Option<crate::agents::ResolvedAgent>, HarnessError> {
     let Some(id) = agent_send_id(req.options.as_ref(), prev.is_some())? else {
         return Ok(None);
     };
-    let policy = crate::policy::CompiledPolicy::from(functions);
-    crate::agents::resolve(deps, cfg, id, &policy)
+    crate::agents::resolve(deps, cfg, id, functions)
         .await
         .map(Some)
 }
@@ -2144,6 +2289,11 @@ pub(crate) async fn seed_new(
         if options.response_language.is_none() {
             options.response_language = prior.options.response_language.clone();
         }
+        // So does a run ledger: a parentless spawn that re-tasks the session
+        // names none, and an in-turn one keeps the target's, not its parent's.
+        if prior.options.budget_ledger.is_some() {
+            options.budget_ledger = prior.options.budget_ledger.clone();
+        }
     }
     let lineage = lineage.for_seed(prior);
     let turn_id = ids::new_turn_id();
@@ -2196,6 +2346,7 @@ pub(crate) async fn seed_new(
         native_names: Default::default(),
         validation_retries: 0,
         transient_resumes: 0,
+        transient_resumes_total: 0,
         ask_step: None,
         ask_seen_step: None,
         kept_reply: None,
@@ -2394,6 +2545,59 @@ mod tests {
         let mut pinned = options_with(None);
         pinned.response_language = Some(language("por", "Portuguese"));
         assert!(!merge_refresh_needed(&pinned, &incoming));
+    }
+
+    /// Prevents: a started chat's composer picks read from a stale
+    /// `session.metadata` the send carries instead of the stored session.
+    #[test]
+    fn session_settings_come_from_the_stored_session_first() {
+        let stored = serde_json::json!({ "profile_args": { "workflow": { "finish": "pr" } } });
+        let stored = stored.as_object().unwrap();
+        let init = SessionInit {
+            metadata: Some(
+                serde_json::json!({ "profile_args": { "workflow": { "finish": "keep" } } }),
+            ),
+            ..SessionInit::default()
+        };
+        assert_eq!(send_metadata(Some(stored), Some(&init)), Some(stored));
+        let created = send_metadata(None, Some(&init)).unwrap();
+        assert_eq!(
+            crate::composer_args::from_metadata(created, Some("workflow")).as_deref(),
+            Some("finish=keep")
+        );
+        let not_an_object = SessionInit {
+            metadata: Some(serde_json::json!("x")),
+            ..SessionInit::default()
+        };
+        assert_eq!(send_metadata(None, Some(&not_an_object)), None);
+        assert_eq!(send_metadata(None, None), None);
+    }
+
+    #[test]
+    fn composer_args_never_reach_a_running_turn() {
+        let mut running = options_with(None);
+        running.composer_args = Some("approve=on".into());
+        let mut incoming = options_with(None);
+        incoming.composer_args = Some("finish=pr".into());
+        assert!(!merge_refresh_needed(&running, &incoming));
+        incoming.response_language = Some(language("eng", "English"));
+        assert!(running.adopt_response_language_from(&incoming));
+        assert_eq!(running.composer_args.as_deref(), Some("approve=on"));
+    }
+
+    #[tokio::test]
+    async fn a_retried_turn_keeps_its_composer_args() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        let mut prev = crate::types::turn::tests::record();
+        prev.options.composer_args = Some("approve=on".into());
+        let options = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            next_turn_options(&deps, &WorkerConfig::default(), &prev),
+        )
+        .await
+        .expect("no engine call")
+        .unwrap();
+        assert_eq!(options.composer_args.as_deref(), Some("approve=on"));
     }
 
     #[test]
@@ -2827,6 +3031,7 @@ mod tests {
             idempotency_key: None,
             session: None,
             options: Some(SendOptions::default()),
+            harness: None,
         };
         let opts = build_options(
             &cfg,
@@ -2856,6 +3061,7 @@ mod tests {
                 system_prompt_strategy: Some(SystemPromptStrategy::Override),
                 ..Default::default()
             }),
+            harness: None,
         };
         let opts = build_options(
             &cfg,
@@ -2880,6 +3086,7 @@ mod tests {
             max_total_tokens: None,
             max_cost_usd: None,
             budget_root_session_id: None,
+            budget_ledger: None,
             thinking_level: None,
             provider_options: None,
             output: OutputContract::Text,
@@ -2892,6 +3099,7 @@ mod tests {
             seeded_contracts: None,
             system_prompt_ref: None,
             response_language: None,
+            composer_args: None,
         }
     }
 
@@ -2940,6 +3148,7 @@ mod tests {
             native_names: Default::default(),
             validation_retries: 0,
             transient_resumes: 0,
+            transient_resumes_total: 0,
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,
@@ -3550,6 +3759,7 @@ mod tests {
                 }),
                 ..Default::default()
             }),
+            harness: None,
         };
         let opts = build_options(&cfg, &req, "m".into(), None, None, crate::prompt::DEFAULT);
         let compiled = policy::CompiledPolicy::from(opts.functions.as_ref());
@@ -3573,6 +3783,7 @@ mod tests {
                 provider_options: Some(serde_json::from_value(provider_options).unwrap()),
                 ..Default::default()
             }),
+            harness: None,
         };
         let build = |req: &SendRequest| {
             build_options(
@@ -3619,6 +3830,7 @@ mod tests {
                 system_prompt_strategy: Some(SystemPromptStrategy::Enrich),
                 ..Default::default()
             }),
+            harness: None,
         };
         let opts = build_options(
             &cfg,
@@ -3644,6 +3856,7 @@ mod tests {
                 idempotency_key: None,
                 session: None,
                 options: None,
+                harness: None,
             },
             "m".into(),
             None,
@@ -3772,6 +3985,7 @@ mod tests {
                 name: Some("Tech Leader".into()),
                 icon: None,
                 color: None,
+                functions_policy: None,
             },
             prompt: "You are Tech Leader.\n\nDelegate everything.".into(),
             skills: vec!["review".into()],
@@ -3795,6 +4009,7 @@ mod tests {
             idempotency_key: None,
             session: None,
             options: Some(options),
+            harness: None,
         }
     }
 
@@ -3887,6 +4102,7 @@ mod tests {
             idempotency_key: None,
             session: None,
             options: None,
+            harness: None,
         }
     }
 
@@ -3967,29 +4183,153 @@ mod tests {
         );
     }
 
-    #[test]
-    fn build_options_applies_the_profile_reasoning_effort_exactly() {
-        let cfg = WorkerConfig::default();
+    /// `build_options` for a send on a profile whose effort is `effort`, routed
+    /// to openai-codex.
+    fn profile_send_reasoning(
+        effort: &str,
+        options: SendOptions,
+    ) -> (Option<ThinkingLevel>, Option<BTreeMap<String, Value>>) {
         let req = agent_send_request(SendOptions {
             agent: Some("tech-leader".into()),
-            thinking_level: Some(ThinkingLevel::Low),
-            ..Default::default()
+            ..options
         });
         let mut agent = resolved_agent(Some("openai-codex::codex/gpt-5.6-sol"));
-        agent.reasoning_effort = Some("high".into());
+        agent.reasoning_effort = Some(effort.into());
         let opts = build_options(
-            &cfg,
+            &WorkerConfig::default(),
             &req,
             "codex/gpt-5.6-sol".into(),
             Some("openai-codex".into()),
             Some(&agent),
             crate::prompt::DEFAULT,
         );
-        assert_eq!(opts.thinking_level, Some(ThinkingLevel::High));
+        (opts.thinking_level, opts.provider_options)
+    }
+
+    #[test]
+    fn a_send_without_a_level_runs_at_the_profiles_effort_exactly() {
+        let (level, options) = profile_send_reasoning("high", SendOptions::default());
+        assert_eq!(level, Some(ThinkingLevel::High));
         assert_eq!(
-            opts.provider_options.unwrap()["openai-codex"],
-            serde_json::json!({ "reasoning_effort": "high" })
+            serde_json::to_value(options).unwrap(),
+            serde_json::json!({ "openai-codex": { "reasoning_effort": "high" } })
         );
+
+        let (level, options) = profile_send_reasoning("ultra", SendOptions::default());
+        assert_eq!(level, None, "native-only effort has no enum fallback");
+        assert_eq!(
+            serde_json::to_value(options).unwrap(),
+            serde_json::json!({ "openai-codex": { "reasoning_effort": "ultra" } })
+        );
+    }
+
+    #[test]
+    fn an_explicit_send_level_beats_the_profiles_effort() {
+        let (level, options) = profile_send_reasoning(
+            "high",
+            SendOptions {
+                thinking_level: Some(ThinkingLevel::Low),
+                ..Default::default()
+            },
+        );
+        assert_eq!(level, Some(ThinkingLevel::Low));
+        assert_eq!(options, None, "the profile's native effort is not added");
+
+        for native in [
+            serde_json::json!({ "reasoning_effort": "xhigh" }),
+            serde_json::json!({ "thinking": "disabled" }),
+        ] {
+            let sent = BTreeMap::from([("openai-codex".to_string(), native)]);
+            let (level, options) = profile_send_reasoning(
+                "high",
+                SendOptions {
+                    provider_options: Some(sent.clone()),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(level, None);
+            assert_eq!(options, Some(sent), "a native effort is kept as sent");
+        }
+    }
+
+    #[test]
+    fn provider_options_that_name_no_level_keep_the_profiles_effort() {
+        for (sent, expected) in [
+            (
+                serde_json::json!({ "anthropic": { "reasoning_effort": "low" } }),
+                serde_json::json!({
+                    "anthropic": { "reasoning_effort": "low" },
+                    "openai-codex": { "reasoning_effort": "high" },
+                }),
+            ),
+            (
+                serde_json::json!({ "openai-codex": { "prompt_cache_key": "k" } }),
+                serde_json::json!({
+                    "openai-codex": { "prompt_cache_key": "k", "reasoning_effort": "high" },
+                }),
+            ),
+            (
+                serde_json::json!({ "claude-code": { "account": "work" } }),
+                serde_json::json!({ "openai-codex": { "reasoning_effort": "high" } }),
+            ),
+            (
+                serde_json::json!({ "openai-codex": { "reasoning_effort": null, "thinking": null } }),
+                serde_json::json!({
+                    "openai-codex": { "reasoning_effort": "high", "thinking": null },
+                }),
+            ),
+        ] {
+            let (level, options) = profile_send_reasoning(
+                "high",
+                SendOptions {
+                    provider_options: Some(serde_json::from_value(sent.clone()).unwrap()),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(level, Some(ThinkingLevel::High), "{sent}");
+            assert_eq!(serde_json::to_value(options).unwrap(), expected, "{sent}");
+        }
+    }
+
+    /// `start` order: `build_options` applies the profile (the preset names no
+    /// field), then the resolved preset replaces both fields wholesale.
+    #[test]
+    fn the_reasoning_preset_beats_the_profiles_effort() {
+        let (thinking_level, provider_options) = profile_send_reasoning(
+            "high",
+            SendOptions {
+                reasoning: Some(ReasoningPreset::Lowest),
+                ..Default::default()
+            },
+        );
+        let mut options = bare_options();
+        options.thinking_level = thinking_level;
+        options.provider_options = provider_options;
+        let lowest = ResolvedReasoning {
+            thinking_level: Some(ThinkingLevel::Low),
+            reasoning_effort: Some("low".into()),
+        };
+        apply_resolved_reasoning(&mut options, "openai-codex", &lowest);
+        assert_eq!(options.thinking_level, Some(ThinkingLevel::Low));
+        assert_eq!(
+            serde_json::to_value(options.provider_options).unwrap(),
+            serde_json::json!({ "openai-codex": { "reasoning_effort": "low" } })
+        );
+    }
+
+    #[test]
+    fn an_unrouted_send_names_a_level_under_any_provider() {
+        let native = BTreeMap::from([(
+            "openai-codex".to_string(),
+            serde_json::json!({ "reasoning_effort": "xhigh" }),
+        )]);
+        assert!(names_reasoning_level(None, Some(&native), None));
+        assert!(!names_reasoning_level(
+            None,
+            Some(&native),
+            Some("anthropic")
+        ));
+        assert!(!names_reasoning_level(None, None, None));
     }
 
     #[test]
@@ -4084,6 +4424,56 @@ mod tests {
         );
         assert_eq!(explicit.agent, None);
     }
+    #[test]
+    fn a_later_send_stays_inside_the_frozen_profile_policy() {
+        let mut prev = terminal_record_with_skill_state(1, true);
+        prev.options.agent = Some(crate::types::turn::AgentIdentity {
+            id: "ro-check".into(),
+            name: None,
+            icon: None,
+            color: None,
+            functions_policy: Some(FunctionPolicy {
+                allow: vec!["state::get".into()],
+                deny: vec!["shell::*".into()],
+                expose: Default::default(),
+            }),
+        });
+        let wide = || {
+            Some(FunctionPolicy {
+                allow: vec!["*".into()],
+                deny: Vec::new(),
+                expose: Default::default(),
+            })
+        };
+        let clamped = |options: SendOptions, prev: Option<&TurnRecord>| {
+            let mut functions = wide();
+            clamp_to_inherited_profile(&mut functions, &agent_send_request(options), prev);
+            functions
+        };
+
+        let kept = clamped(
+            SendOptions {
+                functions: wide(),
+                ..Default::default()
+            },
+            Some(&prev),
+        )
+        .unwrap();
+        assert_eq!(kept.allow, vec!["state::get"]);
+        assert_eq!(kept.deny, vec!["shell::*"]);
+        // A prompt field sheds the identity, and its ceiling with it.
+        let shed = SendOptions {
+            functions: wide(),
+            system_prompt: Some("be terse".into()),
+            ..Default::default()
+        };
+        assert_eq!(clamped(shed, Some(&prev)), wide());
+        // No prior turn, or one without a profile policy: unchanged.
+        assert_eq!(clamped(SendOptions::default(), None), wide());
+        prev.options.agent.as_mut().unwrap().functions_policy = None;
+        assert_eq!(clamped(SendOptions::default(), Some(&prev)), wide());
+    }
+
     #[tokio::test]
     async fn agent_send_validation_runs_before_profile_rpc() {
         let deps = crate::functions::observe::tests::disconnected_deps();
@@ -4095,7 +4485,7 @@ mod tests {
         });
         let error = tokio::time::timeout(
             std::time::Duration::from_millis(100),
-            resolve_send_agent(&deps, &cfg, &invalid, None, None),
+            resolve_send_agent(&deps, &cfg, &invalid, None, &mut None),
         )
         .await
         .expect("validation must run before profile RPC")

@@ -954,7 +954,7 @@ const SEMANTIC_Z: f32 = 2.0;
 // recall_limit admitted hits, and a list question's siblings past them are
 // never told; widen it if the eval shows a newer fact ranked past it
 // (stale_alone > 0) or lists outgrow it.
-const POOL_PER_SLOT: usize = 4;
+pub(crate) const POOL_PER_SLOT: usize = 4;
 
 /// What a memory is about: its entities but `user`, which every user fact
 /// carries and is no subject of its own.
@@ -975,7 +975,7 @@ fn unrelated(a: &Memory, b: &Memory) -> bool {
 
 /// Memories an entity may tag and still link a told line to its update: one
 /// more lines carry (a repo-wide service, a team) is a topic, not a subject.
-const LINK_MAX_TAGGED: usize = 5;
+pub(crate) const LINK_MAX_TAGGED: usize = 5;
 
 /// `told` with, right after each line, every newer statement made later on its
 /// [`subjects`] alone, oldest first: "dana left the company" after "dana is the
@@ -1348,6 +1348,10 @@ struct ToldRules {
 pub(crate) enum Capture {
     /// The user's own session, extraction on: captured after each turn.
     Extracted,
+    /// [`Capture::Extracted`] with `agent_notes_in_captured` set: also told
+    /// to save a verified finding its messages do not state. Behaves like
+    /// Extracted everywhere but the header.
+    Noted,
     /// Working for the user but not extracted (a sub-agent, extraction
     /// off): told to save what a later session needs.
     Save,
@@ -1424,8 +1428,10 @@ pub(crate) async fn session_capture_of(deps: &Deps, session_id: &str) -> Result<
 
 /// This turn's [`Capture`]: its session's, with extraction off or a parent
 /// on the turn (`sub_agent`: what turn-end skips) turning the user's own
-/// session into one that saves, and `recall_in_automation` an automation
-/// session into a scripted one that recalls.
+/// session into one that saves, `agent_notes_in_captured` the user's own
+/// session into one told to note what extraction misses, and
+/// `recall_in_automation` an automation session into a scripted one that
+/// recalls.
 async fn turn_capture(
     deps: &Deps,
     cfg: &WorkerConfig,
@@ -1434,6 +1440,7 @@ async fn turn_capture(
 ) -> Result<Capture, String> {
     Ok(match session_capture_of(deps, session_id).await? {
         Capture::Extracted if !cfg.extraction_enabled || sub_agent => Capture::Save,
+        Capture::Extracted if cfg.agent_notes_in_captured => Capture::Noted,
         Capture::Automation if cfg.recall_in_automation => Capture::Scripted,
         capture => capture,
     })
@@ -1817,38 +1824,57 @@ pub async fn session_deleted(
     Ok(AckResponse { ok: true })
 }
 
+/// Recalled lines are a top-k match, so a model that needs more is pointed at
+/// `memory::recall` instead of assuming the bank holds nothing else.
+const RECALL_HINT: &str = "The recalled memories are only the closest matches to the latest \
+     message, not the whole bank: if the task needs something they miss and `memory::recall` is \
+     available to you, call it with a sharper query.";
+
+/// Extraction reads only user and assistant messages, so a finding seen only
+/// in tool output is lost unless the agent notes it.
+const NOTE_HINT: &str = "One exception: extraction reads your messages, not tool output. If \
+     `memory::save` is available to you and you verified a finding that a later session would \
+     need and that you do not state in your messages (the cause of a failing command, for \
+     example), save it as one self-contained sentence with no secret in it. Most turns need no \
+     note.";
+
 /// The always-present opening of the injected section, true to this turn's
 /// [`Capture`]. Extracted: capture is ambient, so "remember X" gets an
-/// acknowledgment instead of a false "I cannot save to memory". Save:
-/// nothing is captured, so what a later session needs must be saved with
+/// acknowledgment instead of a false "I cannot save to memory". Noted: the
+/// same, plus a note for what extraction cannot see. Save: nothing is
+/// captured, so what a later session needs must be saved with
 /// `memory::save`, which the session's policy may not grant. Scripted:
 /// nothing is captured, and a scripted run is not asked to write into the
 /// user's memory (extraction keeps it out for the same reason). Automation:
 /// scripted, and told only pinned memories come, so it recalls on its own.
+/// Every case that gets recalled lines is told they are not the whole bank.
 pub(crate) fn ambient_header(bank_name: &str, capture: Capture) -> String {
-    let body = match capture {
-        Capture::Extracted => {
+    let extracted = || {
+        format!(
             "Memory is automatic here: durable memories and preferences from this conversation \
              are extracted and saved after each turn, and relevant memories are provided to you \
-             when they exist. Later sessions in this bank start with only what is recalled from \
-             it. When the user asks you to remember something, acknowledge it — no save call is \
-             needed."
-        }
-        Capture::Save => {
+             when they exist. {RECALL_HINT} Later sessions in this bank start with only what is \
+             recalled from it. When the user asks you to remember something, acknowledge it — no \
+             save call is needed."
+        )
+    };
+    let body = match capture {
+        Capture::Extracted => extracted(),
+        Capture::Noted => format!("{} {NOTE_HINT}", extracted()),
+        Capture::Save => format!(
             "Relevant memories are provided to you when they exist, but nothing from this \
-             conversation is captured automatically. Later sessions in this bank start with only \
-             what is recalled from it: if `memory::save` is available to you, save what one would \
-             need with it."
-        }
-        Capture::Scripted => {
+             conversation is captured automatically. {RECALL_HINT} Later sessions in this bank \
+             start with only what is recalled from it: if `memory::save` is available to you, \
+             save what one would need with it."
+        ),
+        Capture::Scripted => format!(
             "Relevant memories are provided to you when they exist, but nothing from this \
-             conversation is captured automatically."
-        }
-        Capture::Automation => {
-            "Only pinned memories are provided to you, nothing is recalled for this run, and \
-             nothing from this conversation is captured automatically: if `memory::recall` is \
-             available to you, call it when the task needs a memory."
-        }
+             conversation is captured automatically. {RECALL_HINT}"
+        ),
+        Capture::Automation => "Only pinned memories are provided to you, nothing is recalled \
+             for this run, and nothing from this conversation is captured automatically: if \
+             `memory::recall` is available to you, call it when the task needs a memory."
+            .to_string(),
     };
     format!("\n\n# Memory — bank: {bank_name}\n{body}\n")
 }
@@ -2482,6 +2508,21 @@ mod tests {
         let automation = ambient_header("b", Capture::Automation);
         assert!(automation.contains(nothing) && automation.contains("`memory::recall`"));
         assert!(!automation.contains("Relevant memories are provided"));
+        // Recalled lines are only the top matches; automation recalls none.
+        for header in [&captured, &save, &scripted] {
+            assert!(header.contains("closest matches"), "{header}");
+        }
+        assert!(!automation.contains("closest matches"));
+        assert!(!captured.contains("memory::save"));
+        // Opted in: a captured turn notes what extraction cannot see.
+        let noted = ambient_header("b", Capture::Noted);
+        for promise in [
+            "`memory::save`",
+            "Most turns need no note",
+            "no save call is needed",
+        ] {
+            assert!(noted.contains(promise), "missing: {promise}");
+        }
     }
 
     #[test]
@@ -2746,6 +2787,29 @@ mod tests {
             turn_capture(&deps, &on, "s-auto", true).await,
             Ok(Capture::Scripted),
             "a scripted run stays scripted"
+        );
+    }
+
+    #[tokio::test]
+    async fn agent_notes_reach_only_the_users_own_top_level_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = offline_deps(dir.path(), offline_cfg(3));
+        SESSION_CAPTURE
+            .lock()
+            .unwrap()
+            .insert("n-user".into(), Capture::Extracted);
+        let notes = WorkerConfig {
+            agent_notes_in_captured: true,
+            ..config(true, true, true)
+        };
+        assert_eq!(
+            turn_capture(&deps, &notes, "n-user", false).await,
+            Ok(Capture::Noted)
+        );
+        assert_eq!(
+            turn_capture(&deps, &notes, "n-user", true).await,
+            Ok(Capture::Save),
+            "a sub-agent still saves"
         );
     }
 

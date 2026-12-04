@@ -24,23 +24,24 @@ const R = 9
 const STROKE = 3.5
 
 /**
- * One Claude Code account's week as a ring (D178): the arc in the
- * account's colour from 12 o'clock, clockwise, round caps; closed at 100 %.
- * Without a week window (no reading, signed out) only the track shows.
- * Decorative: the footer's button carries the words.
+ * One usage window as a ring (D178): a Claude Code account's week, or a
+ * provider quota group's fuller window. The arc in the colour token from
+ * 12 o'clock, clockwise, round caps; closed at 100 %. Without a window (no
+ * reading, signed out) only the track shows. Decorative: the footer's
+ * button carries the words.
  */
 export function UsageRing({
-  week,
+  limit,
   color,
   className,
 }: {
-  week: UsageLimit | null | undefined
+  limit: UsageLimit | null | undefined
   color: string
   className?: string
 }) {
   const c = BOX / 2
-  const pct = week ? percent(week.usedPercent) : 0
-  const tone = level(week)
+  const pct = limit ? percent(limit.usedPercent) : 0
+  const tone = level(limit)
   const length = 2 * Math.PI * R
   const arc = ARC[color] ?? 'stroke-account-gray'
   return (
@@ -49,7 +50,7 @@ export function UsageRing({
       width={BOX}
       height={BOX}
       viewBox={`0 0 ${BOX} ${BOX}`}
-      data-usage-ring={week ? pct : 'none'}
+      data-usage-ring={limit ? pct : 'none'}
       data-usage-level={tone}
       className={cn('shrink-0', className)}
     >

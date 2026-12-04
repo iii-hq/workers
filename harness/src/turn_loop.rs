@@ -482,6 +482,8 @@ impl SkillCorrectionStore for SessionClient {
             &update.content,
             None,
             None,
+            false,
+            None,
             Some(&json!({ "skill_update": true })),
         )
         .await
@@ -702,6 +704,8 @@ async fn generate_step(
                 message,
                 ok: true,
                 error: None,
+                streamed: false,
+                retried_usage: None,
             },
             durable_abort: false,
             guard: _guard,
@@ -855,7 +859,8 @@ async fn generate_step(
                 Some(&origin(&record.turn_id)),
             )
             .await;
-        let text = json!(notice);
+        // A reply kept from the last step is the answer the turn reached.
+        let text = json!(record.kept_reply.take().unwrap_or(notice));
         // Readable from the lean `harness::status`: `completed` with no error
         // and an unmet goal looked exactly like success to a live
         // orchestrator polling its children (MOT-4718).
@@ -945,13 +950,15 @@ async fn generate_step(
     // replayed there on every later step (crate::window).
     let current_generation = functions.generation;
     // The runtime context (session id, working directory, response language,
-    // dispatch policy, seeded contracts) is frozen into the system prompt at
-    // the session's first step; a later change reaches the model as a notice.
+    // composer args, dispatch policy, seeded contracts) is frozen into the
+    // system prompt at the session's first step; a later change reaches the
+    // model as a notice.
     let current_aid = runtime_context_aid(
         &record.session_id,
         record.options.filesystem_root(),
         deps.filesystem_boundary("shell::exec").await,
         record.options.response_language.as_ref(),
+        record.options.composer_args.as_deref(),
         record.options.functions.as_ref(),
         cfg.co_author.then_some(record.options.model.as_str()),
         record.options.seeded_contracts.as_deref(),
@@ -1473,6 +1480,12 @@ async fn generate_step(
     {
         crate::budget::ReserveOutcome::Unlimited => None,
         crate::budget::ReserveOutcome::Reserved(reservation) => Some(reservation),
+        crate::budget::ReserveOutcome::Cancelled => {
+            record.abort = true;
+            return finalize_cancelled(deps, &session, &mut record, "cancelled")
+                .await
+                .map(PreparedStep::Finished);
+        }
         crate::budget::ReserveOutcome::Rejected(rejection) => {
             let failure = match &rejection {
                 crate::budget::BudgetRejection::Exceeded(_) => BUDGET_EXCEEDED_FAILURE,
@@ -1506,7 +1519,12 @@ async fn generate_step(
     // deltas into it, then write the final message.
     let assistant_id = ids::assistant_entry_id(&record.turn_id, payload.step);
     let provider = record.options.provider.clone().unwrap_or_default();
-    let empty = empty_assistant(&provider, &record.options.model);
+    // Marked streaming until the final write records the real stop reason,
+    // so a reader never takes the placeholder `end` for a finished reply.
+    let empty = AssistantMessage {
+        streaming: true,
+        ..empty_assistant(&provider, &record.options.model)
+    };
     // A redelivered step regenerating over a reply that was already billed
     // keeps that generation's usage first, so metrics still see the spend.
     let superseded = superseded_generation(&entries, &record.turn_id, payload.step);
@@ -1533,6 +1551,10 @@ async fn generate_step(
                     &assistant_id,
                     &[],
                     Some(&crate::types::event::Usage::default()),
+                    None,
+                    // The idempotent append below keeps this entry, so the
+                    // clear reopens its stream.
+                    true,
                     None,
                     Some(&assistant_origin),
                 )
@@ -1714,13 +1736,13 @@ async fn generate_step(
             // usage. Charge the full reservation so transport failures cannot
             // bypass a hard budget.
             if let Some(reservation) = budget_reservation.as_ref() {
-                crate::budget::reconcile(deps, reservation, None).await?;
+                crate::budget::reconcile(deps, reservation, None, None).await?;
             }
             return Err(error);
         }
     };
     if let Some(reservation) = budget_reservation.as_ref() {
-        crate::budget::reconcile(deps, reservation, outcome.message.usage.as_ref()).await?;
+        crate::budget::settle_send(deps, reservation, &outcome).await?;
     }
     // The account ledger (D133): `claude-code` usage carries no cost.
     crate::accounts::record_usage(deps, &record, &outcome.message).await;
@@ -1860,7 +1882,9 @@ async fn generate_step(
             &assistant_id,
             &outcome.message.content,
             outcome.message.usage.as_ref(),
-            None,
+            Some(outcome.message.stop_reason),
+            false,
+            Some(AgentMessage::now_ms()),
             Some(&assistant_origin),
         )
         .await?;
@@ -2047,7 +2071,7 @@ async fn finish_step(
             record.turn_count,
             record.options.max_turns,
         ) {
-            let attempt = record.transient_resumes + 1;
+            let (attempt, entry) = spend_transient_resume(&mut record);
             let has_partial = outcome.message.has_content();
             let action = if has_partial {
                 "Resuming from partial output"
@@ -2077,7 +2101,7 @@ async fn finish_step(
                         "partial_result_available": record.result.is_some(),
                         "timestamp": AgentMessage::now_ms(),
                     }),
-                    &ids::transient_recovery_entry_id(&record.turn_id, attempt, "recovering"),
+                    &ids::transient_recovery_entry_id(&record.turn_id, entry, "recovering"),
                     Some(&origin(&record.turn_id)),
                 )
                 .await;
@@ -2087,13 +2111,21 @@ async fn finish_step(
                     &session,
                     &record.session_id,
                     &record.turn_id,
-                    attempt,
+                    entry,
                     &reason,
                 )
                 .await?;
             }
-            record.transient_resumes = attempt;
-            return advance(deps, &mut record).await;
+            // An overloaded provider asked again at once fails again: back off.
+            let delay = transient_resume_delay(attempt);
+            persist_next_step(deps, &mut record).await?;
+            crate::session_status::write_phase(
+                deps,
+                &record,
+                &format!("retrying in {} s", delay.as_secs()),
+            )
+            .await;
+            return Ok(enqueue_step_after(deps, &record, delay));
         }
         return Box::pin(finalize_failed(
             deps,
@@ -2105,8 +2137,7 @@ async fn finish_step(
         .await;
     }
 
-    if record.transient_resumes > 0 {
-        let attempt = record.transient_resumes;
+    if let Some((attempt, entry)) = end_transient_streak(&mut record) {
         let _ = session
             .append_custom(
                 &record.session_id,
@@ -2123,7 +2154,7 @@ async fn finish_step(
                     "partial_result_available": record.result.is_some(),
                     "timestamp": AgentMessage::now_ms(),
                 }),
-                &ids::transient_recovery_entry_id(&record.turn_id, attempt, "recovered"),
+                &ids::transient_recovery_entry_id(&record.turn_id, entry, "recovered"),
                 Some(&origin(&record.turn_id)),
             )
             .await;
@@ -2147,19 +2178,39 @@ async fn finish_step(
         .filter(|c| c.kind == CallKind::Call)
         .collect();
     let submit_call = planned.iter().find(|c| c.kind == CallKind::SubmitResult);
-    // A description beside reply text never ends the turn: the text
-    // can announce more work; it stays the answer if the next step writes none.
-    let keeps_reply = crate::description::describes_beside_reply(
-        dispatch_calls.iter().map(|call| call.function_id.as_str()),
-        crate::description::has_reply_text(&outcome.message.content),
+    // Reply text beside descriptions that all say no work remains is the
+    // final reply: the turn ends on it with no extra model step, so the
+    // answer is never asked for twice. Anything else goes on as a call step.
+    // A kept reply never ends the turn by itself: its step said work remains,
+    // so it may only announce the work.
+    let has_reply_text = crate::description::has_reply_text(&outcome.message.content);
+    let ends_on_reply = crate::description::ends_on_reply(
+        dispatch_calls
+            .iter()
+            .map(|call| (call.function_id.as_str(), &call.arguments)),
+        has_reply_text,
         submit_call.is_some(),
-    );
-    if keeps_reply {
-        record.kept_reply = Some(ContentBlock::join_text(&outcome.message.content));
-    } else if crate::description::did_other_work(
-        dispatch_calls.iter().map(|call| call.function_id.as_str()),
-    ) {
-        record.kept_reply = None;
+    )
+        // Under submit_result the result comes from that call: reply text
+        // beside a description goes on like any call step.
+        && !matches!(
+            strategy,
+            crate::contract::OutputStrategy::SubmitResultJson { .. }
+        );
+    let only_descriptions = dispatch_calls
+        .iter()
+        .all(|call| call.function_id == crate::description::SET_DESCRIPTION_ID);
+    // A description-only step with no text leaves the kept reply as it is.
+    if !dispatch_calls.is_empty() && (has_reply_text || !only_descriptions) {
+        // A reply beside descriptions that goes on stays the turn's answer
+        // if the next step ends with no text.
+        let describes_beside_reply = !ends_on_reply
+            && matches!(strategy, crate::contract::OutputStrategy::Text)
+            && submit_call.is_none()
+            && has_reply_text
+            && only_descriptions;
+        record.kept_reply =
+            describes_beside_reply.then(|| ContentBlock::join_text(&outcome.message.content));
     }
 
     if !dispatch_calls.is_empty() {
@@ -2419,9 +2470,6 @@ async fn finish_step(
                     call_args,
                 ))
                 .await;
-                if keeps_reply {
-                    data = crate::description::with_go_on(data);
-                }
                 let mut annotations = serde_json::Map::new();
                 crate::reconcile::settle_result(
                     deps,
@@ -2888,8 +2936,13 @@ async fn finish_step(
             ))
             .await;
         }
-        // At the step cap the next step would end on the max_turns notice: end on the kept reply.
-        if keeps_reply && record.turn_count >= record.options.max_turns {
+        // Like a text-only step: a waiting user message goes to the model, and
+        // the step cap does not apply. A failed write's error stays in its
+        // result for the next turn: re-asking would only draw a second answer.
+        if ends_on_reply
+            && !(has_user_after_watermark(&session, &record).await?
+                || has_queued(deps, &record).await?)
+        {
             return Box::pin(finalize_with_contract(
                 deps,
                 &session,
@@ -2904,6 +2957,8 @@ async fn finish_step(
 
     // No function calls: steering check, then finalise per the contract.
     if has_user_after_watermark(&session, &record).await? || has_queued(deps, &record).await? {
+        // The next step answers the new message, not the kept reply.
+        record.kept_reply = None;
         return advance(deps, &mut record).await;
     }
 
@@ -3263,6 +3318,7 @@ async fn finalize_with_contract(
     message: &AssistantMessage,
 ) -> Result<TurnStepResult, HarnessError> {
     let mut text = ContentBlock::join_text(&message.content);
+    // `take` clears the kept reply even when this step has text.
     if let Some(kept) = record.kept_reply.take()
         && text.trim().is_empty()
     {
@@ -3363,19 +3419,14 @@ pub(crate) async fn advance(
     deps: &Deps,
     record: &mut TurnRecord,
 ) -> Result<TurnStepResult, HarnessError> {
-    let cfg = deps.cfg().await;
-    let next = record.step + 1;
-    record.step = next;
-    record.status = TurnStatus::Running;
-    record.updated_at = AgentMessage::now_ms();
-    crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
+    persist_next_step(deps, record).await?;
     // Stays up through the enqueue retries and the queue wait.
     crate::session_status::write_phase(deps, record, "queueing next step").await;
     enqueue_step(
         &deps.iii,
         &record.session_id,
         &record.turn_id,
-        next,
+        record.step,
         record.message_preview.as_deref(),
         record.depth,
     )
@@ -3383,9 +3434,17 @@ pub(crate) async fn advance(
     Ok(TurnStepResult {
         session_id: record.session_id.clone(),
         status: TurnStatus::Running,
-        next_step: Some(next),
+        next_step: Some(record.step),
         skipped: false,
     })
+}
+
+async fn persist_next_step(deps: &Deps, record: &mut TurnRecord) -> Result<(), HarnessError> {
+    let cfg = deps.cfg().await;
+    record.step += 1;
+    record.status = TurnStatus::Running;
+    record.updated_at = AgentMessage::now_ms();
+    crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await
 }
 
 /// A completing turn is terminal unless its session still owns an armed wake
@@ -3694,6 +3753,20 @@ fn failure_presentation(public_message: &str, failure: FailureInfo<'_>) -> Failu
             "The provider rejected this request.",
             &["Review the selected model and provider settings, then try again."],
         ),
+        // Another provider's plan (Antigravity's, say) has no accounts to move to.
+        crate::accounts::USAGE_LIMIT_CODE
+            if failure
+                .provider
+                .is_some_and(|provider| provider != crate::accounts::PROVIDER) =>
+        {
+            (
+                "The provider's plan reached its usage limit.",
+                &[
+                    "Wait until the limit resets, then retry the turn.",
+                    "Or choose a model from another provider.",
+                ],
+            )
+        }
         crate::accounts::USAGE_LIMIT_CODE => (
             "This Claude Code account reached its usage limit.",
             &[
@@ -4051,7 +4124,7 @@ async fn retry_account_resolution(
     detail: &str,
 ) -> Result<TurnStepResult, HarnessError> {
     let cfg = deps.cfg().await;
-    let attempt = record.transient_resumes + 1;
+    let (attempt, entry) = spend_transient_resume(record);
     tracing::warn!(
         session_id = %record.session_id,
         turn_id = %record.turn_id,
@@ -4079,11 +4152,10 @@ async fn retry_account_resolution(
                 "partial_result_available": false,
                 "timestamp": AgentMessage::now_ms(),
             }),
-            &ids::transient_recovery_entry_id(&record.turn_id, attempt, "recovering"),
+            &ids::transient_recovery_entry_id(&record.turn_id, entry, "recovering"),
             Some(&origin(&record.turn_id)),
         )
         .await;
-    record.transient_resumes = attempt;
     record.updated_at = AgentMessage::now_ms();
     crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
     tokio::time::sleep(std::time::Duration::from_millis(
@@ -4115,6 +4187,91 @@ fn transient_resume_allowed(
     max_turns: u32,
 ) -> bool {
     retryable && resumes < max_resumes && turn_count < max_turns
+}
+
+/// Spend one transient resume. Returns its attempt in the current streak (the
+/// "(n/max)" users read) and its turn-wide number, which keys its transcript
+/// entries: attempts restart after a success, entry ids must not.
+pub(crate) fn spend_transient_resume(record: &mut TurnRecord) -> (u32, u32) {
+    // A record from before the turn-wide count has spent at least its streak.
+    let spent = record.transient_resumes_total.max(record.transient_resumes);
+    record.transient_resumes += 1;
+    record.transient_resumes_total = spent + 1;
+    (record.transient_resumes, record.transient_resumes_total)
+}
+
+/// A generation succeeded: end the streak, so a later failure gets the whole
+/// budget again. Returns the streak's last attempt and entry number, if any.
+fn end_transient_streak(record: &mut TurnRecord) -> Option<(u32, u32)> {
+    let attempt = std::mem::take(&mut record.transient_resumes);
+    // A record from before the turn-wide count keeps what its streak spent.
+    record.transient_resumes_total = record.transient_resumes_total.max(attempt);
+    (attempt > 0).then_some((attempt, record.transient_resumes_total))
+}
+
+/// The pause before a streak's `attempt`th resume calls the provider again:
+/// 2 s, 8 s, then 30 s. An overload outlasts an immediate retry, and the cap
+/// keeps a stalled turn responsive and far inside the orphan re-drive window.
+fn transient_resume_delay(attempt: u32) -> std::time::Duration {
+    const FIRST_MS: u64 = 2_000;
+    const MAX_MS: u64 = 30_000;
+    let factor = 4u64.saturating_pow(attempt.saturating_sub(1));
+    std::time::Duration::from_millis(FIRST_MS.saturating_mul(factor).min(MAX_MS))
+}
+
+/// Enqueue `record`'s persisted step after `delay` from a detached task, so the
+/// wait holds no turn-queue slot, session lock or in-flight mark. A stop during
+/// the wait finds the session idle and re-drives the step itself, which ends the
+/// turn cancelled; this enqueue then arrives stale and is dropped. A crash
+/// during the wait leaves a `Running` record for the orphan re-drive.
+fn enqueue_step_after(
+    deps: &Deps,
+    record: &TurnRecord,
+    delay: std::time::Duration,
+) -> TurnStepResult {
+    use iii_helpers::observability::opentelemetry::trace::FutureExt as _;
+    let deps = deps.clone();
+    let (session_id, turn_id, step, preview, depth) = (
+        record.session_id.clone(),
+        record.turn_id.clone(),
+        record.step,
+        record.message_preview.clone(),
+        record.depth,
+    );
+    let wait = async move {
+        pause_unless_stopped(&deps.cancels, &turn_id, delay).await;
+        // A failed enqueue is already followed up (`suspect_unenqueued`).
+        if let Err(error) = enqueue_step(
+            &deps.iii,
+            &session_id,
+            &turn_id,
+            step,
+            preview.as_deref(),
+            depth,
+        )
+        .await
+        {
+            tracing::warn!(%session_id, %turn_id, %error, "could not enqueue the resumed step");
+        }
+    };
+    tokio::spawn(wait.with_context(Context::current()));
+    TurnStepResult {
+        session_id: record.session_id.clone(),
+        status: TurnStatus::Running,
+        next_step: Some(record.step),
+        skipped: false,
+    }
+}
+
+/// Sleep `delay` unless the turn is stopped first. The cancel signal is
+/// level-triggered, so a stop fired before the wait cuts it too.
+async fn pause_unless_stopped(
+    cancels: &crate::locks::TurnCancels,
+    turn_id: &str,
+    delay: std::time::Duration,
+) {
+    let mut stop = cancels.watch(turn_id);
+    let _ = tokio::time::timeout(delay, stop.wait_for(|fired| *fired)).await;
 }
 
 pub(crate) async fn finalize_cancelled(
@@ -5146,16 +5303,20 @@ fn with_runtime_context(
 /// The response-language line names the session's pinned language, once one
 /// is (`crate::language`), right after the working directory, whose path must
 /// never be read as a hint of it. Under `configured_roots` the working
-/// directory only anchors relative paths, and its line says so. `co_author`
+/// directory only anchors relative paths, and its line says so. The composer
+/// args line (`crate::composer_args`) follows the language, only when the
+/// turn's agent profile has an entry. `co_author`
 /// names the turn's model for the commit trailer line (`co_author` config,
 /// MOT-5364); a model switch reaches the model as the usual notice. A spawned
 /// child's seeded `<preloaded_functions>` block closes it: after the cache
 /// seam, so it never forks the stable prefix sessions share.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn runtime_context_aid(
     session_id: &str,
     filesystem_root: Option<&str>,
     boundary: crate::filesystem_scope::FilesystemBoundary,
     response_language: Option<&ResponseLanguage>,
+    composer_args: Option<&str>,
     functions: Option<&FunctionPolicy>,
     co_author: Option<&str>,
     seeded_contracts: Option<&str>,
@@ -5172,6 +5333,9 @@ pub(crate) fn runtime_context_aid(
     }
     if let Some(language) = response_language {
         lines.push(crate::language::runtime_line(language));
+    }
+    if let Some(args) = composer_args {
+        lines.push(crate::composer_args::runtime_line(args));
     }
     if let Some(aid) = policy_aid(functions) {
         lines.push(aid);
@@ -5230,13 +5394,23 @@ fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
     } else {
         format!(" Deny-listed on top: {}.", p.deny.join(", "))
     };
+    // The built-in prompt says to observe future work and not to poll; it stays
+    // byte-identical across policies (shared cache prefix), so a turn that cannot
+    // observe gets the correction here instead.
+    let observe = if CompiledPolicy::from(Some(p)).allows("harness::observe") {
+        ""
+    } else {
+        " harness::observe is not available in this turn, so the guidance to observe future \
+         work and not to poll does not apply: if an outcome depends on future events, wait for \
+         it inside your allowed calls before you end the turn."
+    };
     Some(format!(
         "Your dispatch policy allows ONLY these functions: {shown}{ellipsis}.{deny} This \
          narrowed-policy instruction OVERRIDES the general discovery requirement for this turn: \
          call the listed target ids directly when the task already supplies their arguments. \
          Anything else — including discovery (engine::functions::list / ::info) unless listed \
          above — is denied. Do not probe: if the task genuinely needs an unlisted function or an \
-         unknown contract, report that blocker and finish."
+         unknown contract, report that blocker and finish.{observe}"
     ))
 }
 
@@ -5858,6 +6032,8 @@ impl StreamSink for SessionStreamSink {
                 &self.entry_id,
                 &message.content,
                 message.usage.as_ref(),
+                None,
+                true,
                 None,
                 Some(&origin),
             )
@@ -6852,6 +7028,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
         let lines: Vec<&str> = named.lines().collect();
         assert_eq!(lines[1], "Your working directory is /home/sergio/app.");
@@ -6866,6 +7043,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
         assert!(
             !unknown.contains("Response language"),
@@ -6873,6 +7051,60 @@ mod tests {
         );
         let notice = super::runtime_change_notice(&unknown, &named, None).expect("pinned later");
         assert!(notice.contains("Response language: English"));
+    }
+
+    /// Prevents: composer run settings missing from the model's session
+    /// context, sitting anywhere but right after the response language, or
+    /// changing an aid that has none (byte-identical prompts).
+    #[test]
+    fn runtime_context_names_composer_args_after_the_response_language() {
+        let english = super::ResponseLanguage {
+            code: "eng".into(),
+            name: "English".into(),
+        };
+        let aid = |args: Option<&str>| {
+            super::runtime_context_aid(
+                "s_1",
+                Some("/w"),
+                crate::filesystem_scope::FilesystemBoundary::Workspace,
+                Some(&english),
+                args,
+                None,
+                None,
+                None,
+            )
+        };
+        let plain = aid(None);
+        assert!(!plain.contains("Composer args"));
+        let picked = aid(Some("approve=on finish=pr"));
+        let lines: Vec<&str> = picked.lines().collect();
+        assert!(lines[2].starts_with("Response language: English"));
+        assert_eq!(
+            lines[3],
+            crate::composer_args::runtime_line("approve=on finish=pr")
+        );
+        assert!(
+            lines[4].starts_with("Function dispatch"),
+            "before the policy aid"
+        );
+        assert_eq!(
+            aid(Some("none")).lines().nth(3),
+            Some("Composer args: none (the person cleared their composer settings).")
+        );
+
+        // A pick changed after the first step: told once, as the whole aid.
+        let notice = super::runtime_change_notice(&plain, &picked, None).expect("changed");
+        assert!(notice.ends_with(&picked));
+        assert_eq!(
+            super::runtime_change_notice(&plain, &picked, Some(&notice)),
+            None
+        );
+        let cleared = aid(Some("none"));
+        let again = super::runtime_change_notice(&plain, &cleared, Some(&notice)).expect("cleared");
+        assert!(again.contains("Composer args: none"));
+        // An entry removed outright (not `{}`): the notice merely lacks the line.
+        let removed = super::runtime_change_notice(&plain, &plain, Some(&notice)).expect("removed");
+        assert!(!removed.contains("Composer args"));
     }
 
     #[test]
@@ -6912,6 +7144,7 @@ mod tests {
                 "s_1",
                 None,
                 crate::filesystem_scope::FilesystemBoundary::Workspace,
+                None,
                 None,
                 None,
                 None,
@@ -6990,7 +7223,7 @@ mod tests {
     fn working_directory_line_says_when_it_is_not_a_boundary() {
         use crate::filesystem_scope::FilesystemBoundary::*;
         let aid = |boundary| {
-            super::runtime_context_aid("s_1", Some("/w"), boundary, None, None, None, None)
+            super::runtime_context_aid("s_1", Some("/w"), boundary, None, None, None, None, None)
         };
         assert!(aid(Workspace).contains("Your working directory is /w.\n"));
         assert!(aid(ConfiguredRoots).contains(
@@ -7008,6 +7241,7 @@ mod tests {
                 "s_1",
                 None,
                 crate::filesystem_scope::FilesystemBoundary::Workspace,
+                None,
                 None,
                 None,
                 co_author,
@@ -7030,6 +7264,7 @@ mod tests {
                 "s_1",
                 None,
                 crate::filesystem_scope::FilesystemBoundary::Workspace,
+                None,
                 None,
                 None,
                 None,
@@ -7214,6 +7449,27 @@ mod tests {
         assert_eq!(super::failure_class(failure), "llm.rate_limited");
         assert_eq!(
             super::failure_presentation("Limited.", failure).summary,
+            "This Claude Code account reached its usage limit."
+        );
+        // Another provider's limit keeps the code and offers no account.
+        let other = super::llm_failure_info(Some(&error), None, Some("antigravity"), None);
+        assert_eq!(other.code, "llm.usage_limit");
+        let presentation = super::failure_presentation("Limited.", other);
+        assert_eq!(
+            presentation.summary,
+            "The provider's plan reached its usage limit."
+        );
+        assert!(
+            presentation
+                .next_actions
+                .iter()
+                .all(|action| !action.contains("account")),
+            "{:?}",
+            presentation.next_actions
+        );
+        let claude = super::llm_failure_info(Some(&error), None, Some("claude-code"), None);
+        assert_eq!(
+            super::failure_presentation("Limited.", claude).summary,
             "This Claude Code account reached its usage limit."
         );
 
@@ -7750,6 +8006,32 @@ mod tests {
         assert!(aid.contains("Deny-listed on top: state::delete"));
         assert!(aid.contains("engine::functions::list"));
         assert!(aid.contains("OVERRIDES the general discovery requirement"));
+        // A narrowed turn that cannot observe is told the no-poll guidance is void.
+        let observe_note = "harness::observe is not available in this turn, so the guidance to \
+                            observe future work and not to poll does not apply: if an outcome \
+                            depends on future events, wait for it inside your allowed calls \
+                            before you end the turn.";
+        assert!(aid.ends_with(&format!(" {observe_note}")));
+        // An allow glob covering harness::observe drops the note; a deny entry wins.
+        let observes = FunctionPolicy {
+            allow: vec!["state::get".into(), "harness::*".into()],
+            ..Default::default()
+        };
+        assert!(
+            !super::policy_aid(Some(&observes))
+                .unwrap()
+                .contains(observe_note)
+        );
+        let denied = FunctionPolicy {
+            allow: vec!["harness::*".into()],
+            deny: vec!["harness::observe".into()],
+            ..Default::default()
+        };
+        assert!(
+            super::policy_aid(Some(&denied))
+                .unwrap()
+                .contains(observe_note)
+        );
         // Long allow-lists are capped, not dumped.
         let long = FunctionPolicy {
             allow: (0..40).map(|i| format!("w{i:02}::fn")).collect(),
@@ -7761,6 +8043,60 @@ mod tests {
         assert!(aid.contains("…"));
     }
 
+    /// Prevents: a turn whose policy denies harness::observe following the
+    /// built-in "observe, do not poll" guidance into a dead end, or the fix
+    /// forking the built-in prompt prefix sessions share.
+    #[test]
+    fn observe_note_rides_the_runtime_aid_only_when_observe_is_denied() {
+        use crate::types::turn::FunctionPolicy;
+        let note = "harness::observe is not available in this turn";
+        let aid = |functions: Option<&FunctionPolicy>| {
+            super::runtime_context_aid(
+                "s_1",
+                None,
+                crate::filesystem_scope::FilesystemBoundary::Workspace,
+                None,
+                None,
+                functions,
+                None,
+                None,
+            )
+        };
+        let denies = FunctionPolicy {
+            allow: vec!["state::get".into()],
+            ..Default::default()
+        };
+        let allows = FunctionPolicy {
+            allow: vec!["state::get".into(), "harness::observe".into()],
+            ..Default::default()
+        };
+        let full = FunctionPolicy {
+            allow: vec!["*".into()],
+            ..Default::default()
+        };
+        assert!(aid(Some(&denies)).contains(note));
+        assert!(!aid(Some(&allows)).contains(note));
+        assert!(!aid(Some(&full)).contains(note));
+
+        let record: crate::types::turn::TurnRecord = serde_json::from_value(serde_json::json!({
+            "turn_id": "t_1", "session_id": "s_1", "status": "running",
+            "step": 0, "turn_count": 0, "depth": 1,
+            "options": { "model": "m", "max_turns": 16 },
+            "created_at": 1, "updated_at": 1
+        }))
+        .unwrap();
+        let builtin = crate::prompt::DEFAULT.to_string();
+        let (denied_stable, denied_full) =
+            super::with_runtime_context(Some(builtin.clone()), &record, &[], &aid(Some(&denies)));
+        let (full_stable, _) =
+            super::with_runtime_context(Some(builtin.clone()), &record, &[], &aid(Some(&full)));
+        assert_eq!(denied_stable, full_stable);
+        assert_eq!(denied_stable, builtin.trim_end_matches('\n'));
+        let denied_full = denied_full.unwrap();
+        let (_, rest) = super::split_prompt_sections(&denied_full, &denied_stable).unwrap();
+        assert!(rest.contains(note));
+    }
+
     #[test]
     fn transient_resume_requires_a_retryable_failure_and_remaining_budgets() {
         assert!(transient_resume_allowed(true, 0, 1, 1, 16));
@@ -7768,6 +8104,126 @@ mod tests {
         assert!(!transient_resume_allowed(true, 0, 0, 1, 16));
         assert!(!transient_resume_allowed(true, 1, 1, 1, 16));
         assert!(!transient_resume_allowed(true, 0, 1, 16, 16));
+    }
+
+    /// Runs `failures` retryable generation failures in a row, then one
+    /// success unless the turn failed: whether each failure was resumed, and
+    /// the entry numbers spent.
+    fn streak(record: &mut crate::types::turn::TurnRecord, failures: u32) -> (bool, Vec<u32>) {
+        let mut entries = Vec::new();
+        for _ in 0..failures {
+            if !transient_resume_allowed(
+                true,
+                record.transient_resumes,
+                record.options.max_transient_resumes,
+                record.turn_count,
+                record.options.max_turns,
+            ) {
+                return (false, entries);
+            }
+            entries.push(super::spend_transient_resume(record).1);
+        }
+        let recovered = super::end_transient_streak(record);
+        assert_eq!(recovered.map(|(_, entry)| entry), entries.last().copied());
+        (true, entries)
+    }
+
+    #[test]
+    fn a_successful_generation_gives_a_later_failure_a_fresh_budget() {
+        let mut record = crate::types::turn::tests::record();
+        record.options.max_transient_resumes = 3;
+        assert_eq!(streak(&mut record, 3), (true, vec![1, 2, 3]));
+        assert_eq!(record.transient_resumes, 0);
+        // The fourth failure of the turn is the first of a new streak.
+        assert_eq!(streak(&mut record, 1), (true, vec![4]));
+        assert_eq!(super::spend_transient_resume(&mut record), (1, 5));
+    }
+
+    #[test]
+    fn consecutive_failures_past_the_budget_fail_the_turn() {
+        let mut record = crate::types::turn::tests::record();
+        record.options.max_transient_resumes = 3;
+        assert_eq!(streak(&mut record, 4), (false, vec![1, 2, 3]));
+        assert_eq!(
+            record.transient_resumes, 3,
+            "the failure reports the streak"
+        );
+    }
+
+    #[test]
+    fn recovery_entry_ids_never_repeat_within_a_turn() {
+        let mut record = crate::types::turn::tests::record();
+        record.options.max_transient_resumes = 3;
+        let mut ids = std::collections::HashSet::new();
+        for failures in [3, 1, 2, 3] {
+            let (_, entries) = streak(&mut record, failures);
+            for entry in entries {
+                for id in [
+                    crate::ids::transient_recovery_entry_id(&record.turn_id, entry, "recovering"),
+                    crate::ids::transient_resume_nudge_entry_id(&record.turn_id, entry),
+                ] {
+                    assert!(ids.insert(id.clone()), "{id} repeated");
+                }
+            }
+        }
+        assert_eq!(record.transient_resumes_total, 9);
+
+        // A record stored mid-streak before the turn-wide count existed.
+        let mut old = crate::types::turn::tests::record();
+        old.transient_resumes = 2;
+        let mut stored = serde_json::to_value(&old).unwrap();
+        stored
+            .as_object_mut()
+            .unwrap()
+            .remove("transient_resumes_total");
+        let mut old: crate::types::turn::TurnRecord = serde_json::from_value(stored).unwrap();
+        assert_eq!(old.transient_resumes_total, 0);
+        assert_eq!(super::spend_transient_resume(&mut old), (3, 3));
+        assert_eq!(super::end_transient_streak(&mut old), Some((3, 3)));
+        assert_eq!(super::spend_transient_resume(&mut old), (1, 4));
+
+        // One stored after it already recovered: the streak was never reset.
+        let mut stored = serde_json::to_value(&old).unwrap();
+        let fields = stored.as_object_mut().unwrap();
+        fields.insert("transient_resumes".into(), serde_json::json!(2));
+        fields.remove("transient_resumes_total");
+        let mut old: crate::types::turn::TurnRecord = serde_json::from_value(stored).unwrap();
+        assert_eq!(super::end_transient_streak(&mut old), Some((2, 2)));
+        assert_eq!(super::spend_transient_resume(&mut old), (1, 3));
+    }
+
+    #[test]
+    fn transient_resumes_back_off_up_to_thirty_seconds() {
+        let secs = (1..=5)
+            .map(|attempt| super::transient_resume_delay(attempt).as_secs())
+            .collect::<Vec<_>>();
+        assert_eq!(secs, [2, 8, 30, 30, 30]);
+        assert_eq!(super::transient_resume_delay(u32::MAX).as_secs(), 30);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_cuts_the_back_off_wait() {
+        let cancels = crate::locks::TurnCancels::new();
+        let delay = std::time::Duration::from_secs(30);
+        let start = tokio::time::Instant::now();
+        super::pause_unless_stopped(&cancels, "t_other", std::time::Duration::from_secs(2)).await;
+        assert_eq!(start.elapsed().as_secs(), 2, "an unstopped wait runs out");
+
+        // Fired before the wait (level-triggered) and during it.
+        cancels.fire("t_before");
+        let start = tokio::time::Instant::now();
+        super::pause_unless_stopped(&cancels, "t_before", delay).await;
+        assert!(start.elapsed() < delay);
+
+        let start = tokio::time::Instant::now();
+        let stopper = cancels.clone();
+        let stop = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            stopper.fire("t_during");
+        });
+        super::pause_unless_stopped(&cancels, "t_during", delay).await;
+        assert_eq!(start.elapsed().as_secs(), 1);
+        stop.await.unwrap();
     }
 
     #[test]

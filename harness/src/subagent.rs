@@ -151,7 +151,12 @@ pub fn spawned_result(child: &ChildIds) -> ResultData {
     } else {
         ""
     };
-    let text = format!("{ids}{reuse_note}");
+    let text = format!(
+        "{ids}{reuse_note}\nTo wait for its result: arm a wake on the destination its task \
+         writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
+         arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` gives \
+         child health; its transcript is partial while status is running."
+    );
     ResultData {
         content: vec![ContentBlock::text(text)],
         is_error: false,
@@ -385,11 +390,14 @@ fn child_agent_id<'a>(
 /// spawn, while the tree does most of the work. `SpawnOptions` carries no
 /// provider options of its own, so the parent's are the only ones a child can
 /// have. An explicit child effort removes inherited native reasoning overrides
-/// while keeping unrelated provider options. A profile's own effort is applied
-/// after this, and still wins.
+/// while keeping unrelated provider options. An explicit spawn level beats the
+/// child's profile; otherwise the profile's effort beats the inherited parent
+/// effort.
 fn child_reasoning(
     requested: Option<ThinkingLevel>,
     parent_record: Option<&TurnRecord>,
+    agent: Option<&crate::agents::ResolvedAgent>,
+    provider: Option<&str>,
 ) -> (Option<ThinkingLevel>, Option<BTreeMap<String, Value>>) {
     let mut provider_options = parent_record.and_then(|p| p.options.provider_options.clone());
     if let (Some(_), Some(options)) = (requested, provider_options.as_mut()) {
@@ -400,10 +408,12 @@ fn child_reasoning(
             options.remove("reasoning_effort");
         }
     }
-    (
-        requested.or_else(|| parent_record.and_then(|p| p.options.thinking_level)),
-        provider_options,
-    )
+    let mut thinking_level =
+        requested.or_else(|| parent_record.and_then(|p| p.options.thinking_level));
+    if let Some(agent) = agent.filter(|_| requested.is_none()) {
+        agent.apply_reasoning(provider, &mut thinking_level, &mut provider_options);
+    }
+    (thinking_level, provider_options)
 }
 
 /// Seed a child session + turn and enqueue its first step. When
@@ -450,7 +460,7 @@ async fn seed_child(
         .unwrap_or(false);
 
     let ChildFunctions {
-        policy: functions,
+        policy: mut functions,
         dispatch_only,
     } = child_functions(
         cfg,
@@ -459,12 +469,13 @@ async fn seed_child(
         orchestrator,
     );
 
-    let preload_policy = crate::policy::CompiledPolicy::from(functions.as_ref());
     // Resolve the agent profile (if any) before anything else fallible — an
-    // unknown id must not leave a session behind.
+    // unknown id must not leave a session behind. It clamps `functions` to the
+    // profile's `functions_policy` AFTER the discovery grants were unioned in,
+    // so those survive only where the profile allows them.
     let agent = match agent_id {
         Some(id) => Some(
-            crate::agents::resolve(deps, cfg, id, &preload_policy)
+            crate::agents::resolve(deps, cfg, id, &mut functions)
                 .await
                 .map_err(|error| {
                     if inherited {
@@ -482,6 +493,7 @@ async fn seed_child(
         ),
         None => None,
     };
+    let preload_policy = crate::policy::CompiledPolicy::from(functions.as_ref());
     let display = normalize_display(merged_display(req.display.as_ref(), agent.as_ref()).as_ref())?;
 
     let agent_route = agent
@@ -559,17 +571,12 @@ async fn seed_child(
             .extend(seeded_digests);
     }
     let (entry_id, origin) = (Some(ids::spawn_entry_id()), Some(json!({ "spawn": true })));
-    let (mut thinking_level, mut provider_options) = child_reasoning(
+    let (thinking_level, provider_options) = child_reasoning(
         req.options.as_ref().and_then(|o| o.thinking_level),
         parent_record,
+        agent.as_ref(),
+        provider.as_deref(),
     );
-    if let Some(agent) = agent.as_ref() {
-        agent.apply_reasoning(
-            provider.as_deref(),
-            &mut thinking_level,
-            &mut provider_options,
-        );
-    }
     let explicit_root = req
         .options
         .as_ref()
@@ -623,6 +630,7 @@ async fn seed_child(
         max_cost_usd: parent_record.and_then(|p| p.options.max_cost_usd),
         budget_root_session_id: parent_record
             .and_then(|p| p.options.budget_root_session_id.clone()),
+        budget_ledger: parent_record.and_then(|p| p.options.budget_ledger.clone()),
         thinking_level,
         provider_options,
         output: req
@@ -641,6 +649,9 @@ async fn seed_child(
         // language the root session pinned. A parentless spawn has none to
         // copy; a reused child session keeps its own (`send::seed_new`).
         response_language: parent_record.and_then(|p| p.options.response_language.clone()),
+        // Composer args are the person's picks for their own chat: never
+        // inherited, so a child's runtime context has no Composer line.
+        composer_args: None,
         max_validation_retries: req
             .options
             .as_ref()
@@ -839,6 +850,7 @@ async fn seed_child(
                 &child_session_id,
             ),
             skills_explicit: requested_skills.is_some(),
+            budget_ledger: None,
         },
     )
     .await?;
@@ -1227,6 +1239,7 @@ mod tests {
                 max_total_tokens: None,
                 max_cost_usd: None,
                 budget_root_session_id: None,
+                budget_ledger: None,
                 thinking_level: None,
                 provider_options: None,
                 output: OutputContract::Text,
@@ -1239,6 +1252,7 @@ mod tests {
                 seeded_contracts: None,
                 system_prompt_ref: None,
                 response_language: None,
+                composer_args: None,
             },
             calls: Default::default(),
             parent: None,
@@ -1262,6 +1276,7 @@ mod tests {
             native_names: Default::default(),
             validation_retries: 0,
             transient_resumes: 0,
+            transient_resumes_total: 0,
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,
@@ -1277,6 +1292,7 @@ mod tests {
             name: Some("Linkly".into()),
             icon: None,
             color: None,
+            functions_policy: None,
         });
         record
     }
@@ -1325,7 +1341,7 @@ mod tests {
             json!({ "thinking": "disabled" }),
         )]));
 
-        let (level, options) = child_reasoning(None, Some(&parent));
+        let (level, options) = child_reasoning(None, Some(&parent), None, None);
         assert_eq!(
             level,
             Some(ThinkingLevel::Low),
@@ -1337,17 +1353,17 @@ mod tests {
         );
 
         assert_eq!(
-            child_reasoning(Some(ThinkingLevel::Xhigh), Some(&parent)).0,
+            child_reasoning(Some(ThinkingLevel::Xhigh), Some(&parent), None, None).0,
             Some(ThinkingLevel::Xhigh),
             "an explicit spawn effort wins over the parent's"
         );
         assert_eq!(
-            child_reasoning(None, Some(&parent_record(None))),
+            child_reasoning(None, Some(&parent_record(None)), None, None),
             (None, None),
             "a parent that set nothing passes nothing down"
         );
         assert_eq!(
-            child_reasoning(None, None),
+            child_reasoning(None, None, None, None),
             (None, None),
             "a parentless spawn has nothing to inherit from"
         );
@@ -1366,7 +1382,7 @@ mod tests {
         });
         parent.options.provider_options = Some(serde_json::from_value(inherited.clone()).unwrap());
 
-        let (level, options) = child_reasoning(None, Some(&parent));
+        let (level, options) = child_reasoning(None, Some(&parent), None, None);
         assert_eq!(level, Some(ThinkingLevel::High));
         assert_eq!(serde_json::to_value(options).unwrap(), inherited);
 
@@ -1378,7 +1394,7 @@ mod tests {
             ThinkingLevel::High,
             ThinkingLevel::Xhigh,
         ] {
-            let (level, options) = child_reasoning(Some(requested), Some(&parent));
+            let (level, options) = child_reasoning(Some(requested), Some(&parent), None, None);
             assert_eq!(level, Some(requested));
             assert_eq!(
                 serde_json::to_value(options).unwrap(),
@@ -1396,6 +1412,53 @@ mod tests {
             serde_json::to_value(&parent.options.provider_options).unwrap(),
             inherited,
             "a child's override must not change the parent's options"
+        );
+    }
+
+    #[test]
+    fn an_explicit_spawn_level_beats_the_profile_and_the_profile_beats_the_parent() {
+        let mut parent = parent_record(None);
+        parent.options.thinking_level = Some(ThinkingLevel::High);
+        parent.options.provider_options = Some(BTreeMap::from([(
+            "openai-codex".to_string(),
+            json!({ "reasoning_effort": "ultra" }),
+        )]));
+        let mut profile = resolved_agent("Coder", None);
+        profile.reasoning_effort = Some("high".into());
+        let codex = Some("openai-codex");
+
+        let (level, options) = child_reasoning(
+            Some(ThinkingLevel::Low),
+            Some(&parent),
+            Some(&profile),
+            codex,
+        );
+        assert_eq!(level, Some(ThinkingLevel::Low), "the spawn's level wins");
+        assert_eq!(
+            options.unwrap()["openai-codex"],
+            json!({}),
+            "neither the parent's nor the profile's native effort rides along"
+        );
+
+        parent.options.thinking_level = Some(ThinkingLevel::Low);
+        parent.options.provider_options = None;
+        let (level, options) = child_reasoning(None, Some(&parent), Some(&profile), codex);
+        assert_eq!(
+            level,
+            Some(ThinkingLevel::High),
+            "the profile beats the parent"
+        );
+        assert_eq!(
+            options.unwrap()["openai-codex"],
+            json!({ "reasoning_effort": "high" })
+        );
+
+        profile.reasoning_effort = Some("ultra".into());
+        let (level, options) = child_reasoning(None, Some(&parent), Some(&profile), codex);
+        assert_eq!(level, None, "a native-only effort has no harness level");
+        assert_eq!(
+            options.unwrap()["openai-codex"],
+            json!({ "reasoning_effort": "ultra" })
         );
     }
 
@@ -2125,8 +2188,85 @@ mod tests {
         );
     }
 
+    /// The `seed_child` order: `child_functions` unions the discovery grants,
+    /// THEN `agents::resolve` clamps to the profile's `functions_policy`, so a
+    /// grant survives only where the profile allows it. Holds for a parentless
+    /// spawn and for an in-turn child that inherits a clamped parent's profile.
+    #[test]
+    fn a_profile_policy_clamps_the_child_after_the_discovery_grants() {
+        let cfg = WorkerConfig::default();
+        let ceiling = |allow: &[&str]| FunctionPolicy {
+            allow: allow.iter().map(|s| s.to_string()).collect(),
+            deny: vec!["shell::*".into()],
+            expose: Default::default(),
+        };
+        let spawn = |parent: Option<&TurnRecord>,
+                     requested: Option<&FunctionPolicy>,
+                     profile: &FunctionPolicy| {
+            let mut child = child_functions(&cfg, parent, requested, false);
+            policy::clamp_to(&mut child.policy, profile);
+            child
+        };
+        let narrow = FunctionPolicy {
+            allow: vec!["state::get".into(), "state::set".into()],
+            deny: vec![],
+            expose: Default::default(),
+        };
+
+        let child = spawn(None, Some(&narrow), &ceiling(&["state::get"]));
+        assert_eq!(child.policy.as_ref().unwrap().allow, vec!["state::get"]);
+        let compiled = policy::CompiledPolicy::from(child.policy.as_ref());
+        for id in [
+            "state::set",
+            "engine::functions::list",
+            "directory::skills::get",
+            "shell::exec",
+            "harness::spawn",
+        ] {
+            assert!(!compiled.allows(id), "{id} must be clamped away");
+        }
+        // The dropped grants stay in `dispatch_only`, which only filters the
+        // native toolset: nothing is seeded or granted from them.
+        assert!(
+            child
+                .dispatch_only
+                .contains(&"engine::functions::list".to_string())
+        );
+        assert_eq!(
+            child_contract_ids(child.policy.as_ref(), &child.dispatch_only, "", None),
+            vec!["state::get"]
+        );
+
+        // A profile that allows discovery keeps that grant, and only that one.
+        let child = spawn(
+            None,
+            Some(&narrow),
+            &ceiling(&["state::get", "engine::functions::*"]),
+        );
+        let compiled = policy::CompiledPolicy::from(child.policy.as_ref());
+        assert!(compiled.allows("engine::functions::list"));
+        assert!(compiled.allows("engine::functions::info"));
+        assert!(!compiled.allows("directory::skills::get"));
+
+        // An in-turn child of a clamped parent inherits the profile and is
+        // clamped again: the grants unioned onto the parent's list drop out.
+        let mut parent = parent_record(None);
+        parent.options.functions =
+            spawn(None, Some(&broad_policy()), &ceiling(&["state::get"])).policy;
+        let child = spawn(Some(&parent), None, &ceiling(&["state::get"]));
+        assert_eq!(child.policy.as_ref().unwrap().allow, vec!["state::get"]);
+        let compiled = policy::CompiledPolicy::from(child.policy.as_ref());
+        assert!(compiled.allows("state::get"));
+        assert!(!compiled.allows("state::set"));
+        assert!(!compiled.allows("engine::functions::list"));
+    }
+
     #[test]
     fn spawned_result_is_compact_for_fresh_and_reused_children() {
+        const WAIT: &str = "\nTo wait for its result: arm a wake on the destination its task \
+             writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
+             arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` \
+             gives child health; its transcript is partial while status is running.";
         let fresh = spawned_result(&ChildIds {
             session_id: "s_child".into(),
             turn_id: "t_child".into(),
@@ -2134,9 +2274,9 @@ mod tests {
         });
         assert_eq!(
             fresh.content,
-            vec![ContentBlock::text(
-                r#"{"child_session_id":"s_child","child_turn_id":"t_child"}"#,
-            )]
+            vec![ContentBlock::text(format!(
+                r#"{{"child_session_id":"s_child","child_turn_id":"t_child"}}{WAIT}"#,
+            ))]
         );
         assert_eq!(
             fresh.details,
@@ -2155,11 +2295,11 @@ mod tests {
         });
         assert_eq!(
             reused.content,
-            vec![ContentBlock::text(
-                "{\"child_session_id\":\"s_child\",\"child_turn_id\":\"t_child\"}\nreused: \
+            vec![ContentBlock::text(format!(
+                "{{\"child_session_id\":\"s_child\",\"child_turn_id\":\"t_child\"}}\nreused: \
                  the named session already existed (inside your own tree) — its prior transcript is \
-                 retained and this task was appended to it.",
-            )]
+                 retained and this task was appended to it.{WAIT}",
+            ))]
         );
         assert_eq!(
             reused.details,
@@ -2241,6 +2381,7 @@ mod tests {
                 name: Some(name.to_string()),
                 icon: None,
                 color: None,
+                functions_policy: None,
             },
             prompt: format!("You are {name}. Work."),
             skills: Vec::new(),

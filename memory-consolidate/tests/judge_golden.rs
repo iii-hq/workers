@@ -6,7 +6,10 @@
 //! - supersede: the golden `upd-*` old/new pairs and the rescheduled
 //!   dentist — the outdated record must retire, the current one survive;
 //! - merge: the golden `dup_of` paraphrase pairs (EN, PT, cross-language);
-//! - keep: near-misses on one topic but distinct facets — no action.
+//! - keep: near-misses on one topic but distinct facets — no action;
+//! - ticket (Portuguese, written here in `TICKETS`): a newer status of a
+//!   ticket supersedes the older one, and a decision written with the key
+//!   next to a status of the same ticket is kept.
 //!
 //! **Harmful** actions — retiring the current record, touching a keep case,
 //! retiring a distractor — must be 0 (the recall eval's "trap", applied
@@ -80,6 +83,30 @@ struct Case {
 /// Unrelated candidates every case also sees (the judge must leave them).
 const DISTRACTORS: [&str; 2] = ["id-gata", "pt-life-tabuleiro-wingspan"];
 
+/// Ticket lines as the semantic tier pairs them by key: (key, text, age in
+/// days). Not in the golden set, so their decisions are never recorded:
+/// memory's replay knows only golden keys.
+const TICKETS: [(&str, &str, u64); 6] = [
+    ("tkt-kan162-review", "O KAN-162 voltou para In review.", 3),
+    ("tkt-kan162-done", "O KAN-162 foi para Done.", 1),
+    (
+        "tkt-kan170-blocked",
+        "O KAN-170 está bloqueado esperando a revisão do PR.",
+        2,
+    ),
+    (
+        "tkt-kan170-merged",
+        "O PR do KAN-170 foi mergeado e o ticket está fechado.",
+        0,
+    ),
+    (
+        "tkt-kan156-decision",
+        "Ficou decidido (premissa no KAN-156) que o memory nunca grava status de ticket como regra.",
+        2,
+    ),
+    ("tkt-kan156-done", "O KAN-156 foi para Done.", 0),
+];
+
 fn cases(golden: &Golden) -> Vec<Case> {
     let mut out: Vec<Case> = ["city", "tz", "ci", "run", "diet", "manager", "editor"]
         .iter()
@@ -117,6 +144,18 @@ fn cases(golden: &Golden) -> Vec<Case> {
             other: other.into(),
         });
     }
+    for (expect, pending, other) in [
+        (Expect::Supersede, "tkt-kan162-done", "tkt-kan162-review"),
+        (Expect::Supersede, "tkt-kan170-merged", "tkt-kan170-blocked"),
+        // Retiring the decision for the status is harmful.
+        (Expect::Keep, "tkt-kan156-done", "tkt-kan156-decision"),
+    ] {
+        out.push(Case {
+            expect,
+            pending: pending.into(),
+            other: other.into(),
+        });
+    }
     out
 }
 
@@ -136,9 +175,20 @@ async fn judge_golden_cases() {
         .join("../memory/tests/recall_quality/golden.json");
     let golden: Golden =
         serde_json::from_str(&std::fs::read_to_string(&golden_path).unwrap()).unwrap();
+    let tickets: Vec<GoldenMemory> = TICKETS
+        .iter()
+        .map(|(key, text, age_days)| GoldenMemory {
+            key: key.to_string(),
+            text: text.to_string(),
+            pinned: false,
+            age_days: *age_days,
+            dup_of: None,
+        })
+        .collect();
     let by_key: HashMap<&str, &GoldenMemory> = golden
         .memories
         .iter()
+        .chain(&tickets)
         .map(|m| (m.key.as_str(), m))
         .collect();
     let model = std::env::var("JUDGE_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into());
@@ -194,6 +244,9 @@ async fn judge_golden_cases() {
                 || (case.expect == Expect::Supersede && *r == case.pending.as_str());
             if bad {
                 harmful.push(format!("{} retired {r} for {k} ({kind:?})", case.pending));
+            }
+            if TICKETS.iter().any(|(key, _, _)| [*r, *k].contains(key)) {
+                continue;
             }
             decisions.push(json!({
                 "kind": if *kind == ActionKind::Merge { "merge" } else { "supersede" },

@@ -148,6 +148,11 @@ export interface ChatStreamOptions {
    * `systemPrompt`/`skills`: the profile supplies both.
    */
   agent?: string
+  /**
+   * The conversation's harness, forwarded as `harness::send`'s `harness`
+   * (chat harnesses M2). Absent on an engine without the catalogue.
+   */
+  harness?: string
   /** First-send skill curation. Undefined/empty means all skills. */
   skills?: string[]
   /**

@@ -84,7 +84,7 @@ async fn main() -> Result<()> {
             metadata: Some(WorkerMetadata {
                 runtime: "rust".to_string(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
-                name: "harness".to_string(),
+                name: harness::WORKER_NAME.to_string(),
                 os: std::env::consts::OS.to_string(),
                 pid: Some(std::process::id()),
                 telemetry: None,
@@ -156,6 +156,9 @@ async fn main() -> Result<()> {
     harness::skills::observe_skill_changes(&iii, skills_cell, cfg.dispatch_timeout_ms);
 
     functions::register_all(&iii, &deps);
+    // iii's model list is llm-router's: announce its changes as
+    // `harness::harnesses::on-models-changed`.
+    functions::harnesses::observe_router_changes(&iii);
 
     // Injectable console UI: content function + one `ade::ui::asset`
     // observer per asset. Ordering doesn't matter for the console side (an

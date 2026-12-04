@@ -330,6 +330,7 @@ export function Configuration({
       descriptions: chatCaps.chatSettings && chatCaps.setDescription,
       claudeAccounts: chatCaps.harnessRetry,
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
+      harnesses: chatCaps.harnesses,
     }),
     [
       chatCaps.projects,
@@ -337,6 +338,7 @@ export function Configuration({
       chatCaps.setDescription,
       chatCaps.harnessRetry,
       chatCaps.autocompact,
+      chatCaps.harnesses,
     ],
   )
   const searchIndex = useMemo(() => {

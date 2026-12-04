@@ -326,11 +326,11 @@ describe('executeRun', () => {
     expect(sp).toMatchObject({ type: 'preset', preset: 'claude_code' });
   });
 
-  it('with mcp-server on the engine, appends default-mcp and allows the iii tools', async () => {
+  it('with mcp-server on the engine, appends the default profile and allows the iii tools', async () => {
     const { capture } = await runTurn({ prompt: 'x', session_id: 's1' }, fullTurn, {}, true);
     const sp = capture.options?.systemPrompt as { append?: string };
-    // default-mcp, not the CLI-only runtime text: that one says to act only
-    // through the `iii` CLI, which contradicts default-mcp's iii_call.
+    // The default profile, not the CLI-only runtime text: that one says to act
+    // only through the `iii` CLI, while the profile guide offers both ways in.
     expect(sp.append).not.toContain('# iii runtime');
     expect(sp.append).toContain('You are an iii agent. Call the engine with iii_call.');
     const allowed = capture.options?.allowedTools as string[];
@@ -339,7 +339,7 @@ describe('executeRun', () => {
     expect(allowed).not.toContain('mcp__plugin_iii_iii__iii_secret_store');
   });
 
-  it('with mcp-server, stacks default-mcp with a user append and no runtime text', async () => {
+  it('with mcp-server, stacks the default profile with a user append and no runtime text', async () => {
     const { capture } = await runTurn(
       { prompt: 'x', session_id: 's1', append_system_prompt: 'house rules' },
       fullTurn,
@@ -347,7 +347,12 @@ describe('executeRun', () => {
       true,
     );
     const sp = capture.options?.systemPrompt as { append?: string };
-    expect(sp.append).toBe('You are an iii agent. Call the engine with iii_call.\n\nhouse rules');
+    // The profile as the plugin renders it (its engine guide, the prompt,
+    // the skills to read), then the user's append last.
+    expect(sp.append).toContain('You are outside the iii harness');
+    expect(sp.append).toContain('You are an iii agent. Call the engine with iii_call.');
+    expect(sp.append).not.toContain('# iii runtime');
+    expect(sp.append?.endsWith('\n\nhouse rules')).toBe(true);
   });
 
   it('with the approval gate on, iii_call and iii_observe go through the gate', async () => {

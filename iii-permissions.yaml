@@ -263,6 +263,9 @@ rules:
   - '!harness::folders::delete'
   - '!harness::chat-settings::set'
   - '!harness::chat-settings::on-changed'
+  # Chat harnesses: the change event of a harness's model list is delivered
+  # by iii to the apps and the console, never called by agents.
+  - '!harness::harnesses::on-models-changed'
   # Side chats (chat-projects phase 2): the person opens, closes, keeps and
   # summarizes them from the apps and the console; agents never do.
   - '!harness::side-chat::open'
@@ -277,6 +280,10 @@ rules:
   # every conversation's title; the person reads them, agents never do.
   - '!harness::autocompact::models'
   - '!harness::autocompact::log'
+  # A workflow run's shared budget ledger (MOT-6023): the workflow worker
+  # reads and deletes it; agents never do, whatever run it belongs to.
+  - '!harness::budget::get'
+  - '!harness::budget::delete'
   # kanban: console asset delivery and the configuration reload sink are
   # engine plumbing. Deleting/restoring a ticket is the human's call from the
   # ticket screen; the ticket working loop is allowlisted below. Planning is
@@ -583,6 +590,22 @@ rules:
   - tmux::status
   - tmux::sessions::list
   - tmux::ports::list
+  # system: reading the machine (now, its history, its volumes, GPUs,
+  # interfaces, disks and sensors) is safe. The native app's bundle and the
+  # on-* event functions, which only the worker calls for its observers, are
+  # plumbing.
+  - '!system::native-ui'
+  - '!system::on-sample'
+  - '!system::on-processes'
+  - '!system::on-workers'
+  - '!system::on-containers'
+  - system::snapshot
+  - system::history
+  - system::volumes
+  - system::gpus
+  - system::interfaces
+  - system::disks
+  - system::sensors
   # tailscale: read-only status/configuration are safe; share publishes the
   # Console on a new listener and stop tears a route down, so both stay
   # approval-gated. Config-reload callback and Console asset are bus-internal.
@@ -618,7 +641,7 @@ rules:
   - coder::tree
   # Lists scaffoldable templates; a refresh only updates the IDE's own cache.
   - coder::list-templates
-  # fp: the twenty-three pure value transforms are side-effect-free reshapes (no
+  # fp: the pure value transforms are side-effect-free reshapes (no
   # I/O, no authority). fp::pipe stays at the needs_approval default ON
   # PURPOSE: its steps run with the fp worker's authority, so the pipe
   # call itself is the surface an approver reviews (the worker statically
@@ -635,6 +658,8 @@ rules:
   - fp::split
   - fp::join
   - fp::uniq
+  - fp::uniqBy
+  - fp::differenceBy
   - fp::size
   - fp::compact
   - fp::nth
@@ -797,8 +822,13 @@ rules:
   - '!iii-cloud::handoff::stop'
   # Hands work to the agent: the page's button (the agent reads its brief instead).
   - '!iii-cloud::handoff'
+  # The person's words and answers into the agent's chat, from the page's mini chat: never the agent's own call.
+  - '!iii-cloud::agent::send'
+  - '!iii-cloud::agent::answer'
   # The page's sign-out and cancel of a waiting sign-in.
   - '!iii-cloud::disconnect'
+  # Removing a project from this machine deletes local work: the person's, on the page.
+  - '!iii-cloud::project::forget'
   # The person's "Stop" of a local run, on the page.
   - '!iii-cloud::check::cancel'
   # Making a project or an environment is the person's explicit choice, on the page.

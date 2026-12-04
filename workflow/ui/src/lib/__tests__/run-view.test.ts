@@ -65,18 +65,13 @@ describe('labelTitle', () => {
 
 describe('splitNodeUid', () => {
   it('reads a loop pass, a fanout item and a plain node', () => {
-    expect(splitNodeUid('v#it2')).toEqual({
-      base: 'v',
-      suffix: '#it2',
-      index: 2,
-    })
-    expect(splitNodeUid('map#10')).toEqual({
-      base: 'map',
-      suffix: '#10',
-      index: 10,
-    })
-    expect(splitNodeUid('edit')).toEqual({ base: 'edit', index: 0 })
-    expect(splitNodeUid('v#itx')).toEqual({ base: 'v#itx', index: 0 })
+    expect(splitNodeUid('v#it2')).toEqual({ base: 'v', suffix: '#it2' })
+    expect(splitNodeUid('map#10')).toEqual({ base: 'map', suffix: '#10' })
+    expect(splitNodeUid('find#it2#3')).toEqual({ base: 'find', suffix: '#it2#3' })
+    expect(splitNodeUid('edit')).toEqual({ base: 'edit' })
+    for (const bad of ['v#itx', 'v#it', 'read#3#it2', 'a#1#2']) {
+      expect(splitNodeUid(bad)).toEqual({ base: bad })
+    }
   })
 })
 
@@ -141,6 +136,22 @@ describe('buildRunView', () => {
     })
   })
 
+  it('orders the copies of a fanout in a loop by pass, then copy', () => {
+    const uids = ['find#it1#10', 'find#1', 'find#it1#0', 'find#it1#2']
+    const view = buildRunView(
+      { runId: 'r_f', at: 1 },
+      parsed({
+        run_id: 'r_f',
+        status: 'awaiting_nodes',
+        nodes: Object.fromEntries(uids.map((uid) => [uid, 'pending'])),
+        node_details: Object.fromEntries(uids.map((uid) => [uid, { state: 'pending', label: 'Find' }])),
+      }),
+    )
+    expect(order(view)).toEqual([': find#1,find#it1#0,find#it1#2,find#it1#10'])
+    const copy = view.phases[0].nodes[1]
+    expect([copy.label, copy.suffix]).toEqual(['Find', '#it1#0'])
+  })
+
   it('keeps loop passes with their phase and waiting nodes in pipeline order', () => {
     const view = buildRunView({ runId: 'r_live', at: 1 }, parsed(LIVE))
     expect(order(view)).toEqual([
@@ -158,15 +169,17 @@ describe('buildRunView', () => {
     expect(view.phases[0]).toMatchObject({ done: 1, total: 2 })
     expect(view.phases.at(-1)).toMatchObject({ phase: '', done: 0, total: 1 })
     expect(view.title).toBe('Work +5')
-    expect(runFacts(view)).toBe(
-      // verify and work#it1 started, but their usage is missing.
-      '2/8 done · 1 running · 1 failed · ≥1.5k tokens · ≥$0.423',
-    )
+    expect(runFacts(view)).toBe('2/8 done · 1 running · 1 failed · ≥1.5k tokens · ≥$0.423')
     expect(runMark(view, T)).toEqual({
       tone: 'accent',
       pulse: true,
       text: 'running',
     })
+    expect(view.paused).toBe(false)
+    // Paused: its nodes may still run, but the run waits on a person.
+    const paused = buildRunView({ runId: 'r_live', at: 1 }, parsed({ ...LIVE, paused: true }))
+    expect(paused.paused).toBe(true)
+    expect(runMark(paused, T)).toEqual({ tone: 'warn', text: 'paused' })
   })
 
   it('without depths, lists waiting nodes by uid', () => {
@@ -216,7 +229,7 @@ describe('buildRunView', () => {
     expect(runMark(view, T)).toEqual({ tone: 'alert', text: 'failed' })
   })
 
-  it('marks totals over part of the nodes, and opens only sessions that were sent', () => {
+  it('opens only sessions that were sent', () => {
     const view = buildRunView(
       { runId: 'r_x', at: 1 },
       parsed({
@@ -235,26 +248,29 @@ describe('buildRunView', () => {
     )
     const [a, b] = view.phases.flatMap((phase) => phase.nodes)
     expect([a.sessionId, b.sessionId]).toEqual(['wf_r_x_a@r0', undefined])
-    expect(runFacts(view)).toBe('2/3 done · ≥1.5k tokens')
   })
 
-  it('marks totals that miss a started node whose usage read failed', () => {
-    const view = buildRunView(
-      { runId: 'r_x', at: 1 },
-      parsed({
-        status: 'completed',
-        nodes: { a: 'done', b: 'done' },
-        node_details: {
-          a: {
-            state: 'done',
-            started_at: 1,
-            usage: { input_tokens: 1500, cost_usd: 0.5 },
-          },
-          b: { state: 'done', started_at: 2 },
-        },
-      }),
-    )
-    expect(runFacts(view)).toBe('2 nodes · ≥1.5k tokens · ≥$0.500')
+  it("shows the worker's total over every attempt, marked when it misses part", () => {
+    const run = (usage?: Record<string, unknown>) =>
+      runFacts(
+        buildRunView(
+          { runId: 'r_x', at: 1 },
+          parsed({
+            status: 'completed',
+            nodes: { a: 'done', b: 'done' },
+            usage,
+            // A node's usage covers its current attempt only: never summed here.
+            node_details: {
+              a: { state: 'done', started_at: 1, usage: { input_tokens: 90000, cost_usd: 9 } },
+              b: { state: 'done', started_at: 2 },
+            },
+          }),
+        ),
+      )
+    expect(run({ input_tokens: 1500, cost_usd: 0.5, complete: true })).toBe('2 nodes · 1.5k tokens · $0.500')
+    expect(run({ input_tokens: 1500, cost_usd: 0.5, complete: false })).toBe('2 nodes · ≥1.5k tokens · ≥$0.500')
+    expect(run({ input_tokens: null, cost_usd: null, complete: false })).toBe('2 nodes')
+    expect(run()).toBe('2 nodes')
   })
 
   describe('a node whose transient retry left generations without usage', () => {
@@ -281,11 +297,11 @@ describe('buildRunView', () => {
         }),
       )
       const [, explore] = view.phases.flatMap((phase) => phase.nodes)
-      return { view, explore }
+      return { explore }
     }
 
     it('reads no known counter as an unknown count, never 0 tokens', () => {
-      const { view, explore } = run({
+      const { explore } = run({
         input_tokens: null,
         output_tokens: null,
         cache_read_tokens: null,
@@ -294,31 +310,27 @@ describe('buildRunView', () => {
       })
       expect(explore.tokens).toBeNull()
       expect(nodeFacts(explore)).toBe('codex/gpt-6.1-terra')
-      expect(runFacts(view)).toBe('2 nodes · ≥17k tokens')
     })
 
     it('marks the tokens it did report as a lower bound', () => {
-      const { view, explore } = run({
+      const { explore } = run({
         input_tokens: 16464,
         output_tokens: 900,
         unreported_generations: 4,
         turns: 5,
       })
       expect(nodeFacts(explore)).toBe('codex/gpt-6.1-terra · ≥17k tokens')
-      expect(runFacts(view)).toBe('2 nodes · ≥35k tokens')
     })
 
     it('counts a node that generated nothing as a measured zero', () => {
-      const { view, explore } = run({ turns: 0, sessions: 1 })
+      const { explore } = run({ turns: 0, sessions: 1 })
       expect(explore.tokens).toBe(0)
-      expect(runFacts(view)).toBe('2 nodes · 17k tokens')
     })
 
     it('reads a node whose session the metrics could not find as unknown', () => {
-      const { view, explore } = run({ turns: 0, sessions: 0, complete: false })
+      const { explore } = run({ turns: 0, sessions: 0, complete: false })
       expect(explore.tokens).toBeNull()
       expect(nodeFacts(explore)).toBe('codex/gpt-6.1-terra')
-      expect(runFacts(view)).toBe('2 nodes · ≥17k tokens')
     })
 
     it('marks no bound on a running node, whose in-flight generation has no usage yet', () => {
@@ -350,7 +362,6 @@ describe('buildRunView', () => {
       const [, explore] = view.phases.flatMap((phase) => phase.nodes)
       expect(explore.atLeast).toBe(false)
       expect(nodeFacts(explore)).toBe('codex/gpt-6.1-terra · 36k tokens')
-      expect(runFacts(view)).not.toContain('≥')
     })
   })
 })
@@ -495,6 +506,33 @@ describe('phase rows', () => {
     // Between two of its nodes, a phase stays current.
     const between = { ...phaseOf(live, 'plan'), done: 1, total: 3 }
     expect([phaseState(between), phaseCurrent(live, between)]).toEqual(['pending', true])
+  })
+
+  it('settles a phase and a run whose nodes ran or were skipped', () => {
+    const gated = view({
+      status: 'awaiting_nodes',
+      nodes: { triage: 'done', review: 'skipped', report: 'running' },
+      phases: {
+        check: { total: 2, done: 1, failed: 0, cancelled: 0, running: 0, skipped: 1 },
+        write: { total: 1, done: 0, failed: 0, cancelled: 0, running: 1, skipped: 0 },
+      },
+      node_details: {
+        triage: { state: 'done', phase: 'check' },
+        review: { state: 'skipped', phase: 'check' },
+        report: { state: 'running', phase: 'write' },
+      },
+    })
+    expect(read(gated, 'check')).toEqual(['done', false, false, '1 skipped · 1/2'])
+    const review = phaseOf(gated, 'check').nodes.find((node) => node.uid === 'review')
+    if (!review) throw new Error('review')
+    expect(nodeMark(review, T)).toEqual({ tone: 'ghost', text: 'skipped' })
+    const done = view({
+      status: 'completed',
+      nodes: { triage: 'done', review: 'skipped' },
+      node_details: { triage: { state: 'done' }, review: { state: 'skipped' } },
+    })
+    expect(phaseState(phaseOf(done, ''))).toBe('done')
+    expect(runFacts(done)).toBe('2 nodes · 1 skipped')
   })
 
   it('moves the current phase on, a failed one still open', () => {

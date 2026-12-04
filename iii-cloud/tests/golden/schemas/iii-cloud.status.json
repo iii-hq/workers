@@ -53,6 +53,11 @@
               "null"
             ]
           },
+          "draft": {
+            "default": false,
+            "description": "The message waits in a chat for the person to send it: until a chat carries the marker, the agent has not started.",
+            "type": "boolean"
+          },
           "handoff_id": {
             "type": "string"
           },
@@ -81,6 +86,14 @@
               "string",
               "null"
             ]
+          },
+          "problem_ids": {
+            "default": [],
+            "description": "The items this hand-off covers (`Problem.id`s, `\"local_run\"`); empty: all of them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "question": {
             "description": "The open question's text, when the agent waits for an answer.",
@@ -162,6 +175,52 @@
           "team_id"
         ],
         "type": "object"
+      },
+      "AutoBrief": {
+        "description": "The automatic hand-off's powers, decided by the worker from its environment and mode.",
+        "properties": {
+          "may_deploy": {
+            "description": "The environment is known not to be production: `iii-cloud::auto::deploy` works.",
+            "type": "boolean"
+          },
+          "may_fill": {
+            "description": "`may_deploy` and the mode is `test`: `iii-cloud::auto::fill` works.",
+            "type": "boolean"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AutoMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The person's choice on the page."
+          }
+        },
+        "required": [
+          "may_deploy",
+          "may_fill"
+        ],
+        "type": "object"
+      },
+      "AutoMode": {
+        "oneOf": [
+          {
+            "enum": [
+              "production"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person only wants to see it deployed: generated secrets and placeholders may fill the names the app needs, in a non-production environment.",
+            "enum": [
+              "test"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "BranchRef": {
         "description": "A branch `project::use {from: checkout, source: name}` can take.",
@@ -376,6 +435,11 @@
               "$ref": "#/definitions/CommitLine"
             },
             "type": "array"
+          },
+          "deployable": {
+            "default": false,
+            "description": "`is_deployable`: the plan accepts it and no check here blocks it, the run-only ones aside. Kept in step with `ready`, so the page never recomputes it.",
+            "type": "boolean"
           },
           "duration_ms": {
             "format": "uint64",
@@ -1219,6 +1283,18 @@
             },
             "type": "array"
           },
+          "auto": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AutoBrief"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "What an automatic hand-off may do; absent for the other kinds."
+          },
           "base": {
             "anyOf": [
               {
@@ -1287,6 +1363,14 @@
             },
             "type": "array"
           },
+          "problem_ids": {
+            "default": [],
+            "description": "The items this hand-off covers (`Problem.id`s, `\"local_run\"`); empty: all of them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "project": {
             "description": "`<project> · <environment>`.",
             "type": [
@@ -1350,6 +1434,13 @@
             "description": "The project is not in iii cloud yet.",
             "enum": [
               "import"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The whole way: import (the person's click), readiness, the local run, and the deploy of a non-production environment.",
+            "enum": [
+              "auto"
             ],
             "type": "string"
           }
@@ -2176,7 +2267,7 @@
           },
           "reused": {
             "default": false,
-            "description": "A passed run of an earlier check answered this one: nothing ran again.",
+            "description": "A run of an earlier check answered this one (passed, or failed and not run since): nothing ran again.",
             "type": "boolean"
           },
           "routes": {
@@ -2265,7 +2356,7 @@
         "description": "Who a failed local run's code belongs to.",
         "oneOf": [
           {
-            "description": "A newer run of the workspace replaced this one, or the person stopped it: nothing to fix and nothing to send (a newer run is judged in its turn).",
+            "description": "The person stopped it (`RUN_CANCELLED`): nothing to fix and nothing to send.",
             "enum": [
               "replaced"
             ],
@@ -2809,6 +2900,14 @@
         "default": null,
         "description": "A folder `project::resolve` read while another project is selected: Setup's add-project steps show it. `project::use` selects it and clears this."
       },
+      "candidate_compose_files": {
+        "default": [],
+        "description": "The same for `candidate`'s folder (an add-project step): its files, even for a repository iii cloud already has.",
+        "items": {
+          "$ref": "#/definitions/ImportableManifest"
+        },
+        "type": "array"
+      },
       "check": {
         "anyOf": [
           {
@@ -2819,6 +2918,11 @@
           }
         ],
         "description": "The selected environment's latest check."
+      },
+      "check_stale": {
+        "default": false,
+        "description": "The latest check was made for a source the copy is no longer on (another branch, folder or file picked since): Deploy refuses it (`SOURCE_CHANGED`) until the next check.",
+        "type": "boolean"
       },
       "checks": {
         "default": [],

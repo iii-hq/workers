@@ -46,6 +46,16 @@ pub const JOIN_DESC: &str =
 pub const UNIQ_ID: &str = "fp::uniq";
 pub const UNIQ_DESC: &str = "Deduplicate an array, keeping first occurrences (lodash _.uniq).";
 
+pub const UNIQ_BY_ID: &str = "fp::uniqBy";
+pub const UNIQ_BY_DESC: &str = "Deduplicate array elements by the value at a JSON pointer, keeping the first element \
+     per key (lodash _.uniqBy); path \"\" compares the elements themselves. A path that \
+     misses an element errors naming its index.";
+
+pub const DIFFERENCE_BY_ID: &str = "fp::differenceBy";
+pub const DIFFERENCE_BY_DESC: &str = "Keep the elements of the first array whose key at a JSON pointer is in none of \
+     the other arrays (lodash _.differenceBy): `value` is [array, ...arrays to exclude]; path \
+     \"\" compares the elements themselves. A path that misses an element errors naming it.";
+
 pub const SIZE_ID: &str = "fp::size";
 pub const SIZE_DESC: &str = "Count a collection (lodash _.size): array length, string chars, or object key count. \
      Non-collections error instead of returning 0.";
@@ -210,11 +220,13 @@ pub struct GetOrRequest {
     pub default: Value,
 }
 
+/// Shared request for the keyed array ops (sortBy/uniqBy/differenceBy).
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SortByRequest {
     /// Input value (a pipe lands the previous step's value here).
     pub value: Value,
-    /// JSON pointer plucked from each element as the sort key (e.g. `/score`).
+    /// JSON pointer plucked from each element as its sort or dedupe key (e.g.
+    /// `/score`; `""` = the element itself).
     pub path: String,
 }
 
@@ -510,6 +522,70 @@ pub fn uniq(value: Value) -> Result<Value, String> {
         }
         other => Err(needs("uniq", "an array value", &other)),
     }
+}
+
+// Same serialized-form keys as `uniq`; a miss errors like `sort_by`, since a
+// missing key would silently keep or drop the element.
+pub fn uniq_by(value: Value, path: &str) -> Result<Value, String> {
+    let Value::Array(items) = value else {
+        return Err(needs("uniqBy", "an array value", &value));
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for (i, el) in items.into_iter().enumerate() {
+        let Some(key) = el.pointer(path) else {
+            return Err(format!(
+                "path {path:?} matched nothing in element {i}; a missing key cannot be \
+                 compared (the JSON pointer for the element itself is \"\")"
+            ));
+        };
+        if seen.insert(key.to_string()) {
+            out.push(el);
+        }
+    }
+    Ok(Value::Array(out))
+}
+
+// Same serialized-form keys and miss rule as `uniq_by`.
+pub fn difference_by(value: Value, path: &str) -> Result<Value, String> {
+    let Value::Array(arrays) = value else {
+        return Err(needs("differenceBy", "an array of arrays value", &value));
+    };
+    let mut lists = Vec::with_capacity(arrays.len());
+    for (i, list) in arrays.into_iter().enumerate() {
+        match list {
+            Value::Array(items) => lists.push(items),
+            other => {
+                return Err(format!(
+                    "differenceBy needs an array of arrays value (element {i} is {})",
+                    kind_of(&other)
+                ));
+            }
+        }
+    }
+    let key = |i: usize, j: usize, el: &Value| {
+        el.pointer(path).map(Value::to_string).ok_or_else(|| {
+            format!(
+                "path {path:?} matched nothing in element {j} of array {i}; a missing key cannot \
+                 be compared (the JSON pointer for the element itself is \"\")"
+            )
+        })
+    };
+    let mut lists = lists.into_iter();
+    let first = lists.next().unwrap_or_default();
+    let mut excluded = std::collections::HashSet::new();
+    for (i, list) in lists.enumerate() {
+        for (j, el) in list.iter().enumerate() {
+            excluded.insert(key(i + 1, j, el)?);
+        }
+    }
+    let mut out = Vec::with_capacity(first.len());
+    for (j, el) in first.into_iter().enumerate() {
+        if !excluded.contains(&key(0, j, &el)?) {
+            out.push(el);
+        }
+    }
+    Ok(Value::Array(out))
 }
 
 pub fn size(value: &Value) -> Result<Value, String> {
@@ -911,12 +987,15 @@ pub(crate) fn is_transform(function_id: &str) -> bool {
             | GROUP_BY_ID
             | COUNT_BY_ID
             | WHEN_ID
+            | UNIQ_BY_ID
+            | DIFFERENCE_BY_ID
     )
 }
 
 /// Inline dispatch for pipe steps: `None` when `function_id` is not a
 /// transform, otherwise the transformed value (or a teachable error).
-pub(crate) fn apply(function_id: &str, args: &Value) -> Option<Result<Value, String>> {
+// pub: the workflow worker's tests run its function nodes through it.
+pub fn apply(function_id: &str, args: &Value) -> Option<Result<Value, String>> {
     fn parse<T: serde::de::DeserializeOwned>(args: &Value) -> Result<T, String> {
         serde_json::from_value(args.clone()).map_err(|e| format!("invalid arguments: {e}"))
     }
@@ -948,6 +1027,10 @@ pub(crate) fn apply(function_id: &str, args: &Value) -> Option<Result<Value, Str
         MAX_ID => Some(parse::<ReduceRequest>(args).and_then(|r| max(r.value, r.path.as_deref()))),
         GROUP_BY_ID => Some(parse::<GroupByRequest>(args).and_then(|r| group_by(r.value, &r.path))),
         COUNT_BY_ID => Some(parse::<GroupByRequest>(args).and_then(|r| count_by(r.value, &r.path))),
+        UNIQ_BY_ID => Some(parse::<SortByRequest>(args).and_then(|r| uniq_by(r.value, &r.path))),
+        DIFFERENCE_BY_ID => {
+            Some(parse::<SortByRequest>(args).and_then(|r| difference_by(r.value, &r.path)))
+        }
         _ => None,
     }
 }
@@ -1085,6 +1168,68 @@ mod tests {
     }
 
     #[test]
+    fn difference_by_drops_the_keys_of_the_other_arrays() {
+        let fresh = json!([{"id": 1, "v": "a"}, {"id": 2, "v": "b"}, {"id": 3, "v": "c"}]);
+        assert_eq!(
+            difference_by(json!([fresh.clone(), [{"id": 2, "v": "old"}]]), "/id").unwrap(),
+            json!([{"id": 1, "v": "a"}, {"id": 3, "v": "c"}])
+        );
+        assert_eq!(
+            difference_by(json!([fresh, [{"id": 1}], [{"id": 3}, {"id": 9}]]), "/id").unwrap(),
+            json!([{"id": 2, "v": "b"}]),
+            "every other array excludes"
+        );
+        assert_eq!(
+            difference_by(json!([[1, "1", {"a": 1}], [1, {"a": 1}]]), "").unwrap(),
+            json!(["1"]),
+            "\"\" compares whole elements"
+        );
+        assert_eq!(difference_by(json!([[1, 2]]), "").unwrap(), json!([1, 2]));
+        assert_eq!(difference_by(json!([]), "").unwrap(), json!([]));
+        let err = difference_by(json!([[{"id": 1}], [{"x": 2}]]), "/id").unwrap_err();
+        assert!(err.contains("element 0 of array 1"), "{err}");
+        let err = difference_by(json!([[1], null]), "").unwrap_err();
+        assert!(err.contains("element 1 is null"), "{err}");
+        let err = difference_by(json!({"rows": []}), "").unwrap_err();
+        assert!(
+            err.contains("differenceBy") && err.contains("rows"),
+            "{err}"
+        );
+        assert_eq!(
+            apply(
+                DIFFERENCE_BY_ID,
+                &json!({"value": [[{"k": 1}, {"k": 2}], [{"k": 1}]], "path": "/k"})
+            ),
+            Some(Ok(json!([{"k": 2}])))
+        );
+    }
+
+    #[test]
+    fn uniq_by_keeps_the_first_element_per_key() {
+        let rows = json!([
+            {"id": 1, "v": "a"}, {"id": 2, "v": "b"}, {"id": 1, "v": "c"}, {"id": "1", "v": "d"}
+        ]);
+        assert_eq!(
+            uniq_by(rows, "/id").unwrap(),
+            json!([{"id": 1, "v": "a"}, {"id": 2, "v": "b"}, {"id": "1", "v": "d"}])
+        );
+        // "" keys by the element itself: the same as uniq.
+        let plain = json!([1, {"a": 1}, 1, {"a": 1}, "1"]);
+        assert_eq!(uniq_by(plain.clone(), "").unwrap(), uniq(plain).unwrap());
+        let err = uniq_by(json!([{"id": 1}, {"x": 2}]), "/id").unwrap_err();
+        assert!(err.contains("element 1"), "{err}");
+        let err = uniq_by(json!({"rows": []}), "/id").unwrap_err();
+        assert!(err.contains("uniqBy") && err.contains("rows"), "{err}");
+        assert_eq!(
+            apply(
+                UNIQ_BY_ID,
+                &json!({"value": [{"k": 1}, {"k": 1}], "path": "/k"})
+            ),
+            Some(Ok(json!([{"k": 1}])))
+        );
+    }
+
+    #[test]
     fn is_transform_matches_exactly_the_pure_ops() {
         for id in [
             GET_ID,
@@ -1110,6 +1255,7 @@ mod tests {
             MAX_ID,
             GROUP_BY_ID,
             COUNT_BY_ID,
+            UNIQ_BY_ID,
         ] {
             assert!(is_transform(id), "{id} must run inline as a pipe step");
         }

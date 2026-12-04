@@ -1,6 +1,7 @@
 // A stand-in for the console's runtime module (its import map serves the real one).
 // Only the host boundary is substituted: the page, hooks, and model code stay real.
 import {
+  Component,
   createContext,
   type HTMLAttributes,
   type ReactElement,
@@ -76,6 +77,18 @@ export const PageHeader = ({ title, description, actions, children, onClose }: P
     {onClose ? <button type="button" aria-label="Close" onClick={onClose as () => void} /> : null}
   </header>
 )
+export class ErrorBoundary extends Component<
+  { children: ReactNode; fallback?: (e: Error) => ReactNode },
+  { error: Error | null }
+> {
+  state = { error: null as Error | null }
+  static getDerivedStateFromError(error: Error) {
+    return { error }
+  }
+  render() {
+    return this.state.error ? (this.props.fallback?.(this.state.error) ?? null) : this.props.children
+  }
+}
 export const Card = passthrough('div')
 export const Panel = passthrough('section')
 export const PanelHeader = passthrough('div')
@@ -122,7 +135,9 @@ export const CollapsibleCardContent = (p: P) => {
   return <section data-state={f.open ? 'open' : 'closed'} aria-hidden={!f.open} {...(strip(p).rest as object)} />
 }
 export const Chip = ({ tone, ...p }: P) => <span data-chip data-tone={tone as string} {...(strip(p).rest as object)} />
-export const StatusDot = ({ tone, pulse }: P) => <span data-dot={tone as string} data-pulse={pulse ? '' : undefined} />
+export const StatusDot = ({ tone, pulse, ...p }: P) => (
+  <span data-dot={tone as string} data-pulse={pulse ? '' : undefined} data-ring={p['data-ring'] as string} />
+)
 export const StatusBar = ({ end, children }: P) => (
   <footer>
     {children}
@@ -143,15 +158,17 @@ export const StatusPanel = ({ variant, headline, detail, action, className }: P)
     {action as ReactNode}
   </div>
 )
-export const EmptyState = ({ title, description, action }: P) => (
+export const EmptyState = ({ title, description, action, actions }: P) => (
   <div data-empty>
     <b>{title as ReactNode}</b>
     <span>{description as ReactNode}</span>
-    {action ? (
-      <button type="button" onClick={(action as { onClick: () => void }).onClick}>
-        {(action as { label: string }).label}
-      </button>
-    ) : null}
+    {[...((actions as { label: string; onClick: () => void }[] | undefined) ?? []), ...(action ? [action] : [])].map(
+      (a) => (
+        <button type="button" key={(a as { label: string }).label} onClick={(a as { onClick: () => void }).onClick}>
+          {(a as { label: string }).label}
+        </button>
+      ),
+    )}
   </div>
 )
 export const Button = ({ variant, size, asChild, children, ...p }: P) =>
@@ -199,9 +216,9 @@ export const Select = ({ value, options, groups, onChange, ...p }: P) => {
     </select>
   )
 }
-export const Checkbox = ({ label, checked, onChange }: P) => (
+export const Checkbox = ({ label, checked, onChange, disabled }: P) => (
   <label>
-    <input type="checkbox" checked={!!checked} onChange={onChange as never} />
+    <input type="checkbox" checked={!!checked} disabled={!!disabled} onChange={onChange as never} />
     {label as ReactNode}
   </label>
 )
@@ -435,12 +452,15 @@ export const Breadcrumb = ({ items }: P) => (
 )
 export const DropdownMenuGroup = ({ children }: P) => <div data-group>{children}</div>
 export const DropdownMenuLabel = ({ children }: P) => <div>{children}</div>
-export const DirectoryPicker = ({ value, onChange, emptyLabel }: P) => (
+export const DirectoryPicker = ({ value, onChange, emptyLabel, triggerAppearance }: P) => (
   <input
     aria-label="Folder"
     placeholder={emptyLabel as string | undefined}
     data-directory-picker
+    data-appearance={(triggerAppearance as string | undefined) ?? 'default'}
     value={(value as string) ?? ''}
     onChange={(e) => cb(onChange)(e.target.value)}
   />
 )
+export const Switch = ({ className: _c, ...p }: P) => <input type="checkbox" {...(strip(p).rest as object)} />
+export const TerminalCommandLine = ({ command }: P) => <code data-command>{command as string}</code>

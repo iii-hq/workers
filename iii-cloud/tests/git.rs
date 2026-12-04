@@ -391,6 +391,7 @@ fn a_check(env: &str, commit: &str) -> Check {
         problems: vec![],
         run: None,
         ready: false,
+        deployable: false,
         report: String::new(),
         manifest: None,
         handoff_id: None,
@@ -426,7 +427,9 @@ async fn switching_to_another_environment_of_the_same_folder_replaces_the_projec
     staging(&server).await;
     let first = use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
     let first_ws = first.workspace.unwrap();
-    h.ctx.store.update(|s| s.put_check(a_check(ENV, "abc")));
+    h.ctx
+        .store
+        .update(|s| s.put_check_for(a_check(ENV, "abc"), true));
     let env2 = || UseRequest {
         path: r.checkout.to_string_lossy().into(),
         environment_id: Some(ENV2.into()),
@@ -476,7 +479,9 @@ async fn switching_to_another_folder_keeps_the_checks_and_coming_back_restores_i
     let h = connected(&server, "worker-compose.yaml").await;
     staging(&server).await;
     use_project(&h.ctx, use_req(&r1.checkout)).await.unwrap();
-    h.ctx.store.update(|s| s.put_check(a_check(ENV, "abc")));
+    h.ctx
+        .store
+        .update(|s| s.put_check_for(a_check(ENV, "abc"), true));
     let p = use_project(
         &h.ctx,
         UseRequest {
@@ -722,6 +727,45 @@ async fn from_checkout_starts_at_the_persons_head_takes_new_commits_and_never_se
     assert_eq!(git(&r.checkout, &["rev-parse", "HEAD"]), four);
 }
 
+/// The registry's first-contact test: the folder was put on iii cloud (no `from`), then the person committed and
+/// pressed Deploy. The page's check must be of that commit, not of what the copy held.
+#[tokio::test]
+async fn a_check_from_the_page_takes_the_persons_new_commits_first_and_an_agents_does_not() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    staging(&server).await;
+    let w = use_project(
+        &h.ctx,
+        UseRequest {
+            environment_id: Some(ENV2.into()),
+            ..use_req(&r.checkout)
+        },
+    )
+    .await
+    .unwrap()
+    .workspace
+    .unwrap();
+    let ws = std::path::PathBuf::from(&w.path);
+    let page = || CheckRequest {
+        from_page: true,
+        ..CheckRequest::default()
+    };
+    let mine = old_commit(&r.checkout, "mine.txt", "mine");
+    let c = iii_cloud::check::check(&h.ctx, page()).await.unwrap();
+    assert_eq!(c.commit, mine);
+    assert_eq!(git(&ws, &["rev-parse", "HEAD"]), mine);
+    // An agent's check is of the copy as it is: the person's next commit waits for the person's check.
+    let next = old_commit(&r.checkout, "next.txt", "next");
+    let c = iii_cloud::check::check(&h.ctx, CheckRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(c.commit, mine);
+    let c = iii_cloud::check::check(&h.ctx, page()).await.unwrap();
+    assert_eq!(c.commit, next);
+    assert_eq!(git(&r.checkout, &["status", "--porcelain"]), "");
+}
+
 /// A commit on origin's `main` the checkout does not have.
 fn move_main(r: &Repo, file: &str, text: &str) -> String {
     let t = r.root.path().join("other");
@@ -890,11 +934,187 @@ async fn refresh_lists_the_checkouts_commits_the_environment_does_not_serve() {
     };
     assert_eq!(
         lines(refresh().await),
+        Some(vec![
+            (b.clone(), "local b".into()),
+            (a.clone(), "local a".into())
+        ])
+    );
+    // A `use` reads the checkout again: the list comes with it, never "nothing to deploy" until the next refresh.
+    use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
+    let read = iii_cloud::status::status(&h.ctx, StatusRequest { refresh: None })
+        .await
+        .unwrap();
+    assert_eq!(
+        lines(read.project.unwrap().checkout.not_served),
         Some(vec![(b, "local b".into()), (a, "local a".into())])
     );
     // A served commit origin does not have: unknown, not "everything".
     serve("0123456789abcdef0123456789abcdef01234567");
     assert_eq!(refresh().await, None);
+}
+
+#[tokio::test]
+async fn forget_names_its_row_by_folder_and_cloud_project() {
+    let server = MockServer::start().await;
+    let h = connected(&server, "worker-compose.yaml").await;
+    let entry = |path: &str, cloud: &str| RecentProject {
+        path: path.into(),
+        repository: "ada/hello-iii".into(),
+        cloud_project_id: cloud.into(),
+        cloud_project_name: "registry".into(),
+        team_name: None,
+        environment_id: None,
+        environment_name: None,
+        mode: WorkspaceMode::Worktree,
+        used_at: "t".into(),
+        team_id: None,
+    };
+    h.ctx.store.update(|s| {
+        s.recent_projects = vec![entry("/a", "p"), entry("/a", "q"), entry("/b", "p")];
+    });
+    let forget = |path: &str, cloud: &str| {
+        let request = ProjectForget {
+            path: path.into(),
+            cloud_project_id: cloud.into(),
+            confirm: Some(true),
+        };
+        let ctx = h.ctx.clone();
+        async move {
+            iii_cloud::project::forget(&ctx, request)
+                .await
+                .unwrap()
+                .removed
+        }
+    };
+    // Its folder and cloud project together name the row: the folder's other project stays.
+    assert!(forget("/a", "p").await);
+    let keys = h.ctx.store.read(|s| {
+        s.recent_projects
+            .iter()
+            .map(|r| (r.path.clone(), r.cloud_project_id.clone()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        keys,
+        vec![("/a".into(), "q".into()), ("/b".into(), "p".into())]
+    );
+    // Gone already: nothing to take off.
+    assert!(!forget("/a", "p").await);
+}
+
+#[tokio::test]
+async fn forget_says_what_only_this_machine_has_then_deletes_it_and_keeps_the_checkout() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    let ws = use_project(&h.ctx, use_req(&r.checkout))
+        .await
+        .unwrap()
+        .workspace
+        .unwrap();
+    let wt = std::path::PathBuf::from(&ws.path);
+    let row = RecentProject {
+        path: r.checkout.to_string_lossy().into(),
+        repository: "ada/hello-iii".into(),
+        cloud_project_id: "p".into(),
+        cloud_project_name: "registry".into(),
+        team_id: None,
+        team_name: None,
+        environment_id: Some(ENV.into()),
+        environment_name: None,
+        mode: WorkspaceMode::Worktree,
+        used_at: "t".into(),
+    };
+    h.ctx.store.update(|s| {
+        s.recent_projects = vec![row.clone()];
+        s.project.as_mut().unwrap().cloud_project = Some(CloudProject {
+            id: "p".into(),
+            name: "registry".into(),
+            slug: "registry".into(),
+            created_at: None,
+            last_deployment_at: None,
+        });
+    });
+    let forget = |confirm: Option<bool>| {
+        let request = ProjectForget {
+            path: row.path.clone(),
+            cloud_project_id: row.cloud_project_id.clone(),
+            confirm,
+        };
+        let ctx = h.ctx.clone();
+        async move { iii_cloud::project::forget(&ctx, request).await }
+    };
+    // The agent's work no remote has: a commit, and a file not committed.
+    std::fs::write(wt.join("fix.txt"), "x").unwrap();
+    git(&wt, &["add", "fix.txt"]);
+    git(&wt, &["commit", "-qm", "fix"]);
+    std::fs::write(wt.join("more.txt"), "y").unwrap();
+    // It is the project in use (the only one here); its records sit beside another environment's.
+    h.ctx.store.update(|s| {
+        s.check = Some(a_check(ENV, "a"));
+        s.checks = vec![a_check(ENV, "a"), a_check("other-env", "b")];
+        s.skipped_values
+            .insert(ENV.into(), ["A".to_string()].into());
+        s.skipped_values
+            .insert("other-env".into(), ["B".to_string()].into());
+    });
+    // Asked first: nothing goes, and the answer names what would be lost.
+    let asked = forget(None).await.unwrap();
+    assert!(!asked.removed);
+    assert_eq!(asked.worktrees, vec![ws.path.clone()]);
+    assert_eq!(
+        asked.branches,
+        vec!["iii-cloud/ready-production".to_string()]
+    );
+    assert_eq!(asked.unsaved.len(), 1);
+    assert_eq!((asked.unsaved[0].files, asked.unsaved[0].commits), (1, 1));
+    assert!(wt.join("more.txt").exists());
+    assert_eq!(h.ctx.store.read(|s| s.recent_projects.len()), 1);
+
+    // A local run going in its worktree (here of another environment): its folder names it, and it is stopped
+    // before the worktree goes.
+    let (cancel, mut cancelled) = tokio::sync::watch::channel(false);
+    let (ended, done) = tokio::sync::watch::channel(false);
+    h.ctx.runs.lock().unwrap().insert(
+        ws.path.clone(),
+        iii_cloud::ctx::ActiveRun {
+            id: "run".into(),
+            env_id: "other-env".into(),
+            key: None,
+            followers: Default::default(),
+            cancel,
+            done,
+        },
+    );
+    let run = tokio::spawn(async move {
+        let _ = cancelled.wait_for(|c| *c).await;
+        let _ = ended.send(true);
+    });
+
+    assert!(forget(Some(true)).await.unwrap().removed);
+    tokio::time::timeout(std::time::Duration::from_secs(1), run)
+        .await
+        .expect("the run was stopped")
+        .unwrap();
+    assert!(!wt.exists());
+    assert_eq!(git(&r.checkout, &["branch", "--list", "iii-cloud/*"]), "");
+    // The checkout stays; only the patterns iii-cloud alone uses leave its exclude.
+    assert_eq!(git(&r.checkout, &["status", "--porcelain"]), "");
+    let exclude = std::fs::read_to_string(r.checkout.join(".git/info/exclude")).unwrap();
+    assert!(!exclude.contains("iii-cloud-run"));
+    assert!(exclude.lines().any(|l| l == ".env"));
+    h.ctx.store.read(|s| {
+        assert!(s.recent_projects.is_empty());
+        let envs: Vec<&str> = s.checks.iter().map(|c| c.environment_id.as_str()).collect();
+        assert_eq!(envs, vec!["other-env"]);
+        assert_eq!(
+            s.skipped_values.keys().collect::<Vec<_>>(),
+            vec!["other-env"]
+        );
+        assert!(s.worktree_started.is_empty() && s.worktree_base.is_empty());
+        // Nothing is selected any more: Home starts over.
+        assert!(s.project.is_none() && s.check.is_none());
+    });
 }
 
 #[test]
@@ -1243,7 +1463,7 @@ async fn a_check_is_for_the_source_commit_and_ordinary_flows_keep_it() {
     let ws = std::path::PathBuf::from(&w.path);
     let mut c = a_check(ENV2, &git(&ws, &["rev-parse", "HEAD"]));
     c.id = "c1".into();
-    h.ctx.store.update(|s| s.put_check(c));
+    h.ctx.store.update(|s| s.put_check_for(c, true));
     let fine = |h: &support::Harness| h.ctx.store.read(|s| s.source_unchanged("c1"));
     assert!(fine(&h));
     // The agent commits on the fix branch: the source's commit does not move.
@@ -1272,4 +1492,133 @@ async fn a_check_is_for_the_source_commit_and_ordinary_flows_keep_it() {
         .await
         .unwrap();
     assert!(!fine(&h));
+}
+
+#[tokio::test]
+async fn use_is_refused_while_a_local_run_of_the_environment_goes() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
+    let (cancel, _) = tokio::sync::watch::channel(false);
+    let (_done_tx, done) = tokio::sync::watch::channel(false);
+    h.ctx.runs.lock().unwrap().insert(
+        "/some/worktree".into(),
+        iii_cloud::ctx::ActiveRun {
+            id: "run-going".into(),
+            env_id: ENV.into(),
+            key: None,
+            followers: Default::default(),
+            cancel,
+            done,
+        },
+    );
+    // The worktree the use would take is the run's: refused, and the message names no run id.
+    let err = use_project(&h.ctx, use_req(&r.checkout)).await.unwrap_err();
+    assert_eq!(err.code, "RUN_BUSY", "{}", err.message);
+    assert!(!err.message.contains("run-going"), "{}", err.message);
+    // Once it ended, the use goes on.
+    h.ctx.runs.lock().unwrap().clear();
+    use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
+}
+
+#[tokio::test]
+async fn folders_lists_a_home_folder_with_each_repository_read() {
+    use iii_cloud::project::folders_under;
+    let h = support::harness(
+        "http://cloud.test",
+        std::sync::Arc::new(support::Fake::default()),
+    );
+    let home = tempfile::tempdir().unwrap();
+    let ws = home.path().join("workspaces");
+    for (name, remote) in [
+        ("b-repo", Some("git@github.com:acme/b-repo.git")),
+        ("A-lab", Some("https://gitlab.com/acme/lab.git")),
+        ("scratch", None),
+    ] {
+        let dir = ws.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        if let Some(url) = remote {
+            git(&dir, &["remote", "add", "origin", url]);
+        }
+    }
+    std::fs::create_dir_all(ws.join("notes")).unwrap();
+    std::fs::create_dir_all(ws.join(".cache")).unwrap();
+    // A linked worktree of b-repo: a copy, marked so.
+    git(
+        &ws.join("b-repo"),
+        &["commit", "-q", "--allow-empty", "-m", "x"],
+    );
+    git(&ws.join("b-repo"), &["worktree", "add", "-q", "../b-copy"]);
+    let req = |path: Option<&str>| FoldersRequest {
+        path: path.map(str::to_string),
+    };
+    // No project in use: ~/workspaces.
+    let list = folders_under(&h.ctx, home.path(), req(None)).await.unwrap();
+    let home_path = home.path().canonicalize().unwrap();
+    assert_eq!(list.path, home_path.join("workspaces").to_string_lossy());
+    assert_eq!(list.parent.as_deref(), Some(&*home_path.to_string_lossy()));
+    let rows: Vec<_> = list
+        .folders
+        .iter()
+        .map(|f| (f.name.as_str(), f.git, f.worktree, f.repository.as_deref()))
+        .collect();
+    // By name, hidden ones out; only a GitHub origin names a repository.
+    assert_eq!(
+        rows,
+        vec![
+            ("A-lab", true, false, None),
+            ("b-copy", true, true, Some("acme/b-repo")),
+            ("b-repo", true, false, Some("acme/b-repo")),
+            ("notes", false, false, None),
+            ("scratch", true, false, None),
+        ]
+    );
+    assert_eq!(list.folders[2].branch.as_deref(), Some("main"));
+    assert!(!list.folders[2].worktree);
+    // Up from home goes on: any folder the person can read is listed.
+    let top = folders_under(&h.ctx, home.path(), req(Some("~")))
+        .await
+        .unwrap();
+    assert_eq!(
+        top.parent.as_deref(),
+        home_path.parent().map(|p| p.to_string_lossy()).as_deref()
+    );
+    assert_eq!(top.folders.len(), 1);
+    // A folder outside home (an external disk), and a link in home to it, both list it.
+    let disk = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(disk.path().join("projetos").join("app")).unwrap();
+    let disk_path = disk.path().canonicalize().unwrap().join("projetos");
+    let outside = folders_under(
+        &h.ctx,
+        home.path(),
+        req(Some(&disk.path().join("projetos").to_string_lossy())),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outside.path, disk_path.to_string_lossy());
+    assert_eq!(outside.folders[0].name, "app");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(disk.path().join("projetos"), home.path().join("projetos"))
+            .unwrap();
+        let linked = folders_under(&h.ctx, home.path(), req(Some("~/projetos")))
+            .await
+            .unwrap();
+        assert_eq!(linked.path, disk_path.to_string_lossy());
+        assert_eq!(linked.folders[0].name, "app");
+    }
+    // A path that is no folder is refused in the words the page shows as "There is no folder at …".
+    for missing in ["/nowhere/at/all", "~/notes-not-here"] {
+        let err = folders_under(&h.ctx, home.path(), req(Some(missing)))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "INVALID_REQUEST", "{missing}");
+        assert!(
+            err.message.contains("no such file"),
+            "{missing}: {}",
+            err.message
+        );
+    }
 }

@@ -15,6 +15,11 @@ export type Status = {
   connection: Connection
   project: Project | null
   check: Check | null // the selected environment's latest
+  /**
+   * The latest check was made for a source the copy is no longer on (another branch, folder or file picked since):
+   * Deploy refuses it (`SOURCE_CHANGED`) until the next check. Absent from older workers: false.
+   */
+  check_stale?: boolean
   /** Every kept check in short, of every environment, newest first; the whole record is `iii-cloud::check::get {id}`. */
   checks?: CheckSummary[]
   /** What is wrong with the selection itself: `PROJECT_DELETED`, `ENVIRONMENT_DELETED`. */
@@ -32,10 +37,12 @@ export type Status = {
   refreshed_at: string | null
   agent?: AgentRun | null
   handoff_brief?: HandoffBrief | null
-  /** The worker's `auto_fix` setting; absent on an older worker (read as on). */
+  /** The worker's `auto_fix` setting; absent on an older worker (read as off: nothing starts by itself). */
   auto_fix?: boolean
   /** The worktree's compose files for the app file picker; `choosable` false says why in `issue`. */
   compose_files?: ComposeFile[]
+  /** The same for `candidate`'s folder (an add-project step), also when iii cloud already has the repository. */
+  candidate_compose_files?: ComposeFile[]
   /** Folders and cloud projects used before, newest first: never the current one, nor a folder that is gone. */
   recent_projects?: RecentProject[]
   /** A folder `project::resolve` read while another project is selected: Setup's add-project steps show it. `project::use` selects it and clears this. */
@@ -252,6 +259,8 @@ export type Check = {
   problems: Problem[] // cloud plan first, then the checks here
   run: Run | null
   ready: boolean
+  /** The worker's `is_deployable`: the plan accepts it and nothing here blocks it, the run-only checks aside. */
+  deployable?: boolean
   report: string
   /** The compose file it was checked with; deploying it switches the environment when it is another one. */
   manifest?: string | null
@@ -427,12 +436,17 @@ export type CloudAlert = {
 }
 export type Alerts = { alerts: CloudAlert[] }
 
+/** `iii-cloud::site::preview`: what the environment's address answers (`framable`: it lets another page frame it). */
+export type SitePreview = { url: string; status: number; framable: boolean; title: string | null; image: string | null }
+
 export type ChangeEvent = {
   kind: ChangeKind
   id: string
   terminal: boolean
   summary: string
   record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun | Alerts
+  /** Grows with every event: events can arrive out of order, and an older one than a record's last is dropped. */
+  rev?: number
 }
 
 // The agent's live hand-off (`status.agent`), from `iii-cloud::handoff`.
@@ -457,9 +471,27 @@ export type AgentRun = {
   note?: string | null
   /** What it waits for when `state` is `waiting` (a wake it armed): "the run here to end". */
   waiting_for?: string | null
+  /** The items this hand-off covers (`Problem.id`s, `local_run`); empty or absent: all of them. */
+  problem_ids?: string[]
+  /** The message waits in a chat for the person to send it: while `starting`, the agent has not begun. */
+  draft?: boolean
 }
 
-export type HandoffKind = 'ready' | 'deploy_fix' | 'pull_request' | 'import'
+export type HandoffKind = 'ready' | 'deploy_fix' | 'pull_request' | 'import' | 'auto'
+/** What the person chose for an automatic hand-off: `test` (just see the deploy work) or `production` (production-ready). */
+export type AutoMode = 'test' | 'production'
+/** How the agent had the worker fill a name (`iii-cloud::auto::fill`). */
+export type AutoHow = 'generate' | 'placeholder'
+/** `iii-cloud::project::forget` answer: without `confirm`, what would be deleted. */
+export interface ProjectForgotten {
+  removed: boolean
+  worktrees: string[]
+  branches: string[]
+  /** Work only this machine holds: in a worktree (its folder) or on a branch with none. */
+  unsaved: { place: string; files: number; commits: number }[]
+  agent_working: boolean
+}
+
 export type HandoffResult = {
   id: string
   marker: string
@@ -497,6 +529,8 @@ export type HandoffBrief = {
   commit: string | null
   agent_problems: BriefProblem[]
   person_problems: BriefProblem[]
+  /** The items this hand-off covers (`Problem.id`s, `local_run`); empty or absent: all of them. */
+  problem_ids?: string[]
   deploy: {
     id: string
     stage: string | null
@@ -511,6 +545,8 @@ export type HandoffBrief = {
     diagnosis?: Diagnosis | null
   } | null
   next_step: string
+  /** What an automatic hand-off may do (`kind: 'auto'` only); `mode` null: the person has not chosen yet. */
+  auto?: { mode: AutoMode | null; may_deploy: boolean; may_fill: boolean } | null
   /** Not production: an assisted deploy, no pull request; the person's deploy sends the checked commit to the environment's own branch. (The page decides the way from `production`, not from this.) */
   pushes_directly?: boolean
 }
@@ -576,6 +612,8 @@ export type ValueItem = {
   here_file?: string | null
   /** The person skipped it for now (`values::skip`): the run here gives it `""`, and its problems say `skipped`. */
   skipped?: boolean
+  /** The agent had the worker fill it (test mode): until the person saves their own value, it is not a real one. */
+  filled_by_agent?: AutoHow | null
 }
 
 export type Suggestion =
@@ -777,3 +815,17 @@ export type Proposal = {
   /** A rollback's preview; null for cancel and retry. */
   preview: { returns: string[]; stays: string[]; side_effects: string[]; queue: string | null } | null
 }
+
+/** One compact line of the agent's chat (`iii-cloud::agent::feed`), secrets redacted. */
+export type FeedLine = { id: string; role: 'agent' | 'person' | 'tool'; text: string; path?: string }
+
+/** A question of the agent's that is open, with its choices; `recommended` is the agent's own preference. */
+export type FeedAsk = {
+  question_id: string
+  question: string
+  choices: { label: string; description?: string; recommended: boolean }[]
+  /** One question, one pick: the mini chat can answer it; any other is answered in the chat. */
+  answerable: boolean
+}
+
+export type AgentFeed = { session_id: string | null; lines: FeedLine[]; asks: FeedAsk[] }

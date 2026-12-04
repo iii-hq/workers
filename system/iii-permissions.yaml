@@ -1,0 +1,19 @@
+# Agent permissions for the system worker.
+version: 1
+
+rules:
+  # The native app's bundle is engine plumbing; the on-* event functions are
+  # called only by the worker itself, for their observers.
+  - '!system::native-ui'
+  - '!system::on-sample'
+  - '!system::on-processes'
+  - '!system::on-workers'
+  - '!system::on-containers'
+  # Reading the machine changes nothing.
+  - system::snapshot
+  - system::history
+  - system::volumes
+  - system::gpus
+  - system::interfaces
+  - system::disks
+  - system::sensors

@@ -257,6 +257,7 @@ mod tests {
             status: SessionStatus::Idle,
             status_reason: None,
             kind: SessionKind::User,
+            harness: None,
             metadata: None,
             forked_from: None,
             draft: None,

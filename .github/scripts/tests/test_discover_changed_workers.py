@@ -100,14 +100,16 @@ def test_shared_test_support_runs_the_workers_that_compile_it(
     assert payload["source_changed"] == ["judge-typesafe"]
 
 
-def test_the_shared_model_case_table_runs_memory_consolidate(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    "path",
+    ["memory/tests/fixtures/automatic-model-cases.json", "memory/tests/fixtures/ticket-key-cases.json"],
+)
+def test_the_shared_case_tables_run_memory_consolidate(
+    path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.chdir(SCRIPTS.parents[1])
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
-    monkeypatch.setattr(
-        discover, "changed_files", lambda base, head: ["memory/tests/fixtures/automatic-model-cases.json"]
-    )
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
     assert discover.main(["--base", "main"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert {"memory", "memory-consolidate"} <= set(payload["changed_workers"])
@@ -127,6 +129,19 @@ def test_the_root_policy_and_the_gate_matcher_run_fp(
     payload = json.loads(capsys.readouterr().out)
     assert "fp" in payload["changed_workers"]
     assert "fp" not in payload["source_changed"]
+
+
+@pytest.mark.parametrize("path", ["fp/Cargo.toml", "fp/src/util.rs"])
+def test_fp_sources_run_the_workflow_suite(
+    path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {"fp", "workflow"} <= set(payload["changed_workers"])
+    assert "workflow" not in payload["source_changed"]
 
 
 def test_package_dependents_find_workers_whose_sub_projects_depend_on_the_package(tmp_path: Path) -> None:

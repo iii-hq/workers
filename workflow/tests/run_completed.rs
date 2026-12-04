@@ -139,6 +139,7 @@ fn record(run_id: &str, status: RunStatus) -> WorkflowRunRecord {
         step: 3,
         status,
         abort: false,
+        paused: false,
         def_ref: run_id.to_string(),
         input: json!({}),
         nodes: BTreeMap::new(),
@@ -146,10 +147,13 @@ fn record(run_id: &str, status: RunStatus) -> WorkflowRunRecord {
         result: (status == RunStatus::Completed).then(|| json!({ "answer": 42 })),
         result_error: (status == RunStatus::Failed).then(|| "node 'a': boom".to_string()),
         notify: None,
+        budget: None,
         caller_session_id: None,
         caller_fs_root: None,
         title: None,
+        from_run: None,
         idem_key: None,
+        usage: Default::default(),
         created_at: 0,
         updated_at: 0,
     }
@@ -834,4 +838,632 @@ async fn start_is_registered_and_gated_when_the_worker_boots_alone() {
     for (function_id, reply) in &replies {
         assert!(not_ready(reply), "{function_id}: {reply:?}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// A start from an agent turn reads the caller's policy (MOT-6005)
+// ---------------------------------------------------------------------------
+
+/// A worker standing in for the state worker: the harness turn record of
+/// session `s_caller` is `turn`, every other read is empty, and every write
+/// lands in the returned map as `scope/key`.
+async fn turn_state(url: &str, turn: Value) -> (IIIClient, Runs) {
+    let writes: Runs = Arc::default();
+    let state = register_worker(url, named("workflow-test-turn-state"));
+    state.register_function(
+        "state::get",
+        RegisterFunction::new(move |req: Value| {
+            let hit = req["scope"] == "harness_turn" && req["key"] == "s_caller";
+            Ok::<_, Error>(if hit { turn.clone() } else { Value::Null })
+        }),
+    );
+    let store = writes.clone();
+    state.register_function(
+        "state::set",
+        RegisterFunction::new(move |req: Value| {
+            let at = format!(
+                "{}/{}",
+                req["scope"].as_str().unwrap_or(""),
+                req["key"].as_str().unwrap_or("")
+            );
+            store.lock().unwrap().insert(at, req["value"].clone());
+            Ok::<_, Error>(json!({}))
+        }),
+    );
+    wait_registered(&state, "state::get").await;
+    wait_registered(&state, "state::set").await;
+    (state, writes)
+}
+
+/// The stored definition, if `workflow::start` wrote one.
+fn stored_def(writes: &Runs) -> Option<Value> {
+    let prefix = format!("{}/", workflow::state::SCOPE_DEF);
+    writes
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(at, _)| at.starts_with(&prefix))
+        .map(|(_, def)| def.clone())
+}
+
+#[tokio::test]
+async fn a_start_from_a_session_stores_node_policies_narrowed_to_its_turn_record() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let turn = json!({
+        "session_id": "s_caller",
+        "options": { "functions": { "allow": ["shell::*"], "deny": ["shell::rm"], "expose": "agent_call" } }
+    });
+    let (state, writes) = turn_state(&engine.url, turn).await;
+    let (host, deps) = workflow_host(&engine.url);
+    let start = |session: &str| {
+        serde_json::from_value::<functions::start::StartRequest>(json!({
+            "nodes": {
+                "a": { "task": "t", "model": "m", "functions": ["*"] },
+                "b": { "task": "t", "model": "m" }
+            },
+            "caller_session_id": session
+        }))
+        .expect("a start request")
+    };
+
+    // No turn record: refused before anything is stored.
+    let err = functions::start::handle(&deps, start("s_unknown"))
+        .await
+        .expect_err("no policy to narrow to")
+        .to_string();
+    assert!(
+        err.contains("dispatch policy of session `s_unknown` could not be read"),
+        "{err}"
+    );
+    assert!(
+        writes.lock().unwrap().is_empty(),
+        "{:?}",
+        writes.lock().unwrap()
+    );
+
+    // With one: the stored definition is narrowed. No queue worker runs here, so
+    // whether the first tick is enqueued does not matter; the definition is
+    // stored before it.
+    let _ = functions::start::handle(&deps, start("s_caller")).await;
+    let def = stored_def(&writes).expect("the definition is stored");
+    assert_eq!(
+        def["nodes"]["a"]["agent"]["functions"]["allow"],
+        json!(["shell::*"]),
+        "{def}"
+    );
+    assert!(
+        def["nodes"]["b"]["agent"].get("functions").is_none(),
+        "{def}"
+    );
+    let default = &def["default_functions"];
+    assert_eq!(default["allow"], json!(["shell::*"]), "{def}");
+    for denied in ["shell::rm", "workflow::*"] {
+        assert!(
+            default["deny"].as_array().unwrap().contains(&json!(denied)),
+            "{def}"
+        );
+    }
+
+    state.shutdown_async().await;
+    host.shutdown_async().await;
+}
+
+/// The engine's own answer for an unknown function is what `workflow::start`
+/// matches to refuse a function node no worker registered (MOT-6012).
+#[tokio::test]
+async fn a_start_refuses_a_function_node_whose_function_no_worker_registered() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let (host, deps) = workflow_host(&engine.url);
+    wait_registered(&host, ON_RUN_COMPLETED_FN).await;
+    let req = serde_json::from_value::<functions::start::StartRequest>(json!({
+        "nodes": { "f": { "call": { "function_id": "fp::compact" } } }
+    }))
+    .expect("a start request");
+    let err = functions::start::handle(&deps, req)
+        .await
+        .expect_err("no fp worker runs here")
+        .to_string();
+    assert!(
+        err.contains("node 'f': \"fp::compact\" is not registered on this engine"),
+        "{err}"
+    );
+    host.shutdown_async().await;
+}
+
+// ---------------------------------------------------------------------------
+// A refire does not stop a session held since the sweep's read (MOT-6010)
+// ---------------------------------------------------------------------------
+
+/// A run whose node `a` the sweep marked for refire: attempt 1 is next and the
+/// checkpoint still names attempt 0's session.
+fn refired(run_id: &str) -> WorkflowRunRecord {
+    let mut record = record(run_id, RunStatus::AwaitingNodes);
+    record.nodes.insert(
+        "a".into(),
+        NodeCheckpoint {
+            state: NodeState::Pending,
+            session_id: Some(workflow::ids::attempt_session_id(run_id, "a", 0)),
+            turn_id: Some("t0".into()),
+            pending_at: Some(0),
+            retries: 1,
+            ..NodeCheckpoint::default()
+        },
+    );
+    record
+}
+
+async fn tick_and_read(deps: &Deps, runs: &Runs, run_id: &str) -> NodeCheckpoint {
+    put(runs, &refired(run_id));
+    let tick = TickRequest {
+        run_id: run_id.into(),
+        step: 3,
+        wake: false,
+    };
+    functions::tick::handle(deps, tick).await.expect("the tick");
+    let stored = runs.lock().unwrap()[run_id]["nodes"]["a"].clone();
+    serde_json::from_value(stored).expect("a checkpoint")
+}
+
+#[tokio::test]
+async fn a_refire_whose_old_session_is_held_keeps_the_node_on_its_attempt() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let (state, runs) = fake_state(&engine.url).await;
+    let (host, deps) = workflow_host(&engine.url);
+    let harness = register_worker(&engine.url, named("workflow-test-harness"));
+    let stops: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = stops.clone();
+    harness.register_function(
+        "harness::stop",
+        RegisterFunction::new(move |req: Value| {
+            seen.lock()
+                .unwrap()
+                .push(req["session_id"].as_str().unwrap_or("").into());
+            Ok::<_, Error>(json!({}))
+        }),
+    );
+    wait_registered(&harness, "harness::stop").await;
+    let r0 = |run_id: &str| workflow::ids::attempt_session_id(run_id, "a", 0);
+    let r1 = |run_id: &str| workflow::ids::attempt_session_id(run_id, "a", 1);
+
+    // approval-gate not installed: the refire goes ahead as before.
+    let cp = tick_and_read(&deps, &runs, "r-gone").await;
+    assert_eq!(cp.session_id, Some(r1("r-gone")));
+    assert!(stops.lock().unwrap().contains(&r0("r-gone")));
+
+    // A sub-agent of r-held's old session holds a call, filed by its parent.
+    let held = r0("r-held");
+    let approval = register_worker(&engine.url, named("workflow-test-approval"));
+    approval.register_function(
+        workflow::holds::LIST_PENDING_FN,
+        RegisterFunction::new(move |req: Value| {
+            let pending = if req["metadata"]["parent_session_id"] == held.as_str() {
+                vec![json!({
+                    "session_id": "sub_1", "function_call_id": "fc_1",
+                    "function_id": "shell::run", "pending_at": 600,
+                    "session_metadata": { "parent_session_id": held },
+                })]
+            } else {
+                vec![]
+            };
+            Ok::<_, Error>(json!({ "pending": pending }))
+        }),
+    );
+    wait_registered(&approval, workflow::holds::LIST_PENDING_FN).await;
+
+    let cp = tick_and_read(&deps, &runs, "r-held").await;
+    assert_eq!(
+        (cp.state, cp.retries, cp.session_id, cp.held_since),
+        (NodeState::Running, 0, Some(r0("r-held")), Some(600))
+    );
+    assert!(!stops.lock().unwrap().contains(&r0("r-held")));
+
+    // Nothing held: the refire goes ahead.
+    let cp = tick_and_read(&deps, &runs, "r-free").await;
+    assert_eq!(cp.session_id, Some(r1("r-free")));
+    assert!(stops.lock().unwrap().contains(&r0("r-free")));
+
+    approval.shutdown_async().await;
+    harness.shutdown_async().await;
+    state.shutdown_async().await;
+    host.shutdown_async().await;
+}
+
+// ---------------------------------------------------------------------------
+// A start with `from_run` stores the reused results before the run (MOT-6013)
+// ---------------------------------------------------------------------------
+
+/// A worker standing in for the state worker: values under `scope/key` in the
+/// returned map, every set and delete appended to the log as `set|del scope/key`.
+/// Sets of run records fail while `fail_runs` is on.
+async fn kv_state(
+    url: &str,
+    fail_runs: Arc<AtomicBool>,
+) -> (IIIClient, Runs, Arc<Mutex<Vec<String>>>) {
+    let (store, log): (Runs, Arc<Mutex<Vec<String>>>) = Default::default();
+    let state = register_worker(url, named("workflow-test-kv-state"));
+    let at = |req: &Value| {
+        format!(
+            "{}/{}",
+            req["scope"].as_str().unwrap_or(""),
+            req["key"].as_str().unwrap_or("")
+        )
+    };
+    let s = store.clone();
+    state.register_function(
+        "state::get",
+        RegisterFunction::new(move |req: Value| {
+            Ok::<_, Error>(
+                s.lock()
+                    .unwrap()
+                    .get(&at(&req))
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            )
+        }),
+    );
+    let (s, l) = (store.clone(), log.clone());
+    state.register_function(
+        "state::set",
+        RegisterFunction::new(move |req: Value| {
+            if fail_runs.load(Ordering::SeqCst) && req["scope"] == workflow::state::SCOPE_RUN {
+                return Err(Error::Handler("run writes are off".into()));
+            }
+            l.lock().unwrap().push(format!("set {}", at(&req)));
+            s.lock().unwrap().insert(at(&req), req["value"].clone());
+            Ok::<_, Error>(json!({}))
+        }),
+    );
+    let (s, l) = (store.clone(), log.clone());
+    state.register_function(
+        "state::delete",
+        RegisterFunction::new(move |req: Value| {
+            l.lock().unwrap().push(format!("del {}", at(&req)));
+            s.lock().unwrap().remove(&at(&req));
+            Ok::<_, Error>(json!({}))
+        }),
+    );
+    for id in ["state::get", "state::set", "state::delete"] {
+        wait_registered(&state, id).await;
+    }
+    (state, store, log)
+}
+
+#[tokio::test]
+async fn a_start_from_an_ended_run_stores_its_reused_results_before_the_run() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let fail_runs = Arc::new(AtomicBool::new(false));
+    let (state, store, log) = kv_state(&engine.url, fail_runs.clone()).await;
+    let (host, deps) = workflow_host(&engine.url);
+    let start = |from_run: Option<&str>| {
+        serde_json::from_value::<functions::start::StartRequest>(json!({
+            "nodes": {
+                "a": { "task": "t", "model": "m" },
+                "b": { "task": "t", "model": "m", "reads": "a" }
+            },
+            "from_run": from_run
+        }))
+        .expect("a start request")
+    };
+    let run_key = |line: &str| {
+        line.strip_prefix(&format!("set {}/", workflow::state::SCOPE_RUN))
+            .map(str::to_string)
+    };
+    let new_run = |log: &[String]| log.iter().find_map(|l| run_key(l)).expect("a run write");
+
+    // The source: a first start of the same request, ended Failed with `a` done.
+    // No queue worker runs here, so whether its first tick is enqueued does not
+    // matter.
+    let _ = functions::start::handle(&deps, start(None)).await;
+    let src_id = new_run(&log.lock().unwrap());
+    let src_at = format!("{}/{src_id}", workflow::state::SCOPE_RUN);
+    let mut src: WorkflowRunRecord =
+        serde_json::from_value(store.lock().unwrap()[&src_at].clone()).unwrap();
+    src.status = RunStatus::Failed;
+    let a_ref = workflow::ids::node_result_key(&src_id, "a");
+    src.nodes.insert(
+        "a".into(),
+        NodeCheckpoint {
+            state: NodeState::Done,
+            result_ref: Some(a_ref.clone()),
+            ..NodeCheckpoint::default()
+        },
+    );
+    {
+        let mut s = store.lock().unwrap();
+        s.insert(src_at, serde_json::to_value(&src).unwrap());
+        s.insert(
+            format!("{}/{a_ref}", workflow::state::SCOPE_RESULT),
+            json!("a out"),
+        );
+    }
+
+    log.lock().unwrap().clear();
+    let _ = functions::start::handle(&deps, start(Some(&src_id))).await;
+    let writes = log.lock().unwrap().clone();
+    let run_id = new_run(&writes);
+    let result_at = format!(
+        "{}/{}",
+        workflow::state::SCOPE_RESULT,
+        workflow::ids::node_result_key(&run_id, "a")
+    );
+    let pos = |line: &str| writes.iter().position(|l| l == line).expect(line);
+    assert!(
+        pos(&format!("set {result_at}"))
+            < pos(&format!("set {}/{run_id}", workflow::state::SCOPE_RUN)),
+        "{writes:?}"
+    );
+    assert_eq!(store.lock().unwrap()[&result_at], json!("a out"));
+    let run: WorkflowRunRecord = serde_json::from_value(
+        store.lock().unwrap()[&format!("{}/{run_id}", workflow::state::SCOPE_RUN)].clone(),
+    )
+    .unwrap();
+    assert_eq!(run.from_run.as_deref(), Some(src_id.as_str()));
+    assert!(run.nodes["a"].reused && run.nodes["a"].state == NodeState::Done);
+    assert!(!run.nodes.contains_key("b"), "{:?}", run.nodes);
+
+    // The run write fails: what the start stored is deleted, as no record lists it.
+    log.lock().unwrap().clear();
+    fail_runs.store(true, Ordering::SeqCst);
+    let err = functions::start::handle(&deps, start(Some(&src_id)))
+        .await
+        .expect_err("the run write fails");
+    assert!(err.to_string().contains("run writes are off"), "{err}");
+    let writes = log.lock().unwrap().clone();
+    let def_at = writes
+        .iter()
+        .find_map(|l| l.strip_prefix(&format!("set {}/", workflow::state::SCOPE_DEF)))
+        .expect("a definition write")
+        .to_string();
+    let failed_result = format!(
+        "{}/{}",
+        workflow::state::SCOPE_RESULT,
+        workflow::ids::node_result_key(&def_at, "a")
+    );
+    assert!(
+        writes.contains(&format!("set {failed_result}")),
+        "{writes:?}"
+    );
+    let kept = |at: &str| store.lock().unwrap().contains_key(at);
+    assert!(!kept(&failed_result), "{writes:?}");
+    assert!(
+        !kept(&format!("{}/{def_at}", workflow::state::SCOPE_DEF)),
+        "{writes:?}"
+    );
+
+    state.shutdown_async().await;
+    host.shutdown_async().await;
+}
+
+// ---------------------------------------------------------------------------
+// A run stops at its budget (MOT-6023)
+// ---------------------------------------------------------------------------
+
+type Calls = Arc<Mutex<Vec<Value>>>;
+
+/// A worker standing in for the state worker (every scope, keyed `scope/key`)
+/// and for the harness: sends and ledger deletes are recorded, node `a`'s turn
+/// ends on the run budget while `b`'s runs, and the ledger has used 950 tokens.
+async fn budget_stack(url: &str) -> (IIIClient, Runs, Calls, Calls) {
+    let store: Runs = Arc::default();
+    let (sends, deletes): (Calls, Calls) = Default::default();
+    let fake = register_worker(url, named("workflow-test-budget"));
+    let at = |req: &Value| {
+        format!(
+            "{}/{}",
+            req["scope"].as_str().unwrap_or(""),
+            req["key"].as_str().unwrap_or("")
+        )
+    };
+    let s = store.clone();
+    fake.register_function(
+        "state::get",
+        RegisterFunction::new(move |req: Value| {
+            Ok::<_, Error>(
+                s.lock()
+                    .unwrap()
+                    .get(&at(&req))
+                    .cloned()
+                    .unwrap_or_default(),
+            )
+        }),
+    );
+    let s = store.clone();
+    fake.register_function(
+        "state::set",
+        RegisterFunction::new(move |req: Value| {
+            s.lock().unwrap().insert(at(&req), req["value"].clone());
+            Ok::<_, Error>(json!({}))
+        }),
+    );
+    let s = store.clone();
+    fake.register_function(
+        "state::delete",
+        RegisterFunction::new(move |req: Value| {
+            s.lock().unwrap().remove(&at(&req));
+            Ok::<_, Error>(json!({}))
+        }),
+    );
+    let s = store.clone();
+    fake.register_function(
+        "state::list",
+        RegisterFunction::new(move |req: Value| {
+            let prefix = format!("{}/", req["scope"].as_str().unwrap_or(""));
+            let rows = s.lock().unwrap();
+            let values: Vec<Value> = rows
+                .iter()
+                .filter(|(k, _)| k.starts_with(&prefix))
+                .map(|(_, v)| v.clone())
+                .collect();
+            Ok::<_, Error>(json!(values))
+        }),
+    );
+    let sent = sends.clone();
+    fake.register_function(
+        "harness::send",
+        RegisterFunction::new(move |req: Value| {
+            sent.lock().unwrap().push(req);
+            Ok::<_, Error>(json!({ "turn_id": "t" }))
+        }),
+    );
+    let a = workflow::ids::attempt_session_id("r-budget", "a", 0);
+    fake.register_function(
+        "harness::status",
+        RegisterFunction::new(move |req: Value| {
+            Ok::<_, Error>(if req["session_id"] == a {
+                json!({"status": "failed", "expects_wake": false,
+                       "result_error": "generation requires up to 600 tokens, but only 50 remain in the shared 1000-token budget",
+                       "failure": {"code": "harness.budget_exceeded", "retryable": false}})
+            } else {
+                json!({ "status": "running" })
+            })
+        }),
+    );
+    fake.register_function(
+        "harness::budget::get",
+        RegisterFunction::new(|req: Value| {
+            Ok::<_, Error>(json!({"id": req["id"],
+                "tokens": {"total": 1000, "used": 950, "reserved": 0, "remaining": 50},
+                "cost_usd": {"total": null, "used": 0.01, "reserved": 0.0, "remaining": null}}))
+        }),
+    );
+    let deleted = deletes.clone();
+    fake.register_function(
+        "harness::budget::delete",
+        RegisterFunction::new(move |req: Value| {
+            deleted.lock().unwrap().push(req["id"].clone());
+            Ok::<_, Error>(json!({ "deleted": true }))
+        }),
+    );
+    // The stop cascade and the usage reads of the ended attempts.
+    fake.register_function(
+        "harness::session-tree",
+        RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({ "sessions": [] }))),
+    );
+    for id in ["harness::stop", "harness::metrics"] {
+        fake.register_function(
+            id,
+            RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({}))),
+        );
+    }
+    for id in [
+        "state::get",
+        "state::set",
+        "state::delete",
+        "state::list",
+        "harness::send",
+        "harness::status",
+        "harness::budget::get",
+        "harness::budget::delete",
+        "harness::session-tree",
+        "harness::stop",
+        "harness::metrics",
+    ] {
+        wait_registered(&fake, id).await;
+    }
+    (fake, store, sends, deletes)
+}
+
+#[tokio::test]
+async fn a_capped_run_sends_every_node_into_its_ledger_and_stops_at_it() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let (fake, store, sends, deletes) = budget_stack(&engine.url).await;
+    let (host, deps) = workflow_host(&engine.url);
+    let run_id = "r-budget";
+    let run_key = format!("{}/{run_id}", workflow::state::SCOPE_RUN);
+    let mut running = record(run_id, RunStatus::Running);
+    running.step = 0;
+    running.budget = Some(workflow::budget::RunBudget {
+        max_total_tokens: Some(1000),
+        max_cost_usd: None,
+    });
+    {
+        let mut rows = store.lock().unwrap();
+        rows.insert(run_key.clone(), serde_json::to_value(&running).unwrap());
+        rows.insert(
+            format!("{}/{run_id}", workflow::state::SCOPE_DEF),
+            json!({
+                "nodes": {
+                    "a": { "agent": { "model": "m" }, "input": { "from": "run_input" } },
+                    "b": { "agent": { "model": "m" }, "input": { "from": "run_input" } }
+                },
+                "output": { "from": "node:a" }
+            }),
+        );
+    }
+    let tick = |step| {
+        functions::tick::handle(
+            &deps,
+            TickRequest {
+                run_id: run_id.into(),
+                step,
+                wake: false,
+            },
+        )
+    };
+
+    // Both node sends join the run's ledger, and neither node may start a run.
+    tick(0).await.expect("the first tick");
+    let sent = sends.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    for send in &sent {
+        assert_eq!(
+            send["options"]["budget_ledger"],
+            json!({ "id": "wf:r-budget", "max_total_tokens": 1000 }),
+            "{send}"
+        );
+        let deny = send["options"]["functions"]["deny"].as_array().unwrap();
+        assert!(deny.contains(&json!("workflow::start")), "{send}");
+    }
+
+    // `a`'s turn ended on the budget: the run fails naming it and stops `b`.
+    tick(1).await.expect("the second tick");
+    let stored = store.lock().unwrap()[&run_key].clone();
+    assert_eq!(stored["status"], "failed", "{stored}");
+    assert_eq!(
+        stored["result_error"],
+        "run budget exceeded: max_total_tokens 1000 (used 950); node 'a': generation requires \
+         up to 600 tokens, but only 50 remain in the shared 1000-token budget"
+    );
+    assert_eq!(stored["nodes"]["b"]["state"], "cancelled", "{stored}");
+
+    // workflow::status reads the ledger.
+    let status = functions::status::handle(
+        &deps,
+        functions::status::StatusRequest {
+            run_id: run_id.into(),
+            details: false,
+        },
+    )
+    .await
+    .expect("status")
+    .expect("the run");
+    assert_eq!(
+        json!(status.budget),
+        json!({"max_total_tokens": 1000,
+               "tokens": {"total": 1000, "used": 950, "reserved": 0, "remaining": 50},
+               "cost_usd": {"total": null, "used": 0.01, "reserved": 0.0, "remaining": null}})
+    );
+
+    // The GC deletes the ledger with the run.
+    let mut ended = store.lock().unwrap()[&run_key].clone();
+    ended["updated_at"] = json!(0);
+    store.lock().unwrap().insert(run_key.clone(), ended);
+    functions::sweep::handle(&deps, functions::sweep::SweepEvent::default())
+        .await
+        .expect("sweep");
+    assert_eq!(*deletes.lock().unwrap(), [json!("wf:r-budget")]);
+    assert!(!store.lock().unwrap().contains_key(&run_key));
+
+    host.shutdown_async().await;
+    fake.shutdown_async().await;
 }

@@ -25,7 +25,10 @@ use std::time::Duration;
 pub fn declaration() -> ProviderDeclaration {
     ProviderDeclaration {
         id: PROVIDER_ID.into(),
-        display_name: Some("Claude Code (subscription)".into()),
+        // "Claude", not "Claude Code": in the Chat, Claude Code is a harness
+        // (the agent loop that runs a conversation), and this provider only
+        // serves Claude models on the subscription's sign-in.
+        display_name: Some("Claude (subscription)".into()),
         // OAuth-only: credentials come from the auth-credentials vault (or the
         // ~/.claude/.credentials.json dev fallback), never from a router-config
         // api_key or an env var. API keys belong on provider-anthropic.

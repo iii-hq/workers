@@ -18,6 +18,8 @@ use crate::types::*;
 
 /// No new message for this long while the session works: stalled.
 const STALL_SECONDS: u64 = 180;
+/// A hand-off stalled on a fast check that kept failing tries it again after this long.
+const CHECK_RETRY_SECONDS: u64 = 60;
 /// Stop looking for a session that never shows up.
 const GIVE_UP_SECONDS: u64 = 1800;
 const CURRENT_MAX: usize = 120;
@@ -87,7 +89,7 @@ pub fn call_label(block: &Value) -> Option<String> {
     (!plain.is_empty()).then(|| cut(plain, CURRENT_MAX))
 }
 
-fn blocks(message: &Value) -> &[Value] {
+pub(crate) fn blocks(message: &Value) -> &[Value] {
     message
         .get("content")
         .and_then(Value::as_array)
@@ -95,13 +97,15 @@ fn blocks(message: &Value) -> &[Value] {
         .unwrap_or(&[])
 }
 
-fn is_call(block: &Value) -> bool {
+pub(crate) fn is_call(block: &Value) -> bool {
     block.get("type").and_then(Value::as_str) == Some("function_call")
 }
 
-fn first_text(message: &Value) -> String {
+/// The message's words: its `text` blocks only (a `thinking` block has a `text` too, and is never what it said).
+pub(crate) fn first_text(message: &Value) -> String {
     blocks(message)
         .iter()
+        .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
         .filter_map(|b| b.get("text").and_then(Value::as_str))
         .collect::<Vec<_>>()
         .join(" ")
@@ -335,11 +339,158 @@ async fn variable_names(ctx: &Ctx, team: &str, env: &str) -> Vec<String> {
         .collect()
 }
 
+/// A `ready` request while a `ready` hand-off of the environment is active (not stopped, not
+/// retired, its chat and worktree there). Scoped hand-off + scoped request: the new items join
+/// its scope and go into its chat as one plain message. All-hand-off + scoped request: nothing to
+/// add. Scoped hand-off + unscoped request: it widens to all and the request goes on as a follow-up
+/// (None: the caller's usual path). None too when there is no such hand-off.
+async fn join_active(
+    ctx: &Arc<Ctx>,
+    env: &str,
+    request: &HandoffRequest,
+) -> Option<HandoffResponse> {
+    let active = ctx.store.read(|s| {
+        s.handoffs
+            .iter()
+            .find(|h| {
+                h.environment_id == env
+                    && h.kind == HandoffKind::Ready
+                    && h.agent.state != AgentPhase::Stopped
+                    && !retired(ctx, h)
+            })
+            .cloned()
+    })?;
+    // A request for all of an all hand-off is the usual path.
+    if active.agent.problem_ids.is_empty() && request.problem_ids.as_ref().is_none_or(Vec::is_empty)
+    {
+        return None;
+    }
+    // Its chat and worktree must be there; one with no chat yet is still starting.
+    if active.agent.session_id.is_some() && !hand_off_alive(ctx, &active).await {
+        return None;
+    }
+    let mut ids = request.problem_ids.clone().unwrap_or_default();
+    ids.dedup();
+    let reply = |h: &Handoff, delivered: bool, sent: bool| HandoffResponse {
+        id: h.id.clone(),
+        marker: h.marker.clone(),
+        delivered,
+        session_id: h.agent.session_id.clone(),
+        reused: true,
+        sent: Some(sent),
+        asks: false,
+    };
+    let scope = &active.agent.problem_ids;
+    if ids.is_empty() {
+        // Widen to all: every open problem goes into the chat as the continue.
+        ctx.store.update(|s| {
+            if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == active.id) {
+                h.agent.problem_ids.clear();
+                h.person_check_sent = None;
+                h.person_check_told = None;
+            }
+        });
+        return None;
+    }
+    if scope.is_empty() {
+        return Some(reply(&active, active.agent.session_id.is_some(), false));
+    }
+    let new: Vec<String> = ids.into_iter().filter(|i| !scope.contains(i)).collect();
+    if new.is_empty() {
+        return Some(reply(&active, active.agent.session_id.is_some(), false));
+    }
+    let text = ctx.store.read(|s| {
+        let check = s
+            .check
+            .iter()
+            .chain(s.checks.iter())
+            .find(|c| c.environment_id == env);
+        let lines: Vec<String> = new
+            .iter()
+            .map(|id| match check.and_then(|c| c.problems.iter().find(|p| p.id == *id)) {
+                Some(p) => match (&p.file, p.line) {
+                    (Some(f), Some(l)) => format!("{} ({f}:{l})", p.title),
+                    (Some(f), None) => format!("{} ({f})", p.title),
+                    _ => p.title.clone(),
+                },
+                None if id == LOCAL_RUN => "the failed local run".to_string(),
+                None => "an item the check no longer lists".to_string(),
+            })
+            .collect();
+        format!(
+            "{} · continue\nThe person also wants you to fix:\n{}\nOnly these, and what you already have; leave every other problem as it is.",
+            active.marker,
+            lines.join("\n")
+        )
+    });
+    let text = crate::run::redact(&text, &env_values(ctx));
+    ctx.store.update(|s| {
+        if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == active.id) {
+            for id in &new {
+                if !h.agent.problem_ids.contains(id) {
+                    h.agent.problem_ids.push(id.clone());
+                }
+            }
+            // The new items are not "told" yet by a check that ended before.
+            h.person_check_sent = None;
+        }
+    });
+    let asks = active.agent.session_id.is_some()
+        && active.agent.state == AgentPhase::WaitingForYou
+        && active.agent.question_source == Some(QuestionSource::Agent);
+    let delivered = match &active.agent.session_id {
+        // A real ask of the agent's is open: the page's text would read as its answer.
+        Some(_) if asks => false,
+        Some(session) => deliver(ctx, session, &text, &new_id(), &active.workspace_path).await,
+        None => {
+            ctx.store.update(|s| {
+                if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == active.id) {
+                    h.pending_text = Some(match h.pending_text.take() {
+                        Some(old) => format!("{old}\n\n{text}"),
+                        None => text.clone(),
+                    });
+                }
+            });
+            false
+        }
+    };
+    let mut out = reply(&active, delivered, delivered);
+    out.asks = asks;
+    Some(out)
+}
+
 pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffResponse> {
     let sel = selected(ctx)?;
-    // `import` is for a project iii cloud does not have yet: no check to point at.
+    // The whole way starts from an imported environment, with a check, and the person's own choice
+    // of how far (the import is the person's click, and a project they did not choose is not ours).
+    if request.kind == HandoffKind::Auto {
+        if !ctx.store.read(|s| {
+            s.project
+                .as_ref()
+                .is_some_and(|p| p.cloud_project.is_some())
+        }) {
+            return Err(CloudError::new(
+                "NOT_IMPORTED",
+                "The project is not in iii cloud yet: the person imports it first, then asks for the whole way.",
+            ));
+        }
+        if request.check_id.is_none() {
+            return Err(CloudError::new(
+                "CHECK_FIRST",
+                "The whole way starts from a check of the environment: check it first.",
+            ));
+        }
+        if request.mode.is_none() {
+            return Err(CloudError::new(
+                "MODE_REQUIRED",
+                "The person chooses how far to go (test or production) on the page.",
+            ));
+        }
+    }
+    // `import` is for a project iii cloud does not have yet: no check to point at. A `deploy_fix`
+    // names its deployment, which may come from the console or an API key, with no check here.
     let check_id = match (&request.check_id, request.kind) {
-        (None, HandoffKind::Import) => None,
+        (None, HandoffKind::Import | HandoffKind::DeployFix) => None,
         (Some(id), _) => {
             let found = ctx
                 .store
@@ -382,6 +533,13 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             }
         });
     }
+    // The person picks items one by one: an active ready hand-off of this environment takes them
+    // in (its scope grows, or becomes all) instead of a second agent starting.
+    if request.kind == HandoffKind::Ready
+        && let Some(done) = join_active(ctx, &sel.env.id, &request).await
+    {
+        return Ok(done);
+    }
     // A double click: an equal hand-off for this environment is still starting or
     // working (or was made under 90 s ago with no chat yet). That one stands.
     let same = ctx.store.read(|s| {
@@ -390,6 +548,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             .find(|h| {
                 h.environment_id == sel.env.id
                     && h.kind == request.kind
+                    && h.mode == request.mode
                     && h.deployment_id == request.deployment_id
                     && h.check_id == check_id
                     && match h.agent.state {
@@ -436,6 +595,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
                 .find(|h| {
                     h.environment_id == sel.env.id
                         && h.kind == request.kind
+                        && h.mode == request.mode
                         && h.deployment_id == request.deployment_id
                         && h.agent.session_id.is_some()
                         // The same bound for every idle state: a hand-off quiet for 30 minutes
@@ -466,6 +626,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             .find(|h| {
                 h.environment_id == sel.env.id
                     && h.kind == request.kind
+                    && h.mode == request.mode
                     && h.deployment_id == request.deployment_id
                     && h.agent.session_id.is_some()
                     && h.agent.state == AgentPhase::WaitingForYou
@@ -496,6 +657,19 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
                 asks: true,
             });
         }
+        // Another failed deployment sent into this agent: its brief is about that one now (the
+        // kind stays: an auto hand-off keeps what it may do).
+        let h = match request.deployment_id.as_deref() {
+            Some(d) if h.deployment_id.as_deref() != Some(d) => ctx
+                .store
+                .update(|s| {
+                    let r = s.handoffs.iter_mut().find(|x| x.id == h.id)?;
+                    r.deployment_id = Some(d.to_string());
+                    Some(r.clone())
+                })
+                .unwrap_or(h),
+            _ => h,
+        };
         let sent = send_on(ctx, &h).await;
         // The continue went: one message, not two.
         let delivered = if sent {
@@ -503,23 +677,19 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         } else {
             match (&h.agent.session_id, request.text.as_deref()) {
                 (Some(session), Some(text)) => {
-                    deliver(ctx, session, &format!("{}\n{text}", h.marker), &new_id()).await
+                    deliver(
+                        ctx,
+                        session,
+                        &format!("{}\n{text}", h.marker),
+                        &new_id(),
+                        &h.workspace_path,
+                    )
+                    .await
                 }
                 (Some(_), None) => true,
-                (None, Some(text)) => {
-                    // No chat yet: the text waits and goes in once the chat is found.
-                    let text = text.to_string();
-                    ctx.store.update(|s| {
-                        if let Some(h2) = s.handoffs.iter_mut().find(|x| x.id == h.id) {
-                            h2.pending_text = Some(match h2.pending_text.take() {
-                                Some(old) => format!("{old}\n\n{text}"),
-                                None => text,
-                            });
-                        }
-                    });
-                    false
-                }
-                (None, None) => false,
+                // No chat yet: nothing to deliver to. The page starts the chat with the marker
+                // and its text; keeping the text here would send it a second time.
+                (None, _) => false,
             }
         };
         return Ok(HandoffResponse {
@@ -563,6 +733,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         check_id,
         kind: request.kind,
         deployment_id: request.deployment_id,
+        mode: request.mode,
         asked_at_ms: asked,
         agent: AgentState {
             handoff_id: id.clone(),
@@ -578,6 +749,8 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             note: None,
             waiting_for: None,
             question_source: None,
+            problem_ids: request.problem_ids.clone().unwrap_or_default(),
+            draft: request.draft == Some(true),
         },
         checked: false,
         pending_text: None,
@@ -614,12 +787,15 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
                 h.agent.session_id.clone().map(|s| (s, asks))
             })
     });
-    if let (Some((session, asks)), Some(text)) = (previous, request.text.as_deref())
+    // An automatic one always starts in its own new chat, in its worktree, on the model the person picks there.
+    if request.kind != HandoffKind::Auto
+        && let (Some((session, asks)), Some(text)) = (previous, request.text.as_deref())
         && deliver(
             ctx,
             &session,
             &format!("{marker}\n{}{text}", if asks { SET_ASIDE } else { "" }),
             &id,
+            &handoff.workspace_path,
         )
         .await
     {
@@ -658,7 +834,14 @@ fn function_policy() -> Value {
 /// console's `buildSendRequest`: the session's own model and folder, never an
 /// agent (that would change an existing session's profile). The harness queues
 /// it when the session is busy. False when the session is gone or the send fails.
-async fn deliver(ctx: &Ctx, session: &str, message: &str, handoff_id: &str) -> bool {
+/// `folder` is the hand-off's worktree: the turn's root when the session has none.
+pub(crate) async fn deliver(
+    ctx: &Ctx,
+    session: &str,
+    message: &str,
+    handoff_id: &str,
+    folder: &str,
+) -> bool {
     let Ok(meta) = ctx
         .plat
         .call("session::get", json!({ "session_id": session }))
@@ -685,13 +868,16 @@ async fn deliver(ctx: &Ctx, session: &str, message: &str, handoff_id: &str) -> b
         request["model"] = json!(model);
         request["provider"] = json!(provider);
     }
-    // The session's own root, so the turn works where the chat does.
-    let root = metadata.and_then(|m| {
-        m.pointer("/fs_scope/root")
-            .or_else(|| m.get("working_dir"))
-            .or_else(|| m.get("root"))
-            .and_then(Value::as_str)
-    });
+    // The session's own root, so the turn works where the chat does. A chat that never got a folder (the page
+    // could not move it into the worktree) works in the hand-off's, not in the console's.
+    let root = metadata
+        .and_then(|m| {
+            m.pointer("/fs_scope/root")
+                .or_else(|| m.get("working_dir"))
+                .or_else(|| m.get("root"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| (!folder.is_empty()).then_some(folder));
     if let Some(root) = root {
         request["options"]["metadata"] = json!({ "fs_scope": { "root": root } });
     }
@@ -725,11 +911,24 @@ pub async fn stop(ctx: &Arc<Ctx>, request: HandoffStopRequest) -> Res<HandoffSto
         .store
         .read(|s| s.handoffs.iter().find(|h| h.id == request.id).cloned())
         .ok_or_else(|| CloudError::invalid("no such hand-off"))?;
-    let session = handoff
-        .agent
-        .session_id
-        .clone()
-        .ok_or_else(|| CloudError::invalid("the agent has no session yet; nothing to stop"))?;
+    // No chat yet (a draft the person never sent, or one this tab lost): nothing runs, so
+    // stopping is only ending the hand-off.
+    let Some(session) = handoff.agent.session_id.clone() else {
+        let agent = ctx.store.update(|s| {
+            let h = s.handoffs.iter_mut().find(|h| h.id == request.id)?;
+            h.agent.state = AgentPhase::Stopped;
+            h.agent.working_on.clear();
+            h.agent.note = None;
+            Some(h.agent.clone())
+        });
+        if let Some(agent) = agent {
+            emit(ctx, &agent);
+        }
+        return Ok(HandoffStopResponse {
+            id: request.id,
+            stopping: false,
+        });
+    };
     // Stopped first: a "continue" that lands while the harness stops the turn must not start another.
     let before = ctx.store.update(|s| {
         let h = s.handoffs.iter_mut().find(|h| h.id == request.id)?;
@@ -850,7 +1049,9 @@ pub fn resume(ctx: &Arc<Ctx>) {
         s.handoffs
             .iter()
             // Done is provisional: a hand-off is followed while its chat exists.
-            .filter(|h| h.agent.state != AgentPhase::Stopped && !retired(ctx, h))
+            .filter(|h| {
+                (h.agent.state != AgentPhase::Stopped || awaiting_late_chat(h)) && !retired(ctx, h)
+            })
             .map(|h| h.id.clone())
             .collect()
     });
@@ -866,7 +1067,6 @@ pub fn follow(ctx: &Arc<Ctx>, id: String) {
     }
     let ctx = ctx.clone();
     tokio::spawn(async move {
-        let started = std::time::Instant::now();
         let mut local = Local::default();
         loop {
             match poll(&ctx, &id, &mut local).await {
@@ -879,28 +1079,6 @@ pub fn follow(ctx: &Arc<Ctx>, id: String) {
                 .read(|s| s.handoffs.iter().find(|h| h.id == id).cloned())
                 .is_some_and(|h| retired(&ctx, &h))
             {
-                break;
-            }
-            // Stop looking for a chat that never shows up; a known chat is followed on.
-            let has_session = ctx.store.read(|s| {
-                s.handoffs
-                    .iter()
-                    .find(|h| h.id == id)
-                    .is_some_and(|h| h.agent.session_id.is_some())
-            });
-            if !has_session && started.elapsed() > ctx.secs(GIVE_UP_SECONDS) {
-                // Not a silent stop: say the hand-off made no progress.
-                let agent = ctx.store.update(|s| {
-                    let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
-                    h.agent.state = AgentPhase::Stalled;
-                    h.agent.question = Some(NO_PROGRESS_TEXT.to_string());
-                    // The chat never started: the person acts in the chat.
-                    h.agent.question_source = Some(QuestionSource::Agent);
-                    Some(h.agent.clone())
-                });
-                if let Some(agent) = agent {
-                    emit(&ctx, &agent);
-                }
                 break;
             }
             tokio::time::sleep(ctx.secs(5)).await;
@@ -935,6 +1113,38 @@ struct Local {
     seen_working: bool,
     /// The fast check of this idle stretch has run (reset when the session works again).
     idle_checked: bool,
+    /// Stalled on a fast check that kept failing: the next try waits until then.
+    retry_check_at: Option<std::time::Instant>,
+}
+
+/// A retry of the failed deployment's own commit went live: the failure was not in the code, and a
+/// fix hand-off has nothing left to do. `(text for the agent, note for the page)`. A rollback or
+/// another commit going live says nothing here: the code may still need the fix.
+fn retried_live(s: &crate::store::State, h: &Handoff) -> Option<(String, String)> {
+    let id = h.deployment_id.as_deref()?;
+    let failed = s.deploys.iter().find(|d| d.id == id)?;
+    let live = s
+        .deploys
+        .iter()
+        .filter(|d| {
+            d.environment_id == failed.environment_id
+                && d.number > failed.number
+                && d.commit.sha == failed.commit.sha
+                // ponytail: `ready` before the no-route probe lands reads as live for a poll or two;
+                // a later no-route verdict lights its own failure, and Fix starts over from it.
+                && d.outcome == Outcome::Ready
+        })
+        .max_by_key(|d| d.number)?;
+    Some((
+        format!(
+            "#{} deployed the same commit as #{} and is live: the failure was not in the code. Stop here and open no pull request; tell the person in one line what you had changed, if anything.",
+            live.number, failed.number
+        ),
+        format!(
+            "#{} of the same commit went live: nothing to fix.",
+            live.number
+        ),
+    ))
 }
 
 enum Poll {
@@ -1025,26 +1235,54 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     };
     // Only a stop ends it. Done is provisional: new activity or a pending question moves it back.
     if handoff.agent.state == AgentPhase::Stopped {
-        return Poll::Finished;
+        if !awaiting_late_chat(&handoff) {
+            return Poll::Finished;
+        }
+        // The message may be sent after all (an unsent draft): the chat that shows up revives the hand-off.
+        let Some(session) = find_session(ctx, &handoff, local).await else {
+            return Poll::Continue;
+        };
+        let revived = ctx.store.update(|s| {
+            let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
+            if !awaiting_late_chat(h) {
+                return None;
+            }
+            h.agent.state = AgentPhase::Working;
+            h.agent.note = None;
+            h.agent.session_id = Some(session);
+            // The chat exists and runs: nothing waits in it unsent.
+            h.agent.draft = false;
+            Some(h.agent.clone())
+        });
+        if let Some(agent) = revived {
+            emit(ctx, &agent);
+        }
+        return Poll::Continue;
     }
     let mut agent = handoff.agent.clone();
     if agent.session_id.is_none() {
         match find_session(ctx, &handoff, local).await {
-            Some(session) => agent.session_id = Some(session),
+            Some(session) => {
+                agent.session_id = Some(session);
+                agent.draft = false;
+            }
             None => {
-                // Never `starting` forever: no chat after 90 s means the message did not land.
+                // Never `starting` forever: no chat after 90 s means the message did not land
+                // (30 min when it waits in a chat for the person to send it).
                 let waited = now_ms() - handoff.asked_at_ms;
-                if waited > ctx.secs(NO_SESSION_SECONDS).as_millis() as i64
-                    && handoff.agent.state != AgentPhase::WaitingForYou
-                {
-                    agent.state = AgentPhase::WaitingForYou;
-                    agent.question = Some(NO_CHAT_TEXT.to_string());
-                    agent.question_source = Some(QuestionSource::Agent);
+                let limit = if handoff.agent.draft {
+                    DRAFT_SECONDS
+                } else {
+                    NO_SESSION_SECONDS
+                };
+                if waited > ctx.secs(limit).as_millis() as i64 {
+                    // Nobody is asked anything: the hand-off ends, the reason in `note`.
+                    agent.state = AgentPhase::Stopped;
+                    agent.note = Some(NO_CHAT_TEXT.to_string());
                     ctx.store.update(|s| {
                         if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id) {
                             h.agent.state = agent.state;
-                            h.agent.question = agent.question.clone();
-                            h.agent.question_source = agent.question_source;
+                            h.agent.note = agent.note.clone();
                         }
                     });
                     emit(ctx, &agent);
@@ -1061,6 +1299,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             &session,
             &format!("{}\n{text}", handoff.marker),
             &new_id(),
+            &handoff.workspace_path,
         )
         .await
         {
@@ -1069,6 +1308,24 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                     h.pending_text = None;
                 }
             });
+        }
+    }
+    if let Some((text, note)) = ctx.store.read(|s| retried_live(s, &handoff)) {
+        // The key makes it once per hand-off, across restarts too.
+        let key = format!("{}-retried-live", handoff.id);
+        let marked = format!("{}\n{text}", handoff.marker);
+        if deliver(ctx, &session, &marked, &key, &handoff.workspace_path).await {
+            let ended = ctx.store.update(|s| {
+                let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
+                h.agent.state = AgentPhase::Stopped;
+                h.agent.working_on.clear();
+                h.agent.note = Some(note);
+                Some(h.agent.clone())
+            });
+            if let Some(agent) = ended {
+                emit(ctx, &agent);
+            }
+            return Poll::Finished;
         }
     }
     let mut obs = Observed::default();
@@ -1187,6 +1444,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     let mut continue_at = handoff.continue_at_ms;
     if obs.status == "working" {
         local.idle_checked = false;
+        local.retry_check_at = None;
         // The agent is up by itself (its wake fired, or it was never idle): a check the person
         // started earlier is old news, and would arrive stale at its next wait. This also drops
         // one the worker's own continue woke the agent for: if that person's run then fails, nobody
@@ -1241,13 +1499,16 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     if phase == AgentPhase::Done
         && waiting_for.is_none()
         && !confirm_pending
-        && matches!(handoff.kind, HandoffKind::Ready | HandoffKind::DeployFix)
+        && matches!(
+            handoff.kind,
+            HandoffKind::Ready | HandoffKind::DeployFix | HandoffKind::Auto
+        )
         && let Some(check_id) = handoff
             .person_check
             .clone()
             .filter(|c| handoff.person_check_told.as_deref() != Some(c.as_str()))
     {
-        let lines = person_check_lines(ctx, &check_id);
+        let lines = person_check_lines(ctx, &check_id, &handoff.agent.problem_ids);
         let refused_lately = continuing && handoff.continue_refused;
         let sent = match &lines {
             None => Continue::Refused,
@@ -1287,7 +1548,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             let lines = if woken {
                 Some(vec![])
             } else {
-                person_check_lines(ctx, &check_id)
+                person_check_lines(ctx, &check_id, &handoff.agent.problem_ids)
             };
             // The chat refused our last "continue": no other inside the grace (as the Done branch).
             let refused_lately = continuing && handoff.continue_refused;
@@ -1342,11 +1603,21 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             // The agent proposed a worktree folder and waits for the person's confirmation.
             phase = AgentPhase::WaitingForYou;
             question = Some(CONFIRM_TEXT.to_string());
-        } else if matches!(handoff.kind, HandoffKind::Ready | HandoffKind::DeployFix) {
+        } else if matches!(
+            handoff.kind,
+            HandoffKind::Ready | HandoffKind::DeployFix | HandoffKind::Auto
+        ) {
             // One fast check per idle stretch: does the agent still have problems to fix?
             // The agent's own mistake (the worktree on another branch) is its to fix;
             // another failure is retried, and after three in a row the hand-off stalls.
             let mut forced: Option<(String, String)> = None;
+            // Stalled on a check that kept failing (offline, say): tried once a minute, not every poll.
+            if local
+                .retry_check_at
+                .is_some_and(|t| std::time::Instant::now() < t)
+            {
+                return Poll::Continue;
+            }
             if !local.idle_checked {
                 local.idle_checked = true;
                 ctx.store.update(|s| {
@@ -1383,6 +1654,9 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                                 h.check_failures += 1;
                                 Some(h.check_failures)
                             });
+                            local.retry_check_at = failures
+                                .filter(|n| *n >= MAX_CHECK_FAILURES)
+                                .map(|_| std::time::Instant::now() + ctx.secs(CHECK_RETRY_SECONDS));
                             if failures.is_some_and(|n| n >= MAX_CHECK_FAILURES) {
                                 let message = crate::run::redact(&e.message, &secrets);
                                 let stalled = ctx.store.update(|s| {
@@ -1418,7 +1692,9 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             let mut waiting: Option<((String, String), String)> = None;
             // A setting of the person's (a group) does not keep the run from the agent: only what
             // fails the run too (`person_blocks`), the one rule of `run_ask`.
+            let run_scoped = in_scope(&handoff.agent.problem_ids, LOCAL_RUN);
             if forced.is_none()
+                && run_scoped
                 && mine.is_empty()
                 && !ctx
                     .store
@@ -1471,7 +1747,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                     &theirs,
                     &open_value_names(ctx, &handoff),
                 ));
-            } else if !passed_run_here(ctx, &handoff) {
+            } else if run_scoped && !passed_run_here(ctx, &handoff) {
                 // Done is a ready check and a run here that passed for its commit.
                 phase = AgentPhase::WaitingForYou;
                 question = Some(NO_RUN_TEXT.to_string());
@@ -1509,8 +1785,11 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             // this poll), minus the problems that left the newest check.
             if h.agent.state != AgentPhase::Stopped {
                 let (working_on, note) = (h.agent.working_on.clone(), h.agent.note.clone());
+                // A request that landed meanwhile may have widened or grown the scope.
+                let scope = std::mem::take(&mut h.agent.problem_ids);
                 let env = h.environment_id.clone();
                 h.agent = agent.clone();
+                h.agent.problem_ids = scope;
                 let ended = matches!(agent.state, AgentPhase::Done | AgentPhase::Stopped);
                 h.agent.working_on = match (&open, ended) {
                     (Some(check), false) if check.environment_id == env => working_on
@@ -1545,9 +1824,19 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
 }
 
 const NO_SESSION_SECONDS: u64 = 90;
-const NO_PROGRESS_TEXT: &str = "No progress for 30 min: the chat never started. Open the chat and send the message, or try again.";
-const NO_CHAT_TEXT: &str =
-    "The chat didn't start. Open the chat and send the message, or try again.";
+/// How long a message left in a chat for the person to send keeps the hand-off starting.
+const DRAFT_SECONDS: u64 = 30 * 60;
+const NO_CHAT_TEXT: &str = "The chat didn't start. Hand it off again from the page.";
+/// How long a hand-off that ended with no chat keeps looking for one.
+const LATE_CHAT_SECONDS: i64 = 30 * 60;
+
+/// Ended for want of a chat, and still within the time a late chat is picked up.
+fn awaiting_late_chat(h: &Handoff) -> bool {
+    h.agent.state == AgentPhase::Stopped
+        && h.agent.session_id.is_none()
+        && h.agent.note.as_deref() == Some(NO_CHAT_TEXT)
+        && now_ms() - h.asked_at_ms < LATE_CHAT_SECONDS * 1000
+}
 const CONFIRM_TEXT: &str =
     "Confirm the worktree folder in the chat (Use for chat), then the agent continues.";
 const STOPPED_TEXT: &str = "Your agent stopped; open the chat to see what it needs.";
@@ -1681,7 +1970,7 @@ pub fn awaits_confirmation(items: &[Value]) -> bool {
 /// The checks that are this hand-off's, newest first: the one it was made from
 /// and the ones its agent (or the worker, after a turn) asked for. A check the
 /// person started in their own folder is not.
-fn own_checks<'a>(
+pub(crate) fn own_checks<'a>(
     s: &'a crate::store::State,
     h: &'a Handoff,
 ) -> impl Iterator<Item = &'a Check> + 'a {
@@ -1691,8 +1980,16 @@ fn own_checks<'a>(
     })
 }
 
+/// The id a scope uses for the failed local run of a check.
+const LOCAL_RUN: &str = "local_run";
+
+/// The hand-off covers this item: an empty scope is all of them.
+fn in_scope(scope: &[String], id: &str) -> bool {
+    scope.is_empty() || scope.iter().any(|s| s == id)
+}
+
 /// `(code, title)` of the blocking problems of `owner` in the hand-off's newest
-/// check; none once it is ready. Warnings never keep a hand-off open.
+/// check, only the scoped ones; none once it is ready. Warnings never keep a hand-off open.
 fn open_problems(ctx: &Ctx, handoff: &Handoff, owner: Owner) -> Vec<(String, String)> {
     ctx.store.read(|s| {
         own_checks(s, handoff)
@@ -1702,6 +1999,7 @@ fn open_problems(ctx: &Ctx, handoff: &Handoff, owner: Owner) -> Vec<(String, Str
                 c.problems
                     .iter()
                     .filter(|p| p.owner == owner && p.severity == Severity::Block)
+                    .filter(|p| in_scope(&handoff.agent.problem_ids, &p.id))
                     .map(|p| (p.code.clone(), p.title.clone()))
                     .collect()
             })
@@ -1755,7 +2053,9 @@ async fn send_on(ctx: &Ctx, h: &Handoff) -> bool {
     if h.person_check_sent.as_deref() == Some(check_id.as_str()) {
         return true;
     }
-    let Some(lines) = person_check_lines(ctx, &check_id).filter(|l| !l.is_empty()) else {
+    let Some(lines) =
+        person_check_lines(ctx, &check_id, &h.agent.problem_ids).filter(|l| !l.is_empty())
+    else {
         return false;
     };
     let sent =
@@ -1804,7 +2104,11 @@ pub fn person_check_ended(ctx: &Ctx, check: &Check, workspace: &std::path::Path)
 /// that is its to fix (not while the person has something open that fails the run too:
 /// `person_blocks`, as in the Done branch). Nothing when the check is ready
 /// or only the person's things are open. None while its run still goes: not yet.
-fn person_check_lines(ctx: &Ctx, check_id: &str) -> Option<Vec<(String, String)>> {
+fn person_check_lines(
+    ctx: &Ctx,
+    check_id: &str,
+    scope: &[String],
+) -> Option<Vec<(String, String)>> {
     ctx.store.read(|s| {
         let Some(c) = s.find_check(check_id).filter(|c| !c.ready) else {
             return Some(vec![]);
@@ -1820,11 +2124,13 @@ fn person_check_lines(ctx: &Ctx, check_id: &str) -> Option<Vec<(String, String)>
             .problems
             .iter()
             .filter(|p| p.owner == Owner::Agent && p.severity == Severity::Block)
+            .filter(|p| in_scope(scope, &p.id))
             .map(|p| (p.code.clone(), p.title.clone()))
             .collect();
         if let Some(line) = c
             .run
             .as_ref()
+            .filter(|_| in_scope(scope, LOCAL_RUN))
             .and_then(|r| run_ask(r, persons))
             .and_then(|a| a.line)
         {
@@ -1970,7 +2276,7 @@ async fn send_continue(
         Some(run) => format!("{}-waiting-{run}", handoff.id),
         None => format!("{}-continue-{n}", handoff.id),
     };
-    let sent = deliver(ctx, session, &text, &key).await;
+    let sent = deliver(ctx, session, &text, &key, &handoff.workspace_path).await;
     ctx.store.update(|s| {
         if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == handoff.id) {
             h.continue_at_ms = Some(now_ms());
@@ -2016,8 +2322,7 @@ fn passed_run_here(ctx: &Ctx, handoff: &Handoff) -> bool {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum RunOwner {
-    /// A newer run of the workspace replaced this one, or the person stopped it: nothing to fix
-    /// and nothing to send (a newer run is judged in its turn).
+    /// The person stopped it (`RUN_CANCELLED`): nothing to fix and nothing to send.
     Replaced,
     /// The agent fixes it in the worktree.
     Agent,
@@ -2075,7 +2380,7 @@ pub fn run_code_owner(code: &str) -> RunOwner {
         | "ROUTE_OUTSIDE_PREFIX"
         | "HEALTHCHECK_FAILED"
         | "RUN_TIMEOUT" => RunOwner::Agent,
-        "RUN_REPLACED" | "RUN_CANCELLED" => RunOwner::Replaced,
+        "RUN_CANCELLED" => RunOwner::Replaced,
         "TOOL_MISSING"
         | "DOCKER_MISSING"
         | "DOCKER_NOT_RUNNING"
@@ -2188,7 +2493,16 @@ pub async fn poll_now(ctx: &Arc<Ctx>, id: &str) -> Option<AgentState> {
     })
 }
 
-/// Tracked `*compose*.y*ml` files of the worktree that declare `containers:`.
+/// A path under a test, fixture or example directory: never the recommended compose file.
+pub fn looks_like_test(path: &str) -> bool {
+    const DIRS: [&str; 6] = ["test", "tests", "__tests__", "fixtures", "examples", "e2e"];
+    let mut parts = path.split('/');
+    parts.next_back();
+    parts.any(|d| DIRS.contains(&d.to_lowercase().as_str()))
+}
+
+/// Tracked `*compose*.y*ml` files of the worktree that declare `containers:`:
+/// real ones first, then test files; each by depth, then name.
 pub fn compose_files(worktree: &std::path::Path) -> Vec<String> {
     // `-z`: names as they are, not quoted (a non-ASCII name would be).
     let Ok(out) = std::process::Command::new("git")
@@ -2198,7 +2512,7 @@ pub fn compose_files(worktree: &std::path::Path) -> Vec<String> {
     else {
         return vec![];
     };
-    String::from_utf8_lossy(&out.stdout)
+    let mut files: Vec<String> = String::from_utf8_lossy(&out.stdout)
         .split('\0')
         .filter(|f| !f.is_empty())
         .filter(|f| {
@@ -2208,7 +2522,9 @@ pub fn compose_files(worktree: &std::path::Path) -> Vec<String> {
             })
         })
         .map(str::to_owned)
-        .collect()
+        .collect();
+    files.sort_by_cached_key(|f| (looks_like_test(f), f.matches('/').count(), f.clone()));
+    files
 }
 
 /// The compose files other than the one checked (at most 10).
@@ -2274,9 +2590,17 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
     let project = s.project.as_ref();
     // An import from the add-project steps is of the folder being added; a
     // candidate left from an add the person cancelled is not.
+    // Any other hand-off is of an environment: the page's project only when that environment is
+    // one of its own, else no repository, project or checkout (never the page's other project).
     let source = match (h.kind, h.candidate, s.candidate.as_ref()) {
         (HandoffKind::Import, true, Some(c)) => Some(c),
-        _ => project,
+        (HandoffKind::Import, ..) => project,
+        _ => project.filter(|p| {
+            p.environment
+                .as_ref()
+                .is_some_and(|e| e.id == h.environment_id)
+                || p.environments.iter().any(|e| e.id == h.environment_id)
+        }),
     };
     // The environment this hand-off was made for, not the page's current pick
     // (the add-project import is of the candidate's own).
@@ -2289,12 +2613,14 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
     };
     let check = h.check_id.as_deref().and_then(|id| s.find_check(id));
     let clean = |t: &str, max: usize| cut(&crate::run::redact(t, secrets), max);
+    let scope = &h.agent.problem_ids;
     let problems = |owner: Owner| -> Vec<BriefProblem> {
         check
             .map(|c| {
                 c.problems
                     .iter()
                     .filter(|p| p.owner == owner)
+                    .filter(|p| in_scope(scope, &p.id))
                     .map(|p| brief_problem(p, secrets))
                     .collect()
             })
@@ -2339,6 +2665,10 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         HandoffKind::DeployFix => "Read the failure, fix it in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open a new pull request.",
         HandoffKind::Import => "You cannot import the project: the person imports it on the page (the GitHub install is their one click). Wait for that: observe `iii-cloud::on-change` with kind `project`, and call `iii-cloud::project::resolve` until it shows the project. Then call `iii-cloud::project::use`.",
         HandoffKind::PullRequest => "Push the worktree's branch and open the pull request with `gh pr create`, using the ready check's report as the body.",
+        // The whole way, from an imported environment: Ready's work, and on a non-production
+        // environment the deploy is the agent's own (the pushes_directly text below). On production
+        // it is Ready's: the pull request, and the merge and deploy are the person's.
+        HandoffKind::Auto => "Fix the problems that are yours in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open the pull request and hand the merge and deploy to the person (production is theirs: you never deploy it).",
     }
     .to_string();
     let next_step = if diagnosed && h.kind == HandoffKind::DeployFix {
@@ -2378,7 +2708,13 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         .unwrap_or_default();
     let pushes_directly = env.is_some_and(|e| !e.production);
     // Every kind but the import works in the worktree: on an assisted environment, none opens a pull request.
-    let next_step = if pushes_directly && h.kind != HandoffKind::Import {
+    let next_step = if pushes_directly && h.kind == HandoffKind::Auto {
+        let env = env.map(|e| e.name.as_str()).unwrap_or("the environment");
+        // Its own words, not Ready's: Ready's end in a pull request, which a test environment never gets.
+        format!(
+            "Fix the problems that are yours in the worktree, commit, push only your fix branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {{}}`, then `iii-cloud::check {{run: true}}` until it is ready. No pull request: {env} is not production. Never push a branch an environment deploys from. Once `iii-cloud::check {{run: true}}` says ready, deploy it with `iii-cloud::auto::deploy {{handoff_id}}`, never with `iii-cloud::deploy`, then `iii-cloud::watch` it. That is the page's assisted deploy: it points {env} at its own branch `iii-cloud/<env>` and at the checked compose file, and pushes the checked commit there."
+        )
+    } else if pushes_directly && h.kind != HandoffKind::Import {
         let env = env.map(|e| e.name.as_str()).unwrap_or("the environment");
         format!(
             "Fix what is yours in the worktree, commit, push only your fix branch, run `iii-cloud::check {{}}`, then `iii-cloud::check {{run: true}}` until it is ready. No pull request: {env} gets an assisted deploy. The person confirms it on the page, and the page sends the checked commit to {env}'s own branch, where iii cloud deploys it. Never push a branch an environment deploys from. Your job ends there: tell the person to review and deploy on the page; you never deploy."
@@ -2414,6 +2750,13 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         let env = env.map(|e| e.name.as_str()).unwrap_or("the environment");
         format!(
             "{next_step} Only {manifest} is checked and deployed: your checks on this hand-off use it, and {env} switches from {env_manifest} to it when the person confirms the deploy. Never change the environment's compose file yourself."
+        )
+    };
+    let next_step = if scope.is_empty() {
+        next_step
+    } else {
+        format!(
+            "{next_step} This hand-off covers only the problems listed here: fix only these and leave every other problem as it is (the person chooses those). Where the steps above say to fix the problems that are yours, they mean these."
         )
     };
     let remote_branch_note = worktree
@@ -2454,7 +2797,9 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         person_problems: {
             let mut list = problems(Owner::Person);
             // A failed run that only the person can settle (Docker, a port) is theirs too.
-            if let Some(run) = own_run(s, h).filter(|r| r.status == RunStatus::Failed) {
+            if let Some(run) = own_run(s, h)
+                .filter(|r| r.status == RunStatus::Failed && in_scope(scope, LOCAL_RUN))
+            {
                 let (code, line) = run_failure_of(run);
                 if run_code_owner(&code) == RunOwner::Person {
                     list.push(BriefProblem {
@@ -2472,7 +2817,16 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
             }
             list
         },
+        problem_ids: h.agent.problem_ids.clone(),
         deploy,
+        auto: (h.kind == HandoffKind::Auto).then(|| {
+            let may_deploy = crate::auto::may_deploy(h);
+            AutoBrief {
+                mode: h.mode,
+                may_deploy,
+                may_fill: may_deploy && h.mode == Some(AutoMode::Test),
+            }
+        }),
         next_step,
     }
 }
@@ -2485,7 +2839,9 @@ pub async fn brief_for(ctx: &Arc<Ctx>, request: HandoffBriefRequest) -> Res<Hand
         .read(|s| {
             let h = s.handoffs.iter().find(|h| h.is(&request.handoff_id))?;
             // Only this hand-off's own run, on its newest commit.
-            let run = own_run(s, h).filter(|r| r.status == RunStatus::Failed);
+            let run = own_run(s, h).filter(|r| {
+                r.status == RunStatus::Failed && in_scope(&h.agent.problem_ids, LOCAL_RUN)
+            });
             let run_failure = run.and_then(|r| {
                 let e = r.error.as_ref()?;
                 let skip = r.log_tail.len().saturating_sub(RUN_LOG_LINES);

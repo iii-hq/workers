@@ -35,7 +35,10 @@ pub struct StatusReport {
     pub max_turns: Option<u32>,
     pub validation_retries: Option<u32>,
     pub max_validation_retries: Option<u32>,
+    /// Transient resumes the turn spent in all. Verbose only.
     pub transient_resumes: Option<u32>,
+    /// The resumes allowed per run of consecutive retryable failures: a
+    /// successful generation starts a fresh run. Verbose only.
     pub max_transient_resumes: Option<u32>,
     pub partial_result_available: Option<bool>,
     pub depth: Option<u32>,
@@ -209,7 +212,11 @@ where
 }
 
 fn lean_result(result: &Value) -> Result<Value, serde_json::Error> {
-    let compact = serde_json::to_string(result)?;
+    // A string is cut on its own text so the preview reads as plain text, not escaped JSON.
+    let compact: std::borrow::Cow<str> = match result {
+        Value::String(text) => text.into(),
+        other => serde_json::to_string(other)?.into(),
+    };
     if compact.chars().count() <= LEAN_RESULT_CHAR_LIMIT {
         return Ok(result.clone());
     }
@@ -287,7 +294,9 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         max_turns: req.verbose.then_some(record.options.max_turns),
         validation_retries: req.verbose.then_some(record.validation_retries),
         max_validation_retries: req.verbose.then_some(record.options.max_validation_retries),
-        transient_resumes: req.verbose.then_some(record.transient_resumes),
+        transient_resumes: req
+            .verbose
+            .then_some(record.transient_resumes_total.max(record.transient_resumes)),
         max_transient_resumes: req.verbose.then_some(record.options.max_transient_resumes),
         partial_result_available: req.verbose.then_some(record.result.is_some()),
         depth: req.verbose.then_some(record.depth),
@@ -462,12 +471,27 @@ mod tests {
 
     #[test]
     fn lean_status_preserves_a_result_at_the_600_character_boundary() {
-        let result = Value::String("x".repeat(598));
-        assert_eq!(serde_json::to_string(&result).unwrap().chars().count(), 600);
+        let result = Value::String("x".repeat(600));
 
         let serialized = serde_json::to_value(lean_report(Some(result.clone()))).unwrap();
 
         assert_eq!(serialized["result"], result);
+    }
+
+    #[test]
+    fn lean_status_truncates_a_long_string_result_as_plain_text() {
+        let text = "a\n\"b\" ".repeat(200);
+        let expected = format!(
+            "{}{}",
+            text.chars().take(600).collect::<String>(),
+            TRUNCATION_SUFFIX
+        );
+
+        let serialized = serde_json::to_value(lean_report(Some(Value::String(text)))).unwrap();
+
+        let preview = serialized["result"].as_str().unwrap();
+        assert_eq!(preview, expected);
+        assert!(preview.starts_with("a\n\"b\""));
     }
 
     #[test]

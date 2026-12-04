@@ -6,7 +6,7 @@ import { DEV } from '../fixtures/deploys'
 import { boards } from '../fixtures/index'
 import { ELSEWHERE_AT, WATCHING_AT } from '../fixtures/overview'
 import { barParts, took } from '../model'
-import { board, btn, click, el, flush, usePage } from './util'
+import { board, btn, click, cloudAnswers, el, flush, row, usePage, where } from './util'
 
 usePage()
 afterEach(() => vi.useRealTimers())
@@ -38,25 +38,31 @@ describe('board 2: #6 went live and is watched for 10 minutes', () => {
     expect(btn('Fix with your agent')).toBeTruthy()
     expect(btn('Roll back to #5')).toBeTruthy()
 
-    const panel = el.querySelector('section[aria-label="Watching #6 for its first 10 minutes"]')?.textContent ?? ''
-    expect(panel).toContain('Watching #6 for its first 10 minutes')
-    expect(panel).toContain('3 restarts so far · 4 min left')
-    expect(el.querySelectorAll('.iii-cloud-watch-mark')).toHaveLength(3)
-    expect(panel).toMatch(/14:36.*14:37.*14:39/)
-    expect(panel).toContain('14:34 live')
-    expect(panel).toContain('now 14:40')
-    expect(panel).toContain('14:44')
-    // The workers by group: the machines say which group runs what, the health how often each restarted.
-    expect(panel).toContain('api · 2 machines')
-    expect(panel).toContain('search · 1 machine, 500 MiB')
-    expect(panel).toContain('jobs · 1 machine')
-    expect(panel).toContain('search3 restarts')
-    expect(el.querySelectorAll('.iii-cloud-watch-tile')).toHaveLength(11)
-    // Live now gives way to the panel while it is watched.
+    // The watch sits quietly in the deployment's tile: a mark at each restart, one line, and only who restarted.
+    const strip = el.querySelector(
+      '[aria-label="dev deployment"] section[aria-label="Watching #6 for its first 10 minutes"]',
+    )
+    expect(strip?.closest('.iii-cloud-deptile')).not.toBeNull()
+    expect(strip?.textContent).toContain('Watching its first 10 minutes · 3 restarts · 4 min left')
+    expect([...el.querySelectorAll('.iii-cloud-watch-mark')].map((m) => m.getAttribute('title'))).toEqual([
+      'search restarted at 14:36',
+      'search restarted at 14:37',
+      'search restarted at 14:39',
+    ])
+    expect(el.querySelector('.iii-cloud-watch-bar')?.getAttribute('title')).toBe('14:34 live, 14:44 the end')
+    // The healthy workers stay in the Workers panel.
+    expect([...(strip?.querySelectorAll('.iii-cloud-wchip') ?? [])].map((c) => c.textContent)).toEqual([
+      'search · 3 restarts',
+    ])
     expect(el.querySelector('section[aria-label="Live now"]')).toBeNull()
     // While the window is open the machines and the health are read once; the machines stream and its snapshots follow (follow.test.tsx).
     expect(reads(h).filter((p) => /\/(machines|health)$/.test(p)).length).toBe(2)
+    // The log counts beside Logs are read in the window too: they do not vanish for its 10 minutes.
+    expect(reads(h).filter((p) => /logs\/histogram$/.test(p)).length).toBe(1)
 
+    // The deployments are their own place (canvas Ov6): there, then back to the overview.
+    await click(btn('View deployments'))
+    await settle()
     expect(rows().map((r) => r.querySelector('.iii-cloud-mono')?.textContent)).toEqual(['#6', '#5', '#3', '#2'])
     expect(rowOf(6)?.textContent).toContain('3 min 14 s')
     expect(rowOf(5)?.textContent).toContain('3 min 12 s')
@@ -67,20 +73,24 @@ describe('board 2: #6 went live and is watched for 10 minutes', () => {
     expect(rowOf(2)?.querySelector('[data-state=failed]')).not.toBeNull()
     expect(rowOf(6)?.querySelector('.iii-cloud-sbar')?.hasAttribute('data-past')).toBe(false)
     expect(rowOf(5)?.querySelector('.iii-cloud-sbar')?.hasAttribute('data-past')).toBe(true)
-    // "Roll back" on the previous deploy that went live, and only there.
+    // "Roll back" on the previous deploy that went live, and only there; every other record has Open.
     expect([...el.querySelectorAll('li.iii-cloud-dep button')].map((b) => b.getAttribute('aria-label'))).toEqual([
+      'Open deployment #6',
       'Roll back to #5',
+      'Open deployment #3',
       'Open deployment #2',
     ])
+    await click(row('Overview'))
+    await settle()
     expect(h.calls.filter((c) => c.id === 'iii-cloud::api::write')).toEqual([])
   })
 
-  it('after the 10 minutes the watch is over: Live now is back and the machines are read once', async () => {
+  it('after the 10 minutes the watch is over: the deployment card is back and the machines are read once', async () => {
     at(WATCHING_AT + 5 * 60_000)
     const h = await board('next-watching')
     await settle()
     expect(el.querySelector('section[aria-label^="Watching"]')).toBeNull()
-    expect(el.querySelector('section[aria-label="Live now"]')).not.toBeNull()
+    expect(el.querySelector('section[aria-label="dev deployment"]')).not.toBeNull()
     expect(card()).not.toContain('keeps restarting')
     expect(reads(h).filter((p) => /machines/.test(p))).toHaveLength(1)
   })
@@ -173,11 +183,21 @@ describe('board 4: a deployment that did not start here', () => {
     expect(el.querySelector('section[aria-label=Next] .iii-cloud-sbar[data-size="card"]')).not.toBeNull()
     expect(el.querySelector('section[aria-label=Next] [data-state=run]')).not.toBeNull()
 
-    const live = el.querySelector('section[aria-label="Live now"]')?.textContent ?? ''
+    const live = el.querySelector('section[aria-label="dev deployment"]')?.textContent ?? ''
     expect(live).toContain('#7, your rollback to #5, since 14:41')
-    expect(live).toContain('11 of 11 workers up')
-    expect(live).toContain('no restart since 14:41')
+    expect(el.querySelector('section[aria-label="Workers"]')?.textContent).toContain('11 of 11 up')
 
+    expect(el.querySelector('section[aria-label=Next] .iii-cloud-next-label')?.textContent).toBe('Next')
+    // No board draws how dev deploys beside the card (Ov1-Ov4).
+    expect(live).not.toContain('Deploys from')
+    expect(el.querySelector('section[aria-label=Next] .iii-cloud-next-aside')).toBeNull()
+    // Going: no way back is drawn; the window of #7 is long over, so nothing is watched: the machines are read once.
+    expect(btn('Roll back to #5')).toBeNull()
+    expect(el.querySelector('section[aria-label^="Watching"]')).toBeNull()
+    expect(reads(h).filter((p) => /machines/.test(p))).toHaveLength(1)
+
+    await click(btn('View deployments'))
+    await settle()
     expect(rows().map((r) => r.querySelector('.iii-cloud-mono')?.textContent)).toEqual(['#8', '#7', '#6', '#5'])
     expect(rowOf(8)?.textContent).toContain('Deploying')
     expect(rowOf(8)?.textContent).toContain('16:10 · a push to GitHub by bruno')
@@ -186,20 +206,12 @@ describe('board 4: a deployment that did not start here', () => {
     expect(rowOf(7)?.textContent).toContain('14:41 · you, from this page · nothing built')
     expect(rowOf(7)?.textContent).toContain('58 s')
     expect(rowOf(5)?.textContent).toContain('02:18 · you, from this machine · live again as #7')
-    expect(el.querySelector('section[aria-label=Next] .iii-cloud-next-label')).toBeNull()
-    // How dev deploys is said beside the card now that the strip has the machines and the logs.
-    expect(live).not.toContain('Deploys from')
-    expect(el.querySelector('section[aria-label=Next] .iii-cloud-next-aside')?.textContent).toBe(
-      "Deploys from this machine, after the check.A push to dev's branch deploys without it.",
-    )
-    // Going: no way back is drawn; the window of #7 is long over, so nothing is watched: the machines are read once.
-    expect(btn('Roll back to #5')).toBeNull()
-    expect(el.querySelector('section[aria-label^="Watching"]')).toBeNull()
-    expect(reads(h).filter((p) => /machines/.test(p))).toHaveLength(1)
+    await click(row('Overview'))
+    await settle()
 
     await click(btn('Watch deployment #8'))
     await settle()
-    expect(el.querySelector('[role=toolbar] nav')?.textContent).toBe('Home / registry · dev / Deploy')
+    expect(where()).toBe('Home / registry · dev / Check')
   })
 
   it('a rollback draws no build: four stages, to what they took', async () => {
@@ -220,4 +232,20 @@ describe('took', () => {
     expect(took(86_410_000)).toBe('24 h')
     expect(took(3_900_000)).toBe('1 h 5 min')
   })
+})
+
+describe('a /health answer without workers', () => {
+  const noWorkers = { status: 'healthy', checked_at: '2026-12-01T08:00:00Z' }
+  for (const id of ['next-watching', 'next-deploying', 'manage-home'] as const) {
+    it(`${id}: the page still renders, no panel is replaced by an error`, async () => {
+      at(WATCHING_AT)
+      const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const b = boards[id] as { cloud: Record<string, unknown> }
+      await board(id, {}, cloudAnswers({ ...b.cloud, [apiPath('/health', DEV.id)]: noWorkers }))
+      await settle()
+      quiet.mockRestore()
+      expect(el.textContent).not.toContain("can't be shown")
+      expect(el.textContent).not.toContain('This part of the page')
+    })
+  }
 })

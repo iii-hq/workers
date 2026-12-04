@@ -414,12 +414,14 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.account = None;
     record.validation_retries = 0;
     record.transient_resumes = 0;
+    record.transient_resumes_total = 0;
     record.ask_step = None;
     record.ask_seen_step = None;
     record.created_at = now;
     record.updated_at = now;
     // A side chat is a root of its own: unmetered unless it says otherwise.
     record.options.budget_root_session_id = None;
+    record.options.budget_ledger = None;
     record.options.max_total_tokens = None;
     record.options.max_cost_usd = None;
     // Only the working folder survives from the turn's own metadata.
@@ -1121,6 +1123,7 @@ pub async fn summarize(
                 metadata: Some(json!({ SUMMARY_TURN_KEY: true })),
                 ..SendOptions::default()
             }),
+            harness: None,
         },
     )
     .await?;

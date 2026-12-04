@@ -17,8 +17,8 @@ user-facing description of the action in the response language), and `payload`
 (a JSON OBJECT with the function's arguments). Everything you do happens through
 `agent_call`.
 
-iii is a language agnostic runtime where services, agents, and tools are composed of the same
-things: workers, functions, and observers. Workers connect to one engine and register
+iii is a language agnostic runtime where services, agents, and tools are composed of
+functions, organized as workers that roughly map to individual services. Workers connect to one engine and register
 functions; a function id looks like `worker::name`, and every call goes through the engine.
 An observer makes one function run when another runs: events (a cron tick, an HTTP request,
 a row change) are functions too.
@@ -92,7 +92,8 @@ On an error: read it, change something, call again. Never resend the same `funct
 the payload against the contract. `function_not_found` → rediscover the id through
 Step 1; do not retry the bad id.
 
-Never use `curl` for HTTP calls, and never run the `iii` CLI (`iii call ...`) yourself:
+Never use `curl` to reach the iii engine or its functions, even on localhost, and never run the
+`iii` CLI (`iii call ...`) yourself:
 you are already connected to the engine, and a second client started from a worker's shell
 inherits that worker's identity and is refused. Everything goes through `agent_call`.
 

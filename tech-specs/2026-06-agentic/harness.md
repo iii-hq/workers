@@ -925,6 +925,9 @@ short `reason`, and emits [`harness::turn_completed`](#trigger-types-emitted)
 (`status: "failed"`) — resolving the parent's pending call with `is_error: true` when the turn is a
 sub-agent (see [Sub-agents](#sub-agents-harnessspawn)). When the router reports a retryable failure, the harness may start another
 generation in the same turn (`max_transient_resumes`, default 3, subject to `max_turns`).
+The budget counts failures in a row: a successful generation resets it. Each resume waits
+2 s, 8 s, then 30 s (capped) before it calls the provider again, without holding a queue slot;
+a Stop ends the wait.
 The next generation uses the conversation and completed function results. If the interrupted
 generation produced partial output, the harness preserves it and prompts the model to resume.
 The router handles transport retries before forwarding its first frame. If recovery is
@@ -1076,9 +1079,11 @@ type StatusResponse = {
 ```
 
 The default response contains exactly the common fields above. `result` keeps its original JSON
-type and value when its compact JSON serialization is at most 600 Unicode scalar characters. A
-longer result becomes a string containing the first 600 characters followed by
-` …(truncated; use verbose: true for the full result)`. Pass `verbose: true` for the complete
+type and value when it is at most 600 Unicode scalar characters long, measured on the text itself
+for a string result and on the compact JSON serialization for any other value. A longer result
+becomes a string containing the first 600 of those characters followed by
+` …(truncated; use verbose: true for the full result)`; a string result is cut as plain text,
+without JSON quoting or escapes. Pass `verbose: true` for the complete
 runtime report and unmodified result; this preserves the legacy response's field and empty-value
 omission behavior.
 

@@ -56,4 +56,10 @@ describe('parseShellPanelContext', () => {
     expect(parseShellPanelContext({ type: 'source-control', cwd: '' })).toBeNull()
     expect(parseShellPanelContext({ type: 'source-control' })).toBeNull()
   })
+  it('opens a commit on a folder and a sha, and only with both', () => {
+    expect(parseShellPanelContext({ type: 'commit', cwd: '/repo', sha: 'abc1234' })).toEqual({ type: 'commit', cwd: '/repo', sha: 'abc1234' })
+    expect(parseShellPanelContext({ type: 'commit', cwd: '/repo', sha: '--oops' })).toBeNull()
+    expect(parseShellPanelContext({ type: 'commit', cwd: '', sha: 'abc1234' })).toBeNull()
+    expect(parseShellPanelContext({ type: 'commit', cwd: '/repo' })).toBeNull()
+  })
 })

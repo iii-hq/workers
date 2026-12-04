@@ -224,7 +224,7 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
     })
     expect(view.textContent).toContain('Nothing gathered yet')
     expect(view.textContent).toContain(
-      'Links, files, images, subagents and pull requests from this conversation show up here.',
+      'Links, files, images, agents and pull requests from this conversation show up here.',
     )
   })
 

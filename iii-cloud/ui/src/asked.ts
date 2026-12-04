@@ -60,6 +60,24 @@ export function useFolderNote(checkId: string | undefined): boolean {
   )
 }
 
+let chatsBeside = 0
+
+/** A hand-off placed its chat beside the page: the mini chat steps aside, as it does for "Open full chat". */
+export function markChatBeside() {
+  chatsBeside++
+  for (const l of [...listeners]) l()
+}
+
+export function useChatBeside(): number {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l)
+      return () => listeners.delete(l)
+    },
+    () => chatsBeside,
+  )
+}
+
 export const FOLDER_NOTE = 'Confirm the folder in the chat when asked.'
 
 /** How the last hand-off reached a chat: delivered to the agent's own, started in a new one, or not at all. */

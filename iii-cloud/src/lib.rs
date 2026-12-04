@@ -6,6 +6,7 @@
 
 pub mod alerts;
 pub mod api;
+pub mod auto;
 pub mod check;
 pub mod cloud;
 pub mod config;
@@ -20,6 +21,8 @@ pub mod follow;
 pub mod functions;
 pub mod handoff;
 pub mod local;
+pub mod minichat;
+pub mod preview;
 pub mod problems;
 pub mod project;
 pub mod promote;

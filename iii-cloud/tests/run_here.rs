@@ -12,10 +12,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iii_cloud::config::Config;
-use iii_cloud::run::start;
 use iii_cloud::types::*;
 use serde_json::json;
 use support::repo::*;
+use support::start;
 use wiremock::MockServer;
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -96,13 +96,13 @@ async fn run_here_passes_all_seven_stages_on_the_fixture_app() {
             workspace: Some(Workspace { mode: WorkspaceMode::Checkout, path: ws.to_string_lossy().into(), branch: "main".into(), from_head: None, source: None, source_sha: None }),
             fell_back_from: None,
         });
-        s.put_check(Check {
+        s.put_check_for(Check {
             id: "chk".into(), environment_id: ENV.into(), commit: head, base: String::new(), checked_at: "t".into(), duration_ms: 0,
             plan: serde_json::from_value(json!({"status": "clean", "fingerprint": null, "digest": null, "blocking": 0, "warnings": 0, "at_least": false,
                 "confirmations": {"resources": [], "overrides": []}, "web_candidates": null, "error": null})).unwrap(),
             here: HerePart { problems: 0, iii_version: Some("0.27.0".into()), accepts_cloud_block: true },
-            problems: vec![], run: None, ready: false, report: String::new(), manifest: None, handoff_id: None, commits: vec![],
-        });
+            problems: vec![], run: None, ready: false, deployable: false, report: String::new(), manifest: None, handoff_id: None, commits: vec![],
+        }, true);
     });
     start(&h.ctx, "chk".into()).await.unwrap();
     let deadline = Instant::now() + Duration::from_secs(600);
@@ -165,7 +165,7 @@ async fn run_here_passes_all_seven_stages_on_the_fixture_app() {
 #[tokio::test]
 #[ignore = "needs docker and the network to pull the image"]
 async fn run_here_default_postgres_image_has_pgvector_and_the_clouds_roles() {
-    let image = Config::default().postgres_image;
+    let image = iii_cloud::run::POSTGRES_IMAGE;
     let name = format!("iii-cloud-run-pg-vectest-{}", std::process::id());
     let docker = |args: &[&str]| Command::new("docker").args(args).output().unwrap();
     let started = docker(&[
@@ -176,7 +176,7 @@ async fn run_here_default_postgres_image_has_pgvector_and_the_clouds_roles() {
         &name,
         "-e",
         "POSTGRES_PASSWORD=pw",
-        &image,
+        image,
     ]);
     assert!(
         started.status.success(),

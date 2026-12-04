@@ -96,6 +96,9 @@ pub async fn handle(
         filesystem_root.as_deref(),
         deps.filesystem_boundary("shell::exec").await,
         response_language,
+        record
+            .as_ref()
+            .and_then(|record| record.options.composer_args.as_deref()),
         policy,
         record
             .as_ref()

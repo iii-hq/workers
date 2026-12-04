@@ -32,7 +32,7 @@ pub async fn connect(ctx: &Arc<Ctx>, request: ConnectRequest) -> Res<Connection>
             secret,
             team_id,
             environment_id,
-        } => connect_key(ctx, secret, team_id, environment_id).await,
+        } => connect_key(ctx, &secret, team_id, environment_id).await,
     }
 }
 
@@ -343,17 +343,17 @@ fn parse_teams(me: &Value) -> Vec<TeamRole> {
 
 async fn connect_key(
     ctx: &Arc<Ctx>,
-    secret: String,
+    secret: &str,
     team_id: Option<String>,
     environment_id: Option<String>,
 ) -> Res<Connection> {
-    if !secret_name_ok(&secret) {
+    if !secret_name_ok(secret) {
         return Err(CloudError::invalid("secret must be a vault secret name"));
     }
     let cfg = ctx.config().await;
     let token = ctx
         .plat
-        .secret_resolve(&secret)
+        .secret_resolve(secret)
         .await?
         .filter(|t| !t.is_empty())
         // Never echo the field: a key pasted as the name can match the name's shape.
@@ -375,6 +375,14 @@ async fn connect_key(
                 .and_then(Value::as_str)
                 .map(str::to_owned),
         ),
+        404 if team_id.is_none() || environment_id.is_none() => {
+            return Err(CloudError::new(
+                "KEY_SIGN_IN_UNAVAILABLE",
+                "This iii cloud can't sign in with an API key alone yet. Sign in with the browser, or send team_id and environment_id with the key.",
+            )
+            .with_fix(Some("call iii-cloud::connect with method browser, or send team_id and environment_id with the key".into()))
+            .with_status(404));
+        }
         404 => (team_id, environment_id),
         401 if is_route_refusal(&body) => (team_id, environment_id),
         401 => return Err(key_rejected()),
@@ -414,7 +422,7 @@ async fn connect_key(
     conn.status = ConnStatus::Connected;
     conn.method = Some(Method::ApiKey);
     conn.api_key = Some(ApiKeyRef {
-        secret,
+        secret: secret.to_string(),
         team_id: team,
         environment_id: environment,
     });

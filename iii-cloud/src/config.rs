@@ -42,15 +42,13 @@ pub struct Config {
     pub gh_bin: String,
     /// `merge`, `squash` or `rebase`: the `gh pr merge` flag.
     pub merge_method: MergeMethod,
-    /// The local Postgres image for a database resource. pgvector is in the
-    /// default so `CREATE EXTENSION vector` works here as it does in the cloud.
-    pub postgres_image: String,
     /// The whole run here, from install to healthcheck, in seconds.
     pub run_timeout_s: u64,
     /// Records and run logs, relative to `III_COMPOSE_DIR`.
     pub data_dir: String,
-    /// A check the person starts on the page hands the agent the problems that
-    /// are its to fix, when it ends not ready.
+    /// Off by default: the person picks one item or all on the page. On: a check the
+    /// person starts on the page hands the agent every problem that is its to fix,
+    /// when it ends not ready.
     pub auto_fix: bool,
 }
 
@@ -61,10 +59,9 @@ impl Default for Config {
             iii_bin: "iii".into(),
             gh_bin: "gh".into(),
             merge_method: MergeMethod::Squash,
-            postgres_image: "pgvector/pgvector:pg17".into(),
             run_timeout_s: 900,
             data_dir: "data/iii-cloud".into(),
-            auto_fix: true,
+            auto_fix: false,
         }
     }
 }

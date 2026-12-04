@@ -120,8 +120,20 @@ lists; the write and its event happen all the same. Write metadata with
 `session::list` accepts `roots: true` to keep only sessions whose metadata
 has no `spawned_by` key (missing or empty metadata qualifies). Omit `roots`
 or set it to false to include sub-agents. This combines with `status`,
-`kinds` and `metadata` filters before ordering and pagination, so `limit`
-counts matching root sessions.
+`kinds`, `harnesses` and `metadata` filters before ordering and pagination,
+so `limit` counts matching root sessions.
+
+A session records the harness that runs it: the agent loop, its tools and
+its sign-in. `session::create` and `session::ensure` take `harness` (a worker
+name: lowercase letters, digits and `-`, starting with a letter, at most 64
+characters; anything else is `session/invalid_request`) and store it only
+when they create the session; it never changes afterwards, `fork` copies it,
+and `session::on-created` carries it. `iii` is the harness worker's own loop.
+A session created without one (every session written before the field, and
+those an older caller creates) runs in the harness its `metadata.agent`
+names (`claude-code`, `pi` and `devin` write it), else in `iii`.
+`session::list { harnesses: [...] }` matches on that same reading, so
+`harnesses: ["iii"]` finds the old chats too; `[]` matches nothing.
 
 `session::messages` items carry the entry `origin` (hook annotations —
 e.g. which memory bank fed a generate), so consumers can render
@@ -140,6 +152,19 @@ leaves sub-agents out. A query is at most 256 characters and 16 words;
 longer is `session/invalid_request`. The per-session text is cached and
 rebuilt when the session's `updated_at` or `message_count` moves or this
 instance writes to its transcript.
+
+`origin` (for example `{"memory_bank": "notes"}`) narrows the search to
+the messages a stamp covers, before ranking and `limit`: an assistant
+message whose entry `origin` holds every given key with an equal value,
+and each person's message (a user message with no `origin`) it answers,
+found by walking its `parent_id` chain back through every non-assistant
+entry to the previous assistant message. The first answer in entry order
+claims a message, an unanswered message is in no scope, and a user message
+carrying its own `origin` (a harness notice) never is. Titles are not
+searched under a filter, so every hit has a snippet, and the snippet's
+`origin` holds the filter's keys with the stamp's values: the caller's
+proof the filter was applied (an older worker ignores the field and
+returns none). `{}` or no `origin` searches as before.
 
 Sessions can be mentioned in a chat as `@session(id="<session_id>")`
 (see [`crates/mention-contract`](../crates/mention-contract/README.md)).

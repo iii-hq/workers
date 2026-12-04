@@ -1,11 +1,11 @@
 ---
 name: harness
 description: >-
-  The durable agent turn loop — kick off a turn with `harness::send`, render
-  it from session-manager transcript events, observe
-  `harness::on-turn-completed` from a worker (agents watch state instead),
-  with deny-by-default tool dispatch and synchronous hook points for policy
-  siblings.
+  The durable agent turn loop: start a turn with `harness::send`, render it
+  from session-manager transcript events, and wait on results via
+  `state::on-changed`. Workers (not agents) may observe
+  `harness::on-turn-completed`; tool dispatch is deny-by-default with
+  synchronous hook points for policy siblings.
 ---
 
 # harness
@@ -107,9 +107,9 @@ Consumer-facing:
   (and, once, its name) up to date. Offered as a tool of its own in every turn
   while the Chat setting `descriptions.agent_writes` is on; answered by the
   turn loop for the turn's own session, so a direct call fails. Call it with
-  other calls or after the reply text: a step whose only call it is, beside
-  reply text, asks the model once more (end with no text when the reply was
-  the answer; that reply is then the turn's result). A description the
+  other calls or beside the reply text. `work_remains: false` beside your
+  final reply ends the turn on that reply with no extra step; when more work
+  follows, pass true. A description the
   user wrote is never replaced (`The user wrote this description; leave it.`).
 - `harness::projects::list { version: 2 }` — the chat projects: named,
   coloured groups of folders; a conversation's `metadata.project_id` names

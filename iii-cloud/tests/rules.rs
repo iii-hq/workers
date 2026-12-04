@@ -71,7 +71,7 @@ fn issues_become_problems_with_the_iii_code_and_the_owner_table() {
 fn the_owner_table_is_pinned() {
     // (code, kind, severity): the rule, one row per case of spec §4 and plan-codes.md.
     let rows: Vec<(&str, Option<&str>, Severity)> = vec![
-        ("LOCK_MISSING", Some("fix_in_repo"), Severity::Block),
+        ("LOCK_MISSING", Some("fix_in_repo"), Severity::Warn),
         ("INVALID_COMPOSE_FILE", Some("fix_in_repo"), Severity::Block),
         (
             "MISSING_WORKER_DIRECTORY",
@@ -415,6 +415,44 @@ fn routes_must_sit_under_a_kept_prefix() {
 }
 
 #[test]
+fn the_web_container_and_the_prefix_are_read_as_the_cloud_reads_them() {
+    let ws = tempfile::tempdir().unwrap();
+    let load = |text: &str| {
+        std::fs::write(ws.path().join("worker-compose.yaml"), text).unwrap();
+        Manifest::load(ws.path(), Some("worker-compose.yaml")).unwrap()
+    };
+    let two = "containers:\n  api:\n    worker: path://./api\n  web:\n    worker: path://./app\n";
+    // `serve: container` is the default: a plain server the run never waits on to register,
+    // and the prefix is stripped unless `strip: false` (iii-cloud `crates/plan/src/web.rs`).
+    let m = load(&format!(
+        "cloud:\n  web:\n    container: web\n    api:\n      prefix: /v1\n{two}"
+    ));
+    assert_eq!(m.worker_names(), vec!["api".to_string()]);
+    assert_eq!(m.web_prefix(), (Some("/v1".to_string()), true));
+    // Static files serve the site: every container is a worker.
+    let m = load(&format!(
+        "cloud:\n  web:\n    serve: static\n    container: web\n{two}"
+    ));
+    assert_eq!(m.worker_names(), vec!["api".to_string(), "web".to_string()]);
+}
+
+#[test]
+fn iii_cloud_and_iii_names_are_never_asked_of_the_person() {
+    let ws = tempfile::tempdir().unwrap();
+    let problems = local(
+        ws.path(),
+        "containers:\n  web:\n    worker: path://./app\n    environment:\n      API_URL: ${IIICLOUD_URL}/v1\n      ENGINE: ${III_URL}\n      TOKEN: ${TOKEN}\n",
+        None,
+    );
+    let unset: Vec<&str> = problems
+        .iter()
+        .filter(|p| p.code == "LOCAL_VARIABLE_UNSET")
+        .filter_map(|p| p.variable.as_deref())
+        .collect();
+    assert_eq!(unset, vec!["TOKEN"]);
+}
+
+#[test]
 fn durations_variables_and_redaction() {
     assert_eq!(parse_duration("15m").unwrap().as_secs(), 900);
     assert_eq!(parse_duration("30s").unwrap().as_secs(), 30);
@@ -688,7 +726,6 @@ fn a_worker_with_its_own_lock_needs_none_at_the_root() {
             settings: &settings,
             matrix: None,
             local_iii: None,
-            plan_status: PlanStatus::Unavailable,
             plan_workers: None,
         })
     };
@@ -736,7 +773,6 @@ fn the_checks_here_find_what_the_cloud_would_trip_on() {
         settings: &settings,
         matrix: Some(&matrix),
         local_iii: Some("0.26.0"),
-        plan_status: PlanStatus::Unavailable,
         plan_workers: None,
     });
     let by = |code: &str| {
@@ -765,10 +801,6 @@ fn the_checks_here_find_what_the_cloud_would_trip_on() {
         Some(".github/workflows/ci.yml runs db:migrate; it moves to cloud.release.")
     );
     assert_eq!(by("HEALTHCHECK_MISSING").owner, Owner::Agent);
-    assert_eq!(
-        by("LOCK_MISSING").detail.as_deref(),
-        Some("worker-compose.lock")
-    );
     let unset: Vec<_> = problems
         .iter()
         .filter(|p| p.code == "LOCAL_VARIABLE_UNSET")
@@ -817,7 +849,6 @@ fn the_checks_here_find_what_the_cloud_would_trip_on() {
         settings: &settings,
         matrix: Some(&matrix),
         local_iii: Some("0.27.0"),
-        plan_status: PlanStatus::Unavailable,
         plan_workers: None,
     });
     assert!(problems.is_empty(), "{problems:?}");
@@ -943,7 +974,6 @@ fn problems_of_one_code_without_a_file_have_their_own_ids() {
         settings: &settings,
         matrix: None,
         local_iii: None,
-        plan_status: PlanStatus::Clean,
         plan_workers: None,
     });
     let unset: Vec<&Problem> = problems
@@ -982,10 +1012,10 @@ fn a_real_plan_gives_readable_problems_with_a_fix_each() {
     assert_eq!(problems.len(), 3);
     let lock = &problems[0];
     assert_eq!(lock.code, "LOCK_MISSING");
-    assert_eq!(lock.title, "The lock file is missing");
+    assert_eq!(lock.title, "iii cloud picked the worker versions");
     assert_eq!(
         lock.detail.as_deref(),
-        Some("api/worker-compose-prod.lock is not in the repository.")
+        Some(iii_cloud::problems::lock_detail("api/worker-compose-prod.lock").as_str())
     );
     assert!(
         lock.fix
@@ -995,7 +1025,7 @@ fn a_real_plan_gives_readable_problems_with_a_fix_each() {
         "{:?}",
         lock.fix
     );
-    assert_eq!(lock.owner, Owner::Agent);
+    assert_eq!(lock.owner, Owner::Person);
     let http = &problems[1];
     assert_eq!(http.code, "MISSING_WORKER_DIRECTORY");
     assert_eq!(http.cloud_code.as_deref(), Some("INVALID_COMPOSE_FILE"));
@@ -1072,7 +1102,6 @@ fn every_code_the_worker_can_emit_has_a_title_and_a_one_line_fix() {
         "RELEASE_IN_CI",
         "HEALTHCHECK_MISSING",
         "LOCAL_VARIABLE_UNSET",
-        "LOCK_MISSING",
         "BASE_NOT_IN_HISTORY",
         "UNCOMMITTED_CHANGES",
     ] {
@@ -1099,7 +1128,6 @@ fn every_code_the_worker_can_emit_has_a_title_and_a_one_line_fix() {
         settings: &settings,
         matrix: Some(&matrix),
         local_iii: Some("0.26.0"),
-        plan_status: PlanStatus::Unavailable,
         plan_workers: None,
     });
     assert!(problems.len() >= 3);
@@ -1128,7 +1156,6 @@ fn local(dir: &Path, compose: &str, env: Option<&str>) -> Vec<Problem> {
         settings: &settings,
         matrix: None,
         local_iii: None,
-        plan_status: PlanStatus::Clean,
         plan_workers: None,
     })
 }
@@ -1253,22 +1280,6 @@ fn a_binding_from_a_declared_database_worker_is_fine_and_another_name_gets_the_b
 }
 
 #[test]
-fn the_local_postgres_has_pgvector_like_the_cloud_and_every_default_agrees() {
-    assert_eq!(
-        iii_cloud::config::Config::default().postgres_image,
-        "pgvector/pgvector:pg17"
-    );
-    let root = env!("CARGO_MANIFEST_DIR");
-    for file in ["config.yaml", "iii.worker.yaml"] {
-        let text = std::fs::read_to_string(format!("{root}/{file}")).unwrap();
-        assert!(
-            text.contains("postgres_image: pgvector/pgvector:pg17"),
-            "{file}"
-        );
-    }
-}
-
-#[test]
 fn only_package_http_is_the_http_worker_and_a_path_one_named_http_is_a_problem() {
     let ws = tempfile::tempdir().unwrap();
     let dir = ws.path();
@@ -1300,7 +1311,6 @@ fn only_package_http_is_the_http_worker_and_a_path_one_named_http_is_a_problem()
         settings: &json!({}),
         matrix: None,
         local_iii: None,
-        plan_status: PlanStatus::Clean,
         plan_workers: None,
     });
     let p: Vec<_> = problems
@@ -1681,7 +1691,6 @@ fn an_empty_default_the_cloud_has_a_value_for_needs_one_here() {
             settings: &json!({}),
             matrix: None,
             local_iii: None,
-            plan_status: PlanStatus::Clean,
             plan_workers: None,
         })
         .into_iter()
@@ -1977,5 +1986,83 @@ fn the_lock_missing_fix_names_no_iii_version() {
     assert!(
         fix.contains("worker-compose.yaml") && !fix.contains("0.27"),
         "{fix}"
+    );
+}
+
+#[test]
+fn a_lock_the_cloud_wrote_itself_is_a_warning_that_names_what_it_picked() {
+    let detail = |resolved: Value| {
+        let issue =
+            json!({"code": "LOCK_MISSING", "message": "plain", "context": {"resolved": resolved}});
+        iii_cloud::problems::plan_detail(&issue)
+    };
+    assert_eq!(
+        detail(json!({"http": "iii-http@1.2.3"})).as_deref(),
+        Some("iii cloud locked 1 package itself (http: iii-http@1.2.3). Commit a lock to pin it.")
+    );
+    assert_eq!(
+        detail(json!({"http": "iii-http@1.2.3", "queue": "iii-queue@0.4.0"})).as_deref(),
+        Some(
+            "iii cloud locked 2 packages itself (http: iii-http@1.2.3, queue: iii-queue@0.4.0). Commit a lock to pin them."
+        )
+    );
+    // Nothing to list: the generic detail.
+    assert_eq!(detail(json!({})).as_deref(), Some("plain"));
+    assert_eq!(
+        detail(json!({"http": 3, "queue": null})).as_deref(),
+        Some("plain")
+    );
+}
+
+#[test]
+fn a_refused_worker_version_shows_the_registrys_reason() {
+    let issue = json!({"code": "WORKER_VERSION_REFUSED", "severity": "block", "kind": "fix_in_repo",
+        "context": {"worker": "http", "package": "http", "reason": "container 'http': the registry does not have http@9.9.9", "needs_iii": null, "runs": "0.27.0"}});
+    let detail = iii_cloud::problems::plan_detail(&issue).unwrap();
+    assert!(
+        detail.contains("the registry does not have http@9.9.9"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn a_name_iii_cloud_binds_for_a_managed_state_queue_or_storage_is_never_unset_here() {
+    let ws = tempfile::tempdir().unwrap();
+    let dir = ws.path();
+    let api = "  api:\n    worker: path://./workers/api\n    environment:\n      S: ${STATE_URL}\n      Q: ${QUEUE_URL}\n      B: ${STORAGE_SCRATCH_BUCKET}\n      K: ${STORAGE_FILES_SECRET_ACCESS_KEY}\n      X: ${STORAGE_X}\n      T: ${TOKEN}\n";
+    let unset = |compose: String| {
+        write(dir, "worker-compose.yaml", &compose);
+        let manifest = Manifest::load(dir, None).unwrap();
+        let settings = json!({});
+        local_checks(&LocalInput {
+            workspace: dir,
+            manifest: Some(&manifest),
+            filled: &[],
+            cloud_set: &[],
+            settings: &settings,
+            matrix: None,
+            local_iii: None,
+            plan_workers: None,
+        })
+        .into_iter()
+        .filter(|p| p.code == "LOCAL_VARIABLE_UNSET")
+        .filter_map(|p| p.variable)
+        .collect::<Vec<_>>()
+    };
+    // With the workers, iii cloud binds them at deploy: only the app's own names (and a
+    // STORAGE_ name that is no bucket's value) are unset.
+    let managed = "containers:\n  state:\n    worker: package://state\n  queue:\n    worker: package://api.workers.iii.dev/queue\n  files:\n    worker: package://storage\n";
+    assert_eq!(unset(format!("{managed}{api}")), vec!["STORAGE_X", "TOKEN"]);
+    // Without them, the same names are the app's own: unset like any other.
+    assert_eq!(
+        unset(format!("containers:\n{api}")),
+        vec![
+            "STATE_URL",
+            "QUEUE_URL",
+            "STORAGE_SCRATCH_BUCKET",
+            "STORAGE_FILES_SECRET_ACCESS_KEY",
+            "STORAGE_X",
+            "TOKEN"
+        ]
     );
 }

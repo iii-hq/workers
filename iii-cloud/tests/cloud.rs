@@ -91,7 +91,7 @@ async fn an_older_cloud_without_keys_self_falls_back_to_the_ids_sent() {
         &server.uri(),
         Arc::new(Fake::default()).with_secret("MY_KEY", KEY),
     );
-    // No ids: the worker says what is missing.
+    // No ids: the browser is the way.
     let err = connect(
         &h.ctx,
         ConnectRequest::ApiKey {
@@ -102,7 +102,7 @@ async fn an_older_cloud_without_keys_self_falls_back_to_the_ids_sent() {
     )
     .await
     .unwrap_err();
-    assert_eq!(err.code, "INVALID_REQUEST");
+    assert_eq!(err.code, "KEY_SIGN_IN_UNAVAILABLE");
     let conn = connect(
         &h.ctx,
         ConnectRequest::ApiKey {
@@ -203,6 +203,50 @@ async fn a_rejected_key_and_a_wrong_environment_have_their_own_codes() {
     .await
     .unwrap_err();
     assert_eq!(err.code, "KEY_WRONG_ENVIRONMENT");
+}
+
+#[tokio::test]
+async fn a_cloud_without_keys_self_says_key_sign_in_is_unavailable_and_ids_still_work() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/keys/self"))
+        .respond_with(
+            ResponseTemplate::new(404)
+                .set_body_json(json!({"code": "NOT_FOUND", "message": "No such API endpoint."})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v1/teams/{TEAM}/environments/{ENV}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(env_body()))
+        .mount(&server)
+        .await;
+    let fake = Arc::new(Fake::default()).with_secret("MY_KEY", KEY);
+    let h = harness(&server.uri(), fake.clone());
+    let req = |ids: bool| ConnectRequest::ApiKey {
+        secret: "MY_KEY".into(),
+        team_id: ids.then(|| TEAM.into()),
+        environment_id: ids.then(|| ENV.into()),
+    };
+    let err = connect(&h.ctx, req(false)).await.unwrap_err();
+    assert_eq!(err.code, "KEY_SIGN_IN_UNAVAILABLE");
+    assert_eq!(
+        err.fix.as_deref(),
+        Some(
+            "call iii-cloud::connect with method browser, or send team_id and environment_id with the key"
+        )
+    );
+    // With the ids the old path still connects, and nothing is deleted.
+    let conn = connect(&h.ctx, req(true)).await.unwrap();
+    assert_eq!(conn.status, ConnStatus::Connected);
+    // The worker never touches the vault's secrets: only the page deletes what it stored.
+    assert!(
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(f, _)| f != "secrets::delete")
+    );
 }
 
 #[tokio::test]

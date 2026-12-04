@@ -63,9 +63,15 @@ Every turn, sub-agent spawn, and provider call is one correlated trace: the
 harness turn waterfall in the console. Failed descendants stamp the whole trace
 as failed and carry standard error attributes. The session transcript keeps the
 same recovery, partial-output, and blocked-reaction explanation after refresh.
-Automatic generation recovery requires partial output from the failed response.
-A startup failure with no output ends the turn with a durable failure notice;
-it does not consume the partial-response recovery budget.
+A retryable provider failure (an overload, a rate limit, a cut stream) is
+resumed from the transcript: from the partial output when the response streamed
+some, otherwise from the input it failed on. Each resume waits first, 2 s, then
+8 s, then 30 s for the rest of a run of failures, off the turn queue (the wait
+holds no step slot), and a Stop cuts the wait. The
+budget, `max_transient_resumes`, counts failures in a row: a generation that
+succeeds resets it, so a blip later in a long turn gets the whole budget again.
+A run of failures that outlasts it ends the turn with a durable, retryable
+failure notice.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/iii-hq/workers/main/harness/docs/images/console-traces.webp" alt="Harness turn waterfall in the iii console" width="100%">
@@ -125,7 +131,7 @@ workers from the local source tree with `iii compose`.
 ## Working with iii
 
 iii is a language agnostic runtime where services, agents, and tools are
-composed of the same things: workers, functions, and observers. One engine
+composed of functions, organized as workers that roughly map to individual services. One engine
 holds a live registry of every connected worker, their functions, and the
 observers of those functions. Calls route worker to engine to worker, so the
 language, runtime, and location of a worker are invisible; the function id is
@@ -229,7 +235,7 @@ default_max_turns: 16            # per-turn generate-step cap when a send omits 
 default_pending_timeout_ms: 1800000  # legacy parked-call (hold / pre-deploy child) wait guard
 max_depth: 3                     # sub-agent depth budget
 max_children: 8                  # sub-agent spawns-per-turn budget
-max_transient_resumes: 3         # recovery generations per turn after retryable provider failures; a turn that still fails reports failure.retryable: true on harness::status
+max_transient_resumes: 3         # recovery generations per run of consecutive retryable provider failures (a success resets it); a turn that still fails reports failure.retryable: true on harness::status
 max_result_bytes: 262144         # function-result byte cap at capture; oversized results become an elision marker (0 = off)
 prompt_cache_sections: true      # send the frozen profile prefix as its own cacheable section (+ digest) on router::chat
 co_author: true                  # tell agents to end git commit messages with "Co-authored-by: iii harness (<model>) <noreply@iii.dev>"
@@ -347,7 +353,9 @@ closed semantic tokens recorded with the child linkage in
 and reusing an existing `session_id` retains that session's original title and
 metadata. Icons are `agent`, `code`, `search`, `terminal`, `database`, `test`,
 `review`, `docs`, or `design`; colors are `neutral`, `blue`, `purple`, `teal`,
-`green`, `amber`, or `rose`.
+`green`, `amber`, or `rose`. An icon outside this set is dropped (the
+profile's icon or the UI default applies) and a color outside it becomes
+`neutral`; neither fails the spawn.
 
 No prompt prescribes an orchestration process — identity prompts carry tool
 guidance only, enforced repo-wide by [`tests/prompts.rs`](tests/prompts.rs).
@@ -383,7 +391,7 @@ the first entry other than `none` in the model's `reasoning_efforts`, else
 `provider_options`, fails the send when the router has no catalog row for
 the model, and the send response reports the choice as `reasoning`
 (`thinking_level` and the native `reasoning_effort`). Later sends inherit it
-like any explicit effort.
+like any explicit effort, and it beats an agent profile's `reasoning_effort`.
 
 The prompt reaches `router::chat` in two forms: the flat `system_prompt`,
 and `system_sections` — the STABLE prefix (the frozen profile or identity
@@ -411,7 +419,7 @@ turn: the profile's RESOLVED system prompt — the directory composes `extends`
 chains root-first, so `tech-lead` extending the bundled `iii` base arrives as
 the full iii doctrine followed by the tech-lead body — IS the session
 identity. Nothing built-in sits underneath it and no prefix is added; the
-usual per-step runtime context (session id, working directory, response language, policy aid,
+usual per-step runtime context (session id, working directory, response language, composer args, policy aid,
 skills index, hook injections) follows it. A profile whose `extends` chain does not resolve is refused as an
 invalid request with the directory's D415 text. The profile's `skills` are
 PRELOADED: each id's body is fetched once from `directory::skills::get` and
@@ -424,9 +432,21 @@ through `extends`) starts its sessions, and children running as it, with no
 skills index at all; such a session ignores `options.skills` on its opening
 send and refuses it later. Its preloaded skills still render, and
 `directory::skills::get` stays callable when the policy allows it. Its
-`model` and optional provider-native `reasoning_effort` are authoritative for
-the session, and — when the send also omits
-`options.functions` — the dispatch policy defaults to the configured
+`model` is authoritative for the session. Its optional provider-native
+`reasoning_effort` is the default for an opening send that names no level of
+its own: a send that sets `thinking_level`, a native `reasoning_effort` or
+`thinking` under the session's provider in `provider_options` (under any
+provider when routing is automatic), or `reasoning` runs at that level
+instead, and later bare sends inherit whatever the opening send resolved. A
+`provider_options` that carries only an account or unrelated keys names no
+level. For any effort pick other than Default, the ADE composer sends
+`thinking_level`, a native `reasoning_effort`, or `reasoning` (for Lowest),
+so that pick takes effect on a profile that sets an effort (it used to be
+overwritten by the profile) and sticks for later bare sends in the session.
+Picking a profile that sets an effort in the ADE (in the composer or the
+new-chat dialog) moves the picker to that effort, so the conversation runs
+at the profile's level unless the user changes the picker afterwards. When
+the send also omits `options.functions`, the dispatch policy defaults to the configured
 `default_functions` baseline instead of deny-all (an identity picked to DO
 something must be able to dispatch). When the profile declares (or
 inherits) `functions` — its PRELOADED functions, engine function ids it uses
@@ -448,9 +468,10 @@ session or combined with either prompt field. Directory edits after
 resolution never reach a live session — start a new one to pick them up.
 
 `harness::spawn` takes the same id as a top-level `agent` field: the profile's
-resolved prompt (preloaded functions and skills included) is the child's whole identity, its model/effort slot in the same way
+resolved prompt (preloaded functions and skills included) is the child's whole identity, its model slots in the same way
 (model precedence profile → explicit `model` → parent, without dragging the parent's
-provider onto a foreign model), and its name and icon become the display
+provider onto a foreign model); its effort precedence is the spawn's
+`options.thinking_level` → profile `reasoning_effort` → parent's effort; and its name and icon become the display
 defaults. A spawn that names NO profile continues the parent turn's: an agent
 running under a profile fans work out to itself, not to a stranger wearing the
 built-in identity, and the child re-resolves that same id so its own preloaded
@@ -462,6 +483,55 @@ names is the prompt's decision — the profile body steers it, nothing gates it.
 Spawning
 with `agent` into an already RUNNING session of the caller's own tree merges
 the task like any reuse and does not re-apply the profile.
+
+#### Enforced function policy (`functions_policy`)
+
+`functions:` only preloads contracts; it never limits what a session may call.
+A profile that must be limited declares `functions_policy`, which the harness
+enforces on every session running as the profile, whoever starts it (a
+`harness::send` with `options.agent`, a `harness::spawn` with `agent`, or a
+child that inherits the parent's profile):
+
+```yaml
+functions_policy:
+  allow: [kanban::ticket::get, coder::read-file, coder::search, "engine::functions::*"]
+  deny: [shell::*]
+```
+
+- The send's dispatch policy (`options.functions`, or the default it falls back
+  to) is CLAMPED to it. The allow-list keeps each glob that one side covers on
+  the other: a send with `allow: ["*"]` gets exactly the profile's list, and
+  `shell::exec` against a profile's `shell::*` stays `shell::exec`. The deny
+  lists are unioned, and deny wins at dispatch. The policy only narrows: a
+  send with no policy (deny all) or `allow: []` stays that way, and `expose`
+  is the send's.
+- Without `allow`, the policy is deny-only: the send's allow-list stays and the
+  profile's `deny` is added.
+- Same glob syntax as `options.functions`, including `<namespace>/` qualifiers.
+  Write exact ids or `worker::*`: a pair where neither glob covers the other
+  (`*::list` against `kanban::*`) keeps nothing. Quote a pattern that starts
+  with `*` (`"*"`), or the YAML is invalid. A glob the harness cannot compile
+  refuses the profile as an invalid request.
+- The allow-list is exhaustive, for spawned children too. The discovery grants
+  a child normally gets (`engine::functions::list`, `engine::functions::info`,
+  `directory::skills::get`) survive only when the profile allows them, and a
+  profile used by workflow JSON nodes must list `workflow-result::submit`.
+  Preloaded `functions` the policy denies are named as not available.
+- The policy is frozen with the identity (`TurnOptions.agent.functions_policy`,
+  also in the session-metadata snapshot). Every later send that keeps the
+  identity is clamped again, so an explicit `options.functions` cannot widen
+  it; a send that names a prompt field sheds the identity and the policy with
+  it. So a profile that needs the ceiling must not allow `harness::send`: a
+  session that can call it can shed its own identity, or start a session with
+  no profile at all.
+- It limits which functions the session dispatches, not what they do. An
+  allow-list that includes a carrier, such as `shell::*`, `fp::pipe`,
+  `fp::batch`, `harness::send`, `harness::spawn` or `workflow::start`, is not
+  read-only: those run their own steps under their own authority. There is no
+  read-only shell; leave `shell::*` out for a read-only profile.
+- A directory that predates the key does not serve it, and a harness that
+  predates it ignores it, so the profile then runs unrestricted. Require both
+  releases before relying on it.
 
 A spawned child also starts with the contracts it would otherwise look up
 first, in a `<preloaded_functions>` block of its own (MOT-4851). The block
@@ -546,6 +616,75 @@ purged through `approval::on-session-deleted`, called with a payload both
 the Observe v2 gate (the `Observed` envelope of `session::on-deleted`) and an
 older one (the bare `{ session_id }`) read. Unconfirmed work fails
 closed with data retained. See [recovery, safety boundaries and tests](architecture/session-tree-deletion.md).
+
+## Run budget ledgers (workflow runs)
+
+`options.max_total_tokens` and `options.max_cost_usd` on `harness::send` cap
+one root session and the sub-agents it spawns. A workflow run spans many root
+sessions, so the harness lets the workflow worker join each node session to
+one shared **run ledger** instead. This is the harness side only: the
+workflow worker's side ships separately (iii-hq/workers#2043), and until it
+does a workflow run joins no ledger. The request shape:
+
+```json
+"options": { "budget_ledger": { "id": "wf:r_abc", "max_total_tokens": 200000, "max_cost_usd": 1.5 } }
+```
+
+- Only the workflow worker may pass it: the harness reads the engine-stamped
+  caller of the invocation (worker name `workflow`, not an observer
+  activation). Any other caller, including an agent's own `harness::send`, is
+  refused with `harness/invalid_request: options.budget_ledger is reserved for
+  the workflow worker (caller: <name>)`.
+- `id` is opaque, 1 to 128 characters. At least one limit is required; the
+  limit rules are those of `max_total_tokens` and `max_cost_usd`.
+- The first send that names an id creates the ledger with its limits; a later
+  send naming the same id with other limits is refused. A session's ledger is
+  fixed by the first send that names one: later sends omit it (or repeat it)
+  and inherit it, and a sub-agent charges its parent's. A side chat does not.
+  A session whose finished turn charged no ledger joins one with its next
+  send: that turn was never part of the run. A send naming a ledger is
+  refused before its message lands if the session's turn charges another
+  ledger, or none while it runs, and a spawn that re-tasks a session keeps
+  that session's ledger.
+- Each generation reserves its worst case on the session's own budget (if
+  any) and on the run ledger; both must have room. A generation that does
+  not fit the run ledger only because of other sessions' reservations waits
+  for them to settle (a stop ends the wait), and is refused only when the
+  ledger's used amount leaves no room for it. A refused generation fails
+  the turn as any budget does: `harness::status` reports `status: "failed"`,
+  `failure.code: "harness.budget_exceeded"` and a `result_error` naming the
+  limit. A deleted ledger fails the next generation with
+  `harness.budget_unavailable`; a generation already in flight still settles
+  on the session's own budget.
+
+`harness::budget::get { id }` returns `{ id, tokens: { total, used, reserved,
+remaining }, cost_usd: { … } }` (USD; `total` and `remaining` are null for a
+dimension without a cap), or `null` when the ledger does not exist. Any worker
+may read it. `harness::budget::delete { id }` returns `{ deleted }`; only the
+workflow worker may call it, since deleting a ledger resets its meter.
+`iii-permissions.yaml` denies both to agents. Its counters stay readable
+through `state::get` on scope `harness_budget_ledger`, like a session's
+`harness_budget` row: they are usage numbers, not secrets.
+
+Risks: every generation reserves its context plus the model's maximum output,
+so parallel sessions take turns once their reservations fill a ledger. A
+reservation left by a process killed mid-generation holds its room until the
+run ends, and its waiters wait for their node's timeout. A session's own
+budget does not wait: a generation it cannot fit fails at once. A provider
+call that fails in transport, or whose failed response reports no complete
+usage, charges its full reservation; a failed response that reports complete
+usage is charged that usage. A refusal that comes alone, before any other
+frame and with no output or usage, charges nothing when its kind is
+`auth_expired`, `rate_limited` or `context_overflow` (a failed sign-in, a
+rate or usage limit the provider reports as one, a context too large): the
+provider never took the request. Any other kind is charged, such as Codex's
+subscription cap, which arrives as `permanent`. The router pings the caller
+before it retries an attempt that may have reached the provider, so a
+refusal after such a retry is charged like a transport failure. The usage a
+retried attempt reported (`retried_usage` on the router's response) is
+charged on top of the send's own.
+A deployment whose workflow worker runs under
+another name than `workflow` cannot join ledgers.
 
 ## Compacting a conversation (`/compact`)
 
@@ -944,7 +1083,7 @@ Claude Code account its conversations run on (see
 `{ mode: "inherit" }` (the default), `{ mode: "off", tokens? }` (the size
 kept, inert) or `{ mode: "tokens", tokens }` (see [Autocompact](#autocompact)).
 
-**Descriptions.** `harness::set-description { description, title? }` is a
+**Descriptions.** `harness::set-description { description, title?, work_remains }` is a
 tool the model gets in every turn (with its own description, in the cached
 tools block) while `descriptions.agent_writes` is on and the dispatch policy
 allows it. The turn loop answers it for the turn's own session, next to
@@ -957,10 +1096,14 @@ named the conversation (`title_by: "agent"`), else the result carries
 `title_ignored: true`. A description the user wrote (`description_manual`)
 is refused with `The user wrote this description; leave it.`, an empty one
 with `empty`, and the same text is a no-op. A step whose only calls are
-`harness::set-description`, in a reply that already has text, never ends the
-turn: the result adds a `next` note and the model is asked again; when that
-step ends with no text, the reply beside the description is the turn's
-answer.
+`harness::set-description`, beside reply text, ends the turn on that text
+when every call says `work_remains: false` (a waiting user message still
+goes to the model; under a `submit_result` contract the step never ends
+there); otherwise the model is asked again as after any call. If that next
+step ends with no text (or the step cap ends the turn), the earlier reply is
+the turn's result; a next step that is only descriptions with no text goes
+on like any call step (the reply stays kept for an empty end). A user
+message read after that reply drops it.
 
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? } }`;
@@ -1159,6 +1302,87 @@ it starts now. When tmux cannot measure the outside, `outside_measured` is false
 and the Chat's segments share the whole week. With no tmux worker the answer
 is `[]`; a failing tmux is `tmux_unavailable`.
 
+## Harnesses
+
+A harness is what runs a Chat conversation: the agent loop, its tools and
+its sign-in. This worker's own loop is the harness `iii`, the default; an
+agent worker (claude-code, codex, …) becomes another one by describing itself
+(tech-specs/2026-12-chat-harnesses). Every session this worker creates
+(`harness::send`, `harness::spawn`, side chats) records `harness: "iii"`
+through `session::create` / `session::ensure` (session-manager 1.4.0; an
+older one ignores the field). A session created without it reads as its
+`metadata.agent`, else `iii`.
+
+`harness::harnesses::list {}` (internal, for the console and the apps)
+answers the harnesses a conversation can run in:
+
+```json
+{
+  "default": "iii",
+  "harnesses": [
+    {
+      "id": "iii", "name": "iii", "worker": "harness", "state": "ready",
+      "description": "Built in: any model, this engine’s functions, profiles",
+      "capabilities": { "model": true, "effort": true, "profiles": true,
+                        "attachments": true, "compact": true, "stop": true }
+    }
+  ]
+}
+```
+
+`iii` comes first; after it, every harness whose worker registers
+`<namespace>::harness::describe`, which answers `{ id, name, description?,
+worker?, state, detail?, capabilities? }` within 3 s (one that fails, times
+out, names a malformed id, `iii` or an id already listed is left out and
+logged). `state` is `ready`, `sign_in`, `install` or `soon` (an unknown state
+reads as `soon`); only `ready` can start a conversation. `capabilities` lists
+the composer controls the harness supports: `model` (the model picker),
+`effort`, `profiles`, `attachments`, `compact` and `stop`. A control it does
+not name is one it does not support. The others come ready first, then
+`sign_in`, `install` and `soon`, each by name.
+
+The model list belongs to the harness. `harness::harnesses::models { harness? }`
+(internal; `iii` when omitted) answers the models a conversation in that
+harness can pick, grouped, in the shape of llm-router's catalogue:
+
+```json
+{
+  "harness": "iii",
+  "providers": [{ "id": "anthropic", "display_name": "Anthropic", "available": true,
+                  "configured": true, "default_model": "claude-opus-5-5", "…": "…" }],
+  "models": [{ "id": "claude-opus-5-5", "provider": "anthropic",
+               "display_name": "Claude Opus 5.5", "context_window": 1000000,
+               "supports_thinking": true, "reasoning_efforts": [{ "effort": "high" }],
+               "supports_vision": true, "…": "…" }]
+}
+```
+
+For `iii` they are llm-router's `router::provider::list` and
+`router::models::list` (chat models), rows passed through in the router's
+order, so a client parses them as it parsed the router's. Another harness with
+`capabilities.model` answers `<namespace>::harness::models {}` (the namespace
+of its describe function) with the same `{ providers, models }`; one without
+it lists nothing. A row without an `id` (or a model without its `provider`) is
+left out. A harness the catalogue does not list is `unknown_harness`
+(`harness/rejected`); a list that fails or takes over 10 s is
+`harness/dependency`. `harness::send` takes a row's `id` as `model` and its
+`provider` as `provider`.
+
+`harness::harnesses::on-models-changed` announces `{ harness, provider? }`
+when a list changes: read `harness::harnesses::models { harness }` again. For
+`iii` the harness forwards llm-router's `router::models::on-changed` and
+`router::provider::on-changed`, which it observes with the internal
+`harness::harnesses::on-router-changed`.
+
+`harness::send { harness? }` runs only `iii`: another id is refused before
+anything is written, `harness/rejected` with `{ "code": "unsupported_harness",
+"harness", "supported": ["iii"] }`, and a send naming `iii` for a session
+another harness runs (its `harness`, else its `metadata.agent`) with
+`{ "code": "harness_mismatch", "session_id", "harness", "requested" }`. A
+send without `harness` runs as before. An answer's harness is its session's:
+the assistant message's `agent` names the agent worker that produced it, and
+is absent on this worker's turns.
+
 ## Observable functions
 
 The harness hosts these functions. Every one is private: observers observe it,
@@ -1180,6 +1404,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-session-tree-deletion` | none | `input.session_id`, `input.operation_id` | `{ operation_id, attempt, session_id, status, deleted_session_ids, error? }`: a subtree deletion changed status; terminal statuses are `completed` and `failed`. |
 | `harness::projects::on-changed` | none | `input.project_id`, `input.change` | `{ revision, project_id, change }`: a chat project was `created`, `updated` or `deleted`; refetch `harness::projects::list { version: 2 }`. |
 | `harness::chat-settings::on-changed` | none | — | `{ settings }`: the Chat settings changed, from a device or the configuration entry. |
+| `harness::harnesses::on-models-changed` | none | `input.harness` | `{ harness, provider? }`: a harness's model list changed (for `iii`, llm-router's models or providers); read `harness::harnesses::models { harness }` again. |
 | `harness::on-timer` | `{ at }` (epoch ms) | — | `{ scheduled_at, actual_at }`: called once at `at`; an observer receives the call for its own `at`. `at` more than 7 days out is refused (`CONFIG_ERROR`). An `at` already past (an observer added again after the harness was down) is called once, as soon as the observers of that instant added together are active. |
 
 An observer whose target is `harness::spawn` is refused (`FORBIDDEN`) on the
@@ -1320,7 +1545,12 @@ without a deadline gets 10 minutes, unless it observes `harness::on-timer` or
 `cron::on-tick`; when one passes unfired, the session is woken with a notice. The harness waits
 briefly for the observer to become active, so `INVALID_ARGS`, `FORBIDDEN`,
 `NOT_OBSERVABLE` and a worker's rejection come back to the agent. An observer
-reads every call of the function it observes, other sessions' included, so the
+reads the calls of the function it observes that its session and its
+descendants make, and those of other workers, the engine and `publish` (every
+call the harness makes for a session carries `{"__harness_session": "<id>"}` as
+call metadata, so another session's own calls never reach it, though a call
+another worker relays for it does, and `provider::*` is never observable; see
+architecture/observer-bindings.md § Whose calls reach a binding). The
 session's dispatch policy must allow that function, as it must allow a target
 or a condition; functions no agent may call (credential and private state
 accessors, `harness::observer::deliver`) are refused either way. `workflow::start`

@@ -3,6 +3,7 @@ import { clock } from './asked'
 import type { BarPart } from './StageBar'
 import type {
   AgentState,
+  AutoMode,
   Check,
   CloudDeployment,
   Connection,
@@ -164,7 +165,8 @@ export function cloudStageLabel(name: string): string {
 
 const PLAIN: Record<string, string> = {
   WORKTREE_FAILED: 'A separate copy of your code could not be prepared. Nothing was changed in your own files.',
-  RUN_BUSY: 'A local run is already going. Wait for it to end, or stop it.',
+  RUN_WAITS_FOR_VALUES: 'The local run starts once the value is saved.',
+  RUN_BUSY: 'A local run is going. Stop it, or wait for it to end.',
   RUN_CANCELLED: 'You stopped the local run.',
   NO_RUN: 'No local run is going.',
   DOCKER_MISSING: "Docker isn't installed on this machine. Install it, then run again.",
@@ -180,6 +182,7 @@ const PLAIN: Record<string, string> = {
   DEVICE_CODE_EXPIRED: 'The sign-in code expired before it was approved. Start the sign-in again.',
   ACCOUNT_BLOCKED: 'This iii cloud account is blocked. Contact your team admin.',
   BROWSER_SIGN_IN_UNAVAILABLE: "Browser sign-in isn't available on this iii cloud yet",
+  KEY_SIGN_IN_UNAVAILABLE: "This iii cloud can't sign in with an API key yet. Sign in with the browser instead.",
   NOT_SAVED:
     "Not saved: this API key can't write variables and the .env is tracked by git. Set it in the iii cloud console.",
   RUN_PANIC: 'The run stopped unexpectedly. Run it again.',
@@ -192,6 +195,8 @@ const PLAIN: Record<string, string> = {
   MERGE_CONFLICT: "Your commits conflict with the environment's branch, so they can't come in without resolving them.",
   MERGE_IN_PROGRESS:
     "A merge is still open in your agent's copy of the code: nothing new comes in until it is finished.",
+  GIT_IDENTITY_MISSING:
+    'Git here has no name and email, and the worktree needs a merge commit. Set them with git config --global user.name "Your Name" and git config --global user.email you@example.com, then retry.',
   WORKTREE_PATH_TAKEN: 'The folder for the separate copy of your code is already used by something else.',
   NO_ACCESS: "You don't have access to that in iii cloud.",
   PUSH_REFUSED: 'GitHub refused the push.',
@@ -271,12 +276,37 @@ export function valueMessage(e: { code: string; message: string }, row: { env: s
     .replace('{name}', row.name)
     .replace('{file}', row.file ?? 'The file')
 }
+/** The engine's "Function harness::projects::list not found in namespace default": the worker that lacks it, in words. */
+export const missingWorker = (message: string) => {
+  // The engine's own sentence only: anything else that mentions a function is not this.
+  const ns = message.match(/^\s*Function\s+([\w-]+)(?:::[\w:-]+)?\s+not found in namespace\b/i)?.[1]
+  return ns ? `This needs the ${ns} worker. Add it to this project and reload.` : null
+}
 /** A plain sentence for people: known codes are worded here; raw tool output never reaches the page. */
 export const plainMessage = (e: { code: string; message: string }) => {
+  const missing = missingWorker(e.message)
+  if (missing) return missing
   const m = e.message.replace(new RegExp(`^(?:${e.code}|[A-Z][A-Z0-9_]{3,}):\\s*`), '')
   const raw = /\n|stderr|\bgh:|\bfatal:|\bexit (?:status|code)\b|^\s*at\s/i.test(m) || m.length > 200 || !m.trim()
   if (PLAIN[e.code] && (raw || !OWN_WORDS.has(e.code))) return PLAIN[e.code]
-  return raw ? GENERIC : m
+  if (!raw) return m
+  // A raw git or gh failure: its first useful line, never git's whole stderr.
+  return /^(?:GIT|GH)_FAILED$/.test(e.code) ? (firstLine(m) ?? GENERIC) : GENERIC
+}
+/** A message's first line (cut at 200), unless it is empty or tool plumbing. */
+const firstLine = (m: string) => {
+  const first = m.split('\n')[0].trim()
+  return !first || /stderr|\bexit (?:status|code)\b/i.test(first)
+    ? null
+    : first.length > 200
+      ? `${first.slice(0, 199)}…`
+      : first
+}
+/** A run error in words: the page's own for its code, else the message's first line (cut), never "Something went wrong" for a long one. */
+export const runWords = (e: { code: string; message: string }) => {
+  const w = plainMessage(e)
+  if (w !== GENERIC) return w
+  return firstLine(e.message.replace(new RegExp(`^(?:${e.code}|[A-Z][A-Z0-9_]{3,}):\\s*`), '')) ?? w
 }
 /** The files a `MERGE_CONFLICT` lists at the end of its message. */
 export const conflictFiles = (message: string) => message.match(/Conflicting files: (.+?)\.?$/)?.[1].split(', ') ?? []
@@ -329,6 +359,20 @@ export function activeSameKind(s: Status, kind: HandoffKind): boolean {
   return (a.kind ?? s.handoff_brief?.kind ?? 'ready') === kind
 }
 
+/** The items the active ready hand-off covers: null when none is active, [] when it covers all. */
+export function agentScope(s: Status): string[] | null {
+  const a = s.agent
+  if (!a || !['starting', 'working', 'waiting_for_you', 'waiting', 'stalled', 'done'].includes(a.state)) return null
+  if ((a.kind ?? s.handoff_brief?.kind ?? 'ready') !== 'ready') return null
+  return a.problem_ids ?? s.handoff_brief?.problem_ids ?? []
+}
+
+/** An active ready hand-off covers this item (`Problem.id` or `local_run`). */
+export function inAgentScope(s: Status, id: string): boolean {
+  const scope = agentScope(s)
+  return scope !== null && (scope.length === 0 || scope.includes(id))
+}
+
 /** The deploy-fix agent is on this deployment (an older worker's brief names none: then it is). */
 export const fixingThis = (s: Status, d: Deploy) =>
   activeSameKind(s, 'deploy_fix') && (s.handoff_brief?.deploy?.id ?? d.id) === d.id
@@ -339,6 +383,30 @@ export function usablePr(s: Status): Status['pr'] {
   if (!p) return null
   if (p.state === 'MERGED') return p
   return p.state === 'OPEN' && s.check && p.head_sha === s.check.commit ? p : null
+}
+
+/**
+ * The pull request this hand-off made: on its workspace's branch, and (once merged) not the commit the hand-off
+ * started from: an earlier pull request from the same branch, merged before the agent began, is not its work.
+ * The status carries no creation time, so the starting commit is what tells them apart.
+ */
+export function handoffPr(s: Status): Status['pr'] {
+  const p = usablePr(s)
+  const branch = s.handoff_brief?.worktree?.branch ?? s.project?.workspace?.branch
+  if (!p || !branch || p.head !== branch) return null
+  return p.state === 'MERGED' && p.head_sha === s.handoff_brief?.commit ? null : p
+}
+
+/**
+ * What the agent's finished work deployed: a deployment of this environment (not production) that this worker made
+ * after the hand-off began. Null when it made none.
+ */
+export function handoffDeploy(s: Status): Deploy | null {
+  const a = s.agent
+  const env = s.project?.environment
+  if (!a || !env || env.production) return null
+  const since = Date.parse(a.started_at)
+  return s.deploys.find((d) => d.environment_id === env.id && !!d.check_id && Date.parse(d.created_at) >= since) ?? null
 }
 
 /** A merged pull request whose deployment is already live: there is nothing new to deploy from it. */
@@ -607,15 +675,36 @@ export function runTail(log: string[], max = 6, names: string[] = []): string[] 
  */
 export function agentAsks(s: Status): boolean {
   const a = s.agent
-  if (!a || a.state !== 'waiting_for_you') return false
+  if (!a || a.state !== 'waiting_for_you' || chatDidntStart(s)) return false
   // The check screen's card shows only a hand-off for the check: no card, no count.
   if ((a.kind ?? s.handoff_brief?.kind ?? 'ready') === 'pull_request') return false
   if (a.question_source) return a.question_source === 'agent'
   return !/^[A-Z][A-Z0-9_]{2,}:/.test(a.question ?? '')
 }
 
+/**
+ * The hand-off's chat never started: the worker ends it `stopped` with the reason in `note` (an older worker
+ * said `waiting_for_you` or `stalled` with the same words in `question`). Nothing is asked of the person.
+ */
+export function chatDidntStart(s: Status): boolean {
+  const a = s.agent
+  if (!a) return false
+  const text = a.note ?? a.question ?? ''
+  return (
+    ['stopped', 'waiting_for_you', 'stalled'].includes(a.state) && /chat (?:didn't|did not|never) start/i.test(text)
+  )
+}
+
 /** The agent is actually working: `starting` or `working`. Not `waiting` (a wake), `stalled` (no progress) or `waiting_for_you` (its question). */
-export const agentWorking = (s: Status) => !!s.agent && ['starting', 'working'].includes(s.agent.state)
+export const agentWorking = (s: Status) =>
+  !!s.agent && ['starting', 'working'].includes(s.agent.state) && !unsent(s.agent)
+
+/** What the person does while the hand-off's message waits in the chat. */
+export const UNSENT = 'Your agent starts when you send it. Choose its model there first if you want another one.'
+
+/** The hand-off's message waits in a chat for the person to send it: the agent has not begun. */
+export const unsent = (a: { state: string; draft?: boolean; session_id?: string | null } | null | undefined) =>
+  !!a && a.state === 'starting' && !!a.draft && !a.session_id
 
 const WORKER_WAKES = new Set(['the run here to end', 'the check to end', 'the deploy to end'])
 /** What the agent waits for, after "waits": " for the check to end" for the worker's own texts, else the agent's label quoted (cut at 80). */
@@ -693,6 +782,11 @@ export function configDir(p: Problem | null | undefined): string | null {
 export const signInRequired = (s: Status) => !!s.check?.problems.some((p) => p.code === 'SIGN_IN_REQUIRED')
 
 export const needsAction = (d: Deploy) => d.status === 'needs_action'
+/**
+ * iii cloud holds it because its plan has blocking issues (an error of the validation stage): it never starts and can
+ * never be confirmed; a fixed commit replaces it. It waits for no one's confirmation and locks nothing.
+ */
+export const planHeld = (d: Deploy) => needsAction(d) && d.error?.stage === 'validation'
 
 /** What an environment serves: its newest ready deploy among the ones the worker knows (the selected env by default). */
 export function servingDeploy(s: Status, envId = s.project?.environment?.id): Deploy | null {
@@ -887,6 +981,8 @@ export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 /** The agent states that count as the agent being at work. */
 export const ACTIVE_AGENT: AgentState[] = ['starting', 'working', 'waiting_for_you', 'waiting', 'stalled']
+/** An agent is at work for this environment (the one test "Do it for me" and the cards share). */
+export const agentOn = (s: Status) => !!s.agent && ACTIVE_AGENT.includes(s.agent.state)
 
 /** "2 min 50 s", "3 min", "11 s": a length of time to the second, as the canvas writes it. */
 export function lapse(ms: number): string {
@@ -1028,19 +1124,8 @@ export const VALUE_CODES = new Set(['EMPTY_DEFAULT_VARIABLE', 'SECRET_MISSING', 
 export const isPersonValue = (p: { code: string; owner: Problem['owner'] }) =>
   VALUE_CODES.has(p.code) && p.owner === 'person'
 
-/** Codes of the checks here about the local run only: none changes what a deployment does. Mirrors `RUN_ONLY` in the
- * worker's `check.rs`. */
-const RUN_ONLY = new Set(['LOCAL_ENGINE_VERSION', 'LOCAL_VARIABLE_UNSET', 'UNCOMMITTED_CHANGES'])
-
-/** Deploy can go: iii cloud's plan accepts the commit and no check here blocks it, the run-only ones aside; the local
- * run informs. Mirrors the worker's `check::is_deployable`, which `iii-cloud::deploy` applies. */
-export function deployableCheck(c: Check): boolean {
-  return (
-    c.ready ||
-    (c.plan.status === 'clean' &&
-      !c.problems.some((p) => p.source === 'check_here' && p.severity === 'block' && !RUN_ONLY.has(p.code)))
-  )
-}
+/** Deploy can go: the worker's own answer (`Check.deployable`, its `is_deployable`); a ready check always can. */
+export const deployableCheck = (c: Check): boolean => c.deployable ?? c.ready
 
 /**
  * The one list every count comes from: the current check's problems that still need someone, without the person's
@@ -1075,12 +1160,32 @@ export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n ==
 
 /** What the person says to the agent: a plain sentence. The problems, fixes and paths are in `status`. */
 export function handoffMessage(s: Status): string {
-  const n = openProblems(s, true).length
+  // Only the agent's: the person's values are theirs to set, not "problems" for the agent to fix.
+  const n = openProblems(s).filter((p) => p.owner === 'agent').length
   const what = envName(s) || s.project?.repository || 'this project'
   return n
     ? `Make ${what} ready for iii cloud: fix the ${plural(n, 'problem', 'problems')} from the latest check.`
     : `Make ${what} ready for iii cloud.`
 }
+
+/** The sentence for fixing only some items: one names it, several are counted. */
+export function scopedMessage(s: Status, ids: string[]): string {
+  const what = envName(s) || s.project?.repository || 'this project'
+  if (ids.length !== 1) return `Fix ${plural(ids.length, 'problem', 'problems')} for iii cloud in ${what}.`
+  const title = ids[0] === 'local_run' ? 'the failed local run' : s.check?.problems.find((p) => p.id === ids[0])?.title
+  return `Fix ${title ?? 'this problem'} for iii cloud in ${what}.`
+}
+
+/** The whole way, as the person would say it. */
+export function autoMessage(s: Status, mode: AutoMode): string {
+  const what = envName(s) || s.project?.repository || 'this project'
+  return mode === 'test'
+    ? `Take ${what} to iii cloud the whole way, just to see the deploy work.`
+    : `Take ${what} to iii cloud the whole way, ready for production.`
+}
+
+/** The mode to recommend: a test while the environment is not production (or not imported yet). */
+export const recommendedMode = (s: Status): AutoMode => (s.project?.environment?.production ? 'production' : 'test')
 
 export type ImportChoice = { path: string; environment: string | null }
 
@@ -1093,6 +1198,22 @@ export function importMessage(s: Status, choice?: ImportChoice): string {
 
 /** The compose file an environment checks and deploys: its manifest, else the root file. */
 export const composeFile = (manifest: string | null | undefined) => manifest || 'worker-compose.yaml'
+
+/** A compose file under a test, fixture or example folder (the same rule as the worker's list order): never the default. */
+export const looksLikeTest = (path: string) =>
+  path
+    .split('/')
+    .slice(0, -1)
+    .some((d) => ['test', 'tests', '__tests__', 'fixtures', 'examples', 'e2e'].includes(d.toLowerCase()))
+
+/** The compose file to recommend: not a test file while another exists, then one with a cloud section, then the shallowest, then by name. */
+export function bestFile<T extends { path: string; has_cloud_block?: boolean | null }>(files: T[]): T | undefined {
+  const key = (f: T) => [looksLikeTest(f.path) ? 1 : 0, f.has_cloud_block ? 0 : 1, f.path.split('/').length]
+  return [...files].sort((a, b) => {
+    const [x, y] = [key(a), key(b)]
+    return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || a.path.localeCompare(b.path)
+  })[0]
+}
 
 /** The compose file the work is on: the worker's answer (`work_file`: the latest check's file, unless the
     environment's file was changed since, e.g. in the console), else the environment's. `switches`: it is not the
@@ -1156,7 +1277,7 @@ export const workerError = (err: unknown, code: string | undefined, message: str
   const http = rest.match(/\s+\(HTTP (\d{3})\)$/)
   return {
     code: code ?? 'ERROR',
-    message: (http ? rest.slice(0, http.index) : rest).trim(),
+    message: missingWorker(rest) ?? (http ? rest.slice(0, http.index) : rest).trim(),
     status: typeof e?.status === 'number' ? e.status : http ? Number(http[1]) : undefined,
     fix: typeof e?.fix === 'string' ? e.fix : fix?.[1].trim(),
   }
@@ -1165,14 +1286,15 @@ export const workerError = (err: unknown, code: string | undefined, message: str
 /** The header description: who is signed in, and for which team or key. */
 export function whoLine(s: Status): string {
   const c = s.connection
+  // The Home notice says the sign-in expired: the header agrees.
+  if (c.status === 'expired') return 'Sign-in expired'
   if (!isConnected(c)) return 'Not connected'
   const id = s.project?.team?.id ?? (c.api_key ? c.api_key.team_id : c.teams[0]?.id)
   const team = c.teams.find((t) => t.id === id) ?? c.teams[0]
   const name = s.project?.team?.name ?? team?.name
   if (c.api_key) return `API key${name ? ` · ${name}` : ''}`
-  const role = team?.role ? ` (${team.role.charAt(0).toUpperCase()}${team.role.slice(1)})` : ''
   const who = c.user?.name || c.user?.email || 'Signed in'
-  return `${who}${name ? ` · team ${name}${role}` : ''}`
+  return `${who}${name ? ` · team ${name}` : ''}`
 }
 
 export function expiresIn(c: Connection, now = Date.now()): string {
@@ -1333,7 +1455,7 @@ export function whatWaits(s: Status): string[] {
   const secrets = s.secrets.filter((r) => r.state === 'waiting').length
   const held = s.deploys.find((d) => d.environment_id === s.project?.environment?.id && needsAction(d))
   return [
-    s.agent?.state === 'waiting_for_you' ? 'your agent has a question' : null,
+    s.agent?.state === 'waiting_for_you' && !chatDidntStart(s) ? 'your agent has a question' : null,
     secrets ? `${plural(secrets, 'secret')} ${secrets === 1 ? 'is' : 'are'} waiting` : null,
     held ? `deploy #${held.number} needs your action` : null,
     typed ? 'what you typed is not saved' : null,
@@ -1478,15 +1600,6 @@ export function watchOf(h: Health | null | undefined, since: string) {
     .sort((a, b) => count(b) - count(a))
   const why = (w: string) => [...events].reverse().find((e) => e.worker === w && e.type !== 'restart')?.detail ?? null
   return { marks, count, names, why, last: marks.at(-1)?.at ?? null }
-}
-
-/** The memory of a group size (cloud-v1.yaml, Size). */
-export const SIZE_MEMORY: Record<string, string> = {
-  '0.25x': '500 MiB',
-  '0.5x': '1 GiB',
-  '1x': '2 GiB',
-  '2x': '4 GiB',
-  '4x': '8 GiB',
 }
 
 /**

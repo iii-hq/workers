@@ -642,6 +642,13 @@ export interface Conversation {
   systemPrompt?: SystemPromptState
   /** Selected Directory agent profile, frozen for session identity/rendering. */
   agentProfile?: AgentProfileSnapshot
+  /**
+   * The harness that runs this conversation (chat harnesses D5, D6): picked
+   * before the first message on a draft, then the session's `harness`, else
+   * its `metadata.agent`. Absent = the engine's default harness (`iii`); read
+   * it through `conversationHarnessId`.
+   */
+  harness?: string
   /** Undefined/empty means all model-invocable skills; otherwise exact IDs. */
   skills?: string[]
   /**

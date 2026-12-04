@@ -169,6 +169,18 @@ fn register_functions(iii: &Arc<IIIClient>) {
     );
     register_util(
         iii,
+        util::UNIQ_BY_ID,
+        util::UNIQ_BY_DESC,
+        |r: util::SortByRequest| util::uniq_by(r.value, &r.path),
+    );
+    register_util(
+        iii,
+        util::DIFFERENCE_BY_ID,
+        util::DIFFERENCE_BY_DESC,
+        |r: util::SortByRequest| util::difference_by(r.value, &r.path),
+    );
+    register_util(
+        iii,
         util::SIZE_ID,
         util::SIZE_DESC,
         |r: util::ValueRequest| util::size(&r.value),

@@ -202,6 +202,35 @@ pub struct ChatOutcome {
     pub ok: bool,
     pub stop_reason: Option<StopReason>,
     pub error: Option<ChatError>,
+    /// A frame other than the terminal one arrived (a keepalive ping
+    /// included): the provider took the request and may have spent tokens.
+    pub streamed: bool,
+    /// What the attempts the router retried reported: spent on this send,
+    /// but not part of the message's usage.
+    pub retried_usage: Option<crate::types::event::Usage>,
+}
+
+impl ChatOutcome {
+    /// The provider refused the request before it took it: a sign-in, rate
+    /// or context-size refusal that came alone, with no output and no usage
+    /// (the empty `usage: {}` of an Anthropic or Claude Code refusal reports
+    /// none). It spent nothing, so it releases its budget reservation instead
+    /// of charging it.
+    pub fn refused_before_generation(&self) -> bool {
+        !self.ok
+            && !self.streamed
+            && self.retried_usage.is_none()
+            && self
+                .message
+                .usage
+                .as_ref()
+                .is_none_or(|usage| *usage == crate::types::event::Usage::default())
+            && self.message.content.is_empty()
+            && matches!(
+                self.error.as_ref().and_then(|error| error.kind),
+                Some(ErrorKind::AuthExpired | ErrorKind::RateLimited | ErrorKind::ContextOverflow)
+            )
+    }
 }
 
 fn response_chat_error(response: &Value) -> Option<ChatError> {
@@ -262,6 +291,15 @@ fn dispatch_chat_error(error: &iii_sdk::errors::Error) -> ChatError {
             error_details: None,
         },
     }
+}
+
+/// The usage of the attempts the router retried, from the `router::chat`
+/// response.
+fn retried_usage(
+    response: &Result<Value, iii_sdk::errors::Error>,
+) -> Option<crate::types::event::Usage> {
+    let usage = response.as_ref().ok()?.get("retried_usage")?;
+    serde_json::from_value(usage.clone()).ok()
 }
 
 /// What one stream ended with, from its final message (when it sent one),
@@ -580,6 +618,7 @@ impl RouterClient {
             .unwrap_or_else(Instant::now);
         let mut final_message: Option<AssistantMessage> = None;
         let mut terminal_error: Option<String> = None;
+        let mut streamed = false;
         // Incremental tool-call arguments per call id. Block snapshots keep a
         // replay-safe placeholder until FunctioncallEnd; llm-router adds a
         // bounded identity preview so even an open `function`/`description`
@@ -675,6 +714,8 @@ impl RouterClient {
                             stop_reason: Some(StopReason::Aborted),
                             message,
                             error: None,
+                            streamed,
+                            retried_usage: None,
                         });
                     }
                     r = &mut chat_call => {
@@ -709,6 +750,7 @@ impl RouterClient {
                     terminal_error.get_or_insert(msg);
                 }
                 other => {
+                    streamed = true;
                     if let AssistantMessageEvent::FunctioncallDelta {
                         partial,
                         delta,
@@ -774,6 +816,8 @@ impl RouterClient {
             stop_reason: Some(message.stop_reason),
             message,
             error,
+            streamed,
+            retried_usage: retried_usage(&response),
         })
     }
 
@@ -1672,6 +1716,78 @@ mod error_contract_tests {
             fallback_chat_message(Some(ErrorKind::Permanent)),
             "The provider rejected this request."
         );
+    }
+
+    /// Prevents: a send the provider refused before taking it (signed out,
+    /// usage limit, context too large) charging its worst-case reservation
+    /// to the run's ceiling, while a failure that may have generated (a frame
+    /// arrived first, output or usage came back) still does.
+    #[test]
+    fn only_a_lone_refusal_is_refused_before_generation() {
+        let outcome = |kind: ErrorKind, streamed: bool, edit: &dyn Fn(&mut AssistantMessage)| {
+            let mut terminal = error_message(None);
+            terminal.error_kind = Some(kind);
+            edit(&mut terminal);
+            let response = Ok(json!({
+                "ok": false,
+                "error": { "code": "router/provider_auth_expired", "message": "m" }
+            }));
+            let (failed, message, error) =
+                settle_outcome(Some(terminal), None, &response, "openai-codex", "gpt-6.1");
+            ChatOutcome {
+                generation_id: None,
+                ok: !failed,
+                stop_reason: Some(message.stop_reason),
+                message,
+                error,
+                streamed,
+                retried_usage: None,
+            }
+        };
+        let none = |_: &mut AssistantMessage| {};
+        for kind in [
+            ErrorKind::AuthExpired,
+            ErrorKind::RateLimited,
+            ErrorKind::ContextOverflow,
+        ] {
+            assert!(
+                outcome(kind, false, &none).refused_before_generation(),
+                "{kind:?}"
+            );
+            // A ping or a Start came first: the provider took the request.
+            assert!(
+                !outcome(kind, true, &none).refused_before_generation(),
+                "{kind:?}"
+            );
+        }
+        for kind in [ErrorKind::Transient, ErrorKind::Permanent] {
+            assert!(
+                !outcome(kind, false, &none).refused_before_generation(),
+                "{kind:?}"
+            );
+        }
+        // Anthropic and Claude Code put an empty usage on every refusal.
+        let empty_usage =
+            |m: &mut AssistantMessage| m.usage = serde_json::from_value(json!({})).unwrap();
+        assert!(outcome(ErrorKind::AuthExpired, false, &empty_usage).refused_before_generation());
+        let with_usage = |m: &mut AssistantMessage| {
+            m.usage = Some(crate::types::event::Usage {
+                input: Some(1),
+                ..Default::default()
+            })
+        };
+        assert!(!outcome(ErrorKind::AuthExpired, false, &with_usage).refused_before_generation());
+        // An attempt the router retried reported usage: the send spent it.
+        let mut retried = outcome(ErrorKind::AuthExpired, false, &none);
+        retried.retried_usage = retried_usage(&Ok(json!({ "retried_usage": { "input": 7 } })));
+        assert_eq!(retried.retried_usage.as_ref().unwrap().input, Some(7));
+        assert!(!retried.refused_before_generation());
+        let with_text = |m: &mut AssistantMessage| {
+            m.content = vec![crate::types::content::ContentBlock::Text {
+                text: "partial".into(),
+            }]
+        };
+        assert!(!outcome(ErrorKind::RateLimited, false, &with_text).refused_before_generation());
     }
 }
 

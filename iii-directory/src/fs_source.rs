@@ -38,7 +38,8 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::functions::prompts::validate_name;
 use crate::functions::skills::{SKILL_BODY_MAX_BYTES, validate_id};
@@ -460,6 +461,10 @@ pub struct FsAgent {
     /// system prompt of every session running as this profile — verbatim
     /// engine function ids such as `coder::tree`. Empty = none.
     pub functions: Vec<String>,
+    /// `functions_policy:` — the ENFORCED function ceiling of sessions running
+    /// as this profile (see [`AgentFunctionsPolicy`]). Unlike `functions` it
+    /// limits what the session may dispatch. `None` = no ceiling.
+    pub functions_policy: Option<AgentFunctionsPolicy>,
     /// Model id for sessions running as this agent (a router
     /// model id, e.g. `codex/gpt-5.4-mini`). `None` = the send decides.
     /// Stored verbatim — whether the id resolves is checked where it is
@@ -490,6 +495,10 @@ pub struct FsAgent {
     /// falls back to the UI's generic hint instead of a parent's. Plain
     /// text, whitespace collapsed, `None` when absent or blank.
     pub composer_placeholder: Option<String>,
+    /// Composer run settings (`options:`), validated by
+    /// [`validate_agent_options`]. PROFILE-LOCAL like `composer_placeholder`:
+    /// never inherited through `extends`. Empty = none.
+    pub options: Vec<AgentOption>,
     /// Empty for a profile bundled with the worker (`builtin`): the body
     /// lives in the binary, and there is no file to stat, edit in place, or
     /// delete.
@@ -511,6 +520,10 @@ pub struct AgentFrontmatter {
     pub skills: Vec<String>,
     #[serde(default)]
     pub functions: Vec<String>,
+    /// Present-but-null is an error, not "no policy": a mis-indented block
+    /// must not parse as an unrestricted profile.
+    #[serde(default, deserialize_with = "present")]
+    pub functions_policy: Option<AgentFunctionsPolicy>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -521,8 +534,8 @@ pub struct AgentFrontmatter {
     pub color: Option<String>,
     /// Parent profile id: the resolved profile is the parent's resolved
     /// prompt followed by this file's body, and `skills` / `model` /
-    /// `reasoning_effort` / `skills_index` fall back to the parent when
-    /// omitted here.
+    /// `reasoning_effort` / `skills_index` / `functions_policy` fall back to
+    /// the parent when omitted here.
     #[serde(default)]
     pub extends: Option<String>,
     #[serde(default)]
@@ -535,6 +548,35 @@ pub struct AgentFrontmatter {
     /// [`FsAgent::composer_placeholder`]).
     #[serde(default)]
     pub composer_placeholder: Option<String>,
+    /// Composer run settings (see [`FsAgent::options`]).
+    #[serde(default)]
+    pub options: Vec<AgentOption>,
+}
+
+/// A profile's enforced function policy (`functions_policy:`): the harness
+/// narrows every session running as the profile to it — the send's
+/// `options.functions` allow-list is intersected with `allow`, and `deny` is
+/// added to the send's deny (deny wins). Same glob syntax as
+/// `options.functions`. A missing `allow` keeps the send's allow-list (a
+/// deny-only policy). Unknown keys are refused, so a typo such as `alow:`
+/// makes the profile invalid instead of unrestricted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentFunctionsPolicy {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub allow: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny: Vec<String>,
+}
+
+/// For an `Option` field: absent is `None` (via `#[serde(default)]`), any
+/// present value — `null` included — must deserialize as `T`.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 /// The harness `SubagentIcon` closed token set — `harness::spawn`
@@ -558,6 +600,114 @@ pub const AGENT_LOGO_MAX_BYTES: usize = 16;
 /// narrow pane or on a phone.
 pub const AGENT_COMPOSER_PLACEHOLDER_MAX_CHARS: usize = 200;
 
+/// One composer run setting a profile declares (`options:`). PROFILE-LOCAL like
+/// `composer_placeholder`: never inherited through `extends`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct AgentOption {
+    pub key: String,
+    pub label: String,
+    /// What the agent does when the person leaves this option at Default; shown on the Default row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_help: Option<String>,
+    pub choices: Vec<AgentOptionChoice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct AgentOptionChoice {
+    /// `""` is a real value (`budget_tokens=` = no limit). YAML `value:`, `~`, `null` and an omitted key read as `""`.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub value: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
+}
+
+fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
+
+/// Max options per profile, and max choices per option.
+pub const AGENT_OPTIONS_MAX: usize = 8;
+pub const AGENT_OPTION_LABEL_MAX_CHARS: usize = 40;
+pub const AGENT_OPTION_HELP_MAX_CHARS: usize = 200;
+
+/// The `options:` shape contract: keys `[a-z][a-z0-9_]{0,31}` and unique,
+/// labels 1-40 chars, 1-8 choices, values `[A-Za-z0-9_.,:/@+-]{0,64}` and
+/// unique per option (`""` allowed), help and default_help at most 200 chars. Values are
+/// checked verbatim, never trimmed.
+fn validate_agent_options(options: &[AgentOption]) -> Result<(), String> {
+    if options.len() > AGENT_OPTIONS_MAX {
+        return Err(format!("`options`: at most 8 (got {})", options.len()));
+    }
+    let label_ok = |label: &str| {
+        !label.trim().is_empty() && label.chars().count() <= AGENT_OPTION_LABEL_MAX_CHARS
+    };
+    let mut keys = std::collections::HashSet::new();
+    for AgentOption {
+        key,
+        label,
+        default_help,
+        choices,
+    } in options
+    {
+        let key_ok = key.len() <= 32
+            && key.starts_with(|c: char| c.is_ascii_lowercase())
+            && key
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        if !key_ok {
+            return Err(format!(
+                "`options`: key {key:?} must match [a-z][a-z0-9_]{{0,31}}"
+            ));
+        }
+        if !keys.insert(key.as_str()) {
+            return Err(format!("`options`: duplicate key {key:?}"));
+        }
+        if !label_ok(label) {
+            return Err(format!("`options` {key}: label must be 1-40 characters"));
+        }
+        if default_help
+            .as_deref()
+            .is_some_and(|h| h.chars().count() > AGENT_OPTION_HELP_MAX_CHARS)
+        {
+            return Err(format!("`options` {key}: default_help over 200 characters"));
+        }
+        if choices.is_empty() || choices.len() > AGENT_OPTIONS_MAX {
+            return Err(format!(
+                "`options` {key}: 1-8 choices (got {})",
+                choices.len()
+            ));
+        }
+        let mut values = std::collections::HashSet::new();
+        for AgentOptionChoice { value, label, help } in choices {
+            let value_ok = value.len() <= 64
+                && value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_.,:/@+-".contains(c));
+            if !value_ok {
+                return Err(format!(
+                    "`options` {key}: value {value:?} must match [A-Za-z0-9_.,:/@+-]{{0,64}}"
+                ));
+            }
+            if !values.insert(value.as_str()) {
+                return Err(format!("`options` {key}: duplicate value {value:?}"));
+            }
+            if !label_ok(label) {
+                return Err(format!(
+                    "`options` {key}={value}: label must be 1-40 characters"
+                ));
+            }
+            if help
+                .as_deref()
+                .is_some_and(|h| h.chars().count() > AGENT_OPTION_HELP_MAX_CHARS)
+            {
+                return Err(format!("`options` {key}={value}: help over 200 characters"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Collapse every whitespace run (newlines included) to one space and trim;
 /// blank means absent. The one normalization the scanner, the write paths,
 /// and the length check share.
@@ -572,7 +722,8 @@ pub fn normalize_composer_placeholder(value: Option<&str>) -> Option<String> {
 /// is exactly a file the next scan would skip.
 ///
 /// Hard rules: frontmatter present and valid YAML, non-empty `name`,
-/// valid emoji `logo` when present. `description` missing is an empty
+/// valid emoji `logo` when present, a valid `options` block when present
+/// (see [`validate_agent_options`]). `description` missing is an empty
 /// string; `skills` entries are NOT shape-checked here —
 /// an id that matches nothing surfaces as `unknown_*` on `get`, a
 /// warning rather than a load failure.
@@ -610,7 +761,15 @@ pub fn parse_agent_frontmatter(content: &str) -> Result<AgentFrontmatter, String
         ));
     }
     for function_id in &fm.functions {
-        validate_function_id(function_id)?;
+        validate_function_id(function_id, "functions")?;
+    }
+    if let Some(policy) = &fm.functions_policy {
+        if policy.allow.is_none() && policy.deny.is_empty() {
+            return Err("`functions_policy` must set `allow`, `deny` or both".into());
+        }
+        for function_id in policy.allow.iter().flatten().chain(&policy.deny) {
+            validate_function_id(function_id, "functions_policy")?;
+        }
     }
     if let Some(placeholder) = normalize_composer_placeholder(fm.composer_placeholder.as_deref()) {
         let chars = placeholder.chars().count();
@@ -621,6 +780,7 @@ pub fn parse_agent_frontmatter(content: &str) -> Result<AgentFrontmatter, String
             ));
         }
     }
+    validate_agent_options(&fm.options)?;
     Ok(fm)
 }
 
@@ -651,14 +811,14 @@ pub fn validate_agent_logo(logo: &str) -> Result<(), String> {
 /// Whether the id is REGISTERED is checked where it is used (`get` reports
 /// `unknown_functions`, the harness skips ids the engine does not know) —
 /// a profile never fails to load over a worker that is not running.
-pub fn validate_function_id(function_id: &str) -> Result<(), String> {
+pub fn validate_function_id(function_id: &str, key: &str) -> Result<(), String> {
     let trimmed = function_id.trim();
     if trimmed.is_empty() {
-        return Err("`functions` entries must be non-empty function ids".into());
+        return Err(format!("`{key}` entries must be non-empty function ids"));
     }
     if trimmed.chars().any(char::is_whitespace) {
         return Err(format!(
-            "`functions` entry {function_id:?} may not contain whitespace — one engine \
+            "`{key}` entry {function_id:?} may not contain whitespace — one engine \
              function id per entry (e.g. `coder::tree`)"
         ));
     }
@@ -785,6 +945,10 @@ pub(crate) fn agent_from_frontmatter(
         skills: fm.skills,
         skills_index: fm.skills_index,
         functions: normalize_function_ids(fm.functions),
+        functions_policy: fm.functions_policy.map(|p| AgentFunctionsPolicy {
+            allow: p.allow.map(normalize_function_ids),
+            deny: normalize_function_ids(p.deny),
+        }),
         model: trimmed(fm.model),
         reasoning_effort: trimmed(fm.reasoning_effort),
         icon: trimmed(fm.icon),
@@ -792,6 +956,7 @@ pub(crate) fn agent_from_frontmatter(
         extends: trimmed(fm.extends),
         hidden: fm.hidden,
         composer_placeholder: normalize_composer_placeholder(fm.composer_placeholder.as_deref()),
+        options: fm.options,
         abs_path,
         builtin,
     }
@@ -1326,6 +1491,56 @@ mod tests {
         // Absent stays an empty list — never a load failure.
         let fm = parse_agent_frontmatter("---\nname: X\n---\n").unwrap();
         assert!(fm.functions.is_empty());
+    }
+
+    /// The enforced policy fails closed: every shape that would otherwise
+    /// read as "no policy" or "unrestricted" makes the profile invalid.
+    #[test]
+    fn agent_functions_policy_is_strict_trimmed_and_deduped() {
+        let fm = parse_agent_frontmatter(
+            "---\nname: X\nfunctions_policy:\n  allow: [state::get, \" state::get \", \"coder::*\"]\n  deny: [shell::exec]\n---\n",
+        )
+        .unwrap();
+        let agent = agent_from_frontmatter("x".into(), fm, PathBuf::from("/x.md"), false);
+        assert_eq!(
+            agent.functions_policy,
+            Some(AgentFunctionsPolicy {
+                allow: Some(vec!["state::get".into(), "coder::*".into()]),
+                deny: vec!["shell::exec".into()],
+            })
+        );
+        // Deny-only keeps `allow` absent (the send's allow-list stays).
+        let fm =
+            parse_agent_frontmatter("---\nname: X\nfunctions_policy:\n  deny: [shell::*]\n---\n")
+                .unwrap();
+        assert_eq!(fm.functions_policy.unwrap().allow, None);
+        // An explicit empty allow is kept: the profile may call nothing.
+        let fm =
+            parse_agent_frontmatter("---\nname: X\nfunctions_policy:\n  allow: []\n---\n").unwrap();
+        assert_eq!(fm.functions_policy.unwrap().allow, Some(Vec::new()));
+        // A bare `allow:` is that same empty list, never "no allow".
+        let fm =
+            parse_agent_frontmatter("---\nname: X\nfunctions_policy:\n  allow:\n---\n").unwrap();
+        assert_eq!(fm.functions_policy.unwrap().allow, Some(Vec::new()));
+        assert!(
+            parse_agent_frontmatter("---\nname: X\n---\n")
+                .unwrap()
+                .functions_policy
+                .is_none()
+        );
+
+        for (bad, needle) in [
+            ("functions_policy:\n  alow: [a::b]", "alow"),
+            ("functions_policy:", "functions_policy"),
+            ("functions_policy: {}", "must set"),
+            ("functions_policy:\n  allow: [\"a b\"]", "whitespace"),
+            ("functions_policy:\n  deny: [\"\"]", "non-empty"),
+            ("functions_policy:\n  allow: [*]", "invalid frontmatter"),
+        ] {
+            let err =
+                parse_agent_frontmatter(&format!("---\nname: X\n{bad}\n---\n")).expect_err(bad);
+            assert!(err.contains(needle), "{bad}: {err}");
+        }
     }
 
     // ── split_frontmatter ────────────────────────────────────────────
@@ -2317,5 +2532,176 @@ mod tests {
         let (merged, _) = scan_system_prompts_merged(&global, &local);
         let names: Vec<&str> = merged.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, vec!["b"]);
+    }
+
+    const OPTIONS_BLOCK: &str = "options:\n  - key: approve\n    label: Approvals\n    default_help: Asks only what matters\n    choices:\n      - { value: \"on\", label: Ask at each step, help: \"Design, Plan and Finish cards\" }\n  - key: design\n    label: Design\n    choices:\n      - { value: on, label: Always }\n      - { value: off, label: Skip }\n      - { value: ~, label: Unset }\n  - key: budget_tokens\n    label: Budget\n    choices:\n      - { value: \"\", label: No limit }\n";
+
+    fn choice(value: &str, label: &str, help: Option<&str>) -> AgentOptionChoice {
+        AgentOptionChoice {
+            value: value.into(),
+            label: label.into(),
+            help: help.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn scan_agents_reads_options_as_declared() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_fixture(
+            tmp.path(),
+            "flow.md",
+            &format!("---\nname: Flow\n{OPTIONS_BLOCK}---\nBody.\n"),
+        );
+        write_fixture(tmp.path(), "plain.md", "---\nname: Plain\n---\nBody.\n");
+        let (agents, skipped) = scan_agents(tmp.path());
+        assert!(skipped.is_empty(), "{skipped:?}");
+        let flow = agents.iter().find(|a| a.name == "flow").unwrap();
+        assert_eq!(
+            flow.options,
+            vec![
+                AgentOption {
+                    key: "approve".into(),
+                    label: "Approvals".into(),
+                    default_help: Some("Asks only what matters".into()),
+                    choices: vec![choice(
+                        "on",
+                        "Ask at each step",
+                        Some("Design, Plan and Finish cards")
+                    )]
+                },
+                // unquoted on/off stay the strings "on"/"off", never booleans; `~` reads as ""
+                AgentOption {
+                    key: "design".into(),
+                    label: "Design".into(),
+                    default_help: None,
+                    choices: vec![
+                        choice("on", "Always", None),
+                        choice("off", "Skip", None),
+                        choice("", "Unset", None)
+                    ]
+                },
+                AgentOption {
+                    key: "budget_tokens".into(),
+                    label: "Budget".into(),
+                    default_help: None,
+                    choices: vec![choice("", "No limit", None)]
+                },
+            ]
+        );
+        // an option without it serializes no `default_help` key
+        assert!(
+            serde_json::to_value(&flow.options[1])
+                .unwrap()
+                .get("default_help")
+                .is_none()
+        );
+        assert!(
+            agents
+                .iter()
+                .find(|a| a.name == "plain")
+                .unwrap()
+                .options
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn agent_options_accept_the_limits() {
+        let mut block = String::from("options:\n");
+        // option 0 sits on every limit: a 32-char key, a 40-char label counted in chars, 8 choices
+        block += &format!(
+            "  - key: {}\n    label: \"{}\"\n    default_help: {}\n    choices:\n",
+            "a".repeat(32),
+            "é".repeat(40),
+            "d".repeat(200)
+        );
+        block += "      - { value: \"\", label: None }\n";
+        block += &format!("      - {{ value: {}, label: Long }}\n", "x".repeat(64));
+        block += "      - { value: \"Az09_.,:/@+-\", label: Charset }\n";
+        block += &format!(
+            "      - {{ value: h, label: Help, help: {} }}\n",
+            "h".repeat(200)
+        );
+        for i in 4..8 {
+            block += &format!("      - {{ value: v{i}, label: \"{}\" }}\n", "L".repeat(40));
+        }
+        for i in 1..8 {
+            block += &format!(
+                "  - key: k{i}\n    label: K\n    choices:\n      - {{ value: x, label: L }}\n"
+            );
+        }
+        let fm = parse_agent_frontmatter(&format!("---\nname: X\n{block}---\n")).unwrap();
+        assert_eq!(fm.options.len(), 8);
+        assert_eq!(fm.options[0].choices.len(), 8);
+    }
+
+    #[test]
+    fn agent_options_reject_each_invalid_shape() {
+        let one = |key: &str, label: &str, choices: &str| {
+            format!("options:\n  - key: {key}\n    label: {label}\n    choices:\n{choices}")
+        };
+        let c = |value: &str| format!("      - {{ value: {value}, label: L }}\n");
+        let nine_options = format!(
+            "options:\n{}",
+            (0..9)
+                .map(|i| format!(
+                    "  - key: k{i}\n    label: K\n    choices:\n      - {{ value: x, label: L }}\n"
+                ))
+                .collect::<String>()
+        );
+        let cases: Vec<(String, &str)> = vec![
+            ("options: nope\n".into(), "options"),
+            (nine_options, "at most 8"),
+            (one("Approve", "A", &c("x")), "must match [a-z]"),
+            (one("5", "A", &c("x")), "must match [a-z]"),               // a YAML number reads as "5"
+            (one(&"a".repeat(33), "A", &c("x")), "must match [a-z]"),
+            ("options:\n  - key: a\n    label: A\n    choices:\n      - { value: x, label: L }\n  - key: a\n    label: B\n    choices:\n      - { value: x, label: L }\n".into(), "duplicate key"),
+            (one("a", "\"\"", &c("x")), "label must be 1-40"),
+            (one("a", &"L".repeat(41), &c("x")), "label must be 1-40"),
+            ("options:\n  - key: a\n    label: A\n    choices: []\n".into(), "1-8 choices"),
+            (one("a", "A", &(0..9).map(|i| c(&format!("v{i}"))).collect::<String>()), "1-8 choices"),
+            (one("a", "A", &c("\"a b\"")), "must match [A-Za-z0-9"),
+            (one("a", "A", &c("\"x\\ny\"")), "must match [A-Za-z0-9"),
+            (one("a", "A", &c(&"x".repeat(65))), "must match [A-Za-z0-9"),
+            // a bare `value:` reads as "", so it collides with `value: ""`
+            (one("a", "A", &format!("{}      - value:\n        label: Bare\n", c("\"\""))), "duplicate value"),
+            // `null` reads as "" too (a plain String would read the text "null", which passes the charset)
+            (one("a", "A", &format!("{}      - {{ value: null, label: N }}\n", c("\"\""))), "duplicate value"),
+            (one("a", "A", "      - { value: x, label: \"\" }\n"), "label must be 1-40"),
+            (one("a", "A", &format!("      - {{ value: x, label: L, help: {} }}\n", "h".repeat(201))), "help over 200"),
+            (format!("options:\n  - key: a\n    label: A\n    default_help: {}\n    choices:\n{}", "d".repeat(201), c("x")), "default_help over 200"),
+            ("options:\n  - key: a\n    label: A\n".into(), "options[0]"),                         // missing choices
+            (one("a", "A", "      - { value: [x], label: L }\n"), "options[0].choices[0].value"), // not a string
+        ];
+        for (block, needle) in cases {
+            let err =
+                parse_agent_frontmatter(&format!("---\nname: X\n{block}---\nbody\n")).unwrap_err();
+            assert!(
+                err.contains("options") && err.contains(needle),
+                "{block:?} -> {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipped_kit_agent_profiles_parse() {
+        let kits = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kits");
+        let files: Vec<PathBuf> = glob::glob(&format!("{}/*/agents/*.md", kits.display()))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(
+            files
+                .iter()
+                .any(|p| p.ends_with("workflow/agents/workflow.md")),
+            "no kit profiles under {}",
+            kits.display()
+        );
+        for path in &files {
+            let raw = std::fs::read_to_string(path).unwrap();
+            if let Err(e) = parse_agent_frontmatter(&raw) {
+                panic!("{}: {e}", path.display());
+            }
+        }
     }
 }

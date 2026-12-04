@@ -63,7 +63,9 @@ State per session (logical model, independent of backend):
   (idle/working/done/error), optional `status_reason`, `kind`
   (user/automation/e2e — who the session is for, set at creation, copied by
   `fork`, never changed afterwards; absent in pre-`kind` records, which read
-  back as `user`), optional app `metadata` (the tenancy hook), optional
+  back as `user`), optional `harness` (the worker name of the loop that runs
+  it, set at creation, copied by `fork`, never changed; absent reads as
+  `metadata.agent`, else `iii`), optional app `metadata` (the tenancy hook), optional
   `forked_from`, optional `draft` (unsent composer input, written only by the
   event-silent `session::set-draft`), `created_at`, `updated_at`,
   `message_count`.

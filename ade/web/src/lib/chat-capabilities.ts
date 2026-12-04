@@ -17,6 +17,8 @@
  * | `tmuxAccounts`   | `tmux::accounts::list`      | "Install tmux" (with `harnessRetry`)          |
  * | `tmuxCredential` | `tmux::accounts::credential`| "Update tmux" (with the two above)            |
  * | `autocompact`    | `harness::autocompact::models` | no Auto-compact setting, section, row, tick or chip (phase 3, D168) |
+ * | `harnesses`      | `harness::harnesses::list`  | no Harness chip, marks or Settings section; every chat is iii's (chat harnesses M2) |
+ * | `harnessModels`  | `harness::harnesses::models` | the model picker reads `llm-router` directly (chat harnesses D15) |
  *
  * `claudeAccounts` is phase 4's whole feature (spec §4.3.6, D144): the engine
  * has `harness::retry`, `tmux::accounts::credential` and `session::patch-meta`
@@ -61,6 +63,10 @@ export interface ChatCapabilities {
    * today's screens: no settings page, section, row, tick or chip.
    */
   autocompact: boolean
+  /** `harness::harnesses::list`: the harness catalogue (chat harnesses M1). */
+  harnesses: boolean
+  /** `harness::harnesses::models`: each harness's model list (chat harnesses D15). */
+  harnessModels: boolean
 }
 
 /** The flags that are one function each; `claudeAccounts` is three of them. */
@@ -81,6 +87,8 @@ export const CAPABILITY_FUNCTIONS = {
   tmuxAccounts: 'tmux::accounts::list',
   tmuxCredential: 'tmux::accounts::credential',
   autocompact: 'harness::autocompact::models',
+  harnesses: 'harness::harnesses::list',
+  harnessModels: 'harness::harnesses::models',
 } as const satisfies Record<FunctionCapability, string>
 
 export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
@@ -97,6 +105,8 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   tmuxCredential: false,
   claudeAccounts: false,
   autocompact: false,
+  harnesses: false,
+  harnessModels: false,
 }
 
 const WATCH_FN = 'ade::chat-capabilities-watch'
@@ -154,6 +164,8 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
       ids.has(CAPABILITY_FUNCTIONS.tmuxCredential) &&
       ids.has(CAPABILITY_FUNCTIONS.patchMeta),
     autocompact: ids.has(CAPABILITY_FUNCTIONS.autocompact),
+    harnesses: ids.has(CAPABILITY_FUNCTIONS.harnesses),
+    harnessModels: ids.has(CAPABILITY_FUNCTIONS.harnessModels),
   }
 }
 

@@ -11,7 +11,11 @@
 //! - a harness back on a new connection under the same worker name replaces
 //!   its binding's suspended observer by observing the same id again;
 //! - a harness away past the engine's grace period observes its bindings
-//!   again once its connection is back.
+//!   again once its connection is back;
+//! - a call the harness makes for a session reaches that session's and its
+//!   ancestors' bindings only, a `publish` reaches every session's, and a
+//!   binding observed before the session stamp was captured is observed again
+//!   with it.
 
 #[path = "support/engine.rs"]
 mod engine;
@@ -605,6 +609,291 @@ async fn a_kept_observer_is_observed_again_after_an_absence_past_the_grace_perio
     keeper.shutdown_async().await;
 }
 
+/// A binding of `function_id` owned by `owner`, whose fires call
+/// `sink::record` with the binding id beside the event.
+fn owned_binding(id: &str, function_id: &str, owner: &str) -> Binding {
+    let mut binding = sink_binding(id, function_id);
+    binding.owner.session_id = owner.into();
+    binding.target.payload = Some(json!({ "binding": id }));
+    binding
+}
+
+/// A stored turn record of `session_id`, spawned by `parent` when given.
+fn store_turn(stack: &Stack, session_id: &str, parent: Option<&str>) {
+    let mut turn = json!({ "turn_id": "t", "session_id": session_id, "status": "completed",
+        "step": 0, "turn_count": 0, "depth": 0, "options": { "model": "m", "max_turns": 16 },
+        "created_at": 1, "updated_at": 1 });
+    if let Some(parent) = parent {
+        turn["parent"] = json!({ "session_id": parent, "turn_id": "t", "function_call_id": "fc" });
+    }
+    stack.put(harness::state::TURN_SCOPE, session_id, turn);
+}
+
+/// A worker hosting `demo::work` and `demo::start` (each answers its input)
+/// and a stand-in `publish`.
+async fn tools(engine: &Engine) -> IIIClient {
+    let tools = register_worker(&engine.url, worker_options("tools"));
+    for function_id in ["demo::work", "demo::start", "publish"] {
+        tools.register_function(
+            function_id,
+            RegisterFunction::new(|input: Value| Ok::<Value, iii_sdk::Error>(input)),
+        );
+    }
+    tools
+        .wait_until_registered(Duration::from_secs(5))
+        .await
+        .expect("tools registered");
+    tools
+}
+
+async fn observe(deps: &Deps, stack: &Stack, binding: &Binding) {
+    stack.insert_binding(binding);
+    let handle = harness::bindings::observe_binding(deps, binding).expect("a source");
+    tokio::time::timeout(Duration::from_secs(10), handle.ready())
+        .await
+        .expect("observer settles")
+        .unwrap_or_else(|error| panic!("{}: {error}", binding.id));
+}
+
+/// `(binding, event)` of every fire the sink recorded, sorted.
+fn fires(stack: &Stack) -> Vec<(String, Value)> {
+    let mut fires: Vec<(String, Value)> = stack
+        .sink()
+        .iter()
+        .map(|entry| {
+            (
+                entry["binding"].as_str().unwrap().to_string(),
+                entry["event"].clone(),
+            )
+        })
+        .collect();
+    fires.sort_by_key(|(binding, event)| (binding.clone(), event.to_string()));
+    fires
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sessions_calls_reach_its_own_and_its_ancestors_bindings_only() {
+    let Some(engine) = isolated_engine().await else {
+        eprintln!("skipping: iii engine is unavailable");
+        return;
+    };
+    let stack = Stack::default();
+    let stub = register_worker(&engine.url, worker_options("stack"));
+    stack.register(&stub);
+    stub.wait_until_registered(Duration::from_secs(5))
+        .await
+        .expect("stack registered");
+    let tools = tools(&engine).await;
+    let deps = harness_connection(&engine).await;
+    for (session, parent) in [("s_a", None), ("s_b", None), ("s_child", Some("s_a"))] {
+        store_turn(&stack, session, parent);
+    }
+    for (id, owner) in [("sub_a", "s_a"), ("sub_b", "s_b"), ("sub_child", "s_child")] {
+        observe(&deps, &stack, &owned_binding(id, "demo::work", owner)).await;
+    }
+
+    let engine_client = deps.engine().await;
+    for session in ["s_a", "s_b", "s_child"] {
+        engine_client
+            .for_session(session)
+            .dispatch("demo::work", None, json!({ "by": session }))
+            .await
+            .unwrap_or_else(|error| panic!("{session}: {error}"));
+    }
+    // A call the harness made for no session may be any session's.
+    engine_client
+        .dispatch("demo::work", None, json!({ "by": "nobody" }))
+        .await
+        .expect("unstamped call");
+    // Another worker's call reaches every session's binding.
+    emit(&tools, "demo::work", json!({ "by": "tools" })).await;
+
+    stack.wait_sink(7).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let by = |session: &str| json!({ "by": session });
+    assert_eq!(
+        fires(&stack),
+        vec![
+            ("sub_a".into(), by("s_a")),
+            ("sub_a".into(), by("s_child")),
+            ("sub_a".into(), by("tools")),
+            ("sub_b".into(), by("s_b")),
+            ("sub_b".into(), by("tools")),
+            ("sub_child".into(), by("s_child")),
+            ("sub_child".into(), by("tools")),
+        ]
+    );
+    // A dropped call leaves no fired record.
+    assert_eq!(stack.fired("sub_b").len(), 2, "{:?}", stack.fired("sub_b"));
+
+    tools.shutdown_async().await;
+    deps.iii.shutdown_async().await;
+    stub.shutdown_async().await;
+}
+
+/// An agent's call (through the one invocation chokepoint) and a binding's
+/// target call are both made for their session: each reaches that session's
+/// binding and not another session's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_call_and_a_binding_target_call_carry_their_session() {
+    let Some(engine) = isolated_engine().await else {
+        eprintln!("skipping: iii engine is unavailable");
+        return;
+    };
+    let stack = Stack::default();
+    let stub = register_worker(&engine.url, worker_options("stack"));
+    stack.register(&stub);
+    stub.wait_until_registered(Duration::from_secs(5))
+        .await
+        .expect("stack registered");
+    let tools = tools(&engine).await;
+    let deps = harness_connection(&engine).await;
+    let demo = FunctionPolicy {
+        allow: vec!["demo::*".into()],
+        deny: vec![],
+        expose: Default::default(),
+    };
+    for session in ["s_a", "s_b"] {
+        store_turn(&stack, session, None);
+    }
+    for (id, owner) in [("sub_a", "s_a"), ("sub_b", "s_b")] {
+        observe(&deps, &stack, &owned_binding(id, "demo::work", owner)).await;
+    }
+
+    let result = harness::functions::observe::invoke(
+        &deps,
+        &deps.engine().await,
+        &harness::policy::CompiledPolicy::from(Some(&demo)),
+        "demo::work",
+        None,
+        &json!({ "by": "s_a" }),
+        "s_a",
+        false,
+        None,
+    )
+    .await;
+    assert!(!result.is_error, "{result:?}");
+    stack.wait_sink(1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        fires(&stack),
+        vec![("sub_a".into(), json!({ "by": "s_a" }))]
+    );
+
+    // s_b's binding on another worker's call targets `demo::work`, which
+    // s_b's own binding observes.
+    let mut hop = owned_binding("sub_hop", "demo::start", "s_b");
+    hop.target = harness::bindings::BindingTarget::new("demo::work");
+    hop.capability = Some(demo);
+    observe(&deps, &stack, &hop).await;
+    emit(&tools, "demo::start", json!({ "by": "tools" })).await;
+    stack.wait_sink(2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let bindings: Vec<String> = fires(&stack).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(bindings, ["sub_a", "sub_b"]);
+
+    tools.shutdown_async().await;
+    deps.iii.shutdown_async().await;
+    stub.shutdown_async().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_publish_reaches_every_sessions_binding() {
+    let Some(engine) = isolated_engine().await else {
+        eprintln!("skipping: iii engine is unavailable");
+        return;
+    };
+    let stack = Stack::default();
+    let stub = register_worker(&engine.url, worker_options("stack"));
+    stack.register(&stub);
+    stub.wait_until_registered(Duration::from_secs(5))
+        .await
+        .expect("stack registered");
+    let tools = tools(&engine).await;
+    let deps = harness_connection(&engine).await;
+    for (id, owner) in [("sub_a", "s_a"), ("sub_b", "s_b")] {
+        observe(&deps, &stack, &owned_binding(id, "publish", owner)).await;
+    }
+
+    deps.engine()
+        .await
+        .for_session("s_a")
+        .dispatch("publish", None, json!({ "topic": "t", "data": 1 }))
+        .await
+        .expect("publish");
+
+    stack.wait_sink(2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let event = json!({ "topic": "t", "data": 1 });
+    assert_eq!(
+        fires(&stack),
+        vec![("sub_a".into(), event.clone()), ("sub_b".into(), event)]
+    );
+
+    tools.shutdown_async().await;
+    deps.iii.shutdown_async().await;
+    stub.shutdown_async().await;
+}
+
+/// A binding whose observer an older harness created captures no metadata,
+/// so its session's own calls drop; the harness back after a restart
+/// observes it again with the stamp captured.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restarted_harness_observes_its_bindings_again_with_the_stamp_captured() {
+    let Some(engine) = isolated_engine().await else {
+        eprintln!("skipping: iii engine is unavailable");
+        return;
+    };
+    let stack = Stack::default();
+    let stub = register_worker(&engine.url, worker_options("stack"));
+    stack.register(&stub);
+    stub.wait_until_registered(Duration::from_secs(5))
+        .await
+        .expect("stack registered");
+    let tools = tools(&engine).await;
+    let binding = owned_binding("sub_old", "demo::work", "s_a");
+    stack.insert_binding(&binding);
+
+    // The observer as an older harness made it: the default capture.
+    let first = harness_connection(&engine).await;
+    let old = first.iii.observe_with(
+        Source::function("demo::work"),
+        DELIVER_ID,
+        iii_sdk::ObserverOptions::default()
+            .id(binding.id.clone())
+            .metadata(json!({ "__binding": binding.id })),
+    );
+    old.ready().await.expect("old observer active");
+    let dispatch_for_a = |deps: Arc<Deps>, n: u64| async move {
+        deps.engine()
+            .await
+            .for_session("s_a")
+            .dispatch("demo::work", None, json!({ "n": n }))
+            .await
+            .expect("dispatch");
+    };
+    dispatch_for_a(first.clone(), 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(stack.sink().is_empty(), "{:?}", stack.sink());
+    first.iii.shutdown_async().await;
+    wait_observer_state(&tools, "sub_old", Some("suspended")).await;
+
+    // The boot replay observes it from its record.
+    let second = harness_connection(&engine).await;
+    let handle = harness::bindings::observe_binding(&second, &binding).expect("a source");
+    tokio::time::timeout(Duration::from_secs(10), handle.ready())
+        .await
+        .expect("observer settles")
+        .expect("observer active");
+    dispatch_for_a(second.clone(), 2).await;
+    let sink = stack.wait_sink(1).await;
+    assert_eq!(sink[0]["event"], json!({ "n": 2 }), "{sink:?}");
+
+    tools.shutdown_async().await;
+    second.iii.shutdown_async().await;
+    stub.shutdown_async().await;
+}
+
 /// Payloads each test target function received, by function id.
 #[derive(Clone, Default)]
 struct Received(Arc<Mutex<BTreeMap<String, Vec<Value>>>>);
@@ -774,4 +1063,55 @@ async fn a_late_on_ready_observer_receives_the_ready_event_alone_in_its_own_shap
 
     consumer.shutdown_async().await;
     host.shutdown_async().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stored_provider_binding_is_retired_by_its_first_delivery() {
+    let Some(engine) = isolated_engine().await else {
+        eprintln!("skipping: iii engine is unavailable");
+        return;
+    };
+    let stack = Stack::default();
+    let stub = register_worker(&engine.url, worker_options("stack"));
+    stack.register(&stub);
+    stub.wait_until_registered(Duration::from_secs(5))
+        .await
+        .expect("stack registered");
+    // The router stands in: it calls a provider as its own, unstamped call.
+    let router = register_worker(&engine.url, worker_options("llm-router"));
+    router.register_function(
+        "provider::demo::stream",
+        RegisterFunction::new(|input: Value| Ok::<Value, iii_sdk::Error>(input)),
+    );
+    router
+        .wait_until_registered(Duration::from_secs(5))
+        .await
+        .expect("router registered");
+    let deps = harness_connection(&engine).await;
+    store_turn(&stack, "s_b", None);
+    // A record from before providers were refused as a source.
+    let binding = owned_binding("sub_provider", "provider::demo::stream", "s_b");
+    observe(&deps, &stack, &binding).await;
+
+    router
+        .call(CallRequest::new(
+            "provider::demo::stream",
+            json!({ "messages": "another session's transcript" }),
+        ))
+        .await
+        .expect("provider call");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !stack.get("harness_binding", "sub_provider").is_null() {
+        assert!(
+            Instant::now() < deadline,
+            "the provider binding was not retired"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(stack.sink().is_empty(), "{:?}", stack.sink());
+
+    router.shutdown_async().await;
+    deps.iii.shutdown_async().await;
+    stub.shutdown_async().await;
 }

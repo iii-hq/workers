@@ -40,7 +40,8 @@ pub fn problem_id(
 
 /// Codes that always go to the person, whatever their `kind` (spec §4).
 /// Pinned by a golden test; `skills/plan-codes.md` lists the same set.
-pub const PERSON_CODES: [&str; 8] = [
+pub const PERSON_CODES: [&str; 9] = [
+    "LOCK_MISSING",
     "RUNTIME_UNSUPPORTED",
     "LITERAL_CREDENTIAL",
     "SECRET_MISSING",
@@ -791,6 +792,23 @@ pub fn read(ctx: &Ctx, request: CheckReadRequest) -> Res<CheckRead> {
 /// `iii-cloud/` fix branch no environment tracks: an environment's branch is
 /// pushed by the person's deploy.
 async fn push_fix_branch(ctx: &Ctx, sel: &Selected, commit: &str) -> Res<()> {
+    let branch = fix_branch(ctx, sel).await?;
+    git(
+        &sel.workspace,
+        &[
+            "push",
+            "--force-with-lease",
+            "origin",
+            &format!("{commit}:refs/heads/{branch}"),
+        ],
+    )
+    .await
+    .map(|_| ())
+}
+
+/// The workspace's branch when the check may push it: an `iii-cloud/` branch no environment
+/// tracks. An environment's branch is pushed by the person's deploy only.
+async fn fix_branch(ctx: &Ctx, sel: &Selected) -> Res<String> {
     let branch = git(&sel.workspace, &["rev-parse", "--abbrev-ref", "HEAD"])
         .await?
         .trim()
@@ -817,17 +835,7 @@ async fn push_fix_branch(ctx: &Ctx, sel: &Selected, commit: &str) -> Res<()> {
             format!("{branch} is not a fix branch: the check pushes only an iii-cloud/ branch."),
         ));
     }
-    git(
-        &sel.workspace,
-        &[
-            "push",
-            "--force-with-lease",
-            "origin",
-            &format!("{commit}:refs/heads/{branch}"),
-        ],
-    )
-    .await
-    .map(|_| ())
+    Ok(branch)
 }
 
 /// The environment branch's head on the remote.
@@ -1214,6 +1222,11 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             "manifest must be a worker-compose*.yaml of the repository, from its root, such as api/worker-compose.yaml",
         ));
     }
+    // The person's check is of what they committed since: the copy takes it first. An agent's (a hand-off) or a
+    // named commit is checked as it is.
+    if request.from_page && request.handoff_id.is_none() && request.commit.is_none() {
+        crate::project::follow_checkout(ctx).await?;
+    }
     let mut sel = selected_for(ctx, request.handoff_id.as_deref()).await?;
     // What this check is made for, read before anything slow: a `use` that lands meanwhile is not its source.
     let made_for = ctx.store.read(|s| s.checked_for_now(&sel.env.id));
@@ -1278,7 +1291,24 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             .trim()
             .to_string(),
     };
-    if request.push.unwrap_or(false) {
+    // The page leaves `push` out: its check pushes when the copy is a worktree on a fix branch
+    // (the push's own rules below), so the page keeps no copy of them.
+    let push = match request.push {
+        Some(p) => p,
+        None => {
+            request.from_page
+                && request.handoff_id.is_none()
+                && request.commit.is_none()
+                && ctx.store.read(|s| {
+                    s.project
+                        .as_ref()
+                        .and_then(|p| p.workspace.as_ref())
+                        .is_some_and(|w| w.mode == WorkspaceMode::Worktree)
+                })
+                && fix_branch(ctx, &sel).await.is_ok()
+        }
+    };
+    if push {
         push_fix_branch(ctx, &sel, &commit).await?;
     }
     // Everything that waits on a network or a process starts together: the one
@@ -1454,7 +1484,6 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         settings: &settings,
         matrix: matrix.as_ref(),
         local_iii: iii_version.as_deref(),
-        plan_status: plan.status,
         plan_workers: plan_workers.as_deref(),
     });
     let mut here_problems = here_problems;
@@ -1611,6 +1640,10 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     // worktree (rewritten seed files, data) is not the agent's: it counts again only
     // once its content is not what the run left.
     let split = crate::run::dirty_split(ctx, &sel.workspace).await;
+    // While a local run goes, its own files are in the copy (it puts them aside when it ends): a
+    // check that starts no run doesn't judge what is uncommitted then; the next one does.
+    let slot = sel.workspace.to_string_lossy().into_owned();
+    let run_going = !request.run.unwrap_or(false) && ctx.runs.lock().unwrap().contains_key(&slot);
     let own_changes = split.as_ref().map(|(agent, _)| agent.clone());
     let set_aside = split.map(|(_, aside)| aside).unwrap_or_default();
     let dirty = own_changes.as_ref().is_none_or(|p| !p.is_empty());
@@ -1622,7 +1655,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             .map(|p| std::path::PathBuf::from(&p.path))
     });
     let copies = match &folder {
-        Some(f) if request.commit.is_none() && dirty && *f != sel.workspace => {
+        Some(f) if request.commit.is_none() && dirty && !run_going && *f != sel.workspace => {
             copies_of_the_folders_changes(&sel.workspace, f).await
         }
         _ => None,
@@ -1641,7 +1674,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             Owner::Agent,
             None,
         ));
-    } else if request.commit.is_none() && dirty {
+    } else if request.commit.is_none() && dirty && !run_going {
         here_problems.push(crate::local::here(
             "UNCOMMITTED_CHANGES",
             "The worktree has changes that are not committed".into(),
@@ -1687,6 +1720,31 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             std::path::Path::new(&dir),
         ));
     }
+    // A dependency folder the repo does not ignore: one problem, whose fix is the `.gitignore` line.
+    let deps = crate::run::unignored_deps(ctx, &sel.workspace).await;
+    if !deps.is_empty() {
+        let list = deps
+            .iter()
+            .map(|d| format!("{d}/"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut p = crate::local::here(
+            "DEPENDENCY_FOLDER_NOT_IGNORED",
+            "A dependency folder is not ignored by git".into(),
+            Some(format!(
+                "The local run installed {list} and the repo does not ignore it, so git sees its files as new. Add {} to `.gitignore`, commit it, then check again. Never commit the folder.",
+                if deps.len() == 1 {
+                    "that line"
+                } else {
+                    "those lines"
+                }
+            )),
+            Owner::Agent,
+            None,
+        );
+        p.severity = Severity::Warn;
+        here_problems.push(p);
+    }
     // What a local run left is not counted. The run says which of them it created: those are
     // its own; the others were rewritten by it in a tracked path.
     if !set_aside.is_empty() {
@@ -1697,17 +1755,29 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
                 .unwrap_or_default()
         });
         let secrets = crate::handoff::env_values(ctx);
-        let mut aside: Vec<(bool, String)> = set_aside
-            .iter()
-            .map(|p| (created.contains(p), crate::run::redact(p, &secrets)))
-            .collect();
+        // A folder set aside whole is listed once, as the run's.
+        let whole = crate::run::whole_dirs(ctx, &sel.workspace);
+        let mut aside: Vec<(bool, String)> = vec![];
+        for p in &set_aside {
+            let top = whole.iter().find(|d| {
+                p.strip_prefix(d.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+            });
+            let entry = match top {
+                Some(d) => (true, crate::run::redact(&format!("{d}/"), &secrets)),
+                None => (created.contains(p), crate::run::redact(p, &secrets)),
+            };
+            if top.is_none() || !aside.contains(&entry) {
+                aside.push(entry);
+            }
+        }
         aside.sort_by_key(|(made, _)| !made);
         let made = aside.iter().filter(|(made, _)| *made).count();
         let mut info = crate::local::here(
             "RUN_LEFT_FILES",
             "The local run left files changed in the worktree".into(),
             Some(format!(
-                "The local run left {} {} changed in the agent's copy; they do not count as uncommitted: {}{}.{} Before a rebase, merge or checkout, restore the unmarked ones (`git checkout -- <file>`); never commit the run's files; commit the ones you wrote.",
+                "The local run left {} {} changed in the agent's copy; they do not count as uncommitted: {}{}.{}{} Never commit the run's files; commit the ones you wrote.",
                 set_aside.len(),
                 if set_aside.len() == 1 {
                     "file"
@@ -1724,9 +1794,14 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
                     })
                     .collect::<Vec<_>>()
                     .join(", "),
-                if set_aside.len() > 5 { " and more" } else { "" },
+                if aside.len() > 5 { " and more" } else { "" },
                 if made > 0 {
                     " A file marked \"created during the run\" did not exist when the run began: it is the run's, so delete it (unless you wrote it yourself while the run went)."
+                } else {
+                    ""
+                },
+                if aside.iter().any(|(made, _)| !made) {
+                    " Before a rebase, merge or checkout, restore the unmarked files (`git checkout -- <file>`)."
                 } else {
                     ""
                 },
@@ -1758,6 +1833,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         duration_ms: started.elapsed().as_millis() as u64,
         report: report(&commit, &plan, None),
         ready: false,
+        deployable: false,
         plan,
         here,
         problems,
@@ -1778,7 +1854,6 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     // is not the environment's latest, and it takes no slot of the history.
     let run_plan = if request.run.unwrap_or(false) {
         let key = run_key(
-            &ctx.config().await.postgres_image,
             &sel.workspace,
             manifest.as_ref(),
             iii_version.as_deref(),
@@ -1789,17 +1864,13 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             &skipped,
         )
         .await;
-        let head = git(&sel.workspace, &["rev-parse", "HEAD"])
-            .await
-            .map(|h| h.trim().to_string())
-            .unwrap_or_default();
         let blocked = check
             .problems
             .iter()
             .any(|p| p.code == "LOCAL_ENGINE_VERSION");
         let reusable = match &key {
             Some(key) if !request.force.unwrap_or(false) && !dirty && !blocked => {
-                passed_run(ctx, key, &head)
+                passed_run(ctx, key, &check.commit)
             }
             _ => None,
         };
@@ -1810,6 +1881,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     } else {
         None
     };
+    check.deployable = is_deployable(&check);
     ctx.store.update(|s| {
         // The latest of the environment only when it is the selected one.
         let latest = s.environment_id() == Some(check.environment_id.as_str());
@@ -1838,14 +1910,25 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         } else {
             // One deadline for the whole call (attach wait and the loop below), under
             // the harness's 300 s dispatch timeout. A dirty workspace never attaches.
-            let run = crate::run::start_with(
+            let started = crate::run::start_with(
                 ctx,
                 check.id.clone(),
                 sel.clone(),
                 key.clone().filter(|_| !dirty),
                 deadline,
             )
-            .await?;
+            .await;
+            let run = match started {
+                Ok(run) => run,
+                Err(e) => {
+                    // A gate's refusal (a value is missing) still ended the check:
+                    // an agent that waits on a wake hears of what it found.
+                    if request.from_page && request.handoff_id.is_none() {
+                        crate::handoff::person_check_ended(ctx, &check, &sel.workspace);
+                    }
+                    return Err(e);
+                }
+            };
             if let Some(key) = key {
                 ctx.store.update(|s| {
                     s.run_keys.insert(run.id.clone(), key);
@@ -1859,64 +1942,93 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             }
         }
         // Back as soon as the run ended or says it waits on a worker (still running).
-        loop {
-            let current = ctx.store.read(|s| s.find_check(&check.id).cloned());
-            if let Some(c) = current {
-                check = c;
-                if check
-                    .run
-                    .as_ref()
-                    .is_none_or(|r| r.status != RunStatus::Running || r.waiting_on.is_some())
-                    || Instant::now() >= deadline
-                {
-                    break;
-                }
+        // A check no longer kept (its project forgotten meanwhile) has nothing to wait on.
+        while let Some(c) = ctx.store.read(|s| s.find_check(&check.id).cloned()) {
+            check = c;
+            if check
+                .run
+                .as_ref()
+                .is_none_or(|r| r.status != RunStatus::Running || r.waiting_on.is_some())
+                || Instant::now() >= deadline
+            {
+                break;
             }
             tokio::time::sleep(ctx.secs(1).min(Duration::from_millis(500))).await;
         }
-    } else if !dirty
-        && !check
-            .problems
-            .iter()
-            .any(|p| p.code == "LOCAL_ENGINE_VERSION")
-        && ctx.store.read(|s| {
-            s.checks.iter().any(|c| {
-                c.run
-                    .as_ref()
-                    .is_some_and(|r| r.status == RunStatus::Passed)
-            })
-        })
-    {
-        // No run asked for: the passed run of the same commit and inputs still stands (the
-        // worker's fast check after a turn, a "Check again" on nothing new). Never starts one.
-        let key = run_key(
-            &ctx.config().await.postgres_image,
-            &sel.workspace,
-            manifest.as_ref(),
-            iii_version.as_deref(),
-            &sel.env.id,
-            &settings,
-            &from_files,
-            &cloud_set,
-            &skipped,
-        )
-        .await;
-        let head = git(&sel.workspace, &["rev-parse", "HEAD"])
-            .await
-            .map(|h| h.trim().to_string())
-            .unwrap_or_default();
-        if let Some(old) = key.and_then(|k| passed_run(ctx, &k, &head)) {
-            let id = check.id.clone();
-            let kept = update_check(ctx, &id, |c| {
-                c.run = Some(Run {
-                    check_id: id.clone(),
-                    reused: true,
-                    ..old
-                })
-            });
-            if let Some(c) = kept {
-                check = c;
+    } else {
+        // No run asked for (the worker's quick check after an agent turn, a "Check again" on
+        // nothing new). Never starts one; the newest run of this commit stays the check's: one
+        // going is followed (its Stop stays), a failed one keeps its reason and Run again, a
+        // passed one counts only when made from the same inputs on a clean tree.
+        let newest = ctx.store.read(|s| {
+            s.checks
+                .iter()
+                .filter(|c| c.environment_id == check.environment_id && c.id != check.id)
+                .filter_map(|c| c.run.as_ref())
+                .find(|r| r.commit.trim_end_matches("+dirty") == check.commit)
+                .cloned()
+        });
+        let id = check.id.clone();
+        let carried = match newest {
+            Some(r) if r.status == RunStatus::Running => {
+                // Only a run of this copy is followed: its publishes reach this check from now
+                // on. One of another copy (or one that just ended) is not shown as going here.
+                let joined = ctx
+                    .runs
+                    .lock()
+                    .unwrap()
+                    .get(&slot)
+                    .filter(|a| a.id == r.id)
+                    .map(|a| a.followers.lock().unwrap().push(id.clone()))
+                    .is_some();
+                // Read again after joining: what it published in between.
+                joined
+                    .then(|| {
+                        ctx.store.read(|s| {
+                            s.checks
+                                .iter()
+                                .filter_map(|c| c.run.as_ref())
+                                .find(|x| x.id == r.id)
+                                .cloned()
+                        })
+                    })
+                    .flatten()
             }
+            Some(r) if r.status == RunStatus::Failed => Some(Run {
+                check_id: id.clone(),
+                reused: true,
+                ..r
+            }),
+            _ if !dirty
+                && !check
+                    .problems
+                    .iter()
+                    .any(|p| p.code == "LOCAL_ENGINE_VERSION") =>
+            {
+                let key = run_key(
+                    &sel.workspace,
+                    manifest.as_ref(),
+                    iii_version.as_deref(),
+                    &sel.env.id,
+                    &settings,
+                    &from_files,
+                    &cloud_set,
+                    &skipped,
+                )
+                .await;
+                key.and_then(|k| passed_run(ctx, &k, &check.commit))
+                    .map(|old| Run {
+                        check_id: id.clone(),
+                        reused: true,
+                        ..old
+                    })
+            }
+            _ => None,
+        };
+        if let Some(run) = carried
+            && let Some(c) = update_check(ctx, &id, |c| c.run = Some(run))
+        {
+            check = c;
         }
     }
     // A check the person started on a hand-off's worktree: an agent that waits on a wake hears of it.
@@ -1932,13 +2044,12 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
 /// from, the names skipped). Values are only hashed, never kept. None without a
 /// readable compose file.
 ///
-/// It also holds the local Postgres image. It does not cover the versions of
+/// It does not cover the versions of
 /// the tools the run calls (node, pnpm, docker), the files git ignores, or the
 /// network (a package that changed upstream): a run made from the same key can
 /// differ. `force: true` on the request runs again.
 #[allow(clippy::too_many_arguments)] // each argument is one part of the key
 pub async fn run_key(
-    postgres_image: &str,
     ws: &std::path::Path,
     manifest: Option<&Manifest>,
     engine: Option<&str>,
@@ -1974,7 +2085,6 @@ pub async fn run_key(
         engine.unwrap_or("unknown"),
         env_id,
         &settings,
-        postgres_image,
     ] {
         part(text.as_bytes());
     }
@@ -1989,7 +2099,9 @@ pub async fn run_key(
     Some(hex::encode(hash.finalize()))
 }
 
-/// The passed run made from `key` on a clean `head`, from a check the store still keeps.
+/// The passed run made from `key` on a clean `head`, from a check the store still keeps. `head`
+/// is the check's own commit: the key holds the HEAD it read, so a commit that landed during the
+/// check matches no run, and the check is never answered by a run of another commit.
 fn passed_run(ctx: &Ctx, key: &str, head: &str) -> Option<Run> {
     ctx.store.read(|s| {
         s.checks
@@ -2058,6 +2170,7 @@ pub fn update_check(ctx: &Ctx, id: &str, f: impl FnOnce(&mut Check)) -> Option<C
             found.run.as_ref(),
             &found.commit,
         );
+        found.deployable = is_deployable(&found);
         found.report = report(&found.commit, &found.plan, found.run.as_ref());
         // Only the latest check of the environment is `check`; an older one stays in the history.
         let is_latest = s.check.as_ref().is_some_and(|c| c.id == found.id);

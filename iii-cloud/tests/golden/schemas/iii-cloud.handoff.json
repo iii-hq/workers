@@ -5,6 +5,23 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,
     "definitions": {
+      "AutoMode": {
+        "oneOf": [
+          {
+            "enum": [
+              "production"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person only wants to see it deployed: generated secrets and placeholders may fill the names the app needs, in a non-production environment.",
+            "enum": [
+              "test"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "HandoffKind": {
         "oneOf": [
           {
@@ -19,6 +36,13 @@
             "description": "The project is not in iii cloud yet.",
             "enum": [
               "import"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The whole way: import (the person's click), readiness, the local run, and the deploy of a non-production environment.",
+            "enum": [
+              "auto"
             ],
             "type": "string"
           }
@@ -37,7 +61,7 @@
       },
       "check_id": {
         "default": null,
-        "description": "Required for every kind but `import`.",
+        "description": "Required for every kind but `import` and `deploy_fix`.",
         "type": [
           "string",
           "null"
@@ -51,8 +75,39 @@
           "null"
         ]
       },
+      "draft": {
+        "default": null,
+        "description": "The page leaves the message in a new chat for the person to send (after choosing the model) instead of sending it: the hand-off waits for that chat up to 30 minutes, not 90 s.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "kind": {
         "$ref": "#/definitions/HandoffKind"
+      },
+      "mode": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/AutoMode"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Required for `auto` (`MODE_REQUIRED`): the person's choice on the page. `test` (see the deploy work, placeholders allowed in a non-production environment) or `production` (get it production-ready)."
+      },
+      "problem_ids": {
+        "default": null,
+        "description": "The items to fix: `Problem.id`s, and `\"local_run\"` for the check's failed local run. Absent or empty: all of them.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
       },
       "text": {
         "default": null,

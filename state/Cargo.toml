@@ -2,7 +2,7 @@
 
 [package]
 name = "iii-state"
-version = "0.23.4"
+version = "0.23.5"
 edition = "2024"
 description = "State worker for iii — key-value state (state::* functions) with an observable change event (state::on-changed)"
 license = "Apache-2.0"
@@ -37,9 +37,10 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
 schemars = "0.8"
 # Store port (engine/src/builtins/kv.rs): insertion-ordered scope maps + the
-# byte-identical rkyv on-disk format.
+# byte-identical rkyv on-disk format. rkyv is built with 64-bit pointers for
+# scopes over 1 GiB; src/disk_format.rs encodes the builtin's 32-bit layout.
 indexmap = { version = "2", features = ["serde"] }
-rkyv = "0.8"
+rkyv = { version = "0.8", features = ["pointer_width_64"] }
 redis = { version = "1", features = ["tokio-comp", "connection-manager"] }
 # Unique temp paths and scopes in tests.
 uuid = { version = "1", features = ["v4"] }

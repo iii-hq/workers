@@ -43,7 +43,7 @@ struct LoadedModel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ComputeDevice {
     Cpu,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(voice_whisper_vulkan, target_os = "macos"))]
     Gpu(i32),
 }
 
@@ -51,7 +51,7 @@ impl ComputeDevice {
     fn label(self) -> &'static str {
         match self {
             Self::Cpu => "cpu",
-            #[cfg(target_os = "linux")]
+            #[cfg(voice_whisper_vulkan)]
             Self::Gpu(_) => "vulkan",
             #[cfg(target_os = "macos")]
             Self::Gpu(_) => "metal",
@@ -358,7 +358,11 @@ fn prepare_model(
         Some((_, device, None)) => device,
         None => {
             whisper_rs::install_logging_hooks();
-            preferred_device(preference)
+            let device = preferred_device(preference);
+            if preference == WhisperDevice::Auto && !device.is_gpu() {
+                tracing::debug!("No supported Whisper GPU found; using CPU");
+            }
+            device
         }
     };
     let initialize = |device| {
@@ -413,7 +417,7 @@ fn load_model(
     let started = Instant::now();
     let mut params = WhisperContextParameters::default();
     params.use_gpu(device.is_gpu());
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(voice_whisper_vulkan, target_os = "macos"))]
     if let ComputeDevice::Gpu(index) = device {
         params.gpu_device(index);
     }
@@ -432,21 +436,21 @@ fn load_model(
     Ok(context)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(voice_whisper_vulkan, target_os = "macos"))]
 fn preferred_device(preference: WhisperDevice) -> ComputeDevice {
     use whisper_rs_sys as sys;
 
     if preference == WhisperDevice::Cpu {
         return ComputeDevice::Cpu;
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(voice_whisper_vulkan)]
     let backend_name = c"Vulkan";
     #[cfg(target_os = "macos")]
     let backend_name = c"Metal";
     // SAFETY: The registry owns these devices and their names. The runtime
     // serializes model loads and keeps the registry alive for the process.
     let index = unsafe {
-        #[cfg(target_os = "linux")]
+        #[cfg(voice_whisper_vulkan)]
         {
             unsafe extern "C" {
                 fn voice_whisper_register_vulkan();
@@ -486,12 +490,12 @@ fn preferred_device(preference: WhisperDevice) -> ComputeDevice {
     index.map_or(ComputeDevice::Cpu, ComputeDevice::Gpu)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(voice_whisper_vulkan, target_os = "macos")))]
 fn preferred_device(_: WhisperDevice) -> ComputeDevice {
     ComputeDevice::Cpu
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[cfg(all(voice_accelerator, voice_whisper_vulkan))]
 pub(crate) fn vulkan_device_available() -> bool {
     preferred_device(WhisperDevice::Auto).is_gpu()
 }
@@ -836,6 +840,60 @@ mod tests {
         let slot = loaded.lock().unwrap();
         assert!(Arc::ptr_eq(&slot.as_ref().unwrap().context, &context));
         assert!(slot.as_ref().unwrap().state.is_none());
+    }
+
+    #[cfg(all(target_os = "windows", voice_whisper_vulkan))]
+    #[tokio::test]
+    async fn missing_gpu_at_state_init_reloads_on_cpu() {
+        let _permit = EMBEDDED_INFERENCE.acquire().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("empty whisper model.bin");
+        // whisper.cpp accepts a GGML header with no weights for initialization tests.
+        let header: [u32; 15] = [
+            GGML_FILE_MAGIC,
+            128,
+            32,
+            32,
+            1,
+            4,
+            128,
+            32,
+            1,
+            4,
+            80,
+            1,
+            0,
+            0,
+            0,
+        ];
+        std::fs::write(
+            &path,
+            header
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let file = read_model_file(path.clone(), true).unwrap();
+        let runtime = Runtime::new();
+        let cancellation = Cancellation {
+            deadline: Instant::now() + Duration::from_secs(60),
+            cancelled: AtomicBool::new(false),
+        };
+        // Simulate an auto-selected device that isn't available when creating the state.
+        load_model(
+            &runtime.loaded,
+            &file,
+            WhisperDevice::Auto,
+            ComputeDevice::Gpu(i32::MAX),
+            &cancellation,
+        )
+        .unwrap();
+        let _initialized =
+            prepare_model(&runtime.loaded, file, WhisperDevice::Auto, &cancellation).unwrap();
+        let mut cfg = WorkerConfig::default();
+        cfg.stt.whisper_cpp.model = path.to_string_lossy().into_owned();
+        assert_eq!(runtime.readiness(&cfg).await.device, Some("cpu"));
     }
 
     #[test]

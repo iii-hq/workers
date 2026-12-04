@@ -55,9 +55,10 @@ pub struct WorkerConfig {
     #[serde(default = "default_max_validation_retries")]
     pub max_validation_retries: u32,
 
-    /// Retryable provider/router failures to recover from the
-    /// preserved transcript before the turn is marked failed. Transport
-    /// retries remain owned by llm-router.
+    /// Retryable provider/router failures in a row to recover from the
+    /// preserved transcript before the turn is marked failed; a successful
+    /// generation resets the count. Transport retries remain owned by
+    /// llm-router.
     #[serde(default = "default_max_transient_resumes")]
     pub max_transient_resumes: u32,
 

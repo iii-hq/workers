@@ -4,9 +4,12 @@
 @import './src/css/legacy.css';
 @import './src/css/shell.css';
 @import './src/css/setup.css';
+@import './src/css/add.css';
 @import './src/css/check.css';
+@import './src/css/minichat.css';
 @import './src/css/deploy.css';
 @import './src/css/manage.css';
+@import './src/css/find.css';
 @import './src/css/logs.css';
 @import './src/css/deploys.css';
 @import './src/css/settings.css';

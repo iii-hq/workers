@@ -41,6 +41,7 @@ import {
 } from '@/components/observer-activity/grouping'
 import {
   type ObserverRegistration,
+  observerDisplayName,
   registrationFromCall,
   registrationFromRow,
 } from '@/components/observer-activity/model'
@@ -2280,8 +2281,12 @@ function FunctionCallGroup({
     for (let i = row.items.length - 1; i >= 0; i--) {
       const fired = row.items[i].message
       const name =
-        fired.role === 'system'
-          ? (fired.observer?.label ?? fired.observer?.action)
+        fired.role === 'system' && fired.observer
+          ? observerDisplayName({
+              action: fired.observer.action,
+              label: fired.observer.label,
+              functionId: fired.observer.function_id,
+            }) || undefined
           : undefined
       if (name && !names.includes(name)) names.push(name)
     }

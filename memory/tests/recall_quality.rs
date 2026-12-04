@@ -1066,6 +1066,20 @@ async fn injection_gate(vectors_file: &str, baseline_file: &str) {
             stale_alone, 0,
             "{mode}: a stale line injected without the current one\n{report}"
         );
+        // A superseded English line beside its update. Recall's word rules
+        // are English only, so the Portuguese ones (`lang:pt`) are a tracked
+        // non-goal: counted in the snapshot, never asserted.
+        let stale_en: Vec<&str> = rows
+            .iter()
+            .filter(|(m, s)| {
+                m.slices[1] == "lang:en" && s.as_ref().is_some_and(|s| s.stale && s.current)
+            })
+            .map(|(m, _)| m.id)
+            .collect();
+        assert!(
+            stale_en.is_empty(),
+            "{mode}: a stale English line injected beside its update: {stale_en:?}\n{report}"
+        );
         // A needed line recall ranks but the hook drops: only the three
         // paraphrases that share no word with their question, reached through
         // a bare `user` alone, in lexical mode; and `id-age`, which hybrid

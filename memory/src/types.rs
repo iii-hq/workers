@@ -135,6 +135,8 @@ pub const TRANSIENT_TAG: &str = "transient";
 
 /// The ticket keys a text names (`KAN-158`), in order: what a board's closed
 /// tickets are matched against ([`crate::resolved::ClosedTickets`]).
+/// memory-consolidate's `semantic::ticket_keys` copies this rule; both run
+/// memory/tests/fixtures/ticket-key-cases.json, so they cannot drift apart.
 // shortcut: a denylist keeps standards and zones (UTF-8, UTC-3) apart from
 // ticket keys; a project key in the list is missed.
 pub fn ticket_keys(text: &str) -> Vec<String> {
@@ -194,9 +196,29 @@ pub struct BankInfo {
     pub description: String,
     /// Live memory (memory) count.
     pub memories: usize,
+    /// Live memories with a vector in the current embedding space (the model
+    /// the provider last reported; any vector before its first reply since
+    /// boot). Below `memories` while backfill has work left.
+    #[serde(default)]
+    pub vectors: usize,
     pub pinned: usize,
     /// Rule (always-injected markdown) count.
     pub rules: usize,
+    /// The entity on the most live memories, `user` aside (recall links on
+    /// the rest); `""` when none.
+    #[serde(default)]
+    pub largest_entity: String,
+    /// Live memories on `largest_entity`.
+    #[serde(default)]
+    pub largest_entity_memories: usize,
+    /// Entities on more than 5 live memories: topics, which link no update
+    /// to a told line.
+    #[serde(default)]
+    pub entities_over_link: usize,
+    /// Entities on more than 4 x `recall_limit` live memories (24 by
+    /// default): more than the pair passes read.
+    #[serde(default)]
+    pub entities_over_pool: usize,
 }
 
 /// Milliseconds since the Unix epoch.
@@ -280,6 +302,16 @@ mod tests {
             ticket_keys("KAN-158 waits on MOT-5934 (UTF-8, UTC-3, GLM-4)."),
             ["KAN-158", "MOT-5934"]
         );
+    }
+
+    #[test]
+    fn ticket_keys_follow_the_shared_case_table() {
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/ticket-key-cases.json")).unwrap();
+        for case in &cases {
+            let text = case["text"].as_str().unwrap();
+            assert_eq!(serde_json::json!(ticket_keys(text)), case["keys"], "{text}");
+        }
     }
 
     #[test]

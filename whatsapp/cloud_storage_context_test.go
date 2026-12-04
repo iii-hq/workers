@@ -34,7 +34,7 @@ func TestCloudMessageListCancelsDatabaseRequest(t *testing.T) {
 		case <-release:
 			return nil, errors.New("synthetic storage failure")
 		}
-	}, "whatsapp", "wa_cloud_context_", time.Second)
+	}, "whatsapp", "wa_cloud_context_", time.Second, databasestore.SQLite)
 	registry := NewRegistry(manager)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

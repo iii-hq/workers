@@ -286,27 +286,31 @@ fn seed_selected(ctx: &Ctx) -> support::repo::Repo {
             }),
             fell_back_from: None,
         });
-        s.put_check(Check {
-            id: "chk".into(),
-            environment_id: "e".into(),
-            commit: "abc".into(),
-            base: String::new(),
-            checked_at: "t".into(),
-            duration_ms: 0,
-            plan,
-            here: HerePart {
-                problems: 0,
-                iii_version: None,
-                accepts_cloud_block: true,
+        s.put_check_for(
+            Check {
+                id: "chk".into(),
+                environment_id: "e".into(),
+                commit: "abc".into(),
+                base: String::new(),
+                checked_at: "t".into(),
+                duration_ms: 0,
+                plan,
+                here: HerePart {
+                    problems: 0,
+                    iii_version: None,
+                    accepts_cloud_block: true,
+                },
+                problems: vec![],
+                run: None,
+                ready: false,
+                deployable: false,
+                report: String::new(),
+                manifest: None,
+                handoff_id: None,
+                commits: vec![],
             },
-            problems: vec![],
-            run: None,
-            ready: false,
-            report: String::new(),
-            manifest: None,
-            handoff_id: None,
-            commits: vec![],
-        });
+            true,
+        );
     });
     repo
 }
@@ -468,6 +472,8 @@ async fn probe_a_live_session_prints_only_the_derived_agent_state() {
         note: None,
         waiting_for: None,
         question_source: None,
+        problem_ids: vec![],
+        draft: false,
     };
     ctx.store.update(|s| {
         s.handoffs.push(Handoff {
@@ -477,6 +483,7 @@ async fn probe_a_live_session_prints_only_the_derived_agent_state() {
             check_id: Some("c".into()),
             kind: HandoffKind::Ready,
             deployment_id: None,
+            mode: None,
             asked_at_ms: 0,
             agent,
             checked: true,
@@ -552,6 +559,7 @@ async fn a_follow_up_handoff_is_delivered_with_harness_send() {
             check_id: Some("chk".into()),
             kind: HandoffKind::Ready,
             deployment_id: None,
+            mode: None,
             asked_at_ms: 0,
             agent: AgentState {
                 handoff_id: "prev".into(),
@@ -567,6 +575,8 @@ async fn a_follow_up_handoff_is_delivered_with_harness_send() {
                 note: None,
                 waiting_for: None,
                 question_source: None,
+                problem_ids: vec![],
+                draft: false,
             },
             checked: true,
             pending_text: None,

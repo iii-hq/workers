@@ -49,6 +49,8 @@ harness registers the hook function. The worker also observes
 | `fp::split` | `_.split` | `{ value, separator }` |
 | `fp::join` | `_.join` | `{ value, separator? }` (default `,`) |
 | `fp::uniq` | `_.uniq` | `{ value }` — dedupe, first occurrences win |
+| `fp::uniqBy` | `_.uniqBy` | `{ value, path }` — dedupe by a plucked key, the first element per key wins (`""` = the element itself); a miss names the element index |
+| `fp::differenceBy` | `_.differenceBy` | `{ value, path }` — `value` is `[array, ...arrays to exclude]`: the elements of the first array whose key is in none of the others (`""` = the element itself); a miss names the element and its array |
 | `fp::size` | `_.size` | `{ value }` — array length / string chars / object key count |
 | `fp::compact` | `_.compact` | `{ value }` — remove `null` elements (`0`/`false`/`""` are kept) |
 | `fp::nth` | `_.nth` | `{ value, n }` — element at index; negative counts from the end |

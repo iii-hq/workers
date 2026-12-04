@@ -53,8 +53,109 @@ pub fn parse_remote(url: &str) -> Option<String> {
     (ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
 }
 
+/// At most this many folders in one listing.
+const FOLDERS_MAX: usize = 300;
+
+/// `iii-cloud::folders`: the folders of one folder under the home folder, each read as a git
+/// repository (its GitHub repository and branch) when it is one. Any folder the person can read is listed: a
+/// project on an external disk, or behind a link, is as much theirs as one in home (an agent has a shell anyway).
+pub async fn folders(ctx: &Ctx, request: FoldersRequest) -> Res<Folders> {
+    let home = std::env::var_os("HOME").ok_or_else(|| CloudError::invalid("no home folder"))?;
+    folders_under(ctx, Path::new(&home), request).await
+}
+
+/// `folders`, with `home` as the home folder.
+pub async fn folders_under(ctx: &Ctx, home: &Path, request: FoldersRequest) -> Res<Folders> {
+    let home = home
+        .canonicalize()
+        .map_err(|_| CloudError::invalid("no home folder"))?;
+    let asked = match request.path.as_deref().map(str::trim) {
+        Some(p) => under_home(&home, p),
+        None => {
+            let in_use = ctx.store.read(|s| {
+                s.project
+                    .as_ref()
+                    .and_then(|p| Path::new(&p.path).parent().map(Path::to_path_buf))
+            });
+            // The project in use's folder, else ~/workspaces.
+            in_use
+                .and_then(|p| p.canonicalize().ok())
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(|| {
+                    Some(home.join("workspaces"))
+                        .filter(|p| p.is_dir())
+                        .unwrap_or(home.clone())
+                })
+        }
+    };
+    // A link resolves to its folder. The page words "no such file" as "There is no folder at …".
+    let dir = asked
+        .canonicalize()
+        .ok()
+        .filter(|d| d.is_dir())
+        .ok_or_else(|| {
+            CloudError::invalid(format!("{}: no such file or directory", asked.display()))
+        })?;
+    let mut names: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
+        .map_err(|e| CloudError::invalid(format!("can't read {}: {e}", dir.display())))?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            (!name.starts_with('.')).then(|| (name, e.path()))
+        })
+        .collect();
+    names.sort_by_key(|(n, _)| n.to_lowercase());
+    names.truncate(FOLDERS_MAX);
+    // Read side by side: a folder of many repositories answers in one git round, not one per folder.
+    let read = names.into_iter().map(|(name, path)| async move {
+        let dot_git = path.join(".git");
+        let git_dir = dot_git.exists();
+        let (repository, branch) = if git_dir {
+            let (url, head) = tokio::join!(
+                git(&path, &["config", "--get", "remote.origin.url"]),
+                git(&path, &["symbolic-ref", "--short", "-q", "HEAD"]),
+            );
+            (
+                url.ok().and_then(|u| parse_remote(&u)),
+                head.ok()
+                    .map(|h| h.trim().to_string())
+                    .filter(|h| !h.is_empty()),
+            )
+        } else {
+            (None, None)
+        };
+        Folder {
+            name,
+            path: path.to_string_lossy().into_owned(),
+            git: git_dir,
+            worktree: dot_git.is_file(),
+            repository,
+            branch,
+        }
+    });
+    let folders = futures_util::future::join_all(read).await;
+    Ok(Folders {
+        parent: dir.parent().map(|p| p.to_string_lossy().into_owned()),
+        path: dir.to_string_lossy().into_owned(),
+        folders,
+    })
+}
+
+/// `~` and `~/x` as typed on the page, under `home`; any other path as it is.
+fn under_home(home: &Path, path: &str) -> PathBuf {
+    match path {
+        "~" => home.to_path_buf(),
+        p if p.starts_with("~/") => home.join(&p[2..]),
+        p => PathBuf::from(p),
+    }
+}
+
 pub async fn toplevel(path: &str) -> Res<PathBuf> {
-    let dir = Path::new(path);
+    let dir = &match std::env::var_os("HOME") {
+        Some(home) => under_home(Path::new(&home), path.trim()),
+        None => PathBuf::from(path),
+    };
     if !dir.is_dir() {
         return Err(CloudError::new(
             "NOT_A_GIT_REPO",
@@ -847,6 +948,18 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
     // Before any file comes over: the run's files and `.env` stay out of git.
     exclude_run_files(&top).await?;
     let mut start = Start::Reused;
+    // A local run uses its copy's files: a use never changes them under it (the environment's
+    // worktree is the one this use takes). The run is stopped first, on the page.
+    let busy = ctx
+        .runs
+        .lock()
+        .unwrap()
+        .values()
+        .find(|a| a.env_id == env.id)
+        .map(|a| a.id.clone());
+    if let Some(id) = busy {
+        return Err(crate::run::busy_error(ctx, &id, &env.id));
+    }
     let workspace = match request.mode {
         WorkspaceMode::Checkout => Workspace {
             mode: WorkspaceMode::Checkout,
@@ -898,6 +1011,7 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
     };
     project.environment = Some(env.clone());
     project.workspace = Some(workspace);
+    project.checkout.not_served = crate::status::folder_not_served(ctx, &project).await;
     ctx.store.update(|s| {
         // An API-key session has no cloud project to switch back to: not kept.
         if let Some(cp) = &project.cloud_project {
@@ -950,6 +1064,65 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
     }
     project.fell_back_from = fell_back_from;
     Ok(project)
+}
+
+/// A check the person starts on the page is of what they committed: when the folder's HEAD (or the branch the copy
+/// took, `source`) is not what the copy took last, the copy takes it now (`use {from: checkout}`). Never for
+/// production (a pull request), the folder itself (`checkout` mode), or a copy an agent is in a turn in (one that
+/// waits gets the commits with the check that wakes it).
+pub async fn follow_checkout(ctx: &Arc<Ctx>) -> Res<()> {
+    let Some((path, env, ws, cp)) = ctx.store.read(|s| {
+        let p = s.project.as_ref()?;
+        let env = p.environment.clone().filter(|e| !e.production)?;
+        let busy = s.handoffs.iter().any(|h| {
+            h.environment_id == env.id
+                && h.agent.session_id.is_some()
+                && matches!(
+                    h.agent.state,
+                    AgentPhase::Starting | AgentPhase::Working | AgentPhase::Stalled
+                )
+        });
+        if busy {
+            return None;
+        }
+        let ws = p
+            .workspace
+            .clone()
+            .filter(|w| w.mode == WorkspaceMode::Worktree)?;
+        Some((
+            p.path.clone(),
+            env,
+            ws,
+            p.cloud_project.as_ref().map(|c| c.id.clone()),
+        ))
+    }) else {
+        return Ok(());
+    };
+    // A local run uses the copy's files: never changed under one (the check then waits for it or says it's busy).
+    if ctx.runs.lock().unwrap().contains_key(&ws.path) {
+        return Ok(());
+    }
+    let top = Path::new(&path);
+    let tip = match &ws.source {
+        Some(s) => source_commit(top, s).await?,
+        None => git(top, &["rev-parse", "HEAD"]).await?.trim().to_string(),
+    };
+    if ws.source_sha.as_deref() == Some(tip.as_str()) {
+        return Ok(());
+    }
+    use_project(
+        ctx,
+        UseRequest {
+            path,
+            environment_id: Some(env.id),
+            mode: WorkspaceMode::Worktree,
+            cloud_project_id: cp,
+            from: Some(UseFrom::Checkout),
+            source: ws.source,
+        },
+    )
+    .await
+    .map(|_| ())
 }
 
 /// The paths of the worktrees this worker made: the ones it recorded something about.
@@ -1363,8 +1536,13 @@ async fn prepare_worktree(
                 ])
                 .await?;
             }
-            catch_up(&path, &branch, &origin, &env.branch).await?;
-            (path, Start::Resumed)
+            // Work a merged pull request already carried (a squash leaves its head off the base): start again, never merge it in.
+            if refresh_merged_worktree(gh_bin, top, &path, &branch, &origin).await {
+                (path, Start::Fresh)
+            } else {
+                catch_up(&path, &branch, &origin, &env.branch).await?;
+                (path, Start::Resumed)
+            }
         }
         (Found::New, None) => {
             let path = new_path()?;
@@ -1458,6 +1636,22 @@ async fn catch_up(wt: &Path, branch: &str, origin: &str, env_branch: &str) -> Re
 /// A merge commit of `what` in `wt`. A conflict aborts it and answers the
 /// conflicting files; a merge git refused to begin is git's error.
 async fn merge_commit(wt: &Path, what: &str, message: &str) -> Res<Result<(), Vec<String>>> {
+    // The exit status, never git's words (any language): no identity, no merge commit.
+    if !tool::run(
+        "git",
+        &["var", "GIT_COMMITTER_IDENT"],
+        Some(wt),
+        None,
+        "TOOL_MISSING",
+    )
+    .await?
+    .ok()
+    {
+        return Err(CloudError::new(
+            "GIT_IDENTITY_MISSING",
+            "Git here has no name and email, and the worktree needs a merge commit. Set them with git config --global user.name \"Your Name\" and git config --global user.email you@example.com, then retry.",
+        ));
+    }
     let Err(e) = git(
         wt,
         &["merge", "--no-ff", "--no-edit", "-q", "-m", message, what],
@@ -1867,4 +2061,304 @@ async fn exclude_run_files(top: &Path) -> Res<()> {
     };
     std::fs::write(&file, format!("{current}{sep}{add}"))
         .map_err(|e| CloudError::new("GIT_FAILED", e.to_string()))
+}
+
+/// The run patterns `exclude_run_files` adds that only iii-cloud uses. `.iii/` and `.env` stay: they may be the
+/// person's own, and a `.env` must never show up to be committed.
+const RUN_EXCLUDES: [&str; 3] = [
+    "*.iii-cloud-run.yaml",
+    "*.iii-cloud-run.lock",
+    "iii-cloud-run-*.yaml",
+];
+
+/// `iii-cloud::project::forget`: take a project off this machine; only what is in iii cloud stays. Its row on Home
+/// goes, with the worker's records of its environments (choices, checks, hand-offs, runs, plans), the worktrees this
+/// worker made of the folder, its `iii-cloud/` branches and the run patterns in `info/exclude`. The person's
+/// checkout stays. Without `confirm` nothing goes: the answer says what would, unsaved work included. The project in
+/// use goes too (it may be the only one): nothing is selected afterwards, and Home starts over.
+pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgotten> {
+    let top = PathBuf::from(&request.path);
+    let cp = request.cloud_project_id.as_str();
+    let (row, shared, recorded) = ctx.store.read(|s| {
+        let here = |p: &str| same_path(Path::new(p), &top);
+        (
+            s.recent_projects
+                .iter()
+                .find(|r| here(&r.path) && r.cloud_project_id == cp)
+                .cloned(),
+            // The folder is another cloud project's too: its worktrees and branches may be that one's.
+            s.recent_projects
+                .iter()
+                .any(|r| here(&r.path) && r.cloud_project_id != cp)
+                || s.project.as_ref().is_some_and(|p| {
+                    here(&p.path) && p.cloud_project.as_ref().is_none_or(|c| c.id != cp)
+                }),
+            worktrees_made(s),
+        )
+    });
+    let Some(row) = row else {
+        return Ok(ProjectForgotten::default());
+    };
+    let mut envs: std::collections::BTreeSet<String> = row.environment_id.iter().cloned().collect();
+    if let Some(team) = &row.team_id
+        && let Ok(list) = read_environments(ctx, team, cp).await
+    {
+        envs.extend(list.into_iter().map(|e| e.id));
+    }
+
+    // The folder's own part: none when another project shares it or it is gone.
+    let folder = !shared && top.is_dir();
+    if folder {
+        let _ = git(&top, &["worktree", "prune"]).await;
+    }
+    let list = match folder {
+        true => git(&top, &["worktree", "list", "--porcelain"])
+            .await
+            .map(|o| parse_worktrees(&o))
+            .unwrap_or_default(),
+        false => vec![],
+    };
+    let dir_name = top
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    // A folder this worker makes beside the checkout: `<dir>-iii-cloud`, `<dir>-iii-cloud-<env>`.
+    let named = |p: &Path| {
+        p.parent()
+            .zip(top.parent())
+            .is_some_and(|(a, b)| same_path(a, b))
+            && p.file_name().is_some_and(|n| {
+                let n = n.to_string_lossy();
+                n == format!("{dir_name}-iii-cloud")
+                    || n.starts_with(&format!("{dir_name}-iii-cloud-"))
+            })
+    };
+    let (made, kept): (Vec<_>, Vec<_>) = list.into_iter().partition(|w| {
+        let p = Path::new(&w.path);
+        !same_path(p, &top) && (named(p) || recorded.iter().any(|o| same_path(Path::new(o), p)))
+    });
+    let branches: Vec<String> = match folder {
+        true => git(
+            &top,
+            &[
+                "for-each-ref",
+                "--format=%(refname:short)",
+                "refs/heads/iii-cloud/",
+            ],
+        )
+        .await
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        // Never the branch of a worktree that stays (the person's checkout, or one they made).
+        .filter(|b| !kept.iter().any(|w| w.branch.as_deref() == Some(b.as_str())))
+        .collect(),
+        false => vec![],
+    };
+    let unpushed = |b: String| {
+        let top = top.clone();
+        async move {
+            git(&top, &["rev-list", "--count", &b, "--not", "--remotes"])
+                .await
+                .ok()
+                .and_then(|n| n.trim().parse::<usize>().ok())
+                .unwrap_or(0)
+        }
+    };
+    let mut unsaved = vec![];
+    for w in &made {
+        let files = git(Path::new(&w.path), &["status", "--porcelain"])
+            .await
+            .map(|o| o.lines().count())
+            .unwrap_or(0);
+        let commits = match &w.branch {
+            Some(b) if branches.contains(b) => unpushed(b.clone()).await,
+            _ => 0,
+        };
+        if files + commits > 0 {
+            unsaved.push(UnsavedWork {
+                place: w.path.clone(),
+                files,
+                commits,
+            });
+        }
+    }
+    for b in &branches {
+        if made.iter().any(|w| w.branch.as_ref() == Some(b)) {
+            continue;
+        }
+        let commits = unpushed(b.clone()).await;
+        if commits > 0 {
+            unsaved.push(UnsavedWork {
+                place: b.clone(),
+                files: 0,
+                commits,
+            });
+        }
+    }
+    let working: Vec<String> = ctx.store.read(|s| {
+        s.handoffs
+            .iter()
+            .filter(|h| envs.contains(&h.environment_id) && h.agent.session_id.is_some())
+            // Still running or about to (a wake it armed): one waiting for the person has nothing to stop.
+            .filter(|h| {
+                !matches!(
+                    h.agent.state,
+                    AgentPhase::WaitingForYou | AgentPhase::Done | AgentPhase::Stopped
+                )
+            })
+            .map(|h| h.id.clone())
+            .collect()
+    });
+    let mut out = ProjectForgotten {
+        removed: false,
+        worktrees: made.iter().map(|w| w.path.clone()).collect(),
+        branches: branches.clone(),
+        unsaved,
+        agent_working: !working.is_empty(),
+    };
+    if request.confirm != Some(true) {
+        return Ok(out);
+    }
+
+    // The agent first: it must not write into a worktree being deleted.
+    for id in working {
+        let _ = crate::handoff::stop(ctx, HandoffStopRequest { id }).await;
+    }
+    // Then the local runs going in its folders (a run's slot is its folder), whose teardown (containers, ports,
+    // set-aside files) ends before the worktrees go. ponytail: one 30 s deadline for all, so the page's call (60 s)
+    // gets the answer; a teardown slower than that ends after the cleanup.
+    let going: Vec<_> = ctx
+        .runs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(slot, _)| {
+            let slot = Path::new(slot.as_str());
+            (folder && same_path(slot, &top))
+                || made.iter().any(|w| same_path(Path::new(&w.path), slot))
+        })
+        .map(|(_, a)| {
+            let _ = a.cancel.send(true);
+            a.done.clone()
+        })
+        .collect();
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    for mut done in going {
+        let _ = tokio::time::timeout_at(until, done.wait_for(|d| *d)).await;
+    }
+    for w in &made {
+        git(&top, &["worktree", "remove", "--force", &w.path])
+            .await
+            .map_err(worktree_failed)?;
+    }
+    if !branches.is_empty() {
+        let mut args = vec!["branch", "-D"];
+        args.extend(branches.iter().map(String::as_str));
+        git(&top, &args).await?;
+    }
+    if folder && let Ok(rel) = git(&top, &["rev-parse", "--git-path", "info/exclude"]).await {
+        let file = top.join(rel.trim());
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            let left: String = text
+                .lines()
+                .filter(|l| !RUN_EXCLUDES.contains(l))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            if left != text {
+                let _ = std::fs::write(&file, left);
+            }
+        }
+    }
+
+    // The records: by environment, by check, and by folder (only when the folder is this project's alone).
+    let ours = |p: &str| {
+        let p = Path::new(p);
+        !shared
+            && (same_path(p, &top)
+                || named(p)
+                || made.iter().any(|w| same_path(Path::new(&w.path), p)))
+    };
+    let (runs, checks, in_use) = ctx.store.update(|s| {
+        s.recent_projects
+            .retain(|r| !(same_path(Path::new(&r.path), &top) && r.cloud_project_id == cp));
+        let (gone, kept): (Vec<Check>, Vec<Check>) = std::mem::take(&mut s.checks)
+            .into_iter()
+            .partition(|c| envs.contains(&c.environment_id));
+        s.checks = kept;
+        let checks: Vec<String> = gone.iter().map(|c| c.id.clone()).collect();
+        let runs: Vec<String> = gone
+            .iter()
+            .filter_map(|c| c.run.as_ref())
+            .map(|r| r.id.clone())
+            .collect();
+        s.check_sources.retain(|k, _| !checks.contains(k));
+        s.run_keys.retain(|k, _| !runs.contains(k));
+        s.merges.retain(|m| !checks.contains(&m.check_id));
+        s.handoffs
+            .retain(|h| !envs.contains(&h.environment_id) && !ours(&h.workspace_path));
+        s.skipped_values.retain(|k, _| !envs.contains(k));
+        s.auto_filled.retain(|k, _| !envs.contains(k));
+        s.skipped_problems.retain(|k, _| !envs.contains(k));
+        s.override_choices.retain(|k, _| !envs.contains(k));
+        s.env_switched.retain(|k, _| !envs.contains(k));
+        s.secrets.retain(|r| !envs.contains(&r.environment_id));
+        s.dismissed_alerts
+            .retain(|a| !envs.iter().any(|e| a.contains(e.as_str())));
+        let origins: Vec<String> = s
+            .deploy_origins
+            .iter()
+            .filter(|(_, o)| {
+                o.cloud_project_id.as_deref() == Some(cp) && same_path(Path::new(&o.path), &top)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        s.deploy_origins.retain(|id, _| !origins.contains(id));
+        s.worker_deploys.retain(|id| !origins.contains(id));
+        s.worktree_started
+            .retain(|k, _| !ours(k.split('\n').next().unwrap_or_default()));
+        s.worktree_base.retain(|k, _| !ours(k));
+        s.worktree_from_head.retain(|k, _| !ours(k));
+        s.worktree_source.retain(|k, _| !ours(k));
+        s.worktree_source_sha.retain(|k, _| !ours(k));
+        s.run_wrote.retain(|k, _| !ours(k));
+        s.run_unrecorded.retain(|k| !ours(k));
+        // The project in use, as it is now (a `use` may have landed meanwhile): nothing is selected any more, and
+        // what the page showed for it goes with it.
+        let in_use = s.project.as_ref().is_some_and(|p| {
+            same_path(Path::new(&p.path), &top)
+                && p.cloud_project.as_ref().is_some_and(|c| c.id == cp)
+        });
+        if in_use {
+            s.project = None;
+            s.check = None;
+            s.pr = None;
+            s.pr_error = None;
+            s.variables.clear();
+            s.deploys.retain(|d| !envs.contains(&d.environment_id));
+            s.project_deleted = false;
+            s.environment_deleted = false;
+        }
+        (runs, checks, in_use)
+    });
+    if in_use {
+        ctx.emit(
+            EventKind::Project,
+            "current",
+            true,
+            "no project in use".to_string(),
+            &None::<Project>,
+        );
+    }
+    let data = ctx.config().await.data_path();
+    for id in runs {
+        let _ = std::fs::remove_dir_all(data.join("runs").join(id));
+    }
+    for id in checks {
+        let _ = std::fs::remove_file(crate::deploy::plan_file(ctx, &id));
+    }
+    // Its environments are watched no more.
+    crate::alerts::reconcile(ctx);
+    out.removed = true;
+    Ok(out)
 }

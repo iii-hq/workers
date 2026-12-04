@@ -183,7 +183,22 @@ const clean: Check['plan'] = {
   summary: { workers: 9, groups: ['app', 'web', 'jobs'] },
 }
 
-const devCheck = (id: string, over: Partial<Check>): Check => ({
+/** The worker's `deployable` for a fixture: ready, or a clean plan with no blocker found here beyond the run-only ones. */
+export const deployableOf = (c: Check): boolean =>
+  c.ready ||
+  (c.plan.status === 'clean' &&
+    !c.problems.some(
+      (p) =>
+        p.source === 'check_here' &&
+        p.severity === 'block' &&
+        !['LOCAL_ENGINE_VERSION', 'LOCAL_VARIABLE_UNSET', 'UNCOMMITTED_CHANGES'].includes(p.code),
+    ))
+
+const devCheck = (id: string, over: Partial<Check>): Check => {
+  const c = devCheckBase(id, over)
+  return { deployable: deployableOf(c), ...c }
+}
+const devCheckBase = (id: string, over: Partial<Check>): Check => ({
   id,
   environment_id: DEV.id,
   commit: SHA.mine,

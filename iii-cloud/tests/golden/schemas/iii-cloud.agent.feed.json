@@ -1,0 +1,141 @@
+{
+  "description": "The page's mini chat: the newest lines of the selected environment's agent chat (the agent's words, the person's, and what each call says it does; secrets redacted) and the questions the agent has open, with their choices. Empty when the environment has no agent.",
+  "function_id": "iii-cloud::agent::feed",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::agent::feed` input.",
+    "title": "AgentFeedRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "FeedAsk": {
+        "description": "A question of the agent's that is open (`harness::ask`).",
+        "properties": {
+          "answerable": {
+            "description": "One question, one pick: `iii-cloud::agent::answer` can take it. Any other ask is answered in the chat.",
+            "type": "boolean"
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/definitions/FeedChoice"
+            },
+            "type": "array"
+          },
+          "question": {
+            "type": "string"
+          },
+          "question_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "answerable",
+          "choices",
+          "question",
+          "question_id"
+        ],
+        "type": "object"
+      },
+      "FeedChoice": {
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "recommended": {
+            "description": "The agent marked it as its preferred choice.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "label",
+          "recommended"
+        ],
+        "type": "object"
+      },
+      "FeedLine": {
+        "description": "One compact line of the agent's chat, secrets redacted.",
+        "properties": {
+          "id": {
+            "description": "The chat entry's id (a tool line: its call's id); the page keeps the newest it has seen.",
+            "type": "string"
+          },
+          "path": {
+            "description": "A tool line's file (the call's `path`), as the agent named it: the page opens it in the IDE.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "$ref": "#/definitions/FeedRole"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "role",
+          "text"
+        ],
+        "type": "object"
+      },
+      "FeedRole": {
+        "description": "Who a line of the agent's chat is from.",
+        "oneOf": [
+          {
+            "enum": [
+              "agent",
+              "person"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A call the agent made: `text` is what it says it does.",
+            "enum": [
+              "tool"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "`iii-cloud::agent::feed` output: nothing (no session) when the environment has no agent.",
+    "properties": {
+      "asks": {
+        "items": {
+          "$ref": "#/definitions/FeedAsk"
+        },
+        "type": "array"
+      },
+      "lines": {
+        "description": "The newest lines of the chat, oldest first.",
+        "items": {
+          "$ref": "#/definitions/FeedLine"
+        },
+        "type": "array"
+      },
+      "session_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "asks",
+      "lines"
+    ],
+    "title": "AgentFeed",
+    "type": "object"
+  }
+}

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::Deps;
 use crate::error::SessionError;
 use crate::search::{Range16, Snippet};
-use crate::types::{SessionKind, SessionStatus};
+use crate::types::{JsonMap, SessionKind, SessionStatus};
 
 pub const FUNCTION_ID: &str = "session::search";
 
@@ -33,6 +33,13 @@ pub struct SearchRequest {
     pub kinds: Option<Vec<SessionKind>>,
     /// When true, leave out sub-agent sessions (metadata `spawned_by`).
     pub roots: Option<bool>,
+    /// Search only the messages this entry `origin` subset covers: an
+    /// assistant message whose own `origin` holds every key with an equal
+    /// value, and the person's messages it answers. The title is not
+    /// searched, and each hit's `snippet.origin` echoes these keys. Absent
+    /// or `{}` means no filter.
+    #[serde(default)]
+    pub origin: Option<JsonMap>,
 }
 
 /// Where a hit's words were found.

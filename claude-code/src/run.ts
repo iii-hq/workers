@@ -487,10 +487,10 @@ async function runReserved(
   const loaded = pluginLoaded(plugin.status);
   const withMcp = plugin.mcp.available;
   {
-    // default-mcp is appended to Claude Code's own system prompt: an agent
+    // The default profile is appended to Claude Code's own system prompt: an agent
     // (`--agent`) would replace it, and with it Claude Code's operating rules.
     // The runtime text teaches the `iii` CLI as the only way in: with
-    // mcp-server, default-mcp and the iii tools take its place.
+    // mcp-server, the default profile and its engine guide (both ways in) take its place.
     const runtime = iiiContext && withMcp ? '' : (context?.text ?? '');
     const append = [runtime, plugin.mode, userAppend].filter(Boolean).join('\n\n');
     const options: Options = {

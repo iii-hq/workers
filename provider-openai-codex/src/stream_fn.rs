@@ -122,7 +122,7 @@ async fn run_stream_call(
         Err(e) => {
             let _ = send_event(
                 sink,
-                &synthetic_error_event(&e.to_string(), &model, ErrorKind::Permanent),
+                &synthetic_error_event(&e.to_string(), &model, e.kind()),
             );
             return;
         }

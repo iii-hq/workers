@@ -213,6 +213,27 @@ describe('ObserverActivityCard', () => {
     expect(html).not.toContain('dw KAN-38 r1 w2')
   })
 
+  it('names a workflow run wake armed with no action, never by its label', () => {
+    const html = renderToStaticMarkup(
+      createElement(ObserverActivityCard, {
+        record: record('e_obsfired_obs_2_1', {
+          observer_id: 'obs_2',
+          function_id: 'workflow::on-run-completed',
+          args: { run_id: 'r_2746898a9abb' },
+          label: 'workflow r_2746898a9abb',
+          target: 'harness::send',
+          once: true,
+          fires: 1,
+          retired: true,
+          fired_at: 1,
+          outcome: 'delivered',
+        }),
+      }),
+    )
+    expect(html).toContain('Workflow finished')
+    expect(html).not.toContain('workflow r_2746898a9abb')
+  })
+
   it('shows a generic source for any worker-defined function', () => {
     const registration = registrationFromCall({
       id: 'call-1',

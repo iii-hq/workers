@@ -8,10 +8,9 @@ const DEFAULTS = {
   cloud_url: 'https://cloud.iii.dev',
   iii_bin: 'iii',
   merge_method: 'squash',
-  postgres_image: 'pgvector/pgvector:pg17',
   run_timeout_s: 900,
   data_dir: 'data/iii-cloud',
-  auto_fix: true,
+  auto_fix: false,
 } as const
 
 type Cfg = Record<string, JsonValue>
@@ -102,21 +101,6 @@ export function createConfigForm(host: Host) {
               )}
             />
             <SettingsField
-              id="iii-cloud-pg"
-              field="postgres_image"
-              label="Postgres image"
-              description="The local Postgres for a database resource."
-              error={errors?.get('/postgres_image')}
-              renderControl={(p) => (
-                <Input
-                  {...p}
-                  className="iii-cloud-mono"
-                  value={text('postgres_image')}
-                  onChange={(v) => set('postgres_image', v)}
-                />
-              )}
-            />
-            <SettingsField
               id="iii-cloud-timeout"
               field="run_timeout_s"
               label="Run timeout"
@@ -158,12 +142,12 @@ export function createConfigForm(host: Host) {
               id="iii-cloud-auto-fix"
               field="auto_fix"
               label="Hand problems to the agent"
-              description="A check you start hands your agent the problems that are its to fix."
+              description="A check you start hands your agent every problem that is its to fix. Off: you choose on the check, one problem or all."
               error={errors?.get('/auto_fix')}
               renderControl={(p) => (
                 <Select
                   {...p}
-                  value={cfg.auto_fix === false ? 'off' : 'on'}
+                  value={cfg.auto_fix === true ? 'on' : 'off'}
                   options={[
                     { value: 'on', label: 'On' },
                     { value: 'off', label: 'Off' },

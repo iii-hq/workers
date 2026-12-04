@@ -2,18 +2,19 @@ import type { Host } from '@iii-dev/console-ui'
 import { Button, ConfirmDialog } from '@iii-dev/console-ui'
 import { type ReactNode, useState } from 'react'
 import { clearRefusal, useLaunch } from './asked'
-import { canOpenChat, openChatFor } from './handoff'
+import { canOpenChat, chatOf, handOff, handoffTarget, openChatFor, reopenDraft } from './handoff'
 import { hubOf, useActions } from './hub'
-import { ACTIVE_AGENT } from './model'
+import { MarkIcon } from './marks'
+import { ACTIVE_AGENT, chatDidntStart, unsent } from './model'
 import { Dot, ErrorPanel, Notice } from './parts'
-import type { AgentRun } from './types'
+import type { AgentRun, Status } from './types'
 
 export type BarMark = 'alert' | 'warn' | 'live' | 'ok' | 'ring' | 'dashed'
 
-/** The mark of a bar or a row: a status dot, or a ring (solid: starting or on it now; dashed: next). */
+/** The mark of a bar or a row: a status dot, or a step's mark (a turning ring: starting or on it now; dashed: next). */
 export function StateMark({ mark }: { mark: BarMark }) {
   return mark === 'ring' || mark === 'dashed' ? (
-    <span className="iii-cloud-cs-ring" data-mark={mark} aria-hidden />
+    <MarkIcon mark={mark === 'ring' ? 'work' : 'wait'} size="sm" decorative />
   ) : (
     <Dot tone={mark} />
   )
@@ -99,8 +100,17 @@ export function AgentControls({
   /** The chat button's label; false when the screen already has a button for it. */
   chat?: string | false
 }) {
+  const id = chat ? chatOf(agent) : null
+  const launching = useLaunch()?.kind === 'launching'
+  // A draft this tab lost has no chat to open: the same button hands off again, into a new draft.
+  const lost = !!chat && !id && unsent(agent)
+  const status = lost ? hubOf(host).get().status : null
   const open =
-    chat && agent.session_id && canOpenChat(host) ? () => openChatFor(host, agent.session_id as string) : null
+    id && canOpenChat(host)
+      ? () => openChatFor(host, id)
+      : status && host.chat?.compose && !launching
+        ? () => void reopenDraft(host, status)
+        : null
   return (
     <span className="iii-cloud-agent-acts">
       {open ? (
@@ -125,41 +135,41 @@ export function LaunchNote({ check }: { check?: string | null }) {
     raw.check !== (check ?? undefined)
       ? null
       : raw
-  if (launch?.kind === 'sent') {
-    return (
-      <div className="iii-cloud-body">
-        <span className="iii-cloud-psmall">Sent to your agent's chat</span>
-      </div>
-    )
-  }
+  // "Sent" and "waiting" are the agent window's to say (and the screen reader's announcement): no note of their own.
+  // Only what leaves the person with something to do is a notice.
   if (launch?.kind === 'asks') {
     return (
       <div className="iii-cloud-body">
-        <span className="iii-cloud-psmall">Answer your agent's question in the chat first, then press this again.</span>
+        <Notice
+          variant="info"
+          headline="Your agent has a question"
+          detail="Answer it in the chat first, then press this again."
+        />
       </div>
     )
   }
   if (launch?.kind === 'told') {
     return (
       <div className="iii-cloud-body">
-        <span className="iii-cloud-psmall">Tell it in the chat.</span>
-      </div>
-    )
-  }
-  if (launch?.kind === 'waiting') {
-    return (
-      <div className="iii-cloud-body">
-        <span className="iii-cloud-psmall">Sent to your agent. Waiting for it to pick this up.</span>
+        <Notice
+          variant="info"
+          headline="Tell it in the chat"
+          detail="Your agent's chat is open, but nothing could be put into it."
+        />
       </div>
     )
   }
   if (launch?.kind === 'refused') {
     return (
       <div className="iii-cloud-body">
-        <ErrorPanel error={launch.error} />
-        <Button size="sm" variant="secondary" onClick={clearRefusal}>
-          Dismiss
-        </Button>
+        <ErrorPanel
+          error={launch.error}
+          action={
+            <Button size="sm" variant="ghost" onClick={clearRefusal}>
+              Dismiss
+            </Button>
+          }
+        />
       </div>
     )
   }
@@ -180,4 +190,44 @@ export function LaunchNote({ check }: { check?: string | null }) {
     )
   }
   return null
+}
+
+/**
+ * A hand-off whose chat never started, for every kind of hand-off (a deploy fix, an import, the check's): the agent got
+ * no message, so one notice says it and hands the same thing off again. A ready check needs none.
+ */
+export function ChatDidntStart({ host, status }: { host: Host; status: Status }) {
+  const launching = useLaunch()?.kind === 'launching'
+  if (!chatDidntStart(status)) return null
+  const { kind, deploy, more } = handoffTarget(status)
+  if (kind === 'ready' && status.check?.ready) return null
+  return (
+    <div className="iii-cloud-body">
+      <Notice
+        variant="warn"
+        headline="The chat didn't start"
+        detail="Your agent never got the message. Hand it off again."
+        action={
+          <Button
+            variant="secondary"
+            disabled={!host.chat?.compose || launching}
+            onClick={() =>
+              void handOff(
+                host,
+                status,
+                kind,
+                deploy,
+                undefined,
+                undefined,
+                // The whole way goes again as the person chose it.
+                more,
+              )
+            }
+          >
+            Hand off again
+          </Button>
+        }
+      />
+    </div>
+  )
 }

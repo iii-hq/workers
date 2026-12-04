@@ -43,6 +43,7 @@ import {
   useMediaQuery,
   WIDE_HEADER_QUERY,
 } from '@/hooks/use-media-query'
+import { useModelPickerSource } from '@/hooks/use-model-picker-source'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
@@ -139,6 +140,14 @@ import { expandFileMentions, parseFileMentions } from '@/lib/file-mentions'
 import { ChatFileNavigation, openChatFile } from '@/lib/file-navigation'
 import { createWorkspaceFileSearch } from '@/lib/file-search'
 import { formatStopReason } from '@/lib/format-stop-reason'
+import {
+  ALL_HARNESS_CAPABILITIES,
+  DEFAULT_HARNESS_ID,
+  harnessEntry,
+  harnessRunsLine,
+  refreshHarnessCatalog,
+  useHarnessCatalog,
+} from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   dismissLimit,
@@ -249,6 +258,8 @@ import {
 } from './ConversationDetailsDialog'
 import { isSessionSubmitBlockedByHydration } from './chat-submit-blocking'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
+import { HarnessMark } from './HarnessMark'
+import { HarnessPicker } from './HarnessPicker'
 import { LimitCard } from './LimitCard'
 import { MessageList } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
@@ -256,6 +267,7 @@ import { QuestionNotice } from './QuestionNotice'
 import type { OffscreenQuestions, QuestionJumps } from './question-jump'
 import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
+import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
 import {
   draftWithPulledBack,
   pullBackQueued,
@@ -413,8 +425,8 @@ interface ChatViewProps {
 export function ChatView({
   conversation,
   backend,
-  modelOptions,
-  catalogLoading,
+  modelOptions: contextModelOptions,
+  catalogLoading: contextCatalogLoading,
   density = 'route',
   panelTitle,
   onRequestClose,
@@ -513,6 +525,44 @@ export function ChatView({
   const [asideVisible, setAsideVisible] = useState(false)
   const realBackend = backend.id === 'real'
   const chatCaps = useChatCapabilities(realBackend)
+  // The harness that runs this conversation (chat harnesses M2): its chip,
+  // its mark and the controls it takes. A side chat runs on its parent's.
+  const harnessUi = chatCaps.harnesses && !side && conversationsCtx !== null
+  const harnessCatalog = useHarnessCatalog(harnessUi)
+  const harnessId = harnessUi
+    ? (conversation.harness ??
+      (conversation.draft ? harnessCatalog.default : DEFAULT_HARNESS_ID))
+    : DEFAULT_HARNESS_ID
+  const harness = harnessEntry(harnessCatalog, harnessId)
+  const harnessControls = harnessUi
+    ? harness.capabilities
+    : ALL_HARNESS_CAPABILITIES
+  // The model list is the harness's (D15): the chat context holds iii's;
+  // a conversation on another harness reads its own.
+  const ownModelList =
+    harnessUi && chatCaps.harnessModels && harnessId !== DEFAULT_HARNESS_ID
+  const ownModels = useModelPickerSource(backend.id, ownModelList, {
+    harness: harnessId,
+    viaHarness: true,
+  })
+  const modelOptions = ownModelList
+    ? ownModels.modelOptions
+    : contextModelOptions
+  const catalogLoading = ownModelList
+    ? ownModels.catalogLoading
+    : contextCatalogLoading
+  // Each answer's footer reads "<harness> · <model>" (D7, D13).
+  const replyHarness = useMemo<ReplyHarness | null>(
+    () => (harnessUi ? { name: harness.name, modelOptions } : null),
+    [harnessUi, harness.name, modelOptions],
+  )
+  const harnessSendRef = useRef<{ harness?: string; compact: boolean }>({
+    compact: true,
+  })
+  harnessSendRef.current = {
+    harness: harnessUi ? harnessId : undefined,
+    compact: harnessControls.compact,
+  }
   const chatProjects = useChatProjects(realBackend)
   const chatSettings = useChatSettings(realBackend)
   // The conversation's side chats as this tab's session list has them:
@@ -1615,27 +1665,36 @@ export function ChatView({
   // model/thinking writes and apply from the next turn on.
   const extComposerControls = useExtComposerControls()
   const setSessionMetadata = conversationsCtx?.setSessionMetadata
+  // The same test as `agentPicker` below: without the picker, `agent` controls sit in the Options list.
+  const hasAgentPicker = !!conversationsCtx && !side
   const composerControls = useMemo(() => {
     if (extComposerControls.length === 0 || !setSessionMetadata) return null
     const metadata = conversation.sessionMetadata ?? {}
     const setMetadata = (patch: Record<string, unknown>) =>
       setSessionMetadata(conversation.id, patch)
-    return composerControlNodes([...extComposerControls].sort(compareChips), {
-      sessionId: conversation.id,
-      isStreaming: streamingIndicator,
-      metadata,
-      setMetadata,
-      workingDir: conversationWorkingDir,
-      locked: streamingIndicator || harnessBlocked,
-    })
+    return composerControlNodes(
+      [...extComposerControls].sort(compareChips),
+      {
+        sessionId: conversation.id,
+        isStreaming: streamingIndicator,
+        metadata,
+        setMetadata,
+        workingDir: conversationWorkingDir,
+        locked: streamingIndicator || harnessBlocked,
+        agentProfile: conversation.agentProfile,
+      },
+      hasAgentPicker,
+    )
   }, [
     extComposerControls,
     setSessionMetadata,
     conversation.id,
     conversation.sessionMetadata,
+    conversation.agentProfile,
     conversationWorkingDir,
     streamingIndicator,
     harnessBlocked,
+    hasAgentPicker,
   ])
 
   const extComposerActions = useExtComposerActions()
@@ -2242,7 +2301,10 @@ export function ChatView({
       // `/compact` starts no turn (the harness runs it as a compaction), so
       // the row is flagged `command` and never marks the session working.
       // Text after the command is one-shot guidance for the summariser.
-      const compact = parseCompactCommand(trimmed)
+      // `/compact` is a command only on a harness that takes it (D10).
+      const compact = harnessSendRef.current.compact
+        ? parseCompactCommand(trimmed)
+        : null
       const isCompact = compact !== null
       const userMsg: UserMessage = {
         id: predictedUserEntryId(messageId),
@@ -2550,6 +2612,9 @@ export function ChatView({
               systemPrompt,
               skills,
               ...(agentId ? { agent: agentId } : {}),
+              ...(harnessSendRef.current.harness
+                ? { harness: harnessSendRef.current.harness }
+                : {}),
               workingDir: workingDirForSend,
               approvalGateAvailable: approvalEnabled,
               ...(sideLocked ? { sideChatLocked: true } : {}),
@@ -2612,6 +2677,9 @@ export function ChatView({
             systemPrompt,
             skills,
             ...(agentId ? { agent: agentId } : {}),
+            ...(harnessSendRef.current.harness
+              ? { harness: harnessSendRef.current.harness }
+              : {}),
             workingDir: workingDirForSend,
             approvalGateAvailable: approvalEnabled,
             ...(sideLocked ? { sideChatLocked: true } : {}),
@@ -3711,8 +3779,14 @@ export function ChatView({
             {
               id: 'show-context',
               title: 'Show context pane',
-              detail: 'Subagents, pull requests, links, files and images',
-              keywords: ['side panel', 'branch', 'changes', 'subagents'],
+              detail: 'Agents, pull requests, links, files and images',
+              keywords: [
+                'side panel',
+                'branch',
+                'changes',
+                'agents',
+                'subagents',
+              ],
               // ⌘⌥0 on a Mac, Ctrl+Alt+0 elsewhere (§1.3.6).
               shortcut: CONTEXT_PANE_SHORTCUT,
               firesWhileTyping: true,
@@ -3788,29 +3862,56 @@ export function ChatView({
     !streamingIndicator &&
     conversation.hydrated !== false &&
     !harnessBlocked &&
-    (!conversationsCtx || modelOptions.length > 0)
-  const agentPicker =
-    conversationsCtx && !side ? (
-      <AgentProfilePicker
-        key={conversation.id}
-        systemPrompt={effectiveSystemPrompt}
-        onSystemPromptChange={(next) =>
-          conversationsCtx.setSystemPrompt(conversation.id, next)
-        }
-        agentProfile={conversation.agentProfile}
-        onAgentProfileChange={(next, options) =>
-          conversationsCtx.setAgentProfile(conversation.id, next, options)
-        }
-        preselectDefaultAgent={conversation.draft === true && !harnessBlocked}
-        selectionLocked={
-          streamingIndicator ||
-          harnessBlocked ||
-          (!importedAwaitingSetup &&
-            (sessionHydrating ||
-              conversation.started === true ||
-              conversation.messages.length > 0))
+    (!conversationsCtx || modelOptions.length > 0 || !harnessControls.model)
+  // Fixed once the conversation has a message (D5), as the profile is.
+  const selectionLocked =
+    streamingIndicator ||
+    harnessBlocked ||
+    (!importedAwaitingSetup &&
+      (sessionHydrating ||
+        conversation.started === true ||
+        conversation.messages.length > 0))
+  const harnessPicker =
+    harnessUi && conversationsCtx ? (
+      <HarnessPicker
+        catalog={harnessCatalog}
+        value={harnessId}
+        locked={selectionLocked || conversation.draft !== true}
+        disabled={readOnly}
+        onOpen={() => void refreshHarnessCatalog()}
+        onChange={(next) =>
+          conversationsCtx.setHarness(
+            conversation.id,
+            next,
+            // iii starts where a new chat does; another harness's list is
+            // read once it is picked, and the person chooses from it.
+            next === DEFAULT_HARNESS_ID
+              ? conversationsCtx.newChatModel()
+              : null,
+          )
         }
       />
+    ) : undefined
+  // Profiles and kits hold only on iii (D2): a harness without them has no
+  // profile picker.
+  const agentPicker =
+    conversationsCtx && !side && harnessControls.profiles ? (
+      <>
+        <AgentProfilePicker
+          key={conversation.id}
+          systemPrompt={effectiveSystemPrompt}
+          onSystemPromptChange={(next) =>
+            conversationsCtx.setSystemPrompt(conversation.id, next)
+          }
+          agentProfile={conversation.agentProfile}
+          onAgentProfileChange={(next, options) =>
+            conversationsCtx.setAgentProfile(conversation.id, next, options)
+          }
+          preselectDefaultAgent={conversation.draft === true && !harnessBlocked}
+          selectionLocked={selectionLocked}
+        />
+        {composerControls?.agent}
+      </>
     ) : undefined
 
   const view = (
@@ -3946,6 +4047,18 @@ export function ChatView({
                   <ArrowLeft aria-hidden className="size-4 shrink-0" />
                 </button>
               </Hint>
+            ) : null}
+            {/* Who runs this chat (D7): the harness's mark before the title. */}
+            {harnessUi ? (
+              <span
+                role="img"
+                aria-label={`Harness: ${harness.name}`}
+                title={`${harness.name} runs this chat`}
+                data-chat-harness-mark={harness.id}
+                className="flex shrink-0 items-center text-ink-faint"
+              >
+                <HarnessMark harnessId={harness.id} name={harness.name} />
+              </span>
             ) : null}
             <h2
               className="min-w-0 truncate font-medium text-ink"
@@ -4121,62 +4234,66 @@ export function ChatView({
               <SideChatQuotesContext.Provider value={sideQuotesValue}>
                 <SideChatRepliesContext.Provider value={sideRepliesValue}>
                   <LockedAccountContext.Provider value={lockedAccount}>
-                    <MessageList
-                      messages={shownMessages}
-                      header={
-                        side && shownMessages.length === 0
-                          ? side.empty
-                          : undefined
-                      }
-                      agentName={conversation.agentProfile?.name}
-                      sessionId={conversation.id}
-                      spawnContext={{
-                        title: conversation.title,
-                        model: effectiveModel,
-                        appearance: conversation.subagentAppearance,
-                      }}
-                      transcriptHydrated={conversation.hydrated !== false}
-                      isThinking={isThinking || showWaitingOnAnswer}
-                      waitingOnPerson={showWaitingOnAnswer}
-                      turnVisualPhase={turnVisualState.phase}
-                      turnKey={turnVisualState.turnKey}
-                      thinkingDetail={
-                        showWaitingOnAnswer
-                          ? WAITING_ON_ANSWER_LABEL
-                          : conversation.status === 'working' &&
-                              conversation.statusReason
-                            ? conversation.statusReason
-                            : (phaseDetail ?? waitingFallback)
-                      }
-                      density={density}
-                      onResolveApproval={resolveApproval}
-                      onAlwaysAllow={handleAlwaysAllow}
-                      onResolveFilesystemAccess={handleFilesystemResolve}
-                      onManageFilesystemAccess={handleManageFilesystemAccess}
-                      onConfigureProvider={handleConfigureProvider}
-                      workingDir={conversation.workingDir ?? null}
-                      onWorkingDirChange={
-                        workingDirEnabled ? handleWorkingDirChange : undefined
-                      }
-                      defaultWorkingDir={defaultWorkingDir}
-                      worktreePicker={
-                        worktreeEnabled
-                          ? { enabled: true, onPick: handlePickWorktree }
-                          : undefined
-                      }
-                      observersById={observersById}
-                      awaitingQuestionIds={awaitingQuestionIds}
-                      onQuestionsOffscreen={handleQuestionsOffscreen}
-                      focusMessageId={quoteFocusId ?? focusMessageId}
-                      onFocusMessageHandled={() => {
-                        setQuoteFocusId(null)
-                        handleFocusMessageHandled()
-                      }}
-                      history={side ? undefined : conversation.history}
-                      onLoadOlder={side ? undefined : handleLoadOlder}
-                      onLoadActivityEntries={handleLoadActivityEntries}
-                      onShowObservers={asideEnabled ? showObservers : undefined}
-                    />
+                    <ReplyHarnessContext.Provider value={replyHarness}>
+                      <MessageList
+                        messages={shownMessages}
+                        header={
+                          side && shownMessages.length === 0
+                            ? side.empty
+                            : undefined
+                        }
+                        agentName={conversation.agentProfile?.name}
+                        sessionId={conversation.id}
+                        spawnContext={{
+                          title: conversation.title,
+                          model: effectiveModel,
+                          appearance: conversation.subagentAppearance,
+                        }}
+                        transcriptHydrated={conversation.hydrated !== false}
+                        isThinking={isThinking || showWaitingOnAnswer}
+                        waitingOnPerson={showWaitingOnAnswer}
+                        turnVisualPhase={turnVisualState.phase}
+                        turnKey={turnVisualState.turnKey}
+                        thinkingDetail={
+                          showWaitingOnAnswer
+                            ? WAITING_ON_ANSWER_LABEL
+                            : conversation.status === 'working' &&
+                                conversation.statusReason
+                              ? conversation.statusReason
+                              : (phaseDetail ?? waitingFallback)
+                        }
+                        density={density}
+                        onResolveApproval={resolveApproval}
+                        onAlwaysAllow={handleAlwaysAllow}
+                        onResolveFilesystemAccess={handleFilesystemResolve}
+                        onManageFilesystemAccess={handleManageFilesystemAccess}
+                        onConfigureProvider={handleConfigureProvider}
+                        workingDir={conversation.workingDir ?? null}
+                        onWorkingDirChange={
+                          workingDirEnabled ? handleWorkingDirChange : undefined
+                        }
+                        defaultWorkingDir={defaultWorkingDir}
+                        worktreePicker={
+                          worktreeEnabled
+                            ? { enabled: true, onPick: handlePickWorktree }
+                            : undefined
+                        }
+                        observersById={observersById}
+                        awaitingQuestionIds={awaitingQuestionIds}
+                        onQuestionsOffscreen={handleQuestionsOffscreen}
+                        focusMessageId={quoteFocusId ?? focusMessageId}
+                        onFocusMessageHandled={() => {
+                          setQuoteFocusId(null)
+                          handleFocusMessageHandled()
+                        }}
+                        history={side ? undefined : conversation.history}
+                        onLoadOlder={side ? undefined : handleLoadOlder}
+                        onLoadActivityEntries={handleLoadActivityEntries}
+                        onShowObservers={
+                          asideEnabled ? showObservers : undefined
+                        }
+                      />
+                    </ReplyHarnessContext.Provider>
                   </LockedAccountContext.Provider>
                 </SideChatRepliesContext.Provider>
               </SideChatQuotesContext.Provider>
@@ -4399,6 +4516,14 @@ export function ChatView({
                 syncedAttachments={conversation.draftAttachments}
                 composerActions={composerActions}
                 agentPicker={agentPicker}
+                harnessPicker={harnessPicker}
+                harnessControls={harnessControls}
+                modelProviders={
+                  ownModelList ? ownModels.presentProviders : undefined
+                }
+                harnessNote={
+                  harnessUi && welcome ? harnessRunsLine(harness) : undefined
+                }
                 showSuggestions={welcome}
                 composerControls={composerControls?.footer}
                 projectControls={composerControls?.project}

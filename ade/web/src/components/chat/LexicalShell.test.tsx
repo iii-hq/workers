@@ -85,8 +85,11 @@ async function renderComposer({
   place = () => $getRoot().selectEnd(),
   onHistoryNav,
   functionEntries,
+  slashCompact,
 }: {
   disabled?: boolean
+  /** Offer `/compact` in the `/` menu; the shell's default (yes) when absent. */
+  slashCompact?: boolean
   content?: () => void
   /** The `@` menu's catalog; none by default. */
   functionEntries?: FunctionEntry[]
@@ -106,6 +109,7 @@ async function renderComposer({
         onSubmit={onSubmit}
         onHistoryNav={onHistoryNav}
         functionEntries={functionEntries}
+        slashCompact={slashCompact}
         initialContent={(instance) => {
           editor = instance
           content()
@@ -513,6 +517,31 @@ describe('composer keyboard submission with a typeahead', () => {
 
     expect(onSubmit).not.toHaveBeenCalled()
     expect(markdown(editor)).toContain('shell::exec')
+  })
+
+  it('the / menu offers /compact, and Enter picks it', async () => {
+    const { editor, editable, onSubmit } = await renderComposer({
+      content: () => $paragraph('/comp'),
+    })
+    await settle()
+    expect(document.body.textContent).toContain('summarise this session')
+    await pressEnter(editable, {})
+    await settle()
+
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(markdown(editor)).toContain('/compact')
+  })
+
+  it('a chat whose harness cannot compact gets no /compact, and Enter sends (chat harnesses D10)', async () => {
+    const { editable, onSubmit } = await renderComposer({
+      slashCompact: false,
+      content: () => $paragraph('/comp'),
+    })
+    await settle()
+    expect(document.body.textContent).not.toContain('summarise this session')
+    await pressEnter(editable, {})
+
+    expect(onSubmit).toHaveBeenCalledTimes(1)
   })
 
   it('Enter sends an @ query that matches nothing', async () => {

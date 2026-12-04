@@ -98,6 +98,9 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
             "iii-cloud::values",
             "iii-cloud::watch",
             "iii-cloud::status",
+            // The agent's two powers check the hand-off themselves; `deploy` and `values::save` stay denied.
+            "iii-cloud::auto::deploy",
+            "iii-cloud::auto::fill",
         ] {
             assert!(
                 matches!(
@@ -552,6 +555,22 @@ fn page_written_rules_compile_allow_reads_and_hold_writes() {
             permissions.check("mcp::linear::save_issue", &json!({}), mode),
             Decision::NeedsApproval,
             "a write should wait for a person in {mode:?}"
+        );
+    }
+}
+
+/// A workflow run's budget ledger functions (MOT-6023) are the workflow
+/// worker's: agents may call neither.
+#[test]
+fn agents_cannot_call_the_run_budget_ledger_functions() {
+    let permissions = repository_permissions();
+    for id in ["harness::budget::get", "harness::budget::delete"] {
+        assert!(
+            matches!(
+                permissions.check(id, &json!({ "id": "wf:r1" }), PermissionMode::Manual),
+                Decision::Deny { .. }
+            ),
+            "{id} should be denied"
         );
     }
 }

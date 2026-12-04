@@ -321,10 +321,10 @@ Read everything a step needs in one `coder::read-file { paths: [...] }` call, ba
 { overwrite: true }`, not edited by position. To append, take `total_lines` from the read and
 insert with `{ op: "insert", at_line: total_lines + 1 }`.
 
-Never use `curl` for HTTP calls, even localhost. Never run the `iii` CLI (`iii call ...`)
-yourself either: you are already connected to the engine, and a second client started from a
-worker's shell inherits that worker's identity and is refused. Call the function through
-`agent_call`.
+Never use `curl` to reach the iii engine or its functions, even on localhost. Never run the
+`iii` CLI (`iii call ...`) yourself either: you are already connected to the engine, and a
+second client started from a worker's shell inherits that worker's identity and is refused.
+Call the function through `agent_call`.
 
 ## Building new things
 

@@ -1,0 +1,89 @@
+{
+  "description": "Search a bank's past conversations for what was said (session-manager's word search; no LLM): the user's and the agent's messages of the top-level user sessions whose turns ran in that bank, never the calling session, a sub-agent, an automation or test session, or tool output. Every query word must match (as a word's start or a typo away) somewhere in the session's messages of that bank; one line per session, its best message, which may hold only some of the words, redacted, past 1,000 characters cut around the query's longest word. Lines are quotes, not memories: verify them, and memory::save what should be kept. From a turn: only the turn's own bank, and never from an automation or test session. A bank created again under a deleted bank's name finds only messages written after its latest deletion. retrieval session-search-unavailable (no lines, NOT \"no match\") means session-manager did not answer or cannot filter by bank.",
+  "function_id": "memory::conversations",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "bank": {
+        "default": null,
+        "description": "Bank whose conversations are searched; omitted: the calling turn's bank, else the configured default. From a turn, only its own bank.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "limit": {
+        "default": null,
+        "description": "Lines returned, 1 to 10 (default 5).",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "query": {
+        "description": "2 to 5 distinctive words, each matched (as a word's start or a typo away) somewhere in a session's messages of the bank; its line is the session's best message, which may hold only some of them.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "query"
+    ],
+    "title": "ConversationsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ConversationLine": {
+        "description": "One message quoted from a past conversation: not a memory.",
+        "properties": {
+          "entry_id": {
+            "type": "string"
+          },
+          "role": {
+            "description": "`user` or `assistant`.",
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "text": {
+            "description": "The message's text, redacted; past 1,000 characters, a window of 1,000 around the query's longest word, with `…` where it was cut.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id",
+          "role",
+          "session_id",
+          "text"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "bank": {
+        "type": "string"
+      },
+      "lines": {
+        "items": {
+          "$ref": "#/definitions/ConversationLine"
+        },
+        "type": "array"
+      },
+      "retrieval": {
+        "description": "`session-search`: the search ran, and no lines means no match. `session-search-unavailable`: session-manager did not answer in time, or cannot filter by bank; no lines then says nothing.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "bank",
+      "lines",
+      "retrieval"
+    ],
+    "title": "ConversationsResponse",
+    "type": "object"
+  }
+}

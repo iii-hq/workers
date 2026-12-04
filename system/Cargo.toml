@@ -1,0 +1,61 @@
+[workspace]
+
+[package]
+name = "iii-system"
+version = "0.1.2"
+edition = "2024"
+description = "Machine monitor worker for iii - CPU, memory, temperature, GPU, disk and network of the engine's machine, now and over 24 hours, sampled every second only while observed"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+publish = false
+
+[lib]
+name = "iii_system"
+path = "src/lib.rs"
+
+[[bin]]
+name = "system"
+path = "src/main.rs"
+
+[dependencies]
+iii-sdk = "=0.27.0"
+# The native app for the iii app (src/native_ui.rs): descriptor, bundle, hot reload.
+iii-native-ui = { path = "../crates/native-ui" }
+# One current-thread runtime: the sampler, the streams and main. The SDK
+# runs its connection, handlers and hooks on a thread of its own. `net` and
+# `io-util` (Docker's socket) are in the SDK's graph already.
+tokio = { version = "1", features = ["rt", "macros", "sync", "signal", "time", "net", "io-util"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+# Must stay on the same schemars major as iii-sdk so the derived
+# `JsonSchema` impls satisfy `RegisterFunction::new`.
+schemars = "0.8"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "ansi"] }
+clap = { version = "4", features = ["derive", "env"] }
+libc = "0.2"
+
+# NVML (NVIDIA) is loaded with dlopen, only when libnvidia-ml.so.1 is there.
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.8"
+
+# Already in every worker's graph through iii-sdk (iii-helpers); on macOS it
+# reads the CPU, memory and sensors. Linux reads /proc and /sys.
+[target.'cfg(target_os = "macos")'.dependencies]
+sysinfo = { version = "0.38", default-features = false, features = ["system", "component"] }
+
+[dev-dependencies]
+serial_test = "3"
+tempfile = "3"
+
+# Release binary size (as memory/Cargo.toml): fat LTO and one codegen unit
+# let the optimizer drop and merge code across crates, opt-level "s" sizes
+# it, strip drops the symbol table. The sampler is not hot enough for "s"
+# to cost anything measurable.
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true

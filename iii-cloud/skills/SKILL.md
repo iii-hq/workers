@@ -47,13 +47,15 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
 - iii cloud's GitHub App is read-only. Pull requests use the person's own `gh` login.
 - Only the person deploys, approves a deployment, merges the pull request,
   rolls back, cancels, retries, or writes variables, secrets or environment settings. They do it
-  on the page. Your job ends when `check {run: true}` passes on the commit:
+  on the page. The one exception is an automatic hand-off whose brief says `auto.may_deploy`:
+  deploy it with `iii-cloud::auto::deploy`, never with `iii-cloud::deploy`. Otherwise your job ends when `check {run: true}` passes on the commit:
   tell the person to review and deploy on the page (the "Merge and deploy…"
   button for production, "Deploy <commit> to <env>" for any other environment,
   or "Confirm deploy" for a deployment that waits). Never call
   `iii-cloud::deploy`, never run `gh pr merge`, never approve, never write
   variables or settings, not even with raw HTTP or `gh`, even when asked.
 - Work in the worktree `iii-cloud::project::use` made, not in the person's checkout.
+  Before an import there is none: see step 2 of `iii-cloud/onboarding`.
 - Push only your fix branch (`worktree.branch` of the brief), with
   `git push --force-with-lease -u origin HEAD` from the worktree. Never push a
   branch an environment deploys from: the person's deploy pushes it.
@@ -78,7 +80,9 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
 - `iii-cloud::handoff::brief` — `{handoff_id}`: what you need for a hand-off (below).
 - `iii-cloud::handoff::progress` — `{handoff_id, working_on, note?}`: tell the page which problems you are working on.
 - `iii-cloud::handoff::worktree` — `{handoff_id}`: your own worktree `{path, branch, base, created, merged_from, conflict}`. `conflict` says what to merge first.
-- The page's, denied to you: `iii-cloud::secret::provide`, `iii-cloud::handoff`, `iii-cloud::handoff::stop`, `iii-cloud::project::create`, `iii-cloud::project::create_environment`, `iii-cloud::on-change`, `iii-cloud::on-config-change`, `iii-cloud::ui-content`, `iii-cloud::deploy`, `iii-cloud::promote`, `iii-cloud::api::write`, `iii-cloud::values::save`, `iii-cloud::values::skip`, `iii-cloud::problem::skip`, `iii-cloud::config::import`, `iii-cloud::override::choose`, `iii-cloud::logs::follow`, `iii-cloud::logs::unfollow`, `iii-cloud::stream::follow`, `iii-cloud::stream::unfollow`, `iii-cloud::alerts::dismiss`, `iii-cloud::on-log`, `iii-cloud::on-stream`, `iii-cloud::disconnect`, `iii-cloud::check::cancel`. A call the policy denies (an id in this list) is not retried or worked around: say which button on the page does it, then go on with what is yours. `harness::observe` on `iii-cloud::on-change` is allowed; calling it is not.
+- `iii-cloud::auto::deploy` — `{handoff_id}`: only in an automatic hand-off whose brief says `auto.may_deploy` (an environment that is not production), after `check {run: true}` passes: deploys the hand-off's newest ready check. Answers like a deploy; follow it with `iii-cloud::watch`. Refuses with `NOT_AUTOMATIC`, `HANDOFF_ENDED`, `PRODUCTION_IS_THE_PERSONS`, `CLOUD_UNREADABLE`, `NOW_PRODUCTION` or `NOT_READY`.
+- `iii-cloud::auto::fill` — `{handoff_id, items: [{name, how: "generate" | "placeholder"}]}`: only when the brief says `auto.may_fill` (test mode). The worker makes the value and writes it as a secret; you never supply or receive one, the answer is names only. Refuses the whole call for a name the compose file does not read, a database URL, a name iii cloud binds, or one already set. `NOT_FILLED`: it stopped part way (the environment became production, a name became set, a write failed); the message names what was written and the cause.
+- The page's, denied to you: `iii-cloud::secret::provide`, `iii-cloud::handoff`, `iii-cloud::handoff::stop`, `iii-cloud::agent::send`, `iii-cloud::agent::answer`, `iii-cloud::project::create`, `iii-cloud::project::create_environment`, `iii-cloud::on-change`, `iii-cloud::on-config-change`, `iii-cloud::ui-content`, `iii-cloud::deploy`, `iii-cloud::promote`, `iii-cloud::api::write`, `iii-cloud::values::save`, `iii-cloud::values::skip`, `iii-cloud::problem::skip`, `iii-cloud::config::import`, `iii-cloud::override::choose`, `iii-cloud::logs::follow`, `iii-cloud::logs::unfollow`, `iii-cloud::stream::follow`, `iii-cloud::stream::unfollow`, `iii-cloud::alerts::dismiss`, `iii-cloud::on-log`, `iii-cloud::on-stream`, `iii-cloud::disconnect`, `iii-cloud::check::cancel`, `iii-cloud::project::forget`. A call the policy denies (an id in this list) is not retried or worked around: say which button on the page does it, then go on with what is yours. `harness::observe` on `iii-cloud::on-change` is allowed; calling it is not.
 
 ## Reading what runs
 
@@ -216,21 +220,31 @@ The page posts a chat message with the marker line `iii-cloud hand-off <id8>`
 and `Details: iii-cloud::handoff::brief · skill iii://iii-cloud`. Your first
 call is `iii-cloud::handoff::brief {handoff_id}`, never `status`.
 
-The brief holds `kind` (`ready`, `deploy_fix`, `import` or `pull_request`),
+The brief holds `kind` (`ready`, `deploy_fix`, `import`, `pull_request` or `auto`), `auto {mode, may_deploy, may_fill}` (only for `auto`),
 `worktree {path, branch}`, `base {branch, sha}` (the environment's branch when
 the worktree was made; earlier tries are not your work), `manifest`,
 `other_compose_files`, `pushes_directly`, `checkout_path`, `agent_problems`
 (yours) and `person_problems` (the person's; each with `id`, `code`, `owner`,
 `severity`, `title`, `detail`, `file`, `line`, `fix`),
 `run_failure {stage, code, message, log_tail}` (null unless your latest run
-failed), `deploy` (the failed deployment's stage, code, hint and log tail) and
+failed), `problem_ids` (see below), `deploy` (the failed deployment's stage, code, hint and log tail) and
 `next_step`.
+
+Kind `auto`: the whole way from an imported environment's check, with the same fix loop as `ready`; the person chose `auto.mode` on the page. `iii-cloud::auto::deploy` does what the page's assisted deploy does, including pointing the environment at its own branch and the checked compose file. Deploying and filling are only what `auto` allows (above); production is always the person's. A mock commit stays on the test environment's branch and is named in the final report; never put it in a pull request to a production branch.
 
 Kind `import`: the person imports the project on the page. Wait for the project to show in `project::resolve`: observe `iii-cloud::on-change` with `input.kind` `project`, always with an expiry (`expires_in_ms`, 600000). When it fires or expires, call `project::resolve` again. Never import it yourself.
 
 A message that starts `iii-cloud hand-off <id8> · continue` comes from the
 page, not from the person: your turn ended with agent-owned problems left.
 Answer it by fixing, not by summarizing.
+
+When `problem_ids` in the brief is not empty, the person chose those items
+only (`local_run` is the failed local run). `agent_problems` and
+`person_problems` hold just them: fix only these and leave every other problem
+as it is, even one you see in a check; the person decides those. The person may
+add items in the same chat with a `· continue` message naming them: those join
+your list. Your part is done when these items are fixed. When `problem_ids` is
+empty, the brief is for all of them.
 
 ## Several compose files
 
@@ -290,7 +304,7 @@ While you work a fix loop, a turn ends in one of these ways. A plain answer to a
 - `RUN_CANCELLED`: ONE `harness::ask` "Run it again?". Start no other run until they say yes.
 - Only values are missing: one sentence that the page waits for values on its values row. Never list them.
 
-Never end with a plain text that says what is left. With agent-owned problems left, keep working. For every problem, do what its row's Fix column in `iii-cloud/plan-codes` says. A `person` row is explained and asked about in the card unless its Fix says otherwise. Bring every warning that is not a value to the person once, in that card.
+Never end with a plain text that says what is left. With agent-owned problems left, keep working. For every problem, do what its row's Fix column in `iii-cloud/plan-codes` says. A `person` row is explained and asked about in the card unless its Fix says otherwise. Bring every warning that is not a value to the person once, in that card (`LOCK_MISSING` excepted: it is not asked about).
 
 ### Names and shapes agents get wrong
 

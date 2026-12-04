@@ -441,6 +441,7 @@ impl Stack {
                 idempotency_key: Some(key.into()),
                 session: None,
                 options: None,
+                harness: None,
             },
         )
         .await

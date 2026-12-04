@@ -190,6 +190,32 @@ Several MCP servers can share one http worker. Each needs:
 - its own `api_path`, and its own rbac-proxy and token to give each
   different rules.
 
+### Serve clients on other machines
+
+The http worker of a hosted app listens on every address, and `mcp-server`
+refuses that unless `III_MCP_DANGEROUSLY_ALLOW_PUBLIC_HTTP=true`. Before you
+set it, decide who may call the endpoint: name your auth function in
+`middleware_function_ids` of mcp-server's `config.yaml` (in its working
+directory), and the http worker runs it before every request to `api_path`,
+and to no other route:
+
+```yaml
+api_path: "/mcp"
+middleware_function_ids: [app::mcp-auth]
+```
+
+`app::mcp-auth` is a function of your app. It gets the request's
+`request.headers` and answers `{"action": "continue"}` for a key it issued,
+or `{"action": "respond", "response": {"status_code": 401}}`. Any other
+answer lets the request in, so return one of the two. A call that fails or
+times out is refused (500, 504). Your app issues and revokes those keys;
+rbac-proxy still decides what every client let in may call. A revoked key
+does not close a session stream (`GET`) that is already open.
+
+`mcp-server` stops at boot when `config.yaml` does not parse (a missing file
+is the defaults), and its warning at boot names the functions that check
+callers, or says that none does.
+
 ### Local development without RBAC
 
 On a machine you alone use, you can skip steps 2 to 4:
@@ -271,8 +297,8 @@ first that reads the bind; after that, the next reload checks again.
 | `iii_observations_poll` | Read and remove buffered observations of poll observers, oldest first, for one `observer_id` or all of them; `max` (default 50). Returns `{ observations, remaining, dropped }`. Needs a session. |
 | `iii_observers` | The session's observers with `delivery`, `state`, `buffered`, `received`, `dropped` (and `target_function_id`). Needs a session. |
 | `iii_unobserve` | Remove one observer, discarding its unread observations. Needs a session. |
-| `iii_status` | Server version, session id, the session's `active_profile` (`default-mcp` until another is activated), and `access_control`: `rbac-proxy` with its `policy` (the exposed globs), or `disabled` with a warning. |
-| `iii_get_agent` | Loads an agent profile from `directory::agents::get`: the `default-mcp` profile without an `id`. With `activate: true` the profile becomes the session's active profile. |
+| `iii_status` | Server version, session id, the session's `active_profile` (`default` until another is activated), and `access_control`: `rbac-proxy` with its `policy` (the exposed globs), or `disabled` with a warning. |
+| `iii_get_agent` | Loads an agent profile from `directory::agents::get`: the `default` profile without an `id`. With `activate: true` the profile becomes the session's active profile. |
 
 Listing profiles and reading skills need no tool of their own: call
 `directory::agents::list`, `directory::skills::list` (`search`, `prefix`) and
@@ -286,16 +312,19 @@ this server's session.
 The `initialize` instructions tell the agent, in this order, to:
 
 1. load the default profile with `iii_get_agent { activate: true }` (no id; it reads
-   `directory::agents::get {"id": "default-mcp"}` from iii-directory) and
-   follow it. `default-mcp` is iii-directory's `default` identity rewritten
-   for MCP clients: `iii_call` and the observe tools instead of `agent_call`
-   and `harness::*`;
-2. discover the system with `iii_call`: `directory::search_functions` for
+   `directory::agents::get {"id": "default"}` from iii-directory) and
+   follow it, reading its harness tools as the MCP ones (`agent_call` as
+   `iii_call`, `harness::observe` as `iii_observe`, …) and ignoring its ban
+   on the `iii` CLI;
+2. call functions with `iii_call` or, from a shell, `iii call`: whichever is
+   available, then whichever fits. The CLI bypasses rbac-proxy, so a
+   `FORBIDDEN` call is never retried through it;
+3. discover the system with `iii_call`: `directory::search_functions` for
    candidate ids by capability, `engine::functions::list`,
    `engine::workers::list`, and `engine::functions::info` for a contract
    before the first call; `directory::skills::index` for the relevant
    skills (guidance documents, not one per worker), sparingly;
-3. use higher-order functions, which call other functions for it: `fp::pipe`
+4. use higher-order functions, which call other functions for it: `fp::pipe`
    chains calls worker-side (large values never pass through the agent) and
    `fp::batch` runs independent calls at once.
 
@@ -393,11 +422,12 @@ prompts.
 
 ## Configuration
 
-`config.yaml` (optional; a missing or malformed file falls back to the
-defaults with a warning):
+`config.yaml` (optional: a missing file is the defaults; a file that does not
+parse stops the worker):
 
 ```yaml
 api_path: "/mcp"
+middleware_function_ids: []
 allowed_origins: []
 session_idle_ttl_secs: 1800
 max_sessions: 16

@@ -1,5 +1,5 @@
 {
-  "description": "Stream a Claude Code (subscription) chat completion: resolve credentials, call the upstream Messages API, and relay AssistantMessageEvent frames to writer_ref.",
+  "description": "Stream a Claude (subscription) chat completion: resolve credentials, call the upstream Messages API, and relay AssistantMessageEvent frames to writer_ref.",
   "function_id": "provider::claude-code::stream",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

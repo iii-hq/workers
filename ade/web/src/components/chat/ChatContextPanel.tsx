@@ -44,6 +44,7 @@ import {
   useMemo,
   useState,
 } from 'react'
+import { observerDisplayName } from '@/components/observer-activity/model'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import {
@@ -1400,7 +1401,7 @@ export function ChatContextPanel({
       subagentTotal > 0 ? (
         <Section
           id="subagents"
-          label="Subagents"
+          label="Agents"
           count={subagentTotal}
           extra={
             activeCount > 0 ? (
@@ -1526,8 +1527,7 @@ export function ChatContextPanel({
           }
         >
           {observerRows.shown.map((observer) => {
-            const label =
-              observer.label ?? observer.action ?? observer.functionId
+            const label = observerDisplayName(observer)
             const ended = observerListing.ended.has(observer.id)
             const removable = observerListing.live.has(observer.id)
             const events =
@@ -1734,7 +1734,7 @@ export function ChatContextPanel({
             compact
             icon={Layers}
             title="Nothing gathered yet"
-            description="Links, files, images, subagents and pull requests from this conversation show up here."
+            description="Links, files, images, agents and pull requests from this conversation show up here."
           />
         ) : null}
         {landBlocked && workingDir ? (

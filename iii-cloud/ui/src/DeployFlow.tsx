@@ -16,11 +16,12 @@ import {
 } from '@iii-dev/console-ui'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Check, ChevronDown, ChevronUp, Circle, CircleCheck, CircleDot, Copy, TriangleAlert, X } from 'lucide-react'
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from 'react'
+import { AgentBar } from './AgentRow'
+import { inlineFailureBar } from './agentView'
 import { type Cloud, cloudWrite, useCloud } from './api'
 import { clock, useLaunch } from './asked'
 import {
-  ActionBar,
   ActionError,
   CheckStage,
   checkPayload,
@@ -34,14 +35,18 @@ import {
 import { useMembers } from './EnvDeploys'
 import { useDeployments } from './EnvOverview'
 import { FailureCard } from './FailureCard'
-import { ENDED, type LogLine, useDeploymentEvents } from './follow'
+import { ENDED, type LogLine, useDeploymentEvents, useMachinesStream } from './follow'
 import { handOff } from './handoff'
 import { hubOf, useActions, useCheckError, useLocked } from './hub'
+import { OpenInIde } from './ide'
 import { logsQuery, plain } from './loglines'
 import { Deleted } from './Manage'
+import { NextButton, OnItButton, useNext } from './miniState'
 import {
+  agentOn,
   ago,
   appFile,
+  bestFile,
   COMPOSE_ISSUE,
   composeFile,
   deployableCheck,
@@ -50,13 +55,16 @@ import {
   deployWord,
   envPageUrl,
   failureWords,
+  fixingThis,
   isFailedDeploy,
   lapse,
   lastWentLive,
   listMayHideServing,
+  looksLikeTest,
   minutesLabel,
   needsAction,
   planCodeWords,
+  planHeld,
   plural,
   RESOURCE_KIND,
   STAGE_GROUPS,
@@ -72,13 +80,16 @@ import {
   type WentLive,
 } from './model'
 import {
+  ActionBar,
   Fresh,
+  InShell,
   LinkButton,
   Mono,
   NewTabHint,
   Notice,
   PageAction,
   PathBar,
+  PlaceTitle,
   SectionCard,
   Spinner,
   StaleNotice,
@@ -131,6 +142,7 @@ function Choice({ line, children }: { line: string; children: ReactNode }) {
 
 /** Deploying from this page: one header, then the body the state asks for. */
 export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteAt<'deploy'>>) {
+  const inShell = useContext(InShell)
   const act = useActions(host)
   const env = route.env
   const state = envState(status, env)
@@ -162,6 +174,8 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
     (state === 'selected' ? status.problems?.find((p) => p.code === 'ENVIRONMENT_DELETED') : undefined)
 
   let body: ReactNode
+  // The check is a place of its own (board Ov9): its head is its title, full width.
+  let checkPlace = false
   if (gone) {
     body = <Deleted host={host} status={status} problem={gone} />
   } else if (state === 'unknown') {
@@ -217,6 +231,7 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
       />
     )
   } else {
+    checkPlace = true
     body = (
       <CheckStage
         host={host}
@@ -246,17 +261,21 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
 
   return (
     <PageMain className="iii-cloud-main">
-      <PathBar
-        path={pathOf(route, status, narrow)}
-        host={host}
-        status={status}
-        route={route}
-        go={go}
-        narrow={narrow}
-        rule
-        end={<Fresh host={host} status={status} narrow={narrow} />}
-      />
-      <div className="iii-cloud-body iii-cloud-scroll">
+      {inShell && checkPlace ? null : (
+        <PathBar
+          path={pathOf(route, status, narrow)}
+          host={host}
+          status={status}
+          route={route}
+          go={go}
+          narrow={narrow}
+          rule
+          end={inShell ? undefined : <Fresh host={host} status={status} narrow={narrow} />}
+        />
+      )}
+      <div
+        className={`iii-cloud-body iii-cloud-scroll${checkPlace || (asked && planHeld(asked)) ? ' iii-cloud-place iii-cloud-checkplace' : ''}`}
+      >
         <div className="iii-cloud-depcol">
           {/* One polite live region that stays mounted: the deployment's Live and Failed are announced here. */}
           <div className="iii-cloud-sr" role="status" aria-live="polite">
@@ -352,8 +371,14 @@ function ChangePanel({
   const p = status.project
   const env = p?.environment
   if (!p || !env) return null
-  const files = status.compose_files ?? []
+  const files = [...(status.compose_files ?? [])].sort(
+    (a, b) => Number(looksLikeTest(a.path)) - Number(looksLikeTest(b.path)),
+  )
   const current = composeFile(env.manifest)
+  // A test file is never the way forward while a real one exists: say so, and point at the one to take.
+  const better = looksLikeTest(current)
+    ? bestFile(files.filter((f) => f.choosable && !looksLikeTest(f.path)))
+    : undefined
   const changed = uncommittedCount(p.checkout.changed_files)
   const secrets = secretsNote(p.checkout.changed_files)
   const sources = env.production ? null : sourcesOf(p, env.name)
@@ -361,27 +386,29 @@ function ChangePanel({
   const serving = servingNamed(status, envId, feed.data?.deployments)
 
   const start = async () => {
+    // A local run going for this environment would refuse the copy's move (`RUN_BUSY`): it stops first. The worker finds
+    // the run itself.
+    const going = status.check?.environment_id === envId && status.check.run?.status === 'running'
+    if (going) {
+      const cancelled = await act.call('cancel', 'iii-cloud::check::cancel', {})
+      if (cancelled === null) return
+    }
     // The agent works in the copy this replaces: it stops first, and its commits stay where they are. A step that
     // fails ends it there, with its error on screen: nothing replaces a copy the agent still works in.
     if (status.agent && ['starting', 'working', 'waiting_for_you', 'waiting', 'stalled'].includes(status.agent.state)) {
       const stopped = await act.call('stop', 'iii-cloud::handoff::stop', { id: status.agent.handoff_id })
       if (stopped === null) return
     }
-    const used = await act.call(
-      'use',
-      'iii-cloud::project::use',
-      {
-        path: p.path,
-        environment_id: envId,
-        mode: p.workspace?.mode ?? 'worktree',
-        // Production goes through a pull request: its check starts from the environment, never the checkout.
-        from: env.production ? 'environment' : 'checkout',
-        ...(chosen?.ref ? { source: chosen.ref.name } : {}),
-      },
-      { changesSource: true },
-    )
+    const used = await act.call('use', 'iii-cloud::project::use', {
+      path: p.path,
+      environment_id: envId,
+      mode: p.workspace?.mode ?? 'worktree',
+      // Production goes through a pull request: its check starts from the environment, never the checkout.
+      from: env.production ? 'environment' : 'checkout',
+      ...(chosen?.ref ? { source: chosen.ref.name } : {}),
+    })
     if (used === null) return
-    // The old check stays stale until another one exists, and a retry after a refusal checks the file picked here.
+    // The worker marks the old check stale (`check_stale`); a retry after a refusal checks the file picked here.
     hubOf(host).setPickedManifest(envId, pick)
     onClose()
     void act.call('check', 'iii-cloud::check', checkPayload(status, pick))
@@ -410,7 +437,7 @@ function ChangePanel({
               Code
             </span>
             <fieldset className="iii-cloud-cs-fieldset">
-              <legend className="iii-cloud-cs-sr">Code</legend>
+              <legend className="iii-cloud-sr">Code</legend>
               {sources && chosen ? (
                 <List role="radiogroup" aria-label="Code" className="iii-cloud-cs-choices">
                   {sources.map((o) => (
@@ -444,6 +471,16 @@ function ChangePanel({
                   ]
                     .filter(Boolean)
                     .join(' ')}
+                  {changed ? (
+                    <>
+                      {' '}
+                      <OpenInIde
+                        host={host}
+                        context={{ type: 'source-control', cwd: p.path }}
+                        what="the uncommitted changes"
+                      />
+                    </>
+                  ) : null}
                 </p>
               ) : null}
             </fieldset>
@@ -453,13 +490,21 @@ function ChangePanel({
               Compose file
             </span>
             <fieldset className="iii-cloud-cs-fieldset">
-              <legend className="iii-cloud-cs-sr">Compose file</legend>
+              <legend className="iii-cloud-sr">Compose file</legend>
+              {better ? (
+                <p className="iii-cloud-cs-sub">
+                  {env.name} runs a file that looks like a test file. To change that, pick <Mono>{better.path}</Mono>{' '}
+                  and press Check this instead.
+                </p>
+              ) : null}
               <List role="radiogroup" aria-label="Compose files in this folder" className="iii-cloud-cs-choices">
                 {(files.length ? files : [{ path: current, choosable: true, workers: null, issue: null }]).map((f) => {
                   const on = f.path === pick
                   const note = [
                     f.workers != null ? plural(f.workers, 'worker') : null,
                     f.path === current ? `what ${env.name} runs now` : `${env.name} switches to it with this deploy`,
+                    looksLikeTest(f.path) ? 'Looks like a test file' : null,
+                    f.path === better?.path ? 'Recommended' : null,
                     f.choosable ? null : (COMPOSE_ISSUE[f.issue ?? ''] ?? f.issue),
                   ]
                     .filter(Boolean)
@@ -607,7 +652,7 @@ function Watching({
   const trusted = !!health && !!workersStage && workersStage.state !== 'next'
   const groups = (machines.data?.groups ?? []).map((g) => {
     const workers = g.workers.map((name) => {
-      const w = trusted ? health?.workers.find((x) => x.group === g.name && x.worker === name) : undefined
+      const w = trusted ? health?.workers?.find((x) => x.group === g.name && x.worker === name) : undefined
       const restarts =
         w && !w.ready && workersStage?.state === 'run' && (w.crashloop || (w.restarts ?? 0) > 0)
           ? (w.restarts ?? 0)
@@ -1017,6 +1062,7 @@ function Follow({
   askCancel?: boolean
 }) {
   const launching = useLaunch()?.kind === 'launching'
+  const next = useNext()
   const [confirming, setConfirming] = useState(false)
   const [cancelOpen, setCancelOpen] = useState(!!askCancel)
   // Closing the dialog an agent's card opened drops the proposal from the route.
@@ -1048,11 +1094,14 @@ function Follow({
   const logs = { lines: events.lines }
   const health = useCloud<Health>(host, status, envId, watching ? '/health' : null)
   const { refetch: readHealth } = health
+  // The last events land before iii cloud's health lists the new workers ready: a machines snapshot reads it again,
+  // as the overview's watch does, so a deploy that went live never shows "0 of 7 up".
+  const stream = useMachinesStream(host, envId, watching)
   useEffect(() => {
-    if (!events.marks) return
+    if (!events.marks && !stream.snapshots) return
     const t = setTimeout(readHealth, 300)
     return () => clearTimeout(t)
-  }, [events.marks, readHealth])
+  }, [events.marks, stream.snapshots, readHealth])
   const machines = useCloud<Machines>(host, status, envId, watching ? '/machines' : null)
   const env = status.project?.environment
   const address = env?.url ?? null
@@ -1079,7 +1128,9 @@ function Follow({
   // A deployable check is enough, as for Deploy: the local run only informs.
   const confirmable = !!c && deployableCheck(c) && ours
   // Held, and its plan has blocking problems (an error of the validation stage): it can never be confirmed.
-  const blocked = held && d.error?.stage === 'validation'
+  const blocked = planHeld(d)
+  // The agent fixing this deployment is in the window; a bar stays only for what the window does not show.
+  const bar = blocked && fixingThis(status, d) ? inlineFailureBar(host, status, now) : null
   const title = blocked
     ? `Deployment #${d.number} can't start as it is`
     : elsewhere
@@ -1151,7 +1202,18 @@ function Follow({
 
   return (
     <div className="iii-cloud-cs" data-narrow={narrow ? '' : undefined}>
-      {watching ? null : (
+      {watching ? null : blocked ? (
+        <PlaceTitle
+          className="iii-cloud-placetitle"
+          title={title}
+          line={
+            <>
+              <span>{sub}</span>
+              <StatePill state={deployState(d, servingId(status, envId, feed.data?.deployments))} />
+            </>
+          }
+        />
+      ) : (
         <ScreenHead
           title={title}
           chip={<StatePill state={deployState(d, servingId(status, envId, feed.data?.deployments))} />}
@@ -1183,40 +1245,46 @@ function Follow({
         />
       ) : null}
       {blocked ? (
-        <Notice
-          className="iii-cloud-cs-stop"
-          variant="warn"
-          headline={`iii cloud's plan for ${sha} has blocking problems`}
-          detail={`${
-            planCodeWords(status, d.error?.hint ?? null).length
-              ? `${planCodeWords(status, d.error?.hint ?? null).join('; ')}.`
-              : (d.error?.hint ?? '')
-          } A deployment like this is never started: it waits until you cancel it or a fixed commit replaces it.`}
-          action={
-            <div className="iii-cloud-cs-decide">
-              <Choice
-                line={`Your agent checks ${sha} for ${env.name} in a clean copy, fixes what is its to fix and tells you what is yours.`}
-              >
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={launching || !host.chat?.compose}
-                  onClick={async () => {
-                    if (await handOff(host, status, 'deploy_fix', d)) go({ at: 'deploy', env: envId })
-                  }}
-                >
-                  {sendLabel(status, 'deploy_fix', 'Fix with your agent')}
-                </Button>
-              </Choice>
-              <Choice line="Lists every problem with its file and line. Nothing is deployed.">
+        <>
+          {bar ? <AgentBar {...bar} /> : null}
+          <Notice
+            className="iii-cloud-cs-stop"
+            variant="warn"
+            headline={`iii cloud's plan blocks ${sha}`}
+            detail={`${
+              planCodeWords(status, d.error?.hint ?? null).length
+                ? `${planCodeWords(status, d.error?.hint ?? null).join('; ')}.`
+                : "It has blocking problems. What iii cloud said is under the plan's problems in iii cloud."
+            } A deployment like this is never started: it waits until you cancel it or a fixed commit replaces it.`}
+            action={
+              <span className="iii-cloud-cs-acts">
+                {bar ? null : agentOn(status) ? (
+                  <OnItButton />
+                ) : next ? (
+                  <NextButton next={next} />
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={launching || !host.chat?.compose}
+                    onClick={async () => {
+                      if (await handOff(host, status, 'deploy_fix', d)) go({ at: 'deploy', env: envId })
+                    }}
+                  >
+                    {sendLabel(status, 'deploy_fix', 'Fix with your agent')}
+                  </Button>
+                )}
                 <Button size="sm" variant="secondary" onClick={checkHere}>
                   {`Check ${env.name} here`}
                 </Button>
-              </Choice>
-              {heldLinks}
-            </div>
-          }
-        />
+                <Button size="sm" variant="secondary" onClick={() => setCanceling(true)}>
+                  {`Cancel deployment #${d.number}`}
+                </Button>
+                {d.console_url ? <LinkButton href={d.console_url}>Open it in iii cloud</LinkButton> : null}
+              </span>
+            }
+          />
+        </>
       ) : held && elsewhere ? (
         <Notice
           variant="info"
@@ -1306,7 +1374,7 @@ function Follow({
             ) : null
           }
         />
-      ) : (
+      ) : blocked ? null : (
         <Panel className="iii-cloud-panel" role="region" aria-label="Deployment stages">
           <ol className="iii-cloud-cs-stages">
             {stageRows(d).map((r) => (
@@ -1316,7 +1384,7 @@ function Follow({
                   {stageSays(r, d, env.name, deployOrigin(status, d).from === 'machine')}
                 </span>
                 {held && r.tone === 'alert' && d.error && stageKeyOf(d.error.stage) === r.key ? (
-                  <span className="iii-cloud-cs-sreason">{d.error.hint || failureWords(d.error)}</span>
+                  <span className="iii-cloud-sreason">{d.error.hint || failureWords(d.error)}</span>
                 ) : null}
                 <span className="iii-cloud-cs-state">
                   {r.key === 'plan' && r.tone === 'ok' ? clock(d.created_at) : r.time}

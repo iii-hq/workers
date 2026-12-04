@@ -36,6 +36,43 @@ pub enum ConnectRequest {
 #[serde(deny_unknown_fields)]
 pub struct DisconnectRequest {}
 
+/// `iii-cloud::project::forget` input: the row of Home's projects on this machine to drop.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectForget {
+    /// The folder, as `recent_projects[].path` has it.
+    pub path: String,
+    pub cloud_project_id: String,
+    /// true: delete. Otherwise nothing is deleted and the answer says what would be.
+    #[serde(default)]
+    pub confirm: Option<bool>,
+}
+
+/// `iii-cloud::project::forget` answer.
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct ProjectForgotten {
+    /// true: it was deleted. false: nothing was (no `confirm`, or the list had no such row).
+    pub removed: bool,
+    /// The worktrees this worker made of the folder.
+    pub worktrees: Vec<String>,
+    /// Its `iii-cloud/` branches.
+    pub branches: Vec<String>,
+    /// What only this machine holds and is lost with them.
+    pub unsaved: Vec<UnsavedWork>,
+    /// An agent is still working on the project: it is stopped.
+    pub agent_working: bool,
+}
+
+/// Work found only on this machine: in a worktree (`place` is its folder) or on a branch with none.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UnsavedWork {
+    pub place: String,
+    /// Files changed and not committed.
+    pub files: usize,
+    /// Commits on no remote.
+    pub commits: usize,
+}
+
 /// `iii-cloud::check::cancel` input.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -52,6 +89,43 @@ pub struct StatusRequest {
     /// Re-read the checkout, the pull request, the variables and the deployments first.
     #[serde(default)]
     pub refresh: Option<bool>,
+}
+
+/// `iii-cloud::folders` input.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FoldersRequest {
+    /// Absolute, or starting with `~/`. Default: the folder that holds the project in use, else
+    /// `~/workspaces`, else the home folder.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// The folders of one folder on this machine, to pick a project from.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Folders {
+    /// Absolute.
+    pub path: String,
+    /// The folder above, absolute; null at the home folder (nothing above it is listed).
+    pub parent: Option<String>,
+    /// Sorted by name, hidden ones left out, at most 300.
+    pub folders: Vec<Folder>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Folder {
+    pub name: String,
+    /// Absolute.
+    pub path: String,
+    /// The top folder of a git repository.
+    pub git: bool,
+    /// A linked worktree (its `.git` is a file): a copy of another folder's repository, such as the
+    /// agent's copies this worker makes.
+    pub worktree: bool,
+    /// `owner/repo` when its origin remote is on GitHub (iii cloud builds only from GitHub).
+    pub repository: Option<String>,
+    /// The branch checked out; null when detached or not git.
+    pub branch: Option<String>,
 }
 
 /// `iii-cloud::project::resolve` input.
@@ -376,7 +450,7 @@ pub struct WatchRequest {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HandoffRequest {
-    /// Required for every kind but `import`.
+    /// Required for every kind but `import` and `deploy_fix`.
     #[serde(default)]
     pub check_id: Option<String>,
     pub kind: HandoffKind,
@@ -390,6 +464,19 @@ pub struct HandoffRequest {
     /// true when sent from the add-project steps: brief the folder being added.
     #[serde(default)]
     pub candidate: Option<bool>,
+    /// The items to fix: `Problem.id`s, and `"local_run"` for the check's failed local run.
+    /// Absent or empty: all of them.
+    #[serde(default)]
+    pub problem_ids: Option<Vec<String>>,
+    /// The page leaves the message in a new chat for the person to send (after choosing the
+    /// model) instead of sending it: the hand-off waits for that chat up to 30 minutes, not 90 s.
+    #[serde(default)]
+    pub draft: Option<bool>,
+    /// Required for `auto` (`MODE_REQUIRED`): the person's choice on the page. `test` (see the
+    /// deploy work, placeholders allowed in a non-production environment) or `production`
+    /// (get it production-ready).
+    #[serde(default)]
+    pub mode: Option<AutoMode>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -400,6 +487,57 @@ pub enum HandoffKind {
     /// The project is not in iii cloud yet.
     Import,
     PullRequest,
+    /// The whole way: import (the person's click), readiness, the local run, and the deploy
+    /// of a non-production environment.
+    Auto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoMode {
+    /// The person only wants to see it deployed: generated secrets and placeholders may fill
+    /// the names the app needs, in a non-production environment.
+    Test,
+    Production,
+}
+
+/// How the agent had a name filled (`iii-cloud::auto::fill`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoHow {
+    /// 32 random bytes as hex, written as a secret.
+    Generate,
+    /// A marked value that is not real, written as a secret.
+    Placeholder,
+}
+
+/// `iii-cloud::auto::deploy` input.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutoDeployRequest {
+    pub handoff_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutoFillItem {
+    pub name: String,
+    pub how: AutoHow,
+}
+
+/// `iii-cloud::auto::fill` input. No value is ever in it.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutoFillRequest {
+    pub handoff_id: String,
+    pub items: Vec<AutoFillItem>,
+}
+
+/// `iii-cloud::auto::fill` output: names and how, never a value.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AutoFilled {
+    pub environment: String,
+    pub filled: Vec<AutoFillItem>,
 }
 
 /// `iii-cloud::handoff` output.
@@ -434,6 +572,86 @@ pub struct HandoffResponse {
 pub struct HandoffStopRequest {
     #[serde(alias = "handoff_id")]
     pub id: String,
+}
+
+/// `iii-cloud::agent::feed` input.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentFeedRequest {}
+
+/// Who a line of the agent's chat is from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedRole {
+    Agent,
+    Person,
+    /// A call the agent made: `text` is what it says it does.
+    Tool,
+}
+
+/// One compact line of the agent's chat, secrets redacted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FeedLine {
+    /// The chat entry's id (a tool line: its call's id); the page keeps the newest it has seen.
+    pub id: String,
+    pub role: FeedRole,
+    pub text: String,
+    /// A tool line's file (the call's `path`), as the agent named it: the page opens it in the IDE.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FeedChoice {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The agent marked it as its preferred choice.
+    pub recommended: bool,
+}
+
+/// A question of the agent's that is open (`harness::ask`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FeedAsk {
+    pub question_id: String,
+    pub question: String,
+    pub choices: Vec<FeedChoice>,
+    /// One question, one pick: `iii-cloud::agent::answer` can take it. Any other ask is answered in the chat.
+    pub answerable: bool,
+}
+
+/// `iii-cloud::agent::feed` output: nothing (no session) when the environment has no agent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentFeed {
+    pub session_id: Option<String>,
+    /// The newest lines of the chat, oldest first.
+    pub lines: Vec<FeedLine>,
+    pub asks: Vec<FeedAsk>,
+}
+
+/// `iii-cloud::agent::send` input.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSendRequest {
+    /// What the person says to the agent, in its chat.
+    pub text: String,
+}
+
+/// `iii-cloud::agent::answer` input: one of `choice` (an option's label) or `text` (the person's own words).
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentAnswerRequest {
+    pub question_id: String,
+    #[serde(default)]
+    pub choice: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+/// `iii-cloud::agent::send` and `::answer` output.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AgentSent {
+    pub session_id: String,
 }
 
 /// `iii-cloud::handoff::worktree` input.
@@ -518,6 +736,13 @@ pub struct AgentState {
     /// worker made from the check's open problems. Absent when there is no question.
     #[serde(default)]
     pub question_source: Option<QuestionSource>,
+    /// The items this hand-off covers (`Problem.id`s, `"local_run"`); empty: all of them.
+    #[serde(default)]
+    pub problem_ids: Vec<String>,
+    /// The message waits in a chat for the person to send it: until a chat carries the
+    /// marker, the agent has not started.
+    #[serde(default)]
+    pub draft: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -559,6 +784,9 @@ pub struct Handoff {
     pub check_id: Option<String>,
     pub kind: HandoffKind,
     pub deployment_id: Option<String>,
+    /// For `auto`: what the person chose.
+    #[serde(default)]
+    pub mode: Option<AutoMode>,
     /// Milliseconds since epoch: only sessions created after it can be ours.
     pub asked_at_ms: i64,
     pub agent: AgentState,
@@ -761,8 +989,25 @@ pub struct HandoffBrief {
     pub agent_problems: Vec<BriefProblem>,
     /// The ones the person decides: bring each with a recommendation.
     pub person_problems: Vec<BriefProblem>,
+    /// The items this hand-off covers (`Problem.id`s, `"local_run"`); empty: all of them.
+    #[serde(default)]
+    pub problem_ids: Vec<String>,
     pub deploy: Option<BriefDeploy>,
+    /// What an automatic hand-off may do; absent for the other kinds.
+    #[serde(default)]
+    pub auto: Option<AutoBrief>,
     pub next_step: String,
+}
+
+/// The automatic hand-off's powers, decided by the worker from its environment and mode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AutoBrief {
+    /// The person's choice on the page.
+    pub mode: Option<AutoMode>,
+    /// The environment is known not to be production: `iii-cloud::auto::deploy` works.
+    pub may_deploy: bool,
+    /// `may_deploy` and the mode is `test`: `iii-cloud::auto::fill` works.
+    pub may_fill: bool,
 }
 
 // ----------------------------------------------------------------- records
@@ -1268,7 +1513,8 @@ pub struct Run {
     pub not_covered: Vec<String>,
     pub log_tail: Vec<String>,
     pub error: Option<RunError>,
-    /// A passed run of an earlier check answered this one: nothing ran again.
+    /// A run of an earlier check answered this one (passed, or failed and not run since):
+    /// nothing ran again.
     #[serde(default)]
     pub reused: bool,
     /// The workers stage has gone a minute with no new worker: who it waits for.
@@ -1315,6 +1561,10 @@ pub struct Check {
     pub problems: Vec<Problem>,
     pub run: Option<Run>,
     pub ready: bool,
+    /// `is_deployable`: the plan accepts it and no check here blocks it, the run-only ones
+    /// aside. Kept in step with `ready`, so the page never recomputes it.
+    #[serde(default)]
+    pub deployable: bool,
     pub report: String,
     /// The compose file it was checked with, from the repository root. When it
     /// is not the environment's, deploying this check switches the environment to it.
@@ -1597,6 +1847,10 @@ pub struct Status {
     pub project: Option<Project>,
     /// The selected environment's latest check.
     pub check: Option<Check>,
+    /// The latest check was made for a source the copy is no longer on (another branch,
+    /// folder or file picked since): Deploy refuses it (`SOURCE_CHANGED`) until the next check.
+    #[serde(default)]
+    pub check_stale: bool,
     /// Every kept check in short, of every environment, newest first (the
     /// latest 20, and the ones a merge, hand-off, pull request or deploy points at).
     #[serde(default)]
@@ -1629,6 +1883,10 @@ pub struct Status {
     /// plan by its name (`issue`: `NOT_WORKER_COMPOSE`).
     #[serde(default)]
     pub compose_files: Vec<ImportableManifest>,
+    /// The same for `candidate`'s folder (an add-project step): its files, even for a repository
+    /// iii cloud already has.
+    #[serde(default)]
+    pub candidate_compose_files: Vec<ImportableManifest>,
     /// The names the person skipped for now (`values::skip`) in the selected environment, sorted.
     #[serde(default)]
     pub skipped_values: Vec<String>,
@@ -1678,6 +1936,9 @@ pub struct ChangeEvent {
     pub summary: String,
     /// Connection, Project, Check, Run, SecretRequest, Deploy or Alerts.
     pub record: Value,
+    /// Grows with every event, across restarts (µs since the epoch, one more when two share it).
+    /// Events can arrive out of order: a page keeps a record's newest.
+    pub rev: u64,
 }
 
 // ------------------------------------------------------------------ alerts
@@ -1721,6 +1982,26 @@ pub struct Alert {
     pub detail: String,
     /// When it began (RFC 3339).
     pub at: String,
+}
+
+/// `iii-cloud::site::preview` input: the environment in use.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SitePreviewRequest {
+    pub environment_id: String,
+}
+
+/// `iii-cloud::site::preview` output: what the environment's address answers, read once.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SitePreview {
+    pub url: String,
+    /// The HTTP status, after redirects.
+    pub status: u16,
+    /// The page lets another page frame it: no X-Frame-Options, and no `frame-ancestors` but `*`.
+    pub framable: bool,
+    pub title: Option<String>,
+    /// The page's `og:image`, as an absolute URL.
+    pub image: Option<String>,
 }
 
 /// `iii-cloud::alerts` input: none.
@@ -1888,6 +2169,10 @@ pub struct ValueItem {
     pub here_file: Option<String>,
     /// The person skipped it for now (`values::skip`).
     pub skipped: bool,
+    /// The agent had the worker fill it (`auto::fill`): until the person saves it, it is
+    /// not a real value.
+    #[serde(default)]
+    pub filled_by_agent: Option<AutoHow>,
 }
 
 /// Whether the run here has a value for a name.

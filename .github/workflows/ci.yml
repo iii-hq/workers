@@ -31,6 +31,10 @@ jobs:
           package-manager-cache: false
       - run: pip install --quiet pytest pyyaml
       - run: pytest .github/scripts/tests/ ade/web/e2e/test_namespaced_provider_ports.py -v
+      # One geometry for the iii mark in every drawing and favicon (the same
+      # script and rule in iii-hq/registry and iii-hq/iii-cloud).
+      - name: The iii mark
+        run: python3 .github/scripts/iii_mark.py check
       - name: Validate GitHub Actions workflows
         run: |
           set -euo pipefail
@@ -167,39 +171,6 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      # prompts/default-mcp.md is generated from prompts/default.md by
-      # scripts/derive-default-mcp.py; --check fails when the committed file
-      # is stale or an edit anchor no longer matches default.md. It runs only
-      # when a change touches prompts/ or the generator.
-      - name: Detect prompt or generator changes (iii-directory)
-        id: derive-paths
-        if: matrix.worker == 'iii-directory'
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
-          PUSH_BEFORE: ${{ github.event.before || '' }}
-        run: |
-          set -euo pipefail
-          if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            base="$PR_BASE_SHA"
-          elif [[ "$PUSH_BEFORE" =~ ^[0-9a-f]{40}$ && ! "$PUSH_BEFORE" =~ ^0+$ ]]; then
-            base="$PUSH_BEFORE"
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          git fetch --no-tags --depth=1 origin "$base"
-          touched="$(git diff --name-only "$base" HEAD -- prompts scripts/derive-default-mcp.py)"
-          if [[ -n "$touched" ]]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Check default-mcp.md is up to date (iii-directory)
-        if: matrix.worker == 'iii-directory' && steps.derive-paths.outputs.changed == 'true'
-        run: python3 scripts/derive-default-mcp.py --check
-
       - name: Rewrite SSH to HTTPS for public deps
         run: git config --local url."https://github.com/".insteadOf "ssh://git@github.com/"
 
@@ -303,9 +274,10 @@ jobs:
       # memory: the rule editor's save merges and retries; workflow: the chat
       # cards and the Context section; mcp-client: the page's rules
       # (presentation, access, schema form); iii-cloud: the page's model and
-      # components, plus its biome lint. Installed by the pre-build.
+      # components, plus its biome lint; iii-directory: the composer's
+      # run-settings model and menu. Installed by the pre-build.
       - name: UI tests
-        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud'
+        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory'
         working-directory: ${{ matrix.worker }}/ui
         run: pnpm test
 

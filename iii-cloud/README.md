@@ -87,9 +87,34 @@ iii call iii-cloud::connect method=api_key secret=<secret name>
 `iii-cloud::disconnect` signs out: it stops a sign-in that is waiting and
 forgets the stored credential. It never deletes the secret from the vault.
 
+`iii-cloud::project::forget` removes a project from this machine. Only what
+is in iii cloud stays, along with the person's own checkout. Its row on Home
+goes, with the worker's records of its environments (choices, checks,
+hand-offs, local runs) and the worktrees and `iii-cloud/` branches the worker
+made. Without `confirm` it deletes nothing and lists what would go, including
+work that is on no remote. A running agent and the local runs of the project
+are stopped first. The project in use can be removed too, even when it is the
+only one: nothing is selected afterwards, and Home starts over.
+
 The worker finds the key's team and environment through the cloud. Older
 clouds cannot do that: pass `team_id` and `environment_id` too. A key can check
 and deploy one environment. It cannot import a project or change settings.
+
+## Automatic mode
+
+The page's "Do it for me" (on the check stage of an imported environment, once it
+has a check) hands the agent the whole way: readiness, the local run, and the
+deploy of an environment that is not production. The import stays the person's
+click. `iii-cloud::handoff` takes `kind: "auto"` with a required `mode` (`test` or
+`production`, the person's choice on the page) and refuses with `NOT_IMPORTED`,
+`CHECK_FIRST` or `MODE_REQUIRED`. The agent's two powers are
+functions that check everything from the hand-off id; `iii-cloud::deploy` and
+`iii-cloud::values::save` stay the person's.
+
+| Function | Args | Does |
+|---|---|---|
+| `iii-cloud::auto::deploy` | `handoff_id` | Deploys the hand-off's newest check when it is `ready`, only while the hand-off is going and iii cloud says now that the environment is not production. It does what the page's assisted deploy does, including pointing the environment at its own branch and at the checked compose file. Refuses with `NOT_AUTOMATIC`, `HANDOFF_ENDED`, `PRODUCTION_IS_THE_PERSONS`, `CLOUD_UNREADABLE`, `NOW_PRODUCTION` or `NOT_READY`. Answers like `iii-cloud::deploy`. |
+| `iii-cloud::auto::fill` | `handoff_id`, `items: [{name, how: "generate" \| "placeholder"}]` | Test mode only, non-production only. The worker makes the value (32 random bytes as hex, or `iii-placeholder-not-a-real-value`), writes it as a secret and answers names only. Refuses the whole call for a name the compose file does not read, `IIICLOUD_*` or `III_*`, a database URL, a name iii cloud binds, or one already set in iii cloud or in a `.env` file here (`ALREADY_SET`). It stops part way with `NOT_FILLED` (naming what it wrote) when the environment becomes production, a name becomes set, or a write fails. The values card marks such a name until the person saves their own. |
 
 ## Configuration
 
@@ -102,10 +127,9 @@ cloud_url: https://cloud.iii.dev   # the console; calls go to its functions at <
 iii_bin: iii                       # the iii the run here uses; it must be the version iii cloud's engine runs
 gh_bin: gh                         # the GitHub CLI the check asks whether you are logged in (`gh auth status`)
 merge_method: squash               # merge, squash or rebase: the gh pr merge flag
-postgres_image: pgvector/pgvector:pg17        # the local Postgres for a database resource
 run_timeout_s: 900                 # the whole run here, from install to healthcheck
 data_dir: data/iii-cloud           # records and run logs, relative to the compose directory
-auto_fix: true                     # a check the person starts hands the agent the problems that are its to fix
+auto_fix: false                    # true: a check the person starts hands the agent every problem that is its to fix by itself. Off: the person picks one item or all on the page
 ```
 
 ## Event functions
@@ -115,7 +139,8 @@ auto_fix: true                     # a check the person starts hands the agent t
 | `iii-cloud::on-change` | none; filter on `input.kind`, `input.id`, `input.terminal` | After every change to a record | `{ "kind": "agent" \| "connection" \| "project" \| "check" \| "run" \| "secret" \| "deploy" \| "alerts", "id", "terminal", "summary", "record" }` |
 
 `terminal` is true when a run or deploy finished, a secret was answered, or a
-sign-in settled. Wake an agent only on the end of something:
+sign-in settled. A `project` event whose `record` is `null` says the project in
+use was removed: nothing is selected. Wake an agent only on the end of something:
 
 ```bash
 iii call harness::observe function_id=iii-cloud::on-change \

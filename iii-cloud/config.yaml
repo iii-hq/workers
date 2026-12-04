@@ -16,7 +16,6 @@ gh_bin: gh
 merge_method: squash
 
 # The local Postgres for a database resource (pgvector included, like the cloud).
-postgres_image: pgvector/pgvector:pg17
 
 # The whole run here, from install to healthcheck, in seconds.
 run_timeout_s: 900
@@ -24,5 +23,6 @@ run_timeout_s: 900
 # Records and run logs, relative to III_COMPOSE_DIR.
 data_dir: data/iii-cloud
 
-# A check the person starts hands the agent the problems that are its to fix.
-auto_fix: true
+# Off: the person picks what the agent fixes (one item, or all) on the page.
+# true: a check the person starts hands the agent every problem that is its to fix.
+auto_fix: false

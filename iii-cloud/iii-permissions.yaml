@@ -4,10 +4,15 @@
 # The agent may call everything in iii-cloud except what the person does on the
 # page, and what is private. Denied: deploy, promote and every write to iii cloud
 # (api::write, values, secrets, settings, overrides, config import); making a
-# project or an environment; signing out (disconnect), handing work to the
+# project or an environment; removing a project from this machine (project::forget);
+# signing out (disconnect), handing work to the
 # agent (handoff, handoff::stop) and stopping a local run (check::cancel); the
 # page's live streams and alerts; and the internal on-* functions. The agent
 # reads (api, status, check, values, propose) and prepares; the person confirms.
+# The one exception is iii-cloud::auto::deploy and iii-cloud::auto::fill: they check the hand-off
+# themselves (automatic, still going, environment not production per iii cloud now). auto::deploy
+# does what the page's assisted deploy does, including pointing the environment at its own branch
+# and the checked compose file.
 # iii-cloud::secret::provide takes a secret value: the person types it on the
 # page, and the agent only sees that it was saved.
 #
@@ -28,8 +33,13 @@ rules:
   - '!iii-cloud::handoff::stop'
   # Hands work to the agent: the page's button (the agent reads its brief instead).
   - '!iii-cloud::handoff'
+  # The person's words and answers into the agent's chat, from the page's mini chat: never the agent's own call.
+  - '!iii-cloud::agent::send'
+  - '!iii-cloud::agent::answer'
   # The page's sign-out and cancel of a waiting sign-in.
   - '!iii-cloud::disconnect'
+  # Removing a project from this machine deletes local work: the person's, on the page.
+  - '!iii-cloud::project::forget'
   # The person's "Stop" of a local run, on the page.
   - '!iii-cloud::check::cancel'
   # Making a project or an environment is the person's explicit choice, on the page.

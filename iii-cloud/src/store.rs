@@ -104,6 +104,10 @@ pub struct State {
     /// The names the person skipped for now (`values::skip`), per environment
     /// id. Names only, never a value.
     pub skipped_values: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// The names the agent had filled (`auto::fill`), per environment id. Names only; a
+    /// save of the name by the person drops the mark.
+    pub auto_filled:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, AutoHow>>,
     /// The warning codes the person skipped for now (`problem::skip`), per
     /// environment id.
     pub skipped_problems: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
@@ -207,11 +211,6 @@ impl State {
     pub fn env_file_is(&mut self, env_id: &str, file: &str) {
         self.env_switched
             .insert(env_id.to_string(), file.to_string());
-    }
-
-    /// Record `check` as the latest and keep it in the history.
-    pub fn put_check(&mut self, check: Check) {
-        self.put_check_for(check, true);
     }
 
     /// Keep a check in the history; it is also the environment's latest when `latest`.

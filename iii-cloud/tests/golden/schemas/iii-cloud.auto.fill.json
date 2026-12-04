@@ -1,0 +1,121 @@
+{
+  "description": "Test mode of an automatic hand-off, non-production only: the worker itself writes a generated value (`generate`) or a marked placeholder (`placeholder`), as a secret, for names the compose file reads and iii cloud lacks. You never supply or receive a value: the answer is names and how. Refuses the whole call (nothing written) for a name that is not read by the file, is iii's own, a database URL, bound by iii cloud, or already set (ALREADY_SET: the person's value is never overwritten).",
+  "function_id": "iii-cloud::auto::fill",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "AutoFillItem": {
+        "additionalProperties": false,
+        "properties": {
+          "how": {
+            "$ref": "#/definitions/AutoHow"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "how",
+          "name"
+        ],
+        "type": "object"
+      },
+      "AutoHow": {
+        "description": "How the agent had a name filled (`iii-cloud::auto::fill`).",
+        "oneOf": [
+          {
+            "description": "32 random bytes as hex, written as a secret.",
+            "enum": [
+              "generate"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A marked value that is not real, written as a secret.",
+            "enum": [
+              "placeholder"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "`iii-cloud::auto::fill` input. No value is ever in it.",
+    "properties": {
+      "handoff_id": {
+        "type": "string"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/definitions/AutoFillItem"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "handoff_id",
+      "items"
+    ],
+    "title": "AutoFillRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "AutoFillItem": {
+        "additionalProperties": false,
+        "properties": {
+          "how": {
+            "$ref": "#/definitions/AutoHow"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "how",
+          "name"
+        ],
+        "type": "object"
+      },
+      "AutoHow": {
+        "description": "How the agent had a name filled (`iii-cloud::auto::fill`).",
+        "oneOf": [
+          {
+            "description": "32 random bytes as hex, written as a secret.",
+            "enum": [
+              "generate"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A marked value that is not real, written as a secret.",
+            "enum": [
+              "placeholder"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "`iii-cloud::auto::fill` output: names and how, never a value.",
+    "properties": {
+      "environment": {
+        "type": "string"
+      },
+      "filled": {
+        "items": {
+          "$ref": "#/definitions/AutoFillItem"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "environment",
+      "filled"
+    ],
+    "title": "AutoFilled",
+    "type": "object"
+  }
+}
