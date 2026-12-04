@@ -11,8 +11,8 @@ pub const ASK_WITHDRAW_FN: &str = "harness::ask::withdraw";
 /// The card waits for `harness::ask::open` this long; else the request is declined.
 pub const ASK_OPEN_TIMEOUT_MS: u64 = 10_000;
 /// The card's own limits, from the harness's `ask.rs`.
-const MIN_OPTIONS: usize = 2;
-const MAX_OPTIONS: usize = 4;
+pub(crate) const MIN_OPTIONS: usize = 2;
+pub(crate) const MAX_OPTIONS: usize = 4;
 const MAX_LABEL_CHARS: usize = 80;
 /// Leaves room for ` (<n>)` within `MAX_LABEL_CHARS`.
 const REPEATED_LABEL_CHARS: usize = 74;
@@ -76,20 +76,18 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
     if options.len() < MIN_OPTIONS {
         return None;
     }
-    let mut labels: Vec<(String, String)> = Vec::new();
-    for option in options {
-        let id = option["optionId"].as_str().unwrap_or_default().to_string();
+    let ids: Vec<&str> = options
+        .iter()
+        .map(|o| o["optionId"].as_str().unwrap_or_default())
+        .collect();
+    let names = options.iter().zip(&ids).map(|(option, id)| {
         let name = option["name"].as_str().filter(|n| !n.trim().is_empty());
-        let mut label = single_line(name.unwrap_or(&id), MAX_LABEL_CHARS);
-        if labels.iter().any(|(l, _)| *l == label) {
-            let stem = single_line(&label, REPEATED_LABEL_CHARS);
-            label = (2..)
-                .map(|n| format!("{stem} ({n})"))
-                .find(|candidate| labels.iter().all(|(l, _)| l != candidate))
-                .expect("some number is free");
-        }
-        labels.push((label, id));
-    }
+        name.unwrap_or(id)
+    });
+    let labels: Vec<(String, String)> = unique_labels(names)
+        .into_iter()
+        .zip(ids.iter().map(|id| id.to_string()))
+        .collect();
     let question = match title(params) {
         Some(title) => title.to_string(),
         None => format!("{name} asks for permission"),
@@ -149,6 +147,24 @@ pub fn outcome_for(card: &Card, reject: Option<&str>, answer: &AnswerRequest) ->
         (None, Some(reject)) => selected(reject),
         (None, None) => cancelled(),
     }
+}
+
+/// The card labels for these names: each on one line, at most 80
+/// characters, and unique, a repeat getting ` (<n>)`.
+pub(crate) fn unique_labels<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut labels: Vec<String> = Vec::new();
+    for name in names {
+        let mut label = single_line(name, MAX_LABEL_CHARS);
+        if labels.contains(&label) {
+            let stem = single_line(&label, REPEATED_LABEL_CHARS);
+            label = (2..)
+                .map(|n| format!("{stem} ({n})"))
+                .find(|candidate| !labels.contains(candidate))
+                .expect("some number is free");
+        }
+        labels.push(label);
+    }
+    labels
 }
 
 /// On one line, trimmed, at most `max` characters.
