@@ -14,6 +14,7 @@ use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
+use llm_router::chat::speed::{SpeedDecision, StandardFallback, decide_speed};
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
 use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, send_event};
@@ -122,6 +123,21 @@ async fn run_stream_call(
     };
     let thinking_build = build_thinking_config(input.thinking_level, model_meta.as_ref());
     warnings.extend(thinking_build.warnings);
+    // Fast mode: only where the catalog row (or, without one, the curated
+    // list) offers it; anything else runs at standard speed with a warning.
+    let speed = match decide_speed(
+        input.provider_options.as_ref(),
+        &cfg.model,
+        model_meta.as_ref(),
+        |speed| speed == llm_router::chat::speed::FAST && crate::curated::supports_fast(&cfg.model),
+    ) {
+        SpeedDecision::Standard => None,
+        SpeedDecision::Route(speed) => Some(speed),
+        SpeedDecision::Unsupported { warning } => {
+            warnings.push(warning);
+            None
+        }
+    };
 
     // Defense in depth: never POST an empty messages array — Anthropic rejects
     // it with a 400 ("messages: at least one message is required"). Surface a
@@ -150,6 +166,7 @@ async fn run_stream_call(
             tools: input.tools.unwrap_or_default(),
             thinking: thinking_build.config,
             effort: thinking_build.effort,
+            speed: speed.clone(),
             prefix_mismatch: prefix_mismatch(),
             cache_enabled: cache_enabled(),
             cache_ttl: cache_ttl(),
@@ -158,6 +175,15 @@ async fn run_stream_call(
         &mut warnings,
     );
     let headers = build_headers(&cfg, &body);
+    // The standard retry's headers come from its own body, so a preview beta
+    // only the fast route needed does not ride along.
+    let standard_fallback = speed
+        .as_deref()
+        .and_then(|speed| StandardFallback::without(&body, "speed", speed))
+        .map(|fallback| {
+            let headers = build_headers(&cfg, &fallback.body);
+            fallback.with_headers(headers)
+        });
 
     // Aborted while we were setting up — never start the upstream request.
     if abort_reg.is_some_and(|g| g.is_fired()) {
@@ -178,6 +204,7 @@ async fn run_stream_call(
             body,
             headers,
             warnings,
+            standard_fallback,
         },
     );
     let kind = match abort_reg {

@@ -9,6 +9,7 @@ import { pinnedDefaultModel } from './pinned-models'
 const ACTIVE_KEY = 'iii-chat-active'
 const LAST_MODEL_KEY = 'iii-chat-last-model'
 const LAST_THINKING_LEVEL_KEY = 'iii-chat-last-thinking-level'
+const LAST_SPEED_KEY = 'iii-chat-last-speed'
 const DEFAULT_PERMISSION_MODE_KEY = 'iii-default-permission-mode'
 
 export type PermissionMode = 'manual' | 'auto' | 'full'
@@ -124,6 +125,28 @@ export function loadLastThinkingLevel(): string | null {
 export function saveLastThinkingLevel(level: string): void {
   try {
     localStorage.setItem(LAST_THINKING_LEVEL_KEY, level)
+  } catch {
+    /* best-effort */
+  }
+}
+
+/**
+ * The speed new chats start on: the last one chosen, else `null` (callers
+ * fall back to standard, so existing users stay on the default route).
+ */
+export function loadLastSpeed(): string | null {
+  try {
+    const speed = localStorage.getItem(LAST_SPEED_KEY)
+    if (speed && speed.length > 0) return speed
+  } catch {
+    /* fall through to standard */
+  }
+  return null
+}
+
+export function saveLastSpeed(speed: string): void {
+  try {
+    localStorage.setItem(LAST_SPEED_KEY, speed)
   } catch {
     /* best-effort */
   }

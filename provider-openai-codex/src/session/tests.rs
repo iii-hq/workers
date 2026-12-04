@@ -554,6 +554,7 @@ async fn stream_requests(
         model: "codex/test".into(),
         body: serde_json::json!({"stream":true}),
         warnings: vec![],
+        standard_fallback: None,
         headers: vec![
             ("authorization", "Bearer secret-account".into()),
             ("chatgpt-account-id", "account".into()),

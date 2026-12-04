@@ -5,14 +5,14 @@
 //! function tools (the agent loop is unusable without them) and emit text
 //! (drops image/audio/video generators). Everything admitted is reconciled
 //! through the router's single write path.
-use crate::catalog::model_from_row;
+use crate::catalog::{model_from_row, priority_tier, upstream_id};
 use crate::config::DEFAULT_API_URL;
 use crate::errors::upstream_unavailable;
 use crate::{router_client, state};
 use futures::future::BoxFuture;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
-use llm_router::types::model::Model;
+use llm_router::types::model::{Model, SpeedTier};
 use llm_router::types::router::{RefreshModelsRequest, RefreshModelsResponse};
 use serde_json::Value;
 
@@ -92,6 +92,93 @@ async fn fetch_live_models(
     }
 }
 
+/// How many endpoint probes run at once, and how long each may take.
+const PROBE_CONCURRENCY: usize = 16;
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// `…/api/v1/models` + an OpenRouter id → that model's endpoints listing.
+pub fn endpoints_url(models_url: &str, upstream: &str) -> String {
+    format!("{}/{upstream}/endpoints", models_url.trim_end_matches('/'))
+}
+
+/// The last tier each model's probe found (`None`: no priority endpoint).
+/// A probe that fails or is throttled keeps the model's last answer instead
+/// of dropping Fast until the next refresh; a fresh process starts empty.
+type TierCache = std::sync::Mutex<std::collections::HashMap<String, Option<SpeedTier>>>;
+
+fn tier_cache() -> &'static TierCache {
+    static CACHE: std::sync::OnceLock<TierCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Give each model the tier the cache holds for it.
+fn apply_cached_tiers(models: &mut [Model]) {
+    let cache = tier_cache().lock().expect("tier cache");
+    for model in models.iter_mut() {
+        if let Some(tier) = cache.get(&model.id) {
+            model.speeds = tier.clone().map(|tier| vec![tier]);
+        }
+    }
+}
+
+/// Fold probe answers into the cache (`None` = the probe failed: the cached
+/// answer stands). True when any model's tier changed.
+fn fold_probe_answers(found: Vec<(String, Option<Option<SpeedTier>>)>) -> bool {
+    let mut cache = tier_cache().lock().expect("tier cache");
+    let mut changed = false;
+    for (id, tier) in found {
+        if let Some(tier) = tier
+            && cache.get(&id) != Some(&tier)
+        {
+            cache.insert(id, tier);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// One model's endpoints listing → `Some(tier)` (its priority tier, if any),
+/// or `None` when the probe failed.
+async fn probe_endpoints(
+    (id, req): (String, reqwest::RequestBuilder),
+) -> (String, Option<Option<SpeedTier>>) {
+    let found = match req.send().await {
+        Ok(resp) if resp.status().is_success() => {
+            resp.json::<Value>().await.ok().map(|v| priority_tier(&v))
+        }
+        _ => None,
+    };
+    (id, found)
+}
+
+/// Probe every model's endpoints (the models listing does not say which
+/// have a priority endpoint) and fold the answers into the cache. True when
+/// any model's tier changed.
+async fn probe_speed_tiers(
+    http: &reqwest::Client,
+    models_url: &str,
+    credential_value: &str,
+    models: &[Model],
+) -> bool {
+    use futures::StreamExt;
+    let requests: Vec<(String, reqwest::RequestBuilder)> = models
+        .iter()
+        .map(|model| {
+            let req = http
+                .get(endpoints_url(models_url, upstream_id(&model.id)))
+                .header("authorization", format!("Bearer {credential_value}"))
+                .timeout(PROBE_TIMEOUT);
+            (model.id.clone(), req)
+        })
+        .collect();
+    let found: Vec<(String, Option<Option<SpeedTier>>)> =
+        futures::stream::iter(requests.into_iter().map(probe_endpoints))
+            .buffer_unordered(PROBE_CONCURRENCY)
+            .collect()
+            .await;
+    fold_probe_answers(found)
+}
+
 /// The refresh flow; returns the reconciled slice size.
 pub async fn refresh_models(iii: &IIIClient, http: &reqwest::Client) -> Result<usize, Error> {
     let token = state::load_token(iii).await;
@@ -107,9 +194,24 @@ pub async fn refresh_models(iii: &IIIClient, http: &reqwest::Client) -> Result<u
 
     let url = models_url(resolved.api_url.as_deref().unwrap_or(DEFAULT_API_URL));
     match fetch_live_models(http, &url, credential_value).await {
-        FetchOutcome::Ok(models) => {
+        FetchOutcome::Ok(mut models) => {
+            // The slice lands at once with the tiers already known; the
+            // per-model endpoint probes run behind it and reconcile again
+            // only when a tier changed, so the picker never waits on them.
+            apply_cached_tiers(&mut models);
             let count = models.len();
-            router_client::reconcile(iii, models, token.as_deref()).await?;
+            router_client::reconcile(iii, models.clone(), token.as_deref()).await?;
+            let (iii, http, credential) = (iii.clone(), http.clone(), credential_value.to_string());
+            tokio::spawn(async move {
+                if probe_speed_tiers(&http, &url, &credential, &models).await {
+                    apply_cached_tiers(&mut models);
+                    if let Err(error) =
+                        router_client::reconcile(&iii, models, token.as_deref()).await
+                    {
+                        tracing::warn!(%error, "openrouter: reconcile after the speed-tier probe failed");
+                    }
+                }
+            });
             Ok(count)
         }
         FetchOutcome::AuthFailed => {
@@ -149,6 +251,48 @@ mod tests {
             "supported_parameters": params,
             "architecture": { "output_modalities": out_modalities }
         })
+    }
+
+    #[test]
+    fn a_failed_probe_keeps_the_last_known_tier() {
+        let tier = SpeedTier {
+            speed: "fast".into(),
+            description: None,
+            pricing: None,
+        };
+        let id = "openrouter/test/cache-model".to_string();
+        assert!(fold_probe_answers(vec![(
+            id.clone(),
+            Some(Some(tier.clone()))
+        )]));
+        // A failed probe changes nothing; the same answer again is no change.
+        assert!(!fold_probe_answers(vec![(id.clone(), None)]));
+        assert!(!fold_probe_answers(vec![(
+            id.clone(),
+            Some(Some(tier.clone()))
+        )]));
+        let mut models = vec![Model {
+            id: id.clone(),
+            ..crate::catalog::model_from_row(&serde_json::json!({ "id": "test/cache-model" }))
+                .unwrap()
+        }];
+        apply_cached_tiers(&mut models);
+        assert_eq!(models[0].speeds.as_deref(), Some(&[tier][..]));
+        // A probe that finds no priority endpoint clears it.
+        assert!(fold_probe_answers(vec![(id, Some(None))]));
+        apply_cached_tiers(&mut models);
+        assert!(models[0].speeds.is_none());
+    }
+
+    #[test]
+    fn endpoints_url_hangs_off_the_models_url() {
+        assert_eq!(
+            endpoints_url(
+                "https://openrouter.ai/api/v1/models",
+                "anthropic/claude-opus-5.5"
+            ),
+            "https://openrouter.ai/api/v1/models/anthropic/claude-opus-5.5/endpoints"
+        );
     }
 
     #[test]

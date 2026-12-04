@@ -25,7 +25,32 @@ export interface ModelOption {
    */
   supportsThinkingOff?: boolean
   reasoningEfforts?: ReasoningEffortOption[]
+  /**
+   * Faster inference routes the provider offers for this model beyond
+   * standard (`fast`). Absent or empty: the model runs at standard speed only
+   * and the picker shows no Speed choice.
+   */
+  speeds?: SpeedOption[]
 }
+
+/** One speed tier a model advertises (`router::models::list` `speeds`). */
+export interface SpeedOption {
+  speed: string
+  /** What the tier trades, in the provider's words. */
+  description?: string
+}
+
+/**
+ * Inference speed. `standard` is the provider's default route; any other
+ * value is a tier the model advertises in `ModelOption.speeds` (today only
+ * `fast`). The value travels as `provider_options.<provider>.speed`, and the
+ * provider maps it onto its own wire field.
+ */
+export type SpeedLevel = string
+
+export const SPEED_STANDARD: SpeedLevel = 'standard'
+export const SPEED_FAST: SpeedLevel = 'fast'
+export const DEFAULT_SPEED: SpeedLevel = SPEED_STANDARD
 
 export interface ReasoningEffortOption {
   effort: string
@@ -517,6 +542,7 @@ export interface ConversationMetadataEdits {
   titleManual?: boolean
   model?: ModelId | null
   thinkingLevel?: ThinkingLevel
+  speed?: SpeedLevel
   workingDir?: string | null
   memoryBank?: string | null
   systemPrompt?: SystemPromptState
@@ -618,6 +644,12 @@ export interface Conversation {
    * it from the most recently chosen effort, just like `model`.
    */
   thinkingLevel?: ThinkingLevel
+  /**
+   * Per-session inference speed, persisted as session metadata `speed`
+   * (absent = standard). Drafts seed it from the most recently chosen speed,
+   * like `thinkingLevel`. Sent only to models that advertise the tier.
+   */
+  speed?: SpeedLevel
   /**
    * Per-session filesystem scope root. Confines this chat's shell/coder
    * operations to one project directory. Chosen explicitly (no silent default),
