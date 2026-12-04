@@ -450,6 +450,10 @@ pub(crate) async fn gate(deps: &Deps, b: &Binding, event: Value) -> Result<Value
     for r in rest {
         if let Err(error) = remove(deps, r).await {
             // A surviving report would speak again once `first` is claimed: retry instead.
+            // `b` may already be gone, and then its own retry never reaches the leader.
+            if first.id != b.id {
+                tokio::spawn(catch_up_detached(deps.clone(), first.id.clone()));
+            }
             return Err(DeliverResult::stopped(
                 "store",
                 format!("redundant child report retirement failed: {error}"),

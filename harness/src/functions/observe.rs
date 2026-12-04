@@ -1162,7 +1162,8 @@ fn reject_forbidden_source(function_id: &str) -> Result<(), HarnessError> {
             "cannot observe harness function `{function_id}`: turn events are not \
              agent-observable. Watch what the work WRITES instead — observe the state keys or \
              database rows the tasks update (omit `target` for a wake). A spawned child's end \
-             already wakes you unless its spawn result said no report will come; to wait on \
+             already wakes you, except a success when its spawn result said only a failed end \
+             wakes you, or at all when it said no report will come; to wait on \
              what a child writes, arm this BEFORE \
              `harness::spawn`: `harness::observe {{ \"function_id\": \
              \"state::on-changed\", \"filters\": {{ \"input.scope\": {{ \"$eq\": \"<scope>\" }}, \
@@ -2160,7 +2161,8 @@ pub(crate) mod tests {
             let err = reject_forbidden_source(id).unwrap_err().to_string();
             assert!(err.contains("not agent-observable"), "{id}: {err}");
             assert!(
-                err.contains("already wakes you unless its spawn result said no report will come"),
+                err.contains("except a success when its spawn result said only a failed end")
+                    && err.contains("no report will come"),
                 "{id}: {err}"
             );
             assert!(

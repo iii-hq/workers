@@ -21,6 +21,8 @@ struct Data {
     fail_binding_gets: usize,
     /// Failures for the next binding-record compare-and-sets.
     fail_binding_cas: usize,
+    /// Binding-record compare-and-sets that pass before `fail_binding_cas` applies.
+    pass_binding_cas: usize,
     /// Sessions whose turn-record reads always fail.
     fail_turn_gets: std::collections::BTreeSet<String>,
     /// `session::list`'s children by parent, for `harness::stop`'s tree walk.
@@ -95,12 +97,17 @@ impl Data {
                     .collect::<Vec<_>>()
             )),
             "harness::state::compare-and-set"
-                if scope == crate::state::BINDING_SCOPE && self.fail_binding_cas > 0 =>
+                if scope == crate::state::BINDING_SCOPE
+                    && self.fail_binding_cas > 0
+                    && self.pass_binding_cas == 0 =>
             {
                 self.fail_binding_cas -= 1;
                 Err("binding compare-and-set unavailable".into())
             }
             "harness::state::compare-and-set" => {
+                if scope == crate::state::BINDING_SCOPE && self.fail_binding_cas > 0 {
+                    self.pass_binding_cas -= 1;
+                }
                 let old = self.get(scope, key);
                 let swapped = old == p["expected"];
                 if swapped {
@@ -2821,6 +2828,51 @@ mod child_reports {
         );
         assert_eq!(fires(&stack, "p").len(), 1);
         assert!(stored_binding(&stack, "cr_t1_call-1").await.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_retirement_after_the_activation_removed_itself_still_delivers_the_leader() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        for id in ["cr_t1_call-1", "cr_t1_call-2", "cr_t1_call-3"] {
+            arm_report(&stack, id, "p", "c", Mode::All).await;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        {
+            // The middle report retires itself; the last one's retirement fails once.
+            let mut data = stack.data.lock().unwrap();
+            data.pass_binding_cas = 1;
+            data.fail_binding_cas = 1;
+        }
+        let event = json!(crate::child_report::ended(&c, true).unwrap());
+        let result = deliver_one(&stack, "cr_t1_call-2", "p", event).await;
+        assert_eq!(result.gate.as_deref(), Some("store"), "{result:?}");
+        assert!(stored_binding(&stack, "cr_t1_call-2").await.is_none());
+        let fired = fires_after_retry(&stack, "p", 1).await;
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert_eq!(fired[0].0, "e_fire_cr_t1_call-1_1");
+        assert!(stored_binding(&stack, "cr_t1_call-3").await.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claim_on_a_report_moved_to_another_child_finds_it_gone() {
+        let stack = Stack::new().await;
+        arm_report(&stack, "cr_t_call-1", "p", "a", Mode::All).await;
+        let sent = stored_binding(&stack, "cr_t_call-1").await.unwrap();
+        let mut moved = sent.clone();
+        moved.source = Some(crate::child_report::source("b", "p", "Reader", Mode::All));
+        let store = stack.deps.bindings().await;
+        assert!(store.replace_if_unchanged(&sent, &moved).await.unwrap());
+        let outcome = store.claim_fire(&sent).await.unwrap();
+        assert!(
+            matches!(outcome, crate::bindings::ClaimOutcome::Gone),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            stored_binding(&stack, "cr_t_call-1").await.unwrap().fires,
+            0
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

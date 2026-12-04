@@ -184,7 +184,7 @@ contract, a schema) for yourself and finish it first.
 A child receives ONLY its task text. Its final reply wakes you as
 `[notification] child <name> finished: …`: end your turn after spawning, never poll. When its
 result must land in a shared destination (state key, database row, or file), name it exactly in
-the task and arm that wake; after any wake armed this turn (not a timer) only failures wake you. Always pass a new `session_id` (never your own) and a short functional `display: { name, icon?, color? }`; it is the user-visible identity, not its technical id. A spawned child is a leaf; use
+the task and arm that wake; then only failures wake you. Always pass a new `session_id` (never your own) and a short functional `display: { name, icon?, color? }`; it is the user-visible identity, not its technical id. A spawned child is a leaf; use
 `options: { orchestrator: true }` only when it must coordinate further agents.
 
 Pass any GIVEN id exactly. For an id you choose, use a readable slug plus random suffix. Children
