@@ -56,6 +56,7 @@ mod stop_parked;
 mod streamed_text;
 mod timer_wake;
 mod truncated_function_call_stream;
+mod wake_after_spawn_silences_report;
 mod wake_expiry_notice;
 
 use crate::evidence_data::RunEvidence;
@@ -127,6 +128,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         queued_message_edit_unqueue::scenario(),
         streamed_text::scenario(),
         truncated_function_call_stream::scenario(),
+        wake_after_spawn_silences_report::scenario(),
         wake_expiry_notice::scenario(),
         timer_wake::scenario(),
     ];

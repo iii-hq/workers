@@ -62,6 +62,7 @@ No provider key or network access is required.
 | INT-052 | `child-report-wakes-parent` | direct | a parent that spawns a reply-only child parks on its report; the child's end wakes it once with `[notification] child Reader finished: …` and its final reply, through one retiring `observer_fired` record of `harness::child-report` |
 | INT-053 | `child-failure-wakes-barrier-parent` | direct | a parent that armed its own wake before spawning gets a failures-only report: the child's failure wakes it with `[notification] child ended: … status=failed`, it stays parked on its own wake, and that wake ends the run |
 | INT-054 | `stop-parent-waiting-on-child` | direct | a person's Stop (`quiet_deadlines`) on a parent parked on its child's report cancels the child, which never reports, and closes the parent at once: `cancelled`, no notification, no new turn |
+| INT-055 | `wake-after-spawn-silences-report` | direct | a parent that spawns first and then arms its own once wake in the same turn switches the child's report to failures-only: the child succeeds and writes the key, and the parent's own wake is its one notification, never `[notification] child … finished` |
 | UI-001 | `console-streamed-text` | playground | a message sent by the Console streams to durable completion |
 | UI-002 | `multi-turn-traces` | playground | a native function turn and a Console turn expose distinct traces and function-call events |
 | UI-003 | `console-anthropic-messages-error` | playground | an Anthropic Messages permanent provider failure is shown and the chat recovers |
