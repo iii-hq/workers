@@ -465,7 +465,7 @@ export function JudgesPanel({
           </p>
         ) : null}
         {providers !== null && providers.length === 0 && words.length === 0 ? (
-          <p className="judge-ui-session-empty">No judge yet. Add one from the registry.</p>
+          <p className="judge-ui-session-empty">No judge running. Add one from the registry.</p>
         ) : null}
         {listError ? (
           <p className="judge-ui-session-empty" role="alert">

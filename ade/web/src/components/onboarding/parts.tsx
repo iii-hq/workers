@@ -900,8 +900,10 @@ export function FooterHint({
       `[data-setup-target="${CSS.escape(target ?? '')}"]`,
     )
     if (!element) return
+    // `nearest`: only the step's own scroll moves, never the dialog frame
+    // around it (`center` dragged the title bar off the top).
     element.scrollIntoView({
-      block: 'center',
+      block: 'nearest',
       behavior: reduceMotion ? 'auto' : 'smooth',
     })
     const field =
@@ -919,9 +921,11 @@ export function FooterHint({
       )
     }
   }
+  // On a phone the footer has room for the buttons only: the words stay
+  // for a screen reader, the arrow stays for everyone.
   const body = (
     <>
-      <span className="min-w-0 truncate">{children}</span>
+      <span className="min-w-0 truncate @max-md:sr-only">{children}</span>
       {target ? <ArrowUp className="size-4 shrink-0" aria-hidden /> : null}
     </>
   )

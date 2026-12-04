@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isFunctionNotFound } from '@/lib/errors'
+import { subscribeObserved } from '@/lib/observe-events'
 import {
   detectKeys,
   installedWorkerNames,
@@ -82,6 +83,8 @@ function servingProviders(snapshot: MachineSnapshot): Set<string> {
 
 /** A step running longer than this offers "Skip for now". */
 export const SLOW_STEP_MS = 30_000
+/** Worker changes arrive in bursts (a compose add brings several): one scan after they settle. */
+const WORKERS_SETTLE_MS = 1_500
 
 /** The outcome error of a Chromium download the person skipped. */
 export const SKIPPED = 'skipped'
@@ -312,10 +315,24 @@ export function useOnboarding(
           registryWait.current = null
           if (!token.cancelled) return refresh()
         })
-        .catch(() => {
-          // The deadline, or the wizard went away: the next scan (a "Scan
-          // again", a step's own wait) says what is still missing.
+        .catch((error: unknown) => {
           registryWait.current = null
+          if (token.cancelled) return
+          // The deadline: the worker never came. Say so where its reads
+          // show, and stop waiting, so Scan again is the way on.
+          const message = readableError(error)
+          setSnapshot((current) => {
+            const after = {
+              ...current,
+              waitingFor: [],
+              toolsError: tools.missing ? message : current.toolsError,
+              providersError: providers.missing
+                ? message
+                : current.providersError,
+            }
+            snapshotRef.current = after
+            return after
+          })
         })
         .then(() => undefined)
     }
@@ -346,6 +363,39 @@ export function useOnboarding(
   useEffect(() => {
     if (!enabled) return
     void refresh()
+  }, [enabled, refresh])
+
+  // A worker added or removed elsewhere (another tab's Apply, a CLI
+  // compose::add) shows up here without a Scan again — once the burst of
+  // changes settles, and never over a run of this wizard's own.
+  const runningRef = useRef(running)
+  runningRef.current = running
+  useEffect(() => {
+    if (!enabled) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let off: (() => void) | undefined
+    let gone = false
+    void subscribeObserved(
+      'engine::on-workers-changed',
+      {},
+      () => {
+        clearTimeout(timer)
+        timer = setTimeout(() => {
+          if (runningRef.current === null) void refresh()
+        }, WORKERS_SETTLE_MS)
+      },
+      { handler: 'iii::console::onboarding::workers-watch' },
+    )
+      .then((dispose) => {
+        if (gone) dispose()
+        else off = dispose
+      })
+      .catch(() => undefined)
+    return () => {
+      gone = true
+      clearTimeout(timer)
+      off?.()
+    }
   }, [enabled, refresh])
 
   // A run keeps going when setup is closed — what it asked of the engine

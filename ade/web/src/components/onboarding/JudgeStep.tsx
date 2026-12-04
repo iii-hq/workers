@@ -102,12 +102,27 @@ export function JudgeStep({
   const [drafts, setDrafts] = useState<ReadonlyMap<string, boolean>>(new Map())
   const [keys, setKeys] = useState<ReadonlyMap<string, KeyInput>>(new Map())
   const log = activity.filter((entry) => entry.group === 'judge')
-  const busy = running !== null
+  // Nothing applies while the scan still waits on a worker: the plan would
+  // be built on half a picture.
+  const busy = running !== null || snapshot.waitingFor.length > 0
 
-  // Running strategies start checked; on a fresh setup, the recommended one.
+  /** A key for `option` is on this machine (stored, or in a shell file). */
+  const keyFound = (option: JudgeOption) => {
+    const detection =
+      snapshot.detections?.find((entry) => entry.name === option.envVar) ?? null
+    return (
+      detection !== null && (detection.stored || detection.sources.length > 0)
+    )
+  }
+  // Running strategies start checked; on a fresh setup, the recommended
+  // one — when its key is here. Ticked without a key, it only blocked Apply
+  // until the person found the box to untick.
   const checked = (option: JudgeOption) =>
     drafts.get(option.id) ??
-    (anyInstalled ? installed(option) : option.recommended === true)
+    (anyInstalled
+      ? installed(option)
+      : option.recommended === true &&
+        (option.envVar === undefined || keyFound(option)))
   // Running without a key (Jev comes in with the hub): a key makes it
   // answer, but setup never waits on one the person does not have.
   const keyless = (option: JudgeOption) =>

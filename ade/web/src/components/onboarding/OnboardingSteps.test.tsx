@@ -429,7 +429,7 @@ describe('withWorkerPresence', () => {
 })
 
 describe('JudgeStep', () => {
-  it('says what Judge does and what to do, with the recommended strategy ticked', async () => {
+  it('says what Judge does and what to do, with nothing ticked until a key is here', async () => {
     const { JudgeStep } = await import('./JudgeStep')
     const html = renderToStaticMarkup(
       <JudgeStep onboarding={controller({})} onBack={noop} onNext={noop} />,
@@ -440,11 +440,44 @@ describe('JudgeStep', () => {
     expect(html).toContain('Choose who answers')
     expect(html).toContain('the first answers by default')
     expect(html).toContain('Recommended')
+    // No TypeSafe key on this machine: the recommended judge is not ticked
+    // (ticked, it only blocked Apply until the person found the box), and
+    // the one button is Skip.
+    expect(html).not.toMatch(
+      /aria-label="Answer with Jev by TypeSafe"[^>]*checked=""/,
+    )
+    expect(html).toMatch(/<button[^>]*>[^<]*Skip/)
+    expect(html).not.toContain('Set up Judge')
+  })
+
+  it('ticks the recommended judge when its key is already on this machine', async () => {
+    const { JudgeStep } = await import('./JudgeStep')
+    const html = renderToStaticMarkup(
+      <JudgeStep
+        onboarding={controller({
+          detections: [
+            {
+              name: 'TYPESAFE_API_KEY',
+              stored: false,
+              sources: [
+                {
+                  kind: 'login_shell',
+                  location: '~/.zshrc',
+                  hint: 'ts-…1234',
+                  matches_stored: false,
+                },
+              ],
+            },
+          ],
+        })}
+        onBack={noop}
+        onNext={noop}
+      />,
+    )
     expect(html).toMatch(
       /aria-label="Answer with Jev by TypeSafe"[^>]*checked=""/,
     )
     expect(html).toContain('Set up Judge')
-    expect(html).toContain('Skip')
   })
 
   it('shows running strategies as running and offers to apply changes', async () => {
@@ -509,17 +542,26 @@ describe('JudgeStep', () => {
     expect(html).not.toContain('Check that Jev by TypeSafe answers')
   })
 
-  it('says what Apply waits on and keeps Skip while a new hosted judge has no key', async () => {
+  it('tags the step Optional once and marks each judge row for the hint to scroll to', async () => {
     const { JudgeStep } = await import('./JudgeStep')
-    // Fresh setup: the recommended hosted judge is ticked, its key empty.
     const html = renderToStaticMarkup(
       <JudgeStep onboarding={controller({})} onBack={noop} onNext={noop} />,
     )
-    expect(html).toContain('Paste your TypeSafe key to apply')
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>[^<]*Set up Judge/)
-    expect(html).toMatch(/<button[^>]*>[^<]*Skip/)
     expect(html).toContain('data-setup-target="judge-typesafe"')
     // "Optional" once: the badge, not the eyebrow too.
     expect(html.match(/Optional/g)?.length).toBe(1)
+  })
+
+  it('waits on the scan: nothing applies while a worker has not registered yet', async () => {
+    const { JudgeStep } = await import('./JudgeStep')
+    const html = renderToStaticMarkup(
+      <JudgeStep
+        onboarding={controller({ waitingFor: ['router::models::list'] })}
+        onBack={noop}
+        onNext={noop}
+      />,
+    )
+    expect(html).toContain('Waiting for llm-router to start')
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>[^<]*Skip/)
   })
 })

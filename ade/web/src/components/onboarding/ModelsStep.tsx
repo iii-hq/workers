@@ -185,7 +185,9 @@ export function ModelsStep({
   const log = activity.filter((entry) => entry.group === 'models')
   // A failed Connect leaves a way on: retrying is not the only choice.
   const failed = log.at(-1)?.status === 'failed'
-  const busy = running !== null
+  // Nothing connects while the scan still waits on a worker (llm-router not
+  // registered yet): the rows would be read from half a picture.
+  const busy = running !== null || snapshot.waitingFor.length > 0
   const anyReady = all.some((choice) => choice.ready)
   const changes = selections.length + removals.length
   const needsKey = selections.filter(({ choice }) => choice.kind === 'key') as {

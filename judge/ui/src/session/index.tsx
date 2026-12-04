@@ -485,18 +485,25 @@ export function JudgeSessionPicker({
   // what the toolbar is for; the list carries the Default designation.
   const effective = off ? undefined : (shown.current ?? settings?.provider)
   const effectiveEntry = providers?.find((entry) => entry.provider === effective)
-  // With no judge running at all, the name of one that was removed would
-  // promise what nothing answers: the trigger asks for one instead.
-  const noneRunning = providers !== null && providers.length === 0 && !listError
+  // The name of a judge that is not running (removed, or never started)
+  // would promise what nothing answers: the trigger asks for one instead.
+  const notRunning = providers !== null && !listError && effective !== undefined && !effectiveEntry
   const choiceLabel = off
     ? 'No judge'
-    : noneRunning
+    : notRunning
       ? 'Add a judge'
       : shown.current
         ? judgeName(shown.current)
         : settings?.provider
           ? judgeName(settings.provider)
           : 'Default judge'
+  const accessibleChoice = off
+    ? 'off'
+    : notRunning
+      ? 'none running'
+      : shown.current
+        ? judgeName(shown.current)
+        : `default${settings?.provider ? ` (${judgeName(settings.provider)})` : ''}`
   const warning =
     !effective || !providers || listError
       ? null
@@ -525,6 +532,12 @@ export function JudgeSessionPicker({
     if (page === 'judges') return
     event.preventDefault()
     event.stopPropagation()
+    // Back to the row, not its Configure button: a focused icon button
+    // opens its tooltip, and the next Escape would only close that.
+    const origin = returnFocusRef.current
+    const row = origin?.closest<HTMLElement>('.judge-ui-session-row')
+    const option = row?.querySelector<HTMLElement>('[data-judge-option]')
+    if (option) returnFocusRef.current = option
     setPage('judges')
   }
 
@@ -534,7 +547,7 @@ export function JudgeSessionPicker({
         <DropdownMenuTrigger
           className="judge-ui-session-trigger"
           data-warning={warning ? true : undefined}
-          aria-label={`Judge for this session: ${off ? 'off' : shown.current ? judgeName(shown.current) : `default${settings?.provider ? ` (${judgeName(settings.provider)})` : ''}`}${warning ? `. ${warning}` : ''}`}
+          aria-label={`Judge for this session: ${accessibleChoice}${warning ? `. ${warning}` : ''}`}
           title={warning ?? `Judge for this session: ${choiceLabel}`}
         >
           {off ? (

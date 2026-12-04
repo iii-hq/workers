@@ -867,13 +867,15 @@
 
 /* What the judge needs (its key, or the download it makes once). */
 [data-iii-ui='judge'] .judge-ui-session-add-runs {
+  display: -webkit-box;
   overflow: hidden;
   color: var(--color-ink-faint);
   font-family: var(--font-sans);
   font-size: var(--text-xs);
   line-height: 16px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-wrap: pretty;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-status {
