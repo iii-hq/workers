@@ -1017,8 +1017,9 @@ async fn handle(
             crate::bindings::dispose_observer(deps, &binding.id).await;
             let _ = store.delete(&binding.id).await;
             return Err(HarnessError::InvalidRequest(format!(
-                "observing `{}` failed: {reason}",
-                req.function_id
+                "observing `{}` failed: {reason}{}",
+                req.function_id,
+                no_args_hint(&reason)
             )));
         }
     };
@@ -1060,6 +1061,16 @@ enum Readiness {
     Pending,
     /// Ended in `error` or `disposed`: the reason's code and message.
     Failed(String),
+}
+
+/// The engine's reason carries no closing period, so the hint brings its own.
+fn no_args_hint(reason: &str) -> &'static str {
+    if reason.starts_with("INVALID_ARGS") && reason.contains("takes no args") {
+        ". Drop `args` and choose calls with `filters` on its `input.<field>` instead, e.g. \
+         {\"input.scope\": {\"$eq\": \"<scope>\"}, \"input.key\": {\"$eq\": \"<key>\"}}."
+    } else {
+        ""
+    }
 }
 
 async fn readiness(handle: &ObserverHandle) -> Readiness {
@@ -3707,6 +3718,21 @@ pub(crate) mod tests {
                 assert!(msg.contains(field), "{msg}");
             }
         }
+    }
+
+    #[test]
+    fn a_no_args_refusal_points_at_filters_and_others_get_no_hint() {
+        let reason = "INVALID_ARGS: `state::on-changed` takes no args: it declares no args_format";
+        assert_eq!(
+            format!("{reason}{}", no_args_hint(reason)),
+            "INVALID_ARGS: `state::on-changed` takes no args: it declares no args_format. Drop \
+             `args` and choose calls with `filters` on its `input.<field>` instead, e.g. \
+             {\"input.scope\": {\"$eq\": \"<scope>\"}, \"input.key\": {\"$eq\": \"<key>\"}}."
+        );
+        assert_eq!(
+            no_args_hint("FORBIDDEN: `state::on-changed` takes no args"),
+            ""
+        );
     }
 
     /// The registered functions only answer calls that bypassed the turn

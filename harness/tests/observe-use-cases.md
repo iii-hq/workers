@@ -490,8 +490,11 @@ Run these two observes and report each error verbatim, then stop:
 
 *Expect:*
 1. the cron worker's `INVALID_CRON_EXPRESSION`, as the observe call's error.
-2. `INVALID_ARGS`: `state::on-changed` takes no args — select it with
-   `filters` on `input.scope` / `input.key`.
+2. `INVALID_ARGS`, with the way out appended:
+
+   ```text
+   observing `state::on-changed` failed: INVALID_ARGS: `state::on-changed` takes no args: it declares no args_format. Drop `args` and choose calls with `filters` on its `input.<field>` instead, e.g. {"input.scope": {"$eq": "<scope>"}, "input.key": {"$eq": "<key>"}}.
+   ```
 
 `harness::observers::list` is empty afterwards: a refused observer is disposed
 and its record deleted.
