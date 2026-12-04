@@ -36,6 +36,8 @@ pub(super) fn scenario() -> ScenarioFixture {
             .allow_id(SPAWN),
     )
     .match_any_dispatch()
+    // The stop cancels the child mid-generation, so its router call ends in an error span.
+    .expects_child_failure()
     .terminal_turn_statuses(["completed"])
     .parked_completions(1)
     .terminal_outside_traces("cancelled")

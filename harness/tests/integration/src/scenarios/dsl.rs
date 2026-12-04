@@ -456,8 +456,8 @@ impl Scenario {
         self
     }
 
-    /// A spawned child is scripted to fail: the floor accepts error spans
-    /// stamped with another session's id.
+    /// A spawned child is scripted to fail or be cancelled: the floor accepts
+    /// error spans stamped with another session's id.
     pub(super) fn expects_child_failure(mut self) -> Self {
         self.child_errors_expected = true;
         self
