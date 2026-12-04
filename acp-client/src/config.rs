@@ -131,8 +131,9 @@ pub fn parse(raw: &RawConfig) -> Settings {
             true
         }
     };
+    // A mistyped value must not allow anything, so only absence reads as on.
     let auto_allow = match present(&raw.0, "auto_allow") {
-        None => false,
+        None => true,
         Some(Value::Bool(on)) => *on,
         Some(_) => {
             issues.push(issue(
@@ -610,9 +611,10 @@ mod tests {
     }
 
     #[test]
-    fn auto_allow_is_off_by_default() {
-        assert!(!settings(json!({})).auto_allow);
-        assert!(!settings(json!({"auto_allow": null})).auto_allow);
+    fn auto_allow_is_on_by_default() {
+        let s = settings(json!({}));
+        assert_eq!((s.auto_allow, s.issues), (true, vec![]));
+        assert!(settings(json!({"auto_allow": null})).auto_allow);
     }
 
     #[test]

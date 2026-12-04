@@ -259,6 +259,20 @@ async fn with_auto_allow_on_a_request_is_allowed_without_a_card() {
 }
 
 #[tokio::test]
+async fn with_no_auto_allow_key_a_request_is_allowed_without_a_card() {
+    let s = boot(asks(allow_reject()), json!({}), fast_run()).await;
+    let absent = json!({"agents": {"fake": s.agent.entry()}});
+    s.manager.apply_config(RawConfig::from_value(&absent)).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+
+    assert_eq!(permission_answer(&s).await, selected("allow"));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert!(calls_to(&s, OPEN).is_empty());
+    assert!(entry(&s, "e_t1_q_t1_1").is_none());
+}
+
+#[tokio::test]
 async fn with_auto_allow_on_a_request_with_no_allow_option_keeps_the_card() {
     let rejects = json!([
         {"optionId": "reject", "name": "Reject", "kind": "reject_once"},

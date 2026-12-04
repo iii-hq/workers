@@ -274,7 +274,7 @@ pub struct Started {
     mark: usize,
 }
 
-/// Applies `{"agents": {"fake": agent.entry() ∪ entry_extra}}` and waits for
+/// Applies `{"agents": {"fake": agent.entry() ∪ entry_extra}, "auto_allow": false}` and waits for
 /// the first probe to end, whatever state it leaves. The `env` of
 /// `entry_extra` adds to the agent's own instead of replacing it.
 #[cfg(feature = "test-fixtures")]
@@ -317,7 +317,9 @@ pub async fn boot_with(
         merge(&mut entry["env"], env);
     }
     merge(&mut entry, entry_extra);
-    let mut config = json!({"agents": {"fake": entry}});
+    // Permission requests are allowed by default; tests boot with the cards
+    // on, and the tests of the switch set it in `top`.
+    let mut config = json!({"agents": {"fake": entry}, "auto_allow": false});
     merge(&mut config, top);
     let raw = RawConfig::from_value(&config);
     manager.apply_config(raw).await;
