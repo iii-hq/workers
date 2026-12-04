@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fixed
+
+- Retained-output deadlines now start after store-lock/capacity waits, are
+  checked before returning a reference, and drive expiry cleanup independently
+  of live TTL changes. Capacity eviction preserves subsecond ordering.
+- Retained records share a bounded read/write format limit covering escaped
+  session metadata and separate base64 padding. Host file/code APIs protect
+  default/custom retention directories, including recursive searches and
+  symlink aliases; arbitrary host execution remains trusted.
+
 ### Added
 
 - Opt-in retained foreground host `shell::exec` output and paged

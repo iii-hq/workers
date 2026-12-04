@@ -399,9 +399,10 @@ async fn concurrent_commits_keep_both_session_ownership_and_total_budget() {
     );
     for (s, r) in [("a", a), ("b", b)] {
         let id = r.output_ref.unwrap().id;
-        if let Ok(p) = recall(&cfg, s, json!({"id":id,"stream":"stdout"})).await {
-            assert_eq!(p.content, s.repeat(3));
-        }
+        let p = recall(&cfg, s, json!({"id":id,"stream":"stdout"}))
+            .await
+            .expect("both records fit; each owner must be able to recall its output");
+        assert_eq!(p.content, s.repeat(3));
         assert_eq!(
             recall(&cfg, "other", json!({"id":id,"stream":"stdout"}))
                 .await
@@ -694,4 +695,384 @@ async fn truncated_capture_note_does_not_claim_full_output_was_saved() {
     assert!(note.contains(&reference.id));
     assert!(note.contains("shell::recall"));
     assert!(note.contains("do not re-run"));
+}
+
+#[tokio::test]
+async fn cleanup_uses_stored_deadlines_across_ttl_changes() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    let valid = execute(&cfg, "s", "printf valid").await.output_ref.unwrap();
+    let path = dir.path().join("output").join(format!("{}.json", valid.id));
+    // The record's mtime is old, but its published deadline is still valid.
+    std::fs::File::open(&path)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(100)))
+        .unwrap();
+    cfg.output_retention.retention_secs = 1;
+    execute(&cfg, "s", "printf trigger")
+        .await
+        .output_ref
+        .unwrap();
+    assert_eq!(
+        recall(&cfg, "s", json!({"id":valid.id,"stream":"stdout"}))
+            .await
+            .unwrap()
+            .content,
+        "valid"
+    );
+    // Increasing the live TTL must not keep an already expired record.
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    record["reference"]["expires_at"] = json!(0);
+    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    cfg.output_retention.retention_secs = u64::MAX;
+    execute(&cfg, "s", "printf cleanup")
+        .await
+        .output_ref
+        .unwrap();
+    assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn capacity_eviction_keeps_subsecond_order_before_uuid_order() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    let script = "i=0; while [ $i -lt 300 ]; do printf x; i=$((i+1)); done";
+    let a = execute(&cfg, "s", script).await.output_ref.unwrap();
+    let b = execute(&cfg, "s", script).await.output_ref.unwrap();
+    // Force the lexically larger UUID to be OLDER, within the same second.
+    let (older, newer) = if a.id > b.id {
+        (a.id, b.id)
+    } else {
+        (b.id, a.id)
+    };
+    let path = |id: &str| dir.path().join("output").join(format!("{id}.json"));
+    for (id, nanos) in [(&older, 100_000_000), (&newer, 900_000_000)] {
+        std::fs::File::open(path(id))
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::new(100, nanos)),
+            )
+            .unwrap();
+    }
+    let size = std::fs::metadata(path(&newer)).unwrap().len();
+    // Final deadlines reserve at most 10 extra decimal digits before writing.
+    cfg.output_retention.max_total_bytes = 2 * size + 10;
+    execute(&cfg, "s", script).await.output_ref.unwrap();
+    assert!(!path(&older).exists());
+    assert!(path(&newer).exists());
+}
+
+#[tokio::test]
+async fn maximum_streams_and_escaped_owner_remain_readable_after_config_reduction() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    let limit = 64 * 1024 * 1024;
+    cfg.output_retention.max_stream_bytes = limit;
+    output::prepare(&cfg.output_retention).await.unwrap();
+    let stream = || output::CapturedStream {
+        bytes: vec![b'x'; limit],
+        bytes_seen: limit as u64,
+        read_failed: false,
+    };
+    let owner = "\u{0001}".repeat(4096);
+    let reference = output::persist(
+        &cfg.output_retention,
+        &owner,
+        output::CapturedOutput {
+            stdout: stream(),
+            stderr: stream(),
+        },
+    )
+    .await
+    .unwrap();
+    let size = std::fs::metadata(
+        dir.path()
+            .join("output")
+            .join(format!("{}.json", reference.id)),
+    )
+    .unwrap()
+    .len();
+    let old_limit = (limit as u64 * 2).div_ceil(3) * 4 + 16384;
+    assert!(size > old_limit);
+    cfg.output_retention.max_stream_bytes = 1;
+    for stream in ["stdout", "stderr"] {
+        let page = recall(
+            &cfg,
+            &owner,
+            json!({
+                "id":reference.id, "stream":stream, "offset_bytes":limit - 4, "max_bytes":4
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.content, "xxxx");
+        assert!(page.eof && !page.incomplete);
+    }
+}
+
+#[test]
+fn invalid_retention_configuration_names_each_field() {
+    let base = OutputRetentionConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    let cases = [
+        (
+            "data_dir",
+            OutputRetentionConfig {
+                data_dir: " ".into(),
+                ..base.clone()
+            },
+        ),
+        (
+            "preview_bytes",
+            OutputRetentionConfig {
+                preview_bytes: 0,
+                ..base.clone()
+            },
+        ),
+        (
+            "preview_bytes",
+            OutputRetentionConfig {
+                preview_bytes: 8193,
+                ..base.clone()
+            },
+        ),
+        (
+            "max_stream_bytes",
+            OutputRetentionConfig {
+                max_stream_bytes: 0,
+                ..base.clone()
+            },
+        ),
+        (
+            "max_stream_bytes",
+            OutputRetentionConfig {
+                max_stream_bytes: 64 * 1024 * 1024 + 1,
+                ..base.clone()
+            },
+        ),
+        (
+            "max_total_bytes",
+            OutputRetentionConfig {
+                max_total_bytes: 1023,
+                ..base.clone()
+            },
+        ),
+        (
+            "retention_secs",
+            OutputRetentionConfig {
+                retention_secs: 0,
+                ..base
+            },
+        ),
+    ];
+    for (field, cfg) in cases {
+        let error = cfg.validate().unwrap_err();
+        assert_eq!(error.code, "S210");
+        assert!(
+            error.message.contains(&format!("output_retention.{field}")),
+            "{error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn host_file_apis_cannot_read_search_or_move_retained_records() {
+    use ide::code::{
+        functions::{list_folder, search, tree},
+        path::PathResolver,
+    };
+    use ide::configuration::build_runtime;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = ShellConfig::seed_default();
+    cfg.output_retention = config(&dir).output_retention;
+    let iii = IIIClient::new("ws://unused:0");
+    let runtime = build_runtime(&cfg, &iii).unwrap();
+    let code_cfg = Arc::new(cfg.code_resolver_config());
+    let resolver = Arc::new(PathResolver::new(&code_cfg).unwrap());
+    let reference = execute(&cfg, "owner", "printf secret")
+        .await
+        .output_ref
+        .unwrap();
+    let path = dir
+        .path()
+        .join("output")
+        .join(format!("{}.json", reference.id));
+    std::os::unix::fs::symlink(dir.path().join("output"), dir.path().join("alias")).unwrap();
+    for candidate in [
+        path.clone(),
+        dir.path()
+            .join("alias")
+            .join(format!("{}.json", reference.id)),
+    ] {
+        let input = candidate.display().to_string();
+        let error = runtime
+            .host_backend
+            .read(serde_json::from_value(json!({"path":input})).unwrap())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "S211");
+        assert!(resolver.resolve(&input).is_err());
+        assert!(resolver.deny_only(&input).is_err());
+    }
+    // A parent search must skip the store, while still finding an ordinary file.
+    std::fs::write(dir.path().join("ordinary.txt"), "stdout_base64").unwrap();
+    let parent = dir.path().display().to_string();
+    let grep = runtime
+        .host_backend
+        .grep(serde_json::from_value(json!({"path":parent,"pattern":"stdout_base64"})).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(grep.matches.len(), 1);
+    let found = search::handle(
+        resolver.clone(),
+        code_cfg.clone(),
+        serde_json::from_value(json!({
+            "path":parent,"query":"stdout_base64","use_default_excludes":false
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(found.content_matches.len(), 1);
+    let paths = search::handle(
+        resolver.clone(),
+        code_cfg.clone(),
+        serde_json::from_value(json!({
+            "path":parent,"query":"","search_content":false,"use_default_excludes":false
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !serde_json::to_string(&paths)
+            .unwrap()
+            .contains(&reference.id)
+    );
+    let listing = list_folder::handle(
+        resolver.clone(),
+        code_cfg.clone(),
+        serde_json::from_value(json!({"path":parent})).unwrap(),
+    )
+    .await
+    .unwrap();
+    let listing = serde_json::to_value(listing).unwrap();
+    assert!(!listing.to_string().contains("alias"));
+    assert!(!listing.to_string().contains("output"));
+    let snapshot = tree::handle(
+        resolver.clone(),
+        code_cfg.clone(),
+        serde_json::from_value(json!({"path":parent,"use_default_excludes":false})).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !serde_json::to_string(&snapshot)
+            .unwrap()
+            .contains(&reference.id)
+    );
+    assert!(
+        runtime
+            .host_backend
+            .rm(serde_json::from_value(json!({"path":parent,"recursive":true})).unwrap())
+            .await
+            .is_err()
+    );
+    assert!(
+        runtime
+            .host_backend
+            .chmod(
+                serde_json::from_value(json!({"path":parent,"mode":"0755","recursive":true}))
+                    .unwrap()
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        runtime
+            .host_backend
+            .mv(serde_json::from_value(
+                json!({"src":parent,"dst":dir.path().with_extension("moved")})
+            )
+            .unwrap())
+            .await
+            .is_err()
+    );
+    assert!(resolver.require_writable_scope(None, &parent).is_err());
+    assert_eq!(
+        recall(&cfg, "owner", json!({"id":reference.id,"stream":"stdout"}))
+            .await
+            .unwrap()
+            .content,
+        "secret"
+    );
+    // Disabling or changing the store in the same worker cannot expose old data.
+    cfg.output_retention.enabled = false;
+    cfg.output_retention.data_dir = dir.path().join("new-store").display().to_string();
+    let reloaded = build_runtime(&cfg, &iii).unwrap();
+    assert!(
+        reloaded
+            .host_backend
+            .read(serde_json::from_value(json!({"path":path})).unwrap())
+            .await
+            .is_err()
+    );
+    assert!(resolver.resolve(&path.display().to_string()).is_err());
+}
+
+#[tokio::test]
+async fn configured_default_store_is_protected_before_first_write() {
+    use ide::code::path::PathResolver;
+    let mut cfg = ShellConfig::seed_default();
+    cfg.output_retention.enabled = true;
+    let runtime =
+        ide::configuration::build_runtime(&cfg, &IIIClient::new("ws://unused:0")).unwrap();
+    let store = iii_worker_paths::resolve_path(&cfg.output_retention.data_dir);
+    let resolver = PathResolver::new(&cfg.code_resolver_config()).unwrap();
+    assert!(resolver.resolve(&store.display().to_string()).is_err());
+    // A scope/grant cannot widen internal directory access.
+    let dir = tempfile::tempdir().unwrap();
+    let existing_parent = store.ancestors().find(|path| path.is_dir()).unwrap();
+    let request = json!({
+        "path":store,
+        "fs_scope":{"root":dir.path(),"grants":[existing_parent],"boundary":"workspace"}
+    });
+    assert_eq!(
+        runtime
+            .host_backend
+            .stat(serde_json::from_value(request).unwrap())
+            .await
+            .unwrap_err()
+            .code,
+        "S211"
+    );
+}
+
+#[tokio::test]
+async fn disabled_existing_custom_store_is_protected_on_runtime_construction() {
+    use ide::code::path::PathResolver;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = ShellConfig::seed_default();
+    cfg.output_retention.enabled = false;
+    cfg.output_retention.data_dir = dir.path().join("leftover").display().to_string();
+    std::fs::create_dir(&cfg.output_retention.data_dir).unwrap();
+    let record = std::path::Path::new(&cfg.output_retention.data_dir).join("leftover.json");
+    std::fs::write(&record, "prior private output").unwrap();
+    let runtime =
+        ide::configuration::build_runtime(&cfg, &IIIClient::new("ws://unused:0")).unwrap();
+    let resolver = PathResolver::new(&cfg.code_resolver_config()).unwrap();
+    assert!(resolver.resolve(&record.display().to_string()).is_err());
+    assert_eq!(
+        runtime
+            .host_backend
+            .read(serde_json::from_value(json!({"path":record})).unwrap())
+            .await
+            .unwrap_err()
+            .code,
+        "S211"
+    );
 }

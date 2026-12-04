@@ -157,6 +157,17 @@ or promise a particular cost reduction. The file pre-image store under
 - Every worker instance must own a separate store directory. Set distinct
   `data_dir` values for replicas in the same Compose project. The default
   path is suitable for one worker, not a shared multi-process store.
+- The worker reserves its retention directory from host `shell::fs::*` and
+  `coder::*` access, including recursive searches and symlink aliases. These
+  APIs also refuse destructive changes to a store's ancestors. This is API
+  protection, not isolation against arbitrary host `shell::exec`, other
+  processes running as the same OS user, or operator-created hard links.
+  Previously configured directories stay protected for the worker's lifetime,
+  including after retention is disabled or `data_dir` changes. On restart,
+  the configured directory (even when disabled, if it exists) and an existing
+  default store are protected. Before restarting with a different custom
+  directory, remove old custom-store data while the worker is stopped;
+  historical custom paths are not discovered automatically.
 
 Example policy fragment (merge into the actual agent/parent policies):
 
@@ -245,11 +256,16 @@ returns the real command result plus `output_retention_error`, without
   restart. JSON/base64 includes encoding overhead in the disk budget; a
   record exceeding that entire budget cannot be retained.
 - Page reads currently load/decode a record under a process-wide lock.
-  Capacity cleanup scans the directory. This implementation is not intended
+  Capacity cleanup scans the directory and reads bounded records for their
+  saved expiry deadlines. This implementation is not intended
   for high-concurrency bulk log paging; binary range files/streaming capture
   are future improvements, not changes claimed by this PR.
-- Expiry cleanup is lazy. `expires_at` is an upper bound, not a minimum
-  guarantee: new writes can evict the oldest records earlier. `S223` means
+- Expiry cleanup is lazy and uses each record's saved `expires_at`; changing
+  `retention_secs` affects new records only. Deadlines start after waiting for
+  the store lock and capacity cleanup. If writing crosses the deadline, the
+  command result is returned with a retention error instead of an expired
+  reference. `expires_at` is an upper bound, not a minimum guarantee: new
+  writes can evict the oldest records earlier. `S223` means
   unknown/evicted/not owned; `S224` identifies an expired record still present.
 - Foreground host calls only: no sandbox/background-job retention. The recall
   function remains registered for configuration hot reload; disabled retention

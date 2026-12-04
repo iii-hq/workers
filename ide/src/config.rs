@@ -33,9 +33,10 @@ pub struct ShellConfig {
     #[serde(default = "default_default_timeout_ms")]
     pub default_timeout_ms: u64,
 
-    /// Per-stream cap, in bytes, on captured stdout and stderr. Output beyond
-    /// the cap is omitted from previews and the response flags `stdout_truncated` /
-    /// `stderr_truncated`. Default 1048576 (1 MiB).
+    /// Per-stream cap on inline stdout/stderr previews. Output beyond this
+    /// cap sets `stdout_truncated` / `stderr_truncated`. Default 1048576 (1 MiB).
+    /// Retained calls also apply output_retention.preview_bytes; their raw
+    /// capture limit is independently set by output_retention.max_stream_bytes.
     #[serde(default = "default_max_output_bytes")]
     pub max_output_bytes: usize,
 

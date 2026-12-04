@@ -15,6 +15,13 @@ use tokio::sync::Mutex;
 use super::error::ExecError;
 
 const MAX_STREAM_BYTES: usize = 64 * 1024 * 1024;
+const MAX_OWNER_BYTES: usize = 4096;
+// Each stream has its own base64 padding. A session byte can expand to six
+// JSON bytes (e.g. \u0001); the remaining fixed fields fit within 1024 bytes.
+// Use the format's hard limit, not live config, so reducing capture limits does
+// not make previously accepted records unreadable.
+const MAX_RECORD_BYTES: u64 =
+    2 * (MAX_STREAM_BYTES as u64).div_ceil(3) * 4 + (MAX_OWNER_BYTES as u64 * 6) + 1024;
 /// Keep both normalized content and details below the default harness cap,
 /// including JSON escaping. Smaller custom harness caps need separate tuning.
 pub const MAX_PREVIEW_BYTES: usize = 8192;
@@ -61,20 +68,28 @@ impl OutputRetentionConfig {
         if !self.enabled {
             return Err(ExecError::new("S210", "output_retention is disabled"));
         }
-        if self.data_dir.trim().is_empty()
-            || !(1..=MAX_PREVIEW_BYTES).contains(&self.preview_bytes)
-            || !(1..=MAX_STREAM_BYTES).contains(&self.max_stream_bytes)
-            || self.max_total_bytes < 1024
-            || self.retention_secs == 0
-        {
+        let invalid = if self.data_dir.trim().is_empty() {
+            Some("data_dir must not be empty")
+        } else if !(1..=MAX_PREVIEW_BYTES).contains(&self.preview_bytes) {
+            Some("preview_bytes must be between 1 and 8192")
+        } else if !(1..=MAX_STREAM_BYTES).contains(&self.max_stream_bytes) {
+            Some("max_stream_bytes must be between 1 and 67108864")
+        } else if self.max_total_bytes < 1024 {
+            Some("max_total_bytes must be at least 1024")
+        } else if self.retention_secs == 0 {
+            Some("retention_secs must be greater than 0")
+        } else {
+            None
+        };
+        if let Some(message) = invalid {
             return Err(ExecError::new(
                 "S210",
-                "invalid output_retention limits (preview_bytes: 1..8192)",
+                format!("output_retention.{message}"),
             ));
         }
         Ok(())
     }
-    fn directory(&self) -> PathBuf {
+    pub(crate) fn directory(&self) -> PathBuf {
         iii_worker_paths::resolve_path(&self.data_dir)
     }
 }
@@ -148,7 +163,9 @@ pub enum OutputStream {
 pub struct RecallResponse {
     pub id: String,
     pub content: String,
-    /// utf8 for text; base64 for binary or a partial UTF-8 capture.
+    /// utf8 for text; base64 for binary, a partial UTF-8 capture, or valid
+    /// UTF-8 whose JSON escaping exceeds the result budget. Decode according
+    /// to this field, even when the original stream is known to be text.
     pub encoding: &'static str,
     pub offset_bytes: usize,
     pub next_offset_bytes: usize,
@@ -178,7 +195,7 @@ pub fn owner() -> Result<String, ExecError> {
                 .and_then(|s| s.as_str())
                 .map(str::to_owned)
         })
-        .filter(|s| !s.trim().is_empty() && s.len() <= 4096)
+        .filter(|s| !s.trim().is_empty() && s.len() <= MAX_OWNER_BYTES)
         .ok_or_else(|| {
             ExecError::new(
                 "S210",
@@ -195,6 +212,7 @@ fn valid_id(id: &str) -> bool {
 /// Reject invalid configuration/permissions before any command is spawned.
 pub async fn prepare(cfg: &OutputRetentionConfig) -> Result<(), ExecError> {
     cfg.validate()?;
+    crate::path::retained::protect(&cfg.directory()).map_err(io_error)?;
     let dir = cfg.directory();
     let mut builder = tokio::fs::DirBuilder::new();
     builder.recursive(true);
@@ -224,29 +242,51 @@ pub async fn persist(
     session_id: &str,
     output: CapturedOutput,
 ) -> Result<OutputRef, ExecError> {
+    persist_with_clock(cfg, session_id, output, now).await
+}
+
+async fn persist_with_clock(
+    cfg: &OutputRetentionConfig,
+    session_id: &str,
+    output: CapturedOutput,
+    clock: impl Fn() -> u64,
+) -> Result<OutputRef, ExecError> {
     cfg.validate()?;
+    if session_id.trim().is_empty() || session_id.len() > MAX_OWNER_BYTES {
+        return Err(io_error("invalid retained output owner"));
+    }
+    if output.stdout.bytes.len() > cfg.max_stream_bytes
+        || output.stderr.bytes.len() > cfg.max_stream_bytes
+    {
+        return Err(io_error("captured output exceeds max_stream_bytes"));
+    }
     let reference = OutputRef {
         id: format!("out_{}", uuid::Uuid::new_v4()),
-        expires_at: now().saturating_add(cfg.retention_secs),
+        // Reserve the largest serialized deadline before eviction. The final
+        // deadline is assigned only after waiting for the lock and cleanup.
+        expires_at: u64::MAX,
         stdout: output.stdout.info(),
         stderr: output.stderr.info(),
     };
-    let stored = StoredOutput {
+    let mut stored = StoredOutput {
         owner: session_id.to_string(),
-        reference: reference.clone(),
+        reference,
         stdout_base64: STANDARD.encode(&output.stdout.bytes),
         stderr_base64: STANDARD.encode(&output.stderr.bytes),
     };
-    let payload = serde_json::to_vec(&stored).map_err(io_error)?;
-    if payload.len() as u64 > cfg.max_total_bytes {
+    let reserved = serde_json::to_vec(&stored).map_err(io_error)?.len() as u64;
+    if reserved > MAX_RECORD_BYTES || reserved > cfg.max_total_bytes {
         return Err(io_error(
-            "captured output exceeds total store budget; output was not retained",
+            "captured output exceeds record or total store budget; output was not retained",
         ));
     }
     let _guard = STORE_LOCK.lock().await;
     let dir = cfg.directory();
-    evict(&dir, cfg, payload.len() as u64).await?;
-    let pending = dir.join(format!("{}.tmp", reference.id));
+    evict(&dir, cfg, reserved).await?;
+    stored.reference.expires_at = clock().saturating_add(cfg.retention_secs);
+    let payload = serde_json::to_vec(&stored).map_err(io_error)?;
+    let pending = dir.join(format!("{}.tmp", stored.reference.id));
+    let published = dir.join(format!("{}.json", stored.reference.id));
     let mut options = tokio::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -256,16 +296,55 @@ pub async fn persist(
         file.write_all(&payload).await.map_err(io_error)?;
         file.sync_all().await.map_err(io_error)?;
         drop(file);
-        tokio::fs::rename(&pending, dir.join(format!("{}.json", reference.id)))
+        if clock() >= stored.reference.expires_at {
+            return Err(io_error(
+                "output expired before publication; command already completed",
+            ));
+        }
+        tokio::fs::rename(&pending, &published)
             .await
-            .map_err(io_error)
+            .map_err(io_error)?;
+        if clock() >= stored.reference.expires_at {
+            return Err(io_error(
+                "output expired before publication; command already completed",
+            ));
+        }
+        Ok(())
     }
     .await;
     if result.is_err() {
         let _ = tokio::fs::remove_file(&pending).await;
+        let _ = tokio::fs::remove_file(&published).await;
     }
     result?;
-    Ok(reference)
+    Ok(stored.reference)
+}
+
+// Bounded reads are shared by recall and expiry cleanup. In particular, a
+// corrupt file cannot turn a directory scan into an unbounded allocation.
+async fn read_record(file: tokio::fs::File) -> Result<Vec<u8>, ExecError> {
+    let metadata = file.metadata().await.map_err(io_error)?;
+    if !metadata.is_file() || metadata.len() > MAX_RECORD_BYTES {
+        return Err(io_error("invalid retained output record"));
+    }
+    use tokio::io::AsyncReadExt;
+    let mut payload = Vec::new();
+    file.take(MAX_RECORD_BYTES + 1)
+        .read_to_end(&mut payload)
+        .await
+        .map_err(io_error)?;
+    if payload.len() as u64 > MAX_RECORD_BYTES {
+        return Err(io_error("invalid retained output record"));
+    }
+    Ok(payload)
+}
+
+fn record_options() -> tokio::fs::OpenOptions {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    options
 }
 
 async fn evict(dir: &Path, cfg: &OutputRetentionConfig, incoming: u64) -> Result<(), ExecError> {
@@ -287,19 +366,40 @@ async fn evict(dir: &Path, cfg: &OutputRetentionConfig, incoming: u64) -> Result
         if !metadata.is_file() || metadata.is_symlink() {
             continue;
         }
-        let modified = metadata
-            .modified()
-            .map_err(io_error)?
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        if name.ends_with(".tmp") || now() >= modified.saturating_add(cfg.retention_secs) {
+        // Temporary files have no published deadline and are cleaned separately.
+        if name.ends_with(".tmp") {
+            tokio::fs::remove_file(entry.path())
+                .await
+                .map_err(io_error)?;
+            continue;
+        }
+        #[derive(Deserialize)]
+        struct Deadline {
+            reference: DeadlineRef,
+        }
+        #[derive(Deserialize)]
+        struct DeadlineRef {
+            expires_at: u64,
+        }
+        let payload = read_record(
+            record_options()
+                .open(entry.path())
+                .await
+                .map_err(io_error)?,
+        )
+        .await?;
+        let deadline: Deadline = serde_json::from_slice(&payload).map_err(io_error)?;
+        if now() >= deadline.reference.expires_at {
             tokio::fs::remove_file(entry.path())
                 .await
                 .map_err(io_error)?;
         } else {
             total = total.saturating_add(metadata.len());
-            retained.push((modified, entry.path(), metadata.len()));
+            retained.push((
+                metadata.modified().map_err(io_error)?,
+                entry.path(),
+                metadata.len(),
+            ));
         }
     }
     retained.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
@@ -330,31 +430,14 @@ pub async fn recall(
     }
     let _guard = STORE_LOCK.lock().await;
     let path = cfg.directory().join(format!("{}.json", req.id));
-    let mut options = tokio::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    let file = options.open(&path).await.map_err(|e| {
+    let file = record_options().open(&path).await.map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             ExecError::new("S223", "unknown or evicted retained output")
         } else {
             io_error(e)
         }
     })?;
-    let metadata = file.metadata().await.map_err(io_error)?;
-    let max_record_bytes = (MAX_STREAM_BYTES as u64 * 2).div_ceil(3) * 4 + 16384;
-    if !metadata.is_file() || metadata.len() > max_record_bytes {
-        return Err(io_error("invalid retained output record"));
-    }
-    use tokio::io::AsyncReadExt;
-    let mut payload = Vec::new();
-    file.take(max_record_bytes + 1)
-        .read_to_end(&mut payload)
-        .await
-        .map_err(io_error)?;
-    if payload.len() as u64 > max_record_bytes {
-        return Err(io_error("invalid retained output record"));
-    }
+    let payload = read_record(file).await?;
     let stored: StoredOutput = serde_json::from_slice(&payload).map_err(io_error)?;
     if stored.owner != session_id {
         return Err(ExecError::new("S223", "unknown or evicted retained output"));
@@ -486,5 +569,118 @@ fn page(req: &RecallRequest, bytes: &[u8], info: &StreamInfo) -> Result<RecallRe
             ));
         }
         end = offset + (end - offset) / 2;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+    fn captured(size: usize) -> CapturedOutput {
+        let stream = || CapturedStream {
+            bytes: vec![b'x'; size],
+            bytes_seen: size as u64,
+            read_failed: false,
+        };
+        CapturedOutput {
+            stdout: stream(),
+            stderr: stream(),
+        }
+    }
+
+    #[tokio::test]
+    async fn deadline_starts_after_lock_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = OutputRetentionConfig {
+            enabled: true,
+            data_dir: dir.path().join("output").display().to_string(),
+            retention_secs: 1,
+            ..Default::default()
+        };
+        prepare(&cfg).await.unwrap();
+        let guard = STORE_LOCK.lock().await;
+        let clock = AtomicU64::new(100);
+        let calls = AtomicUsize::new(0);
+        let pending = persist_with_clock(&cfg, "s", captured(3), || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            clock.load(Ordering::SeqCst)
+        });
+        tokio::pin!(pending);
+        // Poll until blocked on STORE_LOCK, without a wall-clock sleep.
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("persist must wait for the held lock"),
+            _ = tokio::task::yield_now() => {}
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "deadline not assigned while waiting"
+        );
+        clock.store(200, Ordering::SeqCst);
+        drop(guard);
+        assert_eq!(pending.await.unwrap().expires_at, 201);
+    }
+
+    #[tokio::test]
+    async fn crossing_deadline_before_or_after_rename_never_publishes_a_reference() {
+        for expire_on_call in [1, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = OutputRetentionConfig {
+                enabled: true,
+                data_dir: dir.path().join("output").display().to_string(),
+                retention_secs: 1,
+                ..Default::default()
+            };
+            prepare(&cfg).await.unwrap();
+            let calls = AtomicUsize::new(0);
+            let error = persist_with_clock(&cfg, "s", captured(3), || {
+                if calls.fetch_add(1, Ordering::SeqCst) >= expire_on_call {
+                    101
+                } else {
+                    100
+                }
+            })
+            .await
+            .unwrap_err();
+            assert!(error.message.contains("command already completed"));
+            assert_eq!(std::fs::read_dir(cfg.directory()).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn serialized_record_bound_covers_maximum_metadata_and_separate_padding() {
+        let info = StreamInfo {
+            bytes_seen: u64::MAX,
+            bytes_stored: MAX_STREAM_BYTES,
+            incomplete: false,
+        };
+        let record = StoredOutput {
+            owner: "\u{0001}".repeat(MAX_OWNER_BYTES),
+            reference: OutputRef {
+                id: format!("out_{}", uuid::Uuid::nil()),
+                expires_at: u64::MAX,
+                stdout: info.clone(),
+                stderr: info,
+            },
+            stdout_base64: String::new(),
+            stderr_base64: String::new(),
+        };
+        let metadata = serde_json::to_vec(&record).unwrap().len() as u64;
+        let encoded_stream = (MAX_STREAM_BYTES as u64).div_ceil(3) * 4;
+        let maximum = metadata + 2 * encoded_stream;
+        assert!(maximum <= MAX_RECORD_BYTES);
+        let old_bound = (MAX_STREAM_BYTES as u64 * 2).div_ceil(3) * 4 + 16384;
+        assert!(
+            maximum > old_bound,
+            "fixture must expose the old read bound"
+        );
+        for len in [1, 2, 3, 4, MAX_STREAM_BYTES] {
+            assert_eq!(
+                STANDARD.encode(vec![0; len]).len() as u64,
+                (len as u64).div_ceil(3) * 4
+            );
+        }
     }
 }

@@ -325,6 +325,7 @@ fn walk(
                 continue;
             }
         };
+        entries.retain(|e| !crate::path::retained::contains(&e.path()));
         if !opts.include_hidden {
             // Dot entries drop out BEFORE the per-folder cap is counted:
             // byte order sorts "." names first, so in a home-shaped folder

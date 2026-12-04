@@ -332,7 +332,9 @@ impl PathResolver {
     /// denylist exactly as it does to `non_accessible_globs`: a denylisted
     /// path must be indistinguishable from a missing one.
     fn deny_check(&self, path: &str, canon: &Path) -> Result<(), CoderError> {
-        if self.denylist_canon.iter().any(|d| canon.starts_with(d)) {
+        if crate::path::retained::contains(canon)
+            || self.denylist_canon.iter().any(|d| canon.starts_with(d))
+        {
             return Err(CoderError::not_found_or_denied(path));
         }
         Ok(())
@@ -354,7 +356,7 @@ impl PathResolver {
     /// `resolve`. Glob semantics are per containing root, so a pattern
     /// like `**/.env` blocks `.env` in every allowed root.
     pub fn is_non_accessible(&self, abs: &Path) -> bool {
-        self.matches_rel(&self.non_accessible, abs)
+        crate::path::retained::contains(abs) || self.matches_rel(&self.non_accessible, abs)
     }
 
     /// True if `abs`'s root-relative form matches a
@@ -560,7 +562,7 @@ impl PathResolver {
         path: &str,
     ) -> Result<PathBuf, CoderError> {
         let abs = self.resolve_scope(scope, path)?;
-        if self.is_non_accessible(&abs) {
+        if crate::path::retained::overlaps(&abs) || self.is_non_accessible(&abs) {
             return Err(CoderError::not_found_or_denied(path));
         }
         Ok(abs)

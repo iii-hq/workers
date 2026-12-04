@@ -82,6 +82,8 @@ fn build_code_snapshot(
     ),
     String,
 > {
+    crate::path::retained::configure(&cfg.output_retention)
+        .map_err(|e| format!("retained output path: {e}"))?;
     let code_cfg = Arc::new(cfg.code_resolver_config());
     let resolver = Arc::new(
         PathResolver::new(&code_cfg)
@@ -153,6 +155,8 @@ pub fn prepare_config(cfg: &ShellConfig) -> Result<Arc<ShellConfig>, String> {
 /// Build the live runtime: validate the config, then build the host fs backend.
 pub fn build_runtime(cfg: &ShellConfig, iii: &IIIClient) -> Result<ShellRuntime, String> {
     let config = prepare_config(cfg)?;
+    crate::path::retained::configure(&config.output_retention)
+        .map_err(|e| format!("retained output path: {e}"))?;
     if !config.fs.is_jailed() {
         tracing::warn!(
             "fs.host_roots is empty — host backend is unjailed; every absolute \
