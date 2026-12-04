@@ -20,7 +20,9 @@
 //!   the agent scripts the next process with `Scripted::rewrite`. Each entry:
 //!   `raw` frames sent as they are, first; `delay_ms` before each of its
 //!   `updates`; then `permission`
-//!   (`{toolCall, options}`), sent as request `perm-<n>` and waited for; then
+//!   (`{toolCall, options}`), sent as request `perm-<n>` and waited for, or a
+//!   list of them, sent one after another with `delay_ms` before each but the
+//!   first; then
 //!   `then`: `end` (the default: answers `error` if set, else
 //!   `{"stopReason": stop_reason}`, default `end_turn`), `stall` (answers
 //!   `{"stopReason":"cancelled"}` once `session/cancel` names its session,
@@ -242,8 +244,17 @@ impl Agent {
             self.send(frame.clone());
         }
         self.updates(session, &step["updates"], delay);
-        if let Some(permission) = step.get("permission") {
-            self.ask(session, permission);
+        match step.get("permission") {
+            Some(Value::Array(asks)) => {
+                for (i, permission) in asks.iter().enumerate() {
+                    if i > 0 {
+                        std::thread::sleep(delay);
+                    }
+                    self.ask(session, permission);
+                }
+            }
+            Some(permission) => self.ask(session, permission),
+            None => {}
         }
         match step["then"].as_str().unwrap_or("end") {
             "stall" => {

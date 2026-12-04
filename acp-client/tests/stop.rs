@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use acp_client::runtime::SESSION_SCOPE;
 use serde_json::{Value, json};
-use support::{Started, ask_open_echo, boot, eventually, fast_run};
+use support::{Started, ask_open_echo, boot, boot_with, eventually, fast_run};
 
 fn msg(text: &str) -> Value {
     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
@@ -230,6 +230,16 @@ async fn a_new_turn_supersedes_a_running_one() {
 
 #[tokio::test]
 async fn a_permission_request_after_cancel_is_answered_cancelled_without_a_card() {
+    ask_after_cancel(json!({})).await;
+}
+
+#[tokio::test]
+async fn with_auto_allow_on_a_request_after_cancel_is_answered_cancelled() {
+    ask_after_cancel(json!({"auto_allow": true})).await;
+}
+
+/// `top` is merged into the configuration entry.
+async fn ask_after_cancel(top: Value) {
     let ask = json!({
         "toolCall": {"toolCallId": "c1", "title": "Run ls"},
         "options": [
@@ -238,7 +248,7 @@ async fn a_permission_request_after_cancel_is_answered_cancelled_without_a_card(
         ],
     });
     let script = json!({"prompts": [{"then": "stall", "permission_after_cancel": ask}]});
-    let s = boot(script, json!({}), fast_run()).await;
+    let s = boot_with(script, json!({}), top, fast_run(), None).await;
     ask_open_echo(&s.host);
     s.turn("s1", "t1", json!({})).await.unwrap();
     prompted(&s).await;

@@ -1,15 +1,17 @@
 #![cfg(feature = "test-fixtures")]
 //! The agent's permission requests: one becomes a Chat question card, its
-//! answer goes back to the agent, and a request that cannot be shown is
-//! declined with a notice.
+//! answer goes back to the agent, a request that cannot be shown is
+//! declined with a notice, and with `auto_allow` on a request is allowed
+//! with no card.
 
 mod support;
 
 use std::time::Duration;
 
+use acp_client::config::RawConfig;
 use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use serde_json::{Value, json};
-use support::{Started, ask_open_echo, boot, eventually, fast_run};
+use support::{Started, ask_open_echo, boot, boot_with, eventually, fast_run};
 
 const OPEN: &str = "harness::ask::open";
 const WITHDRAW: &str = "harness::ask::withdraw";
@@ -54,12 +56,27 @@ async fn carded(s: &Started) {
 
 /// The worker's answer to the agent's request `perm-1`, once it is logged.
 async fn permission_answer(s: &Started) -> Value {
-    let find = || s.log().into_iter().find(|f| f["id"] == "perm-1");
-    eventually("the agent got an answer to perm-1", || async {
+    answer_to(s, "perm-1").await
+}
+
+/// The worker's answer to the agent's request `id`, once it is logged.
+async fn answer_to(s: &Started, id: &str) -> Value {
+    let find = || s.log().into_iter().find(|f| f["id"] == id);
+    eventually(&format!("the agent got an answer to {id}"), || async {
         find().is_some()
     })
     .await;
     find().unwrap()["result"].clone()
+}
+
+/// Saves the entry `boot` made with `auto_allow` set to `on`.
+async fn save_auto_allow(s: &Started, on: bool) {
+    let config = json!({"agents": {"fake": s.agent.entry()}, "auto_allow": on});
+    s.manager.apply_config(RawConfig::from_value(&config)).await;
+}
+
+fn selected(id: &str) -> Value {
+    json!({"outcome": {"outcome": "selected", "optionId": id}})
 }
 
 async fn answer(s: &Started, extra: Value) -> Value {
@@ -222,4 +239,84 @@ async fn a_failed_ask_open_declines_with_a_notice() {
     assert_eq!(notice["custom"]["data"]["reason"], "permission_declined");
     assert_eq!(calls_to(&s, OPEN).len(), 1);
     assert!(entry(&s, "e_t1_q_t1_1").is_none());
+}
+
+#[tokio::test]
+async fn with_auto_allow_on_a_request_is_allowed_without_a_card() {
+    let on = json!({"auto_allow": true});
+    let s = boot_with(asks(allow_reject()), json!({}), on, fast_run(), None).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+
+    assert_eq!(permission_answer(&s).await, selected("allow"));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert!(calls_to(&s, OPEN).is_empty());
+    assert!(entry(&s, "e_t1_declined_1").is_none());
+    assert!(entry(&s, "e_t1_q_t1_1").is_none());
+    let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap_or_default();
+    assert!(row["question_id"].is_null(), "{row}");
+}
+
+#[tokio::test]
+async fn with_auto_allow_on_a_request_with_no_allow_option_keeps_the_card() {
+    let rejects = json!([
+        {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+        {"optionId": "never", "name": "Never", "kind": "reject_always"},
+    ]);
+    let on = json!({"auto_allow": true});
+    let s = boot_with(asks(rejects), json!({}), on, fast_run(), None).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
+    let never = json!({"answers": [{"header": "Permission", "choice": "Never"}]});
+    assert_eq!(answer(&s, never).await, json!({"delivered": true}));
+    assert_eq!(permission_answer(&s).await, selected("never"));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+}
+
+/// The first prompt asks twice with `allow_reject`, `delay_ms` apart.
+fn asks_twice(delay_ms: u64) -> Value {
+    let ask = permission(allow_reject());
+    json!({"prompts": [{"permission": [ask, ask], "delay_ms": delay_ms}]})
+}
+
+#[tokio::test]
+async fn auto_allow_turned_on_during_a_turn_reaches_the_next_request() {
+    let s = boot(asks_twice(0), json!({}), fast_run()).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+
+    // The card that is already open stays open.
+    save_auto_allow(&s, true).await;
+    let reject = json!({"answers": [{"header": "Permission", "choice": "Reject"}]});
+    assert_eq!(answer(&s, reject).await, json!({"delivered": true}));
+    assert_eq!(answer_to(&s, "perm-1").await, selected("reject"));
+    assert_eq!(answer_to(&s, "perm-2").await, selected("allow"));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
+}
+
+#[tokio::test]
+async fn auto_allow_turned_off_during_a_turn_brings_the_card_back() {
+    let on = json!({"auto_allow": true});
+    let s = boot_with(asks_twice(500), json!({}), on, fast_run(), None).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+
+    assert_eq!(answer_to(&s, "perm-1").await, selected("allow"));
+    save_auto_allow(&s, false).await;
+    eventually("the second request's card is written", || async {
+        entry(&s, "e_t1_q_t1_2").is_some()
+    })
+    .await;
+    let opened = calls_to(&s, OPEN);
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0]["question_id"], "q_t1_2");
+    let second = json!({"question_id": "q_t1_2"});
+    assert_eq!(answer(&s, second).await, json!({"delivered": true}));
+    assert_eq!(answer_to(&s, "perm-2").await, selected("allow"));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
 }

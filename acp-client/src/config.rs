@@ -1,6 +1,7 @@
 //! The `acp-client` configuration entry: the agents it launches, the
-//! timeouts, and whether agents are told about the iii command line tool. A wrong agent entry is reported as an [`Issue`] and skipped;
-//! the others load.
+//! timeouts, whether agents are told about the iii command line tool, and
+//! whether every permission request is allowed. A wrong agent entry is
+//! reported as an [`Issue`] and skipped; the others load.
 
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -75,6 +76,8 @@ pub struct Settings {
     pub turn_idle_timeout: Duration,
     /// Agents get `III_URL` and a note on how to call iii functions with `iii call`.
     pub iii_cli: bool,
+    /// Every permission request is answered with its allow option, with no card.
+    pub auto_allow: bool,
     pub issues: Vec<Issue>,
 }
 
@@ -128,11 +131,23 @@ pub fn parse(raw: &RawConfig) -> Settings {
             true
         }
     };
+    let auto_allow = match present(&raw.0, "auto_allow") {
+        None => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => {
+            issues.push(issue(
+                "auto_allow",
+                "Allow every permission request must be true or false.",
+            ));
+            false
+        }
+    };
     Settings {
         agents,
         idle_timeout,
         turn_idle_timeout,
         iii_cli,
+        auto_allow,
         issues,
     }
 }
@@ -591,6 +606,44 @@ mod tests {
         let agent = json!({"command": "agy", "env": {"A": "1"}});
         let on = settings(json!({"iii_cli": true, "agents": {"k": agent}}));
         let off = settings(json!({"iii_cli": false, "agents": {"k": agent}}));
+        assert_eq!(on.agents["k"].fingerprint(), off.agents["k"].fingerprint());
+    }
+
+    #[test]
+    fn auto_allow_is_off_by_default() {
+        assert!(!settings(json!({})).auto_allow);
+        assert!(!settings(json!({"auto_allow": null})).auto_allow);
+    }
+
+    #[test]
+    fn auto_allow_reads_true_and_false() {
+        let s = settings(json!({"auto_allow": true}));
+        assert_eq!((s.auto_allow, s.issues), (true, vec![]));
+        let s = settings(json!({"auto_allow": false}));
+        assert_eq!((s.auto_allow, s.issues), (false, vec![]));
+    }
+
+    #[test]
+    fn a_wrong_auto_allow_is_an_issue_and_reads_as_off() {
+        for bad in [json!("true"), json!(1), json!({})] {
+            let s = settings(json!({ "auto_allow": bad }));
+            assert!(!s.auto_allow, "{bad}");
+            assert_eq!(
+                s.issues,
+                vec![issue(
+                    "auto_allow",
+                    "Allow every permission request must be true or false."
+                )],
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_allow_does_not_change_an_agents_fingerprint() {
+        let agent = json!({"command": "agy", "env": {"A": "1"}});
+        let on = settings(json!({"auto_allow": true, "agents": {"k": agent}}));
+        let off = settings(json!({"auto_allow": false, "agents": {"k": agent}}));
         assert_eq!(on.agents["k"].fingerprint(), off.agents["k"].fingerprint());
     }
 

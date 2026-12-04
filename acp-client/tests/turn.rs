@@ -404,6 +404,8 @@ async fn the_first_prompt_of_a_new_session_carries_the_iii_note() {
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     assert_eq!(prompts(&s), [json!([note(), hi()])]);
     assert!(III_CLI_NOTE.starts_with("[Note from iii, the workspace"));
+    let sandbox = "this workspace's engine.\nIt connects to the engine over the local network: if your shell runs in a sandbox, run `iii` with network access.\n- Call a function";
+    assert!(III_CLI_NOTE.contains(sandbox), "{III_CLI_NOTE}");
     // The probe's process and the turn's get the same address.
     assert_eq!(iii_url(&s, 0), ENGINE);
     assert_eq!(iii_url(&s, 1), ENGINE);

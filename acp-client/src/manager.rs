@@ -311,6 +311,11 @@ impl Manager {
         self.options.engine_url.clone().filter(|_| on)
     }
 
+    /// Read per request, so a change reaches agents that are already running.
+    pub(crate) fn auto_allow(&self) -> bool {
+        self.lock().settings.auto_allow
+    }
+
     /// True while `key` has an enabled entry.
     pub(crate) fn is_enabled(&self, key: &str) -> bool {
         self.snapshot(key).is_ok()

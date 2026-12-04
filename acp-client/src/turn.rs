@@ -40,6 +40,7 @@ const REASON_CHARS: usize = 200;
 /// ACP has no system prompt.
 pub const III_CLI_NOTE: &str = r#"[Note from iii, the workspace this conversation runs in. The person did not write this note.]
 You can call iii functions from your shell with the `iii` command line tool. It is on your PATH and already points at this workspace's engine.
+It connects to the engine over the local network: if your shell runs in a sandbox, run `iii` with network access.
 - Call a function: `iii call <function::id> key=value`, or `iii call <function::id> --json '{"key": "value"}'`. The result is printed as JSON.
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List the connected workers: `iii call engine::workers::list`.
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
@@ -739,15 +740,23 @@ impl Turn {
         self.writer.apply(writes).await;
     }
 
-    /// The agent asks before a tool call: the person answers on a card. A
-    /// request that cannot be one, or that comes while a card is open, is
-    /// declined, never allowed on the person's behalf.
+    /// The agent asks before a tool call. With `auto_allow` on, a request
+    /// with an allow option is allowed at once, with no card. Otherwise the
+    /// person answers on a card; a request that cannot be one, or that comes
+    /// while a card is open, is declined, never allowed on the person's behalf.
     async fn permission(&mut self, rpc: &RpcClient, id: Value, params: Value) {
+        // Counted even when allowed, so the turn's question ids stay unique.
         self.permissions += 1;
         let n = self.permissions;
         // ACP: once the client cancelled, its answer is `cancelled`.
         if self.cancelling {
             let _ = rpc.respond(id, Ok(permission::cancelled()));
+            return;
+        }
+        if self.manager.auto_allow()
+            && let Some(allow) = permission::allow_option(&params)
+        {
+            let _ = rpc.respond(id, Ok(permission::selected(&allow)));
             return;
         }
         let reject = permission::reject_option(&params);

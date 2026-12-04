@@ -115,6 +115,16 @@ pub fn reject_option(params: &Value) -> Option<String> {
     reject["optionId"].as_str().map(str::to_string)
 }
 
+/// The `optionId` of the request's first `allow_once` option, else of its
+/// first `allow_always` option.
+pub fn allow_option(params: &Value) -> Option<String> {
+    let options = params["options"].as_array()?;
+    let allow = ["allow_once", "allow_always"]
+        .iter()
+        .find_map(|kind| options.iter().find(|o| o["kind"] == *kind))?;
+    allow["optionId"].as_str().map(str::to_string)
+}
+
 pub fn selected(option_id: &str) -> Value {
     json!({"outcome": {"outcome": "selected", "optionId": option_id}})
 }
@@ -252,6 +262,30 @@ mod tests {
         assert_eq!(card(&one, "Fake"), None);
         assert_eq!(reject_option(&one).as_deref(), Some("no"));
         assert_eq!(card(&json!({}), "Fake"), None);
+    }
+
+    #[test]
+    fn allow_option_prefers_allow_once_then_allow_always() {
+        let mixed = params(vec![
+            option("r", "Reject", "reject_once"),
+            option("aa", "Always", "allow_always"),
+            option("a1", "Allow", "allow_once"),
+            option("a2", "Allow too", "allow_once"),
+        ]);
+        assert_eq!(allow_option(&mixed).as_deref(), Some("a1"));
+        let always = params(vec![
+            option("r", "Reject", "reject_once"),
+            option("aa", "Always", "allow_always"),
+            option("ra", "Never", "reject_always"),
+        ]);
+        assert_eq!(allow_option(&always).as_deref(), Some("aa"));
+        let rejects = params(vec![
+            option("r", "Reject", "reject_once"),
+            option("ra", "Never", "reject_always"),
+        ]);
+        assert_eq!(allow_option(&rejects), None);
+        assert_eq!(allow_option(&params(vec![])), None);
+        assert_eq!(allow_option(&json!({})), None);
     }
 
     #[test]
