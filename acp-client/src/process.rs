@@ -90,23 +90,34 @@ pub fn child_env(
 }
 
 /// The PATH in an agent's environment, which its command is looked up on.
+/// Windows names are case-insensitive: the child gets the last of `PATH`,
+/// `Path`, ... in `env`'s order.
 fn path_of(env: &[(String, String)]) -> &str {
     env.iter()
-        .find(|(k, _)| k == "PATH")
+        .rev()
+        .find(|(k, _)| {
+            if cfg!(windows) {
+                k.eq_ignore_ascii_case("PATH")
+            } else {
+                k == "PATH"
+            }
+        })
         .map_or("", |(_, v)| v.as_str())
 }
 
 /// Whether `program` is an executable file on the PATH an agent with
-/// `entry_env` is started with; `Err` holds that PATH.
+/// `entry_env` is started with in `cwd`; `Err` holds that PATH. Relative and
+/// empty entries are resolved in `cwd`, as the agent's shell resolves them.
 pub fn find_on_agent_path(
     program: &str,
     entry_env: &BTreeMap<String, String>,
+    cwd: &Path,
 ) -> Result<(), String> {
     let env = child_env(&|k| std::env::var(k).ok(), entry_env, None);
     let path = path_of(&env);
-    let found = std::env::split_paths(path)
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .any(|dir| is_executable(&dir.join(program)));
+    // No PATH at all is no lookup, not a lookup in `cwd`.
+    let found = !path.is_empty()
+        && std::env::split_paths(path).any(|dir| is_executable(&cwd.join(dir).join(program)));
     if found { Ok(()) } else { Err(path.to_string()) }
 }
 
@@ -419,6 +430,49 @@ mod tests {
         assert_eq!(env.len(), 2);
         let env = child_env(&parent, &entry, None);
         assert!(env.iter().all(|(k, _)| k != "III_URL"), "{env:?}");
+    }
+
+    /// `name` as an executable file in `dir`.
+    #[cfg(unix)]
+    fn executable(dir: &Path, name: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        let file = dir.join(name);
+        std::fs::write(&file, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_and_empty_path_entries_are_resolved_in_the_agents_folder() {
+        let agent_cwd = tempfile::tempdir().unwrap();
+        executable(&agent_cwd.path().join("bin"), "iii-probe");
+        let entry = map(&[("PATH", "/nonexistent:bin")]);
+        assert_eq!(
+            find_on_agent_path("iii-probe", &entry, agent_cwd.path()),
+            Ok(())
+        );
+        executable(agent_cwd.path(), "iii-here");
+        let entry = map(&[("PATH", "/nonexistent:")]);
+        assert_eq!(
+            find_on_agent_path("iii-here", &entry, agent_cwd.path()),
+            Ok(())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_path_entry_is_not_resolved_in_the_workers_folder() {
+        // Under the worker's own working directory, removed on drop.
+        let worker_side = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        executable(worker_side.path(), "iii-probe");
+        let relative = worker_side.path().file_name().unwrap().to_str().unwrap();
+        let entry = map(&[("PATH", relative)]);
+        let agent_cwd = tempfile::tempdir().unwrap();
+        assert_eq!(
+            find_on_agent_path("iii-probe", &entry, agent_cwd.path()),
+            Err(relative.to_string())
+        );
     }
 
     #[test]

@@ -42,8 +42,8 @@ pub const III_CLI_NOTE: &str = r#"[Note from iii, the workspace this conversatio
 You can call iii functions from your shell with the `iii` command line tool. It is on your PATH and already points at this workspace's engine.
 - Call a function: `iii call <function::id> key=value`, or `iii call <function::id> --json '{"key": "value"}'`. The result is printed as JSON.
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List the connected workers: `iii call engine::workers::list`.
-- See what a function takes: `iii call directory::engine::functions::info function_id=<function::id>`.
-- Read the full guide to iii: `iii call directory::skills::get id=iii`.
+- See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
+- When the `directory::` functions exist, the full guide to iii is `iii call directory::skills::get id=iii`.
 Use these only when the person's request is about iii or needs one of its functions. The person's message follows."#;
 
 /// Why a turn ended before the agent answered its prompt.
@@ -312,8 +312,8 @@ impl Turn {
         };
         match opened {
             Ok((acp_session_id, values, new)) => {
-                // A reopened session has the note from its first prompt.
-                self.iii_note = new && engine_url.is_some() && self.iii_on_path();
+                // A reopened session has the note only if its first prompt carried it.
+                self.iii_note = new && engine_url.is_some() && self.iii_on_path(cwd);
                 Ok(Some(Live {
                     process,
                     inbound,
@@ -332,9 +332,9 @@ impl Turn {
         }
     }
 
-    /// Whether `iii` is on the PATH the agent was started with.
-    fn iii_on_path(&self) -> bool {
-        match process::find_on_agent_path("iii", &self.entry.env) {
+    /// Whether `iii` is on the PATH the agent was started with in `cwd`.
+    fn iii_on_path(&self, cwd: &str) -> bool {
+        match process::find_on_agent_path("iii", &self.entry.env, Path::new(cwd)) {
             Ok(()) => true,
             Err(path) => {
                 tracing::warn!(agent = %self.entry.key, %path, "iii is not on the agent's PATH, so the agent is not told how to call iii functions");

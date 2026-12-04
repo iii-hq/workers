@@ -54,8 +54,15 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             ..InitOptions::default()
         },
     ));
+    let engine_url = agent_engine_url(&cli.url);
+    if engine_url.is_none() {
+        // The URL itself stays out of the log: its secret part is why.
+        tracing::warn!(
+            "the engine URL has a user name, a password or a query string, or is not a URL; agents get no III_URL and no note on calling iii functions"
+        );
+    }
     let options = ManagerOptions {
-        engine_url: Some(cli.url.clone()),
+        engine_url,
         ..ManagerOptions::default()
     };
     let manager = Manager::new(EngineHost::new(iii.clone()), options);
@@ -69,6 +76,19 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     manager.shutdown().await;
     iii.shutdown_async().await;
     Ok(())
+}
+
+/// The engine URL agents get as `III_URL`. `None` for a URL with userinfo or
+/// a query, which may hold the worker's credential, and for one with no
+/// `scheme://host`: then agents get no `III_URL` and no note.
+fn agent_engine_url(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split('/').next().unwrap_or_default();
+    let plain = !scheme.is_empty()
+        && !authority.is_empty()
+        && !authority.contains('@')
+        && !rest.contains('?');
+    plain.then(|| url.to_string())
 }
 
 async fn boot(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
@@ -106,4 +126,32 @@ fn shutdown_signal() -> anyhow::Result<impl Future<Output = ()>> {
     Ok(async move {
         ctrl_c.recv().await;
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::agent_engine_url;
+
+    #[test]
+    fn a_plain_engine_url_is_given_to_agents() {
+        for url in ["ws://127.0.0.1:49134", "wss://engine.example/path"] {
+            assert_eq!(agent_engine_url(url).as_deref(), Some(url));
+        }
+    }
+
+    #[test]
+    fn an_engine_url_with_a_credential_or_no_host_is_not() {
+        for url in [
+            "ws://user:secret@host:49134",
+            "ws://token@host:49134/",
+            "ws://host:49134?token=secret",
+            "ws://host:49134/path?token=secret",
+            "",
+            "host:49134",
+            "ws://",
+            "://host",
+        ] {
+            assert_eq!(agent_engine_url(url), None, "{url}");
+        }
+    }
 }
