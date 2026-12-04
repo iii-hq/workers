@@ -20,6 +20,7 @@ fn timings() -> ProbeTimings {
         usage_wait: Duration::from_millis(300),
         close: Duration::from_secs(1),
         stop_grace: Duration::from_millis(500),
+        auth_status: Duration::from_secs(1),
     }
 }
 
@@ -97,6 +98,103 @@ async fn the_probe_sends_initialize_v1_without_fs_or_terminal() {
     assert_eq!(log[0]["params"], initialize_params());
     assert_eq!(log[0]["params"]["protocolVersion"], 1);
     assert_eq!(log[0]["params"]["clientCapabilities"]["terminal"], false);
+    assert_eq!(
+        log[0]["params"]["clientCapabilities"]["auth"],
+        json!({"terminal": true})
+    );
+}
+
+/// The default initialize answer, advertising `auth/status` and a terminal
+/// sign-in method, with `auth/status` answered by `status`.
+fn auth_status_script(status: Value) -> Value {
+    json!({"answers": {
+        "initialize": {"result": {
+            "protocolVersion": 1,
+            "agentCapabilities": {
+                "sessionCapabilities": {"close": {}},
+                "auth": {"status": {}},
+            },
+            "authMethods": [{"id": "login", "name": "Log in", "type": "terminal", "args": ["--cli", "login"]}],
+        }},
+        "auth/status": status,
+    }})
+}
+
+#[tokio::test]
+async fn a_signed_out_answer_to_auth_status_is_sign_in() {
+    let signed_out = json!({"result": {"state": "unauthenticated"}});
+    let (cache, agent) = probe_script(auth_status_script(signed_out)).await;
+    assert_eq!(
+        cache.status,
+        ProbeStatus::SignIn,
+        "detail: {:?}",
+        cache.detail
+    );
+    assert_eq!(methods(&agent), ["initialize", "auth/status"]);
+    let log = agent.log();
+    assert_eq!(logged(&log, "auth/status").unwrap()["params"], json!({}));
+    let detail = cache.detail.unwrap();
+    assert!(detail.starts_with("Run `"), "detail: {detail}");
+    assert!(
+        detail.ends_with(" --cli login` in a terminal"),
+        "detail: {detail}"
+    );
+}
+
+#[tokio::test]
+async fn an_auth_status_that_is_not_signed_out_keeps_the_probe_going() {
+    for answer in [
+        json!({"result": {"state": "authenticated"}}),
+        json!({"result": {"state": "unknown"}}),
+        json!({"result": {}}),
+        json!({"error": {"code": -32000, "message": "x"}}),
+        json!({"error": {"code": -32601, "message": "x"}}),
+    ] {
+        let (cache, agent) = probe_script(auth_status_script(answer.clone())).await;
+        assert_eq!(
+            cache.status,
+            ProbeStatus::Ready,
+            "{answer}: {:?}",
+            cache.detail
+        );
+        let sent = methods(&agent);
+        assert_eq!(
+            &sent[..3],
+            ["initialize", "auth/status", "session/new"],
+            "{answer}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_auth_status_that_hangs_is_waited_for_at_most_its_timeout() {
+    let agent = Scripted::new(auth_status_script(json!({"hang": true})));
+    let t = ProbeTimings {
+        auth_status: Duration::from_millis(200),
+        ..timings()
+    };
+    let started = Instant::now();
+    let cache = probe(&entry(agent.entry()), None, &t).await;
+    let bound = t.auth_status + t.usage_wait + t.close + t.stop_grace + Duration::from_millis(700);
+    assert!(bound < t.initialize);
+    assert!(started.elapsed() < bound, "took {:?}", started.elapsed());
+    assert_eq!(
+        cache.status,
+        ProbeStatus::Ready,
+        "detail: {:?}",
+        cache.detail
+    );
+    assert_eq!(
+        &methods(&agent)[..3],
+        ["initialize", "auth/status", "session/new"]
+    );
+}
+
+#[tokio::test]
+async fn no_auth_status_when_the_agent_does_not_advertise_it() {
+    let (cache, agent) = probe_script(json!({})).await;
+    assert_eq!(cache.status, ProbeStatus::Ready);
+    assert!(!methods(&agent).contains(&"auth/status".to_string()));
 }
 
 #[tokio::test]

@@ -896,7 +896,7 @@ impl Turn {
                 let cache = self.manager.cache(key).await;
                 let text = cache
                     .unwrap_or_else(|| AgentCache::new(""))
-                    .sign_in_detail();
+                    .sign_in_detail(&self.entry.command, &self.entry.args);
                 let detail = text.clone();
                 self.manager
                     .update_cache(key, move |c| {

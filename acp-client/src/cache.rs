@@ -5,7 +5,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::permission::single_line;
+
 pub const SCOPE: &str = "acp_client_agent";
+
+const MAX_SIGN_IN_LINE_CHARS: usize = 300;
+const MAX_SIGN_IN_DESCRIPTION_CHARS: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -23,6 +28,9 @@ pub struct AgentCaps {
     pub close: bool,
     pub list: bool,
     pub prompt_image: bool,
+    /// The agent answers `auth/status`; a cache stored before this reads false.
+    #[serde(default)]
+    pub auth_status: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83,6 +91,55 @@ fn text(v: &Value, camel: &str, snake: &str) -> Option<String> {
 /// ACP advertises a session capability by the presence of its object.
 fn advertised(v: Option<&Value>) -> bool {
     v.is_some_and(|v| v != &Value::Bool(false))
+}
+
+/// "Run `<line>` in a terminal" for a terminal sign-in method, or None when
+/// it is not one or its command cannot be shown on one line. Neither the
+/// method's `env` nor the entry's is shown: they may hold keys.
+fn terminal_sign_in(method: &Value, command: &str, args: &[String]) -> Option<String> {
+    if method.get("type").and_then(Value::as_str) != Some("terminal") {
+        return None;
+    }
+    let extra: Vec<&str> = match method.get("args") {
+        None => Vec::new(),
+        Some(Value::Array(extra)) => extra.iter().map(Value::as_str).collect::<Option<_>>()?,
+        Some(_) => return None,
+    };
+    let words: Vec<&str> = std::iter::once(command)
+        .chain(args.iter().map(String::as_str))
+        .chain(extra)
+        .collect();
+    if words.iter().any(|w| w.chars().any(char::is_control)) {
+        return None;
+    }
+    let line = words
+        .iter()
+        .map(|w| shell_word(w))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if line.chars().count() > MAX_SIGN_IN_LINE_CHARS {
+        return None;
+    }
+    let mut text = format!("Run `{line}` in a terminal");
+    let description = method
+        .get("description")
+        .and_then(Value::as_str)
+        .map(|d| single_line(d, MAX_SIGN_IN_DESCRIPTION_CHARS))
+        .filter(|d| !d.is_empty());
+    if let Some(description) = description {
+        text.push_str(&format!(" ({description})"));
+    }
+    Some(text)
+}
+
+/// `word` as a POSIX shell reads it back: bare when safe, else single-quoted.
+fn shell_word(word: &str) -> String {
+    let bare = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    if !word.is_empty() && word.chars().all(bare) {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
 }
 
 /// Option values, with grouped options (`{group, name, options}`) flattened.
@@ -170,6 +227,13 @@ impl AgentCache {
             close: advertised(session.get("close")),
             list: advertised(session.get("list")),
             prompt_image: prompt.get("image") == Some(&Value::Bool(true)),
+            // `advertised` counts `null` as present, so it is dropped first.
+            auth_status: advertised(
+                agent
+                    .get("auth")
+                    .and_then(|a| a.get("status"))
+                    .filter(|v| !v.is_null()),
+            ),
         };
         self.auth_methods = field(result, "authMethods", "auth_methods")
             .and_then(Value::as_array)
@@ -274,7 +338,16 @@ impl AgentCache {
             .any(|o| o.get("id").and_then(Value::as_str) == Some(id))
     }
 
-    pub fn sign_in_detail(&self) -> String {
+    /// What to tell a person who must sign in. `command` and `args` are the
+    /// entry's: a terminal sign-in method runs its `args` after them.
+    pub fn sign_in_detail(&self, command: &str, args: &[String]) -> String {
+        if let Some(text) = self
+            .auth_methods
+            .iter()
+            .find_map(|m| terminal_sign_in(m, command, args))
+        {
+            return text;
+        }
         let first = self.auth_methods.first();
         let nonempty = |key| {
             first
@@ -380,7 +453,8 @@ mod tests {
                 resume: true,
                 close: false,
                 list: false,
-                prompt_image: true
+                prompt_image: true,
+                auth_status: false,
             }
         );
         assert_eq!(
@@ -415,9 +489,31 @@ mod tests {
                 resume: false,
                 close: true,
                 list: false,
-                prompt_image: false
+                prompt_image: false,
+                auth_status: false,
             }
         );
+
+        let auth = |agent_caps: Value| {
+            let mut cache = AgentCache::new("fp");
+            cache.absorb_initialize(&json!({"agentCapabilities": agent_caps}));
+            cache.caps.auth_status
+        };
+        assert!(auth(json!({"auth": {"status": {}}})));
+        assert!(!auth(json!({})));
+        assert!(!auth(json!({"auth": {"status": null}})));
+        assert!(!auth(json!({"auth": {"status": false}})));
+    }
+
+    #[test]
+    fn a_cache_stored_without_auth_status_still_reads() {
+        let mut stored = serde_json::to_value(AgentCache::new("fp")).unwrap();
+        stored["caps"]
+            .as_object_mut()
+            .unwrap()
+            .remove("auth_status");
+        let back: AgentCache = serde_json::from_value(stored).unwrap();
+        assert!(!back.caps.auth_status);
     }
 
     #[test]
@@ -560,17 +656,99 @@ mod tests {
     #[test]
     fn sign_in_detail_uses_the_first_auth_methods_description() {
         let mut cache = AgentCache::new("fp");
-        assert_eq!(cache.sign_in_detail(), "Sign in to the agent in a terminal");
+        assert_eq!(
+            cache.sign_in_detail("fake", &[]),
+            "Sign in to the agent in a terminal"
+        );
         cache.auth_methods = vec![json!({"id": "login", "name": "Login with opencode"})];
-        assert_eq!(cache.sign_in_detail(), "Sign in: Login with opencode");
+        assert_eq!(
+            cache.sign_in_detail("fake", &[]),
+            "Sign in: Login with opencode"
+        );
         cache.auth_methods = vec![
             json!({"id": "login", "name": "Login with opencode", "description": "Run `opencode auth login` in the terminal"}),
             json!({"id": "key", "name": "API key", "description": "Use a key"}),
         ];
         assert_eq!(
-            cache.sign_in_detail(),
+            cache.sign_in_detail("fake", &[]),
             "Run `opencode auth login` in the terminal"
         );
+    }
+
+    fn with_methods(methods: Value) -> AgentCache {
+        let mut cache = AgentCache::new("fp");
+        cache.auth_methods = serde_json::from_value(methods).unwrap();
+        cache
+    }
+
+    fn strings(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn sign_in_detail_prefers_a_terminal_method_run_with_the_agents_command() {
+        let cache = with_methods(json!([
+            {"id": "c", "name": "Console", "description": "Use Console"},
+            {"id": "claude-ai-login", "name": "Claude Subscription", "type": "terminal",
+             "args": ["--cli", "auth", "login", "--claudeai"]},
+        ]));
+        let args = strings(&["-y", "@agentclientprotocol/claude-agent-acp"]);
+        assert_eq!(
+            cache.sign_in_detail("npx", &args),
+            "Run `npx -y @agentclientprotocol/claude-agent-acp --cli auth login --claudeai` in a terminal"
+        );
+    }
+
+    #[test]
+    fn sign_in_detail_quotes_words_a_shell_would_split() {
+        let cache = with_methods(json!([{"id": "t", "type": "terminal", "args": ["it's", ""]}]));
+        assert_eq!(
+            cache.sign_in_detail("/opt/my agent/acp", &[]),
+            r"Run `'/opt/my agent/acp' 'it'\''s' ''` in a terminal"
+        );
+    }
+
+    #[test]
+    fn a_terminal_methods_description_follows_its_command() {
+        let method = |description: &str| {
+            with_methods(json!([{"id": "t", "type": "terminal", "args": ["--cli"], "description": description}]))
+                .sign_in_detail("claude-agent-acp", &[])
+        };
+        assert_eq!(
+            method("Run `claude /login` in the terminal"),
+            "Run `claude-agent-acp --cli` in a terminal (Run `claude /login` in the terminal)"
+        );
+        assert_eq!(method("  "), "Run `claude-agent-acp --cli` in a terminal");
+
+        let long = format!("{}\n{}", "a".repeat(100), "b".repeat(199));
+        let shown = format!("{} {}", "a".repeat(100), "b".repeat(99));
+        assert_eq!(shown.chars().count(), 200);
+        assert_eq!(
+            method(&long),
+            format!("Run `claude-agent-acp --cli` in a terminal ({shown})")
+        );
+    }
+
+    #[test]
+    fn a_terminal_method_that_cannot_be_shown_falls_back() {
+        let first = json!({"id": "c", "name": "Console", "description": "Use Console"});
+        let terminal = |args: Value| json!({"id": "t", "type": "terminal", "args": args});
+        for unusable in [
+            terminal(json!([1])),
+            terminal(json!(["--cli", "\n"])),
+            // "fake" and one space leave 296 characters: a line of 301.
+            terminal(json!(["x".repeat(296)])),
+        ] {
+            let cache = with_methods(json!([first, unusable]));
+            assert_eq!(
+                cache.sign_in_detail("fake", &[]),
+                "Use Console",
+                "{unusable}"
+            );
+        }
+        // 300 characters is still shown.
+        let cache = with_methods(json!([first, terminal(json!(["x".repeat(295)]))]));
+        assert!(cache.sign_in_detail("fake", &[]).starts_with("Run `fake x"));
     }
 
     #[test]

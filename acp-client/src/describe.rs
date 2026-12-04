@@ -31,7 +31,11 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
             ProbeStatus::Install => ("install", c.detail.clone()),
             ProbeStatus::SignIn => (
                 "sign_in",
-                Some(c.detail.clone().unwrap_or_else(|| c.sign_in_detail())),
+                Some(
+                    c.detail
+                        .clone()
+                        .unwrap_or_else(|| c.sign_in_detail(&entry.command, &entry.args)),
+                ),
             ),
             ProbeStatus::Failed => ("soon", c.detail.clone()),
         },

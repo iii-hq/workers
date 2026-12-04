@@ -30,6 +30,7 @@ fn timings() -> ProbeTimings {
         usage_wait: Duration::from_millis(200),
         close: Duration::from_secs(1),
         stop_grace: Duration::from_millis(500),
+        auth_status: Duration::from_secs(1),
     }
 }
 

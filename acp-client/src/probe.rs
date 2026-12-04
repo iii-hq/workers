@@ -23,6 +23,8 @@ pub struct ProbeTimings {
     pub usage_wait: Duration,
     pub close: Duration,
     pub stop_grace: Duration,
+    /// How long to wait for the answer to `auth/status`.
+    pub auth_status: Duration,
 }
 
 impl Default for ProbeTimings {
@@ -33,6 +35,7 @@ impl Default for ProbeTimings {
             usage_wait: Duration::from_secs(2),
             close: Duration::from_secs(5),
             stop_grace: process::STOP_GRACE,
+            auth_status: Duration::from_secs(10),
         }
     }
 }
@@ -43,6 +46,7 @@ pub fn initialize_params() -> Value {
         "clientCapabilities": {
             "fs": {"readTextFile": false, "writeTextFile": false},
             "terminal": false,
+            "auth": {"terminal": true},
         },
         "clientInfo": {"name": "iii-acp-client", "version": env!("CARGO_PKG_VERSION")},
     })
@@ -103,7 +107,10 @@ async fn run(
     let outcome = talk(&entry.key, &agent, &mut inbound, timings, cwd, cache).await;
     let result = match outcome {
         Ok(()) => (ProbeStatus::Ready, None),
-        Err(Failure::SignIn) => (ProbeStatus::SignIn, Some(cache.sign_in_detail())),
+        Err(Failure::SignIn) => (
+            ProbeStatus::SignIn,
+            Some(cache.sign_in_detail(&entry.command, &entry.args)),
+        ),
         Err(Failure::Other(error)) => {
             if agent.rpc.is_closed() {
                 // It most likely exited: let its last stderr lines arrive.
@@ -132,6 +139,21 @@ async fn talk(
 ) -> Result<(), Failure> {
     let init = call(agent, "initialize", initialize_params(), timings.initialize).await?;
     cache.absorb_initialize(&init);
+    if cache.caps.auth_status {
+        // Not through `call`: its `-32000` is sign-in, which this method must
+        // not answer. Only a clear signed-out answer stops the probe.
+        let asked = timeout(
+            timings.auth_status,
+            agent.rpc.request("auth/status", json!({})),
+        );
+        let reason = match asked.await {
+            Ok(Ok(answer)) if answer["state"] == "unauthenticated" => return Err(Failure::SignIn),
+            Ok(Ok(answer)) => format!("it answered state {}", answer["state"]),
+            Ok(Err(e)) => format!("it failed: {e}"),
+            Err(_) => format!("it got no answer in {}s", timings.auth_status.as_secs_f32()),
+        };
+        tracing::debug!(agent = %key, %reason, "the probe goes on after auth/status");
+    }
     let params = json!({"cwd": cwd, "mcpServers": []});
     let session = call(agent, "session/new", params, timings.session_new).await?;
     cache.absorb_session(&session);

@@ -292,6 +292,33 @@ async fn not_signed_in_fails_with_the_agents_sign_in_text_until_it_works() {
 }
 
 #[tokio::test]
+async fn a_sign_in_failure_names_the_agents_terminal_command() {
+    let script = json!({"answers": {
+        "initialize": {"result": {
+            "protocolVersion": 1,
+            "agentCapabilities": {"sessionCapabilities": {"close": {}}},
+            "authMethods": [{"id": "login", "name": "Log in", "type": "terminal", "args": ["--cli", "login"]}],
+        }},
+        "session/new": {"error": {"code": -32000, "message": "Authentication required"}},
+    }});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    let completed = s.completed("s1", "t1").await;
+    assert_eq!(completed["error_kind"], "auth_required");
+    let described = s.host.invoke("acp-fake::harness::describe", json!({}));
+    let detail = described.await.unwrap()["detail"].clone();
+    let entry = s.host.transcript("s1")[0]["message"].clone();
+    for text in [&entry["content"][0]["text"], &detail] {
+        let text = text.as_str().unwrap_or_default();
+        assert!(text.starts_with("Run `"), "text: {text}");
+        assert!(
+            text.ends_with(" --cli login` in a terminal"),
+            "text: {text}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_missing_command_fails_with_install_text() {
     let s = boot(
         json!({}),

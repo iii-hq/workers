@@ -152,7 +152,7 @@ pub fn outcome_for(card: &Card, reject: Option<&str>, answer: &AnswerRequest) ->
 }
 
 /// On one line, trimmed, at most `max` characters.
-fn single_line(text: &str, max: usize) -> String {
+pub(crate) fn single_line(text: &str, max: usize) -> String {
     let line: String = text
         .chars()
         .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })

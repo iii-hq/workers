@@ -303,6 +303,7 @@ pub async fn boot_with(
         usage_wait: Duration::from_millis(200),
         close: Duration::from_secs(1),
         stop_grace: Duration::from_millis(300),
+        auth_status: Duration::from_secs(1),
     };
     let options = ManagerOptions {
         probe,
