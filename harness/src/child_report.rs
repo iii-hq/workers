@@ -1178,7 +1178,7 @@ pub(crate) mod tests {
         let last = "\n[No other child report is pending: if this was the last result you needed, answer now.]";
         assert_eq!(tail_text(&a, &[a.clone(), spent.clone()]), last);
         let f = named("cr_f", "f", "F", Mode::Failures);
-        assert_eq!(tail_text(&f, &[f.clone()]), "");
+        assert_eq!(tail_text(&f, std::slice::from_ref(&f)), "");
 
         let mut timer = wake(crate::timer::ON_TIMER_FN, 1000);
         timer.id = "w_t".into();
