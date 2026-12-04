@@ -302,12 +302,14 @@ pub async fn invoke(
     // A control this harness answers itself, named in another namespace, would
     // reach that namespace's harness without this one's guards (a spawn there
     // seeds a parentless child): refuse it. The ones answered past here then
-    // all run in the implicit namespace.
+    // all run in the implicit namespace. A send is among them: the foreign
+    // harness check reads only this namespace's session store.
     let implicit = crate::clients::engine::resolve_namespace(function_id, None);
     if let Some(ns) = namespace.filter(|ns| *ns != implicit)
         && (matches!(
             function_id,
-            crate::functions::SPAWN_ID
+            crate::functions::SEND_ID
+                | crate::functions::SPAWN_ID
                 | crate::functions::ASK_ID
                 | crate::description::SET_DESCRIPTION_ID
         ) || is_locally_intercepted(
@@ -3140,10 +3142,12 @@ pub(crate) mod tests {
             )
         };
         let self_send = json!({ "session_id": "owner", "message": "hi" });
+        let other_send = json!({ "session_id": "s2", "message": "hi" });
         for (id, args) in [
             (OBSERVE_ID, &observe),
             (UNOBSERVE_ID, &observe),
             (crate::functions::SEND_ID, &self_send),
+            (crate::functions::SEND_ID, &other_send),
             (crate::functions::SPAWN_ID, &observe),
             (crate::functions::ASK_ID, &observe),
         ] {
@@ -3166,13 +3170,8 @@ pub(crate) mod tests {
             .unwrap_or_else(|_| panic!("{id} in zz-a was dispatched"));
             assert_eq!(result.details["error"], refusal(id));
         }
-        // Any other harness function, and a send to another session, is an
-        // ordinary call there.
-        let other_send = json!({ "session_id": "other", "message": "hi" });
-        for (id, args) in [
-            ("harness::status", &observe),
-            (crate::functions::SEND_ID, &other_send),
-        ] {
+        // Any other harness function is an ordinary call there.
+        for (id, args) in [("harness::status", &observe)] {
             let result = tokio::time::timeout(
                 wait,
                 invoke(
