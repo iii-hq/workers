@@ -184,7 +184,8 @@ Record per line, discriminated by `type`:
   leaf). Streaming a long reply therefore appends one entry record per
   update, so a file grows far past its live state (see pruning below).
 - **Pruning on load.** When a replay finds a file of at least 1 MiB that is
-  more than twice its live size, the file is rewritten with only its live
+  more than twice the size of its snapshot (all live records: meta,
+  entries, commits and leaf), the file is rewritten with only those
   records. The pruned copy is written and flushed off the cache lock,
   under a name of its own; under the lock, the store checks again that the
   session is not cached and was not evicted since the replay (so no write

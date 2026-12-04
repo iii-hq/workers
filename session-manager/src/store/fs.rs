@@ -162,6 +162,15 @@ impl LoadedSession {
         records
     }
 
+    /// The size of the file [`FsStore::write_snapshot`] writes for this
+    /// state: what a prune would leave.
+    fn snapshot_bytes(&self) -> u64 {
+        self.snapshot_records()
+            .iter()
+            .map(|record| serde_json::to_vec(record).map_or(0, |line| line.len() as u64 + 1))
+            .sum()
+    }
+
     /// Whether replaying [`Self::snapshot_records`] gives back exactly this
     /// state, so a file rewritten from it loses nothing.
     fn snapshot_is_faithful(&self) -> bool {
@@ -260,7 +269,8 @@ const CACHE_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
 /// A session file at least this big is pruned when loaded, if superseded
 /// records make up most of it (see [`PRUNE_LIVE_RATIO`]).
 const PRUNE_MIN_FILE_BYTES: u64 = 1024 * 1024;
-/// Prune when the file is more than this many times its live size.
+/// Prune when the file is more than this many times the size of its
+/// snapshot (all live records: meta, entries, commits and leaf).
 const PRUNE_LIVE_RATIO: u64 = 2;
 
 /// What [`FsStore::replay_file`] found.
@@ -557,16 +567,18 @@ impl FsStore {
             .keys()
             .filter_map(|id| entry_at.get(id).copied())
             .collect();
-        let live: u64 = live_at.iter().map(|(_, len)| len).sum();
         let entry_bytes = loaded
             .entries
             .keys()
             .filter_map(|id| entry_at.get(id).map(|(_, len)| (id.clone(), *len)))
             .collect();
+        // The size check counts the whole snapshot (meta, leaf and commits
+        // too), so a file that is mostly one large meta is not rewritten
+        // to the same size on each load.
         let prune = file_bytes >= PRUNE_MIN_FILE_BYTES
-            && live.saturating_mul(PRUNE_LIVE_RATIO) < file_bytes
             && skipped == 0
             && !loaded.is_empty()
+            && loaded.snapshot_bytes().saturating_mul(PRUNE_LIVE_RATIO) < file_bytes
             && loaded.snapshot_is_faithful()
             && {
                 let mut lines: BTreeSet<(u64, u64)> = live_at.into_iter().collect();
@@ -2307,6 +2319,26 @@ mod tests {
 
     fn file_len(path: &Path) -> u64 {
         std::fs::metadata(path).unwrap().len()
+    }
+
+    #[tokio::test]
+    async fn a_file_that_is_mostly_one_large_meta_is_not_pruned() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        let mut big = meta("s_1", "session");
+        big.draft = Some("d".repeat(1_100_000));
+        // Short superseded metas, then the large one: the file is over the
+        // prune size, but a snapshot would be almost as large.
+        store.put_meta(&meta("s_1", "a")).await.unwrap();
+        store.put_meta(&meta("s_1", "b")).await.unwrap();
+        store.put_meta(&big).await.unwrap();
+        let path = dir
+            .path()
+            .join(format!("{}.jsonl", encode_session_id("s_1")));
+        assert!(file_len(&path) > PRUNE_MIN_FILE_BYTES);
+        let replayed = FsStore::replay_file(&path, "s_1").unwrap();
+        assert!(replayed.session.entries.is_empty());
+        assert!(!replayed.prune, "a prune would not halve this file");
     }
 
     #[tokio::test]
