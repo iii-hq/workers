@@ -209,6 +209,9 @@ interface NavRow {
  * the catalog. Typing searches the whole catalog: the list becomes every
  * matching model grouped by provider, with a Configure link per provider.
  */
+/** Five 40px rows and their padding: a search never opens a shorter list. */
+const MIN_SEARCH_LIST_HEIGHT = 5 * 40 + 4 * 2 + 12
+
 export function PinnedModelMenu({
   value,
   options,
@@ -232,6 +235,9 @@ export function PinnedModelMenu({
   const ctx = useConversationsCtxOptional()
   const [filter, setFilter] = useState('')
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
+  // The list's height when a search began: results scroll inside it, so the
+  // popover never jumps as the filter narrows or widens them.
+  const [heldListHeight, setHeldListHeight] = useState<number | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const allModelsRef = useRef<HTMLButtonElement>(null)
   const reduceMotion = useReducedMotion() ?? false
@@ -597,7 +603,16 @@ export function PinnedModelMenu({
           type="search"
           value={filter}
           onChange={(event) => {
-            setFilter(event.target.value)
+            const next = event.target.value
+            if (!searching && filterWordsOf(next).length > 0) {
+              setHeldListHeight(
+                Math.max(
+                  listRef.current?.offsetHeight ?? 0,
+                  MIN_SEARCH_LIST_HEIGHT,
+                ),
+              )
+            }
+            setFilter(next)
             setActiveIndex(0)
           }}
           onKeyDown={onSearchKeyDown}
@@ -615,7 +630,7 @@ export function PinnedModelMenu({
           autoCorrect="off"
           autoComplete="off"
           spellCheck={false}
-          className="h-9 min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink-faint"
+          className="h-9 min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink-faint [&::-webkit-search-cancel-button]:hidden"
         />
       </div>
 
@@ -624,6 +639,11 @@ export function PinnedModelMenu({
         ref={listRef}
         data-model-menu-view={showCatalog ? 'catalog' : 'favorites'}
         className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1.5"
+        style={
+          searching && heldListHeight != null
+            ? { flex: '0 1 auto', height: heldListHeight }
+            : undefined
+        }
       >
         {loading ? (
           <div className="px-2 py-3 text-ink-faint">Loading model catalog…</div>

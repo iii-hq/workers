@@ -231,7 +231,7 @@ describe('spawn activity display', () => {
       'aria-label="Open Review the release sub-agent in a new panel"',
     )
     expect(html).toContain('data-color="purple"')
-    expect(html).toContain('lucide-clipboard-check')
+    expect(html).toContain('data-agent-symbol="review"')
     expect(html).toContain('Open chat')
     expect(html).not.toContain('Open details')
     expect(html).toContain('2m ago')

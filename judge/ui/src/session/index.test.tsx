@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import type { WorkerConfigurationPanelProps } from '@iii-dev/console-ui'
-import { act, type ReactNode, useEffect } from 'react'
+import { act, type ReactNode, useEffect, useState } from 'react'
 import type React from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -46,6 +46,41 @@ vi.mock('@iii-dev/console-ui', () => ({
     </>
   ),
   Skeleton: () => <span data-skeleton />,
+  // The console's alert dialog: Remove awaits onConfirm, then closes; a
+  // rejection stays open with its message.
+  ConfirmDialog: ({ open, title, description, confirmLabel, onConfirm, onOpenChange }: {
+    open: boolean
+    title: string
+    description?: ReactNode
+    confirmLabel?: string
+    onConfirm(): void | Promise<void>
+    onOpenChange(open: boolean): void
+  }) => {
+    const [error, setError] = useState<string | null>(null)
+    return open ? (
+      <div role="alertdialog" aria-label={title}>
+        <p>{description}</p>
+        {error ? <p role="alert">{error}</p> : null}
+        <button type="button" onClick={() => onOpenChange(false)}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          data-confirm
+          onClick={async () => {
+            try {
+              await onConfirm()
+              onOpenChange(false)
+            } catch (caught) {
+              setError(caught instanceof Error ? caught.message : String(caught))
+            }
+          }}
+        >
+          {confirmLabel}
+        </button>
+      </div>
+    ) : null
+  },
   uiClasses: { spin: 'spin', motionPickerPage: 'picker-page' },
   StatusBar: ({ children }: { children: ReactNode }) => <footer>{children}</footer>,
   WorkerConfigurationDialog: ({ configurationId }: { configurationId: string | null }) =>
@@ -85,11 +120,20 @@ function engine(registered = ['typesafe', 'semif']) {
   const entryOf = (worker: string) => state.configurationIds[worker] ?? worker
   const call = vi.fn(async (id: string, payload?: Record<string, unknown>) => {
     if (id === 'engine::functions::list') {
+      // The daemon's functions are registered (the picker checks before an
+      // add or a removal); `prefix` narrows the answer as the engine does.
+      const prefix = typeof payload?.prefix === 'string' ? payload.prefix : ''
       return {
-        functions: state.registered.flatMap((p) => [
-          { function_id: `judge-${p}::evaluate`, worker_name: `judge-${p}` },
-          ...(p in state.status ? [{ function_id: `judge-${p}::status`, worker_name: `judge-${p}` }] : []),
-        ]),
+        functions: [
+          ...['compose::add', 'compose::remove', 'compose::operation'].map((function_id) => ({
+            function_id,
+            worker_name: 'compose',
+          })),
+          ...state.registered.flatMap((p) => [
+            { function_id: `judge-${p}::evaluate`, worker_name: `judge-${p}` },
+            ...(p in state.status ? [{ function_id: `judge-${p}::status`, worker_name: `judge-${p}` }] : []),
+          ]),
+        ].filter((row) => row.function_id.startsWith(prefix)),
       }
     }
     const identity = /^(judge(?:-[a-z0-9-]+)?)::configuration-id$/.exec(id)
@@ -109,6 +153,12 @@ function engine(registered = ['typesafe', 'semif']) {
         (state.addReply as { status?: string }).status === 'accepted'
         ? { ...state.addReply, operation_id: payload?.operation_id }
         : state.addReply
+    }
+    if (id === 'compose::remove') {
+      // Compose stops the worker: its functions leave the engine.
+      const worker = String((payload?.workers as string[] | undefined)?.[0] ?? '')
+      state.registered = state.registered.filter((provider) => `judge-${provider}` !== worker)
+      return { status: 'accepted', operation_id: payload?.operation_id }
     }
     if (id === 'compose::operation') return state.operation
     return {}
@@ -401,6 +451,12 @@ describe('per-session judge provider', () => {
     await type(filter, 'nothing')
     expect(options()).toEqual([])
     expect(view.textContent).toContain('No judge matches “nothing”.')
+    // The list keeps the height it had when filtering began (here the floor:
+    // jsdom lays nothing out), so the menu does not shrink around the matches.
+    const list = view.querySelector<HTMLElement>('.judge-ui-session-list')!
+    expect(list.style.height).toBe('200px')
+    await type(filter, '')
+    expect(list.style.height).toBe('')
   })
 
   it('a judge named "default" gets its own row, apart from the default judge', async () => {
@@ -602,7 +658,8 @@ describe('per-session judge provider', () => {
     const iii = engine()
     const { view, option } = await mount({}, { iii })
     vi.useFakeTimers()
-    const lists = () => iii.call.mock.calls.filter(([id]) => id === 'engine::functions::list').length
+    const lists = () =>
+      iii.call.mock.calls.filter(([id, payload]) => id === 'engine::functions::list' && !payload?.prefix).length
     const before = lists()
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000)
@@ -683,7 +740,8 @@ describe('per-session judge provider', () => {
     expect(new Set(observed.map(([, target]) => target)).size).toBe(1)
     // An entry named after no judge is news when a listed judge reads it.
     vi.useFakeTimers()
-    const lists = () => iii.call.mock.calls.filter(([id]) => id === 'engine::functions::list').length
+    const lists = () =>
+      iii.call.mock.calls.filter(([id, payload]) => id === 'engine::functions::list' && !payload?.prefix).length
     const before = lists()
     iii.state.models['semif-prod'] = 'qwen3.5-9b'
     await act(async () =>
@@ -760,5 +818,50 @@ describe('per-session judge provider', () => {
     expect(help).toContain('Picks the right function for a call')
     expect(help).toContain('Fixes a broken function call before it fails')
     expect(help).toContain('Chooses what to click on a page')
+  })
+  it('removes a judge from the picker: it leaves the list, the chat follows the default, and Add a judge offers it again', async () => {
+    vi.stubGlobal('fetch', registry())
+    const iii = engine(['typesafe', 'semif', 'decider'])
+    iii.state.operation = { status: 'completed', last_event: { terminal: true, detail: 'removed' } }
+    const { view, setMetadata, options, button } = await mount({ [SESSION_PROVIDER_KEY]: 'semif' }, { iii })
+    expect(options()).toEqual(['typesafe', 'decider', 'semif'])
+    // Every running judge has a Remove beside its settings.
+    expect(view.querySelector('button[aria-label="Remove Jev"]')).not.toBeNull()
+    await act(async () => button('Remove SemIf').click())
+    const dialog = view.ownerDocument.querySelector('[role="alertdialog"]')
+    expect(dialog?.getAttribute('aria-label')).toBe('Remove SemIf?')
+    // The description says what happens, not the judge's name again.
+    expect(dialog?.textContent).toContain('Its worker stops and leaves this project.')
+    expect(iii.call.mock.calls.some(([id]) => id === 'compose::remove')).toBe(false)
+    await act(async () => view.querySelector<HTMLButtonElement>('[data-confirm]')!.click())
+    await settle()
+    const removed = iii.call.mock.calls.find(([id]) => id === 'compose::remove')
+    expect(removed?.[1]).toMatchObject({ workers: ['judge-semif'] })
+    expect(view.querySelector('[role="alertdialog"]')).toBeNull()
+    // The chat had chosen it, so it goes back to the default. (This fake
+    // host never applies the write, so the session still names it and the
+    // list keeps it as a stored choice that is not running.)
+    expect(setMetadata).toHaveBeenLastCalledWith({ [SESSION_PROVIDER_KEY]: undefined })
+    expect(view.querySelector('[data-judge-option="semif"]')?.textContent).toContain('Not running')
+    expect(view.querySelector('button[aria-label="Remove SemIf"]')).toBeNull()
+    expect(options()).toEqual(['typesafe', 'decider', 'semif'])
+    // The registry page offers it again.
+    await act(async () => button('Add a judge').click())
+    await settle()
+    expect(button('Add SemIf')).toBeTruthy()
+  })
+
+  it('warns that removing the default judge leaves following chats without one, and keeps a failed removal open', async () => {
+    const iii = engine(['typesafe', 'semif'])
+    iii.state.operation = { status: 'failed', last_event: { terminal: true, detail: 'compose file is read-only' } }
+    const { view, setMetadata, options, button } = await mount({}, { iii })
+    await act(async () => button('Remove Jev').click())
+    const dialog = () => view.ownerDocument.querySelector('[role="alertdialog"]')
+    expect(dialog()?.textContent).toContain('This judge is the default')
+    await act(async () => view.querySelector<HTMLButtonElement>('[data-confirm]')!.click())
+    await settle()
+    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe('compose file is read-only')
+    expect(setMetadata).not.toHaveBeenCalled()
+    expect(options()).toContain('typesafe')
   })
 })

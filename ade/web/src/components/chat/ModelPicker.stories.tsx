@@ -1,10 +1,12 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useState } from 'react'
 import type { ProviderListEntry } from '@/lib/models-catalog'
+import type { PinnedModel } from '@/lib/pinned-models'
 import type { RegistryWorker } from '@/lib/workers-registry'
 import type { ModelId, ModelOption, ThinkingLevel } from '@/types/chat'
 import { AddProviderPanel } from './AddProviderPanel'
 import { ModelPicker, ModelPickerPanel } from './ModelPicker'
+import { PinnedModelMenu } from './PinnedModelMenu'
 import { ReasoningEffortSlider } from './ReasoningEffortSlider'
 
 /* Two real marks (Simple Icons, CC0) so the rail shows worker-declared SVGs
@@ -370,4 +372,35 @@ export const EffortSlider: Story = {
       </div>
     )
   },
+}
+
+/** The composer's model menu: favorites, All models, effort and footer. A
+    search holds the list's height, so the menu never resizes as you type. */
+function InteractivePinnedMenu() {
+  const [model, setModel] = useState<ModelId | null>(OPTIONS[0]?.id ?? null)
+  const [effort, setEffort] = useState<ThinkingLevel>('medium')
+  const [pinned, setPinned] = useState<PinnedModel[]>(
+    OPTIONS.slice(0, 5).map((option) => ({ id: option.id, effort: 'default' })),
+  )
+  return (
+    <div className="flex max-h-[560px] w-[360px] flex-col overflow-hidden rounded-xl border border-edge bg-popover text-ink shadow-floating">
+      <PinnedModelMenu
+        value={model}
+        options={OPTIONS}
+        providers={PROVIDERS}
+        pinned={pinned}
+        thinkingLevel={effort}
+        efforts={[]}
+        onSelect={(id) => setModel(id)}
+        onThinkingLevelChange={setEffort}
+        onPinnedChange={setPinned}
+        onAddProvider={() => {}}
+        onEdit={() => {}}
+      />
+    </div>
+  )
+}
+
+export const PinnedMenu: Story = {
+  render: () => <InteractivePinnedMenu />,
 }

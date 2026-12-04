@@ -1,9 +1,11 @@
 import { IconButton, Switch } from '@iii-dev/console-ui'
-import { Check, Plus, Scale, Search, Settings2 } from 'lucide-react'
-import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useId, useState } from 'react'
+import { Check, Plus, Scale, Search, Settings2, Trash2 } from 'lucide-react'
+import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import type { JudgeProvider, JudgeSettings } from './engine'
 import { judgeMarkImage } from './marks'
 
+/** About four judge rows: a filter never opens a shorter list. */
+const MIN_FILTER_LIST_HEIGHT = 200
 const FILTER_KEYS = ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', 'Escape']
 /** Under this many choices a filter is clutter: the eye finds a row faster. */
 const FILTER_FROM = 6
@@ -20,13 +22,21 @@ export const JUDGE_OFF = 'off'
  * worker is `judge-typesafe`, the model is Jev. A provider the list does not
  * know shows its id. The same names as the setup wizard's Judge step.
  */
-const JUDGE_NAMES: Record<string, { name: string; summary: string }> = {
-  typesafe: { name: 'Jev', summary: 'TypeSafe’s hosted decision model' },
-  openai: { name: 'Decisions', summary: 'OpenAI’s hosted Decisions API' },
-  clef: { name: 'Clef', summary: 'Cloudflare’s model, on this machine' },
-  laya: { name: 'Laya', summary: 'Small models, on this machine' },
-  decider: { name: 'Decider', summary: 'A larger model, on this machine' },
-  semif: { name: 'SemIf', summary: 'An open model, on this machine' },
+const JUDGE_NAMES: Record<string, { name: string; summary: string; runs: string }> = {
+  typesafe: { name: 'Jev', summary: 'TypeSafe’s hosted decision model', runs: 'Uses a TypeSafe API key' },
+  openai: { name: 'Decisions', summary: 'OpenAI’s hosted Decisions API', runs: 'Uses an OpenAI API key' },
+  clef: {
+    name: 'Clef',
+    summary: 'Cloudflare’s model, on this machine',
+    runs: 'GPU recommended · downloads a 6.5 GB model once',
+  },
+  laya: { name: 'Laya', summary: 'Small models, on this machine', runs: 'CPU is enough · downloads small models once' },
+  decider: {
+    name: 'Decider',
+    summary: 'A larger model, on this machine',
+    runs: 'GPU recommended · downloads its model once',
+  },
+  semif: { name: 'SemIf', summary: 'An open model, on this machine', runs: 'CPU or GPU · downloads a 4B model once' },
 }
 
 /** `Jev` for `typesafe`; the id itself for a judge the list does not know. */
@@ -39,11 +49,31 @@ export function judgeSummary(provider: string): string | undefined {
   return JUDGE_NAMES[provider]?.summary
 }
 
+/** What a judge needs — the key it uses, or what it downloads — as the setup wizard says it. */
+export function judgeRuns(provider: string): string | undefined {
+  return JUDGE_NAMES[provider]?.runs
+}
+
 /** One worker's settings, opened on the picker's settings page. */
 export interface ConfigureTarget {
   configurationId: string
   title: string
   description: string
+}
+
+/** A judge worker the picker can take out of the project. */
+export interface RemoveTarget {
+  provider: string
+  /** Its compose entry: `judge-<provider>`. */
+  worker: string
+  label: string
+  /** The judge settings' default: chats following it lose their judge. */
+  isDefault: boolean
+}
+
+/** The compose entry a registered judge runs as; the hub itself never. */
+function workerOf(entry: JudgeProvider): string {
+  return /^judge-[a-z0-9-]+$/.test(entry.worker) ? entry.worker : `judge-${entry.provider}`
 }
 
 interface JudgeRow {
@@ -71,6 +101,7 @@ interface JudgeRow {
   /** The full reason behind a warning, with its fix. */
   reason?: string
   configure?: ConfigureTarget
+  remove?: RemoveTarget
 }
 
 /**
@@ -171,6 +202,7 @@ function judgeRows(providers: JudgeProvider[] | null, settings: JudgeSettings | 
             ? `Not configured: ${entry.problem}`
             : undefined,
       configure: entry ? providerTarget(entry) : undefined,
+      remove: entry ? { provider: name, worker: workerOf(entry), label: judgeName(name), isDefault } : undefined,
     }
   }
 
@@ -204,6 +236,8 @@ export interface JudgesPanelProps {
   /** The switch: off writes `off`, on returns the session to Default. */
   onToggle(on: boolean): void
   onConfigure(target: ConfigureTarget): void
+  /** Take a judge's worker out of the project, after asking. */
+  onRemove?(target: RemoveTarget): void
   onAdd(): void
 }
 
@@ -221,6 +255,7 @@ export function JudgesPanel({
   onChoose,
   onToggle,
   onConfigure,
+  onRemove,
   onAdd,
 }: JudgesPanelProps) {
   const listId = useId()
@@ -228,6 +263,10 @@ export function JudgesPanel({
   const [filter, setFilter] = useState('')
   // `null` follows the session's choice; typing or hovering pins a row.
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
+  // The list's height when filtering began: matches scroll inside it, so the
+  // menu never jumps as the filter narrows or widens them.
+  const [heldListHeight, setHeldListHeight] = useState<number | null>(null)
+  const listRef = useRef<HTMLDivElement>(null)
 
   const rows = judgeRows(providers, settings, stored)
   const showFilter = rows.length >= FILTER_FROM
@@ -308,7 +347,11 @@ export function JudgesPanel({
             type="search"
             value={filter}
             onChange={(event) => {
-              setFilter(event.target.value)
+              const next = event.target.value
+              if (words.length === 0 && next.trim() !== '') {
+                setHeldListHeight(Math.max(listRef.current?.offsetHeight ?? 0, MIN_FILTER_LIST_HEIGHT))
+              }
+              setFilter(next)
               setActiveIndex(0)
             }}
             onKeyDown={onFilterKeyDown}
@@ -327,7 +370,11 @@ export function JudgesPanel({
           />
         </div>
       ) : null}
-      <div className="judge-ui-session-list">
+      <div
+        ref={listRef}
+        className="judge-ui-session-list"
+        style={words.length > 0 && heldListHeight != null ? { flex: '0 1 auto', height: heldListHeight } : undefined}
+      >
         {/* With the filter, the rows are its listbox: the field keeps focus
             and points at the active option (`aria-activedescendant`), and
             each option says whether it is the session's choice. Without
@@ -392,6 +439,17 @@ export function JudgesPanel({
                     onClick={() => row.configure && onConfigure(row.configure)}
                   >
                     <Settings2 size={16} aria-hidden />
+                  </IconButton>
+                ) : null}
+                {row.remove && onRemove ? (
+                  <IconButton
+                    label={`Remove ${row.label}`}
+                    tooltipSide="left"
+                    variant="ghost"
+                    className="judge-ui-session-row-configure judge-ui-session-row-remove"
+                    onClick={() => row.remove && onRemove(row.remove)}
+                  >
+                    <Trash2 size={16} aria-hidden />
                   </IconButton>
                 ) : null}
               </div>

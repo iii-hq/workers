@@ -1,7 +1,7 @@
 import { Button, Skeleton, uiClasses } from '@iii-dev/console-ui'
 import { Check, Plus, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { type ConfigureTarget, JudgeMark, judgeName, judgeSummary } from './judges'
+import { type ConfigureTarget, JudgeMark, judgeName, judgeRuns, judgeSummary } from './judges'
 
 /**
  * The public registry's `evaluation` tag, which every judge provider publishes
@@ -20,7 +20,7 @@ interface RegistryJudge {
 
 /** A judge being added from this session's picker. */
 export type AddState =
-  | { kind: 'adding'; since: number }
+  | { kind: 'adding'; since: number; note?: string }
   | { kind: 'done' }
   | { kind: 'failed'; error: string; at: number }
 
@@ -126,6 +126,9 @@ export function AddJudgePanel({ registered, adds, targets, onAdd, onConfigure }:
                     <span className="judge-ui-session-add-description">
                       {judgeSummary(judge.provider) ?? judge.description ?? judge.name}
                     </span>
+                    {judgeRuns(judge.provider) ? (
+                      <span className="judge-ui-session-add-runs">{judgeRuns(judge.provider)}</span>
+                    ) : null}
                     {add?.kind === 'failed' ? (
                       <span className="judge-ui-session-error" role="alert">
                         {add.error}
@@ -142,9 +145,9 @@ export function AddJudgePanel({ registered, adds, targets, onAdd, onConfigure }:
                       Added
                     </span>
                   ) : add?.kind === 'adding' ? (
-                    <span className="judge-ui-session-status" role="status">
+                    <span className="judge-ui-session-status" role="status" title={add.note}>
                       <RefreshCw size={16} aria-hidden className={uiClasses.spin} />
-                      Adding
+                      {add.note ? 'Waiting for Compose' : 'Adding'}
                     </span>
                   ) : (
                     <Button

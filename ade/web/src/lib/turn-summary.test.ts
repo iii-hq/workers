@@ -193,8 +193,13 @@ describe('formatting', () => {
   })
   it('shows only the time for today and adds the day otherwise', () => {
     const now = new Date(2026, 9, 28, 18, 45).getTime()
-    expect(formatReplyClock(now, now)).toMatch(/6:45/)
-    expect(formatReplyClock(now - 2 * 86_400_000, now)).toMatch(/Oct 26/)
+    expect(formatReplyClock(now, now)).toBe('6:45 PM')
+    expect(formatReplyClock(now - 2 * 86_400_000, now)).toBe('Oct 26, 6:45 PM')
+  })
+  it('always says AM or PM, whatever language the browser writes times in', () => {
+    const fiveAm = new Date(2026, 11, 4, 5, 0).getTime()
+    expect(formatReplyClock(fiveAm, fiveAm)).toBe('5:00 AM')
+    expect(formatReplyClock(fiveAm + 12 * 3_600_000, fiveAm)).toBe('5:00 PM')
   })
 })
 

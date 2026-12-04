@@ -704,6 +704,13 @@
     0 5px 24px -8px rgb(0 0 0 / 16%);
 }
 
+/* The pickers' row is one 32px control tall whatever a worker injects: a
+   36px chip (the Directory's run settings) grew the composer by 2px the
+   moment an agent that has one was picked. */
+.composer-shell .composer-desktop-toolbar > :first-child {
+  height: 2rem;
+}
+
 .composer-shell .composer-desktop-toolbar {
   position: relative;
   padding: 0 10px 10px;
@@ -731,6 +738,12 @@
 }
 
 @container (max-width: 30rem) {
+  /* The effort gives way before the model's name: a squeezed row read
+     "S.. H", and picking an agent with its own effort shifted the row. */
+  .composer-desktop-toolbar .composer-model-effort {
+    display: none;
+  }
+
   .composer-fold[data-fold="agent"]
     :is(.composer-agent-label, .composer-agent-trigger > .lucide-chevron-down) {
     display: none;

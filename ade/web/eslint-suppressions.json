@@ -41,7 +41,7 @@
   },
   "src/components/chat/AgentProfilePicker.tsx": {
     "shadcn/no-restyle": {
-      "count": 18
+      "count": 14
     }
   },
   "src/components/chat/AttachmentChip.tsx": {

@@ -203,9 +203,9 @@ const INHERIT_TYPE = 'text-[length:inherit] leading-[inherit]'
 /** The control slot: a switch or checkbox is never stretched to its width. */
 // Written out whole: Tailwind finds class names by reading the source.
 const FIELD_CONTROL =
-  'min-w-0 [&>*]:max-w-full [&>*:not([role=switch],input[type=checkbox])]:w-full'
+  'min-w-0 [&>*]:max-w-full [&>*:not([role=switch],input[type=checkbox],[data-standalone])]:w-full'
 const FITS_INTRINSIC_CONTROL =
-  'has-[>[role=switch],>input[type=checkbox]]:w-auto'
+  'has-[>[role=switch],>input[type=checkbox],>[data-standalone]]:w-auto'
 
 /**
  * A labelled SettingsRow that owns IDs, validation associations, deep-link

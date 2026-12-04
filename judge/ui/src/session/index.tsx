@@ -1,6 +1,7 @@
 import {
   Button,
   type ComposerControlProps,
+  ConfirmDialog,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuTrigger,
@@ -30,8 +31,18 @@ import {
   listJudges,
   message,
   readJudgeSettings,
+  removeWorker,
 } from './engine'
-import { type ConfigureTarget, JUDGE_OFF, JudgeMark, JudgesPanel, judgeName, providerTarget, WarningDot } from './judges'
+import {
+  type ConfigureTarget,
+  JUDGE_OFF,
+  JudgeMark,
+  JudgesPanel,
+  judgeName,
+  providerTarget,
+  type RemoveTarget,
+  WarningDot,
+} from './judges'
 
 /**
  * Session metadata key the harness reads at the start of every turn and
@@ -192,6 +203,8 @@ export function JudgeSessionPicker({
   const [leaving, setLeaving] = useState<{ run(): void } | null>(null)
   // Consoles without the inline editor open the worker in Settings.
   const [settingsDialog, setSettingsDialog] = useState<string | null>(null)
+  // The judge whose removal is being confirmed; the menu closes for it.
+  const [removing, setRemoving] = useState<RemoveTarget | null>(null)
   // null = not listed yet; both load on mount, for the menu button's warning.
   const [providers, setProviders] = useState<JudgeProvider[] | null>(null)
   const [listError, setListError] = useState<string | null>(null)
@@ -414,15 +427,49 @@ export function JudgeSessionPicker({
     }
   }
 
+  const askRemove = (target: RemoveTarget) => {
+    returnFocusRef.current = null
+    setOpen(false)
+    setRemoving(target)
+  }
+
+  /**
+   * Take the judge's worker out of the project. It stops and leaves the
+   * compose file, so it drops off this list and the Add a judge page offers
+   * it again. A chat that chose it goes back to the default.
+   */
+  const removeJudge = async (target: RemoveTarget) => {
+    await removeWorker(iii, target.worker)
+    if (stored === target.provider) setMetadata({ [SESSION_PROVIDER_KEY]: undefined })
+    setAdds((current) => {
+      if (!current.has(target.worker)) return current
+      const next = new Map(current)
+      next.delete(target.worker)
+      return next
+    })
+    setProviders((current) => current?.filter((entry) => entry.provider !== target.provider) ?? current)
+    refresh()
+  }
+
   const addJudge = (worker: string) => {
     setAdds((current) => new Map(current).set(worker, { kind: 'adding', since: Date.now() }))
     // Only an add still in progress fails: a registered judge stays added.
-    addWorker(iii, worker, (error) =>
-      setAdds((current) =>
-        current.get(worker)?.kind === 'adding'
-          ? new Map(current).set(worker, { kind: 'failed', error, at: Date.now() })
-          : current,
-      ),
+    addWorker(
+      iii,
+      worker,
+      (error) =>
+        setAdds((current) =>
+          current.get(worker)?.kind === 'adding'
+            ? new Map(current).set(worker, { kind: 'failed', error, at: Date.now() })
+            : current,
+        ),
+      // What the add waits on (the Compose daemon registering), while it does.
+      (note) =>
+        setAdds((current) => {
+          const entry = current.get(worker)
+          if (entry?.kind !== 'adding') return current
+          return new Map(current).set(worker, { ...entry, note: note ?? undefined })
+        }),
     )
   }
 
@@ -436,15 +483,20 @@ export function JudgeSessionPicker({
   // The trigger's words; a narrow pane shows only the glyph, so the title says them too.
   // Following the settings shows the judge they name: which model decides is
   // what the toolbar is for; the list carries the Default designation.
-  const choiceLabel = off
-    ? 'No judge'
-    : shown.current
-      ? judgeName(shown.current)
-      : settings?.provider
-        ? judgeName(settings.provider)
-        : 'Default judge'
   const effective = off ? undefined : (shown.current ?? settings?.provider)
   const effectiveEntry = providers?.find((entry) => entry.provider === effective)
+  // With no judge running at all, the name of one that was removed would
+  // promise what nothing answers: the trigger asks for one instead.
+  const noneRunning = providers !== null && providers.length === 0 && !listError
+  const choiceLabel = off
+    ? 'No judge'
+    : noneRunning
+      ? 'Add a judge'
+      : shown.current
+        ? judgeName(shown.current)
+        : settings?.provider
+          ? judgeName(settings.provider)
+          : 'Default judge'
   const warning =
     !effective || !providers || listError
       ? null
@@ -463,9 +515,17 @@ export function JudgeSessionPicker({
   )
 
   // The menu keeps Tab and typed keys for its own navigation; the pages are
-  // forms and lists, so their keys stay theirs. Escape still closes.
+  // forms and lists, so their keys stay theirs. Escape closes one layer: a
+  // detail page goes back to the list, the list closes the menu.
   const keepKeys = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key !== 'Escape') event.stopPropagation()
+    if (event.key !== 'Escape') {
+      event.stopPropagation()
+      return
+    }
+    if (page === 'judges') return
+    event.preventDefault()
+    event.stopPropagation()
+    setPage('judges')
   }
 
   return (
@@ -506,6 +566,7 @@ export function JudgeSessionPicker({
                 onChoose={choose}
                 onToggle={toggle}
                 onConfigure={configure}
+                onRemove={askRemove}
                 onAdd={openAdd}
               />
             </PickerPage>
@@ -572,6 +633,22 @@ export function JudgeSessionPicker({
         <Info size={16} strokeWidth={1.5} aria-hidden />
       </IconButton>
       <WorkerConfigurationDialog configurationId={settingsDialog} onClose={() => setSettingsDialog(null)} />
+      <ConfirmDialog
+        open={removing !== null}
+        onOpenChange={(next) => {
+          if (!next) setRemoving(null)
+        }}
+        title={removing ? `Remove ${removing.label}?` : 'Remove judge?'}
+        description={
+          removing?.isDefault
+            ? 'This judge is the default: chats that follow it will have no judge until another is chosen in Judge settings. Its worker stops and leaves this project; you can add it again from Add a judge.'
+            : 'Its worker stops and leaves this project. You can add it again from Add a judge.'
+        }
+        confirmLabel="Remove"
+        busyLabel="Removing"
+        tone="danger"
+        onConfirm={() => (removing ? removeJudge(removing) : undefined)}
+      />
     </span>
   )
 }

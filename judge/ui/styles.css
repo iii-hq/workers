@@ -250,7 +250,9 @@
   display: flex;
   flex-direction: column;
   width: min(24rem, calc(100vw - 2rem));
-  max-height: min(70vh, 34rem);
+  /* Never taller than the room the positioner found: a detail page that
+     grew past the top of the window hid its own Back button. */
+  max-height: min(70vh, 34rem, var(--available-height, 100vh));
   transition: width var(--motion-duration-panel) var(--motion-ease-standard);
   padding: 0;
   overflow: hidden;
@@ -288,7 +290,7 @@
 /* The detail pages need room of their own: a settings form, the registry. */
 [data-iii-ui='judge'] .judge-ui-session-page[data-page='add'][data-active='true'],
 [data-iii-ui='judge'] .judge-ui-session-page[data-page='configure'][data-active='true'] {
-  height: min(70vh, 34rem);
+  height: min(70vh, 34rem, var(--available-height, 100vh));
 }
 
 /* A settings form needs more room than a list: the panel widens for it. */
@@ -358,21 +360,17 @@
 
 /* The filter, only once there are enough rows to need one: a glyph and a
    bare field under a rule. 16px on a coarse pointer, so iOS does not zoom. */
+/* The model picker's search row: edge to edge, 44px, one quiet rule under
+   it. The caret shows focus; a lit inset rule read as a stray bar. */
 [data-iii-ui='judge'] .judge-ui-session-filter {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: 10px;
-  height: 40px;
-  margin: 0 6px;
-  padding: 0 10px;
+  gap: 8px;
+  height: 44px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--color-popover-edge);
   color: var(--color-ink-faint);
-}
-
-/* The field keeps no outline of its own; the rule under it shows focus. */
-[data-iii-ui='judge'] .judge-ui-session-filter:focus-within {
-  border-bottom-color: var(--color-rule-focus);
 }
 
 [data-iii-ui='judge'] .judge-ui-session-filter > svg {
@@ -574,6 +572,17 @@
 
 [data-iii-ui='judge'] .judge-ui-session-row-configure:focus-visible {
   color: var(--color-ink);
+}
+
+/* Remove is destructive: it turns alert-red under the pointer, never at rest. */
+@media (hover: hover) {
+  [data-iii-ui='judge'] .judge-ui-session-row-remove:hover {
+    color: var(--color-alert);
+  }
+}
+
+[data-iii-ui='judge'] .judge-ui-session-row-remove:focus-visible {
+  color: var(--color-alert);
 }
 
 [data-iii-ui='judge'] .judge-ui-session-tip {
@@ -854,6 +863,17 @@
   text-wrap: pretty;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+}
+
+/* What the judge needs (its key, or the download it makes once). */
+[data-iii-ui='judge'] .judge-ui-session-add-runs {
+  overflow: hidden;
+  color: var(--color-ink-faint);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-status {

@@ -135,6 +135,28 @@ describe('PinnedModelMenu', () => {
     expect(html).not.toContain('Cycle effort')
   })
 
+  it('a search holds the list at its height, so the popover never resizes', () => {
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    try {
+      act(() => root.render(menu()))
+      const list = () =>
+        container.querySelector<HTMLElement>('#model-picker-list')!
+      expect(list().style.height).toBe('')
+      // jsdom lays nothing out, so the held height is the floor (5 rows).
+      typeFilter(container, 'gpt')
+      expect(list().style.height).toBe('220px')
+      typeFilter(container, 'nothing matches this')
+      expect(list().style.height).toBe('220px')
+      // Cleared, the list is its own height again.
+      typeFilter(container, '')
+      expect(list().style.height).toBe('')
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+    }
+  })
+
   it('a typed filter lists every matching model grouped by provider', () => {
     const container = document.body.appendChild(document.createElement('div'))
     const root = createRoot(container)

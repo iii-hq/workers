@@ -45,7 +45,12 @@ export const Checkbox = React.forwardRef<HTMLInputElement, CheckboxProps>(
     React.useImperativeHandle(ref, () => input.current as HTMLInputElement)
     return (
       // biome-ignore lint/a11y/noLabelWithoutControl: the Base UI checkbox renders its own hidden <input> inside this label
-      <label className={cn(uiClasses.checkbox, className)}>
+      <label
+        className={cn(uiClasses.checkbox, className)}
+        // A bare box (no text beside it) is a toggle like a switch: settings
+        // rows keep it on the trailing edge at every width.
+        data-standalone={label == null || undefined}
+      >
         <BaseCheckbox
           {...(rest as Record<string, unknown>)}
           id={id}
