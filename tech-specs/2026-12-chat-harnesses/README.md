@@ -28,10 +28,11 @@ orchestration between agents go through the engine.
 This document is the contract that makes that possible without the ADE or the
 apps knowing any harness by name: a session says which harness runs it, a
 catalogue lists the harnesses with what each one can do, each harness lists
-its own models, and `harness::send` refuses what it cannot run. Part 1 ships it with iii as the only harness. Part
-2 adds Claude Code on top of it (the `claude-code` worker describing itself as
-a harness, Anderson's change); part 3 the other agents and the delegation
-between them.
+its own models, and `harness::send` refuses what it cannot run. Part 1 ships
+it with iii as the only harness. Part 2 runs a turn in another harness through
+`harness::send`, with the `acp-client` worker as the first one; Claude Code
+and the other agent workers join the same way (section 10). Part 3 adds the
+delegation between harnesses.
 
 ## Goals and non-goals
 
@@ -50,14 +51,15 @@ Goals (part 1, M1):
 
 Non-goals (later parts):
 
-- Running a conversation in another harness through `harness::send` (routing
-  to `<namespace>::start`).
+- Running a conversation in another harness through `harness::send`. Part 2
+  does it, through `<namespace>::harness::turn` (sections 6 to 9), not
+  `<namespace>::start`.
 - One shared `AgentEvent` package with text and thinking deltas, permission
   requests and usage.
 - Delegation rules between harnesses, child permissions answered in the
   parent, Take over (app milestone M5 for iii's children; part 3 across
   harnesses).
-- An `acp-client` worker.
+- An `acp-client` worker. Part 2 ships it.
 
 ## What exists today
 
@@ -291,7 +293,7 @@ Client Protocol agent it is configured with is a harness `acp-<key>`.
 | # | Decision | Why |
 |---|---|---|
 | H13 | The harness of a send is the request's `harness`, else the session's stored `SessionMeta.harness`, else iii. The stored field is read raw, without the `metadata.agent` fallback. | Closes the hole in section 3. Sessions that agent workers wrote before (`metadata.agent` only) keep today's behaviour until their worker joins. The harness's session client has no reader for the raw field today (`meta()` is private, `ensure()` answers it with the fallback applied, `clients/session.rs:424-464`, `:583-591`), so it gains one. Every path that starts an iii turn on an existing session refuses a foreign one explicitly: `send`, `send::inject` (`send.rs:971`, safe today only because it needs a `TurnRecord`) and `send::deliver` from spawn (`subagent.rs:836`). |
-| H14 | A harness is routable when its describing namespace also registers `<ns>::harness::turn`. The harness worker keeps a map from harness id to namespace, filled by catalogue reads and dropped when the registry changes; a miss costs one catalogue read. | A send never calls every describe function. |
+| H14 | A harness is routable when its describing namespace also registers `<ns>::harness::turn`, and only from the namespace its id names (`acp-<key>::` for `acp-<key>`). The harness worker keeps a map from harness id to namespace, filled by catalogue reads and dropped when the registry changes; a miss costs one catalogue read. A description of another namespace's id stays in the list, as in part 1, but is never routed: `claude::` describing `claude-code` is list-only, and when the self-named namespace also describes the id, the list shows that one. | A send never calls every describe function, and no other registrant can take a harness's conversations, Stop or card answers by describing its id. |
 | H15 | The harness worker owns a foreign turn's record: idempotency, session creation, the user message, the turn id, the queue, `set-status`, the turn events, `status` and `stop`. The owning worker owns the agent and writes everything the agent says. | One implementation for every client and every harness. Two writers never append at the same time: the harness appends only between turns. |
 | H16 | The owning worker reports the end of a turn with `harness::turn::report`. A turn the harness already finalized answers `stale`: the worker then cancels the agent's prompt, stops its process if the cancel is not honoured in 10 s, and writes nothing more for that turn. | The event functions are private to the harness, and a stopped turn must stay stopped. |
 | H17 | A foreign turn always ends: by its report, by Stop (finalized by the harness after 15 s without a report), or by the harness when `<ns>::harness::turn` has been out of the registry for 30 s. | Goal 5. |
@@ -342,7 +344,7 @@ describe function:
   user_entry_id,
   model?, provider?,  // a row of the harness's own model list, as the send named them
   thinking_level?,
-  cwd?,               // options.metadata.fs_scope.root of the send
+  cwd?,               // options.metadata.fs_scope.root of the send, else the session's metadata.fs_scope.root
 } -> { accepted: true }
 // Answered once the worker has recorded the turn, before the agent starts. An error, a timeout or an
 // answer without accepted: true means the turn did not start: the harness ends it as failed.
@@ -450,7 +452,8 @@ has no record of it."). The iii repair leaves foreign sessions alone.
 ### 10. What it costs another worker to join
 
 `claude-code` registers `claude::harness::describe`, `::models`, `::turn` and
-`::cancel` (wrapping its `start` and `stop`), keeps writing its assistant
+`::cancel` (wrapping its `start` and `stop`), describing the id `claude` (the
+id must be the namespace, H14), keeps writing its assistant
 transcript, stops appending the user prompt (`session-writer.ts:119`; the
 harness now does) and calls `harness::turn::report` at the end. It gets
 idempotency, the queue, status, events and stop from the harness.
