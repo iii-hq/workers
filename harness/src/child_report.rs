@@ -38,14 +38,15 @@ pub fn mode(b: &Binding) -> Option<Mode> {
 }
 
 /// Wakes on the parent's other work: none of them can carry a child's result.
-const UNRELATED_WAKES: [&str; 3] = [
+const UNRELATED_WAKES: [&str; 4] = [
     crate::timer::ON_TIMER_FN,
+    "cron::on-tick",
     "workflow::on-run-completed",
     "shell::on-job-finished",
 ];
 
-/// A wake the parent armed on the child's work; a deadline timer, a workflow
-/// run's end and a shell job's end are not one.
+/// A wake the parent armed on the child's work; a deadline timer, a cron tick,
+/// a workflow run's end and a shell job's end are not one.
 pub(crate) fn is_own_wake(b: &Binding) -> bool {
     mode(b).is_none()
         && b.source
@@ -1139,7 +1140,13 @@ pub(crate) mod tests {
             Mode::All,
             "a wake from an earlier turn"
         );
-        for unrelated in UNRELATED_WAKES {
+        // Literal ids: the workers that own these events register them under these names.
+        for unrelated in [
+            "harness::on-timer",
+            "cron::on-tick",
+            "workflow::on-run-completed",
+            "shell::on-job-finished",
+        ] {
             assert_eq!(
                 spawn_mode(&[wake(unrelated, 1000)], &parent),
                 Mode::All,
