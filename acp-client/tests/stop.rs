@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use acp_client::runtime::SESSION_SCOPE;
 use serde_json::{Value, json};
-use support::{Started, boot, eventually, fast_run};
+use support::{Started, ask_open_echo, boot, eventually, fast_run};
 
 fn msg(text: &str) -> Value {
     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
@@ -226,4 +226,34 @@ async fn a_new_turn_supersedes_a_running_one() {
         ok["message"]["content"],
         json!([{"type": "text", "text": "ok"}])
     );
+}
+
+#[tokio::test]
+async fn a_permission_request_after_cancel_is_answered_cancelled_without_a_card() {
+    let ask = json!({
+        "toolCall": {"toolCallId": "c1", "title": "Run ls"},
+        "options": [
+            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+        ],
+    });
+    let script = json!({"prompts": [{"then": "stall", "permission_after_cancel": ask}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    prompted(&s).await;
+
+    assert_eq!(cancel(&s, "s1", "t1").await, json!({"cancelling": true}));
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    let answer = s.log().into_iter().find(|f| f["id"] == "perm-1");
+    assert_eq!(
+        answer.expect("the agent got an answer to perm-1")["result"],
+        json!({"outcome": {"outcome": "cancelled"}})
+    );
+    let opened = s
+        .host
+        .calls()
+        .into_iter()
+        .any(|(id, _)| id == "harness::ask::open");
+    assert!(!opened, "a card was opened after the cancel");
 }

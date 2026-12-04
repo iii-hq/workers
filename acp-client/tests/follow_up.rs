@@ -206,3 +206,15 @@ async fn live_sessions_counts_running_and_idle_processes() {
     assert_eq!(live_sessions(&s).await, 1);
     idle_stopped(&s).await;
 }
+
+#[tokio::test]
+async fn a_turn_that_opens_a_session_makes_a_failed_agent_ready() {
+    let s = boot(json!({"exit_on_start": 1}), json!({}), fast_run()).await;
+    let described = || s.host.invoke("acp-fake::harness::describe", json!({}));
+    assert_eq!(described().await.unwrap()["state"], "soon");
+    s.agent.rewrite(says("ok"));
+    assert_eq!(run_turn(&s, "t1").await["status"], "completed");
+    let ready = described().await.unwrap();
+    assert_eq!(ready["state"], "ready");
+    assert!(ready.get("detail").is_none(), "{ready}");
+}

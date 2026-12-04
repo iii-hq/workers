@@ -302,11 +302,12 @@ async fn read_frames<R: AsyncRead + Unpin>(
             shared.dispatch(&buf, &inbound);
         }
     }
+    // Before the requests fail, so a caller that sees `Closed` sees `is_closed`.
+    shared.eof.send_replace(true);
     let pending = shared.pending.lock().unwrap().take().unwrap_or_default();
     for waiting in pending.into_values() {
         let _ = waiting.send(Err(RpcError::Closed));
     }
-    shared.eof.send_replace(true);
 }
 
 #[cfg(test)]

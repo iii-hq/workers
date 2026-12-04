@@ -89,6 +89,9 @@ struct Turn {
     permissions: u32,
     /// The card waiting for the person; one at a time.
     question: Option<OpenQuestion>,
+    /// The turn was stopped, or its agent exited: a permission request is
+    /// answered `cancelled`, never shown.
+    cancelling: bool,
 }
 
 /// A permission request shown as a card, its answer still owed to the agent.
@@ -125,6 +128,7 @@ pub(crate) async fn run(
         stale: false,
         permissions: 0,
         question: None,
+        cancelling: false,
         manager,
         entry,
         req,
@@ -193,7 +197,13 @@ impl Turn {
                 None => return Ok(StopReason::Aborted),
             },
         };
-        self.apply(live).await?;
+        if let Err(failure) = self.apply(live).await {
+            if live.process.rpc.is_closed() {
+                let live = slot.take().expect("the turn's process is up");
+                return Err(self.exited(live.process).await);
+            }
+            return Err(failure);
+        }
         let model = live.values.model().and_then(|m| m.current);
         self.writer.set_model(model.as_deref().unwrap_or_default());
         // A turn stopped before its prompt never prompts.
@@ -294,6 +304,7 @@ impl Turn {
                 cwd: cwd.to_string(),
                 idle: None,
             })),
+            Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
             Err(failure) => {
                 process.stop(self.timings().stop_grace).await;
                 Err(failure)
@@ -351,11 +362,10 @@ impl Turn {
                 if let Some(session) = &new {
                     c.absorb_session(session);
                 }
-                // A session opened, so the agent is signed in now.
-                if c.status == ProbeStatus::SignIn {
-                    c.status = ProbeStatus::Ready;
-                    c.detail = None;
-                }
+                // A session opened, so the agent works now, whatever the
+                // last probe found.
+                c.status = ProbeStatus::Ready;
+                c.detail = None;
             })
             .await;
         if new.is_some() {
@@ -390,6 +400,8 @@ impl Turn {
                     values.absorb_session(&result);
                     return Ok(Some(id));
                 }
+                // The agent exited: the session it may still remember is kept.
+                Err(failure) if process.rpc.is_closed() => return Err(failure),
                 Err(failure @ (Failure::SignIn | Failure::Agent { .. })) => return Err(failure),
                 Err(Failure::Other(error)) => {
                     tracing::warn!(session_id = %self.req.session_id, %method, %error, "the agent could not reopen its session");
@@ -538,6 +550,7 @@ impl Turn {
                     }
                     event => {
                         self.note(&event);
+                        self.cancelling = true;
                         if kill_at.is_none() {
                             let params = json!({"sessionId": live.acp_session_id});
                             let _ = rpc.notify("session/cancel", params);
@@ -560,6 +573,7 @@ impl Turn {
         self.withdraw().await;
         let answer = match ended {
             Ended::Answer(Err(RpcError::Closed)) | Ended::Closed if kill_at.is_none() => {
+                self.cancelling = true;
                 while let Ok(message) = live.inbound.try_recv() {
                     self.route(live, message).await;
                 }
@@ -647,9 +661,11 @@ impl Turn {
 
     async fn route(&mut self, live: &mut Live, message: Inbound) {
         let update = match message {
-            Inbound::Notification { method, mut params } if method == "session/update" => {
-                params["update"].take()
-            }
+            // Not `params["update"]`: that panics on an array or a scalar.
+            Inbound::Notification { method, mut params } if method == "session/update" => params
+                .get_mut("update")
+                .map(Value::take)
+                .unwrap_or_default(),
             // The only request the reader hands over.
             Inbound::Request { id, params, .. } => {
                 self.permission(&live.process.rpc, id, params).await;
@@ -694,6 +710,11 @@ impl Turn {
     async fn permission(&mut self, rpc: &RpcClient, id: Value, params: Value) {
         self.permissions += 1;
         let n = self.permissions;
+        // ACP: once the client cancelled, its answer is `cancelled`.
+        if self.cancelling {
+            let _ = rpc.respond(id, Ok(permission::cancelled()));
+            return;
+        }
         let reject = permission::reject_option(&params);
         if self.question.is_none()
             && let Some(card) = permission::card(&params, &self.entry.name)

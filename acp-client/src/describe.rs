@@ -80,6 +80,7 @@ pub fn models(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
         .iter()
         .map(|(value, name)| json!({"effort": value, "description": name}))
         .collect();
+    let thinking_off = efforts.iter().any(|(value, _)| value == "off");
     let vision = cache.is_some_and(|c| c.caps.prompt_image);
     let window = cache.and_then(|c| c.context_size);
     let rows: Vec<Value> = model
@@ -91,6 +92,8 @@ pub fn models(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
                 "provider": provider,
                 "display_name": name,
                 "supports_thinking": !efforts.is_empty(),
+                // Unset, the ADE shows a disabled Off row.
+                "supports_thinking_off": thinking_off,
                 "reasoning_efforts": reasoning_efforts,
                 "supports_vision": vision,
             });
@@ -268,6 +271,23 @@ mod tests {
         }
         assert!(m["models"][0].get("context_window").is_none());
         assert_eq!(m["models"][1]["context_window"], 200_000);
+    }
+
+    #[test]
+    fn thinking_off_is_offered_only_when_the_agent_has_off() {
+        let mut cache = probed();
+        assert_eq!(
+            models(&entry(), Some(&cache))["models"][0]["supports_thinking_off"],
+            false
+        );
+        cache.absorb_session(&json!({"configOptions": [
+            select("model", "m1", &["m1"]),
+            select("thought_level", "low", &["off", "low"]),
+        ]}));
+        assert_eq!(
+            models(&entry(), Some(&cache))["models"][0]["supports_thinking_off"],
+            true
+        );
     }
 
     #[test]

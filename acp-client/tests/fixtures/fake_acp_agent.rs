@@ -7,8 +7,9 @@
 //!
 //! - `stderr`: lines written to stderr at start.
 //! - `exit_on_start`: exit with this code right after `stderr`.
-//! - `answers`: `{"<method>": {"result": ..} | {"error": ..} | {"hang": true}}`
-//!   replaces the default answer of that request; `hang` never answers.
+//! - `answers`: `{"<method>": {"result": ..} | {"error": ..} | {"hang": true}
+//!   | {"exit": <code>}}` replaces the default answer of that request; `hang`
+//!   never answers, `exit` exits with that code without answering.
 //! - `before` / `after`: `{"<method>": [<update>]}` sent before / after the
 //!   answer of that request (replay on `session/load`; `usage_update` after
 //!   `session/new`). `session/prompt` has its own `updates` instead.
@@ -16,11 +17,14 @@
 //!   and the last entry repeats. The count starts at 0 in every process,
 //!   because the script is read at each start: a test that stops and starts
 //!   the agent scripts the next process with `Scripted::rewrite`. Each entry:
-//!   `delay_ms` before each of its `updates`; then `permission`
+//!   `raw` frames sent as they are, first; `delay_ms` before each of its
+//!   `updates`; then `permission`
 //!   (`{toolCall, options}`), sent as request `perm-<n>` and waited for; then
 //!   `then`: `end` (the default: answers `error` if set, else
 //!   `{"stopReason": stop_reason}`, default `end_turn`), `stall` (answers
-//!   `{"stopReason":"cancelled"}` once `session/cancel` names its session) or
+//!   `{"stopReason":"cancelled"}` once `session/cancel` names its session,
+//!   after sending `permission_after_cancel` as a request and waiting for
+//!   its answer, when set) or
 //!   `exit` (exits with `exit_code`, default 1, without answering).
 //! - `ignore_cancel`: a stalled prompt never answers, and stdin EOF does not
 //!   end the agent: it is stuck in its turn until a signal ends it.
@@ -171,6 +175,9 @@ impl Agent {
         );
         let answer = match self.script["answers"].get(method) {
             Some(scripted) if scripted["hang"] == json!(true) => return,
+            Some(scripted) if scripted.get("exit").is_some() => {
+                std::process::exit(scripted["exit"].as_i64().unwrap_or(1) as i32)
+            }
             Some(scripted) => scripted.clone(),
             None => self.default_answer(method),
         };
@@ -230,23 +237,12 @@ impl Agent {
             .unwrap_or(json!({}));
         let session = &params["sessionId"];
         let delay = Duration::from_millis(step["delay_ms"].as_u64().unwrap_or(0));
+        for frame in step["raw"].as_array().into_iter().flatten() {
+            self.send(frame.clone());
+        }
         self.updates(session, &step["updates"], delay);
         if let Some(permission) = step.get("permission") {
-            let n = self.permissions.fetch_add(1, Ordering::SeqCst) + 1;
-            let request_id = format!("perm-{n}");
-            let (answered, answer) = mpsc::channel();
-            // Registered before the request leaves, so a fast answer finds it.
-            self.permission_answers
-                .lock()
-                .unwrap()
-                .insert(request_id.clone(), answered);
-            self.send(json!({
-                "jsonrpc": "2.0",
-                "id": request_id,
-                "method": "session/request_permission",
-                "params": {"sessionId": session, "toolCall": permission["toolCall"], "options": permission["options"]},
-            }));
-            let _ = answer.recv();
+            self.ask(session, permission);
         }
         match step["then"].as_str().unwrap_or("end") {
             "stall" => {
@@ -256,6 +252,9 @@ impl Agent {
                     }
                 }
                 if cancelled.recv().is_ok() {
+                    if let Some(permission) = step.get("permission_after_cancel") {
+                        self.ask(session, permission);
+                    }
                     self.answer(id, &json!({"result": {"stopReason": "cancelled"}}));
                 }
             }
@@ -268,6 +267,25 @@ impl Agent {
                 }
             },
         }
+    }
+
+    /// Sends `permission` as request `perm-<n>` and waits for its answer.
+    fn ask(&self, session: &Value, permission: &Value) {
+        let n = self.permissions.fetch_add(1, Ordering::SeqCst) + 1;
+        let request_id = format!("perm-{n}");
+        let (answered, answer) = mpsc::channel();
+        // Registered before the request leaves, so a fast answer finds it.
+        self.permission_answers
+            .lock()
+            .unwrap()
+            .insert(request_id.clone(), answered);
+        self.send(json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": "session/request_permission",
+            "params": {"sessionId": session, "toolCall": permission["toolCall"], "options": permission["options"]},
+        }));
+        let _ = answer.recv();
     }
 }
 

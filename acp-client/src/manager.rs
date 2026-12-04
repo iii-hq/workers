@@ -95,6 +95,10 @@ impl Manager {
     pub async fn apply_config(self: &Arc<Self>, raw: RawConfig) {
         let _applying = self.applying.lock().await;
         let new = parse(&raw);
+        // Else an entry that fails a check just never shows in the Chat.
+        for i in &new.issues {
+            tracing::warn!(path = %i.path, "{}", i.message);
+        }
         let enabled = |s: &Settings, key: &str| s.agents.get(key).filter(|e| !e.disabled).cloned();
         let (fresh, gone) = {
             let mut inner = self.lock();

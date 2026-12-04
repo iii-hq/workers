@@ -91,6 +91,73 @@ async fn an_agent_that_exits_mid_prompt_fails_with_its_stderr() {
     assert_eq!(logged(&s, "initialize").len(), 2);
 }
 
+#[tokio::test]
+async fn an_agent_that_exits_before_its_prompt_fails_with_its_stderr() {
+    let s = boot(
+        json!({"exit_on_start": 1, "stderr": ["no API key"]}),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+
+    let completed = s.completed("s1", "t1").await;
+    assert_eq!(completed["status"], "failed");
+    assert_eq!(completed["error_kind"], "agent_exited");
+    assert_eq!(completed["reason"], "Fake exited (code 1): no API key");
+    let assistant = entry(&s, "s1", "e_t1_1_assistant").unwrap();
+    let reply = assistant["message"]["content"].to_string();
+    assert!(reply.contains("no API key"), "{reply}");
+}
+
+#[tokio::test]
+async fn an_agent_that_exits_while_resuming_fails_and_keeps_its_session() {
+    let run = RunTimings {
+        idle: Some(Duration::from_millis(300)),
+        ..fast_run()
+    };
+    let s = boot(says("ok"), json!({}), run).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    eventually("the idle stop", || async { live_sessions(&s).await == 0 }).await;
+    s.agent.rewrite(json!({
+        "stderr": ["resume broke"],
+        "answers": {"session/resume": {"exit": 3}},
+    }));
+    s.turn("s1", "t2", json!({})).await.unwrap();
+
+    let completed = s.completed("s1", "t2").await;
+    assert_eq!(completed["status"], "failed");
+    assert_eq!(completed["error_kind"], "agent_exited");
+    assert_eq!(completed["reason"], "Fake exited (code 3): resume broke");
+    assert!(entry(&s, "s1", "e_t2_no_resume").is_none());
+    assert_eq!(logged(&s, "session/resume").len(), 1);
+    assert_eq!(logged(&s, "session/new").len(), 1);
+    eventually("the row keeps the agent's session", || async {
+        let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap();
+        row["acp_session_id"] == "fake-1" && row.get("turn_id").is_none()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_update_whose_params_are_not_an_object_is_ignored() {
+    let bad = [
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": []}),
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": 7}),
+    ];
+    let script = json!({"prompts": [{"raw": bad, "updates": [msg("ok")]}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let assistant = entry(&s, "s1", "e_t1_1_assistant").unwrap();
+    assert_eq!(
+        assistant["message"]["content"],
+        json!([{"type": "text", "text": "ok"}])
+    );
+}
+
 fn quiet_after(ms: u64) -> RunTimings {
     RunTimings {
         turn_idle: Some(Duration::from_millis(ms)),
