@@ -96,15 +96,23 @@ impl Manager {
         let _applying = self.applying.lock().await;
         let new = parse(&raw);
         let enabled = |s: &Settings, key: &str| s.agents.get(key).filter(|e| !e.disabled).cloned();
-        let fresh: Vec<AgentEntry> = {
+        let (fresh, gone) = {
             let mut inner = self.lock();
             let old = &inner.settings;
-            // Removed, disabled or now invalid.
-            let gone: Vec<String> = old
+            // Removed, disabled or now invalid, with the text its running
+            // turns end with.
+            let gone: Vec<(String, String)> = old
                 .agents
-                .keys()
-                .filter(|key| enabled(old, key).is_some() && enabled(&new, key).is_none())
-                .cloned()
+                .values()
+                .filter(|e| !e.disabled && enabled(&new, &e.key).is_none())
+                .map(|e| {
+                    let why = if new.agents.get(&e.key).is_some_and(|n| n.disabled) {
+                        format!("{} was disabled in the acp-client settings.", e.name)
+                    } else {
+                        format!("{} was removed from the acp-client settings.", e.name)
+                    };
+                    (e.key.clone(), why)
+                })
                 .collect();
             let fresh: Vec<AgentEntry> = new
                 .agents
@@ -113,11 +121,15 @@ impl Manager {
                 .filter(|e| enabled(old, &e.key).is_none_or(|o| o.fingerprint() != e.fingerprint()))
                 .cloned()
                 .collect();
-            for key in gone.iter().chain(fresh.iter().map(|e| &e.key)) {
+            for key in gone
+                .iter()
+                .map(|(k, _)| k)
+                .chain(fresh.iter().map(|e| &e.key))
+            {
                 inner.caches.remove(key);
             }
             inner.settings = new;
-            fresh
+            (fresh, gone)
         };
         for entry in fresh {
             self.load_cache(&entry).await;
@@ -135,6 +147,9 @@ impl Manager {
                 .collect()
         };
         self.registry.apply(self.host.as_ref(), wanted).await;
+        for (key, why) in gone {
+            self.stop_agent(&key, why).await;
+        }
     }
 
     /// The stored probe of `entry`, kept when it was for the same launch.
@@ -283,7 +298,13 @@ impl Manager {
         )
     }
 
+    /// True while `key` has an enabled entry.
+    pub(crate) fn is_enabled(&self, key: &str) -> bool {
+        self.snapshot(key).is_ok()
+    }
+
     pub async fn shutdown(&self) {
+        self.stop_all().await;
         self.registry.clear().await;
     }
 }

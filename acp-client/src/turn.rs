@@ -21,16 +21,41 @@ use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::runtime::{
     CLOSE_TIMEOUT, Conversation, Live, Phase, RunTimings, SessionRow, TurnEvent, TurnRequest,
-    clear_turn, lock, save_row,
+    clear_turn, lock, save_row, stop_idle,
 };
 use crate::transcript::{End, Mapper, StopReason, Write, stop_reason, stopped_notice};
 use crate::writer::TranscriptWriter;
+
+/// Lines of stderr the reply shows when the agent exits, cut to the last
+/// `EXIT_TAIL_CHARS`; the report's reason keeps the last line only.
+const EXIT_TAIL_LINES: usize = 20;
+const EXIT_TAIL_CHARS: usize = 2000;
+const REASON_CHARS: usize = 200;
 
 /// Why a turn ended before the agent answered its prompt.
 enum Failure {
     SignIn,
     /// Text a person reads.
     Other(String),
+    /// The agent exited or stalled: the reply ends with `message`, the
+    /// report carries the shorter `reason`.
+    Agent {
+        message: String,
+        reason: String,
+        kind: ErrorKind,
+    },
+}
+
+/// How the prompt loop ended.
+enum Ended {
+    Answer(Result<Value, RpcError>),
+    /// The cancel grace ran out.
+    Killed,
+    /// The agent closed its output with no cancel pending.
+    Closed,
+    /// The agent sent nothing for the turn-idle timeout.
+    Quiet,
+    Removed(String),
 }
 
 impl From<RpcError> for Failure {
@@ -97,6 +122,11 @@ pub(crate) async fn run(
     if let Some(mut live) = live {
         live.idle = Some(idle_stop(&turn.manager, conv.clone()).await);
         *lock(&conv.live) = Some(live);
+        // Checked after the process is back: `stop_agent` runs once the
+        // entry is gone, and may have looked before.
+        if !turn.manager.is_enabled(&turn.entry.key) {
+            stop_idle(std::slice::from_ref(&conv), turn.timings().stop_grace).await;
+        }
     }
     let turn_id = turn.req.turn_id.clone();
     if let Some(handle) = lock(&conv.turn).as_mut().filter(|h| h.turn_id == turn_id) {
@@ -148,6 +178,12 @@ impl Turn {
         // A turn stopped before its prompt never prompts.
         if let Ok(event) = events.try_recv() {
             self.note(&event);
+            if let TurnEvent::Remove(why) = event {
+                if let Some(live) = slot.take() {
+                    live.process.stop(self.timings().stop_grace).await;
+                }
+                return Err(Failure::Other(why));
+            }
             return Ok(StopReason::Aborted);
         }
         self.prompt(slot, events).await
@@ -220,7 +256,10 @@ impl Turn {
             Some(event) = events.recv() => {
                 self.note(&event);
                 process.stop(self.timings().stop_grace).await;
-                return Ok(None);
+                return match event {
+                    TurnEvent::Remove(why) => Err(Failure::Other(why)),
+                    _ => Ok(None),
+                };
             }
         };
         match opened {
@@ -329,7 +368,7 @@ impl Turn {
                     values.absorb_session(&result);
                     return Ok(Some(id));
                 }
-                Err(Failure::SignIn) => return Err(Failure::SignIn),
+                Err(failure @ (Failure::SignIn | Failure::Agent { .. })) => return Err(failure),
                 Err(Failure::Other(error)) => {
                     tracing::warn!(session_id = %self.req.session_id, %method, %error, "the agent could not reopen its session");
                 }
@@ -433,12 +472,19 @@ impl Turn {
 
     /// A stopped turn sends `session/cancel` once, and stops the process
     /// when the prompt has not answered within the cancel grace. It ends
-    /// aborted whatever the prompt answers.
+    /// aborted whatever the prompt answers. An agent that exits, or sends
+    /// nothing for the turn-idle timeout, fails the turn, and so does the
+    /// removal of its entry.
     async fn prompt(
         &mut self,
         slot: &mut Option<Live>,
         events: &mut UnboundedReceiver<TurnEvent>,
     ) -> Result<StopReason, Failure> {
+        let turn_idle = match self.timings().turn_idle {
+            Some(turn_idle) => turn_idle,
+            None => self.manager.settings().await.1,
+        };
+        let grace = self.timings().stop_grace;
         let live = slot.as_mut().expect("the turn's process is up");
         let prompt = prompt_blocks(&self.req.message, live.values.caps.prompt_image);
         let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
@@ -446,16 +492,22 @@ impl Turn {
         let mut answer = pin!(rpc.request("session/prompt", params));
         let batch = self.timings().stream_batch;
         let mut kill_at: Option<Instant> = None;
-        let answer = loop {
+        let mut last_inbound = Instant::now();
+        let ended = loop {
             // Never polled while `kill_at` is unset.
             let kill = sleep_until(kill_at.unwrap_or_else(Instant::now));
+            let quiet = sleep_until(last_inbound + turn_idle);
             tokio::select! {
                 Some(message) = live.inbound.recv() => {
+                    last_inbound = Instant::now();
                     self.route(live, message).await;
                     self.writer.tick().await;
                 }
-                answer = &mut answer => break Some(answer),
+                answer = &mut answer => break Ended::Answer(answer),
                 Some(event) = events.recv() => {
+                    if let TurnEvent::Remove(why) = event {
+                        break Ended::Removed(why);
+                    }
                     self.note(&event);
                     if kill_at.is_none() {
                         let params = json!({"sessionId": live.acp_session_id});
@@ -463,15 +515,53 @@ impl Turn {
                         kill_at = Some(Instant::now() + self.timings().cancel_grace);
                     }
                 }
-                () = kill, if kill_at.is_some() => break None,
+                () = kill, if kill_at.is_some() => break Ended::Killed,
+                // A pending cancel has its own deadline.
+                () = quiet, if kill_at.is_none() => break Ended::Quiet,
+                () = rpc.closed(), if kill_at.is_none() => break Ended::Closed,
                 () = sleep(batch) => self.writer.tick().await,
             }
         };
-        let Some(answer) = answer else {
-            if let Some(live) = slot.take() {
-                live.process.stop(self.timings().stop_grace).await;
+        let answer = match ended {
+            Ended::Answer(Err(RpcError::Closed)) | Ended::Closed if kill_at.is_none() => {
+                while let Ok(message) = live.inbound.try_recv() {
+                    self.route(live, message).await;
+                }
+                let live = slot.take().expect("the turn's process is up");
+                return Err(self.exited(live.process).await);
             }
-            return Ok(StopReason::Aborted);
+            Ended::Answer(answer) => answer,
+            Ended::Closed | Ended::Killed => {
+                if let Some(live) = slot.take() {
+                    live.process.stop(grace).await;
+                }
+                return Ok(StopReason::Aborted);
+            }
+            Ended::Quiet => {
+                let params = json!({"sessionId": live.acp_session_id});
+                let _ = rpc.notify("session/cancel", params);
+                // The cancel gets a moment to reach the agent before the stop.
+                let _ = timeout(grace, &mut answer).await;
+                if let Some(live) = slot.take() {
+                    live.process.stop(grace).await;
+                }
+                let message = format!(
+                    "{} said nothing for {} s, so acp-client stopped it.",
+                    self.entry.name,
+                    turn_idle.as_secs_f32()
+                );
+                return Err(Failure::Agent {
+                    reason: message.clone(),
+                    message,
+                    kind: ErrorKind::AgentStalled,
+                });
+            }
+            Ended::Removed(why) => {
+                if let Some(live) = slot.take() {
+                    live.process.stop(grace).await;
+                }
+                return Err(Failure::Other(why));
+            }
         };
         // The reader hands over every update that came before the answer
         // before it resolves the answer.
@@ -484,6 +574,39 @@ impl Turn {
         Ok(stop_reason(
             answer?.get("stopReason").and_then(Value::as_str),
         ))
+    }
+
+    /// The agent closed its output: waits for it to exit, and tells why the
+    /// turn failed with the end of its stderr.
+    async fn exited(&self, mut process: AgentProcess) -> Failure {
+        let grace = self.timings().stop_grace;
+        let exit = timeout(grace, process.wait()).await;
+        let tail = process.stderr_tail(EXIT_TAIL_LINES);
+        // Its output closed but it runs on: stopped like any other.
+        let exit = match exit {
+            Ok(exit) => exit,
+            Err(_) => process.stop(grace).await,
+        };
+        let how = match (exit.code, exit.signal) {
+            (Some(code), _) => format!(" (code {code})"),
+            (None, Some(signal)) => format!(" (signal {signal})"),
+            (None, None) => String::new(),
+        };
+        let name = &self.entry.name;
+        let mut message = format!("{name} exited{how}.");
+        if !tail.is_empty() {
+            let start = tail.char_indices().rev().nth(EXIT_TAIL_CHARS - 1);
+            message = format!("{message}\n\n{}", &tail[start.map_or(0, |(at, _)| at)..]);
+        }
+        let mut reason = format!("{name} exited{how}");
+        if let Some(line) = tail.lines().last().filter(|l| !l.trim().is_empty()) {
+            reason = format!("{reason}: {line}");
+        }
+        Failure::Agent {
+            message,
+            reason: reason.chars().take(REASON_CHARS).collect(),
+            kind: ErrorKind::AgentExited,
+        }
     }
 
     async fn route(&mut self, live: &mut Live, message: Inbound) {
@@ -580,6 +703,11 @@ impl Turn {
                 (End::Error(text.clone()), Failed, Some(text), kind)
             }
             Err(Failure::Other(text)) => (End::Error(text.clone()), Failed, Some(text), None),
+            Err(Failure::Agent {
+                message,
+                reason,
+                kind,
+            }) => (End::Error(message), Failed, Some(reason), Some(kind)),
         };
         let writes = self.mapper.finish(end);
         self.writer.apply(writes).await;

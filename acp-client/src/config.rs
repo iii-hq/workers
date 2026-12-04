@@ -19,7 +19,7 @@ pub const MAX_NAME_CHARS: usize = 48;
 /// `acp-client` is the worker's own namespace.
 pub const RESERVED_KEYS: [&str; 1] = ["client"];
 
-const HARNESS_PREFIX: &str = "acp-";
+pub(crate) const HARNESS_PREFIX: &str = "acp-";
 /// Copied from `harness/src/functions/harnesses.rs` (`MAX_ID_LEN`): the
 /// longest harness id session-manager accepts.
 const MAX_HARNESS_ID_LEN: usize = 64;

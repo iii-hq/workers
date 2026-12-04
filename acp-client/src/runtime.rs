@@ -1,7 +1,9 @@
 //! The conversations the worker runs: one state row per iii session, the
 //! live agent process of each, the turn that runs in it,
 //! `<ns>::harness::turn`, which accepts a turn and leaves the work to
-//! `turn::run`, and `<ns>::harness::cancel`, which stops it.
+//! `turn::run`, and `<ns>::harness::cancel`, which stops it. Also the stop
+//! of a removed agent, the shutdown, and the boot sweep that settles the
+//! turns a stopped worker left.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -9,20 +11,22 @@ use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use crate::cache::AgentCache;
-use crate::host::{Host, state_get, state_set};
+use crate::config::HARNESS_PREFIX;
+use crate::host::{Host, state_get, state_list, state_set};
 use crate::manager::Manager;
 use crate::process::{self, AgentProcess};
-use crate::report::{REPORT_BACKOFF, Report};
+use crate::report::{self, ErrorKind, REPORT_BACKOFF, Report, TurnOutcome};
 use crate::rpc::Inbound;
+use crate::transcript::{StopReason, Write};
 use crate::turn;
-use crate::writer::STREAM_BATCH;
+use crate::writer::{STREAM_BATCH, TranscriptWriter, WRITE_TIMEOUT_MS};
 
 pub const SESSION_SCOPE: &str = "acp_client_session";
 
@@ -35,6 +39,8 @@ pub const CANCEL_GRACE: Duration = Duration::from_secs(10);
 pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 /// `session/close` at the idle stop; the process is stopped either way.
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// What the boot sweep adds to the reply of a turn the worker was running.
+pub const RESTARTED: &str = "acp-client restarted during this turn, so the reply ends here.";
 
 /// One iii session's ACP side, keyed by the session id.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -202,6 +208,9 @@ pub(crate) enum TurnEvent {
     Cancel,
     /// The harness ended the turn already: stop it and write nothing more.
     Stale,
+    /// The agent's entry is gone or disabled: stop it and fail the turn with
+    /// this text a person reads.
+    Remove(String),
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -317,6 +326,151 @@ impl Manager {
         });
         CancelResponse { cancelling }
     }
+
+    /// The entry of `key` is gone: its running turns fail with `why`, its
+    /// idle processes stop, and its conversations are forgotten.
+    pub(crate) async fn stop_agent(&self, key: &str, why: String) {
+        let gone: Vec<Arc<Conversation>> = lock(&self.runs.conversations)
+            .extract_if(|_, conv| conv.key == key)
+            .map(|(_, conv)| conv)
+            .collect();
+        for conv in &gone {
+            if let Some(h) = lock(&conv.turn).as_ref()
+                && h.phase == Phase::Running
+            {
+                let _ = h.events.send(TurnEvent::Remove(why.clone()));
+            }
+        }
+        stop_idle(&gone, self.options.run.stop_grace).await;
+    }
+
+    /// The worker is stopping: every process stops, and the rows keep the
+    /// turns in flight for the next boot's sweep.
+    pub(crate) async fn stop_all(&self) {
+        let all: Vec<Arc<Conversation>> = lock(&self.runs.conversations)
+            .drain()
+            .map(|(_, conv)| conv)
+            .collect();
+        let tasks: Vec<JoinHandle<()>> = all
+            .iter()
+            .filter_map(|conv| lock(&conv.turn).take())
+            .map(|h| {
+                h.task.abort();
+                h.task
+            })
+            .collect();
+        // A turn's process dies with its task: its guard kills the group.
+        for task in tasks {
+            let _ = task.await;
+        }
+        stop_idle(&all, self.options.run.stop_grace).await;
+    }
+
+    /// Settles every turn the rows say was in flight when the worker last
+    /// stopped. Returns once the rows are read; each turn settles in its own
+    /// task, because a report waits for the harness.
+    pub async fn boot_sweep(self: &Arc<Self>) {
+        let rows = match state_list(self.host().as_ref(), SESSION_SCOPE).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(%error, "could not read the session rows; no turn is settled");
+                return;
+            }
+        };
+        for value in rows {
+            let row: SessionRow = match serde_json::from_value(value) {
+                Ok(row) => row,
+                Err(error) => {
+                    tracing::warn!(%error, "ignoring an unreadable session row");
+                    continue;
+                }
+            };
+            let Some(turn_id) = row.turn_id.clone() else {
+                continue;
+            };
+            let manager = self.clone();
+            tokio::spawn(async move { manager.settle_restarted(row, turn_id).await });
+        }
+    }
+
+    /// Ends the turn a stopped worker left: its report when it had one, else
+    /// the reply closed with an error, the card withdrawn and a failure.
+    async fn settle_restarted(&self, row: SessionRow, turn_id: String) {
+        let host = self.host();
+        let session_id = &row.session_id;
+        let report = match row.report {
+            Some(report) => report,
+            None => {
+                if let Some(entry_id) = &row.assistant_entry_id {
+                    self.close_reply(&row, &turn_id, entry_id).await;
+                }
+                if let Some(question_id) = &row.question_id {
+                    let payload = json!({"session_id": session_id, "question_id": question_id});
+                    // Already settled, or gone with the harness: nothing to withdraw.
+                    if let Err(error) = host
+                        .call("harness::ask::withdraw", payload, WRITE_TIMEOUT_MS)
+                        .await
+                    {
+                        tracing::debug!(%session_id, %question_id, %error, "could not withdraw the card");
+                    }
+                }
+                Report::completed(
+                    session_id,
+                    &turn_id,
+                    TurnOutcome::Failed,
+                    Some(RESTARTED.into()),
+                    Some(ErrorKind::WorkerRestarted),
+                    None,
+                )
+            }
+        };
+        let backoff = &self.options.run.report_backoff;
+        report::send_until_delivered(host.as_ref(), &report, backoff).await;
+        clear_turn(host.as_ref(), session_id, &turn_id).await;
+    }
+
+    /// Ends the reply the worker was streaming with `RESTARTED`.
+    async fn close_reply(&self, row: &SessionRow, turn_id: &str, entry_id: &str) {
+        let host = self.host();
+        let session_id = &row.session_id;
+        let payload = json!({"session_id": session_id, "entry_id": entry_id});
+        let content = match host
+            .call("session::get-message", payload, WRITE_TIMEOUT_MS)
+            .await
+        {
+            Ok(answer) => answer["entry"]["message"]["content"].as_array().cloned(),
+            Err(error) => {
+                tracing::warn!(%session_id, %entry_id, %error, "could not read the reply to close it");
+                None
+            }
+        };
+        // Never written, or unreadable: an update would replace what it holds.
+        let Some(mut content) = content else { return };
+        content.push(json!({"type": "text", "text": RESTARTED}));
+        let harness = format!("{HARNESS_PREFIX}{}", row.agent);
+        let batch = self.options.run.stream_batch;
+        let mut writer = TranscriptWriter::new(host.clone(), session_id, turn_id, &harness, batch);
+        let close = Write::CloseAssistant {
+            entry_id: entry_id.to_string(),
+            content,
+            stop_reason: StopReason::Error,
+        };
+        writer.apply(vec![close]).await;
+    }
+}
+
+/// Stops the idle processes of `convs` side by side, each with its grace.
+pub(crate) async fn stop_idle(convs: &[Arc<Conversation>], grace: Duration) {
+    let mut stops = JoinSet::new();
+    for conv in convs {
+        if let Some(mut live) = lock(&conv.live).take() {
+            if let Some(idle) = live.idle.take() {
+                idle.abort();
+            }
+            stops.spawn(live.process.stop(grace));
+        }
+    }
+    stops.join_all().await;
 }
 
 async fn load_row(host: &dyn Host, session_id: &str) -> Result<Option<SessionRow>, String> {

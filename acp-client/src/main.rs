@@ -77,6 +77,9 @@ async fn boot(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
         Ok(raw) => manager.apply_config(raw).await,
         Err(error) => tracing::warn!(%error, "could not read the configuration entry; no agents"),
     }
+    // After the agents' functions exist: a sweep report lets the harness
+    // start the next queued message through `<ns>::harness::turn`.
+    manager.boot_sweep().await;
     // An equal map is a no-op, so this pass only catches an edit made since the read.
     configuration::register_config_observer(iii, manager.clone())
         .run()

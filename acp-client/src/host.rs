@@ -104,6 +104,13 @@ pub async fn state_get(host: &dyn Host, scope: &str, key: &str) -> Result<Option
     Ok(Some(value).filter(|v| !v.is_null()))
 }
 
+/// `state::list` answers the values of the whole scope, without their keys.
+pub async fn state_list(host: &dyn Host, scope: &str) -> Result<Vec<Value>, String> {
+    let payload = json!({"scope": scope});
+    let value = host.call("state::list", payload, STATE_TIMEOUT_MS).await?;
+    serde_json::from_value(value).map_err(|e| format!("state::list answered a non-array: {e}"))
+}
+
 pub async fn state_set(
     host: &dyn Host,
     scope: &str,
