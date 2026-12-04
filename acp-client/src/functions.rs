@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::config::AgentEntry;
 use crate::host::{CallFuture, FunctionDef, Handler};
 use crate::manager::{AgentRow, AgentsList, Manager};
+use crate::permission::AnswerRequest;
 use crate::reconcile::{Wanted, WantedSet};
 use crate::runtime::{CancelRequest, TurnRequest};
 
@@ -74,7 +75,7 @@ fn no_fields() -> Value {
     json!({"type": "object", "properties": {}})
 }
 
-/// The functions of one enabled agent. The runtime adds `answer` here.
+/// The functions of one enabled agent.
 pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet {
     WantedSet::from([
         wanted(
@@ -118,6 +119,18 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
                 let request: CancelRequest = serde_json::from_value(input)
                     .map_err(|e| format!("Not a cancel request: {e}"))?;
                 Ok(json!(m.cancel(&key, request).await))
+            }),
+        ),
+        wanted(
+            entry,
+            "answer",
+            "Answer the question card a running turn of this ACP agent opened.".to_string(),
+            serde_json::to_value(schemars::schema_for!(AnswerRequest))
+                .expect("a schema serializes"),
+            handler(manager, &entry.key, |m, key, input| async move {
+                let request: AnswerRequest = serde_json::from_value(input)
+                    .map_err(|e| format!("Not an answer request: {e}"))?;
+                Ok(json!(m.answer(&key, request).await))
             }),
         ),
     ])

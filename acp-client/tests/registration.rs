@@ -11,11 +11,13 @@ use acp_client::cache::{AgentCache, AgentInfo, SCOPE};
 use acp_client::config::{RawConfig, check_agent};
 use acp_client::functions::ProbeRequest;
 use acp_client::manager::{Manager, ManagerOptions};
+use acp_client::permission::AnswerRequest;
 use acp_client::probe::ProbeTimings;
 use serde_json::{Value, json};
 use support::fake_agent::Scripted;
 use support::{FakeHost, RegOp, eventually};
 
+const ANSWER: &str = "acp-fake::harness::answer";
 const CANCEL: &str = "acp-fake::harness::cancel";
 const DESCRIBE: &str = "acp-fake::harness::describe";
 const MODELS: &str = "acp-fake::harness::models";
@@ -91,7 +93,10 @@ async fn each_enabled_agent_registers_describe_and_models_in_its_namespace() {
     let mut off = agent.entry();
     off["disabled"] = json!(true);
     apply(&manager, json!({"fake": agent.entry(), "off": off})).await;
-    assert_eq!(host.registered_ids(), [CANCEL, DESCRIBE, MODELS, TURN]);
+    assert_eq!(
+        host.registered_ids(),
+        [ANSWER, CANCEL, DESCRIBE, MODELS, TURN]
+    );
     for id in host.registered_ids() {
         let def = host.def(&id).unwrap();
         assert_eq!(def.metadata, json!({"internal": true}), "{id}");
@@ -109,7 +114,10 @@ async fn an_invalid_entry_is_skipped_and_listed_as_an_issue() {
         json!({"Bad": agent.entry(), "fake": agent.entry()}),
     )
     .await;
-    assert_eq!(host.registered_ids(), [CANCEL, DESCRIBE, MODELS, TURN]);
+    assert_eq!(
+        host.registered_ids(),
+        [ANSWER, CANCEL, DESCRIBE, MODELS, TURN]
+    );
     let list = manager.list().await;
     assert_eq!(list.issues[0].path, "agents.Bad");
     let keys: Vec<&str> = list.agents.iter().map(|r| r.agent.as_str()).collect();
@@ -126,7 +134,7 @@ async fn a_changed_entry_unregisters_before_it_registers() {
     apply(&manager, json!({"fake": renamed})).await;
     // Only the describe and turn definitions name the agent.
     assert_eq!(
-        host.ops()[4..],
+        host.ops()[5..],
         [
             RegOp::Unregister(DESCRIBE.into()),
             RegOp::Register(DESCRIBE.into()),
@@ -149,6 +157,7 @@ async fn removing_or_disabling_an_entry_unregisters_its_functions() {
     apply(&manager, json!({"fake": off})).await;
     assert!(host.registered_ids().is_empty());
     assert!(host.ops().ends_with(&[
+        RegOp::Unregister(ANSWER.into()),
         RegOp::Unregister(CANCEL.into()),
         RegOp::Unregister(DESCRIBE.into()),
         RegOp::Unregister(MODELS.into()),
@@ -156,7 +165,10 @@ async fn removing_or_disabling_an_entry_unregisters_its_functions() {
     ]));
 
     apply(&manager, json!({"fake": agent.entry()})).await;
-    assert_eq!(host.registered_ids(), [CANCEL, DESCRIBE, MODELS, TURN]);
+    assert_eq!(
+        host.registered_ids(),
+        [ANSWER, CANCEL, DESCRIBE, MODELS, TURN]
+    );
     apply(&manager, json!({})).await;
     assert!(host.registered_ids().is_empty());
     assert!(manager.list().await.agents.is_empty());
@@ -283,6 +295,12 @@ async fn requests_tolerate_underscore_keys() {
     let request: ProbeRequest =
         serde_json::from_value(json!({"agent": "fake", "_caller_worker_id": "w"})).unwrap();
     assert_eq!(request.agent, "fake");
+    let answer: AnswerRequest = serde_json::from_value(json!({
+        "session_id": "s1", "turn_id": "t1", "question_id": "q_t1_1", "_caller_worker_id": "w",
+    }))
+    .unwrap();
+    assert_eq!(answer.question_id, "q_t1_1");
+    assert!(answer.answers.is_empty() && !answer.dismissed);
 }
 
 #[tokio::test]

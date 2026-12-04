@@ -15,6 +15,9 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::AgentEntry;
 use crate::manager::Manager;
+use crate::permission::{
+    self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card,
+};
 use crate::probe::initialize_params;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
@@ -24,7 +27,7 @@ use crate::runtime::{
     clear_turn, lock, save_row, stop_idle,
 };
 use crate::transcript::{End, Mapper, StopReason, Write, stop_reason, stopped_notice};
-use crate::writer::TranscriptWriter;
+use crate::writer::{TranscriptWriter, WRITE_TIMEOUT_MS};
 
 /// Lines of stderr the reply shows when the agent exits, cut to the last
 /// `EXIT_TAIL_CHARS`; the report's reason keeps the last line only.
@@ -82,6 +85,20 @@ struct Turn {
     /// The harness ended this turn already: nothing more is written, saved
     /// or reported.
     stale: bool,
+    /// The agent's permission requests so far, card or not.
+    permissions: u32,
+    /// The card waiting for the person; one at a time.
+    question: Option<OpenQuestion>,
+}
+
+/// A permission request shown as a card, its answer still owed to the agent.
+struct OpenQuestion {
+    /// The agent's request id.
+    id: Value,
+    question_id: String,
+    card: Card,
+    reject: Option<String>,
+    rpc: RpcClient,
 }
 
 pub(crate) async fn run(
@@ -106,6 +123,8 @@ pub(crate) async fn run(
         last_progress: None,
         events: sender,
         stale: false,
+        permissions: 0,
+        question: None,
         manager,
         entry,
         req,
@@ -113,6 +132,8 @@ pub(crate) async fn run(
     };
     let mut live = None;
     let result = turn.drive(&conv, &mut live, &mut events).await;
+    // A request read after the prompt ended may have opened one.
+    turn.withdraw().await;
     // A progress report may have learned it after the prompt answered.
     while let Ok(event) = events.try_recv() {
         turn.note(&event);
@@ -176,7 +197,8 @@ impl Turn {
         let model = live.values.model().and_then(|m| m.current);
         self.writer.set_model(model.as_deref().unwrap_or_default());
         // A turn stopped before its prompt never prompts.
-        if let Ok(event) = events.try_recv() {
+        let pending = std::iter::from_fn(|| events.try_recv().ok()).find_map(stops);
+        if let Some(event) = pending {
             self.note(&event);
             if let TurnEvent::Remove(why) = event {
                 if let Some(live) = slot.take() {
@@ -253,7 +275,7 @@ impl Turn {
         })?;
         let opened = tokio::select! {
             opened = self.open(&process, &mut inbound, cwd) => opened,
-            Some(event) = events.recv() => {
+            Some(event) = next_stop(events) => {
                 self.note(&event);
                 process.stop(self.timings().stop_grace).await;
                 return match event {
@@ -504,24 +526,38 @@ impl Turn {
                     self.writer.tick().await;
                 }
                 answer = &mut answer => break Ended::Answer(answer),
-                Some(event) = events.recv() => {
-                    if let TurnEvent::Remove(why) = event {
-                        break Ended::Removed(why);
+                Some(event) = events.recv() => match event {
+                    TurnEvent::Remove(why) => break Ended::Removed(why),
+                    TurnEvent::Answer(req, reply) => {
+                        let delivered = self.answer(&req).await;
+                        if delivered {
+                            // The wait for the person is not the agent's silence.
+                            last_inbound = Instant::now();
+                        }
+                        let _ = reply.send(delivered);
                     }
-                    self.note(&event);
-                    if kill_at.is_none() {
-                        let params = json!({"sessionId": live.acp_session_id});
-                        let _ = rpc.notify("session/cancel", params);
-                        kill_at = Some(Instant::now() + self.timings().cancel_grace);
+                    event => {
+                        self.note(&event);
+                        if kill_at.is_none() {
+                            let params = json!({"sessionId": live.acp_session_id});
+                            let _ = rpc.notify("session/cancel", params);
+                            kill_at = Some(Instant::now() + self.timings().cancel_grace);
+                        }
+                        // ACP: the client answers a cancelled prompt's
+                        // pending permission request `cancelled`.
+                        self.withdraw().await;
                     }
-                }
+                },
                 () = kill, if kill_at.is_some() => break Ended::Killed,
-                // A pending cancel has its own deadline.
-                () = quiet, if kill_at.is_none() => break Ended::Quiet,
+                // A pending cancel has its own deadline; a card waits for
+                // the person, not the agent.
+                () = quiet, if kill_at.is_none() && self.question.is_none() => break Ended::Quiet,
                 () = rpc.closed(), if kill_at.is_none() => break Ended::Closed,
                 () = sleep(batch) => self.writer.tick().await,
             }
         };
+        // While the process lives.
+        self.withdraw().await;
         let answer = match ended {
             Ended::Answer(Err(RpcError::Closed)) | Ended::Closed if kill_at.is_none() => {
                 while let Ok(message) = live.inbound.try_recv() {
@@ -614,10 +650,9 @@ impl Turn {
             Inbound::Notification { method, mut params } if method == "session/update" => {
                 params["update"].take()
             }
-            Inbound::Request { id, .. } => {
-                // A permission request: with no card to ask the person, the
-                // agent is told no.
-                let _ = live.process.rpc.respond(id, Ok(declined()));
+            // The only request the reader hands over.
+            Inbound::Request { id, params, .. } => {
+                self.permission(&live.process.rpc, id, params).await;
                 return;
             }
             Inbound::Notification { .. } => return,
@@ -635,16 +670,118 @@ impl Turn {
             }
             _ => {
                 let writes = self.mapper.update(&update);
-                let opened = writes.iter().find_map(|w| match w {
-                    Write::OpenAssistant { entry_id, .. } => Some(entry_id.clone()),
-                    _ => None,
-                });
-                if let Some(entry_id) = opened {
-                    self.row.assistant_entry_id = Some(entry_id);
-                    self.save().await;
-                }
-                self.writer.apply(writes).await;
+                self.write(writes).await;
             }
+        }
+    }
+
+    /// Writes to the transcript, and keeps the reply the boot sweep closes.
+    async fn write(&mut self, writes: Vec<Write>) {
+        let opened = writes.iter().find_map(|w| match w {
+            Write::OpenAssistant { entry_id, .. } => Some(entry_id.clone()),
+            _ => None,
+        });
+        if let Some(entry_id) = opened {
+            self.row.assistant_entry_id = Some(entry_id);
+            self.save().await;
+        }
+        self.writer.apply(writes).await;
+    }
+
+    /// The agent asks before a tool call: the person answers on a card. A
+    /// request that cannot be one, or that comes while a card is open, is
+    /// declined, never allowed on the person's behalf.
+    async fn permission(&mut self, rpc: &RpcClient, id: Value, params: Value) {
+        self.permissions += 1;
+        let n = self.permissions;
+        let reject = permission::reject_option(&params);
+        if self.question.is_none()
+            && let Some(card) = permission::card(&params, &self.entry.name)
+        {
+            let question_id = format!("q_{}_{n}", self.req.turn_id);
+            if let Some(details) = self.open_card(&question_id, &card).await {
+                let writes = self
+                    .mapper
+                    .card(&question_id, card.request.clone(), details);
+                self.write(writes).await;
+                self.row.question_id = Some(question_id.clone());
+                self.save().await;
+                self.question = Some(OpenQuestion {
+                    id,
+                    question_id,
+                    card,
+                    reject,
+                    rpc: rpc.clone(),
+                });
+                return;
+            }
+        }
+        let answer = match &reject {
+            Some(reject) => permission::selected(reject),
+            None => permission::cancelled(),
+        };
+        let _ = rpc.respond(id, Ok(answer));
+        let what = permission::title(&params)
+            .map(|title| format!(" to “{title}”"))
+            .unwrap_or_default();
+        let message = format!(
+            "{} asked for permission{what} and it could not be shown as a question, so it was declined. The agent's mode in the acp-client settings decides what it may do without asking.",
+            self.entry.name
+        );
+        let data = json!({"reason": "permission_declined", "message": message, "tone": "warn"});
+        let writes = self.mapper.notice(&format!("declined_{n}"), data);
+        self.writer.apply(writes).await;
+    }
+
+    /// `harness::ask::open`'s `AskResponse`; `None` when it failed.
+    async fn open_card(&self, question_id: &str, card: &Card) -> Option<Value> {
+        let payload = json!({
+            "session_id": self.req.session_id,
+            "turn_id": self.req.turn_id,
+            "question_id": question_id,
+            "request": card.request,
+        });
+        let host = self.manager.host();
+        let call = host.call(ASK_OPEN_FN, payload, ASK_OPEN_TIMEOUT_MS);
+        let limit = Duration::from_millis(ASK_OPEN_TIMEOUT_MS);
+        let opened = match timeout(limit, call).await {
+            Ok(opened) => opened,
+            Err(_) => Err("no answer in time".to_string()),
+        };
+        opened
+            .inspect_err(|error| {
+                tracing::warn!(session_id = %self.req.session_id, %question_id, %error, "could not open the question card");
+            })
+            .ok()
+    }
+
+    /// The person's answer: `true` when it is for the open card, whose
+    /// choice then goes to the agent.
+    async fn answer(&mut self, req: &AnswerRequest) -> bool {
+        let Some(q) = self.question.take_if(|q| q.question_id == req.question_id) else {
+            return false;
+        };
+        let outcome = permission::outcome_for(&q.card, q.reject.as_deref(), req);
+        let delivered = q.rpc.respond(q.id, Ok(outcome)).is_ok();
+        self.row.question_id = None;
+        self.save().await;
+        delivered
+    }
+
+    /// The turn ends with its card open: the agent's request is answered
+    /// `cancelled` and the card is withdrawn.
+    async fn withdraw(&mut self) {
+        let Some(q) = self.question.take() else {
+            return;
+        };
+        // A process that is gone has nothing to answer.
+        let _ = q.rpc.respond(q.id, Ok(permission::cancelled()));
+        self.row.question_id = None;
+        let payload = json!({"session_id": self.req.session_id, "question_id": q.question_id});
+        let host = self.manager.host();
+        // Already answered, or settled by the harness as the turn ended.
+        if let Err(error) = host.call(ASK_WITHDRAW_FN, payload, WRITE_TIMEOUT_MS).await {
+            tracing::debug!(session_id = %self.req.session_id, question_id = %q.question_id, %error, "could not withdraw the card");
         }
     }
 
@@ -762,9 +899,22 @@ async fn idle_stop(manager: &Manager, conv: Arc<Conversation>) -> JoinHandle<()>
     })
 }
 
-/// The answer to a permission request no person can see.
-fn declined() -> Value {
-    json!({"outcome": {"outcome": "cancelled"}})
+/// The next event that stops the turn.
+async fn next_stop(events: &mut UnboundedReceiver<TurnEvent>) -> Option<TurnEvent> {
+    loop {
+        if let Some(event) = stops(events.recv().await?) {
+            return Some(event);
+        }
+    }
+}
+
+/// No card is open before the prompt, so an answer there finds none: its
+/// reply, dropped, says not delivered.
+fn stops(event: TurnEvent) -> Option<TurnEvent> {
+    match event {
+        TurnEvent::Answer(..) => None,
+        event => Some(event),
+    }
 }
 
 /// Keeps what a replayed message says about the session's options and
@@ -772,7 +922,7 @@ fn declined() -> Value {
 fn replayed(rpc: &RpcClient, values: &mut AgentCache, message: Inbound) {
     match message {
         Inbound::Request { id, .. } => {
-            let _ = rpc.respond(id, Ok(declined()));
+            let _ = rpc.respond(id, Ok(permission::cancelled()));
         }
         Inbound::Notification { method, params } if method == "session/update" => {
             let update = &params["update"];

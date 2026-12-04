@@ -1,7 +1,8 @@
 //! The conversations the worker runs: one state row per iii session, the
 //! live agent process of each, the turn that runs in it,
 //! `<ns>::harness::turn`, which accepts a turn and leaves the work to
-//! `turn::run`, and `<ns>::harness::cancel`, which stops it. Also the stop
+//! `turn::run`, `<ns>::harness::cancel`, which stops it, and
+//! `<ns>::harness::answer`, which carries a card's answer to it. Also the stop
 //! of a removed agent, the shutdown, and the boot sweep that settles the
 //! turns a stopped worker left.
 
@@ -21,6 +22,7 @@ use crate::cache::AgentCache;
 use crate::config::HARNESS_PREFIX;
 use crate::host::{Host, state_get, state_list, state_set};
 use crate::manager::Manager;
+use crate::permission::{ASK_WITHDRAW_FN, AnswerRequest, AnswerResponse};
 use crate::process::{self, AgentProcess};
 use crate::report::{self, ErrorKind, REPORT_BACKOFF, Report, TurnOutcome};
 use crate::rpc::Inbound;
@@ -211,6 +213,8 @@ pub(crate) enum TurnEvent {
     /// The agent's entry is gone or disabled: stop it and fail the turn with
     /// this text a person reads.
     Remove(String),
+    /// The person answered a card; the turn says whether it was its open one.
+    Answer(AnswerRequest, oneshot::Sender<bool>),
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -313,18 +317,32 @@ impl Manager {
 
     /// Asks the running turn `turn_id` to stop; the turn reports its end.
     pub async fn cancel(&self, key: &str, req: CancelRequest) -> CancelResponse {
+        let cancelling = self.send_event(key, &req.session_id, &req.turn_id, TurnEvent::Cancel);
+        CancelResponse { cancelling }
+    }
+
+    /// Hands the person's answer to the running turn `turn_id`, which answers
+    /// the agent when the card is its open one.
+    pub async fn answer(&self, key: &str, req: AnswerRequest) -> AnswerResponse {
+        let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
+        let (reply, delivered) = oneshot::channel();
+        self.send_event(key, &session_id, &turn_id, TurnEvent::Answer(req, reply));
+        // Dropped unanswered when no such turn runs, or it ended first.
+        let delivered = delivered.await.unwrap_or(false);
+        AnswerResponse { delivered }
+    }
+
+    /// False when `turn_id` is not running in that session of `key`.
+    fn send_event(&self, key: &str, session_id: &str, turn_id: &str, event: TurnEvent) -> bool {
         let conv = lock(&self.runs.conversations)
-            .get(&req.session_id)
+            .get(session_id)
             .filter(|c| c.key == key)
             .cloned();
-        let cancelling = conv.is_some_and(|conv| {
+        conv.is_some_and(|conv| {
             lock(&conv.turn).as_ref().is_some_and(|h| {
-                h.phase == Phase::Running
-                    && h.turn_id == req.turn_id
-                    && h.events.send(TurnEvent::Cancel).is_ok()
+                h.phase == Phase::Running && h.turn_id == turn_id && h.events.send(event).is_ok()
             })
-        });
-        CancelResponse { cancelling }
+        })
     }
 
     /// The entry of `key` is gone: its running turns fail with `why`, its
@@ -407,9 +425,7 @@ impl Manager {
                 if let Some(question_id) = &row.question_id {
                     let payload = json!({"session_id": session_id, "question_id": question_id});
                     // Already settled, or gone with the harness: nothing to withdraw.
-                    if let Err(error) = host
-                        .call("harness::ask::withdraw", payload, WRITE_TIMEOUT_MS)
-                        .await
+                    if let Err(error) = host.call(ASK_WITHDRAW_FN, payload, WRITE_TIMEOUT_MS).await
                     {
                         tracing::debug!(%session_id, %question_id, %error, "could not withdraw the card");
                     }

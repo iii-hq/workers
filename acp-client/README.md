@@ -75,3 +75,11 @@ The key of an agent is its id: it matches `[a-z][a-z0-9-]*`, `acp-<key>` is at m
 **Warning:** an agent in `auto` mode runs commands on this computer as the worker's user, with no iii approval. The agent's own permission rules are the only check.
 
 Changing `command`, `args` or `env` starts the agent again to learn what it offers; a new `name`, `mode` or `cwd` does not.
+
+## Conversations
+
+A Chat conversation in the harness `acp-<agent>` runs in that agent's CLI. The harness starts each turn with `acp-<agent>::harness::turn`, stops it with `acp-<agent>::harness::cancel` and hands it a question's answer with `acp-<agent>::harness::answer`. These three are internal: only the harness calls them.
+
+- **Process and session.** The first turn starts the agent in the conversation's folder and opens an ACP session. The process stays up for the next turn, and stops once it has sat idle for `idle_timeout_s`. The next turn starts it again and resumes the same ACP session when the agent can resume or load sessions; when it cannot, the transcript says the agent does not remember the earlier messages.
+- **Permission requests.** When the agent asks before it runs a tool, the Chat shows a question card with the agent's options, and the person's choice goes back to the agent. A request that cannot be a card (fewer than two options, or a second one while a card is open) is declined, with a notice in the transcript. The worker never answers "allow" on the person's behalf. Stopping the turn declines the open request and withdraws its card.
+- **Modes.** The agent's `mode` decides what it may do without asking. In `auto` it runs commands with no iii approval and no card.

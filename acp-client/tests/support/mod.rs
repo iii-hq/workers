@@ -231,6 +231,22 @@ impl Host for FakeHost {
     }
 }
 
+/// Answers `harness::ask::open` as the harness does: the card, awaiting
+/// its answer.
+pub fn ask_open_echo(host: &FakeHost) {
+    host.answer_with("harness::ask::open", |payload| {
+        let request = &payload["request"];
+        Ok(json!({
+            "status": "awaiting_answer",
+            "question_id": payload["question_id"],
+            "session_id": payload["session_id"],
+            "turn_id": payload["turn_id"],
+            "questions": request["questions"],
+            "about": request["about"],
+        }))
+    });
+}
+
 /// Turn timings short enough for a test.
 pub fn fast_run() -> RunTimings {
     RunTimings {
