@@ -112,33 +112,32 @@ impl LoadedSession {
         }
     }
 
+    /// Mark the active path committed, as a legacy multi-write append
+    /// (entry, leaf, meta) implies. Only ids that have an entry: a leaf
+    /// whose entry was deleted must not come back committed, or a later
+    /// commit of a re-added entry with that id would be taken as done.
     fn mark_active_path_committed(&mut self) {
         let mut cursor = self.leaf.clone();
         while let Some(id) = cursor {
-            if !self.committed.insert(id.clone()) {
+            let Some(entry) = self.entries.get(&id) else {
+                break;
+            };
+            cursor = entry.parent_id().map(str::to_string);
+            if !self.committed.insert(id) {
                 break;
             }
-            cursor = self
-                .entries
-                .get(&id)
-                .and_then(|entry| entry.parent_id().map(str::to_string));
         }
     }
 
     /// All live records, in a stable replayable order.
     ///
-    /// With no legacy append pending and a committed leaf, the leaf goes
-    /// first: the meta after it clears the flag the leaf sets, so the flag
-    /// replays as it was, and the leaf it marks committed already is. Any
-    /// other state keeps the leaf last: a leaf whose entry was deleted (or
-    /// never committed) must not come back committed.
+    /// With no legacy append pending, the leaf goes first: the meta after it
+    /// clears the flag the leaf sets, so the flag replays as it was, and it
+    /// marks nothing, since no entry is loaded yet. Otherwise the leaf goes
+    /// last and leaves the flag set.
     fn snapshot_records(&self) -> Vec<Record> {
         let mut records = Vec::with_capacity(self.entries.len() + 2);
-        let leaf_first = !self.pending_legacy_append
-            && self
-                .leaf
-                .as_ref()
-                .is_some_and(|leaf| self.committed.contains(leaf));
+        let leaf_first = !self.pending_legacy_append && self.leaf.is_some();
         if leaf_first {
             records.push(Record::Leaf {
                 entry_id: self.leaf.clone(),
@@ -506,8 +505,8 @@ impl FsStore {
         // Where each record that can be live was last seen: (offset, len).
         let mut entry_at: HashMap<String, (u64, u64)> = HashMap::new();
         let mut meta_at = None;
-        let mut leaf_at = None;
-        let mut commits_at = Vec::new();
+        // Records with effects no later record replaces: all are checked.
+        let mut lasting_at = Vec::new();
         let mut skipped = 0usize;
         let mut line = Vec::new();
         let mut number = 0usize;
@@ -530,13 +529,17 @@ impl FsStore {
                         Record::Entry { entry } => {
                             entry_at.insert(entry.id().to_string(), at);
                         }
+                        // An append also moves the leaf and commits its
+                        // entry, effects later records may not replace.
                         Record::Append { entry, .. } => {
                             entry_at.insert(entry.id().to_string(), at);
                             meta_at = Some(at);
+                            lasting_at.push(at);
                         }
                         Record::Meta { .. } => meta_at = Some(at),
-                        Record::Leaf { .. } => leaf_at = Some(at),
-                        Record::Commit { .. } => commits_at.push(at),
+                        // A leaf move can commit a path (legacy append).
+                        Record::Leaf { .. } => lasting_at.push(at),
+                        Record::Commit { .. } => lasting_at.push(at),
                     }
                     loaded.apply(record);
                 }
@@ -570,8 +573,7 @@ impl FsStore {
             && {
                 let mut lines: BTreeSet<(u64, u64)> = live_at.into_iter().collect();
                 lines.extend(meta_at);
-                lines.extend(leaf_at);
-                lines.extend(commits_at);
+                lines.extend(lasting_at);
                 // The handle the replay read: if another reader prunes the
                 // path meanwhile, these offsets still match this file.
                 Self::lines_round_trip(&mut reader.into_inner(), path, &lines)?
@@ -2569,6 +2571,84 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["s_1.jsonl"]);
+    }
+
+    /// After `delete_entries`, a reload must not change what later writes
+    /// do: re-adding the deleted leaf's id and writing the meta, then
+    /// committing that id, commits it either way.
+    #[tokio::test]
+    async fn a_reload_after_delete_entries_changes_nothing_later_writes_do() {
+        async fn run(reload: bool) -> bool {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = FsStore::new(dir.path()).unwrap();
+            store.put_meta(&meta("s_1", "session")).await.unwrap();
+            store
+                .commit_append("s_1", &entry("e_1", None, "first", 0), false)
+                .await
+                .unwrap();
+            store.delete_entries("s_1").await.unwrap();
+            let cached = store.lock().session("s_1").clone();
+            let path = dir
+                .path()
+                .join(format!("{}.jsonl", encode_session_id("s_1")));
+            assert_eq!(FsStore::replay_file(&path, "s_1").unwrap().session, cached);
+            if reload {
+                store = FsStore::new(dir.path()).unwrap();
+            }
+            store
+                .put_entry("s_1", &entry("e_1", None, "again", 0))
+                .await
+                .unwrap();
+            store.put_meta(&meta("s_1", "session")).await.unwrap();
+            store
+                .commit_append("s_1", &entry("e_1", None, "again", 0), false)
+                .await
+                .unwrap()
+                .committed
+        }
+        assert_eq!(run(true).await, run(false).await);
+    }
+
+    /// An `append` keeps supplying the leaf and a commit after later
+    /// records replace its entry and meta, so a field this version does not
+    /// model on it blocks pruning too.
+    #[tokio::test]
+    async fn an_unknown_field_on_a_replaced_append_blocks_pruning() {
+        let text = "r".repeat(20_000);
+        let mut append = serde_json::to_value(Record::Append {
+            entry: entry("e_1", None, "first", 0),
+            meta: meta("s_1", "session"),
+        })
+        .unwrap();
+        append["added_by_a_newer_version"] = serde_json::json!(true);
+        let mut body = vec![serde_json::to_string(&append).unwrap()];
+        body.extend((1..80).map(|revision| {
+            serde_json::to_string(&Record::Entry {
+                entry: entry("e_1", None, &text, revision),
+            })
+            .unwrap()
+        }));
+        body.push(
+            serde_json::to_string(&Record::Meta {
+                meta: meta("s_1", "renamed"),
+            })
+            .unwrap(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join(format!("{}.jsonl", encode_session_id("s_1")));
+        std::fs::write(&path, body.join("\n") + "\n").unwrap();
+        assert!(!FsStore::replay_file(&path, "s_1").unwrap().prune);
+
+        // Without the field, the same file is pruned.
+        body[0] = serde_json::to_string(&Record::Append {
+            entry: entry("e_1", None, "first", 0),
+            meta: meta("s_1", "session"),
+        })
+        .unwrap();
+        std::fs::write(&path, body.join("\n") + "\n").unwrap();
+        assert!(FsStore::replay_file(&path, "s_1").unwrap().prune);
     }
 
     /// The cache drops least recently used sessions past its budget, and a

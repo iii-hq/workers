@@ -194,8 +194,10 @@ Record per line, discriminated by `type`:
   confused with the harness's history compaction (an LLM summary record):
   pruning drops only superseded revisions and never changes what a session
   holds. It is skipped unless the rewrite is lossless: no line was skipped,
-  the snapshot replays to the identical state, and every live record
-  re-serializes to its exact bytes (a field from a newer version blocks it).
+  the snapshot replays to the identical state, and every record that still
+  has an effect (each entry's last record, the last meta, and every
+  `append`, `leaf` and `commit`) re-serializes to its exact bytes (a field
+  from a newer version blocks it).
 - **Deletes rewrite or remove.** `delete_entries` / `delete_active_leaf` /
   `delete_meta` (the service calls all three when deleting a session) rewrite
   the file from the live snapshot via tmp-file + rename; when the session
