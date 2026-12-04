@@ -237,7 +237,9 @@ const CACHE_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
 /// One cached session, with what the eviction needs.
 struct Slot {
     session: LoadedSession,
-    /// Live size of the session, as last replayed or written.
+    /// Size of each live entry's last record, as replayed or written.
+    entry_bytes: HashMap<String, u64>,
+    /// Their sum: the session's live size.
     bytes: u64,
     /// `Cache::clock` at the last touch; the smallest is evicted first.
     used: u64,
@@ -290,13 +292,20 @@ impl Cache {
             .session
     }
 
-    fn insert(&mut self, session_id: &str, session: LoadedSession, bytes: u64) {
+    fn insert(
+        &mut self,
+        session_id: &str,
+        session: LoadedSession,
+        entry_bytes: HashMap<String, u64>,
+    ) {
         self.clock += 1;
+        let bytes = entry_bytes.values().sum();
         self.bytes += bytes;
         self.slots.insert(
             session_id.to_string(),
             Slot {
                 session,
+                entry_bytes,
                 bytes,
                 used: self.clock,
             },
@@ -304,18 +313,33 @@ impl Cache {
         self.evict_over_budget(session_id);
     }
 
-    /// Record a session's new live size after a write.
-    fn resize(&mut self, session_id: &str, bytes: u64) {
+    /// Account for a record just appended to a cached session's file. An
+    /// entry record replaces that entry's size (a revision can grow it);
+    /// other records replace state already counted as small.
+    fn wrote(&mut self, session_id: &str, record: &Record, written: u64) {
+        let (Record::Entry { entry } | Record::Append { entry, .. }) = record else {
+            return;
+        };
         if let Some(slot) = self.slots.get_mut(session_id) {
-            self.bytes = self.bytes - slot.bytes + bytes;
-            slot.bytes = bytes;
+            let old = slot
+                .entry_bytes
+                .insert(entry.id().to_string(), written)
+                .unwrap_or(0);
+            slot.bytes = slot.bytes - old + written;
+            self.bytes = self.bytes - old + written;
         }
         self.evict_over_budget(session_id);
     }
 
-    fn grow(&mut self, session_id: &str, by: u64) {
-        let bytes = self.slots.get(session_id).map_or(0, |slot| slot.bytes) + by;
-        self.resize(session_id, bytes);
+    /// Account for a snapshot rewrite: entries no longer held stop counting.
+    fn rewrote(&mut self, session_id: &str) {
+        if let Some(slot) = self.slots.get_mut(session_id) {
+            let entries = &slot.session.entries;
+            slot.entry_bytes.retain(|id, _| entries.contains_key(id));
+            let bytes = slot.entry_bytes.values().sum();
+            self.bytes = self.bytes - slot.bytes + bytes;
+            slot.bytes = bytes;
+        }
     }
 
     /// Drop least recently used sessions until the budget holds, never
@@ -405,11 +429,14 @@ impl FsStore {
     /// Also returns the live size: the bytes of each entry's last record.
     /// A file of streamed replies is mostly superseded revisions, so this
     /// can be a small part of the file (14 MB of a 3.7 GB one seen live).
-    fn replay_file(path: &Path, session_id: &str) -> Result<(LoadedSession, u64), StoreError> {
+    fn replay_file(
+        path: &Path,
+        session_id: &str,
+    ) -> Result<(LoadedSession, HashMap<String, u64>), StoreError> {
         let file = match std::fs::File::open(path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok((LoadedSession::default(), 0));
+                return Ok((LoadedSession::default(), HashMap::new()));
             }
             Err(e) => return Err(StoreError(format!("read {}: {e}", path.display()))),
         };
@@ -446,22 +473,8 @@ impl FsStore {
                 ),
             }
         }
-        let live = loaded.entries.keys().filter_map(|id| sizes.get(id)).sum();
-        Ok((loaded, live))
-    }
-
-    /// Whether a record adds to a session's live size: only a new entry
-    /// does. A revision replaces an entry and a meta replaces the meta.
-    // ponytail: a revision's growth (a streamed reply getting longer) is
-    // not counted until the session is next replayed; per-entry sizes if
-    // the cache ever runs far past its budget.
-    fn adds_an_entry(session: &LoadedSession, record: &Record) -> bool {
-        match record {
-            Record::Entry { entry } | Record::Append { entry, .. } => {
-                !session.entries.contains_key(entry.id())
-            }
-            _ => false,
-        }
+        sizes.retain(|id, _| loaded.entries.contains_key(id));
+        Ok((loaded, sizes))
     }
 
     /// The meta a full replay of the file would end with, read without
@@ -475,38 +488,61 @@ impl FsStore {
     /// memory: the newest record of an active session is usually an
     /// `append`, which ends the scan within the first chunk.
     fn last_meta(path: &Path) -> Result<Option<SessionMeta>, StoreError> {
+        // An append that repairs a truncated tail shortens the file, so a
+        // scan begun before it can read past the new end. That scan starts
+        // over against the file as it is now.
+        let mut attempts = 0;
+        loop {
+            match Self::scan_last_meta(path) {
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && attempts < 3 => {
+                    attempts += 1;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                result => {
+                    return result.map_err(|e| StoreError(format!("read {}: {e}", path.display())));
+                }
+            }
+        }
+    }
+
+    fn scan_last_meta(path: &Path) -> std::io::Result<Option<SessionMeta>> {
         const CHUNK: u64 = 64 * 1024;
 
-        let read_err = |e: std::io::Error| StoreError(format!("read {}: {e}", path.display()));
-        let mut file = match std::fs::File::open(path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(read_err(e)),
+        let mut file = std::fs::File::open(path)?;
+        let mut end = file.metadata()?.len();
+        // The pieces of a line whose start is in a chunk not read yet, in
+        // the order read (so the latest piece in the file comes first).
+        // Kept apart and joined once the line is whole: appending each new
+        // chunk to them would copy a long line once per chunk.
+        let mut tail: Vec<Vec<u8>> = Vec::new();
+        let whole = |head: &[u8], tail: &mut Vec<Vec<u8>>| -> Option<SessionMeta> {
+            if tail.is_empty() {
+                return Self::meta_in(head);
+            }
+            let mut line = head.to_vec();
+            for piece in tail.drain(..).rev() {
+                line.extend_from_slice(&piece);
+            }
+            Self::meta_in(&line)
         };
-        let mut end = file.metadata().map_err(read_err)?.len();
-        // Bytes after the last newline seen so far: the end of a line whose
-        // start lies in a chunk not read yet.
-        let mut carry: Vec<u8> = Vec::new();
         loop {
             let start = end.saturating_sub(CHUNK);
-            let mut buf = vec![0; (end - start) as usize];
-            file.seek(SeekFrom::Start(start))
-                .and_then(|_| file.read_exact(&mut buf))
-                .map_err(read_err)?;
-            buf.extend_from_slice(&carry);
-            let mut cursor = buf.len();
-            while let Some(newline) = buf[..cursor].iter().rposition(|byte| *byte == b'\n') {
-                if let Some(meta) = Self::meta_in(&buf[newline + 1..cursor]) {
+            let mut chunk = vec![0; (end - start) as usize];
+            file.seek(SeekFrom::Start(start))?;
+            file.read_exact(&mut chunk)?;
+            let mut cursor = chunk.len();
+            while let Some(newline) = chunk[..cursor].iter().rposition(|byte| *byte == b'\n') {
+                if let Some(meta) = whole(&chunk[newline + 1..cursor], &mut tail) {
                     return Ok(Some(meta));
                 }
                 cursor = newline;
             }
             if start == 0 {
                 // What is left is the file's first line, now complete.
-                return Ok(Self::meta_in(&buf[..cursor]));
+                return Ok(whole(&chunk[..cursor], &mut tail));
             }
-            buf.truncate(cursor);
-            carry = buf;
+            chunk.truncate(cursor);
+            tail.push(chunk);
             end = start;
         }
     }
@@ -522,7 +558,14 @@ impl FsStore {
         if line.trim_ascii().is_empty() {
             return None;
         }
-        serde_json::from_slice::<MetaOnly>(line).ok()?.meta
+        serde_json::from_slice::<MetaOnly>(line).ok()?.meta?;
+        // Only a line that carries a meta is decoded in full, and only a
+        // record replay would accept counts (an `append` without its
+        // `entry` is rejected there, so here too).
+        match serde_json::from_slice::<Record>(line).ok()? {
+            Record::Meta { meta } | Record::Append { meta, .. } => Some(meta),
+            _ => None,
+        }
     }
 
     /// Run `f` against the loaded (cached) state of a session,
@@ -571,7 +614,7 @@ impl FsStore {
             let id = session_id.to_string();
             #[cfg(test)]
             let after_replay = self.after_replay.clone();
-            let (replayed, bytes) = tokio::task::spawn_blocking(move || {
+            let (replayed, entry_bytes) = tokio::task::spawn_blocking(move || {
                 let loaded = Self::replay_file(&path, &id);
                 #[cfg(test)]
                 if let Some(hook) = &after_replay {
@@ -586,7 +629,7 @@ impl FsStore {
                 return Ok(cache);
             }
             if cache.evictions(session_id) == evictions {
-                cache.insert(session_id, replayed, bytes);
+                cache.insert(session_id, replayed, entry_bytes);
                 return Ok(cache);
             }
         }
@@ -667,12 +710,8 @@ impl FsStore {
         if let Some(hook) = &self.after_mutation_write {
             hook(session_id);
         }
-        let session = cache.session(session_id);
-        let grows = Self::adds_an_entry(session, &record);
-        session.apply(record);
-        if grows {
-            cache.grow(session_id, written);
-        }
+        cache.wrote(session_id, &record, written);
+        cache.session(session_id).apply(record);
         Ok(())
     }
 
@@ -684,29 +723,25 @@ impl FsStore {
         let mut cache = self.loaded(session_id).await?;
         let mut next = cache.session(session_id).clone();
         mutate(&mut next);
-        let written = self.persist_snapshot(session_id, &next)?;
+        self.persist_snapshot(session_id, &next)?;
         #[cfg(test)]
         if let Some(hook) = &self.after_snapshot_write {
             hook(session_id);
         }
         *cache.session(session_id) = next;
-        cache.resize(session_id, written);
+        cache.rewrote(session_id);
         Ok(())
     }
 
     /// Persist a full snapshot: rewrite the file atomically (tmp +
     /// rename), or remove it when the session state is empty. Used by
-    /// the delete paths; appends never rewrite. Returns the new file size.
-    fn persist_snapshot(
-        &self,
-        session_id: &str,
-        loaded: &LoadedSession,
-    ) -> Result<u64, StoreError> {
+    /// the delete paths; appends never rewrite.
+    fn persist_snapshot(&self, session_id: &str, loaded: &LoadedSession) -> Result<(), StoreError> {
         let path = self.file_path(session_id);
         if loaded.is_empty() {
             return match std::fs::remove_file(&path) {
-                Ok(()) => Ok(0),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(StoreError(format!("remove {}: {e}", path.display()))),
             };
         }
@@ -719,7 +754,6 @@ impl FsStore {
             body.push('\n');
         }
         let tmp = path.with_extension("jsonl.tmp");
-        let written = body.len() as u64;
         std::fs::write(&tmp, body)
             .map_err(|e| StoreError(format!("write {}: {e}", tmp.display())))?;
         std::fs::rename(&tmp, &path).map_err(|e| {
@@ -729,7 +763,7 @@ impl FsStore {
                 path.display()
             ))
         })?;
-        Ok(written)
+        Ok(())
     }
 
     /// Session ids present on disk (decoded from filenames).
@@ -962,11 +996,8 @@ impl SessionStore for FsStore {
             meta: meta.clone(),
         };
         let written = self.append_record(session_id, &record)?;
-        let grows = Self::adds_an_entry(session, &record);
-        session.apply(record);
-        if grows {
-            cache.grow(session_id, written);
-        }
+        cache.wrote(session_id, &record, written);
+        cache.session(session_id).apply(record);
         Ok(CommitAppendResult {
             entry,
             meta,
@@ -2026,8 +2057,60 @@ mod tests {
             .path()
             .join(format!("{}.jsonl", encode_session_id("s_1")));
         assert!(std::fs::metadata(&path).unwrap().len() > 50_000);
-        let (_, live) = FsStore::replay_file(&path, "s_1").unwrap();
+        let live: u64 = FsStore::replay_file(&path, "s_1").unwrap().1.values().sum();
         assert!((1_000..2_000).contains(&live), "{live}");
+    }
+
+    /// A revision that grows an entry grows the session's size, so many
+    /// sessions with growing entries still trigger eviction.
+    #[tokio::test]
+    async fn a_revision_that_grows_an_entry_counts_toward_the_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        store.put_meta(&meta("s_1", "session")).await.unwrap();
+        store
+            .put_entry("s_1", &entry("e_1", None, "small", 0))
+            .await
+            .unwrap();
+        let small = store.lock().slots["s_1"].bytes;
+        store
+            .put_entry("s_1", &entry("e_1", None, &"g".repeat(10_000), 1))
+            .await
+            .unwrap();
+        let grown = store.lock().slots["s_1"].bytes;
+        assert!(grown > small + 9_000, "{small} -> {grown}");
+        assert_eq!(store.lock().bytes, grown);
+
+        // A delete that drops the entry stops counting it.
+        store.delete_entries("s_1").await.unwrap();
+        assert_eq!(store.lock().slots["s_1"].bytes, 0);
+        assert_eq!(store.lock().bytes, 0);
+    }
+
+    /// The backward scan accepts only what replay accepts: an `append`
+    /// without its `entry` is rejected by both.
+    #[tokio::test]
+    async fn list_metas_rejects_a_meta_that_replay_rejects() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let store = FsStore::new(dir.path()).unwrap();
+            store.put_meta(&meta("s_1", "valid")).await.unwrap();
+        }
+        let path = dir
+            .path()
+            .join(format!("{}.jsonl", encode_session_id("s_1")));
+        let broken = serde_json::json!({"type": "append", "meta": meta("s_1", "broken")});
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(file, "{broken}").unwrap();
+        drop(file);
+
+        let store = FsStore::new(dir.path()).unwrap();
+        let listed = store.list_metas().await.unwrap();
+        assert_eq!(listed[0].title, "valid");
+        assert_eq!(store.get_meta("s_1").await.unwrap().unwrap().title, "valid");
     }
 
     /// The cache drops least recently used sessions past its budget, and a
