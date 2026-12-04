@@ -1,0 +1,40 @@
+{
+  "description": "The page's own: git clone a GitHub repository (owner/name) into a new folder under the home folder, the command Add a project shows for a project not on this machine yet.",
+  "function_id": "iii-cloud::clone",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::clone` input.",
+    "properties": {
+      "path": {
+        "description": "The folder to clone into, under the home folder: absolute, or starting with `~/`. Its parent must exist; the folder itself must not, or be empty.",
+        "type": "string"
+      },
+      "repository": {
+        "description": "`owner/name` on GitHub.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "repository"
+    ],
+    "title": "CloneRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "The folder `iii-cloud::clone` made.",
+    "properties": {
+      "path": {
+        "description": "Absolute.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path"
+    ],
+    "title": "Cloned",
+    "type": "object"
+  }
+}
