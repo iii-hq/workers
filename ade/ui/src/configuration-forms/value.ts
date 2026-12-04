@@ -1,5 +1,5 @@
 import type { JsonValue } from '@iii-dev/console-ui'
-import type { ConfigPath } from './types'
+import type { ConfigPath, ObjectMapFieldSpec } from './types'
 
 export type JsonObject = { [key: string]: JsonValue }
 
@@ -114,6 +114,18 @@ export function joinPath(base: ConfigPath, path: ConfigPath): string[] {
 
 export function pointerFor(path: ConfigPath): string {
   return `/${path.map((part) => part.replaceAll('~', '~0').replaceAll('/', '~1')).join('/')}`
+}
+
+/** The key a new map item gets: `account_1`, or `agent-1` with `keySeparator: '-'`. */
+export function defaultMapKey(
+  field: Pick<ObjectMapFieldSpec, 'itemLabel' | 'keySeparator'>,
+  map: Readonly<Record<string, unknown>>,
+): string {
+  const separator = field.keySeparator ?? '_'
+  const stem = field.itemLabel.toLowerCase().replaceAll(' ', separator)
+  let index = Object.keys(map).length + 1
+  while (Object.hasOwn(map, `${stem}${separator}${index}`)) index++
+  return `${stem}${separator}${index}`
 }
 
 export function cloneJson<T extends JsonValue>(value: T): T {

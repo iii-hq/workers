@@ -173,6 +173,21 @@ test('acp-client edits a map of agents, each with a string map for env', async (
   assert.deepEqual(manifest.declaredFields(spec), [...spec.expectedFields].sort())
 })
 
+test('a new agent gets a default id the acp-client id rule accepts; other maps keep theirs', async () => {
+  const manifest = await loadManifest()
+  const { defaultMapKey } = await loadConfigurationValues()
+  const agents = manifest.workerConfigurationSpecs.get('acp-client').sections[0].fields[0]
+  const id = defaultMapKey(agents, { 'agent-1': {} })
+  assert.equal(id, 'agent-2')
+  assert.match(id, /^[a-z][a-z0-9-]*$/)
+  const mail = manifest.workerConfigurationSpecs
+    .get('email')
+    .sections.flatMap((s) => s.fields)
+    .find((f) => f.kind === 'object-map')
+  assert.equal(defaultMapKey(mail, {}), 'account_1')
+  assert.equal(defaultMapKey({ itemLabel: 'Named queue' }, { named_queue_2: {} }), 'named_queue_3')
+})
+
 test('acp-client says next to mode that the agent runs commands with no iii approval', async () => {
   const manifest = await loadManifest()
   const agents = manifest.workerConfigurationSpecs.get('acp-client').sections[0].fields[0]

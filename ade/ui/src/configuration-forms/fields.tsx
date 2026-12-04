@@ -42,6 +42,7 @@ import {
   atPath,
   booleanLiteralForRawValue,
   cloneJson,
+  defaultMapKey,
   deleteAtPath,
   displayValue,
   isEnvironmentValue,
@@ -2213,11 +2214,7 @@ function ObjectMapField({
   const errorId = error ? `${fieldId(path)}-error` : undefined
   const update = (next: JsonObject) => context.onChange(setAtPath(context.root, path, next))
   const add = () => {
-    let index = keys.length + 1
-    let key = `${field.itemLabel.toLowerCase().replaceAll(' ', '_')}_${index}`
-    while (Object.hasOwn(map, key)) {
-      key = `${field.itemLabel.toLowerCase().replaceAll(' ', '_')}_${++index}`
-    }
+    const key = defaultMapKey(field, map)
     update({ ...map, [key]: cloneJson(field.createValue) })
     setSelected(key)
   }
