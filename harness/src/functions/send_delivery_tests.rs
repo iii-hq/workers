@@ -2292,10 +2292,15 @@ mod child_reports {
         let stack = Stack::new().await;
         park(&stack, "p").await;
         arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
-        for _ in 0..2 {
-            let c = store_end(&stack, "p", "c", "completed", "42").await;
-            observe_end(&stack, &c).await;
-        }
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        let event = json!(crate::child_report::ended(&c, true).unwrap());
+        assert!(
+            deliver_one(&stack, "cr_t_call-1", "p", event.clone())
+                .await
+                .delivered
+        );
+        let replay = deliver_one(&stack, "cr_t_call-1", "p", event).await;
+        assert!(!replay.delivered, "{replay:?}");
         assert_eq!(fires(&stack, "p").len(), 1);
     }
 
@@ -2685,7 +2690,7 @@ mod child_reports {
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         observe_end(&stack, &c).await;
         // The claim-failure notice wakes the parent, so the retried report is queued to
-        // its running turn: its fired record is the proof.
+        // its running turn: its fired record's `delivered` outcome is the proof.
         let fired = "e_obsfired_cr_t_call-1_1".to_string();
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
         while !entry_ids(&stack, "p").contains(&fired) && tokio::time::Instant::now() < deadline {
@@ -2693,6 +2698,15 @@ mod child_reports {
         }
         let ids = entry_ids(&stack, "p");
         assert!(ids.contains(&fired), "{ids:?}");
+        let outcome = stack
+            .data
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .find(|(f, p)| f == "session::append" && p["entry_id"] == fired)
+            .map(|(_, p)| p["custom"]["data"]["outcome"].clone());
+        assert_eq!(outcome, Some(json!("delivered")), "{ids:?}");
         assert!(
             ids.contains(&"e_claimfail_cr_t_call-1".to_string()),
             "{ids:?}"

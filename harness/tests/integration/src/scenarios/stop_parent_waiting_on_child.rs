@@ -118,6 +118,15 @@ pub(super) fn scenario() -> ScenarioFixture {
             "the stop must start no new turn: {} generations consumed",
             run.generations_consumed
         );
+        let child_cancelled = run.traces.spans().any(|span| {
+            span.attribute("iii.session.id")
+                .is_some_and(|s| s != run.session_id)
+                && span.attribute("iii.turn.status") == Some("cancelled")
+        });
+        anyhow::ensure!(
+            child_cancelled,
+            "the stop must cancel the parked parent's child: no child step span ended cancelled"
+        );
         let transcript = serde_json::to_string(&run.transcript)?;
         anyhow::ensure!(
             !transcript.contains("never sent"),
