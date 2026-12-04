@@ -122,15 +122,102 @@ pub fn find_on_agent_path(
 }
 
 #[cfg(unix)]
-fn is_executable(file: &Path) -> bool {
+pub(crate) fn is_executable(file: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     file.metadata()
         .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]
-fn is_executable(file: &Path) -> bool {
+pub(crate) fn is_executable(file: &Path) -> bool {
     file.is_file() || file.with_extension("exe").is_file()
+}
+
+/// How long a read waits to reap its program after the group kill at the deadline.
+pub(crate) const REAP_WAIT: Duration = Duration::from_secs(1);
+
+/// Runs `program` like an agent (its own session, `env` as its whole
+/// environment, standard input and error null) and returns what it printed:
+/// everything up to EOF, or up to a line `end_marker` when one comes first, so
+/// a background child that keeps standard output open does not hold the read.
+/// Then the program gets the rest of `timeout` to exit, and its group is
+/// killed. At the deadline the output counts only when `end_marker` came.
+/// The `Err` text is the reason, never the output.
+pub(crate) async fn read_output(
+    program: &Path,
+    args: &[&str],
+    env: &[(String, String)],
+    cwd: &Path,
+    max_bytes: usize,
+    timeout: Duration,
+    end_marker: &str,
+) -> Result<String, String> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut command = CommandWrap::with_new(program, |c| {
+        c.args(args)
+            .env_clear()
+            .envs(env.iter().map(|(k, v)| (k, v)))
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+    });
+    command.wrap(KillOnDrop);
+    #[cfg(unix)]
+    command.wrap(ProcessSession);
+    #[cfg(windows)]
+    command.wrap(JobObject);
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("could not start: {e}"))?;
+    let Some(mut stdout) = child.stdout().take() else {
+        unreachable!("stdout is piped");
+    };
+    let mut guard = ChildGuard {
+        child,
+        exited: false,
+    };
+    let end = format!("{end_marker}\n").into_bytes();
+    let mut out = Vec::new();
+    let mut ended = false;
+    let read = async {
+        let mut chunk = [0u8; 8192];
+        loop {
+            // A read error ends the output like EOF.
+            let n = stdout.read(&mut chunk).await.unwrap_or(0);
+            if n == 0 {
+                return Ok(());
+            }
+            out.extend_from_slice(&chunk[..n]);
+            if out.len() > max_bytes {
+                return Err(format!("printed more than {} KiB", max_bytes / 1024));
+            }
+            if out.windows(end.len()).any(|w| w == end.as_slice()) {
+                ended = true;
+                return Ok(());
+            }
+        }
+    };
+    let read = tokio::time::timeout_at(deadline, read).await;
+    // Waited for, not killed at once: a shell killed while it exits can cut
+    // its history file. `wait` kills what is left of the group after.
+    let exited = match read {
+        Ok(Ok(())) => tokio::time::timeout_at(deadline, guard.wait())
+            .await
+            .is_ok(),
+        _ => false,
+    };
+    if !exited {
+        let _ = guard.child.start_kill();
+        // Reaped, so no zombie keeps the group alive.
+        let _ = tokio::time::timeout(REAP_WAIT, guard.wait()).await;
+    }
+    drop(guard);
+    match read {
+        Ok(Err(too_much)) => Err(too_much),
+        _ if exited || ended => Ok(String::from_utf8_lossy(&out).into_owned()),
+        _ => Err(format!("timed out after {} s", timeout.as_secs_f64())),
+    }
 }
 
 pub struct SpawnSpec<'a> {
