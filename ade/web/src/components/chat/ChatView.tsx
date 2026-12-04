@@ -229,7 +229,11 @@ import {
   type UserMessage,
   type WorkingDirScope,
 } from '@/types/chat'
-import type { PageCommandsApi } from '@/types/injectable-ui'
+import type {
+  ComposerControlProps,
+  ComposerControlRegistration,
+  PageCommandsApi,
+} from '@/types/injectable-ui'
 import { AccountDot } from './AccountCard'
 import { ActiveSubagentChips } from './ActiveSubagentChips'
 import { AgentProfilePicker } from './AgentProfilePicker'
@@ -262,6 +266,7 @@ import { isSessionSubmitBlockedByHydration } from './chat-submit-blocking'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
+import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
 import { MessageList } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
@@ -421,6 +426,15 @@ interface ChatViewProps {
   }
   /** The pane edge the side panel hugs: opposite the conversation list. */
   asideSide?: 'left' | 'right'
+}
+
+/** The Judge row while no judge worker's picker is registered. */
+const JUDGE_SETUP_CONTROL: ComposerControlRegistration = {
+  id: 'judge-setup',
+  label: 'Judge',
+  render: ({ locked }: ComposerControlProps) => (
+    <JudgeSetupPill disabled={locked} />
+  ),
 }
 
 /** Coordinate a conversation's composer, transcript and file navigation using its own workspace. */
@@ -1690,12 +1704,24 @@ export function ChatView({
   // The same test as `agentPicker` below: without the picker, `agent` controls sit in the Options list.
   const hasAgentPicker = !!conversationsCtx && !side
   const composerControls = useMemo(() => {
-    if (extComposerControls.length === 0 || !setSessionMetadata) return null
+    if (!setSessionMetadata) return null
+    // The judge worker's picker appears only once its hub runs; until then
+    // the Judge row offers to set one up, so there is always a way in.
+    const controls: ComposerControlRegistration[] = [
+      ...[...extComposerControls].sort(compareChips),
+    ]
+    if (
+      backend.id === 'real' &&
+      !controls.some((control) => control.id === JUDGE_CONTROL_ID)
+    ) {
+      controls.push(JUDGE_SETUP_CONTROL)
+    }
+    if (controls.length === 0) return null
     const metadata = conversation.sessionMetadata ?? {}
     const setMetadata = (patch: Record<string, unknown>) =>
       setSessionMetadata(conversation.id, patch)
     return composerControlNodes(
-      [...extComposerControls].sort(compareChips),
+      controls,
       {
         sessionId: conversation.id,
         isStreaming: streamingIndicator,
@@ -1710,6 +1736,7 @@ export function ChatView({
   }, [
     extComposerControls,
     setSessionMetadata,
+    backend.id,
     conversation.id,
     conversation.sessionMetadata,
     conversation.agentProfile,
@@ -1893,8 +1920,18 @@ export function ChatView({
   const [defaultWorkingDir, setDefaultWorkingDir] = useState<string | null>(
     null,
   )
+  // The default comes from the harness, which a starting stack brings up
+  // last: both lookups below run again once it is there, so a page opened
+  // early still starts new chats in the project folder. Its worker shows up
+  // before its functions register, so they also run again when the folder
+  // catalogue (registered with `harness::filesystem::info`) arrives.
+  const harnessReady = conversationsCtx
+    ? isHarnessAvailable(conversationsCtx.harnessStatus)
+    : false
+  const harnessFolders = chatCaps.folders
+  // biome-ignore lint/correctness/useExhaustiveDependencies: harnessFolders re-runs the lookup once the harness's functions register.
   useEffect(() => {
-    if (!workingDirEnabled) return
+    if (!workingDirEnabled || !harnessReady) return
     let cancelled = false
     void fetchDefaultWorkingDir().then((dir) => {
       if (!cancelled) setDefaultWorkingDir(dir)
@@ -1902,7 +1939,7 @@ export function ChatView({
     return () => {
       cancelled = true
     }
-  }, [workingDirEnabled])
+  }, [workingDirEnabled, harnessReady, harnessFolders])
 
   // Default a fresh draft to the last-used harness project (the catalog in
   // data/harness-projects.json), falling back to the stack's launch dir
@@ -1911,8 +1948,9 @@ export function ChatView({
   // the patch so an explicit pick or the first send racing this fetch wins).
   // Visible immediately in the picker chip — a default, not a silent one.
   const prefillWorkingDir = conversationsCtx?.prefillWorkingDir
+  // biome-ignore lint/correctness/useExhaustiveDependencies: harnessFolders re-runs the prefill once the harness's functions register.
   useEffect(() => {
-    if (!workingDirEnabled || !prefillWorkingDir) return
+    if (!workingDirEnabled || !harnessReady || !prefillWorkingDir) return
     if (!conversation.draft || conversation.workingDir != null) return
     let cancelled = false
     void fetchNewChatWorkingDir().then((dir) => {
@@ -1923,6 +1961,8 @@ export function ChatView({
     }
   }, [
     workingDirEnabled,
+    harnessReady,
+    harnessFolders,
     prefillWorkingDir,
     conversation.draft,
     conversation.workingDir,

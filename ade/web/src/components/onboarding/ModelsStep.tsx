@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { DeviceSignIn } from '@/components/chat/DeviceSignIn'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { KEY_PROVIDERS, SUBSCRIPTION_PROVIDERS } from '@/lib/onboarding/catalog'
+import { ownersOf } from '@/lib/onboarding/functions'
 import {
   connectPlan,
   type KeyInput,
@@ -31,6 +32,7 @@ import {
   StepHeader,
   StepLayout,
   Terminal,
+  WaitingNotice,
 } from './parts'
 import { ScanButton } from './ScanButton'
 import type { OnboardingController } from './use-onboarding'
@@ -183,7 +185,9 @@ export function ModelsStep({
   const log = activity.filter((entry) => entry.group === 'models')
   // A failed Connect leaves a way on: retrying is not the only choice.
   const failed = log.at(-1)?.status === 'failed'
-  const busy = running !== null
+  // Nothing connects while the scan still waits on a worker (llm-router not
+  // registered yet): the rows would be read from half a picture.
+  const busy = running !== null || snapshot.waitingFor.length > 0
   const anyReady = all.some((choice) => choice.ready)
   const changes = selections.length + removals.length
   const needsKey = selections.filter(({ choice }) => choice.kind === 'key') as {
@@ -321,6 +325,13 @@ export function ModelsStep({
           />
         }
       />
+
+      {snapshot.waitingFor.length > 0 ? (
+        <WaitingNotice>
+          Waiting for {ownersOf(snapshot.waitingFor)} to start. The scan
+          continues on its own.
+        </WaitingNotice>
+      ) : null}
 
       {snapshot.toolsError ? (
         <p

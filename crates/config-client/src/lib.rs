@@ -282,6 +282,12 @@ impl Reload {
 /// to close the boot gap — an update landing between the boot-time fetch and
 /// the observer becoming active reached no one, and without the extra pass
 /// it would stay invisible until the NEXT update or a restart.
+///
+/// `observe` returns before the engine activates the observer, so an update
+/// can still slip in after that `.run()` and before activation. One more
+/// reload runs the moment the observer turns active, which closes the gap
+/// for good (the setup wizard writes a judge's provider exactly then: as the
+/// worker's functions register).
 pub fn on_change<F, Fut>(
     iii: &Arc<IIIClient>,
     config_id: &'static str,
@@ -314,13 +320,28 @@ where
 
     // The observer lives as long as the worker's connection; dropping the
     // handle does not dispose it.
-    iii.observe(
+    let observer = iii.observe(
         Source::function(ON_UPDATED_FN)
             .filters(update_filters(config_id))
             .capture([Capture::Output]),
         fn_id,
     );
+    reload_once_active(observer, reload.clone());
     reload
+}
+
+/// Run `reload` once `observer` is active: an update made while it was still
+/// pending reached no one. Without a runtime (unit tests that only build the
+/// registration) there is nothing to wait on.
+fn reload_once_active(observer: ObserverHandle, reload: Reload) {
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    runtime.spawn(async move {
+        if observer.ready().await.is_ok() {
+            reload.run().await;
+        }
+    });
 }
 
 /// Selects the `configuration:updated` events of one entry.

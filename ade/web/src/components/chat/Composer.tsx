@@ -6,7 +6,6 @@ import {
   ClipboardCheck,
   Loader2,
   Plus,
-  SlidersVertical,
   Square,
 } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
@@ -73,12 +72,6 @@ import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
 import './conversation-design.css'
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from '@/components/shadcn/popover'
-import { ComposerPill } from '@/components/ui/ComposerPill'
 import { composerCardClass, toolbarIconButtonClass } from './composer-chrome'
 import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
 import { LexicalShell } from './LexicalShell'
@@ -1099,43 +1092,6 @@ export function Composer({
   }, [])
 
   const reduceMotion = useReducedMotion()
-  /* The pickers after the model: a worker's controls (the judge), the
-   * agent, the memory bank and the permission mode, each on a named row of
-   * the Options popover. */
-  const extraPickers =
-    !!composerControls ||
-    !!agentPicker ||
-    (showMemoryBank && !!onMemoryBankChange) ||
-    showPermissionMode
-  const renderExtraPickers = () => (
-    <>
-      {composerControls}
-      {agentPicker ? (
-        <ComposerPickerRow label="Agent">
-          <ComposerActionsSlot layout="wide">{agentPicker}</ComposerActionsSlot>
-        </ComposerPickerRow>
-      ) : null}
-      {showMemoryBank && onMemoryBankChange ? (
-        <ComposerPickerRow label="Memory">
-          <BankPicker
-            value={memoryBank ?? null}
-            onChange={onMemoryBankChange}
-            disabled={optionsDisabled}
-          />
-        </ComposerPickerRow>
-      ) : null}
-      {showPermissionMode ? (
-        <ComposerPickerRow label="Permissions">
-          <PermissionModePicker
-            value={permissionMode}
-            onChange={onPermissionModeChange}
-            disabled={optionsDisabled || !!permissionModeLoading}
-          />
-        </ComposerPickerRow>
-      ) : null}
-    </>
-  )
-
   const renderActionButton = () =>
     isStreaming &&
     !(queueWhileStreaming && (hasText || attachments.length > 0)) ? (
@@ -1454,30 +1410,51 @@ export function Composer({
                   className="min-w-0 max-w-[24rem]"
                 />
               )}
-              {extraPickers ? (
-                <Popover>
-                  {/* The same pill language as the model picker beside it:
- icon, label, chevron. */}
-                  <PopoverTrigger render={<ComposerPill />}>
-                    <SlidersVertical aria-hidden className="size-4 shrink-0" />
-                    <span>Options</span>
-                    <ChevronDown aria-hidden className="size-4 shrink-0" />
-                  </PopoverTrigger>
-                  {/* Kept mounted: a worker's control keeps its state
- between opens, like the agent picker's list. */}
-                  <PopoverContent
-                    keepMounted
-                    align="start"
-                    side="top"
-                    sideOffset={8}
-                  >
-                    <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-0.5 px-0.5">
-                      <ComposerPickerListContext.Provider value>
-                        {renderExtraPickers()}
-                      </ComposerPickerListContext.Provider>
-                    </div>
-                  </PopoverContent>
-                </Popover>
+              {/* What the message goes out with, in the order it is
+ decided: a worker's controls (the judge), the agent, memory and
+ permissions. Each folds to its icon as the row narrows, least
+ important first (see `.composer-fold`); none hides behind a menu. */}
+              {composerControls ? (
+                <span
+                  className="composer-fold flex min-w-0 shrink-0 items-center gap-1"
+                  data-fold="controls"
+                >
+                  {composerControls}
+                </span>
+              ) : null}
+              {agentPicker ? (
+                <span
+                  className="composer-fold flex shrink-0 items-center"
+                  data-fold="agent"
+                >
+                  <ComposerActionsSlot layout="wide">
+                    {agentPicker}
+                  </ComposerActionsSlot>
+                </span>
+              ) : null}
+              {showMemoryBank && onMemoryBankChange ? (
+                <span
+                  className="composer-fold flex shrink-0 items-center"
+                  data-fold="memory"
+                >
+                  <BankPicker
+                    value={memoryBank ?? null}
+                    onChange={onMemoryBankChange}
+                    disabled={optionsDisabled}
+                  />
+                </span>
+              ) : null}
+              {showPermissionMode ? (
+                <span
+                  className="composer-fold flex shrink-0 items-center"
+                  data-fold="permissions"
+                >
+                  <PermissionModePicker
+                    value={permissionMode}
+                    onChange={onPermissionModeChange}
+                    disabled={optionsDisabled || !!permissionModeLoading}
+                  />
+                </span>
               ) : null}
             </div>
 

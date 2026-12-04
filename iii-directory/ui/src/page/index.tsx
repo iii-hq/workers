@@ -204,6 +204,7 @@ export const agentsAdapter: BrowserAdapter = {
   customLoading: () => <AgentFormSkeleton />,
   customFormOwnsContent: true,
   customFormOwnsWorkspaceHeader: true,
+  customFormOwnsCreateBar: true,
   groupOrder: ['yours', 'kit', 'worker', 'builtin'],
   onChangeFunction: 'directory::agents::on-change',
   emptyTitle: 'Agents give a chat its identity',
@@ -216,10 +217,9 @@ export const agentsAdapter: BrowserAdapter = {
     const out = await host.iii.call<{ agents: AgentRow[] }>('directory::agents::list')
     return (out.agents ?? []).map((a) => ({
       key: a.id,
-      // The row glyph is the SAME token glyph the avatar picker and the
-      // console session tree render — one identity, one pictogram.
+      // The row glyph is the SAME mark the avatar picker and the console's
+      // agent picker render — one identity, one pictogram, always in ink.
       icon: <TokenIcon token={a.icon || 'agent'} />,
-      iconTone: a.color ?? 'neutral',
       title: a.name,
       description: a.description,
       fine: agentOrigin(a),

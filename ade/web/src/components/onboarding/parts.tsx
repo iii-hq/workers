@@ -144,6 +144,27 @@ export type Tone = 'ok' | 'warn' | 'neutral' | 'accent'
  * A small status: a bordered tag, with a dot for `ok` and `warn` so the
  * state reads from the shape before the text.
  */
+/**
+ * A quiet line for a read that is waiting on a worker to register its
+ * functions (the stack just started, or setup added the worker a moment
+ * ago): a spinner and who it waits for, never an error.
+ */
+export function WaitingNotice({ children }: { children: React.ReactNode }) {
+  return (
+    <p
+      role="status"
+      className="flex items-center gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 font-sans text-body leading-5 text-muted-foreground"
+    >
+      <LoaderCircle
+        strokeWidth={1.5}
+        className="size-4 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none"
+        aria-hidden
+      />
+      <span className="min-w-0">{children}</span>
+    </p>
+  )
+}
+
 export function StatusChip({
   tone,
   children,
@@ -879,8 +900,10 @@ export function FooterHint({
       `[data-setup-target="${CSS.escape(target ?? '')}"]`,
     )
     if (!element) return
+    // `nearest`: only the step's own scroll moves, never the dialog frame
+    // around it (`center` dragged the title bar off the top).
     element.scrollIntoView({
-      block: 'center',
+      block: 'nearest',
       behavior: reduceMotion ? 'auto' : 'smooth',
     })
     const field =
@@ -898,9 +921,11 @@ export function FooterHint({
       )
     }
   }
+  // On a phone the footer has room for the buttons only: the words stay
+  // for a screen reader, the arrow stays for everyone.
   const body = (
     <>
-      <span className="min-w-0 truncate">{children}</span>
+      <span className="min-w-0 truncate @max-md:sr-only">{children}</span>
       {target ? <ArrowUp className="size-4 shrink-0" aria-hidden /> : null}
     </>
   )

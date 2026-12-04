@@ -563,7 +563,9 @@ export function ModelPicker({
           {triggerLabel}
         </span>
         {selected && showEffort ? (
-          <span className="min-w-0 truncate text-ink-faint">{effortLabel}</span>
+          <span className="composer-model-effort min-w-0 truncate text-ink-faint">
+            {effortLabel}
+          </span>
         ) : null}
         {selected && fastLabel ? (
           <span

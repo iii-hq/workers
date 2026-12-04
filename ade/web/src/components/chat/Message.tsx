@@ -1,5 +1,4 @@
 import {
-  Bot,
   Check,
   Copy,
   CornerDownLeft,
@@ -441,7 +440,7 @@ function SpawnTaskMessage({
   const title = appearance?.name.trim() || context?.title?.trim() || 'Sub-agent'
   const AgentIcon = appearance?.icon
     ? SUBAGENT_ICON_COMPONENTS[appearance.icon]
-    : Bot
+    : SUBAGENT_ICON_COMPONENTS.agent
 
   return (
     <article

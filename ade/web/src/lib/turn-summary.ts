@@ -211,12 +211,17 @@ export function formatTurnDuration(ms: number): string {
   return `${hours}h ${String(minutes % 60).padStart(2, '0')}m`
 }
 
-/** `6:45 PM` today; `Oct 27, 6:45 PM` on another day. */
+/**
+ * `6:45 PM` today; `Oct 27, 6:45 PM` on another day. In the machine's own
+ * time zone, and always 12-hour with AM/PM: a browser whose language writes
+ * 24-hour times (en-GB) showed 5 AM as a bare `5:00`.
+ */
 export function formatReplyClock(ts: number, now = Date.now()): string {
   const date = new Date(ts)
-  const time = date.toLocaleTimeString(undefined, {
+  const time = date.toLocaleTimeString('en-US', {
     hour: 'numeric',
     minute: '2-digit',
+    hour12: true,
   })
   const today = new Date(now)
   const sameDay =
@@ -224,7 +229,7 @@ export function formatReplyClock(ts: number, now = Date.now()): string {
     date.getMonth() === today.getMonth() &&
     date.getDate() === today.getDate()
   if (sameDay) return time
-  const day = date.toLocaleDateString(undefined, {
+  const day = date.toLocaleDateString('en-US', {
     month: 'short',
     day: 'numeric',
   })
