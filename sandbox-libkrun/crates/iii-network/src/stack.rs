@@ -147,19 +147,31 @@ pub fn poll_iteration(
                     // post-Listen socket, so this is only harmless while
                     // that socket is still making progress (MOT-3966).
                     tracing::debug!(%src, %dst, "SYN for tracked tuple; passthrough to existing socket");
-                } else {
+                } else if shared
+                    .observer()
+                    .is_none_or(|o| o.admit_tcp(dst, config.gateway_ipv4))
+                {
                     let created =
                         state
                             .conn_tracker
                             .create_tcp_socket(src, dst, &mut state.sockets);
                     tracing::debug!(%src, %dst, created, "SYN: new connection");
+                } else {
+                    // No socket for the tuple: smoltcp answers the SYN
+                    // with a RST, and the guest gets "connection refused".
+                    tracing::debug!(%src, %dst, "SYN: refused by the policy");
                 }
                 state
                     .iface
                     .poll_ingress_single(now, &mut state.device, &mut state.sockets);
             }
             FrameAction::UdpRelay { src, dst } => {
-                state.udp_relay.relay_outbound(frame, src, dst);
+                if shared
+                    .observer()
+                    .is_none_or(|o| o.admit_udp(dst, config.gateway_ipv4))
+                {
+                    state.udp_relay.relay_outbound(frame, src, dst);
+                }
                 state.device.drop_staged_frame();
             }
             FrameAction::Dns | FrameAction::Passthrough => {
