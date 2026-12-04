@@ -140,7 +140,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_manifest_raises_the_worker_floors(self):
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.1.26", 'workflow: ">=0.3.13"', "harness: ^1.11.6", 'fp: ">=0.4.3"',
+                          ["version: 0.1.27", 'workflow: ">=0.3.13"', "harness: ^1.11.6", 'fp: ">=0.4.3"',
                            'iii-directory: ">=1.3.14"', "kanban: ^0.2.7"])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
@@ -313,7 +313,9 @@ class ProfileContractTests(unittest.TestCase):
             "**A failed model's nodes run again, alone.**",
             "send the failed run's request again with three changes: the failed run's label + `-2`; `\"from_run\":\"<the failed run's id>\"`;",
             "on each node that did not finish (a fanout node: one of its copies did not) and each node after one (it reads one through `reads` or `fanout`, directly or through another node), where a pinned tier and a function node still pass none.",
-            "Every other node keeps the `model` it ran on: the worker reuses only a node that finished and is unchanged",
+            # Only the design run and the review rerun: a batch run is all loop nodes, which the worker never reuses.
+            "Only the design run and the branch review run again this way (labels `plan-2` and `review-2`); a wave or a batch run never does: Steps D and E handle its failed nodes.",
+            "Every other node keeps the `model` it ran on: the worker reuses only a node that finished and is unchanged, so it runs none of them again.",
             "The pointer's `active` for it has the kind of the run it replaces",
             "its result holds every output node, the reused ones included.",
             "It is that run's one rerun",
@@ -859,7 +861,7 @@ class ProfileContractTests(unittest.TestCase):
         self.assertLess(section.index("- **A run stops at the budget left.**"),
                         section.index("- **A review finding can get several votes.**"))
         self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
-        self.assertNotIn("\n## 0.1.27", changelog)
+        self.assertLess(changelog.index("\n## 0.1.27\n"), changelog.index("\n## 0.1.26\n"))
         self.assertNotIn("\n## 0.1.28", changelog)
 
     def test_lens_refuters_vote_on_the_deduped_findings(self):
@@ -935,6 +937,22 @@ class ProfileContractTests(unittest.TestCase):
         self.assertIn('A question about what is running also reads `workflow::status {"run_id":"<active.run_id>","details":true}` once and names each node waiting for approval', self.profile)
         self.assertIn("A node call that waits for a person holds the node: it does not time out", self.readme)
         self.assertEqual(self.readme.count("`node_timeout` at its deadline"), 0)
+
+    def test_the_orchestrator_never_writes_a_notification(self):
+        # A turn ended on a made-up `[notification] workflow …` line with results it had not read.
+        self.assertIn("End every turn with one status line, e.g. `r1 w1: KAN-12..13 running in r_3f…, deadline 92 min`. "
+                      "Never write a `[notification] …` line, or a run's result you have not read: "
+                      "a notification comes only from the harness, as the next turn's message.", self.profile)
+
+    def test_changelog_describes_0127(self):
+        changelog = (KIT / "CHANGELOG.md").read_text()
+        self.assertIn("# Changelog\n\n## 0.1.27\n\n- **Only a design run or a review runs again from the failed run.**", changelog)
+        section = changelog.split("\n## 0.1.27\n", 1)[1].split("\n## 0.1.26\n", 1)[0]
+        self.assertHasAll(section, ["`from_run`", "never reuses a loop", "a wave or a batch run is never sent again this way",
+                                    "**No invented notifications.**",
+                                    "`[notification] workflow …`", "`authentication needs attention`",
+                                    "The kit's worker floors do not change."])
+        self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
 
     def test_changelog_describes_0126(self):
         changelog = (KIT / "CHANGELOG.md").read_text()

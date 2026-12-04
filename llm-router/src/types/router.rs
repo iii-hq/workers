@@ -109,6 +109,10 @@ pub struct ChatResponse {
     pub stop_reason: Option<StopReason>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// What the attempts the router retried reported, summed: spent, but not
+    /// part of `usage`, which is the final attempt's alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retried_usage: Option<Usage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorShape>,
 }
@@ -119,6 +123,9 @@ pub struct CompleteResponse {
     pub message: AssistantMessage,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// As on `ChatResponse`: what the retried attempts reported, summed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retried_usage: Option<Usage>,
     pub provider: String,
     pub model: String,
 }

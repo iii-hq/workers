@@ -704,6 +704,8 @@ async fn generate_step(
                 message,
                 ok: true,
                 error: None,
+                streamed: false,
+                retried_usage: None,
             },
             durable_abort: false,
             guard: _guard,
@@ -1734,13 +1736,13 @@ async fn generate_step(
             // usage. Charge the full reservation so transport failures cannot
             // bypass a hard budget.
             if let Some(reservation) = budget_reservation.as_ref() {
-                crate::budget::reconcile(deps, reservation, None).await?;
+                crate::budget::reconcile(deps, reservation, None, None).await?;
             }
             return Err(error);
         }
     };
     if let Some(reservation) = budget_reservation.as_ref() {
-        crate::budget::reconcile(deps, reservation, outcome.message.usage.as_ref()).await?;
+        crate::budget::settle_send(deps, reservation, &outcome).await?;
     }
     // The account ledger (D133): `claude-code` usage carries no cost.
     crate::accounts::record_usage(deps, &record, &outcome.message).await;

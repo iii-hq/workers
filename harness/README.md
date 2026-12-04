@@ -673,7 +673,17 @@ run ends, and its waiters wait for their node's timeout. A session's own
 budget does not wait: a generation it cannot fit fails at once. A provider
 call that fails in transport, or whose failed response reports no complete
 usage, charges its full reservation; a failed response that reports complete
-usage is charged that usage. A deployment whose workflow worker runs under
+usage is charged that usage. A refusal that comes alone, before any other
+frame and with no output or usage, charges nothing when its kind is
+`auth_expired`, `rate_limited` or `context_overflow` (a failed sign-in, a
+rate or usage limit the provider reports as one, a context too large): the
+provider never took the request. Any other kind is charged, such as Codex's
+subscription cap, which arrives as `permanent`. The router pings the caller
+before it retries an attempt that may have reached the provider, so a
+refusal after such a retry is charged like a transport failure. The usage a
+retried attempt reported (`retried_usage` on the router's response) is
+charged on top of the send's own.
+A deployment whose workflow worker runs under
 another name than `workflow` cannot join ledgers.
 
 ## Compacting a conversation (`/compact`)
