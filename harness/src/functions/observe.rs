@@ -1024,6 +1024,15 @@ async fn handle(
         }
     };
 
+    // A wake of its own on the work: this turn's children report only failures.
+    // shortcut: a child ending during the readiness wait still reports success, accepted as one extra report.
+    if crate::bindings::is_armed_wake(&binding, 0)
+        && crate::child_report::is_own_wake(&binding)
+        && let Some(turn) = &turn
+    {
+        crate::child_report::report_failures_only(deps, session_id, turn.created_at).await;
+    }
+
     let notes: Vec<String> = [
         pending
             .then(|| host.parked_note(&req.function_id))
@@ -1038,14 +1047,6 @@ async fn handle(
     .into_iter()
     .flatten()
     .collect();
-
-    // A wake of its own on the work: this turn's children report only failures.
-    if crate::bindings::is_armed_wake(&binding, 0)
-        && crate::child_report::is_own_wake(&binding)
-        && let Some(turn) = &turn
-    {
-        crate::child_report::report_failures_only(deps, session_id, turn.created_at).await;
-    }
 
     Ok(ObserveResponse {
         observer_id: binding.id,
@@ -1161,7 +1162,8 @@ fn reject_forbidden_source(function_id: &str) -> Result<(), HarnessError> {
             "cannot observe harness function `{function_id}`: turn events are not \
              agent-observable. Watch what the work WRITES instead — observe the state keys or \
              database rows the tasks update (omit `target` for a wake). A spawned child's end \
-             already wakes you; to wait on what a child writes, arm this BEFORE \
+             already wakes you unless its spawn result said no report will come; to wait on \
+             what a child writes, arm this BEFORE \
              `harness::spawn`: `harness::observe {{ \"function_id\": \
              \"state::on-changed\", \"filters\": {{ \"input.scope\": {{ \"$eq\": \"<scope>\" }}, \
              \"input.key\": {{ \"$eq\": \"<key the child writes>\" }} }} }}`. An agent observes only \
@@ -2157,7 +2159,10 @@ pub(crate) mod tests {
         ] {
             let err = reject_forbidden_source(id).unwrap_err().to_string();
             assert!(err.contains("not agent-observable"), "{id}: {err}");
-            assert!(err.contains("already wakes you"), "{id}: {err}");
+            assert!(
+                err.contains("already wakes you unless its spawn result said no report will come"),
+                "{id}: {err}"
+            );
             assert!(
                 err.contains("observe the state keys"),
                 "{id} must point at the medium instead: {err}"

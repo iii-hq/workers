@@ -3554,6 +3554,8 @@ async fn finalize_completed(
     }
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     crate::session_status::project(session, record).await;
+    // Before the event: a failed ask read below must not strand the parent until the report's deadline.
+    crate::child_report::on_completed(deps, record, terminal, "completed");
     deps.events
         .emit_completed(
             &record.session_id,
@@ -3570,7 +3572,6 @@ async fn finalize_completed(
             record.account.as_ref(),
         )
         .await;
-    crate::child_report::on_completed(deps, record, terminal, "completed");
     // An exhausted step cap is reported as its own outcome: `completed` alone
     // would hide the one ending that looks like success and is not.
     let outcome = match record.stop_reason.as_deref() {
@@ -3934,6 +3935,8 @@ async fn finalize_failed(
         )
         .await;
     crate::session_status::project(session, record).await;
+    // Before the event: a failed ask read below must not strand the parent until the report's deadline.
+    crate::child_report::on_completed(deps, record, terminal, "failed");
     deps.events
         .emit_completed(
             &record.session_id,
@@ -3950,7 +3953,6 @@ async fn finalize_failed(
             record.account.as_ref(),
         )
         .await;
-    crate::child_report::on_completed(deps, record, terminal, "failed");
     crate::usage_report::report(deps, record, "failed", Some(failure_class(failure))).await;
     if let Some(parent) = record.parent.clone() {
         // Settle any parked parent call. Spawns from a turn settled `Done` at spawn

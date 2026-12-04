@@ -333,6 +333,7 @@ impl BindingStore {
                         return Ok(ClaimOutcome::Gone);
                     }
                     match serde_json::from_value::<Binding>(current) {
+                        Ok(fresh) if retargeted(binding, &fresh) => return Ok(ClaimOutcome::Gone),
                         Ok(fresh) => expected = fresh,
                         Err(e) => {
                             return Err(HarnessError::State(format!(
@@ -494,6 +495,12 @@ fn select_owner_slot(
     (ids, outcome)
 }
 
+/// A record re-pointed at another source (a redriven spawn's report follows its new child)
+/// is not this event's binding.
+fn retargeted(sent: &Binding, fresh: &Binding) -> bool {
+    sent.source.as_ref().map(|s| &s.filters) != fresh.source.as_ref().map(|s| &s.filters)
+}
+
 fn parse_owner_ids(value: Value, owner: &str) -> Result<Vec<String>, HarnessError> {
     serde_json::from_value(value)
         .map_err(|e| HarnessError::State(format!("binding owner index {owner} is unreadable: {e}")))
@@ -635,5 +642,21 @@ mod tests {
         full.push(candidate.clone());
         let (_, outcome) = select_owner_slot(reserved, full, &candidate, 100);
         assert_eq!(outcome, ReserveOutcome::Capacity);
+    }
+
+    #[test]
+    fn a_claim_only_follows_a_record_that_still_watches_the_same_source() {
+        use crate::child_report::{Mode, source, tests::report_binding};
+        let sent = report_binding("cr_t_call-1", "p", "a", Mode::All);
+        let mut moved = sent.clone();
+        moved.source = Some(source("b", "p", "Reader", Mode::All));
+        assert!(retargeted(&sent, &moved));
+        let mut failures = sent.clone();
+        failures.source.as_mut().unwrap().args.as_mut().unwrap()["report"] = json!("failures");
+        assert!(!retargeted(&sent, &failures));
+        let mut claimed = sent.clone();
+        claimed.fires = 1;
+        claimed.claimed_at = Some(1);
+        assert!(!retargeted(&sent, &claimed));
     }
 }

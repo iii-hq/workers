@@ -447,7 +447,15 @@ pub(crate) async fn gate(deps: &Deps, b: &Binding, event: Value) -> Result<Value
     let (first, rest) = reports.split_first().expect("holds b");
     // Before the claim, so `first` keeps the parent parked meanwhile; every activation
     // computes the same leader, and a late one finds its record gone.
-    retire(deps, rest).await;
+    for r in rest {
+        if let Err(error) = remove(deps, r).await {
+            // A surviving report would speak again once `first` is claimed: retry instead.
+            return Err(DeliverResult::stopped(
+                "store",
+                format!("redundant child report retirement failed: {error}"),
+            ));
+        }
+    }
     if first.id != b.id {
         // The leader's own activation may never come (refused or dropped observer).
         tokio::spawn(catch_up_detached(deps.clone(), first.id.clone()));
@@ -513,7 +521,12 @@ fn catch_up_detached(
     binding_id: String,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
     Box::pin(async move {
-        catch_up(&deps, &binding_id).await;
+        if catch_up(&deps, &binding_id)
+            .await
+            .is_some_and(|r| r.gate.as_deref() == Some("store"))
+        {
+            retry(deps, binding_id).await;
+        }
     })
 }
 
@@ -712,8 +725,9 @@ pub enum Report {
 }
 
 pub(crate) enum Armed {
+    /// Stored or moved by this attempt for a child it has not seeded yet: a failed seed rolls it back.
     Created(Binding),
-    /// A redriven spawn found the report its first run stored.
+    /// A redriven spawn found the report its first run stored on this child.
     Standing(Binding),
     Capacity,
 }
@@ -806,7 +820,7 @@ pub(crate) async fn arm(
                     Ok(true) => {
                         // The same id with a new spec is an id conflict: the old one goes first.
                         crate::bindings::dispose_observer(deps, &b.id).await;
-                        Ok(Armed::Standing(observe(deps, next).await?))
+                        Ok(Armed::Created(observe(deps, next).await?))
                     }
                     _ => Err(e),
                 }
