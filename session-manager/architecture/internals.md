@@ -187,11 +187,16 @@ Record per line, discriminated by `type`:
   `delete_meta` (the service calls all three when deleting a session) rewrite
   the file from the live snapshot via tmp-file + rename; when the session
   state becomes empty the file is removed.
-- **Lazy write-through cache.** `Mutex<HashMap<session_id, LoadedSession>>`;
-  a session's file is replayed on first access, then kept in sync by writes.
-  Coherent because of the single-writer + per-session-lock model. A restart
-  is just an empty cache — replay rebuilds identical state (pinned by
-  `persistence.feature`'s restart scenarios and fs unit tests).
+- **Lazy write-through cache, bounded.** `Mutex<Cache>`: a session's file is
+  replayed on first access (read one line at a time, never whole), then kept
+  in sync by writes. Past `CACHE_BUDGET_BYTES` (256 MiB of live JSONL: the
+  last record of each entry, not superseded revisions) the least recently
+  used sessions are evicted and replayed again on next touch; the session in
+  use always stays. A replay publishes only if the session's eviction count
+  did not change while it read, so state evicted with newer writes cannot
+  come back. Coherent because of the single-writer + per-session-lock model.
+  A restart is just an empty cache — replay rebuilds identical state (pinned
+  by `persistence.feature`'s restart scenarios and fs unit tests).
 - **Filename encoding.** `[A-Za-z0-9._-]` pass through; every other byte
   becomes `%XX`. Session ids are caller-supplied via `session::ensure`, so
   this both keeps filenames portable and blocks path traversal
@@ -201,8 +206,10 @@ Record per line, discriminated by `type`:
 - **Crash tolerance.** A truncated trailing line (crash mid-append) and any
   malformed line are warn-and-skipped on replay; one corrupt row never takes
   down the session or `list_metas`.
-- `list_metas` = read dir, load every session, collect metas (O(total data)
-  on first call; cached afterwards).
+- `list_metas` = read dir; a cached session answers from the cache, any
+  other from its file's last meta-bearing record, read backwards from the
+  end. It neither replays nor caches sessions, so listing is cheap and does
+  not fill the cache.
 - **Attachment index.** `attachment_owners` (lookup by attachment id alone,
   for `session::read-attachment` and the `@attachment` mention) answers from
   `attachment id -> sessions`, built by one walk of
