@@ -142,7 +142,7 @@ An http entry authenticates in one of four ways.
 iii call mcp-client::login::start --json '{"server": "linear-me"}'
 ```
 
-The sign-in waits 10 minutes; `mcp-client::login::cancel` drops it. After you sign in, the browser comes back to the callback route on the http worker, which shows a page you can close, and the server turns `ready`.
+The sign-in waits 10 minutes; `mcp-client::login::cancel` drops it. After you sign in, the browser comes back to the callback route on the http worker, which shows the result and what to do next (connected, authorization received but connection not confirmed, access denied, or could not complete), and the server turns `ready`.
 
 **The redirect URI to register** with a provider that needs a fixed one is `http://127.0.0.1:<http worker port>/mcp-client/oauth/callback`, port 3111 unless the [http worker](https://github.com/iii-hq/workers/blob/main/http/README.md) is configured otherwise. `mcp-client::servers::list` returns the exact value as `callback_url`.
 
@@ -166,7 +166,7 @@ The same path works when the http worker is not installed. The worker then logs 
 - Removing a server clears its session; disabling it does not.
 - Without `client_id` or `client_metadata_url`, each sign-in registers a new client with the provider.
 
-**The callback route is reachable from the network** when the http worker binds `0.0.0.0`, its default. That grants nothing: a request does something only with the `state` of a sign-in this worker started less than 10 minutes ago, and the code it carries is useless without a verifier that never leaves this worker's memory. A wrong or missing `state` consumes nothing, and every request gets the same static page, which repeats nothing from the request and is not cached. The redirect URI always names `127.0.0.1`.
+**The callback route is reachable from the network** when the http worker binds `0.0.0.0`, its default. That grants nothing: a request does something only with the `state` of a sign-in this worker started less than 10 minutes ago, and the code it carries is useless without a verifier that never leaves this worker's memory. A wrong or missing `state` consumes nothing. Every request gets one of four fixed pages, none of which repeats anything from the request or is cached; a wrong, missing, expired or reused `state` gets the same generic one. The route answers within 20 s of the request unless the provider's token endpoint is slower; a connection still starting then is reported as not confirmed. The redirect URI always names `127.0.0.1`.
 
 ## stdio servers
 

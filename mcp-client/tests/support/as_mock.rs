@@ -27,6 +27,7 @@ struct Tokens {
     current: Option<String>,
     expired: bool,
     reject_refresh: bool,
+    reject_code: bool,
     hold_refresh: Option<Duration>,
     hold_metadata: Option<Duration>,
     metadata_gets: usize,
@@ -133,7 +134,7 @@ impl AsMock {
                     == Some("refresh_token");
                 let mut t = t.lock().unwrap();
                 t.requests.push((Instant::now(), body, sent));
-                if refresh && t.reject_refresh {
+                if (refresh && t.reject_refresh) || (!refresh && t.reject_code) {
                     return ResponseTemplate::new(400)
                         .set_body_json(json!({"error": "invalid_grant"}));
                 }
@@ -181,6 +182,11 @@ impl AsMock {
     /// Every later refresh is answered `400 invalid_grant`.
     pub async fn reject_refresh(&self) {
         self.tokens.lock().unwrap().reject_refresh = true;
+    }
+
+    /// Every later code exchange is answered `400 invalid_grant`.
+    pub async fn reject_code(&self) {
+        self.tokens.lock().unwrap().reject_code = true;
     }
 
     /// Every later refresh is answered `by` after it arrived.

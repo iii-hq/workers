@@ -172,7 +172,8 @@ rule; point-in-time information belongs in memories.
   session. Every query word matches somewhere in the session's messages of
   that bank (as a word's start or a typo away), but the line, its best
   message, may hold only some of them. Never from your own session, a
-  sub-agent or tool output.
+  sub-agent or tool output. A bank created again under a deleted bank's
+  name finds only messages written after its latest deletion.
   `retrieval: session-search-unavailable` means no answer, not no match.
 - `memory::preview` — the FULL injection dry-run for a hypothetical chat
   message: the system-prompt rules section, the memories a turn would be
@@ -182,9 +183,11 @@ rule; point-in-time information belongs in memories.
   `default_bank` read under it, as its turns get it.
 - `memory::tags` — a bank's distinct tags with counts. Add `tags` on save
   when the user wants memories organized within a bank.
-- `memory::bank::list` — named memory scopes; creating or deleting one
-  (`memory::bank::create / delete`, delete trashes) is a human-owned surface,
-  refused from inside a turn.
+- `memory::bank::list` — named memory scopes with their counts; `vectors`
+  below `memories` means backfill has work left, and `largest_entity`,
+  `entities_over_link` and `entities_over_pool` give the bank's shape.
+  Creating or deleting one (`memory::bank::create / delete`, delete trashes)
+  is a human-owned surface, refused from inside a turn.
 - `memory::rule::list` — the bank's always-injected markdown rules, redacted
   as injected; writing one (`memory::rule::set`) is a human-owned surface,
   refused from inside a turn. A `set` with `expected` (the content as last
@@ -193,8 +196,9 @@ rule; point-in-time information belongs in memories.
 - `memory::supersede` — retire one memory in favor of another (tombstone +
   pointer); the consolidation seam, refused from inside a turn. `reinforce`
   makes it a merge; `reason` rides the `memory::on-item-changed` events.
-- `memory::doctor` — end-to-end self-test plus sibling, embeddings and
-  extraction health; `extraction` reports calls, tokens and cost since boot.
+- `memory::doctor` — end-to-end self-test plus sibling, embeddings, vector
+  coverage (with the embed error stalling a bank's backfill) and extraction
+  health; `extraction` reports calls, tokens and cost since boot.
 - `memory::reload` — re-read every bank from disk after hand-editing files;
   refused from inside a turn.
 
