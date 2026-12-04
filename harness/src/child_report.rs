@@ -473,7 +473,18 @@ pub(crate) async fn arm(
         )),
         // A redriven step re-runs this call (a spawn is not checkpointed as dispatched).
         Err(e) => match store.get(&binding.id).await {
-            Ok(Some(b)) => Ok(Armed::Standing(b)),
+            Ok(Some(b)) if is_report_on(&b, child) || b.fires > 0 => Ok(Armed::Standing(b)),
+            // A redriven spawn without a session id created a new child: the report follows it.
+            Ok(Some(b)) => {
+                let mut next = b.clone();
+                if let Some(args) = next.source.as_mut().and_then(|s| s.args.as_mut()) {
+                    args["session_id"] = json!(child);
+                }
+                match store.replace_if_unchanged(&b, &next).await {
+                    Ok(true) => Ok(Armed::Standing(next)),
+                    _ => Err(e),
+                }
+            }
             _ => Err(e),
         },
     }

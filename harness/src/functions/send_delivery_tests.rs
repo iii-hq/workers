@@ -2594,6 +2594,23 @@ mod child_reports {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_redriven_spawn_into_a_new_session_moves_its_report_there() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        // The first run created another child session, then died before seeding it.
+        arm_report(&stack, "cr_t_p_call-1", "parent", "s_first", Mode::All).await;
+        let child = spawn(&stack, &parent, json!({"task": "say hi", "model": "m"}))
+            .await
+            .unwrap();
+        assert_eq!(child.session_id, "created-child");
+        let b = stored_binding(&stack, "cr_t_p_call-1").await.unwrap();
+        assert_eq!(
+            b.source.unwrap().args.unwrap()["session_id"],
+            "created-child"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_spawn_after_an_own_wake_reports_failures_only() {
         let stack = Stack::new().await;
         let parent = spawning_parent(&stack).await;
