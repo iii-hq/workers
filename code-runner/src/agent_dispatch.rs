@@ -3,6 +3,9 @@
 //! and observers. This is a host-bridge restriction, not an engine-wide
 //! sandbox or ACL.
 
+use iii_sdk::{CallRequest, IIIClient};
+use serde_json::{Value, json};
+
 /// The secrets worker's metadata reads (masked hints, fingerprints, never a
 /// value). The rest grant access, resolve a value or change a credential.
 const SECRETS_READS: &[&str] = &[
@@ -55,9 +58,102 @@ fn validate_function(function_id: &str) -> Result<(), String> {
 /// it with every call the guest's source makes.
 pub(crate) fn validate_observe(source: &str, target: &str) -> Result<(), String> {
     validate_function(source)?;
-    validate_function(target)
+    validate_function(target)?;
+    // A target receives what its source captured, which a guest that owns the
+    // source chooses and this worker never sees: no send check could run.
+    if target == SEND_ID {
+        return Err(format!(
+            "`{SEND_ID}` is not available through code-runner as an observer target: the \
+             conversation it would send to could run in another harness, and an agent cannot \
+             send to one"
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_call(function_id: &str) -> Result<(), String> {
     validate_function(function_id)
+}
+
+const SEND_ID: &str = "harness::send";
+
+/// [`validate_call`] for a call whose payload is in hand: a guest's
+/// `harness::send` also passes [`guest_send_check`], whose one read is
+/// bounded by the guest's own timeout.
+pub(crate) async fn validate_guest_call(
+    iii: &IIIClient,
+    function_id: &str,
+    payload: &Value,
+    timeout_ms: u64,
+) -> Result<(), String> {
+    validate_call(function_id)?;
+    if function_id != SEND_ID {
+        return Ok(());
+    }
+    guest_send_check(payload, |session_id| async move {
+        iii.call(CallRequest {
+            function_id: "session::get".into(),
+            payload: json!({ "session_id": session_id }),
+            action: None,
+            timeout_ms: Some(timeout_ms),
+        })
+        .await
+        .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// The harness's rule for an agent's `harness::send` (`agent_send_refusal` in
+/// `harness/src/functions/observe.rs`), for a guest's: the request's
+/// `harness`, else the stored harness of its `session_id`, must be iii. The
+/// harness creates a session that does not exist as an iii one; a read that
+/// fails refuses. `read_session` answers `session::get` for one session id.
+pub async fn guest_send_check<F, Fut>(payload: &Value, read_session: F) -> Result<(), String>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: Future<Output = Result<Value, String>>,
+{
+    if let Some(harness) = foreign(payload.get("harness").and_then(Value::as_str)) {
+        return Err(send_refusal(harness));
+    }
+    let Some(target) = payload
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    else {
+        return Ok(());
+    };
+    let unchecked = |reason: String| {
+        format!(
+            "`{SEND_ID}` to session {target} is not available through code-runner: the \
+             session's harness could not be checked ({reason})"
+        )
+    };
+    let response = read_session(target.to_string()).await.map_err(unchecked)?;
+    if response.is_null() {
+        return Ok(());
+    }
+    let stored = match response
+        .get("meta")
+        .filter(|meta| meta.is_object())
+        .map(|meta| meta.get("harness"))
+    {
+        Some(None | Some(Value::Null)) => None,
+        Some(Some(Value::String(harness))) => Some(harness.as_str()),
+        _ => return Err(unchecked("session::get returned malformed metadata".into())),
+    };
+    foreign(stored).map_or(Ok(()), |harness| Err(send_refusal(harness)))
+}
+
+/// A harness that is set, not empty and not iii. Copied from
+/// `agent_send_refusal_for` in `harness/src/functions/observe.rs`.
+fn foreign(harness: Option<&str>) -> Option<&str> {
+    harness.filter(|h| !h.is_empty() && *h != "iii")
+}
+
+fn send_refusal(harness: &str) -> String {
+    format!(
+        "`{SEND_ID}` is not available through code-runner for this conversation: an agent \
+         cannot send to a conversation that runs in another harness ({harness})"
+    )
 }

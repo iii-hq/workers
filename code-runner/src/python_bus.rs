@@ -38,7 +38,7 @@ impl GuestBridge for IIIBridge {
     ) -> BoxFuture<'static, Result<Value, String>> {
         let iii = self.iii.clone();
         Box::pin(async move {
-            crate::agent_dispatch::validate_call(&fn_id)?;
+            crate::agent_dispatch::validate_guest_call(&iii, &fn_id, &payload, timeout_ms).await?;
             iii.call(CallRequest {
                 function_id: fn_id,
                 payload,
