@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 use tokio::task::JoinHandle;
 
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
-use crate::builtin::{Builtin, Found, declared_files, detect, merge};
+use crate::builtin::{Builtin, Found, declared_files, detect, merge, missing_adapter};
 use crate::cache::{AgentCache, ProbeStatus, SCOPE};
 use crate::config::{AgentEntry, Issue, RawConfig, Settings, parse};
 use crate::describe;
@@ -39,6 +39,8 @@ pub struct AgentRow {
     /// `acp-<agent>`.
     pub harness: String,
     pub name: String,
+    /// The command the agent starts with; for a built-in, with its arguments.
+    pub command: String,
     /// `ready`, `sign_in`, `install`, `soon` or `disabled`.
     pub state: String,
     pub detail: Option<String>,
@@ -89,7 +91,8 @@ struct Inner {
     /// Only for enabled entries, and always for the entry's fingerprint.
     caches: HashMap<String, AgentCache>,
     shell: ShellRead,
-    /// The file of each row the latest detection that returned found, by key.
+    /// The file of each row the latest detection that returned found, by
+    /// key: the one a recheck watches (`claude` for Claude Code through `npx`).
     found_files: HashMap<String, FileStamp>,
     /// For a built-in whose last probe failed: its file as the detection
     /// before that probe saw it. A recheck probes it again only once its
@@ -273,7 +276,13 @@ impl Manager {
                 .agents
                 .values()
                 .filter(|e| !e.disabled)
-                .filter(|e| enabled(old, &e.key).is_none_or(|o| o.fingerprint() != e.fingerprint()))
+                // A built-in and an entry of the person's can run the same
+                // launch (the bare `claude-agent-acp`): neither keeps the other's state.
+                .filter(|e| {
+                    enabled(old, &e.key).is_none_or(|o| {
+                        o.fingerprint() != e.fingerprint() || o.builtin != e.builtin
+                    })
+                })
                 .cloned()
                 .collect();
             for key in gone
@@ -491,13 +500,23 @@ impl Manager {
             (file, inner.outcomes.get(key).copied())
         };
         let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(&entry));
-        let cache = probe(
-            &entry,
-            engine_url.as_deref(),
-            agent_path.as_deref(),
-            &self.options.probe,
-        )
-        .await;
+        let cache = match missing_adapter(self.options.builtins, &entry) {
+            // Nothing to start: failed, so a recheck waits for its file to change.
+            Some(missing) => AgentCache {
+                status: ProbeStatus::Failed,
+                detail: Some(missing.to_string()),
+                ..AgentCache::new(&entry.fingerprint())
+            },
+            None => {
+                probe(
+                    &entry,
+                    engine_url.as_deref(),
+                    agent_path.as_deref(),
+                    &self.options.probe,
+                )
+                .await
+            }
+        };
         let _write = self.writes.lock().await;
         {
             let mut inner = self.lock();
@@ -802,6 +821,7 @@ fn row(entry: &AgentEntry, cache: Option<&AgentCache>, live_sessions: usize) -> 
         agent: entry.key.clone(),
         harness: entry.harness_id(),
         name: entry.name.clone(),
+        command: crate::builtin::command_line(entry),
         state,
         detail,
         agent_name: info.map(|i| i.title.clone().unwrap_or_else(|| i.name.clone())),

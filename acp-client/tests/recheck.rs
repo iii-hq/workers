@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use acp_client::agent_path::PathSources;
-use acp_client::builtin::Builtin;
+use acp_client::builtin::{Builtin, Fallback};
 use acp_client::cache::ProbeStatus;
 use acp_client::config::RawConfig;
 use acp_client::manager::{Manager, ManagerOptions};
@@ -27,6 +27,7 @@ const TABLE: &[Builtin] = &[Builtin {
     name: "Found CLI",
     command: "fake-cli",
     args: &[],
+    fallback: None,
 }];
 
 const DESCRIBE: &str = "acp-found::harness::describe";
@@ -265,6 +266,139 @@ async fn a_failed_builtin_is_probed_again_only_when_its_file_changed() {
     assert_eq!(
         status(&lab.manager, "found").await,
         Some(ProbeStatus::Ready)
+    );
+}
+
+/// The test row, with a fallback that runs `npx` when `fake-needs` is found.
+const WITH_FALLBACK: &[Builtin] = &[Builtin {
+    fallback: Some(Fallback {
+        needs: "fake-needs",
+        package: "@fake/agent-acp@1.0.0",
+        earlier: &[],
+        env: "FAKE_AGENT_EXECUTABLE",
+        missing: "Install fake-cli.",
+    }),
+    ..TABLE[0]
+}];
+
+/// A manager on the fallback table, `npx` the fake agent and `fake-needs`
+/// a file never run, both in the worker PATH's folder, with `{"agents": {}}` applied.
+async fn through_npx(agent: &Scripted, run: RunTimings) -> Lab {
+    let lab = Lab::unconfigured(None, |dir| ManagerOptions {
+        builtins: WITH_FALLBACK,
+        ..options(dir, run)
+    });
+    agent.wrapper(lab.dir.path(), "npx");
+    agent.wrapper(lab.dir.path(), "fake-needs");
+    let raw = RawConfig::from_value(&json!({"agents": {}}));
+    lab.manager.apply_config(raw).await;
+    lab
+}
+
+fn append(file: &Path, line: &str) {
+    let text = std::fs::read_to_string(file).unwrap();
+    std::fs::write(file, format!("{text}{line}\n")).unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_builtin_through_npx_is_probed_again_only_when_needs_changed() {
+    let agent = Scripted::new(initialize_fails());
+    let lab = through_npx(&agent, fast_run()).await;
+    lab.probed().await;
+    let entry = lab.manager.entry("found").await.unwrap();
+    assert_eq!(Path::new(&entry.command), lab.dir.path().join("npx"));
+    let failed = Some(ProbeStatus::Failed);
+    assert_eq!(status(&lab.manager, "found").await, failed);
+
+    agent.rewrite(json!({}));
+    let before = initializes(&agent);
+    assert!(lab.manager.recheck().await);
+    // An update of `npx` is not the agent's.
+    append(&lab.dir.path().join("npx"), "# updated");
+    assert!(lab.manager.recheck().await);
+    assert_eq!(initializes(&agent), before);
+    assert_eq!(status(&lab.manager, "found").await, failed);
+
+    append(&lab.dir.path().join("fake-needs"), "# updated");
+    assert!(lab.manager.recheck().await);
+    assert_eq!(
+        status(&lab.manager, "found").await,
+        Some(ProbeStatus::Ready)
+    );
+}
+
+#[tokio::test]
+async fn a_builtin_through_npx_follows_the_agent_path() {
+    let agent = Scripted::new(says_ok());
+    let lab = through_npx(&agent, fast_run()).await;
+    lab.probed().await;
+
+    // The row's own command installed later: the entry runs it instead.
+    agent.wrapper(lab.dir.path(), "fake-cli");
+    assert!(lab.manager.recheck().await);
+    let entry = lab.manager.entry("found").await.unwrap();
+    assert_eq!(Path::new(&entry.command), lab.wrapper());
+    assert!(entry.args.is_empty());
+
+    std::fs::remove_file(lab.wrapper()).unwrap();
+    assert!(lab.manager.recheck().await);
+    let entry = lab.manager.entry("found").await.unwrap();
+    assert_eq!(entry.args, npx_args(&lab));
+
+    std::fs::remove_file(lab.dir.path().join("fake-needs")).unwrap();
+    assert!(lab.manager.recheck().await);
+    assert!(lab.found_ids().is_empty(), "{:?}", lab.found_ids());
+}
+
+/// The arguments the fallback form runs `npx` with in `lab`.
+fn npx_args(lab: &Lab) -> Vec<String> {
+    let prefix = lab.dir.path().parent().unwrap().to_str().unwrap();
+    let prefix = format!("--prefix={prefix}");
+    vec![prefix, "-y".into(), "@fake/agent-acp@1.0.0".into()]
+}
+
+#[tokio::test]
+async fn a_live_builtin_stays_on_its_command_while_only_npx_is_found() {
+    let agent = Scripted::new(json!({"prompts": [{"then": "stall"}]}));
+    let lab = through_npx(&agent, idle(200)).await;
+    agent.wrapper(lab.dir.path(), "fake-cli");
+    assert!(lab.manager.recheck().await);
+    let adapter = lab.manager.entry("found").await.unwrap();
+    assert_eq!(Path::new(&adapter.command), lab.wrapper());
+    let payload = turn_payload("found", lab.folder.path(), "s1", "t1");
+    lab.host
+        .invoke("acp-found::harness::turn", payload)
+        .await
+        .unwrap();
+    eventually("the turn prompts", || async {
+        methods(&agent).iter().any(|m| m == "session/prompt")
+    })
+    .await;
+
+    // The command gone for a moment, as mid reinstall: the live entry stays.
+    std::fs::remove_file(lab.wrapper()).unwrap();
+    assert!(lab.manager.recheck().await);
+    assert_eq!(lab.manager.entry("found").await.unwrap(), adapter);
+
+    let cancel = json!({"session_id": "s1", "turn_id": "t1"});
+    let cancelled = lab.host.invoke("acp-found::harness::cancel", cancel);
+    cancelled.await.unwrap();
+    eventually("the idle stop", || async { lab.live_sessions().await == 0 }).await;
+    // With no live process, the entry moves to `npx`.
+    assert!(lab.manager.recheck().await);
+    let npx = lab.manager.entry("found").await.unwrap();
+    assert_eq!(Path::new(&npx.command), lab.dir.path().join("npx"));
+    assert_eq!(npx.args, npx_args(&lab));
+
+    // The person changed no setting: the transcript says the command changed.
+    agent.rewrite(says_ok());
+    run_turn(&lab.host, "found", lab.folder.path(), "s1", "t2").await;
+    let entries = lab.host.transcript("s1");
+    let notice = entries.iter().find(|e| e["id"] == "e_t2_no_resume");
+    let message = notice.expect("the no_resume notice")["custom"]["data"]["message"].clone();
+    assert_eq!(
+        message,
+        "Found CLI now starts with another command, so this conversation starts a new agent session that does not remember the earlier messages."
     );
 }
 

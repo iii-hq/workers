@@ -6,12 +6,12 @@
 
 mod support;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use acp_client::agent_path::{END_MARKER, PathSources, START_MARKER};
-use acp_client::builtin::Builtin;
+use acp_client::builtin::{BUILTINS, Builtin, CLAUDE_ACP, CLAUDE_ACP_MISSING};
 use acp_client::config::RawConfig;
 use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::process::BASE_ENV;
@@ -25,6 +25,7 @@ const TABLE: &[Builtin] = &[Builtin {
     name: "Found CLI",
     command: "fake-cli",
     args: &[],
+    fallback: None,
 }];
 
 const DESCRIBE: &str = "acp-found::harness::describe";
@@ -384,6 +385,185 @@ async fn detection_writes_no_configuration() {
         .filter(|id| id.starts_with("configuration::"))
         .collect();
     assert!(written.is_empty(), "{written:?}");
+}
+
+/// The real table's Claude Code row alone.
+fn claude_row() -> &'static [Builtin] {
+    let at = BUILTINS.iter().position(|r| r.key == "claude").unwrap();
+    &BUILTINS[at..=at]
+}
+
+fn executable(file: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(file, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[tokio::test]
+async fn claude_and_npx_give_claude_code_through_npx() {
+    let agent = Scripted::new(says_ok());
+    let (npx_dir, claude_dir, inner) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    // A fake `npx` that writes down its arguments and runs the fake agent.
+    let wrapper = agent.wrapper(inner.path(), "agent");
+    let args_file = inner.path().join("npx-args");
+    let npx = npx_dir.path().join("npx");
+    let body = format!(
+        "printf '%s\\n' \"$@\" > '{}'\nexec '{}' \"$@\"",
+        args_file.display(),
+        wrapper.display()
+    );
+    executable(&npx, &body);
+    // A fake `claude`, never run.
+    executable(&claude_dir.path().join("claude"), "exit 1");
+
+    let worker = path_of(&[claude_dir.path(), npx_dir.path()]);
+    let options = ManagerOptions {
+        builtins: claude_row(),
+        ..options(worker)
+    };
+    let lab = Lab::new(options, json!({"agents": {}})).await;
+    eventually("Claude Code's probe ended", || async {
+        lab.manager.cache("claude").await.is_some()
+    })
+    .await;
+
+    let row = lab.row("claude").await;
+    assert_eq!(row["state"], "ready", "{row}");
+    assert_eq!(row["harness"], "acp-claude");
+    assert_eq!(row["builtin"], true);
+    let entry = lab.manager.entry("claude").await.unwrap();
+    assert_eq!(Path::new(&entry.command), npx);
+    // npm takes the folder above `npx`'s as the project, never the working folder.
+    let prefix = format!("--prefix={}", npx_dir.path().parent().unwrap().display());
+    assert_eq!(entry.args, [prefix.as_str(), "-y", CLAUDE_ACP]);
+    let args = std::fs::read_to_string(&args_file).unwrap();
+    assert_eq!(
+        args,
+        format!("{prefix}\n-y\n@agentclientprotocol/claude-agent-acp@0.114.0\n")
+    );
+    let command = format!("{} {prefix} -y {CLAUDE_ACP}", npx.display());
+    assert_eq!(row["command"], command);
+    // `npx`'s folder comes first, so the `node` beside it is found.
+    let env = agent.envs()[0].clone();
+    assert_eq!(env["PATH"], path_of(&[npx_dir.path(), claude_dir.path()]));
+}
+
+/// Claude Code's row with only a fake `claude` on the agent PATH, which
+/// leaves a mark when run, once its first probe ended; neither the adapter
+/// nor `npx` is installed. The fake agent is installed by no one yet.
+async fn claude_alone() -> (Lab, Scripted, TempDir, PathBuf) {
+    let agent = Scripted::new(says_ok());
+    let dir = tempfile::tempdir().unwrap();
+    let mark = dir.path().join("ran");
+    let body = format!("touch '{}'", mark.display());
+    executable(&dir.path().join("claude"), &body);
+    let options = ManagerOptions {
+        builtins: claude_row(),
+        ..options(path_of(&[dir.path()]))
+    };
+    let lab = Lab::new(options, json!({"agents": {}})).await;
+    eventually("Claude Code's probe ended", || async {
+        lab.manager.cache("claude").await.is_some()
+    })
+    .await;
+    (lab, agent, dir, mark)
+}
+
+fn claude_ids(lab: &Lab) -> Vec<String> {
+    let ids = lab.host.registered_ids().into_iter();
+    ids.filter(|id| id.starts_with("acp-claude::")).collect()
+}
+
+#[tokio::test]
+async fn claude_without_its_adapter_or_npx_says_how_to_install_the_adapter_and_starts_nothing() {
+    let (lab, agent, dir, mark) = claude_alone().await;
+
+    let row = lab.row("claude").await;
+    assert_eq!(row["state"], "soon", "{row}");
+    assert_eq!(row["detail"], CLAUDE_ACP_MISSING, "{row}");
+    assert_eq!(row["builtin"], true);
+    assert_eq!(row["command"], "claude-agent-acp");
+    let describe = "acp-claude::harness::describe";
+    let described = lab.host.invoke(describe, json!({})).await.unwrap();
+    assert_eq!(described["state"], "soon");
+    assert_eq!(described["detail"], CLAUDE_ACP_MISSING);
+
+    // A turn sent to it ends with the same detail.
+    let payload = json!({
+        "session_id": "s1",
+        "turn_id": "t1",
+        "harness": "acp-claude",
+        "message": {"role": "user", "content": [{"type": "text", "text": "hi"}], "timestamp": 0},
+        "user_entry_id": "e_t1_user",
+        "cwd": lab.folder.path(),
+    });
+    let turn = lab.host.invoke("acp-claude::harness::turn", payload);
+    turn.await.unwrap();
+    let completed = lab.completed("s1", "t1").await;
+    assert_eq!(completed["status"], "failed");
+    assert_eq!(completed["reason"], CLAUDE_ACP_MISSING);
+
+    // Rechecks start nothing either.
+    for _ in 0..3 {
+        assert!(lab.manager.recheck().await);
+    }
+    assert_eq!(lab.row("claude").await["detail"], CLAUDE_ACP_MISSING);
+    assert!(!mark.exists(), "claude was run");
+    assert!(agent.log().is_empty());
+    let files: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+
+    // `claude` removed: the built-in goes away.
+    std::fs::remove_file(dir.path().join("claude")).unwrap();
+    assert!(lab.manager.recheck().await);
+    assert!(claude_ids(&lab).is_empty(), "{:?}", claude_ids(&lab));
+}
+
+#[tokio::test]
+async fn the_adapter_installed_later_makes_claude_code_ready_at_the_next_recheck() {
+    let (lab, agent, dir, mark) = claude_alone().await;
+    let adapter = agent.wrapper(dir.path(), "claude-agent-acp");
+    assert!(lab.manager.recheck().await);
+    eventually("Claude Code is ready", || async {
+        lab.row("claude").await["state"] == "ready"
+    })
+    .await;
+    let entry = lab.manager.entry("claude").await.unwrap();
+    assert_eq!(Path::new(&entry.command), adapter);
+    assert!(methods(&agent).contains(&"initialize".to_string()));
+    assert!(!mark.exists(), "claude was run");
+}
+
+/// Claude Code without its adapter runs the bare `claude-agent-acp`, as an
+/// entry of the person's may: swapping one for the other is a new agent.
+#[tokio::test]
+async fn an_own_bare_adapter_entry_and_claude_code_without_it_keep_no_state_of_the_other() {
+    let dir = tempfile::tempdir().unwrap();
+    executable(&dir.path().join("claude"), "exit 1");
+    let options = ManagerOptions {
+        builtins: claude_row(),
+        ..options(path_of(&[dir.path()]))
+    };
+    let own = json!({"agents": {"claude": {"command": "claude-agent-acp", "args": []}}});
+    let lab = Lab::new(options, own).await;
+    eventually("the own entry's probe ended", || async {
+        lab.manager.cache("claude").await.is_some()
+    })
+    .await;
+    let row = lab.row("claude").await;
+    assert_eq!(row["builtin"], false, "{row}");
+    assert_ne!(row["detail"], CLAUDE_ACP_MISSING, "{row}");
+
+    lab.apply(json!({"agents": {}})).await;
+    eventually("the built-in says what is missing", || async {
+        let row = lab.row("claude").await;
+        row["builtin"] == true && row["detail"] == CLAUDE_ACP_MISSING
+    })
+    .await;
 }
 
 #[test]

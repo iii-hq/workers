@@ -318,12 +318,13 @@ async fn list_rows_carry_state_detail_agent_name_and_version() {
     .await;
     let list = manager.list().await;
     let rows = serde_json::to_value(&list.agents).unwrap();
+    let command = agent.entry()["command"].clone();
     assert_eq!(
         rows,
         json!([
-            {"agent": "fake", "harness": "acp-fake", "name": "Fake", "state": "ready", "detail": null,
+            {"agent": "fake", "harness": "acp-fake", "name": "Fake", "command": command, "state": "ready", "detail": null,
              "agent_name": "Fake Agent", "agent_version": "0.0.1", "live_sessions": 0, "builtin": false},
-            {"agent": "off", "harness": "acp-off", "name": "Off", "state": "disabled", "detail": null,
+            {"agent": "off", "harness": "acp-off", "name": "Off", "command": command, "state": "disabled", "detail": null,
              "agent_name": null, "agent_version": null, "live_sessions": 0, "builtin": false},
         ])
     );

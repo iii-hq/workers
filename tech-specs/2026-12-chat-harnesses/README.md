@@ -352,11 +352,25 @@ each agent CLI of the worker's table of known ones that is found on the agent
 PATH is a harness `acp-<key>` too, started once to probe it and run by the absolute
 path it was found at. The person's entry wins: one with the same key replaces
 the built-in, and one that runs the same command under another key hides it.
-Nothing is downloaded, and detection never writes the configuration entry.
+Nothing is downloaded, with one exception. Claude Code speaks ACP through its
+adapter, `claude-agent-acp`. With `claude` and `npx` on the agent PATH and no
+adapter, the worker runs
+`npx --prefix=<prefix> -y @agentclientprotocol/claude-agent-acp@0.114.0`
+(a pinned version; `<prefix>` is the folder above `npx`'s, so npm reads no
+project config from the working folder). At its first start npm downloads the
+adapter and its own Claude CLI, with no question asked; the person's `claude`
+only shows that Claude Code is installed. Installing the adapter, turning the
+`claude` built-in off or `auto_detect: false` avoids it. For this form the
+command that counts is `claude-agent-acp`, not `npx`: an entry that runs the
+adapter (by that name or its earlier ones, by its package in `args`, or with
+`CLAUDE_CODE_EXECUTABLE` in `env`) hides the built-in, and another `npx`
+entry does not.
+Detection never writes the configuration entry.
 Every 5 minutes the worker applies its entry again, so the built-ins follow
 the agent PATH (a CLI installed or removed since), and probes again each agent
 that is not ready and has no running process or turn, except a built-in that
-failed its probe and whose file has not changed.
+failed its probe and whose file has not changed (for Claude Code through
+`npx`, the file of `claude`).
 
 ### 6. Sending to another harness
 

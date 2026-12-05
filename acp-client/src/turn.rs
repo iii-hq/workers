@@ -210,6 +210,10 @@ impl Turn {
         slot: &mut Option<Live>,
         events: &mut UnboundedReceiver<TurnEvent>,
     ) -> Result<StopReason, Failure> {
+        let builtins = self.manager.options.builtins;
+        if let Some(missing) = crate::builtin::missing_adapter(builtins, &self.entry) {
+            return Err(Failure::Other(missing.to_string()));
+        }
         let cwd = self.folder()?;
         let left = lock(&conv.live).take();
         let kept = match left {
@@ -388,8 +392,14 @@ impl Turn {
             // Never offered to an agent started another way.
             Some(_) if self.row.fingerprint != fingerprint => {
                 let name = &self.entry.name;
+                // A built-in's command changes only when what is installed does.
+                let why = if self.entry.builtin {
+                    format!("{name} now starts with another command")
+                } else {
+                    format!("{name}'s settings changed")
+                };
                 self.no_resume(format!(
-                    "{name}'s settings changed, so this conversation starts a new agent session that does not remember the earlier messages."
+                    "{why}, so this conversation starts a new agent session that does not remember the earlier messages."
                 ))
                 .await;
                 None
