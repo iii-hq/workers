@@ -44,12 +44,11 @@ function effortSupported(
  * priority list that this machine has is chosen with its effort. With none
  * of them available the chat keeps its usual default model.
  *
- * The prompt waits in the composer instead of going when sending it now
- * could put it in the wrong place: its agent profile is not served (or
- * could not be read), so it would run under another agent, or the folder
- * lookup did not finish (`workingDir` undefined; `null` is a lookup that
- * found none), so it would start before the chat's own lookup sets one.
- * Returns the chat's id.
+ * A prompt whose agent profile is not served (or could not be read) still
+ * goes, under the chat's default profile. It waits in the composer only
+ * while the folder lookup has not finished (`workingDir` undefined; `null`
+ * is a lookup that found none), so it does not start before the chat's own
+ * lookup sets one. Returns the chat's id.
  */
 export function openExamplePrompt(
   api: PromptChatApi,
