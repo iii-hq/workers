@@ -1764,7 +1764,7 @@ dependencies = [
 
 [[package]]
 name = "provider-command-code"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "clap",
  "futures",
