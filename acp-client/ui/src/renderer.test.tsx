@@ -1,0 +1,335 @@
+/**
+ * The Chat cards, rendered through `react-dom/server` against a stubbed
+ * `@iii-dev/console-ui` (the real package's JS entry throws: it is
+ * compile-time only, served at runtime by the console's import map). Each
+ * stub renders the props the cards hand it, so a test sees what reached
+ * the shared parts.
+ */
+
+import type { FunctionCallMessage } from '@iii-dev/console-ui'
+import { formatDuration } from '@iii-dev/console-ui/format'
+import type { ReactNode } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  ANTIGRAVITY_OK,
+  ANTIGRAVITY_TEXT,
+  CLAUDE_FAILED,
+  CLAUDE_OK,
+  CLAUDE_REFUSED,
+  call,
+  errOutput,
+  IMAGE_TEXT,
+  ODD_CALLS,
+  OPENCODE_CODE,
+  OPENCODE_EDIT,
+  OPENCODE_SHELL,
+  okOutput,
+  PLAN,
+} from './fixtures'
+import { MAX_FIELD_CHARS } from './parse'
+import { createAgentCallRenderer } from './renderer'
+
+interface MetaItem {
+  label: ReactNode
+  value: ReactNode
+  tone?: string
+}
+
+vi.mock('@iii-dev/console-ui', () => ({
+  Badge: ({ children, variant }: { children?: ReactNode; variant?: string }) => (
+    <span data-stub="badge" data-variant={variant}>
+      {children}
+    </span>
+  ),
+  EmptyState: ({ title, description }: { title: string; description: string }) => (
+    <div data-stub="empty-state">
+      {title}
+      {description}
+    </div>
+  ),
+  Eyebrow: ({ children }: { children?: ReactNode }) => <span data-stub="eyebrow">{children}</span>,
+  FileDiff: ({
+    oldFile,
+    newFile,
+  }: {
+    oldFile: { name: string; contents: string }
+    newFile: { name: string; contents: string }
+  }) => (
+    <div data-stub="file-diff" data-name={oldFile.name}>
+      <pre data-side="old">{oldFile.contents}</pre>
+      <pre data-side="new">{newFile.contents}</pre>
+    </div>
+  ),
+  JsonHighlight: ({ code }: { code: string }) => <pre data-stub="json-highlight">{code}</pre>,
+  MetaRow: ({ items, children }: { items?: MetaItem[]; children?: ReactNode }) => (
+    <div data-stub="meta-row">
+      {(items ?? []).map((item, i) => (
+        <span key={i} data-stub="meta-item" data-tone={item.tone}>
+          <b>{item.label}</b> <i>{item.value}</i>
+        </span>
+      ))}
+      {children}
+    </div>
+  ),
+  TerminalCommandLine: ({ command, copy }: { command: string; copy?: boolean }) => (
+    <div data-stub="command-line" data-copy={copy ? 'true' : undefined}>
+      {command}
+    </div>
+  ),
+  TerminalStream: ({ label, text, tone, ansi }: { label: string; text: string; tone?: string; ansi?: boolean }) => (
+    <pre data-stub="terminal-stream" data-label={label} data-tone={tone} data-ansi={ansi ? 'true' : undefined}>
+      {text}
+    </pre>
+  ),
+  uiClasses: { pulse: 'iii-ui-pulse' },
+}))
+
+const renderer = createAgentCallRenderer()
+
+/** The settled card's markup, entities decoded so commands read as typed. */
+function html(message: FunctionCallMessage): string {
+  const node = message.running ? renderer.tryRenderRunning?.(message) : renderer.tryRender(message)
+  if (node == null) throw new Error(`no card for ${message.functionId}`)
+  return renderToStaticMarkup(<>{node}</>)
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#x27;', "'")
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&amp;', '&')
+}
+
+/** The text of the stream with this label, or undefined. */
+function stream(markup: string, label: string): string | undefined {
+  const match = new RegExp(`<pre data-stub="terminal-stream" data-label="${label}"[^>]*>([\\s\\S]*?)</pre>`).exec(
+    markup,
+  )
+  return match?.[1]
+}
+
+describe('renderer', () => {
+  it('does_not_claim_another_workers_call', () => {
+    for (const id of ['shell::exec', 'agent::call']) {
+      const message = { ...CLAUDE_OK, functionId: id }
+      expect(renderer.tryRender(message)).toBeNull()
+      expect(renderer.tryRenderRunning?.({ ...message, running: true })).toBeNull()
+    }
+  })
+
+  it('falls_through_on_data_it_cannot_read', () => {
+    for (const input of [null, 'x', []]) {
+      expect(renderer.tryRender({ ...CLAUDE_OK, input })).toBeNull()
+      expect(renderer.tryRenderRunning?.({ ...CLAUDE_OK, input, running: true })).toBeNull()
+    }
+    for (const output of [undefined, { ok: true }, { error: 'x' }]) {
+      expect(renderer.tryRender({ ...CLAUDE_OK, output })).toBeNull()
+    }
+    expect(renderer.tryRender({ ...CLAUDE_OK, pendingApproval: true })).toBeNull()
+    expect(renderer.tryRenderRunning?.({ ...CLAUDE_OK, pendingApproval: true, running: true })).toBeNull()
+  })
+
+  it('never_throws_on_odd_data', () => {
+    for (const message of ODD_CALLS) {
+      for (const m of [message, { ...message, running: true }]) {
+        const node = m.running ? renderer.tryRenderRunning?.(m) : renderer.tryRender(m)
+        expect(() => renderToStaticMarkup(<>{node}</>)).not.toThrow()
+      }
+    }
+  })
+
+  it('an_execute_call_shows_the_command_the_output_and_the_exit_code', () => {
+    const markup = html(CLAUDE_FAILED)
+    expect(markup).toContain('for i in $(seq 1 60); do iii call compose::operation operation_id=x; sleep 3; done')
+    expect(markup).toContain('Poll the add operation until it finishes')
+    expect(markup).toContain('<span data-stub="badge" data-variant="alert">exit 1</span>')
+    const output = stream(markup, 'output')
+    expect(output).toBe('{\n  "completed": 3\n}')
+    expect(markup).not.toContain('```')
+    expect(markup).not.toContain('Exit code 1')
+    expect(markup).toMatch(/data-label="output" data-tone="err"/)
+    expect(markup).toContain('<b>sandbox</b> <i>off</i>')
+    expect(markup).not.toContain('data-tone="warn"')
+  })
+
+  it('a_successful_claude_call_claims_no_exit_code', () => {
+    const markup = html(CLAUDE_OK)
+    expect(markup).not.toContain('exit 0')
+    expect(markup).not.toContain('failed')
+    const own = html({ ...CLAUDE_OK, output: okOutput('```console\nExit code 2\n```') })
+    expect(stream(own, 'output')).toBe('Exit code 2')
+    expect(own).not.toContain('exit 2')
+  })
+
+  it('a_nonzero_exit_on_a_success_tints_the_output', () => {
+    const markup = html({
+      ...ANTIGRAVITY_OK,
+      output: okOutput(ANTIGRAVITY_TEXT.replace('code 0.', 'code 1.')),
+    })
+    expect(markup).toContain('<span data-stub="badge" data-variant="alert">exit 1</span>')
+    expect(markup).toMatch(/data-label="output" data-tone="err"/)
+  })
+
+  it('an_antigravity_call_shows_its_code_and_duration', () => {
+    const markup = html(ANTIGRAVITY_OK)
+    expect(markup).toContain('<span data-stub="badge" data-variant="accent">exit 0</span>')
+    expect(markup).toContain(`>${formatDuration(1000)}</span>`)
+    expect(markup).not.toContain('Command output:')
+    expect(stream(markup, 'output')).toBe('{\n  "workers": []\n}\n')
+    expect(markup).toContain('List connected iii workers')
+  })
+
+  it('a_long_command_is_shown_whole_too', () => {
+    const long = 'x'.repeat(200)
+    const withInput = (command: string) =>
+      call('agent::execute', { input: { command }, kind: 'execute', title: command }, okOutput('ok'))
+    expect(stream(html(withInput(long)), 'command')).toBe(long)
+    expect(stream(html(withInput('echo a\necho b')), 'command')).toBe('echo a\necho b')
+    expect(stream(html(withInput('ls')), 'command')).toBeUndefined()
+  })
+
+  it('ansi_codes_reach_the_stream_untouched', () => {
+    const markup = html({ ...CLAUDE_OK, output: okOutput('```console\n\u001b[1mbold\u001b[0m\n```') })
+    expect(markup).toMatch(/data-label="output"[^>]*data-ansi="true"/)
+    expect(stream(markup, 'output')).toBe('\u001b[1mbold\u001b[0m')
+  })
+
+  it('an_empty_output_says_so', () => {
+    for (const text of ['"(Bash completed with no output)"', '(no output)', '```console\n```']) {
+      const markup = html({ ...CLAUDE_OK, output: okOutput(text) })
+      expect(markup).toContain('No output')
+      expect(stream(markup, 'output')).toBeUndefined()
+    }
+  })
+
+  it('an_image_result_shows_a_note', () => {
+    const read = call(
+      'agent::read',
+      { input: { file_path: '/work/a.png' }, kind: 'read', title: 'Read a.png', locations: [{ path: '/work/a.png' }] },
+      okOutput(IMAGE_TEXT),
+    )
+    for (const message of [{ ...CLAUDE_OK, output: okOutput(IMAGE_TEXT) }, read]) {
+      const markup = html(message)
+      expect(markup).toContain('The result is an image')
+      expect(markup).not.toContain('iVBOR')
+    }
+  })
+
+  it('a_running_execute_call_shows_the_command_only', () => {
+    const markup = html({ ...CLAUDE_OK, running: true, output: undefined })
+    expect(markup).toContain('iii call engine::workers::list')
+    expect(markup).toContain('calling…')
+    expect(markup).toContain('iii-ui-pulse')
+    expect(markup).not.toContain('data-copy')
+    expect(markup).not.toContain('exit')
+    // tryRender of a running call draws the same running state.
+    const viaTryRender = renderer.tryRender({ ...CLAUDE_OK, running: true, output: undefined })
+    expect(renderToStaticMarkup(<>{viaTryRender}</>)).toContain('calling…')
+  })
+
+  it('a_huge_input_is_bounded', () => {
+    const huge = 'x'.repeat(MAX_FIELD_CHARS * 4)
+    const markup = html(
+      call('agent::execute', { input: { command: huge }, kind: 'execute', title: '' }, okOutput('ok')),
+    )
+    expect(markup.length).toBeLessThan(MAX_FIELD_CHARS * 3)
+    expect(markup).toContain('truncated')
+    expect(markup).not.toContain('data-copy')
+
+    const edit = html(
+      call(
+        'agent::edit',
+        { input: { content: 'y'.repeat(MAX_FIELD_CHARS + 1), path: '/work/big.txt' }, kind: 'edit', title: 'write' },
+        okOutput('ok'),
+      ),
+    )
+    expect(edit).not.toContain('data-stub="file-diff"')
+    expect(stream(edit, 'content')).toHaveLength(MAX_FIELD_CHARS)
+    expect(edit).toContain('truncated')
+  })
+
+  it('a_failed_call_with_no_code_says_failed', () => {
+    const markup = html(CLAUDE_REFUSED)
+    expect(markup).toContain('<span data-stub="badge" data-variant="alert">failed</span>')
+    expect(markup).toContain("The user doesn't want to proceed with this tool use.")
+  })
+
+  it('a_plan_is_a_checklist_with_its_count', () => {
+    const markup = html(PLAN)
+    expect(markup).toContain('1 of 4 done')
+    expect(markup.match(/<li/g)).toHaveLength(4)
+    for (const label of ['done', 'in progress', 'pending', 'unknown']) {
+      expect(markup).toContain(`aria-label="${label}"`)
+    }
+    expect(markup).toContain('Write the test')
+    expect(html({ ...PLAN, output: okOutput('The plan is empty.') })).toContain('The plan is empty')
+  })
+
+  it('an_unreadable_plan_keeps_the_generic_card', () => {
+    expect(renderer.tryRender({ ...PLAN, output: okOutput('Something else') })).toBeNull()
+  })
+
+  it('an_opencode_edit_shows_its_title_and_diff', () => {
+    const markup = html(OPENCODE_EDIT)
+    expect(markup).toContain('>write</div>')
+    expect(markup).toContain('<div data-stub="file-diff" data-name="/work/o/hello.txt">')
+    expect(markup).toContain('<pre data-side="old"></pre><pre data-side="new">oi\n</pre>')
+    expect(stream(markup, 'content')).toBeUndefined()
+    expect(stream(markup, 'result')).toBe('Created file successfully: hello.txt')
+  })
+
+  it('a_claude_edit_shows_a_diff_and_its_path_once', () => {
+    const markup = html(
+      call(
+        'agent::edit',
+        {
+          input: { file_path: '/work/a.ts', old_string: 'a', new_string: 'b', replace_all: false },
+          kind: 'edit',
+          locations: [{ path: '/work/a.ts' }],
+          title: 'Edit a.ts',
+        },
+        okOutput('Edited /work/a.ts'),
+      ),
+    )
+    expect(markup).toContain('<pre data-side="old">a</pre><pre data-side="new">b</pre>')
+    expect(markup).toContain('<b>path</b> <i>/work/a.ts</i>')
+    expect(markup).not.toContain('<b>file_path</b>')
+    expect(markup).toContain('<b>replace_all</b> <i>false</i>')
+  })
+
+  it('opencode_shell_code_gets_the_command_card', () => {
+    const markup = html(OPENCODE_SHELL)
+    expect(markup).toContain('<div data-stub="command-line" data-copy="true">cat hello.txt && ls -l hello.txt</div>')
+    expect(stream(markup, 'output')).toContain('hello.txt')
+  })
+
+  it('opencode_code_mode_shows_its_code', () => {
+    const markup = html(OPENCODE_CODE)
+    expect(stream(markup, 'code')).toBe('const r = await search({ query: "todo" });\nreturn r;')
+    expect(markup).not.toContain('exit')
+    expect(stream(markup, 'result')).toBe('{"items":[],"remaining":0,"next":null}')
+  })
+
+  it('locations_and_fields_are_bounded', () => {
+    const locations = Array.from({ length: 8 }, (_, i) => ({ path: `/work/f${i}` }))
+    const input: Record<string, unknown> = { _meta: 'hidden' }
+    for (let i = 0; i < 20; i++) input[`k${String(i).padStart(2, '0')}`] = i
+    const markup = html(call('agent::read', { input, kind: 'read', title: 'Read', locations }, okOutput('ok')))
+    expect(markup.match(/<b>path<\/b>/g)).toHaveLength(5)
+    expect(markup).toContain('<b>more</b> <i>+3</i>')
+    expect(markup.match(/<b>k\d\d<\/b>/g)).toHaveLength(12)
+    expect(markup).toContain('8 more fields in the raw request')
+    expect(markup).not.toContain('_meta')
+  })
+
+  it('a_tool_call_that_failed_says_failed_and_tints_the_result', () => {
+    const markup = html({ ...OPENCODE_CODE, output: errOutput('boom') })
+    expect(markup).toContain('<span data-stub="badge" data-variant="alert">failed</span>')
+    expect(markup).toMatch(/data-label="result" data-tone="err"/)
+  })
+
+  it('declares_a_function_id_label', () => {
+    const Label = renderer.FunctionIdLabel
+    expect(Label).toBeDefined()
+    if (Label) expect(renderToStaticMarkup(<Label functionId="agent::execute" />)).toContain('execute')
+  })
+})

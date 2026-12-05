@@ -308,9 +308,10 @@ jobs:
       # cards and the Context section; mcp-client: the page's rules
       # (presentation, access, schema form); iii-cloud: the page's model and
       # components, plus its biome lint; iii-directory: the composer's
-      # run-settings model and menu. Installed by the pre-build.
+      # run-settings model and menu; acp-client: the Chat cards' parsers and
+      # renderer. Installed by the pre-build.
       - name: UI tests
-        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory'
+        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory' || matrix.worker == 'acp-client'
         working-directory: ${{ matrix.worker }}/ui
         run: pnpm test
 
