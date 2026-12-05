@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
@@ -72,6 +73,12 @@ pub struct ManagerOptions {
     /// How often the timer of `start_rechecks` runs a recheck; `None` is
     /// [`RECHECK_EVERY`].
     pub recheck_every: Option<Duration>,
+    /// How long an apply waits for the built-ins' detection; `None` is 5 s.
+    pub detect_timeout: Option<Duration>,
+    /// Run at the start of each detection, on its blocking thread, so a test
+    /// can hold a detection the way a dead mount would.
+    #[cfg(feature = "test-fixtures")]
+    pub detect_hook: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// A found file as a detection saw it: canonical path, length and modified time.
@@ -136,6 +143,8 @@ pub struct Manager {
     rechecking: tokio::sync::Mutex<()>,
     /// The task of `start_rechecks`.
     rechecks: Mutex<Option<JoinHandle<()>>>,
+    /// Set first by `shutdown`: no apply, probe or timer runs after it.
+    closing: AtomicBool,
 }
 
 impl Manager {
@@ -157,6 +166,7 @@ impl Manager {
             probes: Mutex::new(HashMap::new()),
             rechecking: tokio::sync::Mutex::new(()),
             rechecks: Mutex::new(None),
+            closing: AtomicBool::new(false),
         })
     }
 
@@ -172,29 +182,41 @@ impl Manager {
         self.apply(&mut applying, raw, true).await;
     }
 
-    /// Applies the stored entry again, so built-ins follow the agent PATH.
-    /// Does nothing before an entry was read.
+    /// Applies the stored entry again, so built-ins follow the agent PATH,
+    /// and gives the keys whose probe it started. Does nothing before an
+    /// entry was read.
     ///
     /// Boxed: an apply can start a shell read, which re-applies, and the
     /// compiler cannot size a future that contains itself.
-    pub(crate) fn reapply(self: &Arc<Self>) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+    pub(crate) fn reapply(
+        self: &Arc<Self>,
+    ) -> Pin<Box<dyn Future<Output = Vec<String>> + Send + '_>> {
         Box::pin(async move {
             let mut applying = self.applying.lock().await;
             let Some(raw) = applying.stored.clone() else {
-                return;
+                return vec![];
             };
-            self.apply(&mut applying, raw, false).await;
+            self.apply(&mut applying, raw, false).await
         })
     }
 
-    /// `fresh`: `raw` was just read from the engine. A re-apply keeps
+    /// `from_engine`: `raw` was just read from the engine. A re-apply keeps
     /// `auto_allow` off when it is off now: a failed reload turned it off,
-    /// and the stored entry says nothing about that failure.
-    async fn apply(self: &Arc<Self>, applying: &mut Applying, raw: RawConfig, fresh: bool) {
+    /// and the stored entry says nothing about that failure. Gives the keys
+    /// whose probe it started.
+    async fn apply(
+        self: &Arc<Self>,
+        applying: &mut Applying,
+        raw: RawConfig,
+        from_engine: bool,
+    ) -> Vec<String> {
+        // Else a shell read or recheck that ends after `shutdown` registers
+        // the agents again and starts their probes.
+        if self.is_closing() {
+            return vec![];
+        }
         let mut new = parse(&raw);
-        let detection = self
-            .detect_builtins(applying, &raw, new.login_shell_path)
-            .await;
+        let detection = self.detect_builtins(applying, &raw, &new).await;
         let old = self.lock().settings.clone();
         let missed = detection.is_none();
         let (found, declared) = detection.unwrap_or_default();
@@ -215,13 +237,13 @@ impl Manager {
             &old,
             &keep,
         );
-        if fresh {
+        if from_engine {
             applying.stored = Some(raw);
         } else {
             new.auto_allow &= old.auto_allow;
         }
         // Else an entry that fails a check just never shows in the Chat.
-        if logs_issues(fresh, &new.issues, &old.issues) {
+        if logs_issues(from_engine, &new.issues, &old.issues) {
             for i in &new.issues {
                 tracing::warn!(path = %i.path, "{}", i.message);
             }
@@ -267,6 +289,7 @@ impl Manager {
             let manager = self.clone();
             tokio::spawn(async move { manager.read_shell(shell).await });
         }
+        let probed: Vec<String> = fresh.iter().map(|e| e.key.clone()).collect();
         for entry in fresh {
             self.load_cache(&entry).await;
             let manager = self.clone();
@@ -286,20 +309,22 @@ impl Manager {
         for (key, why) in gone {
             self.stop_agent(&key, why).await;
         }
+        probed
     }
 
-    /// The built-ins found on the agent PATH `login_shell_path` gives. `None`
-    /// when the detection timed out, failed, or could not start because the
-    /// last one has not returned: then no built-in is added and none removed
-    /// for being missing.
+    /// The built-ins found on the agent PATH `new.login_shell_path` gives.
+    /// `None` when the detection timed out, failed, or could not start
+    /// because the last one has not returned: then no built-in is added and
+    /// none removed for being missing.
     async fn detect_builtins(
         &self,
         applying: &mut Applying,
         raw: &RawConfig,
-        login_shell_path: bool,
+        new: &Settings,
     ) -> Option<Detection> {
         let table = self.options.builtins;
-        if table.is_empty() {
+        // With `auto_detect` off `merge` adds nothing: no folder is searched.
+        if table.is_empty() || !new.auto_detect {
             return Some(Detection::default());
         }
         let missed = |applying: &mut Applying, why: &str| {
@@ -317,15 +342,22 @@ impl Manager {
         {
             return missed(applying, "the last detection has not returned");
         }
-        let path = self.agent_path_with(login_shell_path);
+        let path = self.agent_path_with(new.login_shell_path);
         let raw = raw.clone();
+        #[cfg(feature = "test-fixtures")]
+        let hook = self.options.detect_hook.clone();
         let detection = applying
             .detection
             .insert(tokio::task::spawn_blocking(move || {
+                #[cfg(feature = "test-fixtures")]
+                if let Some(hook) = hook {
+                    hook();
+                }
                 let path = path.as_deref();
                 (detect(table, path), declared_files(&raw, path))
             }));
-        match tokio::time::timeout(DETECT_TIMEOUT, detection).await {
+        let timeout = self.options.detect_timeout.unwrap_or(DETECT_TIMEOUT);
+        match tokio::time::timeout(timeout, detection).await {
             Err(_) => missed(applying, "it timed out"),
             Ok(joined) => {
                 applying.detection = None;
@@ -433,10 +465,17 @@ impl Manager {
 
     /// The probe of `key`; the caller holds its probe lock.
     async fn probe_held(&self, key: &str) {
+        if self.is_closing() {
+            return;
+        }
         let Some(entry) = self.entry(key).await else {
             return;
         };
-        let file = self.lock().found_files.get(key).cloned();
+        let (file, before) = {
+            let inner = self.lock();
+            let file = inner.found_files.get(key).cloned();
+            (file, inner.caches.get(key).cloned())
+        };
         let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(&entry));
         let cache = probe(
             &entry,
@@ -451,6 +490,11 @@ impl Manager {
             // The entry changed while it ran: its own probe follows this one.
             let current = inner.settings.agents.get(key).filter(|e| !e.disabled);
             if current.is_none_or(|e| e.fingerprint() != cache.fingerprint) {
+                return;
+            }
+            // A turn wrote the cache while it ran (a turn takes no probe
+            // lock): what that turn saw is newer than this probe's start.
+            if inner.caches.get(key) != before.as_ref() {
                 return;
             }
             inner.caches.insert(key.to_string(), cache.clone());
@@ -470,9 +514,10 @@ impl Manager {
         let Ok(_one) = self.rechecking.try_lock() else {
             return false;
         };
-        self.reapply().await;
+        // The re-apply just started the probe of these: once is enough.
+        let probed = self.reapply().await;
         let keys: Vec<String> = self.lock().settings.agents.keys().cloned().collect();
-        for key in keys {
+        for key in keys.into_iter().filter(|k| !probed.contains(k)) {
             let lock = self.probe_lock(&key);
             // A probe already running for it tells what this one would.
             let Ok(_probing) = lock.try_lock() else {
@@ -508,10 +553,12 @@ impl Manager {
     }
 
     /// Runs a recheck every `recheck_every`, the first one interval from now,
-    /// until `shutdown`. A second call starts nothing.
+    /// until `shutdown`. A second call, or one after `shutdown`, starts nothing.
     pub fn start_rechecks(self: &Arc<Self>) {
         let mut task = self.rechecks.lock().unwrap_or_else(|e| e.into_inner());
-        if task.is_some() {
+        // Read under the lock `shutdown` takes the task with, after it set
+        // `closing`: a timer started before is aborted there, none after.
+        if task.is_some() || self.is_closing() {
             return;
         }
         let every = self.options.recheck_every.unwrap_or(RECHECK_EVERY);
@@ -689,9 +736,14 @@ impl Manager {
         self.snapshot(key).is_ok()
     }
 
+    fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::SeqCst)
+    }
+
     pub async fn shutdown(&self) {
-        // First: a recheck after the registry is cleared would register the
-        // built-ins again.
+        // First: an apply, probe or recheck after the registry is cleared
+        // would register the agents again and start their CLIs.
+        self.closing.store(true, Ordering::SeqCst);
         let task = self
             .rechecks
             .lock()

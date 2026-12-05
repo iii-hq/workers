@@ -6,7 +6,7 @@
 mod support;
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use acp_client::agent_path::{END_MARKER, PathSources, START_MARKER};
 use acp_client::config::RawConfig;
@@ -197,14 +197,26 @@ async fn a_read_that_timed_out_is_tried_once_more_with_the_longer_bound() {
 #[tokio::test]
 async fn a_shell_that_always_hangs_is_run_twice_only() {
     let f = Folders::new();
-    let shell = format!("{}\nsleep 30", f.count());
+    // Each run writes its pid, so the test can see the retry's group go.
+    let shell = format!(
+        "echo $$ >> '{}'\n{}\nsleep 30",
+        f.file("pids").display(),
+        f.count()
+    );
     let paths = PathSources {
         shell_timeout: Duration::from_millis(200),
         shell_retry_timeout: Duration::from_millis(300),
         ..f.sources(&shell)
     };
     let s = boot(json!({}), json!({}), paths, None).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    eventually("the retry ran", || async { f.runs() == 2 }).await;
+    let pids = std::fs::read_to_string(f.file("pids")).unwrap();
+    let retry: i32 = pids.lines().nth(1).unwrap().trim().parse().unwrap();
+    // SAFETY: signal 0 sends nothing; it only asks whether the group has a member.
+    let gone = || async { (unsafe { libc::kill(-retry, 0) }) == -1 };
+    eventually("the read stopped the retry's group", gone).await;
+    // A third run would start right after the retry was stopped.
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(f.runs(), 2);
     assert_eq!(s.manager.agent_path(), Some(f.fallback()));
 }
@@ -229,17 +241,23 @@ async fn the_shell_is_read_once_until_the_setting_goes_off_and_on() {
 #[tokio::test]
 async fn boot_does_not_wait_for_the_shell() {
     let f = Folders::new();
-    let shell = format!("sleep 1.5\n{}", prints("/s1"));
-    let started = Instant::now();
-    let s = boot(json!({}), json!({}), f.sources(&shell), None).await;
+    // The shell prints only once the test opens the gate. A boot that waited
+    // for it would see the read time out first, and `/s1` would never come.
+    let gate = f.file("gate");
+    let shell = format!(
+        "while [ ! -e '{}' ]; do sleep 0.02; done\n{}",
+        gate.display(),
+        prints("/s1")
+    );
+    let paths = PathSources {
+        shell_timeout: Duration::from_secs(30),
+        ..f.sources(&shell)
+    };
+    let s = boot(json!({}), json!({}), paths, None).await;
     let described = s.host.invoke("acp-fake::harness::describe", json!({}));
     described.await.unwrap();
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "{:?}",
-        started.elapsed()
-    );
     let path = s.manager.agent_path().unwrap();
     assert!(!path.split(':').any(|e| e == "/s1"), "{path}");
+    std::fs::write(&gate, "").unwrap();
     holds(&s, "/s1").await;
 }

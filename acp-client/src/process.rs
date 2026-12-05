@@ -173,11 +173,7 @@ pub(crate) async fn read_output(
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
     });
-    command.wrap(KillOnDrop);
-    #[cfg(unix)]
-    command.wrap(ProcessSession);
-    #[cfg(windows)]
-    command.wrap(JobObject);
+    as_agent(&mut command);
     let mut child = command
         .spawn()
         .map_err(|e| format!("could not start: {e}"))?;
@@ -229,6 +225,16 @@ pub(crate) async fn read_output(
         _ if exited || ended => Ok(String::from_utf8_lossy(&out).into_owned()),
         _ => Err(format!("timed out after {} s", timeout.as_secs_f64())),
     }
+}
+
+/// Killed when dropped, in its own session (unix) or job object (windows),
+/// so a stop reaches the whole group.
+fn as_agent(command: &mut CommandWrap) {
+    command.wrap(KillOnDrop);
+    #[cfg(unix)]
+    command.wrap(ProcessSession);
+    #[cfg(windows)]
+    command.wrap(JobObject);
 }
 
 pub struct SpawnSpec<'a> {
@@ -286,11 +292,7 @@ pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inboun
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
     });
-    command.wrap(KillOnDrop);
-    #[cfg(unix)]
-    command.wrap(ProcessSession);
-    #[cfg(windows)]
-    command.wrap(JobObject);
+    as_agent(&mut command);
     let name = spec.command;
     let mut child = command.spawn().map_err(|e| match e.kind() {
         // With `env_clear`, the program is looked up on the child's PATH.

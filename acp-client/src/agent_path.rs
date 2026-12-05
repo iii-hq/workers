@@ -432,12 +432,24 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_background_child_that_keeps_stdout_open_does_not_hold_the_read() {
+        let out = tempfile::tempdir().unwrap();
+        let pid_file = out.path().join("pid");
         let (_dir, shell) = fake_shell(&format!(
-            "sleep 30 & echo {START_MARKER}; echo /s1; echo {END_MARKER}; exit 0"
+            "echo $$ > '{}'; sleep 30 & echo {START_MARKER}; echo /s1; echo {END_MARKER}; exit 0",
+            pid_file.display()
         ));
         let started = std::time::Instant::now();
         let read = read_shell_path(&shell, Duration::from_secs(3)).await;
         assert_eq!(read, Ok("/s1".to_string()));
         assert!(started.elapsed() < Duration::from_millis(1500));
+        let pid: libc::pid_t = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            group_is_gone(pid).await,
+            "the background child outlived the shell"
+        );
     }
 }

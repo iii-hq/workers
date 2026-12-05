@@ -150,6 +150,8 @@ pub fn merge(
     let has_key = |key: &str| raw_agents.is_some_and(|a| a.contains_key(key));
     let commands: Vec<&str> = raw_commands(raw).collect();
     let mut added: Vec<&Path> = Vec::new();
+    // Found but skipped for an entry of the person's: never kept from `old`.
+    let mut skipped: Vec<&str> = Vec::new();
     for found in found {
         let Some(row) = table.iter().find(|r| r.key == found.key) else {
             continue;
@@ -166,6 +168,7 @@ pub fn merge(
             continue;
         };
         if has_key(row.key) || same_command || same_file {
+            skipped.push(row.key);
             continue;
         }
         added.extend(canonical);
@@ -185,7 +188,12 @@ pub fn merge(
         );
     }
     for (key, entry) in &old.agents {
-        if !entry.builtin || settings.agents.contains_key(key) || has_key(key) || !keep(entry) {
+        if !entry.builtin
+            || settings.agents.contains_key(key)
+            || has_key(key)
+            || skipped.contains(&key.as_str())
+            || !keep(entry)
+        {
             continue;
         }
         let file_name = Path::new(&entry.command).file_name();
@@ -359,11 +367,11 @@ mod tests {
             .split("\n## Built-in agents\n")
             .nth(1)
             .expect("a Built-in agents section");
-        let mut lines = section
+        let lines = section
             .lines()
             .skip_while(|l| *l != "| Key | Name | Command | Source |")
             .skip(2);
-        let rows: Vec<&str> = lines.by_ref().take_while(|l| l.starts_with('|')).collect();
+        let rows: Vec<&str> = lines.take_while(|l| l.starts_with('|')).collect();
         let want: Vec<String> = BUILTINS
             .iter()
             .map(|r| {
@@ -623,6 +631,36 @@ mod tests {
         // A declared entry is never kept from `old`.
         let declared = parse(&raw(json!({"agents": {"k2": {"command": "x"}}})));
         let s = merged(json!({}), &[], &[], &declared, true);
+        assert!(s.agents.is_empty());
+    }
+
+    #[test]
+    fn a_found_row_skipped_for_the_persons_entry_is_not_kept_from_old() {
+        // The found file's name differs from the row's command: only the
+        // canonical path or the declared file tell it is the same CLI.
+        let f = found("k", "/opt/bin/cli-a", "/real/other-name");
+        let old = merged(json!({}), std::slice::from_ref(&f), &[], &empty(), true);
+        assert_eq!(builtins(&old), vec!["k"]);
+
+        let mine = json!({"agents": {"mine": {"command": "/real/other-name"}}});
+        let s = merged(mine, std::slice::from_ref(&f), &[], &old, true);
+        assert_eq!(builtins(&s), Vec::<&str>::new());
+
+        let alias = json!({"agents": {"mine": {"command": "alias"}}});
+        let declared = [PathBuf::from("/real/other-name")];
+        let s = merged(alias, std::slice::from_ref(&f), &declared, &old, true);
+        assert_eq!(builtins(&s), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_found_path_that_is_not_utf8_is_skipped() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = PathBuf::from(OsStr::from_bytes(b"/opt/\xffbin/cli-a"));
+        let f = Found {
+            path,
+            ..found("k", "", "/real/cli-a")
+        };
+        let s = merged(json!({}), &[f], &[], &empty(), true);
         assert!(s.agents.is_empty());
     }
 }

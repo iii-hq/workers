@@ -187,6 +187,10 @@ async fn a_builtin_runs_the_found_file() {
     lab.turn("s1", "t1").await;
     assert_eq!(lab.completed("s1", "t1").await["status"], "completed");
     assert!(!marker.exists(), "the conversation folder's fake-cli ran");
+    // The command is the found path (pinned in the test above), and the
+    // process's PATH holds no relative entry that could resolve another one.
+    let path = agent.envs().last().unwrap()["PATH"].clone();
+    assert_eq!(path, json!(dir.path().to_str().unwrap()));
     assert_eq!(
         methods(&agent)
             .iter()

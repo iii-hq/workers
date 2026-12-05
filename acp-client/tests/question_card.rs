@@ -351,8 +351,11 @@ async fn a_shell_read_reapply_after_a_failed_reload_keeps_auto_allow_off() {
         tempfile::tempdir().unwrap(),
     );
     found.wrapper(shell_path.path(), "fake-cli");
+    // The shell prints its PATH only after the failed reload below.
+    let gate = shell_dir.path().join("gate");
     let body = format!(
-        "sleep 1\necho {START_MARKER}\necho '{}'\necho {END_MARKER}",
+        "while [ ! -e '{}' ]; do sleep 0.02; done\necho {START_MARKER}\necho '{}'\necho {END_MARKER}",
+        gate.display(),
         shell_path.path().display()
     );
     let options = ManagerOptions {
@@ -368,6 +371,9 @@ async fn a_shell_read_reapply_after_a_failed_reload_keeps_auto_allow_off() {
     let s = boot_with_options(asks(allow_reject()), json!({}), on, options).await;
     ask_open_echo(&s.host);
     reload(&s.manager, Err("timeout".into())).await;
+    let describe = "acp-found::harness::describe".to_string();
+    assert!(!s.host.registered_ids().contains(&describe));
+    std::fs::write(&gate, "").unwrap();
     eventually("the shell read re-applied the entry", || async {
         let ids = s.host.registered_ids();
         ids.contains(&"acp-found::harness::describe".to_string())

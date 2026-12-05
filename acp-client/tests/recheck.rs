@@ -8,6 +8,7 @@ mod support;
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use acp_client::agent_path::PathSources;
@@ -134,22 +135,23 @@ impl Lab {
         let row = list.agents.iter().find(|r| r.agent == "found");
         row.map_or(0, |r| r.live_sessions)
     }
-
-    async fn turn(&self, session: &str, turn: &str) {
-        run_turn(&self.host, "found", self.folder.path(), session, turn).await;
-    }
 }
 
-/// Starts a turn of `key` and waits for its `completed` report.
-async fn run_turn(host: &FakeHost, key: &str, cwd: &Path, session: &str, turn: &str) -> Value {
-    let payload = json!({
+/// The payload of a turn of `key` that says "hi" in `cwd`.
+fn turn_payload(key: &str, cwd: &Path, session: &str, turn: &str) -> Value {
+    json!({
         "session_id": session,
         "turn_id": turn,
         "harness": format!("acp-{key}"),
         "message": {"role": "user", "content": [{"type": "text", "text": "hi"}], "timestamp": 0},
         "user_entry_id": format!("e_{turn}_user"),
         "cwd": cwd,
-    });
+    })
+}
+
+/// Starts a turn of `key` and waits for its `completed` report.
+async fn run_turn(host: &FakeHost, key: &str, cwd: &Path, session: &str, turn: &str) -> Value {
+    let payload = turn_payload(key, cwd, session, turn);
     let function = format!("acp-{key}::harness::turn");
     host.invoke(&function, payload).await.unwrap();
     let find = || {
@@ -190,17 +192,27 @@ async fn a_cli_removed_goes_away_at_the_next_recheck() {
 
 #[tokio::test]
 async fn a_removed_cli_stays_while_it_has_a_live_process() {
-    let agent = Scripted::new(says_ok());
-    // Long enough for the recheck below to run while the process is up.
-    let lab = Lab::new(Some(&agent), idle(1000)).await;
+    let agent = Scripted::new(json!({"prompts": [{"then": "stall"}]}));
+    let lab = Lab::new(Some(&agent), idle(200)).await;
     lab.probed().await;
-    lab.turn("s1", "t1").await;
+    // A turn that never ends on its own keeps the process up, whatever the
+    // machine's speed.
+    let payload = turn_payload("found", lab.folder.path(), "s1", "t1");
+    let started = lab.host.invoke("acp-found::harness::turn", payload);
+    started.await.unwrap();
+    eventually("the turn prompts", || async {
+        methods(&agent).iter().any(|m| m == "session/prompt")
+    })
+    .await;
     std::fs::remove_file(lab.wrapper()).unwrap();
 
     assert!(lab.manager.recheck().await);
-    assert_eq!(lab.live_sessions().await, 1, "the idle stop came too soon");
+    assert_eq!(lab.live_sessions().await, 1);
     assert!(lab.host.registered_ids().contains(&DESCRIBE.to_string()));
 
+    let cancel = json!({"session_id": "s1", "turn_id": "t1"});
+    let cancelled = lab.host.invoke("acp-found::harness::cancel", cancel);
+    cancelled.await.unwrap();
     eventually("the idle stop", || async { lab.live_sessions().await == 0 }).await;
     assert!(lab.manager.recheck().await);
     assert!(lab.found_ids().is_empty(), "{:?}", lab.found_ids());
@@ -293,12 +305,14 @@ async fn a_recheck_does_not_probe_an_agent_with_a_live_process() {
     assert_eq!(s.manager.list().await.agents[0].live_sessions, 1);
 }
 
-/// Agent `a`'s `initialize` never answers; agent `b` says "ok". Both first
-/// probes have ended, `a`'s at the 2 s probe bound, `failed`.
-async fn one_hangs() -> (Arc<FakeHost>, Arc<Manager>, Scripted, Scripted) {
-    let (a, b) = (Scripted::new(initialize_hangs()), Scripted::new(says_ok()));
+/// Agent `a`'s first probe failed and its `initialize` now never answers,
+/// so a probe of it ends at the `initialize` bound; agent `b` says "ok".
+async fn one_hangs(initialize: Duration) -> (Arc<FakeHost>, Arc<Manager>, Scripted, Scripted) {
+    let (a, b) = (Scripted::new(initialize_fails()), Scripted::new(says_ok()));
     let host = FakeHost::new();
-    let manager = Manager::new(host.clone(), support::options(fast_run(), None));
+    let mut options = support::options(fast_run(), None);
+    options.probe.initialize = initialize;
+    let manager = Manager::new(host.clone(), options);
     let config = json!({"agents": {"a": a.entry(), "b": b.entry()}, "auto_allow": false});
     manager.apply_config(RawConfig::from_value(&config)).await;
     eventually("both first probes ended", || async {
@@ -306,6 +320,7 @@ async fn one_hangs() -> (Arc<FakeHost>, Arc<Manager>, Scripted, Scripted) {
             && status(&manager, "b").await == Some(ProbeStatus::Ready)
     })
     .await;
+    a.rewrite(initialize_hangs());
     (host, manager, a, b)
 }
 
@@ -325,7 +340,7 @@ async fn rechecking(manager: &Arc<Manager>, a: &Scripted) -> tokio::task::JoinHa
 
 #[tokio::test]
 async fn only_one_recheck_runs_at_a_time() {
-    let (_host, manager, a, _b) = one_hangs().await;
+    let (_host, manager, a, _b) = one_hangs(Duration::from_secs(2)).await;
     let first = rechecking(&manager, &a).await;
 
     let started = Instant::now();
@@ -340,23 +355,158 @@ async fn only_one_recheck_runs_at_a_time() {
 
 #[tokio::test]
 async fn a_turn_is_not_delayed_by_a_recheck() {
-    let (host, manager, a, _b) = one_hangs().await;
+    // Far longer than a turn takes: the turn below ends while `a` is probed.
+    let (host, manager, a, _b) = one_hangs(Duration::from_secs(30)).await;
     let recheck = rechecking(&manager, &a).await;
 
-    let started = Instant::now();
     let cwd = tempfile::tempdir().unwrap();
     let completed = run_turn(&host, "b", cwd.path(), "s1", "t1").await;
     assert_eq!(completed["status"], "completed");
     assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
-    assert!(
         !recheck.is_finished(),
         "the recheck ended before the turn did"
     );
+    // Its probe of `a` would last 30 s; the runtime's end kills it.
+    recheck.abort();
+}
+
+#[tokio::test]
+async fn a_turn_during_a_recheck_probe_keeps_what_it_found() {
+    let s = boot(initialize_fails(), json!({}), fast_run()).await;
+    assert_eq!(status(&s.manager, "fake").await, Some(ProbeStatus::Failed));
+    s.agent.rewrite(initialize_hangs());
+    let recheck = rechecking(&s.manager, &s.agent).await;
+
+    // The recheck's process hangs; the turn's process answers.
+    s.agent.rewrite(json!({}));
+    run_turn(&s.host, "fake", s.folder.path(), "s1", "t1").await;
+    assert_eq!(status(&s.manager, "fake").await, Some(ProbeStatus::Ready));
     assert!(recheck.await.unwrap());
+    assert_eq!(status(&s.manager, "fake").await, Some(ProbeStatus::Ready));
+}
+
+#[tokio::test]
+async fn a_recheck_probes_a_builtin_found_again_once() {
+    let signed_out = json!({"answers": {"session/new": {"error": {"code": -32000, "message": "Authentication required"}}}});
+    let agent = Scripted::new(signed_out);
+    let lab = Lab::new(Some(&agent), fast_run()).await;
+    lab.probed().await;
+    assert_eq!(
+        status(&lab.manager, "found").await,
+        Some(ProbeStatus::SignIn)
+    );
+    std::fs::remove_file(lab.wrapper()).unwrap();
+    assert!(lab.manager.recheck().await);
+    assert!(lab.found_ids().is_empty(), "{:?}", lab.found_ids());
+
+    // Installed again at the same path: its stored `sign_in` probe is loaded.
+    agent.wrapper(lab.dir.path(), "fake-cli");
+    let before = initializes(&agent);
+    assert!(lab.manager.recheck().await);
+    eventually("the found CLI was probed", || async {
+        initializes(&agent) > before
+    })
+    .await;
+    // A second probe would start at once after the first, which is short.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(initializes(&agent), before + 1);
+}
+
+#[tokio::test]
+async fn a_detection_that_does_not_return_keeps_every_builtin() {
+    let agent = Scripted::new(says_ok());
+    let held = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let hook = {
+        let (held, calls) = (held.clone(), calls.clone());
+        move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            // What a stat on a dead network mount does.
+            while held.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    };
+    let lab = Lab::unconfigured(Some(&agent), |dir| ManagerOptions {
+        detect_timeout: Some(Duration::from_millis(200)),
+        detect_hook: Some(Arc::new(hook)),
+        ..options(dir, fast_run())
+    });
+    let raw = RawConfig::from_value(&json!({"agents": {}}));
+    lab.manager.apply_config(raw).await;
+    lab.probed().await;
+
+    held.store(true, Ordering::SeqCst);
+    // Lets the detection go even when an assert fails: the runtime waits
+    // for its blocking threads when the test ends.
+    struct Release(Arc<AtomicBool>);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+    let _release = Release(held.clone());
+    let before = calls.load(Ordering::SeqCst);
+    assert!(lab.manager.recheck().await);
+    assert!(lab.host.registered_ids().contains(&DESCRIBE.to_string()));
+    eventually("the held detection started", || async {
+        calls.load(Ordering::SeqCst) == before + 1
+    })
+    .await;
+    // The held one has not returned: no second one starts.
+    assert!(lab.manager.recheck().await);
+    assert!(lab.host.registered_ids().contains(&DESCRIBE.to_string()));
+    assert_eq!(calls.load(Ordering::SeqCst), before + 1);
+
+    held.store(false, Ordering::SeqCst);
+    std::fs::remove_file(lab.wrapper()).unwrap();
+    eventually("a detection that returns removes the CLI", || async {
+        lab.manager.recheck().await;
+        lab.found_ids().is_empty()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_shell_read_that_ends_after_shutdown_registers_nothing() {
+    use acp_client::agent_path::{END_MARKER, START_MARKER};
+    let agent = Scripted::new(says_ok());
+    let (shell_dir, cli_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    agent.wrapper(cli_dir.path(), "fake-cli");
+    let gate = shell_dir.path().join("gate");
+    let body = format!(
+        "while [ ! -e '{}' ]; do sleep 0.02; done\necho {START_MARKER}\necho '{}'\necho {END_MARKER}",
+        gate.display(),
+        cli_dir.path().display()
+    );
+    let shell = support::fake_shell(shell_dir.path(), &body);
+    let lab = Lab::unconfigured(None, |dir| {
+        let mut options = options(dir, fast_run());
+        options.paths.shell = Some(shell);
+        options.paths.shell_timeout = Duration::from_secs(30);
+        options
+    });
+    let raw = RawConfig::from_value(&json!({"agents": {}}));
+    lab.manager.apply_config(raw).await;
+    assert!(lab.found_ids().is_empty());
+
+    lab.manager.shutdown().await;
+    std::fs::write(&gate, "").unwrap();
+    let cli = cli_dir.path().to_str().unwrap().to_string();
+    eventually("the shell read returned", || async {
+        lab.manager
+            .agent_path()
+            .is_some_and(|p| p.split(':').any(|e| e == cli))
+    })
+    .await;
+    lab.manager.start_rechecks();
+    assert!(lab.manager.recheck().await);
+    // A re-apply the read started would register the CLI it found.
+    for _ in 0..12 {
+        assert!(lab.found_ids().is_empty(), "{:?}", lab.found_ids());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(agent.log().is_empty(), "a CLI was started after shutdown");
 }
 
 #[tokio::test]
@@ -385,6 +535,8 @@ async fn the_timer_runs_rechecks_until_shutdown() {
     lab.probed().await;
 
     lab.manager.shutdown().await;
+    // A timer started after shutdown would run rechecks too.
+    lab.manager.start_rechecks();
     // The CLI is still found: a recheck after shutdown would register it again.
     for _ in 0..12 {
         assert!(lab.found_ids().is_empty(), "{:?}", lab.found_ids());
