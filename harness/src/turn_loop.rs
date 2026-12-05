@@ -2570,9 +2570,27 @@ async fn finish_step(
             } else {
                 None
             };
-            if let Some(data) =
-                call::old_gate_refusal(&call.function_id, &namespace, &implicit, gate)
-            {
+            let refusal =
+                match call::old_gate_refusal(&call.function_id, &namespace, &implicit, gate) {
+                    Some(data) => Some(data),
+                    None => {
+                        let data = Box::pin(unregistered_refusal(
+                            deps,
+                            &engine,
+                            &policy,
+                            &call.function_id,
+                            &namespace,
+                        ))
+                        .await;
+                        // Counted like the engine's own miss it stands in for,
+                        // so the breaker still answers a third identical call.
+                        if let (Some(data), Some(key)) = (&data, &failure_key) {
+                            call::note_call_result(&mut record.failed_calls, key, data);
+                        }
+                        data
+                    }
+                };
+            if let Some(data) = refusal {
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
                 append_function_result(
                     &session,
@@ -3085,6 +3103,35 @@ async fn agent_extend_result(
         Ok(extension) => result(&apply(options, &extension)),
         Err(error) => refused(&error.to_string()),
     }
+}
+
+/// The refusal of a call to an id no namespace registers, answered before any
+/// pre_call hook so no approval gate holds a call that can never run. The
+/// snapshot can lag a fresh registration, so its "absent" only triggers one
+/// live lookup in `namespace` and only the engine's own `not_found` refuses:
+/// an unseeded snapshot, a failed lookup or any other answer lets the call go
+/// on as before, and so does an id another namespace registers (the engine's
+/// own miss names where it is). The harness's own controls are never judged.
+async fn unregistered_refusal(
+    deps: &Deps,
+    engine: &crate::clients::EngineClient,
+    policy: &CompiledPolicy,
+    function_id: &str,
+    namespace: &str,
+) -> Option<call::ResultData> {
+    if crate::functions::observe::is_harness_control(function_id)
+        || !deps.function_known_absent(function_id).await
+        || !engine.function_not_found(namespace, function_id).await
+    {
+        return None;
+    }
+    let functions = deps.functions().await;
+    let did_you_mean = call::closest_permitted(namespace, function_id, policy, &functions);
+    Some(call::unregistered_result(
+        function_id,
+        namespace,
+        did_you_mean.as_deref(),
+    ))
 }
 
 /// Decide one in-turn `harness::ask` against the record's per-step markers

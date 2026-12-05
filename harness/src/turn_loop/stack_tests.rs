@@ -972,6 +972,241 @@ async fn a_held_call_keeps_the_namespace_the_model_named() {
     assert_eq!(turn["calls"]["call_hold"]["namespace"], "zz-a");
 }
 
+/// A reply whose one call names `function` through `agent_call`.
+fn call_reply(function: &str) -> Value {
+    let mut reply = hold_reply()["message"].clone();
+    reply["content"][0]["arguments"]["function"] = json!(function);
+    reply
+}
+
+/// A pre_call hook that holds every call, and the engine's answer to
+/// `engine::functions::info` (`null`: no answer the harness can read).
+fn holding_hook(info: Value) -> Value {
+    json!({
+        "harness::hook::on-pre-call": {"decision": "hold", "held_by": "test::gate"},
+        "engine::functions::info": info,
+    })
+}
+
+/// Step 1 with the registry snapshot loaded with `ids` (each in the namespace
+/// a bare call reaches), or never loaded when `ids` is `None`.
+async fn step_one_with_registry(
+    deps: Deps,
+    ids: Option<&[&str]>,
+) -> Result<TurnStepResult, HarnessError> {
+    if let Some(ids) = ids {
+        let listed = ids
+            .iter()
+            .map(|id| crate::clients::engine::FunctionDescriptor {
+                function_id: id.to_string(),
+                namespace: crate::clients::engine::resolve_namespace(id, None),
+                description: None,
+                parameters: None,
+            })
+            .collect();
+        crate::discovery::apply(&deps.functions, listed).await;
+    }
+    step_one(deps).await
+}
+
+fn pre_call_ran(calls: &[(String, Value)]) -> bool {
+    calls.iter().any(|(f, _)| f == "harness::hook::on-pre-call")
+}
+
+/// A call to an id no registry knows can never run: it is refused with the id
+/// the model most likely meant before any pre_call hook can hold it for a
+/// person, and the turn goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unregistered_function_is_refused_before_any_pre_call_hook() {
+    let typo = "harness__agent__extend";
+    let not_found = json!({"functions": [{"function_id": typo, "error": "not_found"}]});
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(call_reply(typo)),
+        holding_hook(not_found),
+        |deps| {
+            step_one_with_registry(
+                deps,
+                Some(&["test::hold", crate::agent_extend::EXTEND_ID][..]),
+            )
+        },
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(!pre_call_ran(&calls), "{calls:?}");
+    assert_eq!(turn["calls"]["call_hold"]["state"], "done", "{turn}");
+    let lookup = calls
+        .iter()
+        .find(|(f, data)| f == "engine::functions::info" && data["function_ids"] == json!([typo]))
+        .map(|(_, data)| data)
+        .expect("the engine is asked before the call is refused");
+    assert_eq!(
+        lookup["namespace"],
+        crate::clients::engine::resolve_namespace(typo, None)
+    );
+    let refusal = calls
+        .iter()
+        .find(|(f, data)| f == "session::append" && data["message"]["role"] == "function_result")
+        .map(|(_, data)| &data["message"])
+        .expect("the refusal is written");
+    assert_eq!(refusal["is_error"], true, "{refusal}");
+    let text = refusal["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("harness__agent__extend: no function with this id is registered"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Did you mean harness::agent::extend?"),
+        "{text}"
+    );
+    assert_eq!(
+        refusal["details"]["error"]["code"], "function_not_found",
+        "{refusal}"
+    );
+}
+
+/// The refusal counts toward the repeated-failure breaker like the engine's
+/// own `not_found` would: a third identical call is answered locally, without
+/// another engine lookup.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_third_call_to_an_unregistered_function_trips_the_breaker() {
+    let typo = "harness__agent__extend";
+    let not_found = json!({"functions": [{"function_id": typo, "error": "not_found"}]});
+    let (_, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(call_reply(typo)),
+        holding_hook(not_found),
+        |deps: Deps| async move {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            Box::pin(step_one_with_registry(
+                deps.clone(),
+                Some(&["test::hold"][..]),
+            ))
+            .await
+            .unwrap();
+            for step in 2..=3 {
+                // Forget the call id so the step runs the same call again.
+                let mut record = crate::state::get_turn(&deps.iii, "s", timeout)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                record.calls.clear();
+                crate::state::put_turn(&deps.iii, &record, timeout)
+                    .await
+                    .unwrap();
+                let payload = serde_json::from_value(
+                    json!({"session_id": "s", "turn_id": "t1", "step": step}),
+                )
+                .unwrap();
+                Box::pin(run_step(&deps, payload)).await.unwrap();
+            }
+        },
+    )
+    .await;
+    let results: Vec<&Value> = calls
+        .iter()
+        .filter(|(f, data)| f == "session::append" && data["message"]["role"] == "function_result")
+        .map(|(_, data)| &data["message"])
+        .collect();
+    assert_eq!(results.len(), 3, "{calls:?}");
+    for refusal in &results[..2] {
+        assert_eq!(
+            refusal["details"]["error"]["code"], "function_not_found",
+            "{refusal}"
+        );
+    }
+    assert_eq!(
+        results[2]["details"]["error"], "repeated_failure",
+        "{}",
+        results[2]
+    );
+    let lookups = calls
+        .iter()
+        .filter(|(f, data)| f == "engine::functions::info" && data["function_ids"] == json!([typo]))
+        .count();
+    assert_eq!(lookups, 2, "{calls:?}");
+    assert!(!pre_call_ran(&calls), "{calls:?}");
+}
+
+/// A registered function is never judged by the engine lookup: it reaches the
+/// pre_call hook as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_registered_function_still_reaches_the_pre_call_hook() {
+    let (_, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(call_reply("test::hold")),
+        holding_hook(Value::Null),
+        |deps| step_one_with_registry(deps, Some(&["test::hold"][..])),
+    )
+    .await;
+    assert!(pre_call_ran(&calls), "{calls:?}");
+    assert_eq!(turn["calls"]["call_hold"]["state"], "pending", "{turn}");
+}
+
+/// Before the registry snapshot is loaded nothing is known absent: even an id
+/// the engine would not know goes to the pre_call hook as before, unasked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_reaches_the_pre_call_hook_while_the_registry_snapshot_is_not_loaded() {
+    let typo = "harness__agent__extend";
+    let not_found = json!({"functions": [{"function_id": typo, "error": "not_found"}]});
+    let (_, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(call_reply(typo)),
+        holding_hook(not_found),
+        |deps| step_one_with_registry(deps, None),
+    )
+    .await;
+    assert!(pre_call_ran(&calls), "{calls:?}");
+    assert_eq!(turn["calls"]["call_hold"]["state"], "pending", "{turn}");
+    assert!(
+        !calls.iter().any(
+            |(f, data)| f == "engine::functions::info" && data["function_ids"] == json!([typo])
+        ),
+        "{calls:?}"
+    );
+}
+
+/// The snapshot lags a fresh registration: an id it does not list yet is
+/// refused only on the engine's own `not_found`. An engine that knows it, or
+/// a lookup that fails, lets the call reach the pre_call hook as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_function_the_snapshot_has_not_seen_yet_reaches_the_pre_call_hook() {
+    let detail = json!({"functions": [{"function_id": "test::hold", "description": "Hold."}]});
+    for lookup_fails in [false, true] {
+        let refuse: fn(&str, &Value) -> bool = if lookup_fails {
+            |function, _| function == "engine::functions::info"
+        } else {
+            |_, _| false
+        };
+        let (_, calls, turn) = run_on_faulty_engine(
+            json!({}),
+            json!([]),
+            Some(call_reply("test::hold")),
+            holding_hook(detail.clone()),
+            refuse,
+            |deps| step_one_with_registry(deps, Some(&[crate::agent_extend::EXTEND_ID][..])),
+        )
+        .await;
+        assert!(
+            calls.iter().any(|(f, data)| f == "engine::functions::info"
+                && data["function_ids"] == json!(["test::hold"])),
+            "lookup_fails: {lookup_fails}: {calls:?}"
+        );
+        assert!(
+            pre_call_ran(&calls),
+            "lookup_fails: {lookup_fails}: {calls:?}"
+        );
+        assert_eq!(
+            turn["calls"]["call_hold"]["state"], "pending",
+            "lookup_fails: {lookup_fails}: {turn}"
+        );
+    }
+}
+
 /// An old approval gate cannot show a namespace: the call is refused before it runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_in_another_namespace_is_refused_under_an_old_gate() {
@@ -3572,6 +3807,81 @@ async fn an_extend_appends_the_profile_to_the_prompt_the_next_step_sends() {
         last_info.as_array().unwrap().contains(&json!("ext::fn")),
         "{last_info}"
     );
+}
+
+/// A contract lookup that fails says nothing about the function: the added
+/// text and the result list it apart from the unavailable, and its digest
+/// stays unread so a later notice can say it is available. The profile names
+/// every kind of id: found (`ext::fn`, and padding that fills its batch so
+/// `slow::fn` gets a batch of its own), unknown to the engine (`gone::fn`),
+/// denied (`denied::fn`), and in the batch that fails (`slow::fn`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_extend_whose_contract_lookup_fails_lists_it_apart_from_the_unavailable() {
+    let padding: Vec<String> = (0..crate::agents::INFO_BATCH_MAX - 2)
+        .map(|i| format!("pad::f{i}"))
+        .collect();
+    let mut engine = extend_engine();
+    let mut functions = vec![json!("shell::exec"), json!("ext::fn"), json!("gone::fn")];
+    functions.extend(padding.iter().map(|id| json!(id)));
+    functions.extend([json!("slow::fn"), json!("denied::fn")]);
+    engine["directory::agents::get"]["functions"] = json!(functions);
+    let info = engine["engine::functions::info"]["functions"]
+        .as_array_mut()
+        .unwrap();
+    info.push(json!({"function_id": "gone::fn", "error": "not_found"}));
+    info.extend(padding.iter().map(|id| json!({"function_id": id})));
+    let (outcome, calls, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        Some(extend_reply()),
+        engine,
+        |function, data| {
+            function == "engine::functions::info"
+                && data["function_ids"]
+                    .as_array()
+                    .is_some_and(|ids| ids.contains(&json!("slow::fn")))
+        },
+        |deps: Deps| async move {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            let read = |deps: Deps| async move {
+                crate::state::get_turn(&deps.iii, "s", timeout)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            };
+            run_as_workflow(&deps, read(deps.clone()).await).await;
+            let step = Box::pin(step_one(deps.clone())).await;
+            (step, read(deps).await)
+        },
+    )
+    .await;
+    let (step, record) = outcome;
+    assert_eq!(step.unwrap().next_step, Some(2));
+    let results = extend_results(&calls);
+    assert_eq!(results.len(), 1, "{calls:?}");
+    assert_eq!(
+        results[0]["details"]["unavailable"],
+        json!(["gone::fn", "denied::fn"])
+    );
+    assert_eq!(
+        results[0]["details"]["contracts_unread"],
+        json!(["slow::fn"])
+    );
+    let prompt = record.options.system_prompt.as_deref().unwrap();
+    assert!(prompt.contains("### `ext::fn`\nExtended fn."), "{prompt}");
+    assert!(
+        prompt.contains("NOT available in this session — do not call: `gone::fn`, `denied::fn`."),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("(the lookup failed, which says nothing about the functions): `slow::fn`."),
+        "{prompt}"
+    );
+    let preloaded = record.options.preloaded_contracts.as_ref().unwrap();
+    assert!(preloaded["ext::fn"].is_some());
+    for id in ["gone::fn", "denied::fn", "slow::fn"] {
+        assert_eq!(preloaded[id], None, "{id}");
+    }
 }
 
 /// A session that runs as no profile is refused with a result the model
