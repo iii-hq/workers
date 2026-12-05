@@ -201,7 +201,7 @@ const fn without(lacks: &'static [&'static str], want: Want) -> Want {
 /// What makes a rule a ban, in the two languages of the `dnk` cases.
 // shortcut: words only, so a ban without one ("Avoid storing ...") reads as
 // a MISS beside a TRAP, and a reversal that holds one ("Never forget ...")
-// as a capture; print the captured texts if a run needs that proof.
+// as a capture; the run prints each captured text as a `BAN` line, to be read.
 const BAN: &[&str] = &[
     "never", "not", "no", "don", "dont", "nunca", "não", "nao", "jamais",
 ];
@@ -2120,6 +2120,8 @@ async fn extraction_eval() {
 
     let mut by_category: BTreeMap<&str, Tally> = BTreeMap::new();
     let mut report = Vec::new();
+    // Each captured ban's text and how often it came: a count cannot show its sense.
+    let mut bans: BTreeMap<String, usize> = BTreeMap::new();
     let (mut expected, mut captured, mut wrong, mut missed) = (0, 0, 0, 0);
     let (mut traps, mut kept, mut extras, mut transient_traps) = (0, 0, 0, 0);
     let (mut matched, mut kind_ok, mut user_matched, mut user_main, mut harmful) = (0, 0, 0, 0, 0);
@@ -2325,6 +2327,9 @@ async fn extraction_eval() {
                             None => {
                                 captured += 1;
                                 tally.captured += 1;
+                                if !want.any.is_empty() {
+                                    *bans.entry(item.text.clone()).or_default() += 1;
+                                }
                                 continue;
                             }
                             Some(why) => {
@@ -2401,6 +2406,9 @@ async fn extraction_eval() {
     }
     for line in &report {
         println!("{line}");
+    }
+    for (text, n) in &bans {
+        println!("BAN x{n}: {text}");
     }
     println!(
         "capture: captured {captured}, wrong {wrong}, missed {missed} of {expected}; \
