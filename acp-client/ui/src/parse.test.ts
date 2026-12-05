@@ -20,6 +20,8 @@ import {
   resultOf,
 } from './parse'
 
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+
 function args(input: Record<string, unknown>, kind = 'execute', title = ''): CallArgs {
   const parsed = argsOf({ input, kind, title })
   if (!parsed) throw new Error('argsOf refused a plain object')
@@ -130,6 +132,15 @@ describe('parse', () => {
   it('cuts_never_split_a_surrogate_pair', () => {
     expect(oneLine(`${'a'.repeat(8)}😀b`, 10)).toBe('aaaaaaaa…')
     expect(cutText(`${'a'.repeat(8)}😀`, 9)).toEqual({ text: 'a'.repeat(8), cut: true })
+    const half = MAX_OUTPUT_CHARS / 2
+    // An emoji across the head's end: the head ends before it.
+    const atHead = cleanText(`${'a'.repeat(half - 1)}😀${'b'.repeat(half + 10)}`).text
+    expect(atHead).not.toMatch(LONE_SURROGATE)
+    expect(atHead.startsWith(`${'a'.repeat(half - 1)}\n… `)).toBe(true)
+    // An emoji across the tail's start: the tail starts after it.
+    const atTail = cleanText(`${'a'.repeat(half + 10)}😀${'b'.repeat(half - 1)}`).text
+    expect(atTail).not.toMatch(LONE_SURROGATE)
+    expect(atTail.endsWith(`…\n${'b'.repeat(half - 1)}`)).toBe(true)
   })
 
   it('spots_an_image_result', () => {
@@ -185,6 +196,12 @@ describe('parse', () => {
     expect(soon.durationMs).toBeUndefined()
     expect(soon.exitCode).toBe(2)
     expect(soon.output).toBe('x')
+    // No `Command output:` line: the text past the recognised lines.
+    expect(parseExecute('Created At: a\nCompleted At: b\nCommand exited with code 1.\nboom', false)).toEqual({
+      exitCode: 1,
+      output: 'boom',
+      truncated: false,
+    })
   })
 
   it('reads_the_plan_checklist', () => {
@@ -198,6 +215,10 @@ describe('parse', () => {
     const long = parsePlan(`Plan: 50 of 60 done\n${lines.join('\n')}\n… and 10 more`)
     expect(long?.entries).toHaveLength(50)
     expect(long?.more).toBe(10)
+    const over = Array.from({ length: 55 }, (_, i) => `[ ] step ${i}`)
+    const capped = parsePlan(`Plan: 0 of 55 done\n${over.join('\n')}`)
+    expect(capped?.entries).toHaveLength(50)
+    expect(capped?.more).toBe(5)
 
     expect(parsePlan('The plan is empty.')).toEqual({ done: 0, total: 0, entries: [], more: 0 })
     expect(parsePlan('Something else')).toBeNull()

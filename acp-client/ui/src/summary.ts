@@ -35,7 +35,7 @@ export function rowSummary(message: FunctionCallMessage): FunctionCallRowSummary
   }
 
   if (isExecuteCall(message.functionId, args)) {
-    const command = oneLine(commandOf(args) ?? '', ROW_CHARS)
+    const command = commandOf(args) ?? ''
     const description = descriptionOf(args)
     let outcome: string | undefined
     if (result) {
@@ -46,10 +46,11 @@ export function rowSummary(message: FunctionCallMessage): FunctionCallRowSummary
     if (description) {
       return {
         title: oneLine(description, ROW_CHARS),
-        subtitle: outcome ? `${outcome} · ${command}` : command,
+        subtitle: oneLine(outcome ? `${outcome} · ${command}` : command, ROW_CHARS),
       }
     }
-    return outcome ? { title: command, subtitle: outcome } : { title: command }
+    const title = oneLine(command, ROW_CHARS)
+    return outcome ? { title, subtitle: outcome } : { title }
   }
 
   const title = oneLine(args.title.trim() ? args.title : kind, ROW_CHARS)
@@ -69,8 +70,9 @@ export function rowSummary(message: FunctionCallMessage): FunctionCallRowSummary
     input.command,
   )
   const target = found === undefined ? undefined : oneLine(found, ROW_CHARS)
-  const parts = [target === title ? undefined : target, result?.failed ? 'failed' : undefined].filter(
+  // The outcome first, and the joined line cut again, so a long target never pushes `failed` out.
+  const parts = [result?.failed ? 'failed' : undefined, target === title ? undefined : target].filter(
     (part): part is string => part !== undefined,
   )
-  return parts.length > 0 ? { title, subtitle: parts.join(' · ') } : { title }
+  return parts.length > 0 ? { title, subtitle: oneLine(parts.join(' · '), ROW_CHARS) } : { title }
 }

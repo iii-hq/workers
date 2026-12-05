@@ -24,12 +24,12 @@ export const KINDS = [
 
 /** Output or result text rendered: head and tail kept past this. */
 export const MAX_OUTPUT_CHARS = 65536
-export const MAX_PLAN_ENTRIES = 50
+const MAX_PLAN_ENTRIES = 50
 export const MAX_FIELDS = 12
 /** A command, one input field, or one diff side. */
 export const MAX_FIELD_CHARS = 16384
 export const MAX_LOCATIONS = 5
-export const MAX_DESCRIPTION_CHARS = 300
+const MAX_DESCRIPTION_CHARS = 300
 /** A command longer than this is shown whole in the body too. */
 export const LONG_COMMAND_CHARS = 160
 /** A string field up to this long, on one line, is a MetaRow item. */
@@ -41,7 +41,7 @@ export function isAgentToolCall(functionId: string): boolean {
   return functionId.startsWith('agent::') && KIND_SET.has(functionId.slice('agent::'.length))
 }
 
-export function isPlainObject(value: unknown): value is Record<string, unknown> {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
@@ -79,7 +79,7 @@ export function argsOf(input: unknown): CallArgs | null {
 }
 
 /** Copied from ide's `quoteShellArg`: bare when safe, else single-quoted. */
-export function quoteShellArg(arg: string): string {
+function quoteShellArg(arg: string): string {
   if (arg === '') return "''"
   if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(arg)) return arg
   return `'${arg.replace(/'/g, `'\\''`)}'`
@@ -120,8 +120,14 @@ function textOf(blocks: unknown[]): string {
   return text
 }
 
-/** The result text and whether the call failed, from either output shape. */
-export function resultOf(output: unknown): { text: string; failed: boolean } | null {
+/** A settled call's result text and whether the call failed. */
+export interface CallResult {
+  text: string
+  failed: boolean
+}
+
+/** The result, from either output shape. */
+export function resultOf(output: unknown): CallResult | null {
   if (!isPlainObject(output)) return null
   if (Array.isArray(output.content)) return { text: textOf(output.content), failed: false }
   const error = output.error
@@ -196,7 +202,7 @@ export function isImageResult(text: string): boolean {
   return trimmed.startsWith('[') && /"type"\s*:\s*"image"/.test(trimmed)
 }
 
-export interface ExecuteResult {
+interface ExecuteResult {
   output: string
   exitCode?: number
   durationMs?: number
@@ -295,7 +301,7 @@ export function parsePlan(text: string): Plan | null {
   return plan
 }
 
-export interface EditDiff {
+interface EditDiff {
   name: string
   oldText: string
   newText: string

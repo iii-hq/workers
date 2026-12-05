@@ -21,13 +21,14 @@ import {
   errOutput,
   IMAGE_TEXT,
   ODD_CALLS,
+  OPENCODE_BATCH,
   OPENCODE_CODE,
   OPENCODE_EDIT,
   OPENCODE_SHELL,
   okOutput,
   PLAN,
 } from './fixtures'
-import { MAX_FIELD_CHARS } from './parse'
+import { MAX_FIELD_CHARS, MAX_OUTPUT_CHARS, parsePlan } from './parse'
 import { createAgentCallRenderer } from './renderer'
 
 interface MetaItem {
@@ -86,6 +87,8 @@ vi.mock('@iii-dev/console-ui', () => ({
 }))
 
 const renderer = createAgentCallRenderer()
+
+const TRUNCATED = '<span data-stub="badge" data-variant="warn">truncated</span>'
 
 /** The settled card's markup, entities decoded so commands read as typed. */
 function html(message: FunctionCallMessage): string {
@@ -149,6 +152,36 @@ describe('renderer', () => {
     expect(markup).toMatch(/data-label="output" data-tone="err"/)
     expect(markup).toContain('<b>sandbox</b> <i>off</i>')
     expect(markup).not.toContain('data-tone="warn"')
+  })
+
+  it('an_execute_call_shows_its_timeout', () => {
+    const withTimeout = (timeout: unknown, running = false) =>
+      call(
+        'agent::execute',
+        { input: { command: 'make', timeout, dangerouslyDisableSandbox: true }, kind: 'execute', title: 'make' },
+        running ? undefined : okOutput('ok'),
+        { running },
+      )
+    const timeout = `<b>timeout</b> <i>${formatDuration(120000)}</i>`
+    expect(html(withTimeout(120000))).toContain(timeout)
+    for (const odd of [0, -5, '120000', Number.POSITIVE_INFINITY, Number.NaN]) {
+      expect(html(withTimeout(odd))).not.toContain('<b>timeout</b>')
+    }
+    // The running state keeps its metadata strip.
+    const running = html(withTimeout(120000, true))
+    expect(running).toContain('calling…')
+    expect(running).toContain(timeout)
+    expect(running).toContain('<b>sandbox</b> <i>off</i>')
+  })
+
+  it('a_capped_or_over_bound_result_says_truncated', () => {
+    for (const text of ['out\n… [truncated]', 'x'.repeat(MAX_OUTPUT_CHARS + 1)]) {
+      for (const message of [CLAUDE_OK, OPENCODE_CODE]) {
+        expect(html({ ...message, output: okOutput(text) })).toContain(TRUNCATED)
+      }
+    }
+    expect(html(CLAUDE_OK)).not.toContain('truncated')
+    expect(html(OPENCODE_CODE)).not.toContain('truncated')
   })
 
   it('a_successful_claude_call_claims_no_exit_code', () => {
@@ -256,12 +289,27 @@ describe('renderer', () => {
   it('a_plan_is_a_checklist_with_its_count', () => {
     const markup = html(PLAN)
     expect(markup).toContain('1 of 4 done')
-    expect(markup.match(/<li/g)).toHaveLength(4)
-    for (const label of ['done', 'in progress', 'pending', 'unknown']) {
-      expect(markup).toContain(`aria-label="${label}"`)
-    }
+    const entries = [...markup.matchAll(/<li data-status="(\w+)"><svg[^>]*aria-label="([^"]+)"/g)].map((m) => [
+      m[1],
+      m[2],
+    ])
+    expect(entries).toEqual([
+      ['done', 'done'],
+      ['active', 'in progress'],
+      ['pending', 'pending'],
+      ['unknown', 'unknown'],
+    ])
     expect(markup).toContain('Write the test')
     expect(html({ ...PLAN, output: okOutput('The plan is empty.') })).toContain('The plan is empty')
+  })
+
+  it('a_long_plan_says_how_many_more', () => {
+    const lines = Array.from({ length: 55 }, (_, i) => `[ ] step ${i}`)
+    const text = `Plan: 0 of 55 done\n${lines.join('\n')}`
+    expect(parsePlan(text)?.more).toBe(5)
+    const markup = html({ ...PLAN, output: okOutput(text) })
+    expect(markup.match(/<li/g)).toHaveLength(50)
+    expect(markup).toContain('and 5 more')
   })
 
   it('an_unreadable_plan_keeps_the_generic_card', () => {
@@ -309,6 +357,18 @@ describe('renderer', () => {
     expect(stream(markup, 'result')).toBe('{"items":[],"remaining":0,"next":null}')
   })
 
+  it('a_string_array_field_is_a_stream_and_any_other_value_is_json', () => {
+    const batch = html(OPENCODE_BATCH)
+    expect(stream(batch, 'commands')).toBe('iii call engine::workers::list\nx')
+    expect(stream(batch, 'queries')).toBe('w')
+    const value = { a: [1, 'b'], c: null }
+    const markup = html(call('agent::other', { input: { opts: value }, kind: 'other', title: 'x' }, okOutput('ok')))
+    expect(markup).toContain(
+      `<div class="acp-ui-field"><span data-stub="eyebrow">opts</span><pre data-stub="json-highlight">${JSON.stringify(value, null, 2)}</pre></div>`,
+    )
+    expect(stream(markup, 'opts')).toBeUndefined()
+  })
+
   it('locations_and_fields_are_bounded', () => {
     const locations = Array.from({ length: 8 }, (_, i) => ({ path: `/work/f${i}` }))
     const input: Record<string, unknown> = { _meta: 'hidden' }
@@ -327,10 +387,22 @@ describe('renderer', () => {
     expect(markup).toMatch(/data-label="result" data-tone="err"/)
   })
 
+  it('matches_only_its_own_ids', () => {
+    expect(renderer.isMatch('agent::plan')).toBe(true)
+    expect(renderer.isMatch('agent::execute')).toBe(true)
+    expect(renderer.isMatch('agent::call')).toBe(false)
+    expect(renderer.isMatch('agent::session::get')).toBe(false)
+  })
+
   it('declares_a_function_id_label', () => {
     const Label = renderer.FunctionIdLabel
     expect(Label).toBeDefined()
-    if (Label) expect(renderToStaticMarkup(<Label functionId="agent::execute" />)).toContain('execute')
+    if (Label) {
+      expect(renderToStaticMarkup(<Label functionId="agent::execute" />)).toBe(
+        '<span style="color:var(--color-ink-faint)">agent::</span>' +
+          '<span style="color:var(--color-ink);font-weight:500">execute</span>',
+      )
+    }
   })
 
   it('declares_a_row_summary_for_what_it_owns', () => {

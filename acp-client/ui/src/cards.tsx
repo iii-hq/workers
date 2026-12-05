@@ -21,6 +21,7 @@ import { Circle, CircleCheck, CircleDot, CircleQuestionMark } from 'lucide-react
 import type { ReactNode } from 'react'
 import {
   type CallArgs,
+  type CallResult,
   cleanText,
   commandOf,
   cutText,
@@ -37,12 +38,6 @@ import {
   parseExecute,
   SHORT_FIELD_CHARS,
 } from './parse'
-
-/** A settled call's result text, as `resultOf` reads it. */
-export interface CallResult {
-  text: string
-  failed: boolean
-}
 
 interface CardProps {
   head?: ReactNode
