@@ -17,6 +17,7 @@ import {
   firstNonNull,
   firstRendered,
   rawRedactor,
+  rowSummaryOf,
   useFunctionCallRenderers,
 } from '@/components/function-call/renderer-registry'
 import {
@@ -407,6 +408,10 @@ interface FunctionCallRowTextProps {
   status: FunctionCallStatus
   /** Why the row needs attention or failed; wins over the args digest. */
   subtitle: string | null
+  /** A claiming renderer's `rowSummary` title; the description still wins. */
+  summaryTitle?: string
+  /** Its line, drawn mono like the args digest; `subtitle` still wins. */
+  summaryLine?: string | null
   unresolvedTarget: boolean
 }
 
@@ -424,12 +429,17 @@ function FunctionCallRowText({
   preview,
   status,
   subtitle,
+  summaryTitle,
+  summaryLine,
   unresolvedTarget,
 }: FunctionCallRowTextProps) {
   const settled = status === 'done' || status === 'error'
   // An observe row's title already says what it watches; the args digest
   // under it would only repeat the function id.
-  const line = subtitle ?? (!description && !title && settled ? preview : null)
+  const line =
+    subtitle ??
+    summaryLine ??
+    (!description && !title && settled ? preview : null)
   const mono = subtitle === null && line !== null
   return (
     <div className="chat-tool-row__text">
@@ -455,6 +465,8 @@ function FunctionCallRowText({
             )
           ) : description ? (
             description
+          ) : summaryTitle ? (
+            summaryTitle
           ) : status === 'running' && unresolvedTarget ? (
             <span className="text-ink-faint">…</span>
           ) : (
@@ -613,6 +625,20 @@ export function FunctionCallCard({
       ? { rawInput: redact(message.input), rawOutput: redact(message.output) }
       : { rawInput: message.input, rawOutput: message.output }
   }, [renderers, message.functionId, message.input, message.output])
+  // The collapsed row's words from the claiming renderer, read from the same
+  // redacted values as the args digest. An unloaded placeholder has no input
+  // yet, so its row stays the host's.
+  const summary = useMemo(
+    () =>
+      unloaded
+        ? null
+        : rowSummaryOf(renderers, {
+            ...message,
+            input: rawInput,
+            output: rawOutput,
+          }),
+    [renderers, message, rawInput, rawOutput, unloaded],
+  )
   // Raw in-flight arguments tail (`_streaming`, injected beside the harness's
   // incrementally reconstructed fields) — rendered as a live pane.
   const streamingTail =
@@ -752,13 +778,16 @@ export function FunctionCallCard({
         : 'done'
   // The line under the title: what the row needs from the reader, or why
   // it failed. A gate denial reads as a denial, not as a failed execution.
+  // A renderer's summary line replaces the error digest, never a denial.
+  const denied = errored && isDeniedOutput(message.output)
   const subtitle = pending
     ? filesystemAccess
       ? 'Needs filesystem access to run'
       : 'Waiting for your approval'
-    : errored
+    : errored && (denied || !summary)
       ? errorSubtitle(rawOutput)
       : null
+  const summaryLine = !pending && !denied ? (summary?.subtitle ?? null) : null
   const collapsedActivityKind =
     !expandedSurface && message.functionId === OBSERVE_FUNCTION_ID
       ? 'observer-registration'
@@ -771,9 +800,11 @@ export function FunctionCallCard({
       description={description}
       title={observeTitle}
       functionId={message.functionId}
-      preview={preview}
+      preview={summary ? null : preview}
       status={status}
       subtitle={subtitle}
+      summaryTitle={summary?.title}
+      summaryLine={summaryLine}
       unresolvedTarget={!!message.unresolvedTarget}
     />
   )

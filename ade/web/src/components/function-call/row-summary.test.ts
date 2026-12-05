@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { errorSubtitle, formatRowDuration, resultSummary } from './row-summary'
+import {
+  errorSubtitle,
+  formatRowDuration,
+  normalizeRowSummary,
+  resultSummary,
+} from './row-summary'
 
 describe('resultSummary', () => {
   it('counts a bare list and a single array field', () => {
@@ -103,5 +108,32 @@ describe('formatRowDuration', () => {
     expect(formatRowDuration(87)).toBe('87ms')
     expect(formatRowDuration(1234)).toBe('1.2s')
     expect(formatRowDuration(0.4)).toBe('400μs')
+  })
+})
+
+describe('normalizeRowSummary', () => {
+  it('keeps a title and a subtitle as one clipped line each', () => {
+    const summary = normalizeRowSummary({
+      title: 'a\n b',
+      subtitle: 'x'.repeat(200),
+    })
+    expect(summary?.title).toBe('a b')
+    expect(summary?.subtitle).toHaveLength(160)
+    expect(summary?.subtitle?.endsWith('…')).toBe(true)
+  })
+
+  it('refuses a summary with no title', () => {
+    for (const value of [null, 'x', [], {}, { title: '  ' }, { title: 3 }]) {
+      expect(normalizeRowSummary(value)).toBeNull()
+    }
+  })
+
+  it('drops a subtitle that is not text', () => {
+    expect(normalizeRowSummary({ title: 't', subtitle: 3 })).toEqual({
+      title: 't',
+    })
+    expect(normalizeRowSummary({ title: 't', subtitle: ' ' })).toEqual({
+      title: 't',
+    })
   })
 })
