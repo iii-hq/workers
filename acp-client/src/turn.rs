@@ -210,6 +210,10 @@ impl Turn {
         slot: &mut Option<Live>,
         events: &mut UnboundedReceiver<TurnEvent>,
     ) -> Result<StopReason, Failure> {
+        let builtins = self.manager.options.builtins;
+        if let Some(missing) = crate::builtin::missing_adapter(builtins, &self.entry) {
+            return Err(Failure::Other(missing.to_string()));
+        }
         let cwd = self.folder()?;
         let left = lock(&conv.live).take();
         let kept = match left {

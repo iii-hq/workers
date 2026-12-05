@@ -276,6 +276,7 @@ const WITH_FALLBACK: &[Builtin] = &[Builtin {
         package: "@fake/agent-acp@1.0.0",
         earlier: &[],
         env: "FAKE_AGENT_EXECUTABLE",
+        missing: "Install fake-cli.",
     }),
     ..TABLE[0]
 }];

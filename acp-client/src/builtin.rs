@@ -23,6 +23,8 @@ pub struct Builtin {
 
 /// The agent's npm package, run through `npx`, when the row's command is not
 /// found but `needs` and `npx` are. `npx` downloads the package the first time.
+/// With `needs` found and neither the command nor `npx`, the entry runs
+/// nothing and says `missing`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Fallback {
     /// Its presence makes the fallback apply; a recheck watches its file.
@@ -35,10 +37,16 @@ pub struct Fallback {
     /// A variable only this adapter reads: an entry whose `env` sets it runs
     /// the adapter, whatever its command.
     pub env: &'static str,
+    /// What to install, for an entry found with `needs` alone.
+    pub missing: &'static str,
 }
 
 /// The Claude Code ACP adapter, pinned to the version verified live.
 pub const CLAUDE_ACP: &str = "@agentclientprotocol/claude-agent-acp@0.114.0";
+
+/// The detail of Claude Code found with `claude` alone.
+pub const CLAUDE_ACP_MISSING: &str = "Claude Code needs its ACP adapter. Download the `claude-agent-acp` binary for this computer from \
+     https://github.com/agentclientprotocol/claude-agent-acp/releases and put it on the PATH (for example in ~/.local/bin).";
 
 pub const NPX: &str = "npx";
 
@@ -77,6 +85,14 @@ pub fn fallback_of(table: &[Builtin], entry: &AgentEntry) -> Option<Fallback> {
     (entry.builtin && runs_it).then_some(fallback)
 }
 
+/// The fallback's `missing` when `entry` is the built-in of a row found with
+/// its fallback's `needs` alone: it runs the row's command by name, which a
+/// found built-in never does, and must not be started.
+pub fn missing_adapter(table: &[Builtin], entry: &AgentEntry) -> Option<&'static str> {
+    let row = table.iter().find(|r| r.key == entry.key)?;
+    (entry.builtin && entry.command == row.command).then_some(row.fallback?.missing)
+}
+
 /// The command line a built-in runs, with its arguments; for an entry of the
 /// person's the command alone, as its arguments may hold a secret.
 pub fn command_line(entry: &AgentEntry) -> String {
@@ -100,6 +116,7 @@ pub const BUILTINS: &[Builtin] = &[
             package: CLAUDE_ACP,
             earlier: &["@zed-industries/claude-code-acp", "claude-code-acp"],
             env: "CLAUDE_CODE_EXECUTABLE",
+            missing: CLAUDE_ACP_MISSING,
         }),
         ..row("claude", "Claude Code", "claude-agent-acp", &[])
     },
@@ -161,7 +178,8 @@ const fn row(
 #[derive(Debug, Clone, PartialEq)]
 pub struct Found {
     pub key: &'static str,
-    /// The file the entry runs: the row's command, or `npx` for its fallback.
+    /// The file the entry runs: the row's command, or `npx` for its fallback;
+    /// the row's bare command when only `needs` was found ([`Found::runs_nothing`]).
     pub path: PathBuf,
     /// The canonical path of the file a recheck watches: `path`, or the
     /// fallback's `needs`.
@@ -172,9 +190,16 @@ pub struct Found {
     pub fallback: bool,
 }
 
+impl Found {
+    /// Found with the fallback's `needs` alone: the entry has nothing to run.
+    pub fn runs_nothing(&self) -> bool {
+        self.path.is_relative()
+    }
+}
+
 /// For each row, in table order, the first absolute agent PATH entry holding
-/// an executable file of that name; else, for a row with a fallback, `npx`
-/// when `needs` is found too. Relative and empty entries would resolve in a
+/// an executable file of that name; else, for a row with a fallback whose
+/// `needs` is found, `npx`, or the row's bare command without it. Relative and empty entries would resolve in a
 /// conversation's folder, so they are not searched.
 pub fn detect(table: &[Builtin], agent_path: Option<&str>) -> Vec<Found> {
     let dirs = absolute_dirs(agent_path);
@@ -198,7 +223,7 @@ pub fn detect(table: &[Builtin], agent_path: Option<&str>) -> Vec<Found> {
                 return Some(found(row.key, path.clone(), &path, false));
             }
             let needs = find(&dirs, row.fallback?.needs)?;
-            let npx = find(&dirs, NPX)?;
+            let npx = find(&dirs, NPX).unwrap_or_else(|| PathBuf::from(row.command));
             Some(found(row.key, npx, &needs, true))
         })
         .collect()
@@ -269,18 +294,22 @@ pub fn merge(
             skipped.push(row.key);
             continue;
         }
-        // The adapter missing for a moment (mid reinstall) must not move a
-        // live entry to `npx` and back: the loop below keeps it.
+        // The adapter or `npx` missing for a moment (mid reinstall) must not
+        // move a live entry to another form and back: the loop below keeps it.
+        let other_form = |e: &AgentEntry| found.runs_nothing() || fallback_of(table, e).is_none();
         if found.fallback
             && old
                 .agents
                 .get(row.key)
-                .is_some_and(|e| e.builtin && fallback_of(table, e).is_none() && keep(e))
+                .is_some_and(|e| e.builtin && other_form(e) && keep(e))
         {
             continue;
         }
         added.extend(canonical);
-        let args = match row.fallback.filter(|_| found.fallback) {
+        let args = match row
+            .fallback
+            .filter(|_| found.fallback && !found.runs_nothing())
+        {
             // `path` is UTF-8, so its ancestors are too.
             Some(fallback) => {
                 let prefix = npx_prefix(Path::new(path)).to_str().unwrap_or("/");
@@ -554,6 +583,7 @@ mod tests {
                 package: "@agentclientprotocol/claude-agent-acp@0.114.0",
                 earlier: &["@zed-industries/claude-code-acp", "claude-code-acp"],
                 env: "CLAUDE_CODE_EXECUTABLE",
+                missing: CLAUDE_ACP_MISSING,
             })
         );
         assert_eq!(BUILTINS[0].key, "antigravity");
@@ -945,8 +975,8 @@ mod tests {
     }
 
     #[test]
-    fn claude_or_npx_alone_is_no_agent() {
-        for names in [&["claude"][..], &["npx"][..], &[][..]] {
+    fn npx_alone_is_no_agent() {
+        for names in [&["npx"][..], &[][..]] {
             let dir = installed(names);
             let hits = detect(BUILTINS, Some(&path_of(&[dir.path()])));
             assert_eq!(hits, vec![], "{names:?}");
@@ -959,9 +989,48 @@ mod tests {
     }
 
     #[test]
+    fn claude_alone_makes_claude_code_that_runs_nothing_and_says_how_to_install() {
+        let dir = installed(&["claude"]);
+        let d = dir.path();
+        let hits = detect(BUILTINS, Some(&path_of(&[d])));
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(hits[0].fallback);
+        assert!(hits[0].runs_nothing());
+        assert_eq!(
+            hits[0].canonical,
+            std::fs::canonicalize(d.join("claude")).ok()
+        );
+
+        let s = claude_for(d, json!({}));
+        assert_eq!(builtins(&s), vec!["claude"]);
+        let entry = &s.agents["claude"];
+        assert_eq!(entry.command, "claude-agent-acp");
+        assert!(entry.args.is_empty());
+        assert!(fallback_of(BUILTINS, entry).is_none());
+        let detail = missing_adapter(BUILTINS, entry).unwrap();
+        assert_eq!(
+            detail,
+            "Claude Code needs its ACP adapter. Download the `claude-agent-acp` binary for this computer from \
+             https://github.com/agentclientprotocol/claude-agent-acp/releases and put it on the PATH (for example in ~/.local/bin)."
+        );
+        assert!(detail.chars().count() <= 300);
+        // The other forms run something.
+        for names in [&["claude", "npx"][..], &["claude-agent-acp"][..]] {
+            let other = installed(names);
+            let s = claude_for(other.path(), json!({}));
+            assert_eq!(
+                missing_adapter(BUILTINS, &s.agents["claude"]),
+                None,
+                "{names:?}"
+            );
+        }
+    }
+
+    #[test]
     fn an_entry_that_runs_the_adapter_hides_claude_code_in_either_form() {
         let npx = installed(&["claude", "npx"]);
         let adapter = installed(&["claude", "npx", "claude-agent-acp"]);
+        let alone = installed(&["claude"]);
         let package = "@agentclientprotocol/claude-agent-acp";
         for mine in [
             json!({"command": "npx", "args": ["-y", package]}),
@@ -982,7 +1051,7 @@ mod tests {
             // A wrapper script that points the adapter at a Claude CLI.
             json!({"command": "/home/u/bin/claude-acp.sh", "env": {"CLAUDE_CODE_EXECUTABLE": "/usr/bin/claude"}}),
         ] {
-            for dir in [&npx, &adapter] {
+            for dir in [&npx, &adapter, &alone] {
                 let s = claude_for(dir.path(), json!({"agents": {"mine": mine}}));
                 assert_eq!(builtins(&s), Vec::<&str>::new(), "{mine}");
             }
@@ -1004,14 +1073,38 @@ mod tests {
     }
 
     #[test]
-    fn claude_code_through_npx_turns_off_as_every_builtin() {
-        let dir = installed(&["claude", "npx"]);
-        for value in [
-            json!({"agents": {"claude": {"disabled": true}}}),
-            json!({"auto_detect": false}),
-        ] {
-            let s = claude_for(dir.path(), value.clone());
-            assert_eq!(builtins(&s), Vec::<&str>::new(), "{value}");
+    fn claude_code_through_npx_or_without_its_adapter_turns_off_as_every_builtin() {
+        for names in [&["claude", "npx"][..], &["claude"][..]] {
+            let dir = installed(names);
+            for value in [
+                json!({"agents": {"claude": {"disabled": true}}}),
+                json!({"agents": {"claude": {"command": "/opt/bin/mine"}}}),
+                json!({"auto_detect": false}),
+            ] {
+                let s = claude_for(dir.path(), value.clone());
+                assert_eq!(builtins(&s), Vec::<&str>::new(), "{names:?} {value}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_live_claude_code_stays_while_npx_and_the_adapter_are_missing() {
+        for names in [&["claude", "npx"][..], &["claude", "claude-agent-acp"][..]] {
+            let dir = installed(names);
+            let old = claude_for(dir.path(), json!({}));
+            for name in names.iter().skip(1) {
+                std::fs::remove_file(dir.path().join(name)).unwrap();
+            }
+            let hits = detect(BUILTINS, Some(&path_of(&[dir.path()])));
+            assert!(hits[0].runs_nothing(), "{names:?}");
+            let merged_with = |live: bool| {
+                let raw = raw(json!({}));
+                let mut s = parse(&raw);
+                merge(&mut s, &raw, BUILTINS, &hits, &[], &old, &|_| live);
+                s.agents["claude"].clone()
+            };
+            assert_eq!(merged_with(true), old.agents["claude"], "{names:?}");
+            assert_eq!(merged_with(false).command, "claude-agent-acp", "{names:?}");
         }
     }
 

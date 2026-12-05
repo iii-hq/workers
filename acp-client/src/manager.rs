@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 use tokio::task::JoinHandle;
 
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
-use crate::builtin::{Builtin, Found, declared_files, detect, merge};
+use crate::builtin::{Builtin, Found, declared_files, detect, merge, missing_adapter};
 use crate::cache::{AgentCache, ProbeStatus, SCOPE};
 use crate::config::{AgentEntry, Issue, RawConfig, Settings, parse};
 use crate::describe;
@@ -494,13 +494,23 @@ impl Manager {
             (file, inner.outcomes.get(key).copied())
         };
         let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(&entry));
-        let cache = probe(
-            &entry,
-            engine_url.as_deref(),
-            agent_path.as_deref(),
-            &self.options.probe,
-        )
-        .await;
+        let cache = match missing_adapter(self.options.builtins, &entry) {
+            // Nothing to start: failed, so a recheck waits for its file to change.
+            Some(missing) => AgentCache {
+                status: ProbeStatus::Failed,
+                detail: Some(missing.to_string()),
+                ..AgentCache::new(&entry.fingerprint())
+            },
+            None => {
+                probe(
+                    &entry,
+                    engine_url.as_deref(),
+                    agent_path.as_deref(),
+                    &self.options.probe,
+                )
+                .await
+            }
+        };
         let _write = self.writes.lock().await;
         {
             let mut inner = self.lock();

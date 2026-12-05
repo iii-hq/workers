@@ -64,10 +64,14 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
 
 /// A built-in that fails may be another program sharing its row's command
 /// name, so its detail says how to turn it off. One run through `npx` most
-/// likely failed its download, so its detail says how to do without it.
+/// likely failed its download, so its detail says how to do without it. One
+/// with nothing to run says what to install.
 fn failed_detail(entry: &AgentEntry, detail: Option<&str>) -> Option<String> {
     if !entry.builtin {
         return detail.map(str::to_string);
+    }
+    if let Some(missing) = builtin::missing_adapter(BUILTINS, entry) {
+        return Some(missing.to_string());
     }
     let mut off = format!(
         "Turn it off with `\"agents\": {{\"{}\": {{\"disabled\": true}}}}`.",
@@ -315,6 +319,19 @@ mod tests {
             describe(&adapter, Some(&failed))["detail"],
             "initialize timed out Turn it off with `\"agents\": {\"claude\": {\"disabled\": true}}`."
         );
+    }
+
+    #[test]
+    fn claude_code_without_its_adapter_says_only_how_to_install_it() {
+        let alone = AgentEntry {
+            command: "claude-agent-acp".into(),
+            args: vec![],
+            ..claude_through_npx()
+        };
+        let failed = with(ProbeStatus::Failed, Some("anything"));
+        let d = describe(&alone, Some(&failed));
+        assert_eq!(d["state"], "soon");
+        assert_eq!(d["detail"], builtin::CLAUDE_ACP_MISSING);
     }
 
     #[test]
