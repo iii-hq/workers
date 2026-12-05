@@ -193,6 +193,8 @@ fn path_between_markers(output: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::process::group_is_gone;
 
     fn paths(list: &[&str]) -> Vec<PathBuf> {
         list.iter().map(PathBuf::from).collect()
@@ -386,23 +388,6 @@ mod tests {
             Err("printed more than 64 KiB".to_string())
         );
         assert!(started.elapsed() < Duration::from_secs(2));
-    }
-
-    /// Asks whether the group `pgid` still has a member, for up to 2 s: the
-    /// `sleep` the shell left is reaped by init, not by the test.
-    #[cfg(unix)]
-    async fn group_is_gone(pgid: libc::pid_t) -> bool {
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        loop {
-            // SAFETY: signal 0 sends nothing; it only asks whether the group has a member.
-            if unsafe { libc::kill(-pgid, 0) } == -1 {
-                return true;
-            }
-            if std::time::Instant::now() > deadline {
-                return false;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
     }
 
     #[cfg(unix)]

@@ -480,6 +480,23 @@ async fn read_stderr(
     }
 }
 
+/// Asks whether the group `pgid` still has a member, for up to 5 s: a child
+/// the group's leader left behind is reaped by init, not by the test.
+#[cfg(all(test, unix))]
+pub(crate) async fn group_is_gone(pgid: libc::pid_t) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        // SAFETY: signal 0 sends nothing; it only asks whether the group has a member.
+        if unsafe { libc::kill(-pgid, 0) } == -1 {
+            return true;
+        }
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -652,11 +669,6 @@ mod tests {
             .unwrap();
         assert!(started.elapsed() >= grace);
         assert_eq!(exit.signal, Some(libc::SIGKILL));
-        // SAFETY: signal 0 sends nothing; it only asks whether the group has a member.
-        assert_eq!(
-            unsafe { libc::kill(-pid, 0) },
-            -1,
-            "the group outlived stop"
-        );
+        assert!(group_is_gone(pid).await, "the group outlived stop");
     }
 }
