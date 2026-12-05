@@ -276,7 +276,13 @@ impl Manager {
                 .agents
                 .values()
                 .filter(|e| !e.disabled)
-                .filter(|e| enabled(old, &e.key).is_none_or(|o| o.fingerprint() != e.fingerprint()))
+                // A built-in and an entry of the person's can run the same
+                // launch (the bare `claude-agent-acp`): neither keeps the other's state.
+                .filter(|e| {
+                    enabled(old, &e.key).is_none_or(|o| {
+                        o.fingerprint() != e.fingerprint() || o.builtin != e.builtin
+                    })
+                })
                 .cloned()
                 .collect();
             for key in gone

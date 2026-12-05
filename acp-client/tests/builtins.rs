@@ -538,6 +538,34 @@ async fn the_adapter_installed_later_makes_claude_code_ready_at_the_next_recheck
     assert!(!mark.exists(), "claude was run");
 }
 
+/// Claude Code without its adapter runs the bare `claude-agent-acp`, as an
+/// entry of the person's may: swapping one for the other is a new agent.
+#[tokio::test]
+async fn an_own_bare_adapter_entry_and_claude_code_without_it_keep_no_state_of_the_other() {
+    let dir = tempfile::tempdir().unwrap();
+    executable(&dir.path().join("claude"), "exit 1");
+    let options = ManagerOptions {
+        builtins: claude_row(),
+        ..options(path_of(&[dir.path()]))
+    };
+    let own = json!({"agents": {"claude": {"command": "claude-agent-acp", "args": []}}});
+    let lab = Lab::new(options, own).await;
+    eventually("the own entry's probe ended", || async {
+        lab.manager.cache("claude").await.is_some()
+    })
+    .await;
+    let row = lab.row("claude").await;
+    assert_eq!(row["builtin"], false, "{row}");
+    assert_ne!(row["detail"], CLAUDE_ACP_MISSING, "{row}");
+
+    lab.apply(json!({"agents": {}})).await;
+    eventually("the built-in says what is missing", || async {
+        let row = lab.row("claude").await;
+        row["builtin"] == true && row["detail"] == CLAUDE_ACP_MISSING
+    })
+    .await;
+}
+
 #[test]
 fn the_default_options_detect_nothing() {
     let options = ManagerOptions::default();
