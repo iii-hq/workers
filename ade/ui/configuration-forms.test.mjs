@@ -262,7 +262,7 @@ test('acp-client has the switches, on by default, that find agent CLIs', async (
   assert.equal(autoDetect.label, 'Find installed agent CLIs')
   assert.equal(
     autoDetect.description,
-    'On: each known agent CLI found on this computer becomes a harness in the Chat. It is started once to learn its models and whether it is signed in. An agent you add with the same id or the same command replaces it; an entry with only Disabled on turns it off. Off: only the agents above.',
+    'On: each known agent CLI found on this computer becomes a harness in the Chat. It is started once to learn its models and whether it is signed in. An agent you add with the same id replaces it; one that runs the same command under another id hides it. To turn one off, add an entry with its id and only Disabled on. Off: only the agents above.',
   )
   assert.equal(autoDetect.defaultValue, true)
   assert.equal(loginShellPath.kind, 'switch')
@@ -883,6 +883,15 @@ test('typed controls preserve environment values and derive deliberate literal r
   assert.equal(values.booleanLiteralForRawValue('${HEADLESS:true}', false), true)
   assert.equal(values.booleanLiteralForRawValue('${HEADLESS:FALSE}', true), false)
   assert.equal(values.booleanLiteralForRawValue('${HEADLESS}', true), true)
+
+  // A hand-edited `0` or `1` reads as off in the worker, so the switch shows off.
+  assert.equal(values.switchChecked(undefined, true), true)
+  assert.equal(values.switchChecked(null, true), true)
+  assert.equal(values.switchChecked(false, true), false)
+  assert.equal(values.switchChecked(true, false), true)
+  assert.equal(values.switchChecked(0, true), false)
+  assert.equal(values.switchChecked(1, true), false)
+  assert.equal(values.switchChecked({}, true), false)
 
   assert.equal(
     values.selectLiteralForRawValue(

@@ -108,7 +108,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           toggle(
             'auto_detect',
             'Find installed agent CLIs',
-            'On: each known agent CLI found on this computer becomes a harness in the Chat. It is started once to learn its models and whether it is signed in. An agent you add with the same id or the same command replaces it; an entry with only Disabled on turns it off. Off: only the agents above.',
+            'On: each known agent CLI found on this computer becomes a harness in the Chat. It is started once to learn its models and whether it is signed in. An agent you add with the same id replaces it; one that runs the same command under another id hides it. To turn one off, add an entry with its id and only Disabled on. Off: only the agents above.',
             { defaultValue: true },
           ),
           toggle(

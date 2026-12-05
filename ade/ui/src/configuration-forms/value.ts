@@ -171,6 +171,16 @@ export function numberLiteralForRawValue(value: string, fallback: number): numbe
   return fallback
 }
 
+/**
+ * What a switch shows for a value that is not a raw string: an unset value
+ * shows the default, and a number, list or object reads as off, as the
+ * worker reads it.
+ */
+export function switchChecked(value: JsonValue | undefined, fallback: boolean): boolean {
+  if (typeof value === 'boolean') return value
+  return value === undefined || value === null ? fallback : false
+}
+
 export function booleanLiteralForRawValue(value: string, fallback: boolean): boolean {
   const candidate = environmentValueDefault(value)
   if (candidate === 'true' || candidate === 'True' || candidate === 'TRUE') {

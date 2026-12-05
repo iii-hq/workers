@@ -55,6 +55,7 @@ import {
   selectLiteralForRawValue,
   selectVariantValue,
   setAtPath,
+  switchChecked,
 } from './value'
 
 export interface FieldRenderContext {
@@ -181,7 +182,7 @@ function ScalarField({ field, basePath = [], ...context }: FieldProps) {
       control = (
         <Switch
           name={path.join('.')}
-          checked={typeof value === 'boolean' ? value : (field.defaultValue ?? false)}
+          checked={switchChecked(value, field.defaultValue ?? false)}
           onChange={(event) => setFieldValue(context, path, event.currentTarget.checked)}
           aria-label={field.label}
           aria-invalid={Boolean(error)}
