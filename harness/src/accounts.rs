@@ -715,6 +715,7 @@ fn retry_gate(record: Option<&TurnRecord>, session_id: &str) -> Result<(), Harne
 /// options and lineage. Its first step resolves the account anew.
 pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, HarnessError> {
     let session_id = req.session_id.as_str();
+    crate::functions::ext_turn::refuse_unsupported(deps, session_id, "retry").await?;
     crate::functions::delete_session_tree::ensure_live(deps, session_id).await?;
     let cfg = deps.cfg().await;
     let session = deps.session().await;

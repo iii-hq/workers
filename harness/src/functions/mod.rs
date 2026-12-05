@@ -9,6 +9,7 @@ pub mod chat_settings;
 pub mod compact;
 pub mod context_policy;
 pub mod delete_session_tree;
+pub mod ext_turn;
 pub mod filesystem;
 pub mod folders;
 pub mod function_call;
@@ -715,6 +716,20 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         harnesses::MODELS_DESC,
         |d, r| async move { harnesses::models(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        ext_turn::REPORT_ID,
+        ext_turn::REPORT_DESC,
+        |d, r| async move { ext_turn::report(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        ext_turn::ASK_OPEN_ID,
+        ext_turn::ASK_OPEN_DESC,
+        |d, r| async move { ext_turn::ask_open(&d, r).await },
+    );
     // Internal llm-router change observer — registered, kept off the catalog.
     register_internal(
         iii,
@@ -876,6 +891,8 @@ mod tests {
             "harness::harnesses::models",
             "harness::harnesses::on-router-changed",
             "harness::harnesses::on-models-changed",
+            "harness::turn::report",
+            "harness::ask::open",
         ] {
             assert_eq!(
                 seen.get(id),

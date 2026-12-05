@@ -30,6 +30,9 @@ struct Data {
     gone: bool,
     delete_on_append: bool,
     metadata: Value,
+    /// The stored `harness` `session::get` and `session::ensure` answer;
+    /// unset, the field is absent.
+    harness: Value,
     /// `router::models::get`'s model; unset, the lookup fails as before.
     model: Value,
     /// `directory::agents::get` answers by id; unset, the directory is down.
@@ -119,10 +122,12 @@ impl Data {
                 Ok(json!({"swapped":swapped,"current":old}))
             }
             "session::get" if self.gone => Ok(Value::Null),
-            "session::get" => Ok(json!({"meta":{"session_id":session,"metadata":self.metadata}})),
-            "session::ensure" => {
-                Ok(json!({"created":false,"meta":{"session_id":session,"metadata":{}}}))
-            }
+            "session::get" => Ok(
+                json!({"meta":{"session_id":session,"metadata":self.metadata,"harness":self.harness}}),
+            ),
+            "session::ensure" => Ok(
+                json!({"created":false,"meta":{"session_id":session,"metadata":{},"harness":self.harness}}),
+            ),
             "session::create" => Ok(json!({"session_id":"created-child"})),
             "session::list" => {
                 let parent = p["metadata"]["parent_session_id"]
@@ -1208,6 +1213,73 @@ async fn a_stale_running_turn_cannot_queue_into_a_deleted_session() {
             .unwrap()
             .is_empty()
     );
+}
+
+// Prevents: a notification starting iii's loop on a session another harness
+// runs (it would answer in the other harness's conversation).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn inject_refuses_a_foreign_session() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Completed).await;
+    stack.data.lock().unwrap().harness = json!("acp-x");
+    let error = inject(
+        &stack.deps,
+        "s",
+        AgentMessage::user_text("[notification] fired"),
+        Some("e_notice"),
+        None,
+    )
+    .await
+    .err()
+    .expect("a foreign session refuses an iii turn");
+    assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+    assert!(
+        !stack
+            .data
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|(f, _)| f == "session::append")
+    );
+    let record = crate::state::get_turn(&stack.deps.iii, "s", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.turn_id, "t-s");
+    assert_eq!(record.status, TurnStatus::Completed);
+}
+
+// Prevents: a spawn that re-tasks an existing session starting iii's loop on
+// one another harness runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spawn_reusing_a_foreign_child_session_is_refused() {
+    let stack = Stack::new().await;
+    stack.reset("child", TurnStatus::Completed).await;
+    stack.data.lock().unwrap().harness = json!("acp-x");
+    let request: crate::functions::spawn::SpawnRequest = serde_json::from_value(
+        json!({"session_id": "child", "task": "check it again", "model": "m"}),
+    )
+    .unwrap();
+    let error = crate::subagent::spawn_child(&stack.deps, &request, None)
+        .await
+        .err()
+        .expect("a foreign child session refuses an iii turn");
+    assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+    assert!(
+        !stack
+            .data
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|(f, _)| f == "session::append")
+    );
+    let record = crate::state::get_turn(&stack.deps.iii, "child", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.turn_id, "t-child");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

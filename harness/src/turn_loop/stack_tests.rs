@@ -1104,6 +1104,7 @@ async fn a_finalize_that_drains_a_wake_reports_the_turn_as_continuing() {
                 entry_id: "e_fire_sub_1".into(),
                 origin: None,
                 channel: None,
+                turn_opts: None,
                 queued_at: 1,
             };
             crate::state::enqueue_message(&deps.iii, &wake, cfg.session_timeout_ms)
@@ -1324,6 +1325,7 @@ async fn queue_wake_then_message(deps: &Deps) {
             entry_id: entry_id.into(),
             origin,
             channel: None,
+            turn_opts: None,
             queued_at,
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
@@ -2123,6 +2125,7 @@ async fn finalize_t1_with_a_queued_wake(deps: &Deps, failed: bool) {
         origin: Some(json!({ "notification": true, "binding": "sub" })),
         queued_at: 1,
         channel: None,
+        turn_opts: None,
     };
     crate::state::enqueue_message(&deps.iii, &wake, cfg.session_timeout_ms)
         .await

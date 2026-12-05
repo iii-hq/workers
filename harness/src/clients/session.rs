@@ -95,6 +95,17 @@ pub struct EnsureSessionOutcome {
     /// The harness the session runs in: its recorded `harness`, else
     /// `metadata.agent`, else `iii`.
     pub harness: String,
+    /// The recorded `harness` as stored, without that fallback: what a send
+    /// is routed by.
+    pub stored_harness: Option<String>,
+}
+
+/// An existing session's stored `harness` (raw: no `metadata.agent`
+/// fallback; absent on sessions written before the field) and metadata.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StoredSession {
+    pub harness: Option<String>,
+    pub metadata: serde_json::Map<String, Value>,
 }
 
 fn parse_ensure_response(
@@ -120,6 +131,7 @@ fn parse_ensure_response(
         created: parsed.created,
         metadata: parsed.meta.metadata.unwrap_or_default(),
         harness,
+        stored_harness: parsed.meta.harness,
     })
 }
 
@@ -431,6 +443,15 @@ impl SessionClient {
             .map(|meta| meta.metadata.unwrap_or_default()))
     }
 
+    /// An existing session's raw stored harness and metadata — `Ok(None)`
+    /// when the session does not exist.
+    pub async fn stored(&self, session_id: &str) -> Result<Option<StoredSession>, HarnessError> {
+        Ok(self.meta(session_id).await?.map(|meta| StoredSession {
+            harness: meta.harness,
+            metadata: meta.metadata.unwrap_or_default(),
+        }))
+    }
+
     /// When `session::fork` created this session — `Ok(None)` for a session
     /// it did not create, or one that does not exist.
     pub async fn forked_at(&self, session_id: &str) -> Result<Option<i64>, HarnessError> {
@@ -462,8 +483,9 @@ impl SessionClient {
         Ok(Some(parsed.meta))
     }
 
-    /// Every session the store reports `working`, across all pages.
-    pub async fn working_session_ids(&self) -> Result<Vec<String>, HarnessError> {
+    /// Every session the store reports `working`, across all pages, with its
+    /// raw stored harness.
+    pub async fn working_sessions(&self) -> Result<Vec<(String, Option<String>)>, HarnessError> {
         const PAGE_LIMIT: u64 = 500;
         let mut out = Vec::new();
         let mut cursor: Option<String> = None;
@@ -479,7 +501,11 @@ impl SessionClient {
                     "session::list returned malformed metadata while listing working sessions: {error}"
                 ))
             })?;
-            out.extend(page.sessions.into_iter().map(|meta| meta.session_id));
+            out.extend(
+                page.sessions
+                    .into_iter()
+                    .map(|meta| (meta.session_id, meta.harness)),
+            );
             match page.next_cursor.filter(|value| !value.is_empty()) {
                 Some(next) => {
                     if !seen_cursors.insert(next.clone()) {
@@ -583,11 +609,18 @@ impl SessionClient {
     pub async fn ensure(
         &self,
         session_id: &str,
+        harness: &str,
         title: Option<&str>,
         metadata: Option<&Value>,
         kind: Option<&str>,
     ) -> Result<EnsureSessionOutcome, HarnessError> {
-        let payload = init_payload(json!({ "session_id": session_id }), title, metadata, kind);
+        let payload = init_payload(
+            json!({ "session_id": session_id }),
+            harness,
+            title,
+            metadata,
+            kind,
+        );
         let resp = self.call("session::ensure", payload).await?;
         parse_ensure_response(session_id, resp)
     }
@@ -595,11 +628,12 @@ impl SessionClient {
     /// Create a fresh session, returning its id.
     pub async fn create(
         &self,
+        harness: &str,
         title: Option<&str>,
         metadata: Option<&Value>,
         kind: Option<&str>,
     ) -> Result<String, HarnessError> {
-        let payload = init_payload(json!({}), title, metadata, kind);
+        let payload = init_payload(json!({}), harness, title, metadata, kind);
         let resp = self.call("session::create", payload).await?;
         resp.get("session_id")
             .and_then(Value::as_str)
@@ -936,15 +970,16 @@ impl SessionClient {
 /// notably `kind: "user"` — must stand, and on `ensure` a null would still be
 /// a caller-supplied value the day the contract stops ignoring reuse.
 ///
-/// Every session this worker creates runs in its own loop, so each records
-/// `harness: "iii"` (a session-manager before the field ignores it).
+/// `harness` is always named, so the session records the harness it will run
+/// in (a session-manager before the field ignores it).
 fn init_payload(
     mut payload: Value,
+    harness: &str,
     title: Option<&str>,
     metadata: Option<&Value>,
     kind: Option<&str>,
 ) -> Value {
-    payload["harness"] = json!(crate::functions::harnesses::III);
+    payload["harness"] = json!(harness);
     if let Some(t) = title {
         payload["title"] = json!(t);
     }
@@ -1053,6 +1088,7 @@ mod tests {
         let metadata = json!({ "parent_session_id": "s_parent" });
         let ensure = init_payload(
             json!({ "session_id": "s_1" }),
+            crate::functions::harnesses::III,
             Some("child"),
             Some(&metadata),
             Some("e2e"),
@@ -1065,8 +1101,42 @@ mod tests {
 
         // Every session this worker creates runs in its own loop: the
         // harness is always named, nothing else is invented.
-        let bare = init_payload(json!({}), None, None, None);
+        let bare = init_payload(
+            json!({}),
+            crate::functions::harnesses::III,
+            None,
+            None,
+            None,
+        );
         assert_eq!(bare, json!({ "harness": "iii" }));
+    }
+
+    // Prevents: a session the harness creates for another harness recording
+    // `iii`, so its next send runs iii's loop on it.
+    #[test]
+    fn init_payload_names_the_harness_it_is_given() {
+        let payload = init_payload(json!({}), "acp-opencode", None, None, None);
+        assert_eq!(payload, json!({ "harness": "acp-opencode" }));
+    }
+
+    // Prevents: a session an agent worker wrote before the `harness` field
+    // (only `metadata.agent`) being routed to that agent: only the raw field
+    // decides the route.
+    #[test]
+    fn ensure_response_keeps_the_raw_harness() {
+        let outcome = parse_ensure_response(
+            "s_1",
+            json!({ "created": false, "meta": { "session_id": "s_1", "metadata": { "agent": "claude-code" } } }),
+        )
+        .unwrap();
+        assert_eq!(outcome.harness, "claude-code");
+        assert_eq!(outcome.stored_harness, None);
+        let recorded = parse_ensure_response(
+            "s_1",
+            json!({ "created": false, "meta": { "session_id": "s_1", "harness": "acp-x" } }),
+        )
+        .unwrap();
+        assert_eq!(recorded.stored_harness.as_deref(), Some("acp-x"));
     }
 
     // Prevents: a send naming `iii` slipping into a session another harness

@@ -56,6 +56,7 @@ pub(crate) async fn compactable_session(
     deps: &Deps,
     session_id: &str,
 ) -> Result<Option<TurnRecord>, HarnessError> {
+    super::ext_turn::refuse_unsupported(deps, session_id, "compact").await?;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     let metadata = deps
         .session()

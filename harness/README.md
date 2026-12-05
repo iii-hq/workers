@@ -1368,8 +1368,10 @@ answers the harnesses a conversation can run in:
 `iii` comes first; after it, every harness whose worker registers
 `<namespace>::harness::describe`, which answers `{ id, name, description?,
 worker?, state, detail?, capabilities? }` within 3 s (one that fails, times
-out, names a malformed id, `iii` or an id already listed is left out and
-logged). `state` is `ready`, `sign_in`, `install` or `soon` (an unknown state
+out, names a malformed id or `iii` is left out and logged). When two describe
+functions claim one id, the one in the namespace the id names
+(`acp-opencode::harness::describe` for `acp-opencode`) is listed, else the
+first; the other is left out and logged. `state` is `ready`, `sign_in`, `install` or `soon` (an unknown state
 reads as `soon`); only `ready` can start a conversation. `capabilities` lists
 the composer controls the harness supports: `model` (the model picker),
 `effort`, `profiles`, `attachments`, `compact` and `stop`. A control it does
@@ -1409,14 +1411,54 @@ when a list changes: read `harness::harnesses::models { harness }` again. For
 `router::provider::on-changed`, which it observes with the internal
 `harness::harnesses::on-router-changed`.
 
-`harness::send { harness? }` runs only `iii`: another id is refused before
-anything is written, `harness/rejected` with `{ "code": "unsupported_harness",
-"harness", "supported": ["iii"] }`, and a send naming `iii` for a session
-another harness runs (its `harness`, else its `metadata.agent`) with
-`{ "code": "harness_mismatch", "session_id", "harness", "requested" }`. A
-send without `harness` runs as before. An answer's harness is its session's:
-the assistant message's `agent` names the agent worker that produced it, and
-is absent on this worker's turns.
+`harness::send { harness? }` runs in the request's `harness`, else in the
+session's stored `harness`, else in `iii`. Another harness runs a turn when the
+namespace its id names registers `<namespace>::harness::turn` (internal) as
+well as its describe function: `acp-opencode::` for `acp-opencode`. A
+description of another namespace's id (`claude::` describing `claude-code`)
+is listed but never routed. For such a turn this worker keeps the turn record,
+idempotency, the queue, `harness::status`, `harness::stop` and the turn
+events; the owning worker runs the agent, writes what it says to the
+transcript and ends the turn with `harness::turn::report`. A send without
+`options` runs in the session's `metadata.fs_scope.root`; with no folder in
+either, in `default_filesystem_root`, as an iii chat does. A session such a
+send creates stores its folder there. The contract is in
+the spec, [sections 6 to 9](../tech-specs/2026-12-chat-harnesses/README.md#part-2-running-a-turn-in-another-harness-harness-1150):
+[sending](../tech-specs/2026-12-chat-harnesses/README.md#6-sending-to-another-harness),
+[what the owning worker registers](../tech-specs/2026-12-chat-harnesses/README.md#7-what-the-owning-worker-registers),
+[what this worker registers](../tech-specs/2026-12-chat-harnesses/README.md#8-what-the-harness-worker-registers) and
+[the turn record](../tech-specs/2026-12-chat-harnesses/README.md#9-the-turn-record-and-how-a-turn-ends).
+
+A send is refused before anything is written, `harness/rejected` with a
+`code`:
+
+- `unsupported_harness` `{ harness }`: no worker describes the id.
+- `harness_unavailable` `{ harness }`: the id is described, but
+  `<namespace>::harness::turn` is not registered or its worker is gone.
+- `harness_mismatch` `{ session_id, harness, requested }`: the request names
+  another harness than the session's (its `harness`, else its
+  `metadata.agent`).
+- `unsupported_by_harness` `{ harness, what }`: `harness::retry` or
+  `harness::compact` (`/compact`) on a session another harness runs.
+
+An iii agent cannot send to a session another harness runs
+(`agent_send_unsupported`), nor call `<namespace>::harness::turn`, `::cancel`
+or `::answer`, `harness::turn::report` or `harness::ask::open`.
+
+Two internal functions serve the owning worker:
+
+- `harness::turn::report { session_id, turn_id, kind, status?, reason?,
+  result_error?, error_kind?, context? }`: `progress` keeps the context
+  window, `completed` ends the turn once and starts the next queued message.
+  A turn that is not the session's running one answers
+  `{ ok: false, stale: true }`; the worker then stops the agent and writes
+  nothing more.
+- `harness::ask::open { session_id, turn_id, question_id, request }`: opens a
+  question card for the running turn. Its answer goes to
+  `<namespace>::harness::answer`, never into a new turn.
+
+An answer's harness is its session's: the assistant message's `agent` names
+the agent worker that produced it, and is absent on this worker's turns.
 
 ## Observable functions
 

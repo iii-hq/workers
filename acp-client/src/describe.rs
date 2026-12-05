@@ -1,0 +1,407 @@
+//! The answers of `acp-<key>::harness::describe` and `::models`, built from
+//! the agent's cached probe alone: they never start a process.
+
+use serde_json::{Map, Value, json};
+
+use crate::cache::{AgentCache, ProbeStatus};
+use crate::config::AgentEntry;
+
+pub const WORKER: &str = "acp-client";
+
+/// The efforts `harness::send` parses (`ThinkingLevel` in
+/// `harness/src/types/model.rs`); a send naming any other is refused.
+const EFFORTS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "xhigh"];
+
+pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
+    let info = cache.and_then(|c| c.agent_info.as_ref());
+    let description = match info {
+        Some(info) => {
+            let name = info.title.as_deref().unwrap_or(&info.name);
+            match &info.version {
+                Some(version) => format!("{name} {version}, over ACP"),
+                None => format!("{name}, over ACP"),
+            }
+        }
+        None => format!("`{}`, over ACP", entry.command),
+    };
+    let (state, detail) = match cache {
+        None => ("soon", Some("Checking the agent".to_string())),
+        Some(c) => match c.status {
+            ProbeStatus::Ready => ("ready", None),
+            ProbeStatus::Install => ("install", c.detail.clone()),
+            ProbeStatus::SignIn => (
+                "sign_in",
+                Some(
+                    c.detail
+                        .clone()
+                        .unwrap_or_else(|| c.sign_in_detail(&entry.command, &entry.args)),
+                ),
+            ),
+            ProbeStatus::Failed => ("soon", failed_detail(entry, c.detail.as_deref())),
+        },
+    };
+    let mut answer = json!({
+        "id": entry.harness_id(),
+        "worker": WORKER,
+        "name": entry.name,
+        "description": description,
+        "state": state,
+        "capabilities": {
+            "model": cache.and_then(AgentCache::model).is_some(),
+            "effort": !efforts(cache).is_empty(),
+            "profiles": false,
+            "attachments": false,
+            "compact": false,
+            "stop": true,
+        },
+    });
+    if let Some(detail) = detail {
+        answer["detail"] = Value::String(detail);
+    }
+    answer
+}
+
+/// A built-in that fails may be another program sharing its row's command
+/// name, so its detail says how to turn it off.
+fn failed_detail(entry: &AgentEntry, detail: Option<&str>) -> Option<String> {
+    if !entry.builtin {
+        return detail.map(str::to_string);
+    }
+    let off = format!(
+        "Turn it off with `\"agents\": {{\"{}\": {{\"disabled\": true}}}}`.",
+        entry.key
+    );
+    Some(match detail {
+        Some(detail) => format!("{detail} {off}"),
+        None => off,
+    })
+}
+
+pub fn models(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
+    let provider = entry.harness_id();
+    let model = cache.and_then(AgentCache::model);
+    let efforts = efforts(cache);
+    let current_model = model.as_ref().and_then(|m| m.current.as_ref());
+    let mut group = Map::new();
+    group.insert("id".into(), json!(provider));
+    group.insert("display_name".into(), json!(entry.name));
+    if let Some(current) = current_model {
+        group.insert("default_model".into(), json!(current));
+    }
+    let current_effort = cache
+        .and_then(AgentCache::effort)
+        .and_then(|e| e.current)
+        .filter(|v| EFFORTS.contains(&v.as_str()));
+    if let Some(effort) = current_effort {
+        group.insert("default_thinking_level".into(), json!(effort));
+    }
+
+    let reasoning_efforts: Vec<Value> = efforts
+        .iter()
+        .map(|(value, name)| json!({"effort": value, "description": name}))
+        .collect();
+    let thinking_off = efforts.iter().any(|(value, _)| value == "off");
+    let vision = cache.is_some_and(|c| c.caps.prompt_image);
+    let window = cache.and_then(|c| c.context_size);
+    let rows: Vec<Value> = model
+        .iter()
+        .flat_map(|m| &m.values)
+        .map(|(value, name)| {
+            let mut row = json!({
+                "id": value,
+                "provider": provider,
+                "display_name": name,
+                "supports_thinking": !efforts.is_empty(),
+                // Unset, the ADE shows a disabled Off row.
+                "supports_thinking_off": thinking_off,
+                "reasoning_efforts": reasoning_efforts,
+                "supports_vision": vision,
+            });
+            // The probe measured the window of the current model only.
+            if let Some(size) = window.filter(|_| current_model == Some(value)) {
+                row["context_window"] = json!(size);
+            }
+            row
+        })
+        .collect();
+    json!({"providers": [group], "models": rows})
+}
+
+/// The agent's effort values the harness can parse, in the agent's order.
+fn efforts(cache: Option<&AgentCache>) -> Vec<(String, String)> {
+    cache
+        .and_then(AgentCache::effort)
+        .map(|e| e.values)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(value, _)| EFFORTS.contains(&value.as_str()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry() -> AgentEntry {
+        AgentEntry {
+            key: "antigravity".into(),
+            name: "Antigravity".into(),
+            command: "agy".into(),
+            args: vec!["acp".into()],
+            env: Default::default(),
+            mode: None,
+            cwd: None,
+            disabled: false,
+            builtin: false,
+        }
+    }
+
+    fn select(category: &str, current: &str, values: &[&str]) -> Value {
+        let options: Vec<Value> = values
+            .iter()
+            .map(|v| json!({"value": v, "name": v.to_uppercase()}))
+            .collect();
+        json!({"id": category, "name": category, "category": category, "type": "select", "currentValue": current, "options": options})
+    }
+
+    /// A probed agent with a model option (m1, m2; current m2), an effort
+    /// option (low, high; current high), images and a 200k window.
+    fn probed() -> AgentCache {
+        let mut cache = AgentCache::new(&entry().fingerprint());
+        cache.absorb_initialize(&json!({
+            "protocolVersion": 1,
+            "agentInfo": {"name": "Antigravity ACP Server", "version": "1.5.22"},
+            "agentCapabilities": {"promptCapabilities": {"image": true}},
+            "authMethods": [{"id": "login", "name": "Login", "description": "Run `agy login` in the terminal"}],
+        }));
+        cache.absorb_session(&json!({"configOptions": [
+            select("model", "m2", &["m1", "m2"]),
+            select("thought_level", "high", &["low", "high"]),
+        ]}));
+        cache.context_size = Some(200_000);
+        cache
+    }
+
+    fn with(status: ProbeStatus, detail: Option<&str>) -> AgentCache {
+        let mut cache = probed();
+        cache.status = status;
+        cache.detail = detail.map(str::to_string);
+        cache
+    }
+
+    #[test]
+    fn before_any_probe_the_agent_is_soon_and_checking() {
+        let d = describe(&entry(), None);
+        assert_eq!(d["state"], "soon");
+        assert_eq!(d["detail"], "Checking the agent");
+        assert_eq!(d["description"], "`agy`, over ACP");
+    }
+
+    #[test]
+    fn states_follow_the_last_probe() {
+        let install = describe(
+            &entry(),
+            Some(&with(
+                ProbeStatus::Install,
+                Some("`agy` was not found on the worker's PATH"),
+            )),
+        );
+        assert_eq!(install["state"], "install");
+        assert_eq!(
+            install["detail"],
+            "`agy` was not found on the worker's PATH"
+        );
+
+        let sign_in = describe(
+            &entry(),
+            Some(&with(
+                ProbeStatus::SignIn,
+                Some("Run `agy login` in the terminal"),
+            )),
+        );
+        assert_eq!(sign_in["state"], "sign_in");
+        assert_eq!(sign_in["detail"], "Run `agy login` in the terminal");
+        // A sign-in the runtime recorded without a detail still says how.
+        let bare = describe(&entry(), Some(&with(ProbeStatus::SignIn, None)));
+        assert_eq!(bare["detail"], "Run `agy login` in the terminal");
+
+        let failed = describe(&entry(), Some(&with(ProbeStatus::Failed, Some("boom"))));
+        assert_eq!(failed["state"], "soon");
+        assert_eq!(failed["detail"], "boom");
+
+        let ready = describe(&entry(), Some(&probed()));
+        assert_eq!(ready["state"], "ready");
+        assert!(ready.get("detail").is_none());
+    }
+
+    #[test]
+    fn a_failed_builtin_says_how_to_turn_it_off() {
+        let builtin = AgentEntry {
+            builtin: true,
+            ..entry()
+        };
+        let failed = with(ProbeStatus::Failed, Some("boom"));
+        assert_eq!(
+            describe(&builtin, Some(&failed))["detail"],
+            "boom Turn it off with `\"agents\": {\"antigravity\": {\"disabled\": true}}`."
+        );
+        let bare = with(ProbeStatus::Failed, None);
+        assert_eq!(
+            describe(&builtin, Some(&bare))["detail"],
+            "Turn it off with `\"agents\": {\"antigravity\": {\"disabled\": true}}`."
+        );
+        assert_eq!(describe(&entry(), Some(&failed))["detail"], "boom");
+    }
+
+    #[test]
+    fn id_worker_name_and_description() {
+        let d = describe(&entry(), Some(&probed()));
+        assert_eq!(d["id"], "acp-antigravity");
+        assert_eq!(d["worker"], "acp-client");
+        assert_eq!(d["name"], "Antigravity");
+        assert_eq!(d["description"], "Antigravity ACP Server 1.5.22, over ACP");
+
+        // The agent's title wins over its name, and a missing version is left out.
+        let mut titled = probed();
+        titled.absorb_initialize(&json!({"agentInfo": {"name": "opencode", "title": "OpenCode"}}));
+        assert_eq!(
+            describe(&entry(), Some(&titled))["description"],
+            "OpenCode, over ACP"
+        );
+    }
+
+    #[test]
+    fn capabilities_come_from_the_options() {
+        let all = describe(&entry(), Some(&probed()));
+        assert_eq!(
+            all["capabilities"],
+            json!({"model": true, "effort": true, "profiles": false, "attachments": false, "compact": false, "stop": true})
+        );
+
+        let none = describe(&entry(), None);
+        assert_eq!(
+            none["capabilities"],
+            json!({"model": false, "effort": false, "profiles": false, "attachments": false, "compact": false, "stop": true})
+        );
+    }
+
+    #[test]
+    fn models_answer_one_group_and_a_row_per_model_value() {
+        let m = models(&entry(), Some(&probed()));
+        assert_eq!(
+            m["providers"],
+            json!([{"id": "acp-antigravity", "display_name": "Antigravity", "default_model": "m2", "default_thinking_level": "high"}])
+        );
+        let rows = m["models"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["id"], "m1");
+        assert_eq!(rows[0]["provider"], "acp-antigravity");
+        assert_eq!(rows[0]["display_name"], "M1");
+        assert_eq!(rows[0]["supports_vision"], true);
+        assert_eq!(rows[1]["id"], "m2");
+    }
+
+    #[test]
+    fn efforts_are_the_same_on_every_row_and_the_window_only_on_the_current_model() {
+        let m = models(&entry(), Some(&probed()));
+        let efforts = json!([{"effort": "low", "description": "LOW"}, {"effort": "high", "description": "HIGH"}]);
+        for row in m["models"].as_array().unwrap() {
+            assert_eq!(row["supports_thinking"], true);
+            assert_eq!(row["reasoning_efforts"], efforts);
+        }
+        assert!(m["models"][0].get("context_window").is_none());
+        assert_eq!(m["models"][1]["context_window"], 200_000);
+    }
+
+    #[test]
+    fn thinking_off_is_offered_only_when_the_agent_has_off() {
+        let mut cache = probed();
+        assert_eq!(
+            models(&entry(), Some(&cache))["models"][0]["supports_thinking_off"],
+            false
+        );
+        cache.absorb_session(&json!({"configOptions": [
+            select("model", "m1", &["m1"]),
+            select("thought_level", "low", &["off", "low"]),
+        ]}));
+        assert_eq!(
+            models(&entry(), Some(&cache))["models"][0]["supports_thinking_off"],
+            true
+        );
+    }
+
+    #[test]
+    fn legacy_models_without_effort_have_no_thinking() {
+        let mut cache = AgentCache::new(&entry().fingerprint());
+        cache.absorb_session(&json!({"models": {
+            "availableModels": [{"modelId": "a", "name": "A"}, {"modelId": "b", "name": "B"}],
+            "currentModelId": "a",
+        }}));
+        let m = models(&entry(), Some(&cache));
+        assert_eq!(
+            m["providers"],
+            json!([{"id": "acp-antigravity", "display_name": "Antigravity", "default_model": "a"}])
+        );
+        let rows = m["models"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row["supports_thinking"], false);
+            assert_eq!(row["reasoning_efforts"], json!([]));
+            assert_eq!(row["supports_vision"], false);
+        }
+        assert_eq!(rows[1]["display_name"], "B");
+        assert_eq!(
+            describe(&entry(), Some(&cache))["capabilities"]["effort"],
+            false
+        );
+    }
+
+    #[test]
+    fn efforts_the_harness_cannot_parse_are_left_out() {
+        let mut cache = probed();
+        cache.absorb_session(&json!({"configOptions": [
+            select("model", "m1", &["m1"]),
+            select("thought_level", "max", &["low", "medium", "high", "max", "xhigh"]),
+        ]}));
+        let m = models(&entry(), Some(&cache));
+        let efforts: Vec<&Value> = m["models"][0]["reasoning_efforts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| &e["effort"])
+            .collect();
+        assert_eq!(efforts, ["low", "medium", "high", "xhigh"]);
+        assert!(m["providers"][0].get("default_thinking_level").is_none());
+
+        cache.absorb_session(&json!({"configOptions": [
+            select("model", "m1", &["m1"]),
+            select("thought_level", "max", &["max", "ultra"]),
+        ]}));
+        assert_eq!(
+            describe(&entry(), Some(&cache))["capabilities"]["effort"],
+            false
+        );
+        let row = &models(&entry(), Some(&cache))["models"][0];
+        assert_eq!(row["supports_thinking"], false);
+        assert_eq!(row["reasoning_efforts"], json!([]));
+    }
+
+    #[test]
+    fn no_model_option_answers_the_group_and_no_rows() {
+        let mut cache = probed();
+        cache.absorb_session(&json!({"configOptions": []}));
+        let m = models(&entry(), Some(&cache));
+        assert_eq!(
+            m,
+            json!({"providers": [{"id": "acp-antigravity", "display_name": "Antigravity"}], "models": []})
+        );
+        assert_eq!(
+            describe(&entry(), Some(&cache))["capabilities"]["model"],
+            false
+        );
+        assert_eq!(
+            models(&entry(), None),
+            json!({"providers": [{"id": "acp-antigravity", "display_name": "Antigravity"}], "models": []})
+        );
+    }
+}

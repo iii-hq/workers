@@ -1,0 +1,811 @@
+//! What a probe learned about an agent, kept in state under `SCOPE` with the
+//! agent key as the state key. It takes in ACP replies and updates as they
+//! come, and answers the agent's model, effort and mode options from them.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::permission::single_line;
+
+pub const SCOPE: &str = "acp_client_agent";
+
+const MAX_SIGN_IN_LINE_CHARS: usize = 300;
+const MAX_SIGN_IN_DESCRIPTION_CHARS: usize = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeStatus {
+    Ready,
+    SignIn,
+    Install,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct AgentCaps {
+    pub load_session: bool,
+    pub resume: bool,
+    pub close: bool,
+    pub list: bool,
+    pub prompt_image: bool,
+    /// The agent answers `auth/status`; a cache stored before this reads false.
+    #[serde(default)]
+    pub auth_status: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentInfo {
+    pub name: String,
+    pub title: Option<String>,
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SelectOption {
+    pub id: String,
+    pub current: Option<String>,
+    /// `(value, name)` pairs, groups flattened in order.
+    pub values: Vec<(String, String)>,
+}
+
+/// The options a turn sets on the agent's session.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OptionKind {
+    Model,
+    Effort,
+    Mode,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentCache {
+    pub fingerprint: String,
+    pub status: ProbeStatus,
+    pub detail: Option<String>,
+    pub agent_info: Option<AgentInfo>,
+    pub protocol_version: Option<u64>,
+    pub caps: AgentCaps,
+    /// Raw ACP `configOptions`.
+    pub config_options: Vec<Value>,
+    /// Raw `models`: `{availableModels, currentModelId}`.
+    pub legacy_models: Option<Value>,
+    /// Raw `modes`: `{availableModes, currentModeId}`.
+    pub legacy_modes: Option<Value>,
+    pub context_size: Option<u64>,
+    pub auth_methods: Vec<Value>,
+    pub probed_at_ms: u64,
+}
+
+/// Agents disagree on the case of some keys (`agy` sends both), so both are read.
+fn field<'a>(v: &'a Value, camel: &str, snake: &str) -> Option<&'a Value> {
+    v.get(camel)
+        .or_else(|| v.get(snake))
+        .filter(|v| !v.is_null())
+}
+
+fn text(v: &Value, camel: &str, snake: &str) -> Option<String> {
+    field(v, camel, snake)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// ACP advertises a session capability by the presence of its object.
+fn advertised(v: Option<&Value>) -> bool {
+    v.is_some_and(|v| v != &Value::Bool(false))
+}
+
+/// "Run `<line>` in a terminal" for a terminal sign-in method, or None when
+/// it is not one or its command cannot be shown on one line. Neither the
+/// method's `env` nor the entry's is shown: they may hold keys.
+fn terminal_sign_in(method: &Value, command: &str, args: &[String]) -> Option<String> {
+    if method.get("type").and_then(Value::as_str) != Some("terminal") {
+        return None;
+    }
+    let extra: Vec<&str> = match method.get("args") {
+        None => Vec::new(),
+        Some(Value::Array(extra)) => extra.iter().map(Value::as_str).collect::<Option<_>>()?,
+        Some(_) => return None,
+    };
+    let words: Vec<&str> = std::iter::once(command)
+        .chain(args.iter().map(String::as_str))
+        .chain(extra)
+        .collect();
+    if words.iter().any(|w| w.chars().any(char::is_control)) {
+        return None;
+    }
+    let line = words
+        .iter()
+        .map(|w| shell_word(w))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if line.chars().count() > MAX_SIGN_IN_LINE_CHARS {
+        return None;
+    }
+    let mut text = format!("Run `{line}` in a terminal");
+    let description = method
+        .get("description")
+        .and_then(Value::as_str)
+        .map(|d| single_line(d, MAX_SIGN_IN_DESCRIPTION_CHARS))
+        .filter(|d| !d.is_empty());
+    if let Some(description) = description {
+        text.push_str(&format!(" ({description})"));
+    }
+    Some(text)
+}
+
+/// `word` as a POSIX shell reads it back: bare when safe, else single-quoted.
+fn shell_word(word: &str) -> String {
+    let bare = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    if !word.is_empty() && word.chars().all(bare) {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+/// Option values, with grouped options (`{group, name, options}`) flattened.
+fn flatten(options: &[Value], out: &mut Vec<(String, String)>) {
+    for option in options {
+        if let Some(group) = option.get("options").and_then(Value::as_array) {
+            flatten(group, out);
+        } else if let Some(value) = option.get("value").and_then(Value::as_str) {
+            let name = option.get("name").and_then(Value::as_str).unwrap_or(value);
+            out.push((value.to_string(), name.to_string()));
+        }
+    }
+}
+
+/// A legacy `models` or `modes` field read as a select; each key pair is (camel, snake).
+fn legacy(
+    raw: &Value,
+    id: &str,
+    available: (&str, &str),
+    current: (&str, &str),
+    item_id: (&str, &str),
+) -> SelectOption {
+    let values = field(raw, available.0, available.1)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let value = text(item, item_id.0, item_id.1)?;
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(&value)
+                .to_string();
+            Some((value, name))
+        })
+        .collect();
+    SelectOption {
+        id: id.to_string(),
+        current: text(raw, current.0, current.1),
+        values,
+    }
+}
+
+impl AgentCache {
+    pub fn new(fingerprint: &str) -> AgentCache {
+        AgentCache {
+            fingerprint: fingerprint.to_string(),
+            status: ProbeStatus::Ready,
+            detail: None,
+            agent_info: None,
+            protocol_version: None,
+            caps: AgentCaps::default(),
+            config_options: Vec::new(),
+            legacy_models: None,
+            legacy_modes: None,
+            context_size: None,
+            auth_methods: Vec::new(),
+            probed_at_ms: 0,
+        }
+    }
+
+    pub fn absorb_initialize(&mut self, result: &Value) {
+        self.protocol_version =
+            field(result, "protocolVersion", "protocol_version").and_then(Value::as_u64);
+        self.agent_info = field(result, "agentInfo", "agent_info").and_then(|info| {
+            Some(AgentInfo {
+                name: info.get("name")?.as_str()?.to_string(),
+                title: info
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                version: info
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            })
+        });
+        let none = Value::Null;
+        let agent = field(result, "agentCapabilities", "agent_capabilities").unwrap_or(&none);
+        let session = field(agent, "sessionCapabilities", "session_capabilities").unwrap_or(&none);
+        let prompt = field(agent, "promptCapabilities", "prompt_capabilities").unwrap_or(&none);
+        self.caps = AgentCaps {
+            load_session: field(agent, "loadSession", "load_session") == Some(&Value::Bool(true)),
+            resume: advertised(session.get("resume")),
+            close: advertised(session.get("close")),
+            list: advertised(session.get("list")),
+            prompt_image: prompt.get("image") == Some(&Value::Bool(true)),
+            // `advertised` counts `null` as present, so it is dropped first.
+            auth_status: advertised(
+                agent
+                    .get("auth")
+                    .and_then(|a| a.get("status"))
+                    .filter(|v| !v.is_null()),
+            ),
+        };
+        self.auth_methods = field(result, "authMethods", "auth_methods")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+    }
+
+    /// A `session/new`, `session/load` or `session/resume` result. A field it
+    /// leaves out keeps what is known.
+    pub fn absorb_session(&mut self, result: &Value) {
+        self.absorb_config_options(result);
+        if let Some(models) = result.get("models").filter(|v| !v.is_null()) {
+            self.legacy_models = Some(models.clone());
+        }
+        if let Some(modes) = result.get("modes").filter(|v| !v.is_null()) {
+            self.legacy_modes = Some(modes.clone());
+        }
+    }
+
+    /// One `session/update`'s `update`; kinds that say nothing about the
+    /// agent's options or window are ignored.
+    pub fn absorb_update(&mut self, update: &Value) {
+        match field(update, "sessionUpdate", "session_update").and_then(Value::as_str) {
+            Some("config_option_update") => self.absorb_config_options(update),
+            Some("current_mode_update") => {
+                if let Some(mode) = text(update, "currentModeId", "current_mode_id") {
+                    self.set_current(OptionKind::Mode, &mode);
+                }
+            }
+            Some("usage_update") => {
+                if let Some(size) = update.get("size").and_then(Value::as_u64) {
+                    self.context_size = Some(size);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The answer to an option change. Only a non-empty list replaces the
+    /// options: the schema calls it the full set, and an empty or missing
+    /// one says nothing. Returns whether it did.
+    pub fn absorb_config_answer(&mut self, answer: &Value) -> bool {
+        match field(answer, "configOptions", "config_options").and_then(Value::as_array) {
+            Some(options) if !options.is_empty() => {
+                self.config_options = options.clone();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn model(&self) -> Option<SelectOption> {
+        self.config_option("model").or_else(|| {
+            let raw = self.legacy_models.as_ref()?;
+            Some(legacy(
+                raw,
+                "models",
+                ("availableModels", "available_models"),
+                ("currentModelId", "current_model_id"),
+                ("modelId", "model_id"),
+            ))
+        })
+    }
+
+    pub fn effort(&self) -> Option<SelectOption> {
+        self.config_option("thought_level")
+    }
+
+    pub fn mode(&self) -> Option<SelectOption> {
+        self.config_option("mode").or_else(|| {
+            let raw = self.legacy_modes.as_ref()?;
+            Some(legacy(
+                raw,
+                "modes",
+                ("availableModes", "available_modes"),
+                ("currentModeId", "current_mode_id"),
+                ("id", "id"),
+            ))
+        })
+    }
+
+    /// Records `value` as the current one of `kind`, in the config option
+    /// and in the legacy field alike.
+    pub fn set_current(&mut self, kind: OptionKind, value: &str) {
+        let (category, legacy) = match kind {
+            OptionKind::Model => (
+                "model",
+                Some((
+                    &mut self.legacy_models,
+                    "currentModelId",
+                    "current_model_id",
+                )),
+            ),
+            OptionKind::Effort => ("thought_level", None),
+            OptionKind::Mode => (
+                "mode",
+                Some((&mut self.legacy_modes, "currentModeId", "current_mode_id")),
+            ),
+        };
+        if let Some((Some(Value::Object(raw)), camel, snake)) = legacy {
+            raw.remove(snake);
+            raw.insert(camel.into(), Value::String(value.into()));
+        }
+        if let Some(option) = self.option_mut(category) {
+            option.remove("current_value");
+            option.insert("currentValue".into(), Value::String(value.into()));
+        }
+    }
+
+    /// True when `id` names one of the agent's config options, which are set
+    /// with `session/set_config_option`.
+    pub fn is_config_option(&self, id: &str) -> bool {
+        self.config_options
+            .iter()
+            .any(|o| o.get("id").and_then(Value::as_str) == Some(id))
+    }
+
+    /// What to tell a person who must sign in. `command` and `args` are the
+    /// entry's: a terminal sign-in method runs its `args` after them.
+    pub fn sign_in_detail(&self, command: &str, args: &[String]) -> String {
+        if let Some(text) = self
+            .auth_methods
+            .iter()
+            .find_map(|m| terminal_sign_in(m, command, args))
+        {
+            return text;
+        }
+        let first = self.auth_methods.first();
+        let nonempty = |key| {
+            first
+                .and_then(|m| m.get(key))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+        };
+        if let Some(description) = nonempty("description") {
+            description.to_string()
+        } else if let Some(name) = nonempty("name") {
+            format!("Sign in: {name}")
+        } else {
+            "Sign in to the agent in a terminal".to_string()
+        }
+    }
+
+    fn absorb_config_options(&mut self, v: &Value) {
+        if let Some(options) = field(v, "configOptions", "config_options").and_then(Value::as_array)
+        {
+            self.config_options = options.clone();
+        }
+    }
+
+    /// The option of `category`, else the one whose id is `category`.
+    fn option_index(&self, category: &str) -> Option<usize> {
+        let by = |key: &str| {
+            self.config_options
+                .iter()
+                .position(|o| o.get(key).and_then(Value::as_str) == Some(category))
+        };
+        by("category").or_else(|| by("id"))
+    }
+
+    fn option_mut(&mut self, category: &str) -> Option<&mut Map<String, Value>> {
+        let i = self.option_index(category)?;
+        self.config_options[i].as_object_mut()
+    }
+
+    fn config_option(&self, category: &str) -> Option<SelectOption> {
+        let option = &self.config_options[self.option_index(category)?];
+        let mut values = Vec::new();
+        flatten(
+            option
+                .get("options")
+                .and_then(Value::as_array)
+                .map_or(&[], Vec::as_slice),
+            &mut values,
+        );
+        Some(SelectOption {
+            id: option
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or(category)
+                .to_string(),
+            current: text(option, "currentValue", "current_value"),
+            values,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn pairs(values: &[(&str, &str)]) -> Vec<(String, String)> {
+        values
+            .iter()
+            .map(|(v, n)| (v.to_string(), n.to_string()))
+            .collect()
+    }
+
+    fn select(id: &str, category: &str, current: &str, options: Value) -> Value {
+        json!({"id": id, "name": id, "category": category, "type": "select", "currentValue": current, "options": options})
+    }
+
+    #[test]
+    fn initialize_reads_agent_info_caps_and_auth_in_either_case() {
+        let mut camel = AgentCache::new("fp");
+        camel.absorb_initialize(&json!({
+            "protocolVersion": 1,
+            "agentInfo": {"name": "OpenCode", "title": "Open Code", "version": "1.15.5"},
+            "agentCapabilities": {
+                "loadSession": true,
+                "promptCapabilities": {"image": true},
+                "sessionCapabilities": {"resume": {}},
+            },
+            "authMethods": [{"id": "login", "name": "Login"}],
+        }));
+        assert_eq!(camel.protocol_version, Some(1));
+        assert_eq!(
+            camel.agent_info,
+            Some(AgentInfo {
+                name: "OpenCode".into(),
+                title: Some("Open Code".into()),
+                version: Some("1.15.5".into()),
+            })
+        );
+        assert_eq!(
+            camel.caps,
+            AgentCaps {
+                load_session: true,
+                resume: true,
+                close: false,
+                list: false,
+                prompt_image: true,
+                auth_status: false,
+            }
+        );
+        assert_eq!(
+            camel.auth_methods,
+            vec![json!({"id": "login", "name": "Login"})]
+        );
+
+        let mut snake = AgentCache::new("fp");
+        snake.absorb_initialize(&json!({
+            "protocol_version": 1,
+            "agent_info": {"name": "Antigravity ACP Server", "version": "1.5.22"},
+            "agent_capabilities": {
+                "load_session": true,
+                "prompt_capabilities": {"image": false},
+                "session_capabilities": {"close": {}},
+            },
+            "auth_methods": [],
+        }));
+        assert_eq!(snake.protocol_version, Some(1));
+        assert_eq!(
+            snake.agent_info.as_ref().map(|i| i.name.as_str()),
+            Some("Antigravity ACP Server")
+        );
+        assert_eq!(
+            snake.agent_info.as_ref().and_then(|i| i.title.clone()),
+            None
+        );
+        assert_eq!(
+            snake.caps,
+            AgentCaps {
+                load_session: true,
+                resume: false,
+                close: true,
+                list: false,
+                prompt_image: false,
+                auth_status: false,
+            }
+        );
+
+        let auth = |agent_caps: Value| {
+            let mut cache = AgentCache::new("fp");
+            cache.absorb_initialize(&json!({"agentCapabilities": agent_caps}));
+            cache.caps.auth_status
+        };
+        assert!(auth(json!({"auth": {"status": {}}})));
+        assert!(!auth(json!({})));
+        assert!(!auth(json!({"auth": {"status": null}})));
+        assert!(!auth(json!({"auth": {"status": false}})));
+    }
+
+    #[test]
+    fn a_cache_stored_without_auth_status_still_reads() {
+        let mut stored = serde_json::to_value(AgentCache::new("fp")).unwrap();
+        stored["caps"]
+            .as_object_mut()
+            .unwrap()
+            .remove("auth_status");
+        let back: AgentCache = serde_json::from_value(stored).unwrap();
+        assert!(!back.caps.auth_status);
+    }
+
+    #[test]
+    fn session_new_keeps_config_options_and_the_legacy_fields() {
+        let mut cache = AgentCache::new("fp");
+        let options = vec![select(
+            "model",
+            "model",
+            "m1",
+            json!([{"value": "m1", "name": "One"}]),
+        )];
+        let models =
+            json!({"availableModels": [{"modelId": "m1", "name": "One"}], "currentModelId": "m1"});
+        let modes = json!({"availableModes": [{"id": "default", "name": "Default"}], "currentModeId": "default"});
+        cache.absorb_session(&json!({
+            "sessionId": "s1",
+            "configOptions": options,
+            "models": models,
+            "modes": modes,
+        }));
+        assert_eq!(cache.config_options, options);
+        assert_eq!(cache.legacy_models, Some(models));
+        assert_eq!(cache.legacy_modes, Some(modes.clone()));
+        assert_eq!(
+            cache.mode(),
+            Some(SelectOption {
+                id: "modes".into(),
+                current: Some("default".into()),
+                values: pairs(&[("default", "Default")])
+            })
+        );
+
+        // A load result that leaves the options out keeps them.
+        cache.absorb_session(&json!({}));
+        assert_eq!(cache.config_options, options);
+        assert_eq!(cache.legacy_modes, Some(modes));
+    }
+
+    #[test]
+    fn grouped_select_options_are_flattened() {
+        let mut cache = AgentCache::new("fp");
+        cache.absorb_session(&json!({"configOptions": [select("model", "model", "b", json!([
+            {"group": "anthropic", "name": "Anthropic", "options": [{"value": "a", "name": "A"}, {"value": "b", "name": "B"}]},
+            {"group": "google", "name": "Google", "options": [{"value": "c"}]},
+        ]))]}));
+        assert_eq!(
+            cache.model(),
+            Some(SelectOption {
+                id: "model".into(),
+                current: Some("b".into()),
+                values: pairs(&[("a", "A"), ("b", "B"), ("c", "c")]),
+            })
+        );
+    }
+
+    #[test]
+    fn model_falls_back_to_legacy_models_when_no_option_has_category_model() {
+        let mut cache = AgentCache::new("fp");
+        cache.absorb_session(&json!({
+            "configOptions": [select("thought_level", "thought_level", "low", json!([{"value": "low", "name": "Low"}]))],
+            "models": {"availableModels": [{"modelId": "m1", "name": "One"}, {"modelId": "m2", "name": "Two"}], "currentModelId": "m2"},
+        }));
+        assert_eq!(
+            cache.model(),
+            Some(SelectOption {
+                id: "models".into(),
+                current: Some("m2".into()),
+                values: pairs(&[("m1", "One"), ("m2", "Two")])
+            })
+        );
+        assert_eq!(cache.effort().map(|e| e.id), Some("thought_level".into()));
+
+        // An option with id "model" and no category is the model option.
+        let mut by_id = AgentCache::new("fp");
+        by_id.absorb_session(&json!({"configOptions": [select("model", "other", "x", json!([{"value": "x", "name": "X"}]))]}));
+        assert_eq!(by_id.model().map(|m| m.id), Some("model".into()));
+        assert_eq!(by_id.effort(), None);
+        assert_eq!(by_id.mode(), None);
+    }
+
+    #[test]
+    fn updates_replace_options_mode_and_context_size() {
+        let mut cache = AgentCache::new("fp");
+        cache.absorb_session(&json!({
+            "configOptions": [select("mode", "mode", "default", json!([{"value": "default", "name": "Default"}, {"value": "auto", "name": "Auto"}]))],
+            "modes": {"availableModes": [{"id": "default", "name": "Default"}, {"id": "auto", "name": "Auto"}], "currentModeId": "default"},
+        }));
+
+        cache.absorb_update(
+            &json!({"sessionUpdate": "current_mode_update", "currentModeId": "auto"}),
+        );
+        assert_eq!(cache.mode().and_then(|m| m.current), Some("auto".into()));
+        assert_eq!(
+            cache.legacy_modes.as_ref().unwrap()["currentModeId"],
+            "auto"
+        );
+
+        let replaced = vec![select(
+            "model",
+            "model",
+            "m9",
+            json!([{"value": "m9", "name": "Nine"}]),
+        )];
+        cache.absorb_update(
+            &json!({"sessionUpdate": "config_option_update", "configOptions": replaced}),
+        );
+        assert_eq!(cache.config_options, replaced);
+
+        cache.absorb_update(&json!({"sessionUpdate": "usage_update", "used": 10, "size": 200000}));
+        assert_eq!(cache.context_size, Some(200000));
+
+        // Kinds the cache does not know change nothing.
+        let before = cache.clone();
+        cache.absorb_update(
+            &json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
+        );
+        cache.absorb_update(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}));
+        assert_eq!(cache, before);
+    }
+
+    #[test]
+    fn a_config_answer_replaces_the_options_only_when_it_lists_some() {
+        let mut cache = AgentCache::new("fp");
+        let models = json!({"availableModels": [{"modelId": "m1"}], "currentModelId": "m1"});
+        let modes = json!({"availableModes": [{"id": "default"}], "currentModeId": "default"});
+        cache.absorb_session(&json!({
+            "configOptions": [select("model", "model", "a", json!([{"value": "a"}]))],
+            "models": models,
+            "modes": modes,
+        }));
+        let before = cache.clone();
+        for answer in [
+            json!({}),
+            json!({"configOptions": null}),
+            json!({"configOptions": []}),
+            json!({"configOptions": "x"}),
+        ] {
+            assert!(!cache.absorb_config_answer(&answer), "{answer}");
+            assert_eq!(cache, before, "{answer}");
+        }
+
+        let camel = vec![select("model", "model", "b", json!([{"value": "b"}]))];
+        assert!(cache.absorb_config_answer(&json!({"configOptions": camel})));
+        assert_eq!(cache.config_options, camel);
+
+        let snake = vec![select("mode", "mode", "auto", json!([{"value": "auto"}]))];
+        assert!(cache.absorb_config_answer(&json!({"config_options": snake})));
+        assert_eq!(cache.config_options, snake);
+
+        assert_eq!(cache.legacy_models, Some(models));
+        assert_eq!(cache.legacy_modes, Some(modes));
+    }
+
+    #[test]
+    fn set_current_moves_the_option_or_the_legacy_field() {
+        let mut cache = AgentCache::new("fp");
+        cache.absorb_session(&json!({
+            "configOptions": [select("effort", "thought_level", "low", json!([{"value": "low"}, {"value": "high"}]))],
+            "models": {"availableModels": [{"modelId": "m1"}, {"modelId": "m2"}], "current_model_id": "m1"},
+        }));
+        cache.set_current(OptionKind::Model, "m2");
+        cache.set_current(OptionKind::Effort, "high");
+        assert_eq!(cache.model().and_then(|m| m.current), Some("m2".into()));
+        assert_eq!(cache.effort().and_then(|e| e.current), Some("high".into()));
+        assert!(cache.is_config_option("effort"));
+        assert!(!cache.is_config_option("thought_level"));
+        assert!(!cache.is_config_option("models"));
+        // No mode at all: nothing to move.
+        cache.set_current(OptionKind::Mode, "auto");
+        assert_eq!(cache.mode(), None);
+    }
+
+    #[test]
+    fn sign_in_detail_uses_the_first_auth_methods_description() {
+        let mut cache = AgentCache::new("fp");
+        assert_eq!(
+            cache.sign_in_detail("fake", &[]),
+            "Sign in to the agent in a terminal"
+        );
+        cache.auth_methods = vec![json!({"id": "login", "name": "Login with opencode"})];
+        assert_eq!(
+            cache.sign_in_detail("fake", &[]),
+            "Sign in: Login with opencode"
+        );
+        cache.auth_methods = vec![
+            json!({"id": "login", "name": "Login with opencode", "description": "Run `opencode auth login` in the terminal"}),
+            json!({"id": "key", "name": "API key", "description": "Use a key"}),
+        ];
+        assert_eq!(
+            cache.sign_in_detail("fake", &[]),
+            "Run `opencode auth login` in the terminal"
+        );
+    }
+
+    fn with_methods(methods: Value) -> AgentCache {
+        let mut cache = AgentCache::new("fp");
+        cache.auth_methods = serde_json::from_value(methods).unwrap();
+        cache
+    }
+
+    fn strings(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn sign_in_detail_prefers_a_terminal_method_run_with_the_agents_command() {
+        let cache = with_methods(json!([
+            {"id": "c", "name": "Console", "description": "Use Console"},
+            {"id": "claude-ai-login", "name": "Claude Subscription", "type": "terminal",
+             "args": ["--cli", "auth", "login", "--claudeai"]},
+        ]));
+        let args = strings(&["-y", "@agentclientprotocol/claude-agent-acp"]);
+        assert_eq!(
+            cache.sign_in_detail("npx", &args),
+            "Run `npx -y @agentclientprotocol/claude-agent-acp --cli auth login --claudeai` in a terminal"
+        );
+    }
+
+    #[test]
+    fn sign_in_detail_quotes_words_a_shell_would_split() {
+        let cache = with_methods(json!([{"id": "t", "type": "terminal", "args": ["it's", ""]}]));
+        assert_eq!(
+            cache.sign_in_detail("/opt/my agent/acp", &[]),
+            r"Run `'/opt/my agent/acp' 'it'\''s' ''` in a terminal"
+        );
+    }
+
+    #[test]
+    fn a_terminal_methods_description_follows_its_command() {
+        let method = |description: &str| {
+            with_methods(json!([{"id": "t", "type": "terminal", "args": ["--cli"], "description": description}]))
+                .sign_in_detail("claude-agent-acp", &[])
+        };
+        assert_eq!(
+            method("Run `claude /login` in the terminal"),
+            "Run `claude-agent-acp --cli` in a terminal (Run `claude /login` in the terminal)"
+        );
+        assert_eq!(method("  "), "Run `claude-agent-acp --cli` in a terminal");
+
+        let long = format!("{}\n{}", "a".repeat(100), "b".repeat(199));
+        let shown = format!("{} {}", "a".repeat(100), "b".repeat(99));
+        assert_eq!(shown.chars().count(), 200);
+        assert_eq!(
+            method(&long),
+            format!("Run `claude-agent-acp --cli` in a terminal ({shown})")
+        );
+    }
+
+    #[test]
+    fn a_terminal_method_that_cannot_be_shown_falls_back() {
+        let first = json!({"id": "c", "name": "Console", "description": "Use Console"});
+        let terminal = |args: Value| json!({"id": "t", "type": "terminal", "args": args});
+        for unusable in [
+            terminal(json!([1])),
+            terminal(json!(["--cli", "\n"])),
+            // "fake" and one space leave 296 characters: a line of 301.
+            terminal(json!(["x".repeat(296)])),
+        ] {
+            let cache = with_methods(json!([first, unusable]));
+            assert_eq!(
+                cache.sign_in_detail("fake", &[]),
+                "Use Console",
+                "{unusable}"
+            );
+        }
+        // 300 characters is still shown.
+        let cache = with_methods(json!([first, terminal(json!(["x".repeat(295)]))]));
+        assert!(cache.sign_in_detail("fake", &[]).starts_with("Run `fake x"));
+    }
+
+    #[test]
+    fn the_status_serializes_snake_case() {
+        assert_eq!(
+            serde_json::to_value(ProbeStatus::SignIn).unwrap(),
+            json!("sign_in")
+        );
+        let cache = AgentCache::new("fp");
+        let back: AgentCache =
+            serde_json::from_value(serde_json::to_value(&cache).unwrap()).unwrap();
+        assert_eq!(back, cache);
+    }
+}

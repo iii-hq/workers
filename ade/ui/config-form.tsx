@@ -28,6 +28,7 @@ export default function setup(host: Host) {
   host.configForms.register('console', (props: ConfigFormProps) => <InjectableUiConfigForm host={host} {...props} />)
 
   host.configForms.register('a2ui', configurationForm('a2ui'))
+  host.configForms.register('acp-client', configurationForm('acp-client'))
   host.configForms.register('approval-gate', configurationForm('approval-gate'))
   host.configForms.register('bridge', configurationForm('bridge'))
   host.configForms.register('canvas', configurationForm('canvas'))

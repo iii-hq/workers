@@ -174,10 +174,13 @@ pub struct SendRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<SendOptions>,
     /// The harness that runs the conversation (`harness::harnesses::list`).
-    /// Only `iii`, this worker's own loop, runs here: another id is refused
-    /// with `unsupported_harness`, and `iii` for a session another harness
-    /// runs with `harness_mismatch`. Omit for `iii`. Every session this
-    /// worker creates records `harness: "iii"`.
+    /// Omit it to run in the session's own harness, else in `iii`, this
+    /// worker's own loop; a conversation keeps the harness it started in.
+    /// Another described harness runs in its worker, which writes the
+    /// replies. Refused with `unsupported_harness` when nobody describes the
+    /// id, `harness_unavailable` when its worker is not running,
+    /// `harness_mismatch` when the session runs in another harness, and
+    /// `unsupported_by_harness` for `/compact` outside `iii`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
 }
@@ -379,7 +382,19 @@ async fn handle_with_delivery_lock(
             "ask: and ask-expiry: idempotency keys are reserved for harness ask delivery".into(),
         ));
     }
-    super::harnesses::check_send_harness(req.harness.as_deref())?;
+    let (route, stored) =
+        super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
+            .await?;
+    if let super::harnesses::Route::Foreign(target) = route {
+        if compact_command(&req.message).is_some() {
+            return Err(HarnessError::rejected(
+                "unsupported_by_harness",
+                format!("{} does not support /compact.", target.name),
+                serde_json::json!({ "harness": target.harness, "what": "compact" }),
+            ));
+        }
+        return super::ext_turn::send(deps, req, target, stored).await;
+    }
     if let Some(command) = compact_command(&req.message) {
         return start_compaction(deps, req, command).await;
     }
@@ -809,7 +824,13 @@ async fn start_with_delivery_lock(
         Some(id) if require_existing => id.clone(),
         Some(id) => {
             let ensured = session
-                .ensure(id, title.as_deref(), metadata.as_ref(), kind.as_deref())
+                .ensure(
+                    id,
+                    super::harnesses::III,
+                    title.as_deref(),
+                    metadata.as_ref(),
+                    kind.as_deref(),
+                )
                 .await?;
             super::harnesses::check_session_harness(req.harness.as_deref(), id, &ensured.harness)?;
             // Console materialises its draft before calling harness::send, so
@@ -850,7 +871,12 @@ async fn start_with_delivery_lock(
         }
         None => {
             session
-                .create(title.as_deref(), metadata.as_ref(), kind.as_deref())
+                .create(
+                    super::harnesses::III,
+                    title.as_deref(),
+                    metadata.as_ref(),
+                    kind.as_deref(),
+                )
                 .await?
         }
     };
@@ -1020,8 +1046,10 @@ pub async fn inject(
     entry_id: Option<&str>,
     origin: Option<&Value>,
 ) -> Result<StartOutcome, HarnessError> {
-    let session = deps.session().await;
-    writable_session_metadata(&session, session_id).await?;
+    if let Some(stored) = deps.session().await.stored(session_id).await? {
+        ensure_writable(&stored.metadata, session_id)?;
+        super::harnesses::refuse_iii_turn(session_id, stored.harness.as_deref())?;
+    }
     let cfg = deps.cfg().await;
 
     let options = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
@@ -1261,6 +1289,7 @@ async fn try_enqueue(
         entry_id: entry_id.clone(),
         origin: d.origin.cloned(),
         channel: Some(d.channel),
+        turn_opts: None,
         queued_at: AgentMessage::now_ms(),
     };
     let topology = deps.topology.lock().await;
@@ -1955,7 +1984,7 @@ fn resolve_send_gate(
     Ok(None)
 }
 
-fn validate_idempotency_session(
+pub(crate) fn validate_idempotency_session(
     existing: &IdemRecord,
     requested_session_id: Option<&str>,
 ) -> Result<(), HarnessError> {
@@ -3109,6 +3138,7 @@ mod tests {
                 entry_id: entry.into(),
                 origin: None,
                 channel: None,
+                turn_opts: None,
                 queued_at: 0,
             }
         }
@@ -3130,6 +3160,7 @@ mod tests {
             entry_id: "e_idem_msg-1".into(),
             origin: Some(serde_json::json!({ "reaction": true })),
             channel: Some(DeliveryChannel::Direct),
+            turn_opts: None,
             queued_at: 4242,
         };
         let before = (

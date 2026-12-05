@@ -1,0 +1,167 @@
+//! The functions the worker registers: each agent's own in its namespace
+//! `acp-<key>`, and the worker's `acp-client::agents::*`.
+
+use std::future::Future;
+use std::sync::Arc;
+
+use iii_sdk::errors::Error;
+use iii_sdk::{IIIClient, RegisterFunction};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::config::AgentEntry;
+use crate::host::{CallFuture, FunctionDef, Handler};
+use crate::manager::{AgentRow, AgentsList, Manager};
+use crate::permission::AnswerRequest;
+use crate::reconcile::{Wanted, WantedSet};
+use crate::runtime::{CancelRequest, TurnRequest};
+
+pub const AGENTS_LIST: &str = "acp-client::agents::list";
+pub const AGENTS_PROBE: &str = "acp-client::agents::probe";
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct EmptyRequest {}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ProbeRequest {
+    /// The key of the agent's entry.
+    pub agent: String,
+}
+
+/// The harness finds these in its registry snapshot's internal ids, so they
+/// are tagged internal and never private.
+fn internal() -> Value {
+    json!({"internal": true})
+}
+
+/// A handler that answers for the agent `key` while the manager lives. It
+/// holds no entry, so an edit that leaves the definition equal keeps it.
+fn handler<F, Fut>(manager: &Arc<Manager>, key: &str, answer: F) -> Handler
+where
+    F: Fn(Arc<Manager>, String, Value) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Value, String>> + Send + 'static,
+{
+    let manager = Arc::downgrade(manager);
+    let key = key.to_string();
+    Arc::new(move |input: Value| -> CallFuture {
+        match manager.upgrade() {
+            Some(manager) => Box::pin(answer(manager, key.clone(), input)),
+            None => Box::pin(async { Err("The acp-client worker is shutting down.".to_string()) }),
+        }
+    })
+}
+
+fn wanted(
+    entry: &AgentEntry,
+    suffix: &str,
+    description: String,
+    request_format: Value,
+    handler: Handler,
+) -> (String, Wanted) {
+    let id = format!("{}::harness::{suffix}", entry.harness_id());
+    let def = FunctionDef {
+        id: id.clone(),
+        description,
+        request_format,
+        response_format: json!({"type": "object"}),
+        metadata: internal(),
+    };
+    (id, Wanted { def, handler })
+}
+
+/// No `additionalProperties: false`: the engine adds `_caller_worker_id`.
+fn no_fields() -> Value {
+    json!({"type": "object", "properties": {}})
+}
+
+/// The functions of one enabled agent.
+pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet {
+    WantedSet::from([
+        wanted(
+            entry,
+            "describe",
+            // Names the agent, so a rename registers it again.
+            format!("The ACP agent {} as a Chat harness.", entry.name),
+            no_fields(),
+            handler(manager, &entry.key, |m, key, _| async move {
+                m.describe(&key).await
+            }),
+        ),
+        wanted(
+            entry,
+            "models",
+            "The models and efforts this ACP agent offers, from its last probe.".to_string(),
+            no_fields(),
+            handler(manager, &entry.key, |m, key, _| async move {
+                m.models(&key).await
+            }),
+        ),
+        wanted(
+            entry,
+            "turn",
+            format!("Start one turn of {} in a Chat session.", entry.name),
+            // Derived without `deny_unknown_fields`, so `_caller_worker_id` passes.
+            serde_json::to_value(schemars::schema_for!(TurnRequest)).expect("a schema serializes"),
+            handler(manager, &entry.key, |m, key, input| async move {
+                let request: TurnRequest = serde_json::from_value(input)
+                    .map_err(|e| format!("Not a turn request: {e}"))?;
+                Ok(json!(m.turn(&key, request).await?))
+            }),
+        ),
+        wanted(
+            entry,
+            "cancel",
+            "Stop the running turn of this ACP agent in a Chat session.".to_string(),
+            serde_json::to_value(schemars::schema_for!(CancelRequest))
+                .expect("a schema serializes"),
+            handler(manager, &entry.key, |m, key, input| async move {
+                let request: CancelRequest = serde_json::from_value(input)
+                    .map_err(|e| format!("Not a cancel request: {e}"))?;
+                Ok(json!(m.cancel(&key, request).await))
+            }),
+        ),
+        wanted(
+            entry,
+            "answer",
+            "Answer the question card a running turn of this ACP agent opened.".to_string(),
+            serde_json::to_value(schemars::schema_for!(AnswerRequest))
+                .expect("a schema serializes"),
+            handler(manager, &entry.key, |m, key, input| async move {
+                let request: AnswerRequest = serde_json::from_value(input)
+                    .map_err(|e| format!("Not an answer request: {e}"))?;
+                Ok(json!(m.answer(&key, request).await))
+            }),
+        ),
+    ])
+}
+
+pub fn register_static(iii: &IIIClient, manager: &Arc<Manager>) {
+    let m = manager.clone();
+    iii.register_function(
+        AGENTS_LIST,
+        RegisterFunction::new_async(move |_: EmptyRequest| {
+            let m = m.clone();
+            async move { Ok::<AgentsList, Error>(m.list().await) }
+        })
+        .description(
+            "Every configured ACP agent: its state, why it is not ready, the agent's own name and version, and its live sessions. Also the entries that were skipped and why.",
+        )
+        .metadata(internal()),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        AGENTS_PROBE,
+        RegisterFunction::new_async(move |request: ProbeRequest| {
+            let m = m.clone();
+            async move {
+                let row = m.probe(&request.agent).await.map_err(Error::Handler)?;
+                Ok::<AgentRow, Error>(row)
+            }
+        })
+        .description(
+            "Start an ACP agent once to learn its models, options and sign-in state, then answer its row as acp-client::agents::list does. Waits for the probe.",
+        )
+        .metadata(internal()),
+    );
+}

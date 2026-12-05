@@ -212,7 +212,19 @@ The in-process Node and Python bus bridges refuse `state::claim-namespace`,
 `harness::state::*`, `provider-openai-codex::state::*`,
 `provider::openai-codex::{login,auth}::*`, `mcp-client::*`,
 `engine::observers::dispose` and `secrets::*`, except the metadata reads
-`secrets::{list,get,status,detect}`.
+`secrets::{list,get,status,detect}`. They also refuse what drives an agent
+that runs in another harness with its own permissions:
+`<namespace>::harness::{turn,cancel,answer}`, `harness::turn::report`,
+`harness::ask::{open,answer}`, `kanban::question::answer` and
+`acp-client::*`; and a `harness::send` to a conversation another harness
+runs (the request's `harness`, else the session's stored one). A write to the
+`acp-client` configuration entry (`configuration::set`, `::register` or
+`::ensure` with `id` `acp-client` or `<namespace>-acp-client`, or
+`configuration::migrate` with that entry as `from_id` or `to_id`) is refused,
+because that entry chooses the commands acp-client starts on the host; other
+entries, and every read, are not. As an observer target, `harness::send` and
+the four configuration writes are refused whatever the payload, which this
+worker never sees.
 The checks apply before dispatch, including queued and fire-and-forget calls,
 calls through an observer to its target, and observers: an observer can
 neither observe nor target one of them. Guests share this worker's one engine
