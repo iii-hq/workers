@@ -498,6 +498,24 @@ pub mod fake_agent {
             })
         }
 
+        /// An executable `#!/bin/sh` script `dir/name` that runs this agent
+        /// with its paths exported: a stand-in for an installed agent CLI.
+        #[cfg(unix)]
+        pub fn wrapper(&self, dir: &std::path::Path, name: &str) -> PathBuf {
+            use std::os::unix::fs::PermissionsExt;
+            let file = dir.join(name);
+            let export = |var: &str, path: PathBuf| format!("export {var}='{}'\n", path.display());
+            let body = [
+                export("FAKE_ACP_SCRIPT", self.script_path()),
+                export("FAKE_ACP_LOG", self.log_path()),
+                export("FAKE_ACP_ENV", self.env_path()),
+                format!("exec '{BIN}' \"$@\"\n"),
+            ];
+            std::fs::write(&file, format!("#!/bin/sh\n{}", body.concat())).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            file
+        }
+
         /// The environment of each process the agent started, in order.
         pub fn envs(&self) -> Vec<Value> {
             let text = std::fs::read_to_string(self.env_path()).unwrap_or_default();

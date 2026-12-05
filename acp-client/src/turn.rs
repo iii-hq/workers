@@ -296,7 +296,7 @@ impl Turn {
         events: &mut UnboundedReceiver<TurnEvent>,
     ) -> Result<Option<Live>, Failure> {
         let engine_url = self.manager.iii_url();
-        let agent_path = self.manager.agent_path();
+        let agent_path = self.manager.agent_path_for(&self.entry);
         let entry = &self.entry;
         let spec = SpawnSpec {
             command: &entry.command,

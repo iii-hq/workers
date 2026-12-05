@@ -65,6 +65,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     let options = ManagerOptions {
         engine_url,
         paths: PathSources::from_env(),
+        builtins: acp_client::builtin::BUILTINS,
         ..ManagerOptions::default()
     };
     let manager = Manager::new(EngineHost::new(iii.clone()), options);

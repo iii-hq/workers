@@ -322,9 +322,9 @@ async fn list_rows_carry_state_detail_agent_name_and_version() {
         rows,
         json!([
             {"agent": "fake", "harness": "acp-fake", "name": "Fake", "state": "ready", "detail": null,
-             "agent_name": "Fake Agent", "agent_version": "0.0.1", "live_sessions": 0},
+             "agent_name": "Fake Agent", "agent_version": "0.0.1", "live_sessions": 0, "builtin": false},
             {"agent": "off", "harness": "acp-off", "name": "Off", "state": "disabled", "detail": null,
-             "agent_name": null, "agent_version": null, "live_sessions": 0},
+             "agent_name": null, "agent_version": null, "live_sessions": 0, "builtin": false},
         ])
     );
     assert!(list.issues.is_empty());

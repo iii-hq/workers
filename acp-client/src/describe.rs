@@ -37,7 +37,7 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
                         .unwrap_or_else(|| c.sign_in_detail(&entry.command, &entry.args)),
                 ),
             ),
-            ProbeStatus::Failed => ("soon", c.detail.clone()),
+            ProbeStatus::Failed => ("soon", failed_detail(entry, c.detail.as_deref())),
         },
     };
     let mut answer = json!({
@@ -59,6 +59,22 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
         answer["detail"] = Value::String(detail);
     }
     answer
+}
+
+/// A built-in that fails may be another program sharing its row's command
+/// name, so its detail says how to turn it off.
+fn failed_detail(entry: &AgentEntry, detail: Option<&str>) -> Option<String> {
+    if !entry.builtin {
+        return detail.map(str::to_string);
+    }
+    let off = format!(
+        "Turn it off with `\"agents\": {{\"{}\": {{\"disabled\": true}}}}`.",
+        entry.key
+    );
+    Some(match detail {
+        Some(detail) => format!("{detail} {off}"),
+        None => off,
+    })
 }
 
 pub fn models(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
@@ -216,6 +232,25 @@ mod tests {
         let ready = describe(&entry(), Some(&probed()));
         assert_eq!(ready["state"], "ready");
         assert!(ready.get("detail").is_none());
+    }
+
+    #[test]
+    fn a_failed_builtin_says_how_to_turn_it_off() {
+        let builtin = AgentEntry {
+            builtin: true,
+            ..entry()
+        };
+        let failed = with(ProbeStatus::Failed, Some("boom"));
+        assert_eq!(
+            describe(&builtin, Some(&failed))["detail"],
+            "boom Turn it off with `\"agents\": {\"antigravity\": {\"disabled\": true}}`."
+        );
+        let bare = with(ProbeStatus::Failed, None);
+        assert_eq!(
+            describe(&builtin, Some(&bare))["detail"],
+            "Turn it off with `\"agents\": {\"antigravity\": {\"disabled\": true}}`."
+        );
+        assert_eq!(describe(&entry(), Some(&failed))["detail"], "boom");
     }
 
     #[test]

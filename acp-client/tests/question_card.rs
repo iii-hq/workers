@@ -313,6 +313,55 @@ async fn a_settings_reload_that_fails_turns_auto_allow_off() {
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_shell_read_reapply_after_a_failed_reload_keeps_auto_allow_off() {
+    use acp_client::agent_path::{END_MARKER, PathSources, START_MARKER};
+    use acp_client::builtin::Builtin;
+    use acp_client::manager::ManagerOptions;
+    use support::{boot_with_options, fake_agent::Scripted, fake_shell, options};
+
+    const TABLE: &[Builtin] = &[Builtin {
+        key: "found",
+        name: "Found CLI",
+        command: "fake-cli",
+        args: &[],
+    }];
+    let found = Scripted::new(json!({}));
+    let (shell_path, worker, shell_dir) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    found.wrapper(shell_path.path(), "fake-cli");
+    let body = format!(
+        "sleep 1\necho {START_MARKER}\necho '{}'\necho {END_MARKER}",
+        shell_path.path().display()
+    );
+    let options = ManagerOptions {
+        builtins: TABLE,
+        paths: PathSources {
+            worker: Some(worker.path().to_str().unwrap().to_string()),
+            shell: Some(fake_shell(shell_dir.path(), &body)),
+            ..PathSources::default()
+        },
+        ..options(fast_run(), None)
+    };
+    let on = json!({"auto_allow": true});
+    let s = boot_with_options(asks(allow_reject()), json!({}), on, options).await;
+    ask_open_echo(&s.host);
+    reload(&s.manager, Err("timeout".into())).await;
+    eventually("the shell read re-applied the entry", || async {
+        let ids = s.host.registered_ids();
+        ids.contains(&"acp-found::harness::describe".to_string())
+    })
+    .await;
+
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+    assert_eq!(calls_to(&s, OPEN).len(), 1);
+}
+
 /// The first prompt asks twice with `allow_reject`, `delay_ms` apart.
 fn asks_twice(delay_ms: u64) -> Value {
     let ask = permission(allow_reject());
