@@ -332,4 +332,14 @@ describe('renderer', () => {
     expect(Label).toBeDefined()
     if (Label) expect(renderToStaticMarkup(<Label functionId="agent::execute" />)).toContain('execute')
   })
+
+  it('declares_a_row_summary_for_what_it_owns', () => {
+    expect(renderer.rowSummary?.(CLAUDE_OK)).toEqual({
+      title: 'List connected iii workers',
+      subtitle: 'iii call engine::workers::list',
+    })
+    expect(renderer.rowSummary?.({ ...CLAUDE_OK, functionId: 'agent::call' })).toBeNull()
+    expect(renderer.rowSummary?.({ ...CLAUDE_OK, pendingApproval: true })).toBeNull()
+    expect(renderer.rowSummary?.({ ...CLAUDE_OK, input: 'x' })).toBeNull()
+  })
 })

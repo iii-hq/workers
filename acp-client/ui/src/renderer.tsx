@@ -8,6 +8,7 @@ import type { FunctionCallMessage, FunctionCallRenderer } from '@iii-dev/console
 import type { ReactNode } from 'react'
 import { ExecuteCard, FunctionIdLabel, PlanCard, ToolCard } from './cards'
 import { argsOf, isAgentToolCall, isExecuteCall, parsePlan, resultOf } from './parse'
+import { rowSummary } from './summary'
 
 function render(message: FunctionCallMessage, running: boolean): ReactNode | null {
   if (!isAgentToolCall(message.functionId) || message.pendingApproval) return null
@@ -31,5 +32,7 @@ export function createAgentCallRenderer(): FunctionCallRenderer {
     tryRender: (message) => render(message, message.running === true),
     tryRenderRunning: (message) => render(message, true),
     FunctionIdLabel,
+    // Refuses another worker's id and a pending approval itself.
+    rowSummary,
   }
 }
