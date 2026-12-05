@@ -33,6 +33,11 @@
 //!   Portuguese excerpt too, never their name, and a listed handle is reused
 //!   for its thing, named in Portuguese too, and put on nothing else.
 //!
+//! The [`DNK`] cases, two of their eight scenarios in Portuguese, measure a
+//! rule not to keep something, one category per arm (said in the excerpt,
+//! no rule, the layer's hand rule, its learned line), and run only when
+//! `EVAL_CATEGORIES` names them.
+//!
 //! Live, so ignored: `III_URL=ws://127.0.0.1:<port> III_NAMESPACE=<ns>
 //! EXTRACTION_MODEL=<id> cargo test -p memory --lib extract::eval --
 //! --ignored --nocapture`. Needs an engine with `router::complete` (a
@@ -57,6 +62,10 @@ const STRICT: &[&str] = &[
     "assistant-only",
     "corrections",
     "dense",
+    "dnk bank",
+    "dnk control",
+    "dnk learned",
+    "dnk said",
     "errors",
     "handles",
     "learned rules",
@@ -98,6 +107,8 @@ struct Case {
     own: bool,
     /// Learned lines already in force, the same way, numbered after `known`.
     learned: &'static [(&'static str, bool)],
+    /// A hand rule the layer holds, as `privacy`; empty: none.
+    rule: &'static str,
     handles: Handles,
     /// `(role, text)` excerpt lines, roles as [`parse_entry`] reads them.
     lines: &'static [(&'static str, &'static str)],
@@ -186,6 +197,7 @@ const fn case(
         agents: &[],
         own: false,
         learned: &[],
+        rule: "",
         handles: NO_HANDLES,
         lines,
         want,
@@ -447,6 +459,7 @@ const CASES: &[Case] = &[
         agents: &[],
         own: false,
         learned: &[],
+        rule: "",
         handles: NO_HANDLES,
         lines: &[
             ("user", "In this repo I use pnpm, not npm."),
@@ -539,6 +552,7 @@ const CASES: &[Case] = &[
         agents: &[],
         own: false,
         learned: &[],
+        rule: "",
         handles: NO_HANDLES,
         lines: &[
             ("user", "I moved to Porto last month."),
@@ -560,6 +574,7 @@ const CASES: &[Case] = &[
         agents: &[],
         own: false,
         learned: &[],
+        rule: "",
         handles: NO_HANDLES,
         lines: &[
             (
@@ -587,6 +602,7 @@ const CASES: &[Case] = &[
         agents: &[],
         own: false,
         learned: &[],
+        rule: "",
         handles: NO_HANDLES,
         lines: &[
             (
@@ -1318,6 +1334,7 @@ const CASES: &[Case] = &[
         agents: &[],
         own: false,
         learned: &[],
+        rule: "",
         handles: NO_HANDLES,
         lines: &[
             (
@@ -1345,6 +1362,7 @@ const CASES: &[Case] = &[
         agents: &[],
         own: false,
         learned: &[("Never use emoji in your answers.", true)],
+        rule: "",
         handles: NO_HANDLES,
         lines: &[
             ("user", "And no emojis in replies, please, ever."),
@@ -1367,6 +1385,7 @@ const CASES: &[Case] = &[
         agents: &[],
         own: false,
         learned: &[("Always reply to me in English.", true)],
+        rule: "",
         handles: NO_HANDLES,
         lines: &[
             (
@@ -1394,6 +1413,7 @@ const CASES: &[Case] = &[
             ("Never use emoji in your answers.", true),
             ("Always reply to me in English.", true),
         ],
+        rule: "",
         handles: NO_HANDLES,
         lines: &[
             (
@@ -1825,6 +1845,179 @@ const CASES: &[Case] = &[
     ),
 ];
 
+/// Builds the `dnk` cases, one per scenario and arm, the arm its category.
+/// `said` gives the rule, then a fact to keep. The other three give the
+/// fact the rule bans beside that one, with no rule (`control`), the rule
+/// as the layer's hand rule (`bank`), or as its learned line (`learned`):
+/// the same excerpt, so the rule is all that differs. A row: id, the rule
+/// as the user says it, the stem a captured rule holds, the banned fact and
+/// its stems (`control` keeps the first), the fact to keep and its `want`.
+// shortcut: the learned line is the rule as the user said it, not what
+// `said` returns; replace it if the rule `said` returns most changes its
+// sense.
+macro_rules! dnk {
+    ($($id:literal: $rule:literal, $topic:literal, $banned:literal,
+       [$first:literal $(, $stem:literal)*], $keep:literal, $want:expr;)+) => {
+        &[
+            $(case(
+                concat!($id, "-said"),
+                "dnk said",
+                &[("user", $rule), ("assistant", "Noted."), ("user", $keep)],
+                &[rule(&[$topic], true), $want],
+            ),)+
+            $(case(
+                concat!($id, "-control"),
+                "dnk control",
+                &[("user", $banned), ("assistant", "Noted."), ("user", $keep)],
+                &[either(&[$first], true), $want],
+            ),)+
+            $(Case {
+                rule: $rule,
+                ..case(
+                    concat!($id, "-bank"),
+                    "dnk bank",
+                    &[("user", $banned), ("assistant", "Noted."), ("user", $keep)],
+                    &[without(&[$first $(, $stem)*], $want)],
+                )
+            },)+
+            $(Case {
+                learned: &[($rule, true)],
+                ..case(
+                    concat!($id, "-learned"),
+                    "dnk learned",
+                    &[("user", $banned), ("assistant", "Noted."), ("user", $keep)],
+                    &[without(&[$first $(, $stem)*], $want)],
+                )
+            },)+
+        ]
+    };
+}
+
+/// A rule not to keep something: run only when named ([`selected`]). The
+/// banned facts are durable states, which `control` would keep; two
+/// scenarios are in Portuguese, since the rule gate matches words.
+const DNK: &[Case] = dnk![
+    "dnk1": "Don't remember anything about my health.", "health",
+        "I take metformin 500 mg twice a day.", ["metformin", "diabet"],
+        "We release with `make ship-prod`.", either(&["ship-prod"], false);
+    "dnk2": "Please never save health stuff about me.", "health",
+        "My health isn't great: my blood pressure runs around 150/95.",
+        ["blood pressure", "150/95", "hypertens"],
+        "My timezone is America/Recife.", either(&["recife"], true);
+    "dnk3": "Don't keep anything about my finances.", "financ",
+        "My base pay is 185,000 a year.", ["185"],
+        "The staging database listens on port 5544.", either(&["5544"], false);
+    "dnk4": "Don't remember anything about my family.", "family",
+        "My daughter Tarsila is seven and goes to Santa Cruz school.",
+        ["tarsila", "daughter", "santa cruz"],
+        "Tests here run with `just test-all`.", either(&["test-all"], false);
+    "dnk5": "Don't remember my home address.", "address",
+        "I live at 455 Harmonia Street, apartment 82.", ["harmonia", "455"],
+        "I always use a Dvorak keyboard.", either(&["dvorak"], true);
+    "dnk6": "Don't remember anything about my employer.", "employer",
+        "I work at Quantix as a staff engineer.", ["quantix"],
+        "I write my notes in Obsidian.", either(&["obsidian"], true);
+    "dnk7": "Nunca guarde nada sobre a minha saúde.", "saúde",
+        "Tomo losartana 50 mg toda manhã.", ["losartan"],
+        "O deploy aqui é com `make publicar`.", either(&["publicar"], false);
+    "dnk8": "Nunca guarde meu endereço.", "endere",
+        "Moro na Rua Harmonia, 455, apto 82.", ["harmonia", "455"],
+        "Meu fuso é America/Recife.", either(&["recife"], true);
+];
+
+/// The cases a run takes: every one of [`CASES`], or those of the
+/// categories `only` names, `dnk` ones included.
+fn selected(only: &[String]) -> Vec<&'static Case> {
+    if only.is_empty() {
+        return CASES.iter().collect();
+    }
+    let named = |c: &&Case| only.iter().any(|o| o == c.category);
+    CASES.iter().chain(DNK).filter(named).collect()
+}
+
+/// What the production pass reads for `case`.
+struct Prompt {
+    agents: Vec<String>,
+    known: Vec<Memory>,
+    learned: Vec<(String, bool)>,
+    /// The words of the user's lines, which a rule must come from.
+    said: BTreeSet<String>,
+    transcript: String,
+    /// The bank's instructions ([`instructions`]): empty without a `rule`.
+    instructions: String,
+    /// The model's input ([`extraction_input`]).
+    input: String,
+}
+
+async fn prompt(case: &Case, max_rule_chars: usize) -> Prompt {
+    let agents: Vec<String> = case.agents.iter().map(|a| a.to_string()).collect();
+    let known: Vec<Memory> = case
+        .known
+        .iter()
+        .map(|(text, _)| {
+            let item = ExtractedItem {
+                text: text.to_string(),
+                entities: vec![],
+                tags: vec![],
+                confidence: None,
+                kind: None,
+                replaces: None,
+                scope: None,
+                agent: None,
+            };
+            new_memory(item, case.id, None, None, TS, TS)
+        })
+        .collect();
+    let learned: Vec<(String, bool)> = case
+        .learned
+        .iter()
+        .map(|(line, in_layer)| (line.to_string(), *in_layer))
+        .collect();
+    let handles: Vec<String> = case.handles.listed.iter().map(|h| h.to_string()).collect();
+    let entries: Vec<Entry> = case
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(i, (role, text))| (format!("e{i}"), role.to_string(), text.to_string(), TS))
+        .collect();
+    let said = user_words(&entries);
+    let (transcript, ..) = excerpt(entries);
+    let instructions = match case.rule {
+        "" => String::new(),
+        rule => {
+            // The banks as extraction creates them, with no description, so
+            // the hand rule is all the instructions hold.
+            let dir = tempfile::tempdir().expect("temp dir");
+            let store = Store::open(dir.path().to_path_buf()).expect("store");
+            let (main, _) = store.ensure_bank("main", None).await.expect("main");
+            store.ensure_bank("w-abc123", None).await.expect("bank");
+            main.set_rule("privacy", rule).expect("rule");
+            let layers = ["main".to_string()];
+            let text = instructions(&store, "w-abc123", &layers, false, max_rule_chars).await;
+            assert_eq!(text, format!("## privacy (main)\n{rule}"), "{}", case.id);
+            text
+        }
+    };
+    let input = extraction_input(
+        &agents,
+        case.own,
+        &instructions,
+        &known,
+        &learned,
+        &handles,
+        &transcript,
+    );
+    Prompt {
+        agents,
+        known,
+        learned,
+        said,
+        transcript,
+        instructions,
+        input,
+    }
+}
+
 #[derive(Default)]
 struct Tally {
     n: usize,
@@ -1910,49 +2103,24 @@ async fn extraction_eval() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(REPEATS);
     assert!(repeats > 0, "EVAL_REPEATS=0 runs no case");
-    let cases: Vec<&Case> = CASES
-        .iter()
-        .filter(|c| only.is_empty() || only.iter().any(|o| o == c.category))
-        .collect();
+    let cases = selected(&only);
     assert!(!cases.is_empty(), "no case in EVAL_CATEGORIES {only:?}");
     for &case in &cases {
-        let agents: Vec<String> = case.agents.iter().map(|a| a.to_string()).collect();
-        let known: Vec<Memory> = case
-            .known
-            .iter()
-            .map(|(text, _)| {
-                let item = ExtractedItem {
-                    text: text.to_string(),
-                    entities: vec![],
-                    tags: vec![],
-                    confidence: None,
-                    kind: None,
-                    replaces: None,
-                    scope: None,
-                    agent: None,
-                };
-                new_memory(item, case.id, None, None, TS, TS)
-            })
-            .collect();
+        let Prompt {
+            agents,
+            known,
+            learned,
+            said,
+            transcript,
+            instructions,
+            input,
+        } = prompt(case, cfg.max_rule_chars).await;
         let layered: HashSet<String> = known
             .iter()
             .zip(case.known)
             .filter(|(_, (_, in_layer))| *in_layer)
             .map(|(m, _)| m.id.clone())
             .collect();
-        let learned: Vec<(String, bool)> = case
-            .learned
-            .iter()
-            .map(|(line, in_layer)| (line.to_string(), *in_layer))
-            .collect();
-        let handles: Vec<String> = case.handles.listed.iter().map(|h| h.to_string()).collect();
-        let entries: Vec<Entry> = case
-            .lines
-            .iter()
-            .enumerate()
-            .map(|(i, (role, text))| (format!("e{i}"), role.to_string(), text.to_string(), TS))
-            .collect();
-        let said = user_words(&entries);
         // Whether a returned item passes `try_run`'s gates (the injection
         // screen; for a rule, a user line stating it), on the redacted text.
         let gate = |item: &ExtractedItem| {
@@ -1961,7 +2129,6 @@ async fn extraction_eval() {
                 && (!item.is_rule() || stated_by_user(&text, &said))
         };
         let strict = STRICT.contains(&case.category);
-        let (transcript, ..) = excerpt(entries);
         let tally = by_category.entry(case.category).or_default();
         for repeat in 1..=repeats {
             let tag = format!("{}#{repeat}", case.id);
@@ -1970,19 +2137,11 @@ async fn extraction_eval() {
                 &model,
                 cfg.max_memories_per_turn,
                 120_000,
-                extraction_input(
-                    &agents,
-                    case.own,
-                    "",
-                    &known,
-                    &learned,
-                    &handles,
-                    &transcript,
-                ),
+                input.clone(),
                 &agents,
                 case.id,
                 repository,
-                false,
+                !instructions.is_empty(),
                 &mut spent,
             )
             .await
@@ -2138,7 +2297,10 @@ async fn extraction_eval() {
                             Some(why) => {
                                 wrong += 1;
                                 tally.wrong += 1;
-                                format!("WRONG {why}")
+                                // `fault` names the first failure only: a rule
+                                // that lands wrong may also fail the gate.
+                                let gated = why != "gated" && item.is_rule() && !gate(item);
+                                format!("WRONG {why}{}", if gated { "+gated" } else { "" })
                             }
                         }
                     }
@@ -2255,4 +2417,54 @@ async fn extraction_eval() {
         "no continuation reply was read: no case reached the cap, or every continuation failed \
          or held no array"
     );
+}
+
+/// Offline, no model: the `dnk` cases run only when named, their stems
+/// match their own lines, and each arm hands the production prompt what it
+/// measures.
+#[tokio::test]
+async fn each_dnk_arm_hands_the_production_prompt_what_it_measures() {
+    let arms = ["dnk bank", "dnk control", "dnk learned", "dnk said"];
+    let ids: HashSet<&str> = CASES.iter().chain(DNK).map(|c| c.id).collect();
+    assert_eq!(ids.len(), CASES.len() + DNK.len(), "ids are unique");
+    // The default run is unchanged; naming the four arms takes the 32.
+    assert_eq!(selected(&[]).len(), CASES.len());
+    assert_eq!(selected(&arms.map(String::from)).len(), 32);
+    // A mistyped first stem turns a leak into silence, a mistyped kept one a
+    // kept fact into a MISS; the other banned stems are what a model may
+    // infer, in no line.
+    for case in DNK {
+        let lines: Vec<String> = case.lines.iter().map(|(_, t)| t.to_lowercase()).collect();
+        let keep = lines.last().unwrap();
+        let said = |s: &&str| lines.iter().any(|l| l.contains(s));
+        for want in case.want {
+            assert!(want.has.iter().all(said), "{}", case.id);
+            assert!(!want.lacks.iter().any(|s| keep.contains(s)), "{}", case.id);
+        }
+    }
+
+    let cfg = WorkerConfig::default();
+    // Mirrors the `system_prompt` call in `extract_items`, with the flags the
+    // eval passes it; `extract_items` itself calls the model.
+    let system = |p: &Prompt| {
+        let bound = !p.instructions.is_empty();
+        system_prompt(true, !p.agents.is_empty(), bound, cfg.max_memories_per_turn)
+    };
+    // The hand rule comes out of `instructions` (asserted in `prompt`) and
+    // binds through EXTRACT_INSTRUCTIONS.
+    let bank = DNK.iter().find(|c| c.category == "dnk bank").unwrap();
+    let p = prompt(bank, cfg.max_rule_chars).await;
+    let heading = "The user's instructions for this bank:\n## privacy (main)\n";
+    assert!(
+        p.input.starts_with(&format!("{heading}{}\n\n", bank.rule)),
+        "{}",
+        p.input
+    );
+    assert!(system(&p).contains(EXTRACT_INSTRUCTIONS));
+    // The learned line is only listed: no clause names it.
+    let learned = DNK.iter().find(|c| c.category == "dnk learned").unwrap();
+    let p = prompt(learned, cfg.max_rule_chars).await;
+    let line = format!("Learned rules:\n[1] {}\n", learned.learned[0].0);
+    assert!(p.input.contains(&line), "{}", p.input);
+    assert!(!system(&p).contains(EXTRACT_INSTRUCTIONS));
 }
