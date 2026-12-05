@@ -1,7 +1,7 @@
 //! Runner-owned post-conditions shared by every scenario.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use serde_json::Value;
 
@@ -19,13 +19,19 @@ pub struct FloorExpectations<'a> {
     /// (non-terminal) completions first, terminal turns after.
     pub turn_statuses: &'a [String],
     /// How many of the TRAILING statuses are terminal turns. A parked
-    /// completion (a turn that ended with an armed wake) carries
+    /// completion (a turn that ended with an armed wake, or whose finalize
+    /// reseeded the session) carries
     /// `terminal: false` in its lifecycle payload, and the floor demands the
     /// flag match the position — a run must not pass with its park missing,
     /// nor with a turn parked that was declared terminal.
     pub terminal_turns: usize,
     /// Distinct trace trees (one per externally initiated send).
     pub traces: usize,
+    /// The session's final status, when no turn in the traces reached it.
+    pub final_status: Option<&'a str>,
+    /// A spawned child is scripted to fail, so another session's error spans
+    /// in the run's traces are accepted; strict by default.
+    pub child_errors_expected: bool,
 }
 
 impl FloorExpectations<'_> {
@@ -51,6 +57,8 @@ pub fn floor_failure(run: &RunEvidence) -> Option<String> {
             turn_statuses: &statuses,
             terminal_turns: 1,
             traces: 1,
+            final_status: None,
+            child_errors_expected: false,
         },
     )
 }
@@ -91,7 +99,9 @@ fn terminal_failure(run: &RunEvidence, expected: &FloorExpectations) -> Option<S
     let status = run.status.get("status").and_then(Value::as_str);
     let pending = status_list_len(run, "pending_function_calls");
     let queued = status_list_len(run, "queued");
-    let expected_final = expected.turn_statuses.last().map(String::as_str);
+    let expected_final = expected
+        .final_status
+        .or_else(|| expected.turn_statuses.last().map(String::as_str));
     if status == expected_final && pending == 0 && queued == 0 {
         return None;
     }
@@ -127,7 +137,7 @@ fn trace_failure(run: &RunEvidence, expected: &FloorExpectations) -> Option<Stri
     {
         cancelled_or_recovered_errors_are_bound(run, expected)
     } else {
-        completed_errors_are_recovered(run)
+        completed_errors_are_recovered(run, expected.child_errors_expected)
     };
     let latest_bound = if run.tree_sessions.len() > 1 {
         run.turn_id
@@ -152,12 +162,19 @@ fn trace_failure(run: &RunEvidence, expected: &FloorExpectations) -> Option<Stri
     ))
 }
 
-fn completed_errors_are_recovered(run: &RunEvidence) -> bool {
+fn completed_errors_are_recovered(run: &RunEvidence, child_errors_expected: bool) -> bool {
     let recovered = recovered_enqueue_error_spans(run);
     run.traces
         .spans()
         .filter(|span| span.status.eq_ignore_ascii_case("error"))
-        .all(|span| recovered.contains(&(span.trace_id.clone(), span.span_id.clone())))
+        .all(|span| {
+            recovered.contains(&(span.trace_id.clone(), span.span_id.clone()))
+                // A spawned child's failed turn chains into this trace; it is the child's outcome.
+                || child_errors_expected
+                    && span
+                        .attribute("iii.session.id")
+                        .is_some_and(|session| session != run.session_id)
+        })
 }
 
 fn cancelled_or_recovered_errors_are_bound(
@@ -204,18 +221,19 @@ fn collect_recovered_enqueue_errors(
     recovered: &mut BTreeSet<(String, String)>,
 ) {
     for (position, attempt) in siblings.iter().enumerate() {
-        if attempt.name == TURN_ENQUEUE_TRACE_NAME && span_has_error(attempt) {
-            if let Some(identity) = enqueue_attempt_identity(attempt) {
-                let later_success = siblings[position + 1..].iter().any(|candidate| {
-                    candidate.name == TURN_ENQUEUE_TRACE_NAME
-                        && !span_has_error(candidate)
-                        && enqueue_attempt_identity(candidate).as_ref() == Some(&identity)
-                        && enqueue_execution(candidate)
-                            .is_some_and(|span| span.status.eq_ignore_ascii_case("ok"))
-                });
-                if later_success {
-                    collect_error_span_keys(attempt, recovered);
-                }
+        if attempt.name == TURN_ENQUEUE_TRACE_NAME
+            && span_has_error(attempt)
+            && let Some(identity) = enqueue_attempt_identity(attempt)
+        {
+            let later_success = siblings[position + 1..].iter().any(|candidate| {
+                candidate.name == TURN_ENQUEUE_TRACE_NAME
+                    && !span_has_error(candidate)
+                    && enqueue_attempt_identity(candidate).as_ref() == Some(&identity)
+                    && enqueue_execution(candidate)
+                        .is_some_and(|span| span.status.eq_ignore_ascii_case("ok"))
+            });
+            if later_success {
+                collect_error_span_keys(attempt, recovered);
             }
         }
         collect_recovered_enqueue_errors(&attempt.children, recovered);
@@ -257,7 +275,7 @@ fn collect_error_span_keys(
     }
 }
 
-/// Validate `harness::turn-completed` from the lifecycle sink's trace events.
+/// Validate `harness::on-turn-completed` from the lifecycle sink's trace events.
 fn lifecycle_failure(run: &RunEvidence, expected: &FloorExpectations) -> Option<String> {
     let expected_turns = expected.turns();
     let lifecycle_name = format!("execute {LIFECYCLE_FUNCTION_ID}");
@@ -265,7 +283,7 @@ fn lifecycle_failure(run: &RunEvidence, expected: &FloorExpectations) -> Option<
         .spans_named(&lifecycle_name)
         .into_iter()
         .map(|span| {
-            span.invocation_input().map(|mut payload| {
+            span.observed_event().map(|mut payload| {
                 strip_engine_fields(&mut payload);
                 payload
             })
@@ -307,7 +325,8 @@ fn lifecycle_failure(run: &RunEvidence, expected: &FloorExpectations) -> Option<
     // Each turn's status AND terminal flag must match its position in trace
     // order (summary turn ids are ordered by first span start): the first
     // `parked()` completions are non-terminal — the session still owned an
-    // armed wake — and every turn after them is terminal.
+    // armed wake, or the finalize reseeded it — and every turn after them is
+    // terminal.
     let expected_by_turn: BTreeMap<&str, (&str, bool)> = run
         .traces
         .summary
@@ -356,6 +375,8 @@ fn lifecycle_failure(run: &RunEvidence, expected: &FloorExpectations) -> Option<
         "parent_session_id",
         "reactive_depth",
         "context",
+        "open_asks",
+        "account",
     ]);
     let shape = payloads.iter().all(|payload| {
         let Some(map) = payload.as_object() else {
@@ -581,6 +602,7 @@ mod tests {
             tree_sessions: Vec::new(),
             tree_statuses: Vec::new(),
             router_evidence: Value::Null,
+            meta_updates: Vec::new(),
         }
     }
 
@@ -589,19 +611,80 @@ mod tests {
         assert_eq!(floor_failure(&clean_evidence()), None);
     }
 
+    /// The lifecycle sink observes with `capture: [output]`: its input is the
+    /// `Observed` envelope, the lifecycle event under `output`.
+    #[test]
+    fn lifecycle_event_is_read_from_the_observed_envelope() {
+        let mut evidence = clean_evidence();
+        evidence.traces = TraceEvidenceV1::new(vec![TraceTreeV1 {
+            trace_id: "trace-turn-1".into(),
+            roots: vec![lifecycle_span(
+                "turn-1",
+                json!({
+                    "observer_id": "observer-1",
+                    "activation_id": "activation-1",
+                    "function_id": "harness::on-turn-completed",
+                    "invocation_id": "invocation-1",
+                    "status": "success",
+                    "output": completed_lifecycle("turn-1", 1)
+                }),
+            )],
+        }]);
+        assert_eq!(floor_failure(&evidence), None);
+    }
+
     #[test]
     fn pending_or_error_spans_fail_the_trace_floor() {
         let mut pending = clean_evidence();
         pending.traces.traces[0].roots[0].pending = true;
         pending.traces = TraceEvidenceV1::new(pending.traces.traces);
-        assert!(floor_failure(&pending)
-            .unwrap()
-            .contains("pending spans: 1"));
+        assert!(
+            floor_failure(&pending)
+                .unwrap()
+                .contains("pending spans: 1")
+        );
 
         let mut error = clean_evidence();
         error.traces.traces[0].roots[0].status = "error".into();
         error.traces = TraceEvidenceV1::new(error.traces.traces);
         assert!(floor_failure(&error).unwrap().contains("error spans: 1"));
+    }
+
+    /// A spawned child's failed turn chains into the run's trace; its errors
+    /// pass only when the scenario expects a child failure, while the run's
+    /// own errors always fail it.
+    #[test]
+    fn a_child_sessions_error_spans_pass_only_when_expected() {
+        let mut evidence = clean_evidence();
+        let mut child = evidence.traces.traces[0].roots[0].clone();
+        child.span_id = "child-step".into();
+        child.status = "error".into();
+        child.children.clear();
+        child
+            .attributes
+            .insert("iii.session.id".into(), "session-1-child".into());
+        evidence.traces.traces[0].roots[0].children = vec![child.clone()];
+        evidence.traces = TraceEvidenceV1::new(evidence.traces.traces);
+        assert_eq!(evidence.traces.summary.error_count, 1);
+        // Strict by default: an unexpected child failure fails the run.
+        assert!(floor_failure(&evidence).unwrap().contains("error spans: 1"));
+        let statuses = vec!["completed".to_string()];
+        let child_fails = FloorExpectations {
+            child_errors_expected: true,
+            ..expectations(&statuses, 1)
+        };
+        assert_eq!(floor_failure_for(&evidence, &child_fails), None);
+
+        child
+            .attributes
+            .insert("iii.session.id".into(), "session-1".into());
+        evidence.traces.traces[0].roots[0].children = vec![child];
+        evidence.traces = TraceEvidenceV1::new(evidence.traces.traces);
+        assert!(
+            floor_failure_for(&evidence, &child_fails)
+                .unwrap()
+                .contains("error spans: 1")
+        );
     }
 
     #[test]
@@ -673,9 +756,11 @@ mod tests {
             .roots
             .push(lifecycle_span("turn-1", conflicting));
         evidence.traces = TraceEvidenceV1::new(evidence.traces.traces);
-        assert!(floor_failure(&evidence)
-            .unwrap()
-            .contains("consistent retries: false"));
+        assert!(
+            floor_failure(&evidence)
+                .unwrap()
+                .contains("consistent retries: false")
+        );
     }
 
     fn expectations<'a>(turn_statuses: &'a [String], traces: usize) -> FloorExpectations<'a> {
@@ -683,6 +768,8 @@ mod tests {
             turn_statuses,
             terminal_turns: turn_statuses.len(),
             traces,
+            final_status: None,
+            child_errors_expected: false,
         }
     }
 
@@ -764,6 +851,8 @@ mod tests {
             turn_statuses: &statuses,
             terminal_turns: 1,
             traces: 2,
+            final_status: None,
+            child_errors_expected: false,
         };
         assert_eq!(floor_failure_for(&evidence, &parked_one), None);
 

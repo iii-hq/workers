@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { LockedAccountContext } from '@/lib/limit-card'
 import { rememberProviderList } from '@/lib/models-catalog'
 import type { SystemMessage } from '@/types/chat'
 import { Message } from './Message'
@@ -189,9 +190,9 @@ describe('SystemNotice · turn failure', () => {
     expect(out).toContain('data-message-role="turn-failure"')
     expect(out).toContain('data-failure-category="auth"')
     expect(out).toContain('data-failure-owner="user"')
-    expect(out).toContain('Provider credentials rejected')
-    expect(out).toContain('Needs your attention')
-    expect(out).toContain('not with iii or the console')
+    expect(out).toContain('OpenAI didn’t accept your API key')
+    expect(out).toContain('Action needed')
+    expect(out).toContain('Nothing is broken in iii')
     expect(out).toContain('What you can do')
     expect(out).toContain('Technical details')
     expect(out).toContain('router/provider_auth_expired')
@@ -224,10 +225,9 @@ describe('SystemNotice · turn failure', () => {
       createdAt: 0,
     })
     expect(out).toContain('data-failure-owner="environment"')
-    expect(out).toContain('Connection to the provider dropped')
-    expect(out).toContain('Can happen · retry')
-    expect(out).toContain('Retryable')
-    expect(out).toContain('kept as evidence')
+    expect(out).toContain('Lost the connection to Z.ai')
+    expect(out).toContain('Temporary')
+    expect(out).toContain('stopped partway')
     expect(out).toContain('retried automatically 1 of 1 time')
     expect(out).toContain('bg-warn-muted')
   })
@@ -256,16 +256,17 @@ describe('SystemNotice · turn failure', () => {
     })
     expect(out).toContain('data-failure-category="billing"')
     expect(out).toContain('data-failure-owner="user"')
-    expect(out).toMatch(/<h3[^>]*>Provider credit or quota exhausted<\/h3>/)
-    expect(out).toContain('Needs your attention')
+    expect(out).toMatch(/<h3[^>]*>Your OpenAI account is out of credit<\/h3>/)
+    expect(out).toContain('Action needed')
+    // The harness's own words sit with the raw error, under Technical details.
     expect(out).toMatch(
-      /data-message-summary[^>]*>The provider rejected this request\.</,
+      /data-technical-detail="message"[^>]*>The provider rejected this request\.</,
     )
     expect(out).toMatch(
       /data-failure-ownership[^>]*>[^<]*not an iii or ADE failure/,
     )
-    expect(out.match(/<li>/g)).toHaveLength(2)
-    expect(out).toMatch(/<li>Add credit/)
+    expect(out.match(/data-step/g)).toHaveLength(2)
+    expect(out).toMatch(/data-step[^>]*>Add credit/)
     expect(out).toMatch(/data-technical-detail="code"[^>]*>invocation_failed</)
     expect(out).toMatch(/data-technical-detail="class"[^>]*>llm\.permanent</)
     expect(out).toMatch(
@@ -281,14 +282,14 @@ describe('SystemNotice · turn failure', () => {
       role: 'system',
       kind: 'turn-failure',
       tone: 'error',
-      content: 'response failed: harness::send failed — trigger timed out',
-      failure: { summary: 'harness::send failed — trigger timed out' },
+      content: 'response failed: harness::send failed — call timed out',
+      failure: { summary: 'harness::send failed — call timed out' },
       provisional: true,
       createdAt: 0,
     })
     expect(out).toContain('data-failure-owner="iii"')
-    expect(out).toContain('iii could not complete the turn')
-    expect(out).toContain('iii error')
+    expect(out).toContain('iii failed while running this turn')
+    expect(out).toContain('iii issue')
   })
 })
 
@@ -315,7 +316,7 @@ describe('SystemNotice · one-line notices', () => {
       id: 'n-2',
       role: 'system',
       kind: 'notice',
-      content: 'could not unregister the trigger — subscription not found',
+      content: 'could not remove the observer — observer not found',
       tone: 'error',
       createdAt: 0,
     })
@@ -333,5 +334,80 @@ describe('SystemNotice · one-line notices', () => {
       createdAt: 0,
     })
     expect(out).toContain('/compact not supported by this backend.')
+  })
+})
+
+describe('SystemNotice · a Claude Code usage limit', () => {
+  const limit: SystemMessage = {
+    id: 'e_limit',
+    role: 'system',
+    kind: 'turn-failure',
+    tone: 'error',
+    content: 'Claude Code usage limit reached.',
+    failure: {
+      summary: 'Claude Code usage limit reached.',
+      usageLimit: { window: 'five_hour', resetsAtMs: 1, account: 'personal' },
+    },
+    technicalDetails: { code: 'llm.usage_limit', provider: 'claude-code' },
+    createdAt: 0,
+  }
+
+  it('points at the limit card in the conversation', () => {
+    const out = html(limit)
+    expect(out).toContain(
+      'Another account can take over from the limit card above the composer.',
+    )
+    expect(out).toContain('Or wait until the limit resets, then try again.')
+  })
+
+  const inLocked = (
+    locked: 'side-chat' | 'sub-agent',
+    message: SystemMessage = limit,
+  ) =>
+    renderToStaticMarkup(
+      <LockedAccountContext.Provider value={locked}>
+        <SystemNotice message={message} />
+      </LockedAccountContext.Provider>,
+    )
+
+  it("keeps a side chat on its account, as the side chat's card does", () => {
+    const out = inLocked('side-chat')
+    expect(out).toContain('Wait until the limit resets, then try again.')
+    expect(out).toContain(
+      'This side chat stays on its account so it keeps the conversation&#x27;s cache.',
+    )
+    expect(out).not.toContain('Another account')
+  })
+
+  it("keeps a sub-agent on its conversation's account, in its own words", () => {
+    const out = inLocked('sub-agent')
+    expect(out).toContain('Wait until the limit resets, then try again.')
+    expect(out).toContain(
+      'This sub-agent stays on its conversation&#x27;s account.',
+    )
+    expect(out).not.toContain('side chat')
+    expect(out).not.toContain('Another account')
+  })
+
+  it('sends a locked conversation whose account was removed back to the main one', () => {
+    const removed: SystemMessage = {
+      ...limit,
+      id: 'e_gone',
+      content: 'unknown Claude Code account "old-team"',
+      failure: { summary: 'Unknown account.', unknownAccount: 'old-team' },
+      technicalDetails: { code: 'harness.unknown_account' },
+    }
+    expect(inLocked('side-chat', removed)).toContain(
+      'Its account was removed from tmux, and a side chat keeps its conversation&#x27;s account. Continue in the main conversation.',
+    )
+    const sub = inLocked('sub-agent', removed)
+    expect(sub).toContain(
+      'Its account was removed from tmux. Continue in the main conversation.',
+    )
+    expect(sub).not.toContain('Choose another account')
+    // The main conversation keeps its words.
+    expect(html(removed)).toContain(
+      'Choose another account from the card above the composer, or in Conversation details.',
+    )
   })
 })

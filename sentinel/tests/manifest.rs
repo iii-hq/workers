@@ -1,4 +1,65 @@
-use sentinel::{manifest, WorkerConfig};
+fn identity_is_read_inside_future(source: &str, function_id: &str) -> bool {
+    let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+    let registration = format!("iii.register_function({function_id},");
+    let Some(start) = compact.find(&registration) else {
+        return false;
+    };
+    let block = &compact[start..];
+    let Some(end) = block.find(".description(") else {
+        return false;
+    };
+    let block = &block[..end];
+    let Some(future) = block.find("asyncmove{") else {
+        return false;
+    };
+    let reads: Vec<_> = block.match_indices("get_baggage_entry").collect();
+    reads.len() == 2
+        && reads.iter().all(|(position, _)| *position > future)
+        && block.contains("get_baggage_entry(\"iii.session.id\")")
+        && block.contains("get_baggage_entry(\"iii.message.id\")")
+        && !block.contains("tokio::spawn")
+}
+
+#[test]
+fn source_proxy_reads_invocation_identity_inside_its_handler_future() {
+    assert!(identity_is_read_inside_future(
+        include_str!("../src/functions.rs"),
+        "SOURCE_READ_ID"
+    ));
+}
+
+#[test]
+fn identity_guard_accepts_formatting_but_rejects_context_losing_reads() {
+    let safe = "iii.register_function(\n SOURCE_READ_ID, handler(|request| { async move { get_baggage_entry(\"iii.session.id\"); get_baggage_entry(\"iii.message.id\"); } })).description(SOURCE_READ_DESC)";
+    assert!(identity_is_read_inside_future(safe, "SOURCE_READ_ID"));
+    let outside = safe.replace("async move { get_baggage_entry(\"iii.session.id\"); get_baggage_entry(\"iii.message.id\");", "get_baggage_entry(\"iii.session.id\"); get_baggage_entry(\"iii.message.id\"); async move {");
+    assert!(!identity_is_read_inside_future(&outside, "SOURCE_READ_ID"));
+    assert!(!identity_is_read_inside_future(
+        &safe.replace("async move {", "async move { tokio::spawn("),
+        "SOURCE_READ_ID"
+    ));
+}
+
+#[test]
+fn live_e2e_guard_precedes_client_creation_and_connection() {
+    let source = include_str!("e2e_ingest.rs");
+    let connect = &source[source.find("async fn connect(").unwrap()..];
+    assert!(
+        connect.find("if !live_e2e_opted_in()").unwrap()
+            < connect.find("register_worker(").unwrap(),
+        "opt-in is checked before any client exists"
+    );
+    let test = &source[source
+        .find("async fn a_real_failure_becomes_a_group_attributed_to_the_worker_that_owns_it()")
+        .unwrap()..];
+    assert!(
+        test.find("if !live_e2e_opted_in()").unwrap()
+            < test.find("connect(\"sentinel-e2e\")").unwrap(),
+        "default cargo test must not connect to a live engine"
+    );
+}
+
+use sentinel::{WorkerConfig, manifest};
 
 #[test]
 fn manifest_builder_emits_registry_metadata_without_a_binary() {
@@ -11,18 +72,23 @@ fn manifest_builder_emits_registry_metadata_without_a_binary() {
     assert_eq!(value["default_config"]["database"], "primary");
     assert_eq!(value["default_config"]["investigation"]["model"], "");
     assert_eq!(value["default_config"]["projects"], serde_json::json!([]));
-    assert!(value["supported_targets"]
-        .as_array()
-        .is_some_and(|targets| targets.len() == 1));
-    assert!(value["supported_targets"][0]
-        .as_str()
-        .is_some_and(|target| !target.is_empty()));
+    assert!(
+        value["supported_targets"]
+            .as_array()
+            .is_some_and(|targets| targets.len() == 1)
+    );
+    assert!(
+        value["supported_targets"][0]
+            .as_str()
+            .is_some_and(|target| !target.is_empty())
+    );
 }
 
 #[test]
 fn the_public_manifest_ships_the_same_defaults_the_binary_seeds() {
     let source = include_str!("../iii.worker.yaml");
-    let document: serde_yaml::Value = serde_yaml::from_str(source).expect("iii.worker.yaml parses");
+    let document: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(source).expect("iii.worker.yaml parses");
 
     assert_eq!(document["name"].as_str(), Some("sentinel"));
     assert_eq!(document["bin"].as_str(), Some("sentinel"));
@@ -40,7 +106,7 @@ fn the_public_manifest_ships_the_same_defaults_the_binary_seeds() {
     // The published defaults and the seeded defaults are the same document:
     // an operator reading the manifest sees what the worker actually starts
     // with, and a drift between the two fails here rather than in the field.
-    let published: WorkerConfig = serde_yaml::from_value(document["config"].clone())
+    let published: WorkerConfig = serde_yaml_ng::from_value(document["config"].clone())
         .expect("the published config block parses as WorkerConfig");
     assert_eq!(published, WorkerConfig::default());
     published.validate().expect("published defaults validate");
@@ -84,9 +150,11 @@ fn manifest_subcommand_emits_valid_json_without_connecting_to_iii() {
     assert_eq!(manifest["name"], "sentinel");
     assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
     assert!(manifest["default_config"].is_object());
-    assert!(manifest["supported_targets"]
-        .as_array()
-        .is_some_and(|targets| !targets.is_empty()));
+    assert!(
+        manifest["supported_targets"]
+            .as_array()
+            .is_some_and(|targets| !targets.is_empty())
+    );
 }
 
 #[test]
@@ -97,9 +165,9 @@ fn the_interface_registers_before_the_durable_dependencies_are_claimed() {
         .expect("the durable dependencies are claimed");
 
     for registration in [
-        "events::register_trigger_types(&iii, &subscribers)",
+        "events::register_functions(&iii)",
         "functions::register_all(&iii, &deps)",
-        "configuration::bind_reload(&iii, cell.clone(), error_cell.clone())",
+        "configuration::observe_reload(&iii, cell.clone(), error_cell.clone())",
     ] {
         let position = source
             .find(registration)
@@ -120,36 +188,17 @@ fn the_caller_identity_is_read_inside_the_handler_future() {
     // therefore runs outside that context and finds nothing — which showed up
     // on a live stack as an agent calling `record` six times in a row and
     // being told each time that its call carried no session.
-    let source = include_str!("../src/functions.rs");
-    let start = source
-        .find("DIAGNOSIS_RECORD_ID,")
-        .expect("the diagnosis write is registered");
-    let block = &source[start..];
-    let end = block.find(".description(").expect("the registration ends");
-    let block = &block[..end];
-
-    let future = block
-        .find("async move {")
-        .expect("the handler returns an async block");
-    let read = block
-        .find("get_baggage_entry")
-        .expect("the caller identity comes from the invocation baggage");
     assert!(
-        read > future,
-        "the baggage read must sit inside the async block, not in the closure body that \
-         builds it — outside the future there is no invocation context to read from"
-    );
-    assert!(
-        !block.contains("tokio::spawn"),
-        "a bare spawn would drop the context the identity lives in"
+        identity_is_read_inside_future(include_str!("../src/functions.rs"), "DIAGNOSIS_RECORD_ID"),
+        "caller identity must be read inside the handler future without spawning away its context"
     );
 }
 
 #[test]
 fn the_worker_never_logs_at_error_level() {
     // An ERROR log from this worker would come straight back through its own
-    // `log` trigger and ingest itself. Internal failures are WARN plus a
-    // counter in `sentinel::status`.
+    // `observability::on-log` observer and ingest itself. Internal failures
+    // are WARN plus a counter in `sentinel::status`.
     for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))
         .expect("read the source directory")
     {

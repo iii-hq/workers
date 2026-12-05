@@ -3,6 +3,14 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "ContentProjection": {
+        "description": "How much of each message `session::messages` returns.",
+        "enum": [
+          "full",
+          "usage"
+        ],
+        "type": "string"
+      },
       "Role": {
         "description": "Message role discriminator.",
         "enum": [
@@ -22,10 +30,31 @@
           "null"
         ]
       },
+      "content": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ContentProjection"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Default `\"full\"`. `\"usage\"` returns each message without the content a usage reader never looks at: assistant content keeps only its `function_call` blocks (with `arguments: null`); user, function result and custom-role content is empty and their `details` null; `origin` is left out. Role, usage, model/provider, stop reason, timestamps, `is_error` and `function_id` stay, so every message still parses as an `AgentMessage`. `kind: \"custom\"` entries (`include_custom`) come back as stored."
+      },
       "cursor": {
         "description": "Opaque pagination cursor from a previous response.",
         "type": [
           "string",
+          "null"
+        ]
+      },
+      "custom_types": {
+        "description": "With `include_custom`, only the custom entries of these `custom_type`s (e.g. a usage reader skipping compaction summaries). Absent keeps every type.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
           "null"
         ]
       },
@@ -164,6 +193,10 @@
               },
               "stop_reason": {
                 "$ref": "#/definitions/StopReason"
+              },
+              "streaming": {
+                "description": "The reply is still streaming: `stop_reason` is a placeholder until the final write sets the real one and clears this flag. A streaming message whose turn is no longer running was abandoned mid-stream (the writer failed or crashed before its final write).",
+                "type": "boolean"
               },
               "timestamp": {
                 "description": "Milliseconds since epoch.",

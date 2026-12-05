@@ -1,17 +1,52 @@
-import { Bot, Sparkles } from 'lucide-react'
-import { useEffect, useRef } from 'react'
-import { FunctionTriggerCard } from '@/components/function-trigger/FunctionTriggerCard'
+import {
+  Check,
+  Copy,
+  CornerDownLeft,
+  Download,
+  Ellipsis,
+  FileCode,
+  FileIcon,
+  FileText,
+  MessageSquareQuote,
+  MessagesSquare,
+  Sparkles,
+  Trash2,
+} from 'lucide-react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { FunctionCallCard } from '@/components/function-call/FunctionCallCard'
+import type { ObserverRegistration } from '@/components/observer-activity/model'
+import { ObserverActivityCard } from '@/components/observer-activity/ObserverActivityCard'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
-import type { TriggerRegistration } from '@/components/trigger-activity/model'
-import { TriggerActivityCard } from '@/components/trigger-activity/TriggerActivityCard'
-import { Caret } from '@/components/ui/Caret'
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+} from '@/components/shadcn/dropdown-menu'
+import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
 import { Chip } from '@/components/ui/Chip'
+import { Hint } from '@/components/ui/Hint'
 import { Prompt } from '@/components/ui/Prompt'
 import { Card, CardBody, CardHeader } from '@/components/ui/Surface'
-import { FileMessageContext } from '@/lib/file-navigation'
+import { useMediaQuery } from '@/hooks/use-media-query'
+import {
+  AskInSideChatContext,
+  isSummaryPrompt,
+  SideChatQuotesContext,
+  SideChatRepliesContext,
+  splitQuotedMessage,
+} from '@/lib/chat-aside'
+import { copyTextToClipboard } from '@/lib/clipboard'
+import { FileMessageContext, useOpenMessageFile } from '@/lib/file-navigation'
 import { Markdown } from '@/lib/markdown'
+import { splitMessageBlocks } from '@/lib/message-blocks'
+import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { invocationCommand, parseSlashInvocations } from '@/lib/slash-commands'
 import { JsonHighlight } from '@/lib/syntax'
+import {
+  type ChangedFile,
+  formatReplyClock,
+  formatTurnDuration,
+} from '@/lib/turn-summary'
+import { useExtMessageBlockRenderers } from '@/lib/ui-slots'
 import type {
   AssistantMessage as AssistantMessageType,
   Message as MessageType,
@@ -21,11 +56,15 @@ import type {
 } from '@/types/chat'
 import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
-import { CopyMessageButton } from './CopyMessageButton'
+import { CopyMessageButton, downloadReply } from './CopyMessageButton'
 import { MemoryChip } from './MemoryChip'
+import { ModelMark } from './ModelMark'
+import { ReplyHarnessContext, replyRunsLabel } from './reply-harness'
 import { SystemNotice } from './SystemNotice'
 import { ThoughtMessage } from './ThoughtMessage'
+import { useSmoothText } from './use-smooth-text'
 import './streaming-message.css'
+import './conversation-design.css'
 import { Eyebrow, eyebrowClassName } from '@/components/ui/Eyebrow'
 import { cn } from '@/lib/utils'
 
@@ -37,38 +76,57 @@ interface MessageProps {
   message: MessageType
   onResolveApproval?: (
     sessionId: string,
-    functionTriggerId: string,
+    functionCallId: string,
     decision: 'allow' | 'deny',
+    namespace?: string,
   ) => Promise<void>
   onAlwaysAllow?: (
     sessionId: string,
-    functionTriggerId: string,
+    functionCallId: string,
     functionId: string,
+    namespace?: string,
   ) => Promise<void>
   onResolveFilesystemAccess?: (
     sessionId: string,
-    functionTriggerId: string,
+    functionCallId: string,
     action: FilesystemAccessAction,
+    namespace?: string,
   ) => Promise<void>
   onManageFilesystemAccess?: () => void
   workingDir?: string | null
   /** Copy payload for an assistant turn (prose + its function calls). Lazy so
-      the string is built on click, not on every streaming re-render. */
+ the string is built on click, not on every streaming re-render. */
   copyText?: string | (() => string)
   /** Render function-call cards already expanded (showcase surfaces). */
   defaultOpenCalls?: boolean
   /** Hydrate an unloaded function-call card when it opens; other roles
-      ignore it. May resolve to whether the read succeeded. */
+ ignore it. May resolve to whether the read succeeded. */
   onLoadDetails?: () => Promise<boolean> | undefined
-  /** Registration detail for a trigger-fired or notification message
+  /** Registration detail for an observer-fired or notification message
       (resolved in MessageList). */
-  registration?: TriggerRegistration
-  /** The machine-authored wake entry paired with a durable trigger record. */
-  triggerNotification?: UserMessageType
+  registration?: ObserverRegistration
+  /** The machine-authored wake entry paired with a durable observer record. */
+  observerNotification?: UserMessageType
   /** Current child-session identity for a direct spawn seed message. */
   spawnContext?: SpawnTaskContext
   /** Session agent profile name shown on assistant message headers. */
   agentName?: string
+  /**
+   * Whether an assistant reply opens with the agent / model header. The list
+   * shows it on a turn's first reply (and when the author changes), not on
+   * every segment of one turn. Defaults to true.
+   */
+  showHeader?: boolean
+  /**
+   * The reply appeared while this list was open, streamed or whole (a
+   * mirrored session, a worker that does not stream): write it out at
+   * reading pace instead of dropping it in.
+   */
+  revealOnMount?: boolean
+  /** How long the turn took up to this reply; null when unknown. */
+  turnDurationMs?: number | null
+  /** Files the turn's calls wrote, for the reply footer's chips. */
+  changedFiles?: ChangedFile[]
   /**
    * The conversation's session id, for chips whose original bytes live in
    * that session's attachment store. Absent on surfaces with no live session
@@ -104,15 +162,19 @@ function MessageBody({
   defaultOpenCalls,
   onLoadDetails,
   registration,
-  triggerNotification,
+  observerNotification,
   sessionId,
   spawnContext,
   agentName,
+  showHeader,
+  revealOnMount,
+  turnDurationMs,
+  changedFiles,
 }: MessageProps) {
   switch (message.role) {
     case 'user':
       return message.notification ? (
-        <TriggerActivityCard
+        <ObserverActivityCard
           notification={message}
           registration={registration}
           defaultOpen={defaultOpenCalls}
@@ -132,34 +194,59 @@ function MessageBody({
           message={message}
           copyText={copyText}
           agentName={agentName}
+          showHeader={showHeader}
+          revealOnMount={revealOnMount}
+          turnDurationMs={turnDurationMs}
+          changedFiles={changedFiles}
         />
       )
     case 'thought':
       return <ThoughtMessage message={message} />
-    case 'function-trigger': {
+    case 'function-call': {
       const sessionId = message.sessionId
-      const functionTriggerId = message.functionTriggerId
+      const functionCallId = message.functionCallId
       let onApprove: (() => Promise<void>) | undefined
       let onDeny: (() => Promise<void>) | undefined
       let onAlwaysAllowHandler: (() => Promise<void>) | undefined
       let onResolveFilesystemAccessHandler:
         | ((action: FilesystemAccessAction) => Promise<void>)
         | undefined
-      if (onResolveApproval && sessionId && functionTriggerId) {
+      if (onResolveApproval && sessionId && functionCallId) {
         onApprove = () =>
-          onResolveApproval(sessionId, functionTriggerId, 'allow')
-        onDeny = () => onResolveApproval(sessionId, functionTriggerId, 'deny')
+          onResolveApproval(
+            sessionId,
+            functionCallId,
+            'allow',
+            message.namespace,
+          )
+        onDeny = () =>
+          onResolveApproval(
+            sessionId,
+            functionCallId,
+            'deny',
+            message.namespace,
+          )
       }
-      if (onAlwaysAllow && sessionId && functionTriggerId) {
+      if (onAlwaysAllow && sessionId && functionCallId) {
         onAlwaysAllowHandler = () =>
-          onAlwaysAllow(sessionId, functionTriggerId, message.functionId)
+          onAlwaysAllow(
+            sessionId,
+            functionCallId,
+            message.functionId,
+            message.namespace,
+          )
       }
-      if (onResolveFilesystemAccess && sessionId && functionTriggerId) {
+      if (onResolveFilesystemAccess && sessionId && functionCallId) {
         onResolveFilesystemAccessHandler = (action) =>
-          onResolveFilesystemAccess(sessionId, functionTriggerId, action)
+          onResolveFilesystemAccess(
+            sessionId,
+            functionCallId,
+            action,
+            message.namespace,
+          )
       }
       return (
-        <FunctionTriggerCard
+        <FunctionCallCard
           message={message}
           defaultOpen={defaultOpenCalls}
           onLoadDetails={onLoadDetails}
@@ -175,11 +262,11 @@ function MessageBody({
     case 'system':
       return message.kind === 'compaction' ? (
         <CompactionMarker message={message} />
-      ) : message.kind === 'trigger-fired' ? (
-        <TriggerActivityCard
+      ) : message.kind === 'observer-fired' ? (
+        <ObserverActivityCard
           record={message}
           registration={registration}
-          notification={triggerNotification}
+          notification={observerNotification}
           defaultOpen={defaultOpenCalls}
         />
       ) : (
@@ -188,35 +275,56 @@ function MessageBody({
   }
 }
 
+/**
+ * The compaction marker. A phase-3 record (chat-projects contract C) reads
+ * its sentence, which names a project in its own case: "Auto-compacted at
+ * 160k · 161k → 34k tokens · acme-web rule". An older record keeps the
+ * eyebrow, "Compacted · 1,200 tokens".
+ */
 function CompactionMarker({ message }: { message: SystemMessageType }) {
   const tokens = message.tokensBefore ?? 0
   const summary = message.summaryText ?? ''
+  const facts = message.compaction
   return (
-    <article className="my-2">
+    <article className="my-2" data-compaction-trigger={facts?.trigger}>
       <details className="group">
         <summary className="flex items-center gap-3 cursor-pointer list-none select-none">
           <span className="flex-1 h-px bg-edge" aria-hidden="true" />
-          <Eyebrow
-            size="lg"
-            className="flex items-center gap-2 group-hover:text-ink transition-colors"
-          >
-            <span>Compacted</span>
-            {tokens > 0 ? (
-              <>
-                <span className="text-ink-ghost">·</span>
-                <span className="tabular-nums">
-                  {tokens.toLocaleString()} tokens
-                </span>
-              </>
-            ) : null}
-            <span className="text-ink-ghost normal-case tracking-normal text-[11px]">
-              show summary
+          {facts ? (
+            <span className="flex min-w-0 shrink items-baseline gap-2 text-xs text-ink-faint transition-colors group-hover:text-ink">
+              <span
+                data-compaction-marker=""
+                className="min-w-0 text-center tabular-nums"
+              >
+                {message.content}
+              </span>
+              <span className="shrink-0 text-meta text-ink-ghost">
+                show summary
+              </span>
             </span>
-          </Eyebrow>
+          ) : (
+            <Eyebrow
+              size="lg"
+              className="flex items-center gap-2 group-hover:text-ink transition-colors"
+            >
+              <span>Compacted</span>
+              {tokens > 0 ? (
+                <>
+                  <span className="text-ink-ghost">·</span>
+                  <span className="tabular-nums">
+                    {tokens.toLocaleString()} tokens
+                  </span>
+                </>
+              ) : null}
+              <span className="text-ink-ghost normal-case tracking-normal text-meta">
+                show summary
+              </span>
+            </Eyebrow>
+          )}
           <span className="flex-1 h-px bg-edge" aria-hidden="true" />
         </summary>
         {summary ? (
-          <pre className="mt-3 mx-9 p-3 bg-panel border border-rule-2 font-mono text-[11px] leading-relaxed text-ink-faint whitespace-pre-wrap">
+          <pre className="mt-3 mx-9 p-3 bg-panel border border-border font-mono text-meta leading-relaxed text-ink-faint whitespace-pre-wrap">
             {summary}
           </pre>
         ) : null}
@@ -225,7 +333,7 @@ function CompactionMarker({ message }: { message: SystemMessageType }) {
   )
 }
 
-export { parseNotification } from '@/components/trigger-activity/model'
+export { parseNotification } from '@/components/observer-activity/model'
 
 /**
  * The one-line hint for a reaction's collapsed payload: the firing session
@@ -252,9 +360,9 @@ function reactionEventHint(event: {
 }
 
 /**
- * HISTORICAL transcripts only: a trigger-fired task delivered into a session
- * back when bindings could target `harness::spawn`. New runs never produce
- * these — trigger delivery no longer creates agents — but old conversations
+ * HISTORICAL transcripts only: a reaction task delivered into a session by a
+ * binding that targeted `harness::spawn`. An observer's delivery never
+ * creates an agent, so new runs never produce these, but old conversations
  * must keep rendering faithfully.
  */
 function ReactionTaskMessage({ message }: { message: UserMessageType }) {
@@ -263,9 +371,9 @@ function ReactionTaskMessage({ message }: { message: UserMessageType }) {
   return (
     <article className="flex flex-col items-start gap-2">
       <Eyebrow as="header" className="text-ink-ghost">
-        <Prompt symbol="⚡">Trigger · reaction task</Prompt>
+        <Prompt symbol="⚡">Observer · reaction task</Prompt>
       </Eyebrow>
-      <div className="max-w-[80%] border-l border-rule pl-4 pr-1 py-1 break-words text-ink-faint">
+      <div className="max-w-[80%] border-l border-border pl-4 pr-1 py-1 break-words text-ink-faint">
         <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
           {message.content}
         </Markdown>
@@ -279,12 +387,12 @@ function ReactionTaskMessage({ message }: { message: UserMessageType }) {
             >
               firing event
               {hint ? ` · ${hint}` : ''}
-              <span className="normal-case tracking-normal text-[11px]">
+              <span className="normal-case tracking-normal text-meta">
                 {' '}
                 · show json
               </span>
             </summary>
-            <div className="mt-1 max-h-64 overflow-auto border border-rule-2">
+            <div className="mt-1 max-h-64 overflow-auto border border-border">
               <JsonHighlight code={event.json} wrap />
             </div>
           </details>
@@ -296,7 +404,7 @@ function ReactionTaskMessage({ message }: { message: UserMessageType }) {
 
 /**
  * A validation nudge (`validation: true`): the harness re-prompting the turn
- * after the output contract or a `harness::hook::post-turn` validator
+ * after the output contract or a `harness::hook::on-post-turn` validator
  * rejected its result. Labeled and left-aligned like the other
  * machine-authored user entries so it never reads as something the human
  * typed — the loop is visible AS a loop.
@@ -307,7 +415,7 @@ function ValidationNudgeMessage({ message }: { message: UserMessageType }) {
       <Eyebrow as="header" className="text-ink-ghost">
         <Prompt symbol="⟳">Validator · corrective prompt</Prompt>
       </Eyebrow>
-      <div className="max-w-[80%] border-l border-rule pl-4 pr-1 py-1 break-words text-ink-faint">
+      <div className="max-w-[80%] border-l border-border pl-4 pr-1 py-1 break-words text-ink-faint">
         <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
           {message.content}
         </Markdown>
@@ -332,7 +440,7 @@ function SpawnTaskMessage({
   const title = appearance?.name.trim() || context?.title?.trim() || 'Sub-agent'
   const AgentIcon = appearance?.icon
     ? SUBAGENT_ICON_COMPONENTS[appearance.icon]
-    : Bot
+    : SUBAGENT_ICON_COMPONENTS.agent
 
   return (
     <article
@@ -404,34 +512,112 @@ function UserMessage({
   const attachments = message.attachments ?? []
   /* A skill invocation already renders as a command pill inside the prose
      (the markdown turns `/skill:<id>` into one wherever it sits), so its
-     expansion chip would only repeat the same name one row below the
-     bubble. A chip whose command is not in the text (shouldn't happen)
-     keeps the strip as a fallback. */
+ expansion chip would only repeat the same name one row below the
+ bubble. A chip whose command is not in the text (shouldn't happen)
+ keeps the strip as a fallback. */
   const inline = new Set(
     parseSlashInvocations(message.content).map(invocationCommand),
   )
   const chips = attachments.filter(
     (a) => !(a.type === 'text/x-skill' && inline.has(a.name)),
   )
+  // In a side chat, a question asked about a quote opens with that quote.
+  const sideQuotes = useContext(SideChatQuotesContext)
+  const sideReplies = useContext(SideChatRepliesContext)
+  const quoted = sideQuotes
+    ? splitQuotedMessage(message.content, sideQuotes.quotes)
+    : null
+  const text = quoted ? quoted.rest : message.content
+  // Blocks a worker wrote into the message (a workflow node's input) are
+  // nobody's words: the bubble keeps the prose, its renderer draws each one.
+  const blockRenderers = useExtMessageBlockRenderers()
+  const { prose, blocks } = useMemo(
+    () => splitMessageBlocks(text, blockRenderers),
+    [text, blockRenderers],
+  )
+  // The summary prompt `harness::side-chat::summarize` sent: one quiet line.
+  if (sideReplies && isSummaryPrompt(message.content)) {
+    return (
+      <article
+        className="chat-message flex justify-end"
+        data-message-role="user"
+        data-summary-prompt=""
+      >
+        <span className="inline-flex items-center gap-1.5 font-sans text-xs text-ink-faint">
+          <Sparkles aria-hidden className="size-4 shrink-0" />
+          Asked for a summary
+        </span>
+      </article>
+    )
+  }
   return (
     <article
-      className="group flex flex-col items-end gap-2"
+      className="chat-message group flex flex-col items-end gap-2"
       data-message-role="user"
     >
-      <header className="flex items-center gap-2 font-sans text-base font-medium text-ink-faint sm:text-sm">
-        {message.content ? (
-          <CopyMessageButton
-            text={message.content}
-            className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
-          />
-        ) : null}
-        <span>You</span>
-      </header>
-      <div className="max-w-[92%] break-words rounded-sm bg-surface px-3.5 py-2.5 @2xl:max-w-[80%]">
-        <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
-          {message.content}
-        </Markdown>
-      </div>
+      {quoted && sideQuotes ? (
+        <button
+          type="button"
+          onClick={() => sideQuotes.jump(quoted.quote)}
+          aria-label="Show the quoted message"
+          title="Show the quoted message"
+          className="flex max-w-[92%] flex-col gap-1 rounded-md bg-surface px-3 py-2 text-left hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 @2xl:max-w-[80%]"
+        >
+          <Eyebrow className="text-ink-ghost">
+            Quoted · {quoted.quote.agent || 'Agent'}
+          </Eyebrow>
+          <span className="line-clamp-3 text-xs leading-[18px] text-ink-faint">
+            {quoted.quote.text}
+          </span>
+        </button>
+      ) : null}
+      {prose.trim() ? (
+        <div className="chat-user-row">
+          <div className="chat-user-bubble-wrap">
+            <div className="chat-user-bubble chat-prose break-words">
+              <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
+                {prose}
+              </Markdown>
+            </div>
+            {/* The copy affordance rides the bubble's top-right edge and
+ shows on hover; the bubble's shape already says who spoke. */}
+            <Hint label="Copy message" side="top">
+              <CopyMessageButton
+                text={message.content}
+                className="chat-user-copy"
+              />
+            </Hint>
+          </div>
+        </div>
+      ) : null}
+      {blocks.length > 0 ? (
+        <div
+          data-message-blocks=""
+          // No prose: room above the first block so the copy never covers its header.
+          className={cn(
+            'relative flex w-full flex-col gap-2',
+            !prose && 'pt-5',
+          )}
+        >
+          {blocks.map((block, index) => {
+            const Block = blockRenderers.get(block.tag)?.render
+            return Block ? (
+              // biome-ignore lint/suspicious/noArrayIndexKey: blocks are positional and never reorder
+              <Block key={index} {...block} sessionId={sessionId} />
+            ) : null
+          })}
+          {/* No bubble left to carry the copy: it rides above the first
+ block's top-right edge, in the room the padding leaves. */}
+          {prose ? null : (
+            <Hint label="Copy message" side="top">
+              <CopyMessageButton
+                text={message.content}
+                className="chat-user-copy"
+              />
+            </Hint>
+          )}
+        </div>
+      ) : null}
       {chips.length > 0 ? (
         <div className="flex max-w-[92%] flex-wrap justify-end gap-2 @2xl:max-w-[80%]">
           {chips.map((a) => (
@@ -439,6 +625,7 @@ function UserMessage({
           ))}
         </div>
       ) : null}
+      <ForkMarks messageId={message.id} />
     </article>
   )
 }
@@ -447,54 +634,417 @@ function AssistantMessage({
   message,
   copyText,
   agentName,
+  showHeader = true,
+  revealOnMount = false,
+  turnDurationMs = null,
+  changedFiles,
 }: {
   message: AssistantMessageType
   copyText?: string | (() => string)
   agentName?: string
+  showHeader?: boolean
+  revealOnMount?: boolean
+  turnDurationMs?: number | null
+  changedFiles?: ChangedFile[]
 }) {
-  const showCaret = !!message.streaming
+  const generating = !!message.streaming
+  // The prose surface mounts only once text arrives, which for a worker
+  // that sends its reply in one piece is the whole reply. Decide here, when
+  // the turn's row first appears, whether this list watched it being
+  // produced (it appeared live, or was still empty and generating); then the
+  // text is written out at reading pace instead of dropped in.
+  const [watched] = useState(revealOnMount || (generating && !message.content))
+  // The footer (copy, timing, changed files) waits for the prose to finish
+  // writing out, so it never lands under a half-written reply.
+  const [revealing, setRevealing] = useState(watched)
+  const sideChat = useContext(AskInSideChatContext)
   // A tool-only turn has no prose but still carries a copy payload (its
   // function calls) via copyText; direct renders without a list-provided
   // payload fall back to the prose gate.
   const copySource = copyText ?? (message.content || undefined)
+  const quoted = sideChat?.quotedIds.has(message.id) === true
+  // A side chat's summary reply (`side_chat_summaries`): the summary card.
+  const sideReplies = useContext(SideChatRepliesContext)
+  if (
+    sideReplies &&
+    !generating &&
+    message.content &&
+    sideReplies.summaries.has(entryIdOfMessage(message.id))
+  ) {
+    return (
+      <SummaryCard
+        text={message.content}
+        bringBackLabel={sideReplies.bringBackLabel}
+        onBringBack={() => sideReplies.bringBack(message.content)}
+      />
+    )
+  }
   return (
     <article
-      className="group flex flex-col gap-2"
+      className="chat-message group flex flex-col gap-2"
       data-message-role="assistant"
+      data-continuation={showHeader ? undefined : ''}
     >
-      <header className="flex flex-wrap items-center gap-2 font-sans text-base text-ink-ghost sm:text-sm">
-        {/* An agent worker names itself on the message; the harness's own
-            turns do not. Fall back to the session's configured profile name,
-            then to the literal "Agent" — a model id is not a name, since two
-            agents can run the same model. */}
-        <span className="font-medium text-ink-faint">
-          {message.agent || agentName || 'Agent'}
-        </span>
-        {copySource !== undefined && !message.streaming ? (
-          <CopyMessageButton
-            text={copySource}
-            className="opacity-100 sm:order-last sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
-          />
-        ) : null}
-        {message.model ? (
-          <span className="text-ink-ghost">· {message.model}</span>
-        ) : null}
-        {message.memory ? <MemoryChip memory={message.memory} /> : null}
-      </header>
-      <div className="pr-1">
+      {showHeader || message.memory || quoted ? (
+        <header className="chat-agent-header flex flex-wrap items-center font-sans">
+          {showHeader ? (
+            <>
+              {/* The model's mark leads the line so a reader can tell replies
+ from different models apart at a glance. */}
+              <span className="chat-agent-mark" aria-hidden="true">
+                <ModelMark
+                  modelId={message.model ?? null}
+                  modelLabel={message.model ?? null}
+                  providerLabel={message.model ?? 'model'}
+                  className="size-4"
+                />
+              </span>
+              {/* An agent worker names itself on the message; the harness's own
+ turns do not. Fall back to the session's configured profile
+ name, then to the literal "Agent" — a model id is not a name,
+ since two agents can run the same model. */}
+              <span className="chat-agent-name">
+                {message.agent || agentName || 'Agent'}
+              </span>
+              {message.model ? (
+                <span className="chat-agent-model" title={message.model}>
+                  {message.model}
+                </span>
+              ) : null}
+            </>
+          ) : null}
+          {message.memory ? <MemoryChip memory={message.memory} /> : null}
+          {quoted ? (
+            <span
+              className="inline-flex items-center gap-1 text-meta text-ink-faint"
+              data-quoted-in-side-chat=""
+            >
+              <MessageSquareQuote aria-hidden className="size-4 shrink-0" />
+              In side chat
+            </span>
+          ) : null}
+        </header>
+      ) : null}
+      <div className="chat-prose min-w-0 pr-1">
         {message.content ? (
           <StreamingMarkdown
             content={message.content}
-            streaming={!!message.streaming}
+            streaming={generating}
+            revealOnMount={watched}
+            onRevealingChange={setRevealing}
           />
         ) : (
-          <div className="font-mono text-[13px] italic thinking-shimmer">
+          <div className="font-sans text-body text-ink-faint thinking-shimmer">
             thinking…
           </div>
         )}
-        {showCaret ? <Caret className="ml-0.5" /> : null}
+      </div>
+      {!message.streaming && !(revealing && message.content) ? (
+        <ReplyFooter
+          message={message}
+          copySource={copySource}
+          agentName={agentName}
+          turnDurationMs={turnDurationMs}
+          changedFiles={changedFiles ?? []}
+        />
+      ) : null}
+      <ForkMarks messageId={message.id} />
+    </article>
+  )
+}
+
+/**
+ * A side chat's summary for its conversation (chat-projects §2.3.2): a card
+ * titled "Summary for the main chat", with "Bring back" and "Copy".
+ */
+function SummaryCard({
+  text,
+  bringBackLabel,
+  onBringBack,
+}: {
+  text: string
+  bringBackLabel: string
+  onBringBack: () => void
+}) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <article
+      className="chat-message flex flex-col gap-2 rounded-xl bg-card px-3.5 py-3 ring-1 ring-card-edge"
+      data-message-role="assistant"
+      data-side-chat-summary=""
+    >
+      <header className="flex items-center gap-1.5 font-sans text-xs font-medium text-ink-faint">
+        <Sparkles aria-hidden className="size-4 shrink-0" />
+        Summary for the main chat
+      </header>
+      <div className="chat-prose min-w-0">
+        <Markdown>{text}</Markdown>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          data-bring-back=""
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-surface px-2.5 font-sans text-body text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-sm:h-11"
+          onClick={onBringBack}
+        >
+          <CornerDownLeft aria-hidden className="size-4 shrink-0" />
+          {bringBackLabel}
+        </button>
+        <button
+          type="button"
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 font-sans text-body text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-sm:h-11"
+          onClick={() => {
+            void copyTextToClipboard(text).then((ok) => {
+              if (ok) setCopied(true)
+            })
+          }}
+        >
+          {copied ? (
+            <Check aria-hidden className="size-4 shrink-0" />
+          ) : (
+            <Copy aria-hidden className="size-4 shrink-0" />
+          )}
+          {copied ? 'Copied' : 'Copy'}
+        </button>
       </div>
     </article>
+  )
+}
+
+/**
+ * Under a message a side chat was forked at, one line per side chat:
+ * "Sidechat from here · <title>"; a click opens it (chat-projects §2.3.1).
+ */
+function ForkMarks({ messageId }: { messageId: string }) {
+  const sideChat = useContext(AskInSideChatContext)
+  const marks = sideChat?.marks?.get(messageId)
+  const open = sideChat?.open
+  if (!marks?.length || !open) return null
+  return (
+    <div className="flex w-full flex-col items-start gap-0.5">
+      {marks.map((mark) => (
+        <button
+          key={mark.id}
+          type="button"
+          data-side-chat-mark={mark.id}
+          onClick={() => open(mark.id)}
+          className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 font-sans text-xs text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 max-sm:min-h-11"
+        >
+          <MessagesSquare aria-hidden className="size-4 shrink-0" />
+          <span className="min-w-0 truncate">
+            Sidechat from here · {mark.title}
+          </span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+const FILE_CHIP_ICONS: [RegExp, typeof FileIcon][] = [
+  [/\.(pdf|md|txt|docx?)$/i, FileText],
+  [
+    /\.(html?|json|jsx?|tsx?|mjs|cjs|css|ya?ml|toml|sh|py|rs|go|rb|java|kt|swift|sql)$/i,
+    FileCode,
+  ],
+]
+
+/** How many file chips show before the rest fold into "+N more". */
+const VISIBLE_FILE_CHIPS = 2
+
+function ChangedFileChip({
+  file,
+  onOpen,
+}: {
+  file: ChangedFile
+  onOpen?: (path: string) => void
+}) {
+  const Icon =
+    file.kind === 'delete'
+      ? Trash2
+      : (FILE_CHIP_ICONS.find(([pattern]) => pattern.test(file.name))?.[1] ??
+        FileIcon)
+  return (
+    <Hint label={file.path} side="top">
+      <button
+        type="button"
+        className="chat-reply-chip"
+        data-reply-file={file.path}
+        data-kind={file.kind}
+        onClick={() => onOpen?.(file.path)}
+      >
+        <Icon aria-hidden className="size-4 shrink-0 text-ink-faint" />
+        <span className="chat-reply-chip__name">{file.name}</span>
+        {file.additions > 0 ? (
+          <span className="chat-reply-chip__stat" data-sign="plus">
+            +{file.additions}
+          </span>
+        ) : null}
+        {file.deletions > 0 ? (
+          <span className="chat-reply-chip__stat" data-sign="minus">
+            −{file.deletions}
+          </span>
+        ) : null}
+      </button>
+    </Hint>
+  )
+}
+
+/**
+ * The line under a reply: how long the turn took and when it landed, a copy
+ * button, a menu for the rarer actions, and a chip per file the turn wrote
+ * (the first two, then "+N more" with the rest's totals that unfolds). All
+ * of it is always on show; a reader should not have to hunt for the tools.
+ */
+function ReplyFooter({
+  message,
+  copySource,
+  agentName,
+  turnDurationMs,
+  changedFiles,
+}: {
+  message: AssistantMessageType
+  copySource?: string | (() => string)
+  agentName?: string
+  turnDurationMs: number | null
+  changedFiles: ChangedFile[]
+}) {
+  const sideChat = useContext(AskInSideChatContext)
+  const sideReplies = useContext(SideChatRepliesContext)
+  const replyHarness = useContext(ReplyHarnessContext)
+  const fork = sideChat?.fork
+  const forkHere = fork ? () => fork(entryIdOfMessage(message.id)) : undefined
+  const openFile = useOpenMessageFile()
+  const [showAllFiles, setShowAllFiles] = useState(false)
+  const visible = showAllFiles
+    ? changedFiles
+    : changedFiles.slice(0, VISIBLE_FILE_CHIPS)
+  const folded = showAllFiles ? [] : changedFiles.slice(VISIBLE_FILE_CHIPS)
+  const foldedAdditions = folded.reduce((n, f) => n + f.additions, 0)
+  const foldedDeletions = folded.reduce((n, f) => n + f.deletions, 0)
+  const open = openFile ? (path: string) => void openFile({ path }) : undefined
+  return (
+    <footer className="chat-reply-footer" data-reply-footer="">
+      <span className="chat-reply-meta" data-reply-meta="">
+        {replyHarness ? (
+          <>
+            <Hint label="The chat's harness and this reply's model" side="top">
+              <span data-reply-runs="">
+                {replyRunsLabel(replyHarness, message)}
+              </span>
+            </Hint>
+            <span className="chat-reply-meta__dot" aria-hidden>
+              ·
+            </span>
+          </>
+        ) : null}
+        {turnDurationMs !== null ? (
+          <>
+            <Hint label="Time from your message to this reply" side="top">
+              <span>{formatTurnDuration(turnDurationMs)}</span>
+            </Hint>
+            <span className="chat-reply-meta__dot" aria-hidden>
+              ·
+            </span>
+          </>
+        ) : null}
+        <Hint label="When the reply landed" side="top">
+          <span>{formatReplyClock(message.createdAt)}</span>
+        </Hint>
+      </span>
+      {copySource !== undefined ? (
+        <Hint label="Copy reply" side="top">
+          <CopyMessageButton text={copySource} label="Copy reply" />
+        </Hint>
+      ) : null}
+      {forkHere ? (
+        // Next to Copy on wide screens; in the menu on phones (§2.3.1).
+        <Hint label="Side chat" side="top">
+          <button
+            type="button"
+            aria-label="Side chat"
+            data-message-action="side-chat"
+            className="chat-message-action relative flex size-5 shrink-0 cursor-pointer items-center justify-center text-ink-ghost hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50 max-sm:hidden"
+            onClick={forkHere}
+          >
+            <MessagesSquare className="size-4 shrink-0" aria-hidden />
+          </button>
+        </Hint>
+      ) : null}
+      {sideReplies && message.content ? (
+        <button
+          type="button"
+          data-bring-back=""
+          className="chat-message-action inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1 font-sans text-xs text-ink-faint hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50 max-sm:h-11"
+          onClick={() => sideReplies.bringBack(message.content)}
+        >
+          <CornerDownLeft className="size-4 shrink-0" aria-hidden />
+          {sideReplies.bringBackLabel}
+        </button>
+      ) : null}
+      <DropdownMenu>
+        <Hint label="More" side="top">
+          <DropdownMenuTrigger
+            className="chat-message-action relative flex size-12 shrink-0 cursor-pointer items-center justify-center text-ink-ghost hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50 sm:size-5"
+            aria-label="More reply actions"
+            data-message-action="more"
+          >
+            <Ellipsis className="size-4 shrink-0" aria-hidden />
+          </DropdownMenuTrigger>
+        </Hint>
+        <ChatMenuContent align="start" sideOffset={6} className="min-w-52">
+          {forkHere ? (
+            <ChatMenuItem className="sm:hidden" onClick={forkHere}>
+              <MessagesSquare aria-hidden />
+              Side chat
+            </ChatMenuItem>
+          ) : null}
+          {sideChat && message.content ? (
+            <ChatMenuItem
+              onClick={() =>
+                sideChat.ask({
+                  messageId: message.id,
+                  text: message.content,
+                  agent: message.agent || agentName,
+                })
+              }
+            >
+              <MessageSquareQuote aria-hidden />
+              Ask about this in side chat
+            </ChatMenuItem>
+          ) : null}
+          <ChatMenuItem onClick={() => downloadReply(message)}>
+            <Download aria-hidden />
+            Download as Markdown
+          </ChatMenuItem>
+        </ChatMenuContent>
+      </DropdownMenu>
+      {visible.map((file) => (
+        <ChangedFileChip key={file.path} file={file} onOpen={open} />
+      ))}
+      {folded.length > 0 ? (
+        <Hint label={folded.map((f) => f.path).join('\n')} side="top">
+          <button
+            type="button"
+            className="chat-reply-chip"
+            data-reply-more-files={folded.length}
+            onClick={() => setShowAllFiles(true)}
+          >
+            <FileIcon aria-hidden className="size-4 shrink-0 text-ink-faint" />
+            <span className="chat-reply-chip__name">+{folded.length} more</span>
+            {foldedAdditions > 0 ? (
+              <span className="chat-reply-chip__stat" data-sign="plus">
+                +{foldedAdditions}
+              </span>
+            ) : null}
+            {foldedDeletions > 0 ? (
+              <span className="chat-reply-chip__stat" data-sign="minus">
+                −{foldedDeletions}
+              </span>
+            ) : null}
+          </button>
+        </Hint>
+      ) : null}
+    </footer>
   )
 }
 
@@ -525,15 +1075,35 @@ export function shouldAnimateStreamingBlockBurst(
 function StreamingMarkdown({
   content,
   streaming,
+  revealOnMount = false,
+  onRevealingChange,
 }: {
   content: string
   streaming: boolean
+  revealOnMount?: boolean
+  /** Told when the paced prefix starts and stops trailing the content. */
+  onRevealingChange?: (revealing: boolean) => void
 }) {
   const surfaceRef = useRef<HTMLDivElement>(null)
+  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
+  // Tokens arrive in bursts; the reader sees one steady pace instead. A
+  // reply that landed whole is written out the same way.
+  const { text: shown, revealing } = useSmoothText(
+    content,
+    streaming,
+    reducedMotion,
+    revealOnMount,
+  )
+  // Still being written out, whether tokens are arriving or not.
+  const live = streaming || revealing
+
+  useEffect(() => {
+    onRevealingChange?.(revealing)
+  }, [revealing, onRevealingChange])
 
   useEffect(() => {
     const surface = surfaceRef.current
-    if (!streaming || !surface || typeof MutationObserver === 'undefined') {
+    if (!live || !surface || typeof MutationObserver === 'undefined') {
       return
     }
 
@@ -599,7 +1169,7 @@ function StreamingMarkdown({
 
     observer.observe(markdownRoot, { childList: true })
     return () => observer.disconnect()
-  }, [streaming])
+  }, [live])
 
   return (
     <div
@@ -610,12 +1180,13 @@ function StreamingMarkdown({
           : undefined
       }
       data-assistant-stream-surface=""
+      data-streaming={live || undefined}
     >
       <Markdown
-        streaming={streaming}
+        streaming={live}
         className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base"
       >
-        {content}
+        {shown}
       </Markdown>
     </div>
   )

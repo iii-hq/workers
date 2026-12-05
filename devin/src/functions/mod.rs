@@ -1,7 +1,7 @@
 //! Register the `devin::*` surface. `devin::run` drives the local `devin` CLI;
 //! `devin::api` is a raw pass-through to any v3 endpoint; the typed
 //! `devin::session::*` wrappers cover the Devin cloud session lifecycle.
-//! Schemas are published via request_format so `iii trigger <fn> --help` prints
+//! Schemas are published via request_format so `iii call <fn> --help` prints
 //! the parameter table.
 
 pub mod types;
@@ -9,7 +9,7 @@ pub mod types;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use reqwest::Client;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::api;
 use crate::cli;
@@ -17,12 +17,12 @@ use crate::configuration::ConfigCell;
 use crate::session_link;
 use crate::state::{list_sessions, load_session, mark_error};
 use types::{
-    extract_create_prompt, ApiRequest, PrReviewStatusRequest, PrReviewTriggerRequest, RunRequest,
-    SessionCreateRequest, SessionIdRequest, SessionMessageRequest,
+    ApiRequest, PrReviewStatusRequest, PrReviewTriggerRequest, RunRequest, SessionCreateRequest,
+    SessionIdRequest, SessionMessageRequest, extract_create_prompt,
 };
 
 fn schema_value<T: schemars::JsonSchema>() -> Value {
-    let root = schemars::gen::SchemaGenerator::default().into_root_schema_for::<T>();
+    let root = schemars::r#gen::SchemaGenerator::default().into_root_schema_for::<T>();
     let mut v = serde_json::to_value(root).expect("schema serializes");
     // The registry publish validator has no meta-schema registered, so the
     // `$schema` key schemars stamps at the root fails publish. Strip it.
@@ -87,7 +87,7 @@ fn register_run(iii: &IIIClient, cell: &ConfigCell) {
             "Run one Devin CLI turn and wait for the result. Accepts `prompt` or a `messages` \
              array; records the turn as a session-manager session (listed in the console, \
              nested under `parent_session_id` when given), delivers raw CLI stdout on \
-             devin::raw-event and terminal AgentEvent frames on devin::agent-event, and returns \
+             devin::on-raw-event and terminal AgentEvent frames on devin::on-agent-event, and returns \
              {session_id, devin_session_id, url, result, stop_reason, is_error}.",
         ),
     );
@@ -142,8 +142,8 @@ fn register_start(iii: &IIIClient, cell: &ConfigCell) {
         }))
         .description(
             "Start a Devin CLI turn and return immediately; follow the session-manager session \
-             (session::messages, session_id) or bind devin::agent-event / devin::raw-event with \
-             { session_id } for progress and turn_end.",
+             (session::messages, session_id) or observe devin::on-agent-event / \
+             devin::on-raw-event with args { session_id } for progress and turn_end.",
         ),
     );
 }

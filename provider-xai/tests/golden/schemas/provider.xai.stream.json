@@ -59,6 +59,17 @@
             },
             "type": "array"
           },
+          "error_details": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ErrorDetails"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What `error_kind` alone does not say, such as an account's usage limit. Omitted when absent; readers that don't know it ignore it."
+          },
           "error_kind": {
             "anyOf": [
               {
@@ -134,6 +145,7 @@
         "type": "string"
       },
       "ChannelDirection": {
+        "description": "Which end of a pipe a [`StreamChannelRef`] opens: `read` is received as an [`InputStream`](crate::InputStream), `write` as an [`OutputStream`](crate::OutputStream).",
         "enum": [
           "read",
           "write"
@@ -363,6 +375,37 @@
         ],
         "type": "string"
       },
+      "ErrorDetails": {
+        "description": "What an error's kind alone does not say. Optional on the assistant message and on the router's `ErrorShape`, and serialized only when present, so every reader that does not know it ignores it: `ErrorKind` itself keeps its five values, because its copies elsewhere deserialize it strictly.",
+        "properties": {
+          "resets_at_ms": {
+            "description": "When that limit resets, in milliseconds since the epoch.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "usage_limit": {
+            "default": false,
+            "description": "The account's usage limit is reached: a `rate_limited` that waiting a moment does not fix, so the router never retries it.",
+            "type": "boolean"
+          },
+          "window": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/UsageWindow"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Which limit was reached, when the provider said so. An unknown value reads as absent."
+          }
+        },
+        "type": "object"
+      },
       "ErrorKind": {
         "enum": [
           "auth_expired",
@@ -478,6 +521,16 @@
               }
             ],
             "description": "Set on speech models only; see [`SpeechModel`]."
+          },
+          "speeds": {
+            "description": "Faster inference routes beyond standard; `None`/empty = standard only.",
+            "items": {
+              "$ref": "#/definitions/SpeedTier"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "supports_cache": {
             "type": [
@@ -676,6 +729,37 @@
         ],
         "type": "object"
       },
+      "SpeedTier": {
+        "description": "A faster inference route a model offers beyond its standard one (e.g. Anthropic's `speed: \"fast\"`, OpenAI's priority processing). A caller asks for it with `provider_options.<provider>.speed = <speed>`; the provider maps that neutral value onto its own wire field, so clients never carry provider-specific knobs. A model without tiers runs at standard speed only.",
+        "properties": {
+          "description": {
+            "description": "What the tier trades, in the provider's words, shown beside the choice.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pricing": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Pricing"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Per-MTok card billed when a request runs at this speed; `None` when the provider does not know (cost then falls back to the model card)."
+          },
+          "speed": {
+            "description": "The value a caller sends as `speed` (`fast`). Strings, like efforts, so a provider can add a tier without a router-wide enum release.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "speed"
+        ],
+        "type": "object"
+      },
       "StopReason": {
         "enum": [
           "end",
@@ -687,6 +771,7 @@
         "type": "string"
       },
       "StreamChannelRef": {
+        "description": "One end of an engine pipe as a payload carries it: `{ channel_id, access_key, direction }`. The JSON is the same in every SDK and release, so new and old SDKs read each other's refs.",
         "properties": {
           "access_key": {
             "type": "string"
@@ -768,6 +853,25 @@
           }
         },
         "type": "object"
+      },
+      "UsageWindow": {
+        "description": "The usage window an account's limit belongs to.",
+        "oneOf": [
+          {
+            "description": "The rolling five-hour window.",
+            "enum": [
+              "five_hour"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The weekly window (any of the plan's seven-day limits).",
+            "enum": [
+              "week"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "UserMessage": {
         "properties": {

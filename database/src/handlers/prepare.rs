@@ -50,6 +50,7 @@ pub async fn handle(state: &AppState, req: PrepareReq) -> Result<PrepareResp, St
     // A prepared BEGIN executed via runStatement opens a transaction on the
     // pinned connection that outlives the handle — same pool poison.
     crate::handlers::reject_tx_control_sql(&req.sql).map_err(err_to_str)?;
+    crate::handlers::reject_session_prepared_sql(&req.sql).map_err(err_to_str)?;
 
     let h = match pool {
         Pool::Sqlite(p) => {
@@ -82,7 +83,7 @@ mod tests {
     use crate::handle::HandleRegistry;
     use crate::handlers::AppState;
     use crate::pool::{Pool, SqlitePool};
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::sync::Arc;
     use tokio::sync::RwLock;
@@ -98,6 +99,7 @@ mod tests {
             transactions: crate::transaction::TxRegistry::new(),
             log: iii_helpers::observability::Logger::new(),
             row_changes: None,
+            runtime: Default::default(),
         }
     }
 

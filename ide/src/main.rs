@@ -3,9 +3,10 @@ use clap::Parser;
 use iii_helpers::observability::OtelConfig;
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{register_worker, InitOptions, RegisterFunction};
+use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use serde_json::Value;
 
+mod calls;
 mod code;
 mod config;
 mod configuration;
@@ -18,18 +19,19 @@ mod functions;
 mod git_events;
 mod job_events;
 mod jobs;
+mod observed;
 mod path;
 mod pty;
 mod scode;
 mod target;
 mod telemetry;
-mod triggers;
 mod turn_events;
 mod turn_observe;
 mod turn_snapshot;
 mod turns;
 mod ui;
 mod ui_state;
+mod worktree_follow;
 
 use configuration::AppState;
 use functions::types::{KillRequest, StatusRequest};
@@ -124,8 +126,55 @@ fn worker_metadata() -> WorkerMetadata {
 /// handler via `request_format`/`response_format` so the engine publishes the
 /// full contract while the handler keeps its legacy `S210` deserialization.
 fn schema_value<T: schemars::JsonSchema>() -> Value {
-    let root = schemars::gen::SchemaGenerator::default().into_root_schema_for::<T>();
+    let root = schemars::r#gen::SchemaGenerator::default().into_root_schema_for::<T>();
     serde_json::to_value(root).expect("schema serializes")
+}
+
+/// Raises the soft open-file limit, which every command this worker runs
+/// inherits. macOS hands processes started from a terminal a soft limit of 256,
+/// which a Rust build or test run exhausts, and the engine's own raise does not
+/// reach the workers Compose starts.
+#[cfg(unix)]
+fn raise_nofile_limit() {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit and setrlimit only read and write the owned struct.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
+        return;
+    }
+    let Some(target) = nofile_target(lim.rlim_cur, lim.rlim_max) else {
+        return;
+    };
+    let raised = libc::rlimit {
+        rlim_cur: target,
+        ..lim
+    };
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } == 0 {
+        tracing::info!(from = lim.rlim_cur, to = target, "raised open file limit");
+    } else {
+        tracing::warn!(
+            limit = lim.rlim_cur,
+            error = %std::io::Error::last_os_error(),
+            "could not raise open file limit; commands may hit EMFILE"
+        );
+    }
+}
+
+/// The soft limit to raise to, or `None` when it is already there. macOS caps at
+/// `OPEN_MAX` (10240), the value setrlimit(2) documents as always accepted there.
+/// Elsewhere the target stops short of the hard limit, which can be a billion in
+/// a container, because some programs loop over every possible descriptor.
+#[cfg(unix)]
+fn nofile_target(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rlim_t> {
+    let cap = if cfg!(target_os = "macos") {
+        10_240
+    } else {
+        65_536
+    };
+    let target = hard.min(cap);
+    (soft < target).then_some(target)
 }
 
 #[tokio::main]
@@ -136,6 +185,9 @@ async fn main() -> Result<()> {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
+
+    #[cfg(unix)]
+    raise_nofile_limit();
 
     let cli = Cli::parse();
     tracing::info!(url = %cli.url, seed_config = %cli.config, "connecting to IIIClient engine");
@@ -241,18 +293,17 @@ async fn main() -> Result<()> {
         )),
     };
 
-    // Register the config-change trigger and reconcile BEFORE exposing public
-    // functions. The trigger registration + this reconcile sit ahead of every
-    // shell/fs function, so a failure here aborts startup before anything is
-    // exposed (fail-closed). The reconcile closes the boot race: an update that
-    // landed between the initial fetch (above) and trigger registration has no
-    // listener and no later event to repair it, so we MUST confirm the
+    // Observe configuration changes and reconcile BEFORE exposing public
+    // functions. The observer + this reconcile sit ahead of every shell/fs
+    // function, so a failure here aborts startup before anything is exposed
+    // (fail-closed). The reconcile closes the boot race: an update that
+    // landed between the initial fetch (above) and the observer becoming
+    // active has no listener and no later event to repair it, so we MUST confirm the
     // authoritative value before serving. fetch_config already retries
     // internally; the initial fetch already proved the engine reachable, so a
     // failure here means the engine just went away — refuse to serve a possibly
     // stale security policy and exit so the supervisor restarts us.
-    configuration::register_config_trigger(&iii, state.clone())
-        .context("registering configuration change trigger")?;
+    configuration::observe_config_changes(&iii, state.clone());
     configuration::reconcile(&state)
         .await
         .map_err(anyhow::Error::msg)
@@ -317,13 +368,14 @@ async fn main() -> Result<()> {
             })
             .description(
                 "Spawn a background job; returns { job_id, argv } immediately. Accepts the \
-                 shell::exec payload plus optional job_id. Register shell::job-finished with \
-                 a fresh job_id before calling exec_bg with that same ID, or omit job_id to \
-                 generate one. Duplicate retained IDs reject before execution. Host jobs \
-                 ignore timeout_ms and use the configured background hard cap; read output \
-                 with shell::status, list jobs with shell::list. Spawn-time failures are \
-                 plain-string messages; later failures emit shell::job-finished and appear \
-                 in shell::status.",
+                 shell::exec payload plus optional job_id. Observe shell::on-job-finished \
+                 with args { job_id } naming a fresh job_id before calling exec_bg with that \
+                 same ID, or omit job_id to generate one. Duplicate retained IDs reject before \
+                 execution. Host jobs ignore timeout_ms and use the configured background \
+                 hard cap; read output with shell::status, list jobs with shell::list. Jobs \
+                 have no terminal: a command that needs one fails, and a job that stays \
+                 stopped is killed. Spawn-time failures are plain-string messages; later \
+                 failures call shell::on-job-finished and appear in shell::status.",
             ),
         );
     }
@@ -343,6 +395,20 @@ async fn main() -> Result<()> {
     );
 
     iii.register_function(
+        "shell::kill-session-jobs",
+        RegisterFunction::new_async(|req: functions::types::KillSessionJobsRequest| {
+            telemetry::record_call("shell::kill-session-jobs", async move {
+                Ok::<_, Error>(functions::kill::handle_session(req).await)
+            })
+        })
+        .description(
+            "Harness-internal: kill every running background job owned by the given harness \
+             session_ids (harness::stop reaps a stopped session tree). Returns { killed }.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+
+    iii.register_function(
         "shell::status",
         RegisterFunction::new_async(|req: StatusRequest| {
             telemetry::record_call("shell::status", async move {
@@ -350,8 +416,9 @@ async fn main() -> Result<()> {
             })
         })
         .description(
-            "Fetch the full record (status, exit_code, timing) of a background job by job_id. \
-             Errors return { code, message }; common: S211 no such job.",
+            "Fetch the full record (status, exit_code, timing, output) of a background job by \
+             job_id. A running host job shows the last 8 KiB of each stream, flagged truncated \
+             when there is more. Errors return { code, message }; common: S211 no such job.",
         ),
     );
 
@@ -412,7 +479,7 @@ async fn main() -> Result<()> {
     // + sandbox toggle from AppState; the typed schema is attached separately.
     register_fs(&iii, &state);
 
-    // Injected console UI: the explorer page + shell::* trigger renderers
+    // Injected console UI: the explorer page + shell::* function-call renderers
     // (assets embedded from ui/dist; see src/ui.rs).
     ui::register(&iii);
 
@@ -427,24 +494,23 @@ async fn main() -> Result<()> {
     ui_state.migrate_legacy(&iii).await;
     ui_state::register(&iii, ui_state);
 
-    // The workspace change feed: a system-level directory watch behind the
-    // shell::changed trigger type — subscribers name the directory in their
-    // binding config.
-    events::register_changed_trigger(&iii, watch_resolver.clone());
+    // The workspace change feed: a system-level directory watch behind
+    // shell::on-changed — observers name the directory in their args.
+    events::register_changed(&iii, watch_resolver.clone());
 
     // The repository state feed: HEAD, index, refs and worktrees of the
-    // repository a bound directory sits in — what shell::changed leaves out
-    // (.git), so the branch chip and the Git window never re-read on a timer
-    // or on focus.
-    git_events::register_git_changed_trigger(&iii, watch_resolver.clone());
+    // repository an observed directory sits in — what shell::on-changed
+    // leaves out (.git), so the branch chip and the Git window never re-read
+    // on a timer or on focus.
+    git_events::register_git_changed(&iii, watch_resolver.clone());
 
-    // The background-job completion feed: subscribers name a job_id in their
-    // binding config and are woken once, instead of polling shell::status.
-    job_events::register_job_finished_trigger(&iii);
+    // The background-job completion feed: observers name a job_id in their
+    // args and are woken once, without polling shell::status.
+    job_events::register_job_finished(&iii);
 
     // Durable per-session change history: harness hooks on shell/coder
     // writes, read back by shell::turns::list / shell::turns::get.
-    let _turn_log = turns::register(&iii, &cfg.turns, watch_resolver);
+    let _turn_log = turns::register(&iii, &cfg.turns, watch_resolver, state.runtime.clone());
 
     // Background reaper: time-based eviction of finished JobRecords. Without
     // it, an agent that uses exec_bg + status-polling (and never calls
@@ -701,14 +767,24 @@ fn register_fs(iii: &iii_sdk::IIIClient, state: &AppState) {
          common: S210 bad path, S211 not found or not accessible, S212 not a directory, \
          S215 jail escape. For recursive listings prefer coder::tree."
     );
-    fs_fn!("shell::fs::stat", fs_stat, fs::StatRequest, fs::StatResponse,
+    fs_fn!(
+        "shell::fs::stat",
+        fs_stat,
+        fs::StatRequest,
+        fs::StatResponse,
         "Stat one file or directory: its type, size, mode, and mtime (paths jail-relative \
          when fs.host_roots are set). Errors return { code, message }; common: S211 not found or not accessible, \
-         S215 jail escape. coder::read-file with stat: true additionally reports total_lines.");
-    fs_fn!("shell::fs::mkdir", fs_mkdir, fs::MkdirRequest, fs::MkdirResponse,
+         S215 jail escape. coder::read-file with stat: true additionally reports total_lines."
+    );
+    fs_fn!(
+        "shell::fs::mkdir",
+        fs_mkdir,
+        fs::MkdirRequest,
+        fs::MkdirResponse,
         "Create a directory. `mode` is an octal string like \"0755\". `parents: true` creates missing \
          parents and is idempotent. Returns { created, path, already_existed }. Errors return \
-         { code, message }; common: S210 bad mode, S213 exists, S215 jail escape.");
+         { code, message }; common: S210 bad mode, S213 exists, S215 jail escape."
+    );
     fs_fn!(
         "shell::fs::rm",
         fs_rm,
@@ -790,7 +866,7 @@ fn register_fs(iii: &iii_sdk::IIIClient, state: &AppState) {
 async fn wait_for_shutdown_signal() -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{signal, SignalKind};
+        use tokio::signal::unix::{SignalKind, signal};
         let mut sigterm = signal(SignalKind::terminate())?;
         tokio::select! {
             r = tokio::signal::ctrl_c() => r,
@@ -805,8 +881,22 @@ async fn wait_for_shutdown_signal() -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ws_host_port, Cli};
+    use super::{Cli, ws_host_port};
     use clap::Parser;
+
+    #[cfg(unix)]
+    #[test]
+    fn nofile_target_raises_soft_toward_the_cap_and_never_lowers() {
+        let cap = if cfg!(target_os = "macos") {
+            10_240
+        } else {
+            65_536
+        };
+        assert_eq!(super::nofile_target(256, libc::RLIM_INFINITY), Some(cap));
+        assert_eq!(super::nofile_target(256, 1_024), Some(1_024));
+        assert_eq!(super::nofile_target(1_024, 1_024), None);
+        assert_eq!(super::nofile_target(1_048_576, libc::RLIM_INFINITY), None);
+    }
 
     #[test]
     fn config_defaults_to_local_config_yaml() {

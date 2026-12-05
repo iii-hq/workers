@@ -22,7 +22,7 @@ pub mod history;
 pub mod history_list;
 pub mod navigate;
 pub mod network;
-pub mod overlays;
+pub mod obscura;
 pub mod pdf;
 pub mod pick;
 pub mod recording;
@@ -38,8 +38,8 @@ pub mod zoom;
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use chromiumoxide::cdp::browser_protocol::accessibility as cdp_ax;
 use chromiumoxide::cdp::browser_protocol::css as cdp_css;
 use chromiumoxide::cdp::browser_protocol::dom as cdp_dom;
@@ -57,13 +57,12 @@ use iii_sdk::{IIIClient, RegisterFunction};
 use serde_json::json;
 use tokio::time::timeout;
 
-use crate::config::{origin_label, origin_policy_config_key_for, origin_policy_for, WorkerConfig};
+use crate::config::{WorkerConfig, origin_label, origin_policy_config_key_for, origin_policy_for};
 use crate::events::{EventKind, HandoffRequestedEvent, HandoffResolvedEvent, SessionStartedEvent};
-use crate::session::{now_ms, OpenRequest, Session, Sessions, Tab};
+use crate::session::{OpenRequest, Session, Sessions, Tab, now_ms};
 
 pub const SESSIONS_START_ID: &str = "browser::sessions::start";
-pub const SESSIONS_START_DESC: &str =
-    "Open a browser tab (a session) and return its session_id. Tabs share one browser \
+pub const SESSIONS_START_DESC: &str = "Open a browser tab (a session) and return its session_id. Tabs share one browser \
      profile (cookies, logins) and stay open until stopped or until an optional ttl_ms; an \
      unused tab sleeps and wakes on the next call. incognito=true opens a PRIVATE tab: nothing \
      it does is saved, and inactivity closes it for good.";
@@ -71,48 +70,82 @@ pub const SESSIONS_LIST_ID: &str = "browser::sessions::list";
 pub const SESSIONS_LIST_DESC: &str =
     "List every browser tab, live or asleep, with its current URL, title, and activity.";
 pub const SESSIONS_STOP_ID: &str = "browser::sessions::stop";
-pub const SESSIONS_STOP_DESC: &str =
-    "Close an interactive browser tab (a session from browser::sessions::start or attach) \
+pub const SESSIONS_STOP_DESC: &str = "Close an interactive browser tab (a session from browser::sessions::start or attach) \
      for good; do this when the task is done, since every tab holds a Chromium page. \
      Idempotent: closing an unknown or already-closed tab succeeds with was_running=false. \
      Scraping sessions from browser::session-open close with browser::session-close.";
 pub const SESSIONS_ATTACH_ID: &str = "browser::sessions::attach";
-pub const SESSIONS_ATTACH_DESC: &str =
-    "Attach a session to an already-running browser over CDP. Opens a fresh tab the session \
+pub const SESSIONS_ATTACH_DESC: &str = "Attach a session to an already-running browser over CDP. Opens a fresh tab the session \
      owns, or adopts a user tab by URL substring and releases it untouched on stop. Reaches \
      the real profile and its logins; needs Chrome started with --remote-debugging-port and \
      allow_attach in config.";
 pub const TABS_LIST_ID: &str = "browser::tabs::list";
-pub const TABS_LIST_DESC: &str =
-    "List the open tabs of a running browser reachable at a CDP endpoint (url, title, and \
+pub const TABS_LIST_DESC: &str = "List the open tabs of a running browser reachable at a CDP endpoint (url, title, and \
      whether a session already adopted each). Read-only; adopt one with \
      browser::sessions::attach.";
 pub const NAVIGATE_ID: &str = "browser::navigate";
-pub const NAVIGATE_DESC: &str =
-    "Navigate a tab to a URL and wait for the page to load. Like a browser, a network failure \
+pub const NAVIGATE_DESC: &str = "Navigate a tab to a URL and wait for the page to load. Like a browser, a network failure \
      or an empty HTTP error response leaves Chromium's error page in the tab and is reported \
-     in `error` rather than failing the call. Element refs from earlier snapshots are \
-     invalidated by navigation.";
+     in `error` rather than failing the call. A url that is a file downloads instead: the \
+     call returns once the download begins, with `download` set, and the tab stays on its \
+     page. Element refs from earlier snapshots are invalidated by navigation.";
 pub const SNAPSHOT_ID: &str = "browser::snapshot";
-pub const SNAPSHOT_DESC: &str =
-    "Read the page as an accessibility-tree outline. Lines carry [ref=eN] handles that \
+/// A full-page capture without chromiumoxide's `full_page` path: Obscura
+/// sends `Page.getLayoutMetrics` integers as floats (`0.0`), which that path
+/// refuses to parse. Clip to the document's scroll size instead and let the
+/// engine paint beyond the viewport; no device-metrics override is touched.
+async fn clipped_full_page(
+    page: &chromiumoxide::Page,
+    png: bool,
+    quality: u64,
+) -> Result<Vec<u8>, String> {
+    let size: [f64; 2] = page
+        .evaluate("[document.documentElement.scrollWidth, document.documentElement.scrollHeight]")
+        .await
+        .map_err(|e| e.to_string())?
+        .into_value()
+        .map_err(|e| e.to_string())?;
+    let clip = cdp_page::Viewport {
+        x: 0.0,
+        y: 0.0,
+        width: size[0].max(1.0),
+        height: size[1].max(1.0),
+        scale: 1.0,
+    };
+    let mut params = cdp_page::CaptureScreenshotParams::builder()
+        .clip(clip)
+        .capture_beyond_viewport(true);
+    params = if png {
+        params.format(CaptureScreenshotFormat::Png)
+    } else {
+        params
+            .format(CaptureScreenshotFormat::Jpeg)
+            .quality(quality as i64)
+    };
+    let shot = page
+        .execute(params.build())
+        .await
+        .map_err(|e| e.to_string())?;
+    STANDARD
+        .decode(String::from(shot.result.data))
+        .map_err(|e| format!("screenshot data: {e}"))
+}
+
+pub const SNAPSHOT_DESC: &str = "Read the page as an accessibility-tree outline. Lines carry [ref=eN] handles that \
      browser::act accepts; refs stay valid until the next navigation. Prefer this over \
      browser::screenshot; it is cheaper and machine-readable.";
 pub const ELEMENTS_ID: &str = "browser::elements";
-pub const ELEMENTS_DESC: &str =
-    "The page's visible, enabled controls in the viewport as an indexed table (ref, role, \
+pub const ELEMENTS_DESC: &str = "The page's visible, enabled controls in the viewport as an indexed table (ref, role, \
      label, current value, checked/expanded state, what browser::act can do with each, and \
      <select> options), plus the visible text, from one read. Cheaper and flatter than \
      browser::snapshot: use it to drive forms and read what an action changed. Refs (`n4`) \
      stay valid while the element stays in the document.";
 pub const SCREENSHOT_ID: &str = "browser::screenshot";
-pub const SCREENSHOT_DESC: &str =
-    "Screenshot the session's current page as a JPEG (or a lossless PNG with \
+pub const SCREENSHOT_DESC: &str = "Screenshot the session's current page as a JPEG (or a lossless PNG with \
      format=png). Use browser::snapshot for machine-readable structure; \
      screenshot when layout or rendering matters.";
 pub const ACT_ID: &str = "browser::act";
-pub const ACT_DESC: &str =
-    "Interact with the page: click (left/right/middle, single or double), hover, type, select \
+pub const ACT_DESC: &str = "Interact with the page: click (left/right/middle, single or double), hover, type, select \
      a native <select> option, press, scroll, or drag (press at the start point, glide to \
      x2/y2, release). Address elements with a ref from browser::elements (`n4`), \
      browser::snapshot (`e3`) or a pick, or raw viewport coordinates. A ref is scrolled into \
@@ -120,8 +153,7 @@ pub const ACT_DESC: &str =
      refused instead of landing on whatever is on top. Typing into an input or textarea by \
      ref replaces its value. Returns once the page had a moment to react.";
 pub const RUN_ID: &str = "browser::run";
-pub const RUN_DESC: &str =
-    "Drive the page toward a goal in one call (fill and submit a form, log in, pick filters, \
+pub const RUN_DESC: &str = "Drive the page toward a goal in one call (fill and submit a form, log in, pick filters, \
      step through a wizard): each step reads the visible controls, asks the judge worker which \
      operation (click, type, select, scroll, wait, done, blocked) and which element, acts, and \
      waits for the requests the action started, until the judge says done or blocked, a field \
@@ -132,164 +164,141 @@ pub const RUN_DESC: &str =
      Without a judge worker it returns status judge_unavailable with the page table: drive with \
      browser::elements and browser::act instead.";
 pub const EVALUATE_ID: &str = "browser::evaluate";
-pub const EVALUATE_DESC: &str =
-    "Evaluate a JavaScript expression in the page and return its completion value. Use for \
+pub const EVALUATE_DESC: &str = "Evaluate a JavaScript expression in the page and return its completion value. Use for \
      reads the snapshot can't express; prefer browser::act for interactions.";
 pub const EXECUTE_ID: &str = "browser::execute";
-pub const EXECUTE_DESC: &str =
-    "Run a multi-step async JavaScript script in the page: top-level await and return work, \
+pub const EXECUTE_DESC: &str = "Run a multi-step async JavaScript script in the page: top-level await and return work, \
      with log(...), sleep(ms), waitFor(selector), and a state object that persists across \
      execute calls for the session. One call replaces a chain of act/evaluate round-trips; \
      returns { result, logs, state }.";
 pub const DOCTOR_ID: &str = "browser::doctor";
-pub const DOCTOR_DESC: &str =
-    "Diagnose the browser environment: which Chromium the worker would launch, its version, \
+pub const DOCTOR_DESC: &str = "Diagnose the browser environment: which Chromium the worker would launch, its version, \
      session capacity, and any degraded capability with how to enable it. Never starts a \
      browser.";
 pub const CHROMIUM_STATUS_ID: &str = "browser::chromium::status";
-pub const CHROMIUM_STATUS_DESC: &str =
-    "Whether this machine has a Chromium the worker can launch: the binary, its version, where \
+pub const CHROMIUM_STATUS_DESC: &str = "Whether this machine has a Chromium the worker can launch: the binary, its version, where \
      it came from (config, $CHROME, a system install, the copy browser::chromium::install \
      downloaded, or a Playwright/Puppeteer cache), every place searched, whether a download is \
      available here, and the latest install job. Read-only; never starts a browser.";
 pub const CHROMIUM_INSTALL_ID: &str = "browser::chromium::install";
-pub const CHROMIUM_INSTALL_DESC: &str =
-    "Download Chromium (Chrome for Testing, Stable, about 200 MB) into the worker's cache \
+pub const CHROMIUM_INSTALL_DESC: &str = "Download Chromium (Chrome for Testing, Stable, about 200 MB) into the worker's cache \
      (~/.cache/iii/browser/chrome) for a machine with no Chrome or Chromium. Returns at once \
-     with a job_id; progress arrives on the browser::chromium-install-progress trigger and in \
-     browser::chromium::status. A Chrome installed on the system still takes precedence. Does \
-     nothing when a Chromium is already found, unless force=true.";
+     with a job_id; progress arrives as calls of browser::on-chromium-install-progress (observe \
+     it) and in browser::chromium::status. A Chrome installed on the system still takes \
+     precedence. Does nothing when a Chromium is already found, unless force=true.";
+pub const OBSCURA_INSTALL_ID: &str = "browser::obscura::install";
+pub const OBSCURA_INSTALL_DESC: &str = "Download the pinned Obscura release (about 70 MB) into the worker's cache \
+     (~/.cache/iii/browser/obscura) for `engine: obscura`, refusing an archive whose sha256 does \
+     not match. Waits until installed (pass a timeout_ms of a few minutes). The worker also runs \
+     this on its own the first time an Obscura browser launches with no binary found; an \
+     `obscura` on PATH or a configured `executable` still takes precedence. Does nothing when \
+     the pinned version is already installed, unless force=true.";
 pub const HANDOFF_ID: &str = "browser::handoff";
-pub const HANDOFF_DESC: &str =
-    "Pause a session for a step only a human can do (CAPTCHA, 2FA, payment): show an in-page \
+pub const HANDOFF_DESC: &str = "Pause a session for a step only a human can do (CAPTCHA, 2FA, payment): show an in-page \
      continue banner and block until the human clicks it, a browser::handoff::confirm call \
      resolves it, or the timeout elapses. Human acknowledgment is not proof — verify the \
      expected page state after it returns.";
 pub const HANDOFF_CONFIRM_ID: &str = "browser::handoff::confirm";
-pub const HANDOFF_CONFIRM_DESC: &str =
-    "Resolve a paused browser::handoff by handoff_id, or the one pending handoff for a \
+pub const HANDOFF_CONFIRM_DESC: &str = "Resolve a paused browser::handoff by handoff_id, or the one pending handoff for a \
      session_id. The console calls this when the human confirms outside the page.";
 pub const CONSOLE_READ_ID: &str = "browser::console::read";
-pub const CONSOLE_READ_DESC: &str =
-    "Read the session's captured console: console.* calls, uncaught exceptions, and \
+pub const CONSOLE_READ_DESC: &str = "Read the session's captured console: console.* calls, uncaught exceptions, and \
      browser-level log entries. Filter with pattern/level and page with since_seq instead of \
      dumping everything.";
 pub const NETWORK_READ_ID: &str = "browser::network::read";
-pub const NETWORK_READ_DESC: &str =
-    "Read the session's captured network requests (method, URL, status, failures). \
+pub const NETWORK_READ_DESC: &str = "Read the session's captured network requests (method, URL, status, failures). \
      failed_only=true is the fast path for 'what broke'.";
 pub const HISTORY_ID: &str = "browser::history";
-pub const HISTORY_DESC: &str =
-    "Go back, go forward, or reload the tab's page. History survives the tab sleeping and the \
+pub const HISTORY_DESC: &str = "Go back, go forward, or reload the tab's page. History survives the tab sleeping and the \
      worker restarting. Back/forward at the history edge is a no-op with moved=false.";
 pub const DOM_READ_ID: &str = "browser::dom::read";
-pub const DOM_READ_DESC: &str =
-    "Read the DOM as a tree of tags with id/class and refs. Structure-oriented complement to \
+pub const DOM_READ_DESC: &str = "Read the DOM as a tree of tags with id/class and refs. Structure-oriented complement to \
      browser::snapshot; read deep subtrees by passing a ref.";
 pub const STYLES_READ_ID: &str = "browser::styles::read";
-pub const STYLES_READ_DESC: &str =
-    "Read an element's computed styles (curated design set by default, or named properties) \
+pub const STYLES_READ_DESC: &str = "Read an element's computed styles (curated design set by default, or named properties) \
      plus its inline style attribute.";
 pub const STYLES_WRITE_ID: &str = "browser::styles::write";
-pub const STYLES_WRITE_DESC: &str =
-    "Set one inline CSS property on an element, live in the page. Visual experiment only: the \
+pub const STYLES_WRITE_DESC: &str = "Set one inline CSS property on an element, live in the page. Visual experiment only: the \
      page's source files are untouched, and the edit dies with the next navigation.";
 pub const SCREENCAST_START_ID: &str = "browser::screencast::start";
-pub const SCREENCAST_START_DESC: &str =
-    "Internal: start the live viewport feed — frames arrive on the browser::frame-event \
-     trigger and browser::frame reads the newest. Console-UI plumbing; agents use \
-     browser::screenshot. Not an agent function.";
+pub const SCREENCAST_START_DESC: &str = "Internal: start the live viewport feed — frames arrive as calls of \
+     browser::on-frame-event (observe it with { session_id } args) and browser::frame reads the \
+     newest. With a viewer_id the viewer holds a lease: repeat the start to renew it, or it \
+     lapses. Console-UI plumbing; agents use browser::screenshot. Not an agent function.";
 pub const SCREENCAST_STOP_ID: &str = "browser::screencast::stop";
 pub const SCREENCAST_STOP_DESC: &str =
     "Internal: stop the live frame push. Idempotent. Not an agent function.";
 pub const FRAME_ID: &str = "browser::frame";
-pub const FRAME_DESC: &str =
-    "Internal: newest screencast frame, or nothing when since_frame is still current. No \
+pub const FRAME_DESC: &str = "Internal: newest screencast frame, or nothing when since_frame is still current. No \
      capture round-trip: a viewer reads it once for its first paint, then frames arrive on \
-     browser::frame-event. Not an agent function.";
+     browser::on-frame-event. Not an agent function.";
 pub const RECORDING_START_ID: &str = "browser::recording::start";
-pub const RECORDING_START_DESC: &str =
-    "Record a session's live viewport to a video file (webm or mp4). Turns the screencast on \
+pub const RECORDING_START_DESC: &str = "Record a session's live viewport to a video file (webm or mp4). Turns the screencast on \
      if needed and pipes it through ffmpeg, which must be on PATH; browser::doctor reports \
      whether it is available.";
 pub const RECORDING_STOP_ID: &str = "browser::recording::stop";
-pub const RECORDING_STOP_DESC: &str =
-    "Stop a session's recording, finalize the file, and return its path, duration, and frame \
+pub const RECORDING_STOP_DESC: &str = "Stop a session's recording, finalize the file, and return its path, duration, and frame \
      count. Idempotent: stopping when nothing is recording returns ok=false.";
 pub const PICK_HINT_ID: &str = "browser::pick::hint";
-pub const PICK_HINT_DESC: &str =
-    "Internal: element preview at a viewport point (tag, id, classes, bounds) so the console \
+pub const PICK_HINT_DESC: &str = "Internal: element preview at a viewport point (tag, id, classes, bounds) so the console \
      UI can draw a hover highlight in pick mode. Not an agent function.";
 pub const PICK_START_ID: &str = "browser::pick::start";
-pub const PICK_START_DESC: &str =
-    "Internal: enter pick mode so the human can select an element in the console UI. Not an \
+pub const PICK_START_DESC: &str = "Internal: enter pick mode so the human can select an element in the console UI. Not an \
      agent function.";
 pub const PICK_RESOLVE_ID: &str = "browser::pick::resolve";
-pub const PICK_RESOLVE_DESC: &str =
-    "Internal: resolve the element at a clicked viewport point and emit browser::picked. The \
+pub const PICK_RESOLVE_DESC: &str = "Internal: resolve the element at a clicked viewport point and emit browser::on-picked. The \
      console calls this on a pick-mode click. Not an agent function.";
 pub const PICK_STOP_ID: &str = "browser::pick::stop";
-pub const PICK_STOP_DESC: &str =
-    "Internal: leave DevTools inspect mode without picking. Idempotent. Not an agent \
+pub const PICK_STOP_DESC: &str = "Internal: leave DevTools inspect mode without picking. Idempotent. Not an agent \
      function.";
 pub const FIND_IN_PAGE_ID: &str = "browser::find-in-page";
-pub const FIND_IN_PAGE_DESC: &str =
-    "Find text in the page like the browser's find bar: highlights every match in the live \
+pub const FIND_IN_PAGE_DESC: &str = "Find text in the page like the browser's find bar: highlights every match in the live \
      document, scrolls the current one into view, and steps with next / previous. close \
      clears the highlights. Returns count and the 1-based index.";
 pub const ZOOM_ID: &str = "browser::zoom";
-pub const ZOOM_DESC: &str =
-    "Zoom the page in, out, to a level (50-200 %) or back to 100 %, the way the browser's \
+pub const ZOOM_DESC: &str = "Zoom the page in, out, to a level (50-200 %) or back to 100 %, the way the browser's \
      zoom menu does. The viewport keeps its size; the page scales inside it. The level \
      belongs to the loaded document and resets on navigation.";
 pub const PDF_ID: &str = "browser::pdf";
-pub const PDF_DESC: &str =
-    "Print the page to a PDF (the browser's Print -> Save as PDF). Returns it base64 with a \
+pub const PDF_DESC: &str = "Print the page to a PDF (the browser's Print -> Save as PDF). Returns it base64 with a \
      file name from the title.";
 pub const HISTORY_LIST_ID: &str = "browser::history::list";
-pub const HISTORY_LIST_DESC: &str =
-    "List the pages this session visited, newest first, for a history panel or address-bar \
+pub const HISTORY_LIST_DESC: &str = "List the pages this session visited, newest first, for a history panel or address-bar \
      suggestions. Filter with query. browser::history moves back / forward / reloads instead.";
 pub const CLEAR_DATA_ID: &str = "browser::clear-data";
-pub const CLEAR_DATA_DESC: &str =
-    "Clear the browsing data of the site the tab is on: its cookies, its storage, and the \
+pub const CLEAR_DATA_DESC: &str = "Clear the browsing data of the site the tab is on: its cookies, its storage, and the \
      shared cache — like a browser's per-site 'Clear cookies and site data'. Other sites keep \
      their logins; browser::clear-browser-data wipes everything.";
 pub const CLEAR_BROWSER_DATA_ID: &str = "browser::clear-browser-data";
-pub const CLEAR_BROWSER_DATA_DESC: &str =
-    "Clear ALL browser data: closes every tab's page, quits Chromium, and deletes the profile \
+pub const CLEAR_BROWSER_DATA_DESC: &str = "Clear ALL browser data: closes every tab's page, quits Chromium, and deletes the profile \
      (every site's cookies, logins, storage, cache) and the downloads on disk. Tabs stay and \
      reopen signed out. Incognito tabs are closed.";
 pub const DOWNLOADS_LIST_ID: &str = "browser::downloads::list";
-pub const DOWNLOADS_LIST_DESC: &str =
-    "List the files this session downloaded (name, url, size, state), newest first. Read one \
+pub const DOWNLOADS_LIST_DESC: &str = "List the files this session downloaded (name, url, size, state), newest first. Read one \
      with browser::download.";
 pub const DOWNLOAD_ID: &str = "browser::download";
-pub const DOWNLOAD_DESC: &str =
-    "Read a downloaded file's bytes for saving or attaching to the chat. Base64; guid from \
+pub const DOWNLOAD_DESC: &str = "Read a downloaded file's bytes for saving or attaching to the chat. Base64; guid from \
      browser::downloads::list.";
 pub const DOWNLOAD_REMOVE_ID: &str = "browser::download::remove";
 pub const DOWNLOAD_REMOVE_DESC: &str =
     "Forget a download and delete its file from the session's download dir.";
 pub const UPLOAD_ID: &str = "browser::upload";
-pub const UPLOAD_DESC: &str =
-    "Upload up to eight base64 files to exactly one input[type=file] selected by CSS. Files \
+pub const UPLOAD_DESC: &str = "Upload up to eight base64 files to exactly one input[type=file] selected by CSS. Files \
      are staged privately for the session and removed when it stops.";
 pub const RESIZE_ID: &str = "browser::resize";
-pub const RESIZE_DESC: &str =
-    "Set the session's live viewport size (CSS pixels). The console calls this as its browser \
+pub const RESIZE_DESC: &str = "Set the session's live viewport size (CSS pixels). The console calls this as its browser \
      pane resizes so the streamed frame fills the pane with no letterboxing and clicks map \
-     1:1; the device toolbar calls it with a preset. Clamped 200..4000.";
+     1:1; the device toolbar calls it with a preset. Clamped 200..4000. mobile=true emulates a \
+     phone (touch input, an Android Chrome user agent); reload once when mode_changed.";
 pub const COOKIES_LIST_ID: &str = "browser::cookies::list";
-pub const COOKIES_LIST_DESC: &str =
-    "List the cookies on the session's current page (name, value, domain, path, flags).";
+pub const COOKIES_LIST_DESC: &str = "List the cookies on the session's current page (name, value, domain, path, flags). Cookie \
+     values are credentials (logged-in sessions), so the function is not observable.";
 pub const COOKIES_SET_ID: &str = "browser::cookies::set";
-pub const COOKIES_SET_DESC: &str =
-    "Set cookies on the session, like importing a cookie file. A cookie without a domain is \
-     scoped to the current page's URL. same_site is Strict, Lax, or None.";
+pub const COOKIES_SET_DESC: &str = "Set cookies on the session, like importing a cookie file. A cookie without a domain is \
+     scoped to the current page's URL. same_site is Strict, Lax, or None. Cookie values are \
+     credentials (logged-in sessions), so the function is not observable.";
 pub const COOKIES_CLEAR_ID: &str = "browser::cookies::clear";
-pub const COOKIES_CLEAR_DESC: &str =
-    "Delete the cookies the tab's current page can see (its site's cookies). Other sites keep \
+pub const COOKIES_CLEAR_DESC: &str = "Delete the cookies the tab's current page can see (its site's cookies). Other sites keep \
      theirs; browser::clear-browser-data removes everything.";
 
 /// One wire-surface entry: everything the golden schema test pins.
@@ -333,6 +342,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<chromium::ChromiumInstallInput, chromium::ChromiumInstallOutput>(
             CHROMIUM_INSTALL_ID,
             CHROMIUM_INSTALL_DESC,
+        ),
+        spec::<obscura::ObscuraInstallInput, obscura::ObscuraInstallOutput>(
+            OBSCURA_INSTALL_ID,
+            OBSCURA_INSTALL_DESC,
         ),
         spec::<navigate::NavigateInput, navigate::NavigateOutput>(NAVIGATE_ID, NAVIGATE_DESC),
         spec::<snapshot::SnapshotInput, snapshot::SnapshotOutput>(SNAPSHOT_ID, SNAPSHOT_DESC),
@@ -439,6 +452,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_doctor(iii, sessions);
     register_chromium_status(iii, sessions);
     register_chromium_install(iii, sessions);
+    register_obscura_install(iii);
     register_navigate(iii, sessions);
     register_snapshot(iii, sessions);
     register_elements(iii, sessions);
@@ -697,10 +711,12 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             None => (headless_default, 0),
                         };
                         let title = tab.title();
+                        let favicon = tab.favicon();
                         sessions::SessionInfo {
                             session_id: tab.id.clone(),
                             url: tab.url(),
                             title: (!title.is_empty()).then_some(title),
+                            favicon: (!favicon.is_empty()).then_some(favicon),
                             headless,
                             read_only: tab.read_only,
                             incognito: tab.incognito,
@@ -845,19 +861,26 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 if let Some(policy_error) = session.take_navigation_error() {
                     return Err(handler_err(policy_error));
                 }
-                let (_, error, timed_out) = navigation.map_err(handler_err)?;
+                let outcome = navigation.map_err(handler_err)?;
+                let (error, timed_out) = (outcome.error, outcome.timed_out);
 
                 let url = session.page.url().await.ok().flatten().unwrap_or(req.url);
+                // A url that was a file left the tab on its page: nothing to
+                // commit, and no title to read (the page is reloading, see
+                // `release_after_download`).
+                let downloaded = outcome.download.is_some();
                 // Chromium leaves Runtime.evaluate unanswered while the
                 // navigation is still pending: a timed-out load has no title.
-                let title = if timed_out {
+                let title = if timed_out || downloaded {
                     None
                 } else {
                     session.page.get_title().await.ok().flatten()
                 };
-                session.tab.commit_location(&url, title.as_deref());
-                if session.tab.persists() {
-                    sx.persist();
+                if !downloaded {
+                    session.tab.commit_location(&url, title.as_deref());
+                    if session.tab.persists() {
+                        sx.persist();
+                    }
                 }
                 session.touch();
                 Ok::<_, Error>(navigate::NavigateOutput {
@@ -866,6 +889,7 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     title,
                     timed_out,
                     error,
+                    download: outcome.download,
                 })
             }
         })
@@ -976,7 +1000,7 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let png = matches!(
                     req.format.as_deref().map(str::trim),
                     Some("png") | Some("PNG")
-                ) || cfg.engine == crate::config::BrowserEngine::Lightpanda;
+                ) || session.engine() == crate::config::BrowserEngine::Lightpanda;
                 let mut params =
                     ScreenshotParams::builder().full_page(req.full_page.unwrap_or(false));
                 params = if png {
@@ -987,11 +1011,27 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         .quality(cfg.screenshot_quality as i64)
                 };
                 let params = params.build();
-                let bytes = session
-                    .page
-                    .screenshot(params)
-                    .await
-                    .map_err(|e| handler_err(format!("screenshot failed: {e}")))?;
+                let full_page = req.full_page.unwrap_or(false);
+                let emulation = session.emulation.lock().await;
+                let engine = session.engine();
+                let shot = if full_page && engine == crate::config::BrowserEngine::Obscura {
+                    clipped_full_page(&session.page, png, cfg.screenshot_quality).await
+                } else {
+                    session
+                        .page
+                        .screenshot(params)
+                        .await
+                        .map_err(|e| e.to_string())
+                };
+                // Chromium's full-page capture sizes the page to its content
+                // and then clears every device-metrics override: put back the
+                // tab's own (a phone stays a phone, a pane-fitted tab keeps
+                // its size).
+                if full_page && engine == crate::config::BrowserEngine::Chromium {
+                    let _ = session.page.execute(session.device_metrics()).await;
+                }
+                drop(emulation);
+                let bytes = shot.map_err(|e| handler_err(format!("screenshot failed: {e}")))?;
 
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
                 let size = bytes.len();
@@ -1022,18 +1062,6 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         .description(SCREENSHOT_DESC)
         .metadata(json!({ "display": true })),
     );
-}
-
-/// Best-effort: draw the ghost cursor at the acted point so a human watching
-/// the streamed viewport sees where the agent acted. Only injected while
-/// screencast is active (someone is watching); a failed injection is ignored.
-async fn move_ghost_cursor(session: &Session, x: f64, y: f64, click: bool) {
-    if session.screencast_on() {
-        let _ = session
-            .page
-            .evaluate(overlays::ghost_cursor_script(x, y, click))
-            .await;
-    }
 }
 
 /// Unique Runtime object group per ref-addressed call, released when the call
@@ -1291,6 +1319,59 @@ async fn dispatch_click(
     Ok(())
 }
 
+/// `Input.dispatchTouchEvent` lifting every finger. Sent by hand: Chromium
+/// requires `touchPoints` (empty) on a touch end, and the generated
+/// `DispatchTouchEventParams` drops an empty list, which Chromium refuses as
+/// invalid parameters.
+#[derive(Debug, Clone, serde::Serialize)]
+struct TouchRelease {
+    r#type: &'static str,
+    #[serde(rename = "touchPoints")]
+    touch_points: Vec<input::TouchPoint>,
+}
+
+impl chromiumoxide::types::Method for TouchRelease {
+    fn identifier(&self) -> chromiumoxide::types::MethodId {
+        input::DispatchTouchEventParams::IDENTIFIER.into()
+    }
+}
+
+impl chromiumoxide::types::Command for TouchRelease {
+    type Response = input::DispatchTouchEventReturns;
+}
+
+/// A finger tap at (x, y), `count` times: touch start, touch end, and the
+/// page makes the click of it the way a phone does. What a left click is
+/// while the tab emulates a phone: synthesized mouse events stay mouse
+/// events even under touch emulation, so a page listening for touch would
+/// never hear the press. Two taps in a row also give the page its
+/// `dblclick`.
+async fn dispatch_tap(session: &Session, x: f64, y: f64, count: i64) -> Result<(), Error> {
+    use input::{DispatchTouchEventParams, DispatchTouchEventType, TouchPoint};
+    for _ in 0..count.max(1) {
+        let start = DispatchTouchEventParams::builder()
+            .r#type(DispatchTouchEventType::TouchStart)
+            .touch_point(TouchPoint::new(x, y))
+            .build()
+            .map_err(handler_err)?;
+        session
+            .page
+            .execute(start)
+            .await
+            .map_err(|e| handler_err(format!("touch event failed: {e}")))?;
+        let end = TouchRelease {
+            r#type: "touchEnd",
+            touch_points: Vec::new(),
+        };
+        session
+            .page
+            .execute(end)
+            .await
+            .map_err(|e| handler_err(format!("touch event failed: {e}")))?;
+    }
+    Ok(())
+}
+
 async fn dispatch_hover(session: &Session, x: f64, y: f64) -> Result<(), Error> {
     use input::{DispatchMouseEventParams, DispatchMouseEventType};
     let moved = DispatchMouseEventParams::builder()
@@ -1310,7 +1391,11 @@ async fn dispatch_hover(session: &Session, x: f64, y: f64) -> Result<(), Error> 
 /// Press at (x1, y1), glide to (x2, y2) over a few steps, release. The
 /// interpolated moves make the drag read as a real gesture so listeners that
 /// track pointer movement (drawing surfaces, sliders) follow it.
-async fn dispatch_drag(session: &Session, x1: f64, y1: f64, x2: f64, y2: f64) -> Result<(), Error> {
+async fn dispatch_drag(
+    session: &Session,
+    (x1, y1): (f64, f64),
+    (x2, y2): (f64, f64),
+) -> Result<(), Error> {
     use input::{DispatchMouseEventParams, DispatchMouseEventType, MouseButton};
     let send = |params| async {
         session
@@ -1336,7 +1421,6 @@ async fn dispatch_drag(session: &Session, x1: f64, y1: f64, x2: f64, y2: f64) ->
         .build()
         .map_err(handler_err)?;
     send(pressed).await?;
-    move_ghost_cursor(session, x1, y1, true).await;
     const STEPS: i64 = 8;
     for step in 1..=STEPS {
         let t = step as f64 / STEPS as f64;
@@ -1349,9 +1433,6 @@ async fn dispatch_drag(session: &Session, x1: f64, y1: f64, x2: f64, y2: f64) ->
             .build()
             .map_err(handler_err)?;
         send(step_move).await?;
-        // Glide the ghost cursor with the drag so a viewer watching the
-        // stream sees the gesture, not a jump to the end.
-        move_ghost_cursor(session, xi, yi, false).await;
     }
     let released = DispatchMouseEventParams::builder()
         .r#type(DispatchMouseEventType::MouseReleased)
@@ -1430,20 +1511,33 @@ async fn press_key(session: &Session, name: &str) -> Result<(), Error> {
 }
 
 async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Result<String, Error> {
+    // The agent's cursor marks an agent's action; a person's own tap from a
+    // viewer asks for none.
     let detail = match req.action.as_str() {
         "click" => {
             let (x, y) = action_point(session, req, group).await?;
             let button = req.button.as_deref().unwrap_or("left");
-            let clicks = i64::from(req.click_count.unwrap_or(1));
-            dispatch_click(session, x, y, button, clicks).await?;
-            move_ghost_cursor(session, x, y, true).await;
+            let clicks = req.clicks();
+            // A phone has no mouse: its left click is a tap. Lightpanda and
+            // Obscura answer touch events without dispatching them, so their
+            // phone mode (a viewport resize only) keeps the mouse.
+            let tap =
+                button == "left" && session.is_mobile() && !session.engine().is_spawned_server();
+            if tap {
+                dispatch_tap(session, x, y, clicks).await?;
+            } else {
+                dispatch_click(session, x, y, button, clicks).await?;
+            }
             settle(session, false).await;
-            format!("clicked {button} x{clicks} at ({x:.0}, {y:.0})")
+            if tap {
+                format!("tapped x{clicks} at ({x:.0}, {y:.0})")
+            } else {
+                format!("clicked {button} x{clicks} at ({x:.0}, {y:.0})")
+            }
         }
         "hover" => {
             let (x, y) = action_point(session, req, group).await?;
             dispatch_hover(session, x, y).await?;
-            move_ghost_cursor(session, x, y, false).await;
             format!("hovering at ({x:.0}, {y:.0})")
         }
         "type" => {
@@ -1515,13 +1609,13 @@ async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Resu
                     session.viewport().1 as f64 / 2.0,
                 )
             };
-            let delta_y = req.delta_y.unwrap_or(600.0);
+            let (delta_x, delta_y) = req.scroll_deltas();
             use input::{DispatchMouseEventParams, DispatchMouseEventType};
             let wheel = DispatchMouseEventParams::builder()
                 .r#type(DispatchMouseEventType::MouseWheel)
                 .x(x)
                 .y(y)
-                .delta_x(0.0)
+                .delta_x(delta_x)
                 .delta_y(delta_y)
                 .build()
                 .map_err(handler_err)?;
@@ -1530,7 +1624,11 @@ async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Resu
                 .execute(wheel)
                 .await
                 .map_err(|e| handler_err(format!("scroll failed: {e}")))?;
-            format!("scrolled {delta_y:.0}px")
+            if delta_x == 0.0 {
+                format!("scrolled {delta_y:.0}px")
+            } else {
+                format!("scrolled {delta_x:.0}px across, {delta_y:.0}px down")
+            }
         }
         "drag" => {
             let (x1, y1) = action_point(session, req, group).await?;
@@ -1538,13 +1636,13 @@ async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Resu
                 (Some(x), Some(y)) => (x, y),
                 _ => return Err(handler_err("drag needs x2 and y2")),
             };
-            dispatch_drag(session, x1, y1, x2, y2).await?;
+            dispatch_drag(session, (x1, y1), (x2, y2)).await?;
             format!("dragged ({x1:.0}, {y1:.0}) to ({x2:.0}, {y2:.0})")
         }
         other => {
             return Err(handler_err(format!(
                 "unknown action '{other}' (click, hover, type, select, press, scroll, drag)"
-            )))
+            )));
         }
     };
     Ok(detail)
@@ -1907,7 +2005,7 @@ fn register_execute(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             )),
                             logs: Vec::new(),
                             state: current_state(),
-                        })
+                        });
                     }
                     Ok(Err(e)) => {
                         let text = e.to_string();
@@ -2176,6 +2274,27 @@ fn register_chromium_install(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     );
 }
 
+fn register_obscura_install(iii: &Arc<IIIClient>) {
+    iii.register_function(
+        OBSCURA_INSTALL_ID,
+        RegisterFunction::new_async(move |req: obscura::ObscuraInstallInput| async move {
+            let done = crate::obscura::install(req.force)
+                .await
+                .map_err(|e| handler_err(format!("obscura install failed: {e}")))?;
+            Ok::<_, Error>(obscura::ObscuraInstallOutput {
+                status: if done.downloaded {
+                    obscura::ObscuraInstallStatus::Installed
+                } else {
+                    obscura::ObscuraInstallStatus::AlreadyInstalled
+                },
+                path: done.path.display().to_string(),
+                version: done.version,
+            })
+        })
+        .description(OBSCURA_INSTALL_DESC),
+    );
+}
+
 fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
@@ -2200,8 +2319,19 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     }
                     None => None,
                 };
-                if chromium_path.is_none() {
-                    issues.push(doctor::missing_executable_issue(&cfg));
+                // A Chromium that prints no version cannot start either: a
+                // wrapper script whose target is gone exits 127 on --version.
+                let chromium_silent = cfg.engine == crate::config::BrowserEngine::Chromium
+                    && chromium_version.is_none();
+                match &chromium_path {
+                    None => issues.push(doctor::missing_executable_issue(&cfg)),
+                    Some(path) if chromium_silent => issues.push(doctor::DoctorIssue {
+                        what: format!("executable '{}' printed no version", path.display()),
+                        enable_how: "run it with --version by hand; if it is a wrapper, fix the \
+                                     path it execs"
+                            .to_string(),
+                    }),
+                    Some(_) => {}
                 }
                 let unsandboxed = chromium_source.is_some_and(|source| {
                     crate::chromium::runs_without_sandbox(
@@ -2242,7 +2372,9 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 }
 
                 Ok::<_, Error>(doctor::DoctorOutput {
-                    ok: chromium_path.is_some() && active_sessions < cfg.max_sessions,
+                    ok: chromium_path.is_some()
+                        && !chromium_silent
+                        && active_sessions < cfg.max_sessions,
                     engine: cfg.engine.as_str().to_string(),
                     chromium_path: chromium_path.map(|p| p.display().to_string()),
                     chromium_version,
@@ -2545,7 +2677,7 @@ fn register_zoom(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     other => {
                         return Err(handler_err(format!(
                             "unknown action '{other}' (in, out, reset, set, read)"
-                        )))
+                        )));
                     }
                 };
                 evaluate_json(&session, zoom::apply_script(level), "zoom").await?;
@@ -2657,7 +2789,9 @@ fn register_cookies_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 Ok::<_, Error>(cookies::CookiesListOutput { cookies })
             }
         })
-        .description(COOKIES_LIST_DESC),
+        .description(COOKIES_LIST_DESC)
+        // The output carries cookie values: credentials.
+        .observable(false),
     );
 }
 
@@ -2704,7 +2838,9 @@ fn register_cookies_set(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 Ok::<_, Error>(cookies::CookiesSetOutput { ok: true, count })
             }
         })
-        .description(COOKIES_SET_DESC),
+        .description(COOKIES_SET_DESC)
+        // The input carries cookie values: credentials.
+        .observable(false),
     );
 }
 
@@ -2759,37 +2895,29 @@ fn register_resize(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let session = get_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::resize")?;
                 session.touch();
-                let mut width = resize::clamp(req.width);
-                let mut height = resize::clamp(req.height);
-                // A pane auto-fit with several pane viewers grows the shared
-                // viewport but never shrinks it: the largest pane wins and the
-                // smaller ones letterbox-scale, so one small viewer can't
-                // shrink a session another viewer needs bigger. A lone pane
-                // (corner previews and recordings don't count) or an explicit
-                // device resize sizes it freely.
-                if req.fit.unwrap_or(false)
-                    && session
-                        .pane_viewers
-                        .load(std::sync::atomic::Ordering::Relaxed)
-                        > 1
-                {
-                    let (cur_w, cur_h) = session.viewport();
-                    width = width.max(cur_w);
-                    height = height.max(cur_h);
-                    if width == cur_w && height == cur_h {
-                        return Ok::<_, Error>(resize::ResizeOutput {
-                            ok: true,
-                            width,
-                            height,
-                        });
-                    }
-                }
+                let width = resize::clamp(req.width);
+                let height = resize::clamp(req.height);
+                let mobile = req.mobile.unwrap_or(false);
+                // A pane fit applies like any resize: the pane that last
+                // changed size (or was last used, see the console's refit on
+                // focus) wins. It used to only grow the viewport while more
+                // than one pane watched, but a viewer that vanished without
+                // `screencast::stop` (a closed window) kept that count up for
+                // good, and the one pane left letterboxed in a viewport it
+                // could never shrink.
+                // Not while a full-page screenshot or a frame capture has the
+                // page's emulation in hand: either would roll this back.
+                let emulation = session.emulation.lock().await;
+                let mode_changed = sx
+                    .emulate_mobile(&session, mobile)
+                    .await
+                    .map_err(handler_err)?;
                 let dpr = req.device_scale_factor.unwrap_or(1.0).clamp(0.5, 3.0);
                 let params = cdp_emulation::SetDeviceMetricsOverrideParams::builder()
                     .width(i64::from(width))
                     .height(i64::from(height))
                     .device_scale_factor(dpr)
-                    .mobile(req.mobile.unwrap_or(false))
+                    .mobile(mobile)
                     .build()
                     .map_err(handler_err)?;
                 session
@@ -2798,14 +2926,20 @@ fn register_resize(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     .await
                     .map_err(|e| handler_err(format!("resize failed: {e}")))?;
                 session.set_viewport(width, height);
+                session.set_device_scale_factor(dpr);
+                drop(emulation);
                 // The page content did not change, so the compositor may not
                 // push a screencast frame at the new size on its own; nudge
-                // one out through the counted screencast paths.
+                // one out through the counted screencast paths. The restart
+                // also sizes the frames to the new viewport, and a page that
+                // still sends none gets one captured for it.
                 sx.nudge_screencast(&session).await;
                 Ok::<_, Error>(resize::ResizeOutput {
                     ok: true,
                     width,
                     height,
+                    mobile,
+                    mode_changed,
                 })
             }
         })
@@ -2861,16 +2995,14 @@ fn register_clear_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 }
                 if req.storage.unwrap_or(true) {
                     let url = session.page.url().await.ok().flatten().unwrap_or_default();
-                    if let Some(origin) = origin_of(&url) {
-                        if let Ok(params) = cdp_storage::ClearDataForOriginParams::builder()
+                    if let Some(origin) = origin_of(&url)
+                        && let Ok(params) = cdp_storage::ClearDataForOriginParams::builder()
                             .origin(origin)
                             .storage_types("all".to_string())
                             .build()
-                        {
-                            if session.page.execute(params).await.is_ok() {
-                                cleared.push("storage".to_string());
-                            }
-                        }
+                        && session.page.execute(params).await.is_ok()
+                    {
+                        cleared.push("storage".to_string());
                     }
                 }
                 Ok::<_, Error>(clear_data::ClearDataOutput { ok: true, cleared })
@@ -3184,11 +3316,18 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             .execute(cdp_page::GetNavigationHistoryParams::default())
                             .await
                             .map_err(|e| handler_err(format!("history read failed: {e}")))?;
-                        let target = if back {
-                            history.current_index - 1
-                        } else {
-                            history.current_index + 1
-                        };
+                        // Every tab opens on `about:blank` before its first
+                        // page, so Chromium's list starts with it; like the
+                        // tab's own stack, a step never lands there.
+                        let step = if back { -1 } else { 1 };
+                        let mut target = history.current_index + step;
+                        while usize::try_from(target)
+                            .ok()
+                            .and_then(|i| history.entries.get(i))
+                            .is_some_and(|entry| entry.url == "about:blank")
+                        {
+                            target += step;
+                        }
                         // The tab's own stack moves with Chromium's so the
                         // two stay aligned; it is also what remains after the
                         // page slept or the worker restarted.
@@ -3256,7 +3395,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     other => {
                         return Err(handler_err(format!(
                             "unknown action '{other}' (back, forward, reload)"
-                        )))
+                        )));
                     }
                 };
 
@@ -3636,28 +3775,30 @@ fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: frame::ScreencastStartInput| {
             let sx = sx.clone();
             async move {
+                let lease = req.lease().map_err(handler_err)?;
                 let session = get_session(&sx, &req.session_id).await?;
                 session.touch();
-                // Register a console viewer as a screencast consumer; the CDP
+                let preview = req.preview.unwrap_or(false);
+                // Register the viewer as a screencast consumer; the CDP
                 // screencast starts on the first consumer (see
                 // Sessions::acquire_screencast, which uses every_nth_frame(1)
-                // and caps the push rate by time in the pump).
-                sx.acquire_screencast(&session).await.map_err(handler_err)?;
-                if !req.preview.unwrap_or(false) {
-                    session
-                        .pane_viewers
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-                // A human is now watching: show the session-status badge.
-                let mode = if session.read_only {
-                    "read-only"
-                } else {
-                    "active"
+                // and caps the push rate by time in the pump). A named
+                // viewer's repeat only renews its lease.
+                let joined = match &lease {
+                    Some(lease) => sx
+                        .join_viewer(&session, lease, preview)
+                        .await
+                        .map_err(handler_err)?,
+                    None => {
+                        sx.join_anonymous_viewer(&session, preview)
+                            .await
+                            .map_err(handler_err)?;
+                        true
+                    }
                 };
-                let _ = session
-                    .page
-                    .evaluate(overlays::badge_script(&session.id, mode))
-                    .await;
+                if !joined {
+                    return Ok::<_, Error>(pick::AckOutput { ok: true });
+                }
                 Ok::<_, Error>(pick::AckOutput { ok: true })
             }
         })
@@ -3674,23 +3815,18 @@ fn register_screencast_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 if let Some(session) = sx.get(&req.session_id) {
-                    // Release this console viewer; the CDP screencast stops
-                    // only if no other consumer (e.g. a recording) remains.
-                    sx.release_screencast(&session).await;
-                    if !req.preview.unwrap_or(false) {
-                        let _ = session.pane_viewers.fetch_update(
-                            std::sync::atomic::Ordering::Relaxed,
-                            std::sync::atomic::Ordering::Relaxed,
-                            |n| n.checked_sub(1),
-                        );
+                    // Release this viewer; the CDP screencast stops only if
+                    // no other consumer (e.g. a recording) remains.
+                    let released = match req.viewer_id.as_deref().map(str::trim) {
+                        Some(viewer_id) => sx.leave_viewer(&session, viewer_id).await,
+                        None => {
+                            sx.leave_anonymous_viewer(&session, req.preview.unwrap_or(false))
+                                .await
+                        }
+                    };
+                    if !released {
+                        return Ok::<_, Error>(pick::AckOutput { ok: true });
                     }
-                    // The viewer's overlays go regardless; they belong to the
-                    // watching human, not to a recording consumer.
-                    let _ = session.page.evaluate(overlays::remove_badge_script()).await;
-                    let _ = session
-                        .page
-                        .evaluate(overlays::remove_ghost_cursor_script())
-                        .await;
                 }
                 Ok::<_, Error>(pick::AckOutput { ok: true })
             }

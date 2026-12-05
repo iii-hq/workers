@@ -63,7 +63,11 @@ export async function expectError(
   try {
     await fn()
   } catch (e: any) {
-    const msg = e?.message ?? String(e)
+    // iii-sdk >= 0.24 prefixes InvocationError messages with the wire code
+    // (`invocation_failed: …`); the cases pin the handler's own text.
+    const raw: string = e?.message ?? String(e)
+    const prefix = typeof e?.code === 'string' ? `${e.code}: ` : ''
+    const msg = prefix && raw.startsWith(prefix) ? raw.slice(prefix.length) : raw
     if (msg !== expected) {
       throw new Error(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(msg)}`)
     }
@@ -559,7 +563,7 @@ export const CASES: TestCase[] = [
           crawl: {
             id: 'e2e-crawl',
             items_function: 'browser::crawl::items',
-            trigger_type: 'browser::crawl-item',
+            function_id: 'browser::on-crawl-item',
             retained: 2,
             dropped_events: 0,
           },

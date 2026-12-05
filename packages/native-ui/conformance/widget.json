@@ -1,0 +1,90 @@
+{
+  "name": "widget",
+  "description": "Catalogue 4, a widget (widget.v1): ready carries the declaration of \"load\" (sizes S M L, a many with a per-size max, a one, a toggle, and a one shown only at M and L: sizes [\"M\", \"L\"]; catalog 4). The host mounts it in an M cell ([6, inst, \"load\", {}, {kind: \"widget\", size: \"M\", w: 358, h: 120}]): the root is a Widget (42: subtitle, badge, tone attention, open \"detail\" with openParams) over a stretching Row of two Stats with their series as the backdrop (Stat.chart 26 = 1) and a List with fit (24). surface [10, inst, {size: \"S\", …}] leaves one Stat, in place; params [11, inst, {…}] turns on the List's row, changes the window and sets chart (hidden at S, its value kept) to under, in place: at S the Stat keeps the backdrop.",
+  "catalog": 3,
+  "encoding": "json-v0",
+  "app": "conformance/apps/widget.tsx",
+  "ns": "demo",
+  "toVm": [
+    "[[1,{\"catalog\":4,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true}}],[6,1,\"load\",{},{\"kind\":\"widget\",\"size\":\"M\",\"w\":358,\"h\":120}]]",
+    "[[10,1,{\"size\":\"S\",\"w\":170,\"h\":120}]]",
+    "[[11,1,{\"metrics\":[\"gpu\",\"cpu\"],\"window\":\"1m\",\"top\":true,\"chart\":\"under\"}]]"
+  ],
+  "fromVm": [
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":3,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false},{\"name\":\"detail\",\"modal\":false,\"fullScreen\":false}],\"widgets\":[{\"id\":\"load\",\"title\":\"Load\",\"icon\":\"gauge\",\"blurb\":\"How busy the machine is\",\"sizes\":[\"S\",\"M\",\"L\"],\"size\":\"M\",\"catalog\":4,\"params\":[{\"key\":\"metrics\",\"kind\":\"many\",\"label\":\"Metrics\",\"default\":[\"cpu\",\"ram\"],\"options\":[{\"value\":\"cpu\",\"label\":\"CPU\"},{\"value\":\"ram\",\"label\":\"Memory\"},{\"value\":\"gpu\",\"label\":\"GPU\"}],\"max\":{\"S\":1,\"M\":2,\"L\":3}},{\"key\":\"window\",\"kind\":\"one\",\"label\":\"History\",\"default\":\"15m\",\"options\":[{\"value\":\"1m\",\"label\":\"1m\"},{\"value\":\"15m\",\"label\":\"15m\"}]},{\"key\":\"top\",\"kind\":\"toggle\",\"label\":\"Top processes\",\"default\":false},{\"key\":\"chart\",\"kind\":\"one\",\"label\":\"Chart\",\"default\":\"backdrop\",\"sizes\":[\"M\",\"L\"],\"options\":[{\"value\":\"backdrop\",\"label\":\"Behind the value\"},{\"value\":\"under\",\"label\":\"Under the value\"}]}]}]}]]",
+    "[[1,1,42],[2,1,17,\"15m\"],[2,1,18,\"M\"],[2,1,19,9],[2,1,20,\"detail\"],[2,1,21,{\"from\":\"widget\"}],[1,2,2],[2,2,16,8],[2,2,17,3],[2,2,5,1],[1,3,73],[2,3,16,\"cpu\"],[2,3,17,\"42\"],[2,3,18,\"%\"],[2,3,24,[30,42,38,42]],[2,3,26,1],[2,3,5,1],[3,2,0,0,3],[1,4,73],[2,4,16,\"ram\"],[2,4,17,\"42\"],[2,4,18,\"%\"],[2,4,24,[30,42,38,42]],[2,4,26,1],[2,4,5,1],[3,2,0,1,4],[3,1,0,0,2],[1,5,30],[2,5,24,true],[1,6,10],[2,6,16,{\"$item\":\"name\"}],[3,5,1,0,6],[3,1,0,1,5],[7,1,1]]",
+    "[[2,1,18,\"S\"],[5,2,0,1],[6,4]]",
+    "[[2,1,17,\"1m\"],[5,2,0,0],[1,7,73],[2,7,16,\"gpu\"],[2,7,17,\"42\"],[2,7,18,\"%\"],[2,7,24,[30,42,38,42]],[2,7,26,1],[2,7,5,1],[3,2,0,0,7],[8,5,0,0,[{\"key\":\"p1\",\"name\":\"cargo\"}]],[6,3]]"
+  ],
+  "order": ["fromVm", "toVm", "fromVm", "toVm", "fromVm", "toVm", "fromVm"],
+  "tree": {
+    "1": {
+      "type": "Widget",
+      "id": 1,
+      "props": {
+        "subtitle": "1m",
+        "badge": "S",
+        "tone": "attention",
+        "open": "detail",
+        "openParams": {
+          "from": "widget"
+        }
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "Row",
+            "id": 2,
+            "props": {
+              "weight": 1,
+              "gap": 8,
+              "align": "stretch"
+            },
+            "slots": {
+              "children": [
+                {
+                  "type": "Stat",
+                  "id": 7,
+                  "props": {
+                    "weight": 1,
+                    "label": "gpu",
+                    "value": "42",
+                    "unit": "%",
+                    "series": [30, 42, 38, 42],
+                    "chart": "backdrop"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "List",
+            "id": 5,
+            "props": {
+              "fit": true
+            },
+            "slots": {
+              "template0": [
+                {
+                  "type": "Text",
+                  "id": 6,
+                  "props": {
+                    "text": {
+                      "$item": "name"
+                    }
+                  }
+                }
+              ]
+            },
+            "items": [
+              {
+                "key": "p1",
+                "name": "cargo"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

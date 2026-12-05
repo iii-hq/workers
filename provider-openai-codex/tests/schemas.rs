@@ -13,7 +13,7 @@
 
 mod support;
 
-use provider_openai_codex::surface::{catalog, FunctionSpec};
+use provider_openai_codex::surface::{FunctionSpec, catalog};
 
 fn golden_file_name(function_id: &str) -> String {
     format!("schemas/{}.json", function_id.replace("::", "."))
@@ -51,6 +51,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "provider::openai-codex::login::cancel",
             "provider::openai-codex::auth::status",
             "provider::openai-codex::auth::logout",
+            "provider::openai-codex::auth::token",
         ]
     );
 }

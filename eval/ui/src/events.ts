@@ -1,33 +1,38 @@
-import { useEffect } from 'react'
 import type { Host } from '@iii-dev/console-ui'
-import type { EvalStatus } from './types'
+import { useEffect } from 'react'
+import type { CompletedEvent } from './types'
 
 const COMPLETED_FN = 'iii::eval-ui::completed'
 
-export interface EvalCompletedEvent {
-  evaluation_id: string
-  status: EvalStatus
-  eligible?: boolean
-  timestamp: number
-}
+type Listener = (event: CompletedEvent) => void
 
-export function useEvalCompleted(
-  host: Host,
-  onCompleted: (event: EvalCompletedEvent) => void,
-) {
-  useEffect(() => {
-    const offHandler = host.iii.on<EvalCompletedEvent>(
-      COMPLETED_FN,
-      onCompleted,
-    )
-    const offTrigger = host.iii.registerTrigger({
-      type: 'eval::completed',
-      function_id: `${COMPLETED_FN}::${host.iii.browserId}`,
-      config: {},
+// One `eval::on-completed` observer per tab, shared by every mounted page: two
+// pages calling `host.iii.on` with the same id would fight over it.
+const listeners = new Set<Listener>()
+let teardown: (() => void) | null = null
+
+function subscribe(host: Host, listener: Listener): () => void {
+  listeners.add(listener)
+  if (!teardown) {
+    const offHandler = host.iii.on<CompletedEvent>(COMPLETED_FN, (event) => {
+      for (const current of listeners) current(event)
     })
-    return () => {
-      offTrigger()
+    const offObserver = host.iii.observe('eval::on-completed', `${COMPLETED_FN}::${host.iii.browserId}`)
+    teardown = () => {
+      offObserver()
       offHandler()
     }
-  }, [host, onCompleted])
+  }
+  return () => {
+    listeners.delete(listener)
+    if (listeners.size === 0 && teardown) {
+      teardown()
+      teardown = null
+    }
+  }
+}
+
+/** Calls `onCompleted` whenever an analysis reaches a terminal status. */
+export function useAnalysisCompleted(host: Host, onCompleted: Listener) {
+  useEffect(() => subscribe(host, onCompleted), [host, onCompleted])
 }

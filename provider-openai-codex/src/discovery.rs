@@ -4,14 +4,15 @@
 //! successful non-empty refresh replaces the router slice wholesale, so newly
 //! published models appear and retired models disappear. Failed or empty
 //! refreshes leave the last known router catalog untouched.
-use crate::config::{build_backend_config, CodexBackendConfig};
-use crate::request::{build_backend_headers, CODEX_COMPAT_VERSION};
+use crate::config::{CodexBackendConfig, build_backend_config};
+use crate::request::{CODEX_COMPAT_VERSION, build_backend_headers};
 use crate::session::AuthManager;
-use crate::{router_client, state as registration_state, PROVIDER_ID};
+use crate::{PROVIDER_ID, router_client, state as registration_state};
 use futures::future::BoxFuture;
-use iii_sdk::errors::Error;
 use iii_sdk::IIIClient;
-use llm_router::types::model::{Model, ReasoningEffort};
+use iii_sdk::errors::Error;
+use llm_router::chat::speed::FAST;
+use llm_router::types::model::{Model, ReasoningEffort, SpeedTier};
 use llm_router::types::router::{
     CredentialSource, ProviderResolveResponse, RefreshModelsRequest, RefreshModelsResponse,
 };
@@ -70,6 +71,31 @@ struct CodexModel {
     supported_reasoning_levels: Vec<ReasoningLevel>,
     #[serde(default)]
     input_modalities: Vec<String>,
+    /// Faster tiers the account can request per model, e.g.
+    /// `{id: "priority", name: "Fast", description: "2x speed, increased usage"}`.
+    #[serde(default)]
+    service_tiers: Vec<ServiceTier>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ServiceTier {
+    id: String,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+/// The backend tier id fast mode maps to (what the Codex CLI's Fast sends).
+pub const PRIORITY_TIER: &str = "priority";
+
+/// A catalog row's `priority` tier → the neutral `fast` speed.
+fn speed_tiers(tiers: &[ServiceTier]) -> Option<Vec<SpeedTier>> {
+    let priority = tiers.iter().find(|tier| tier.id == PRIORITY_TIER)?;
+    Some(vec![SpeedTier {
+        speed: FAST.into(),
+        description: priority.description.clone(),
+        // Subscription backend: usage draws on the plan, not a per-token card.
+        pricing: None,
+    }])
 }
 
 #[derive(Debug, Deserialize)]
@@ -145,6 +171,7 @@ fn map_models(mut remote: Vec<CodexModel>) -> Vec<Model> {
                     })
                     .collect()
             });
+            let speeds = speed_tiers(&model.service_tiers);
             let supports_vision = model
                 .input_modalities
                 .iter()
@@ -178,6 +205,7 @@ fn map_models(mut remote: Vec<CodexModel>) -> Vec<Model> {
                 supports_structured_output: None,
                 thinking_budgets: None,
                 pricing: None,
+                speeds,
                 speech: None,
             }
         })
@@ -307,9 +335,9 @@ pub fn make_refresh_models(
     refresh_state: Arc<CatalogRefreshState>,
     auth: Arc<AuthManager>,
 ) -> impl Fn(RefreshModelsRequest) -> BoxFuture<'static, Result<RefreshModelsResponse, Error>>
-       + Send
-       + Sync
-       + 'static {
++ Send
++ Sync
++ 'static {
     move |_req: RefreshModelsRequest| {
         let (iii, http, refresh_state, auth) = (
             iii.clone(),
@@ -334,7 +362,9 @@ pub async fn refresh_models_periodically(
     loop {
         tokio::time::sleep(MODELS_REFRESH_INTERVAL).await;
         match refresh_models(&iii, &http, &refresh_state, false, &auth).await {
-            Ok(count) => println!("[provider-openai-codex] periodic catalog refresh: {count} models"),
+            Ok(count) => {
+                println!("[provider-openai-codex] periodic catalog refresh: {count} models")
+            }
             Err(e) => eprintln!(
                 "[provider-openai-codex] periodic catalog refresh failed ({e}); keeping last known catalog"
             ),
@@ -362,6 +392,39 @@ mod tests {
                 description: Some("Extra high reasoning depth".into()),
             }],
             input_modalities: vec!["text".into(), "image".into()],
+            service_tiers: vec![],
+        }
+    }
+
+    #[test]
+    fn a_priority_service_tier_advertises_fast_mode() {
+        let rows: ModelsResponse = serde_json::from_value(serde_json::json!({
+            "models": [
+                {
+                    "slug": "gpt-fast", "display_name": "GPT Fast", "visibility": "list",
+                    "service_tiers": [
+                        { "id": "priority", "name": "Fast", "description": "2x speed, increased usage" }
+                    ]
+                },
+                { "slug": "gpt-plain", "display_name": "GPT Plain", "visibility": "list", "service_tiers": [] },
+                { "slug": "gpt-old", "display_name": "GPT Old", "visibility": "list" }
+            ]
+        }))
+        .unwrap();
+        let models = map_models(rows.models);
+        let fast = models.iter().find(|m| m.id == "codex/gpt-fast").unwrap();
+        let tiers = fast.speeds.as_ref().unwrap();
+        assert_eq!(tiers[0].speed, "fast");
+        assert_eq!(
+            tiers[0].description.as_deref(),
+            Some("2x speed, increased usage")
+        );
+        assert!(tiers[0].pricing.is_none());
+        for id in ["codex/gpt-plain", "codex/gpt-old"] {
+            assert!(
+                models.iter().find(|m| m.id == id).unwrap().speeds.is_none(),
+                "{id}"
+            );
         }
     }
 
@@ -520,12 +583,14 @@ mod tests {
 
         let request = request_rx.await.unwrap().to_ascii_lowercase();
         assert!(request.contains(&format!(
-            "get /backend-api/codex/models?client_version={code_version} http/1.1",
-            code_version = CODEX_COMPAT_VERSION
+            "get /backend-api/codex/models?client_version={CODEX_COMPAT_VERSION} http/1.1"
         )));
         assert!(request.contains("authorization: bearer at"));
         assert!(request.contains("chatgpt-account-id: acc-1"));
         assert!(request.contains(&format!("version: {CODEX_COMPAT_VERSION}")));
+        assert!(request.contains("originator: codex_cli_rs"));
+        assert!(!request.contains("openai-beta:"));
+        assert!(!request.contains("text/event-stream"));
     }
 
     #[tokio::test]

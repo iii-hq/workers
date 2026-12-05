@@ -1,11 +1,12 @@
 //! `kanban` binary entry.
 //!
-//! Boot: parse the CLI, connect to the engine, register the trigger types and
-//! the `kanban::*` functions, register the `kanban` configuration entry and
-//! load its authoritative value, bind the reload trigger, inject the console
-//! UI, then sleep until SIGINT/SIGTERM. The optional `--config` YAML seeds the
-//! configuration entry the first time only; afterwards the configuration
-//! worker is the source of truth.
+//! Boot: parse the CLI, connect to the engine, register the event functions
+//! (`kanban::on-change`, `kanban::on-comment`) and the `kanban::*` functions,
+//! register the `kanban` configuration entry and load its authoritative value,
+//! observe its updates, inject the console UI, publish the native app for the
+//! iii app, then sleep until SIGINT/SIGTERM.
+//! The optional `--config` YAML seeds the configuration entry the first time
+//! only; afterwards the configuration worker is the source of truth.
 
 use std::sync::{Arc, RwLock};
 
@@ -14,10 +15,9 @@ use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
 
-use iii_kanban::events::Subscribers;
 use iii_kanban::functions::{self, Ctx};
 use iii_kanban::store::BoardStore;
-use iii_kanban::{configuration, ui};
+use iii_kanban::{configuration, native_ui, ui};
 
 #[derive(Parser, Debug)]
 #[command(name = "kanban", about = "Kanban board worker for iii.")]
@@ -45,8 +45,9 @@ fn worker_metadata() -> WorkerMetadata {
 fn read_seed(path: &str) -> Option<serde_json::Value> {
     match std::fs::read_to_string(path)
         .map_err(|e| e.to_string())
-        .and_then(|raw| serde_yaml::from_str::<serde_json::Value>(&raw).map_err(|e| e.to_string()))
-    {
+        .and_then(|raw| {
+            serde_yaml_ng::from_str::<serde_json::Value>(&raw).map_err(|e| e.to_string())
+        }) {
         Ok(value) => {
             tracing::info!(path, "loaded seed config");
             Some(value)
@@ -80,29 +81,34 @@ async fn main() -> Result<()> {
     ));
 
     let config = Arc::new(RwLock::new(iii_kanban::config::KanbanConfig::default()));
-    let subscribers = Subscribers::default();
-    iii_kanban::events::register_trigger_types(&iii, &subscribers);
+    iii_kanban::events::register(&iii);
 
     let ctx = Arc::new(Ctx {
         iii: iii.clone(),
         store: BoardStore::new(config.clone()),
         config: config.clone(),
-        subscribers,
+        dispatch: Default::default(),
     });
     functions::register_functions(&ctx);
+    iii_kanban::dispatch::register(&ctx);
 
     configuration::register(&iii, seed)
         .await
         .map_err(anyhow::Error::msg)
         .context("registering kanban configuration schema")?;
-    let reload = configuration::bind_reload(&iii, config.clone())
-        .map_err(anyhow::Error::msg)
-        .context("binding configuration trigger")?;
+    let reload = configuration::observe_reload(&iii, config.clone());
     // Closes the boot gap: fetch the authoritative value through the same
     // serialized path every later update takes.
     reload.run().await;
+    iii_kanban::questions::register(&ctx);
+    iii_kanban::questions::spawn_reconcile(ctx.clone());
+    // Finish claims a restart interrupted, park cards whose session ended
+    // meanwhile, start what the rules call for, and keep checking.
+    iii_kanban::dispatch::spawn_sweep(ctx.clone());
 
     ui::register(&iii);
+    // Native app for the iii app (kanban::native-ui); the handle lives as long as the worker.
+    let _native_ui = native_ui::register(&iii);
 
     let board_file = iii_kanban::store::config_snapshot(&config).board_file();
     tracing::info!(board_file = %board_file.display(), "kanban ready");

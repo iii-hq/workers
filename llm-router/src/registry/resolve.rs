@@ -18,13 +18,13 @@ use crate::types::router::{
     UpdateCredentialRequest, UpdateCredentialResponse,
 };
 use futures::future::BoxFuture;
-use iii_sdk::{errors::Error, IIIClient};
-use serde_json::{json, Value};
+use iii_sdk::{IIIClient, errors::Error};
+use serde_json::{Value, json};
 
-use crate::config::entry::{read_entry_value, write_entry_value, EntryWriteLock};
-use crate::config::state::{apply_config, snapshot, ConfigCell, ConfigSnapshot};
+use crate::config::entry::{EntryWriteLock, read_entry_value, write_entry_value};
+use crate::config::state::{ConfigCell, ConfigSnapshot, apply_config, snapshot};
 use crate::registry::store::RegistryStore;
-use crate::secrets::{parse_ref, SecretCache, SecretError};
+use crate::secrets::{SecretCache, SecretError, parse_ref};
 
 /// What a provider slice stores as its credential, first match wins.
 #[derive(Debug, PartialEq)]
@@ -47,10 +47,10 @@ pub fn slice_credential(slice: &Value) -> SliceCredential {
     if let Ok(credential) = serde_json::from_value::<Credential>(
         slice.get("credential").cloned().unwrap_or(Value::Null),
     ) {
-        if let Credential::ApiKey { key } = &credential {
-            if let Some(reference) = reference(key) {
-                return reference;
-            }
+        if let Credential::ApiKey { key } = &credential
+            && let Some(reference) = reference(key)
+        {
+            return reference;
         }
         return SliceCredential::Stored(credential);
     }
@@ -116,6 +116,35 @@ pub async fn unresolved_reference(
         },
         SliceCredential::Reference(Err(error)) => Some(error.describe("")),
         _ => None,
+    }
+}
+
+/// Whether `provider` saying "not configured" can only change by someone
+/// reconfiguring it: nothing configured, a stored credential it rejected, a
+/// malformed reference, or a reference the secrets worker reports missing
+/// or forbidden. A reference that has not resolved yet, or whose secrets
+/// worker is unavailable or failing, is transient.
+pub async fn unconfigured_for_good(
+    config: &ConfigSnapshot,
+    provider: &str,
+    secrets: &SecretCache,
+) -> bool {
+    let Some(slice) = config.provider_slice(provider) else {
+        return true;
+    };
+    match slice_credential(slice) {
+        SliceCredential::Absent
+        | SliceCredential::Stored(_)
+        | SliceCredential::Reference(Err(_)) => true,
+        SliceCredential::Reference(Ok(reference)) => {
+            ensure_provider_secret(config, provider, secrets).await;
+            matches!(
+                secrets.lookup(&reference),
+                Some(Err(SecretError::NotFound
+                    | SecretError::Forbidden
+                    | SecretError::InvalidReference))
+            )
+        }
     }
 }
 
@@ -206,6 +235,7 @@ pub fn resolve_provider_config(
     };
 
     ProviderResolveOutput {
+        discovery_attempt: None,
         resolved: ProviderResolveResponse {
             configured: credential.is_some() || declaration.credential_optional == Some(true),
             source,
@@ -217,28 +247,50 @@ pub fn resolve_provider_config(
     }
 }
 
+/// Internal comparison only: never exposed or persisted, and never logged.
+pub fn discovery_fingerprint(config: &ConfigSnapshot, resolved: &ProviderResolveOutput) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "{:x}",
+        Sha256::digest(
+            serde_json::to_vec(&(config.revision(), &resolved.resolved)).unwrap_or_default()
+        )
+    )
+}
+
 pub fn make_provider_resolve(
     config: ConfigCell,
+    entry_lock: EntryWriteLock,
     registry: Arc<RegistryStore>,
     secrets: Arc<SecretCache>,
 ) -> impl Fn(ProviderResolveRequest) -> BoxFuture<'static, Result<ProviderResolveOutput, Error>>
-       + Send
-       + Sync
-       + 'static {
++ Send
++ Sync
++ 'static {
     move |req: ProviderResolveRequest| {
-        let (config, registry, secrets) = (config.clone(), registry.clone(), secrets.clone());
+        let (config, registry, secrets, entry_lock) = (
+            config.clone(),
+            registry.clone(),
+            secrets.clone(),
+            entry_lock.clone(),
+        );
         Box::pin(async move {
+            let _guard = entry_lock.lock().await;
             let record = registry
                 .verify_token(&req.id, req.token.as_deref())
                 .await
                 .map_err(Error::from)?;
             let config = snapshot(&config);
             ensure_provider_secret(&config, &record.declaration.id, &secrets).await;
-            Ok(resolve_provider_config(
-                &config,
-                &record.declaration,
-                &secrets,
-            ))
+            let mut output = resolve_provider_config(&config, &record.declaration, &secrets);
+            if req.begin_discovery {
+                output.discovery_attempt = Some(
+                    registry
+                        .begin_discovery(&req.id, discovery_fingerprint(&config, &output))
+                        .await,
+                );
+            }
+            Ok(output)
         })
     }
 }
@@ -251,9 +303,9 @@ pub fn make_update_credential(
     config: ConfigCell,
     entry_lock: EntryWriteLock,
 ) -> impl Fn(UpdateCredentialRequest) -> BoxFuture<'static, Result<UpdateCredentialResponse, Error>>
-       + Send
-       + Sync
-       + 'static {
++ Send
++ Sync
++ 'static {
     move |req: UpdateCredentialRequest| {
         let (iii, registry, config, entry_lock) = (
             iii.clone(),
@@ -292,8 +344,8 @@ pub fn make_update_credential(
             slice["credential"] = credential;
             write_entry_value(&iii, entry.clone()).await?;
             // Make this worker-originated write visible immediately; the
-            // asynchronous configuration trigger will subsequently re-fetch
-            // the same authoritative value and drive model discovery.
+            // asynchronous `configuration::on-updated` delivery re-fetches
+            // the same authoritative value and drives model discovery.
             apply_config(&config, entry);
             Ok(UpdateCredentialResponse { ok: true })
         })
@@ -349,7 +401,8 @@ mod tests {
     async fn stored_credential_then_literal_key_then_env_then_none() {
         let fake = FakeSecrets::default();
         let env = "LLM_ROUTER_UNIT_PRECEDENCE_KEY";
-        std::env::set_var(env, "sk-env");
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var(env, "sk-env") };
 
         let out = resolve(
             json!({ "credential": { "type": "oauth", "access_token": "at" }, "api_key": "sk-literal" }),
@@ -374,7 +427,8 @@ mod tests {
         assert_eq!(out.resolved.source, CredentialSource::Env);
         assert_eq!(out.status.credential_source, Some(CredentialOrigin::Env));
 
-        std::env::remove_var(env);
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::remove_var(env) };
         let out = resolve(json!({}), Some(env), &fake).await;
         assert!(!out.resolved.configured);
         assert_eq!(out.resolved.source, CredentialSource::None);
@@ -430,7 +484,8 @@ mod tests {
     #[tokio::test]
     async fn an_unresolvable_reference_is_not_configured_and_never_falls_back_to_env() {
         let env = "LLM_ROUTER_UNIT_REF_FALLBACK_KEY";
-        std::env::set_var(env, "sk-env-must-not-win");
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var(env, "sk-env-must-not-win") };
         let cases = [
             (
                 Err(SecretError::NotFound),
@@ -465,14 +520,16 @@ mod tests {
             let error = out.status.credential_error.expect("actionable error");
             assert!(error.starts_with(expected), "{error}");
         }
-        std::env::remove_var(env);
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::remove_var(env) };
     }
 
     #[tokio::test]
     async fn an_env_reference_resolves_through_the_secrets_worker() {
         // The router's own variable of the same name never stands in for it.
         let env = "LLM_ROUTER_UNIT_ENV_REF_KEY";
-        std::env::set_var(env, "sk-router-process-env");
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var(env, "sk-router-process-env") };
         let fake = FakeSecrets::default();
         fake.set("env://LLM_ROUTER_UNIT_ENV_REF_KEY", Ok("sk-from-dotenv"));
         let out = resolve(
@@ -503,12 +560,14 @@ mod tests {
         .await;
         assert!(!out.resolved.configured);
         assert_eq!(out.resolved.credential, None);
-        assert!(out
-            .status
-            .credential_error
-            .unwrap()
-            .starts_with("environment variable LLM_ROUTER_UNIT_ENV_REF_KEY is not set"));
-        std::env::remove_var(env);
+        assert!(
+            out.status
+                .credential_error
+                .unwrap()
+                .starts_with("environment variable LLM_ROUTER_UNIT_ENV_REF_KEY is not set")
+        );
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::remove_var(env) };
     }
 
     #[tokio::test]
@@ -608,9 +667,40 @@ mod tests {
             unresolved_reference(&config, "absent", &secrets).await,
             None
         );
-        assert!(unresolved_reference(&config, "gone", &secrets)
-            .await
-            .unwrap()
-            .starts_with("secret GONE not found"));
+        assert!(
+            unresolved_reference(&config, "gone", &secrets)
+                .await
+                .unwrap()
+                .starts_with("secret GONE not found")
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_lasting_credential_state_is_unconfigured_for_good() {
+        let fake = FakeSecrets::default();
+        fake.set("secret://GONE", Err(SecretError::NotFound));
+        fake.set("secret://DENIED", Err(SecretError::Forbidden));
+        // secret://DOWN is unanswered: the fake reports Unavailable.
+        let secrets = fake.cache();
+        let for_good = |slice: Value| {
+            let secrets = &secrets;
+            async move { unconfigured_for_good(&config(slice), "anthropic", secrets).await }
+        };
+        assert!(for_good(json!({})).await, "nothing configured");
+        assert!(
+            for_good(json!({ "api_key": "sk-literal" })).await,
+            "stored key rejected"
+        );
+        assert!(for_good(json!({ "api_key": "secret://GONE" })).await);
+        assert!(for_good(json!({ "api_key": "secret://DENIED" })).await);
+        assert!(
+            !for_good(json!({ "api_key": "secret://DOWN" })).await,
+            "secrets worker down"
+        );
+        let none = ConfigSnapshot::from_value(json!({ "providers": {} }));
+        assert!(
+            unconfigured_for_good(&none, "anthropic", &secrets).await,
+            "no slice"
+        );
     }
 }

@@ -1,5 +1,6 @@
-import { number, object, password, select, stringList, text, toggle } from '../spec-helpers'
+import { judgeProvider, model, number, object, password, select, stringList, text, toggle } from '../spec-helpers'
 import { choice, type WorkerConfigurationSpec } from '../types'
+import { sandboxCatalogChoices } from './sandbox-catalog'
 
 const actionable = { path: 'profile', in: ['agent_actionable'] } as const
 const reviewAssistant = { path: 'profile', in: ['review_assistant'] } as const
@@ -119,12 +120,17 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       {
         title: 'Capture',
         fields: [
-          number('screencast_fps', 'Screencast FPS', undefined, { min: 1 }),
-          number('max_screenshot_dimension', 'Maximum screenshot dimension', 'Longest image edge in pixels.', {
-            min: 320,
-            max: 4096,
+          number('screencast_fps', 'Screencast FPS', 'Live view frame-rate cap, for every desktop.', { min: 1 }),
+          number(
+            'max_screenshot_dimension',
+            'Maximum screenshot dimension',
+            "Longest image edge in pixels, for this machine and remote desktops. A sandbox's images are its display width and height.",
+            { min: 320, max: 4096 },
+          ),
+          number('screenshot_quality', 'JPEG quality', 'For this machine, sandbox and remote desktops.', {
+            min: 1,
+            max: 100,
           }),
-          number('screenshot_quality', 'JPEG quality', undefined, { min: 1, max: 100 }),
           toggle(
             'screen_capture_preflight',
             'Screen capture preflight',
@@ -136,13 +142,45 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       {
         title: 'Sandbox desktop',
         fields: [
-          text('sandbox_image', 'Image', 'Default iii-sandbox image or preset.'),
+          select(
+            'sandbox_image',
+            'Image',
+            [],
+            "Booted when a session names no image. The list is iii-sandbox's custom_images (name — OCI ref); add an OCI image there, in sandbox-libkrun's configuration.",
+            {
+              optional: true,
+              placeholder: 'Every session names its image',
+              optionsFrom: { functionId: 'sandbox::catalog::list', choices: sandboxCatalogChoices },
+            },
+          ),
+          number(
+            'sandbox_memory_mb',
+            'Memory (MB)',
+            "RAM of the desktop's VM; unset is 2048, enough for a browser. 0 uses iii-sandbox's default (512).",
+            { min: 0, optional: true, placeholder: '2048' },
+          ),
+          number('sandbox_cpus', 'CPUs', "vCPUs of the desktop's VM; unset is 2. 0 uses iii-sandbox's default (1).", {
+            min: 0,
+            optional: true,
+            placeholder: '2',
+          }),
           number('sandbox_width', 'Display width', undefined, { min: 1 }),
           number('sandbox_height', 'Display height', undefined, { min: 1 }),
           toggle('sandbox_network', 'Network access', 'Allow sandbox-backed desktops to reach the network.', {
             defaultValue: true,
           }),
           number('sandbox_idle_timeout_secs', 'Sandbox idle timeout (seconds)', undefined, { min: 1 }),
+        ],
+      },
+      {
+        title: 'Run',
+        fields: [
+          judgeProvider(
+            'judge_provider',
+            'Judge provider',
+            'computer::run',
+            "The judge computer::run asks to pick each step. Judge default follows the caller's session, then the judge hub's own provider.",
+          ),
         ],
       },
     ],
@@ -157,11 +195,14 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'command_timeout_ms',
       'connect_timeout_ms',
       'sandbox_image',
+      'sandbox_memory_mb',
+      'sandbox_cpus',
       'sandbox_width',
       'sandbox_height',
       'sandbox_network',
       'sandbox_idle_timeout_secs',
       'screen_capture_preflight',
+      'judge_provider',
     ],
   },
   {
@@ -322,7 +363,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             number(
               'max_watch_days',
               'Maximum watch duration (days)',
-              'At most 30: each watch holds a quick-tunnel lease, and leases last at most 30 days. Applies to new watches.',
+              'At most 30: each watch holds a tunnel lease, and leases last at most 30 days. Applies to new watches.',
               { min: 1, max: 30 },
             ),
             number(
@@ -395,7 +436,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
               }),
               toggle('notify_resolved_threads', 'Notify resolved threads', undefined, { visibleWhen: filtered }),
             ],
-            'Default for every agent; a github::pr::event binding can override it. Changes apply live.',
+            'Default for every agent; a github::pr::on-event observer can override it with its notifications arg. Changes apply live.',
           ),
         ],
       },
@@ -441,16 +482,23 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           text('default_bank', 'Default bank'),
           toggle('inject_rules', 'Inject rules', undefined, { defaultValue: true }),
           toggle('inject_memories', 'Inject memories', undefined, { defaultValue: true }),
+          toggle('recall_in_automation', 'Recall in automation sessions', 'Off, sessions of kind automation (workflow nodes, kanban dispatches, sentinel investigations and the like, and their sub-agents) get only rules and pinned memories.'),
+          toggle('agent_notes_in_captured', 'Agent notes in captured sessions', 'On, a captured user session is also asked to save a verified finding its messages do not state, such as one seen only in tool output.'),
           number('recall_limit', 'Recall limit', undefined, { min: 1 }),
           number('recall_budget_tokens', 'Recall token budget', undefined, { min: 1 }),
+          number('pinned_limit', 'Pinned memories per turn', 'Over the cap, the most recently updated are shown.', { min: 0 }),
+          number('pinned_max_chars', 'Pinned character budget', undefined, { min: 0 }),
           number('decay_half_life_days', 'Recency half-life (days)', undefined, { min: 1 }),
+          number('retire_expired_after_days', 'Retire finished work after (days)', 'A ticket, pull request or commit line is retired this many days after it was last stated, unless tagged transient or stating a change. 0 keeps them.', { min: 0 }),
         ],
       },
       {
         title: 'Extraction',
         fields: [
           toggle('extraction_enabled', 'Extract memories', undefined, { defaultValue: true }),
-          text('extraction_model', 'Extraction model', 'Empty uses the first router model.'),
+          model('extraction_model', 'Extraction model', 'Automatic uses the default model of the first usable provider.', {
+            automatic: true,
+          }),
           number('extraction_window', 'Message window', undefined, { min: 1 }),
           number('extraction_timeout_ms', 'Extraction timeout (ms)', undefined, { min: 1 }),
           number('max_memories_per_turn', 'Memories per turn', undefined, { min: 1 }),
@@ -461,6 +509,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
         fields: [
           toggle('rule_learning_enabled', 'Learn standing rules', undefined, { defaultValue: true }),
           number('max_rule_chars', 'Rule character budget', undefined, { min: 1 }),
+          number('learned_max_chars', 'Learned rule size cap', '0 turns the cap off.', { min: 0 }),
           toggle('embeddings_enabled', 'Use embeddings', undefined, { defaultValue: true }),
           text('embedding_model', 'Embedding model', 'Empty uses the provider default.'),
         ],
@@ -471,8 +520,12 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'default_bank',
       'inject_rules',
       'inject_memories',
+      'recall_in_automation',
+      'agent_notes_in_captured',
       'recall_limit',
       'recall_budget_tokens',
+      'pinned_limit',
+      'pinned_max_chars',
       'extraction_enabled',
       'extraction_model',
       'extraction_window',
@@ -480,7 +533,9 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'max_memories_per_turn',
       'rule_learning_enabled',
       'max_rule_chars',
+      'learned_max_chars',
       'decay_half_life_days',
+      'retire_expired_after_days',
       'embeddings_enabled',
       'embedding_model',
     ],
@@ -563,7 +618,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
         title: 'Connection',
         fields: [
           text('tailscale_binary', 'Tailscale executable'),
-          text('console_url', 'ADE URL', "Leave empty to use this project's ADE (console::status). Otherwise a loopback HTTP(S) ADE root."),
+          text('console_url', 'ADE URL', "Leave empty to use this project's ADE (ade::status). Otherwise a loopback HTTP(S) ADE root."),
           number('default_https_port', 'Default HTTPS port', undefined, { min: 1, max: 65535 }),
           number('command_timeout_ms', 'Command timeout (ms)', undefined, { min: 1 }),
         ],

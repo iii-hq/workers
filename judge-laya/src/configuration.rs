@@ -1,6 +1,6 @@
 //! Shared config-client atomic initialization and serialized authoritative hot reload.
 use crate::config::LayaConfig;
-use iii_sdk::{errors::Error, IIIClient};
+use iii_sdk::IIIClient;
 use std::sync::{Arc, OnceLock};
 use tokio::sync::RwLock;
 
@@ -35,8 +35,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&LayaConfig>) -> Resu
         id: config_id(),
         form_id: DEFAULT_CONFIG_ID,
         name: "Judge laya",
-        description:
-            "laya provider for judge: checkpoint, batching and execution limits (runs in-process).",
+        description: "laya provider for judge: checkpoint, batching and execution limits (runs in-process).",
         schema: LayaConfig::json_schema(),
         default_value: LayaConfig::default().to_json(),
     };
@@ -54,12 +53,13 @@ pub async fn fetch_config(iii: &IIIClient) -> Result<LayaConfig, String> {
         None => Ok(LayaConfig::default()),
     }
 }
-/// Bind reload to authoritative storage, ignoring advisory event contents.
-/// Call the returned Reload::run once at boot to close the subscription gap.
-pub fn register_config_trigger(
+/// Observe this entry's `configuration::on-updated` events with a reload from
+/// authoritative storage, ignoring advisory event contents. Call the returned
+/// Reload::run once at boot to close the gap before the observer is active.
+pub fn observe_config_changes(
     iii: &Arc<IIIClient>,
     cell: SharedConfig,
-) -> Result<iii_config_client::Reload, Error> {
+) -> iii_config_client::Reload {
     let engine = iii.clone();
     iii_config_client::on_change(
         iii,

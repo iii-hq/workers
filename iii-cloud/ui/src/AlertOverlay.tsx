@@ -1,0 +1,189 @@
+// What iii cloud says while the person works elsewhere: a failed deploy, one waiting for them, an engine restarting
+// or down, a worker that keeps restarting. Drawn over any console screen (an `OverlayRegistration`), from the worker's book of alerts: read once
+// (`iii-cloud::alerts`), then pushed (`iii-cloud::on-change`, kind `alerts`). Nothing here reads on a timer.
+// Desktop: a stack of up to 3 at the top right. A phone (under 640px): one white band at the top, the most important.
+
+import type { Host } from '@iii-dev/console-ui'
+import { Button, IconButton } from '@iii-dev/console-ui'
+import { X } from 'lucide-react'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { ago, PAGE_ID } from './model'
+import { Dot } from './parts'
+import type { Route } from './route'
+import type { Alerts, CloudAlert, Status } from './types'
+
+const HANDLER = 'iii::iii-cloud-ui::alerts'
+const STACK = 3
+const PHONE = '(max-width: 639px)'
+
+/** What fails now (a failure, a down engine, a crash loop whose calls fail) is red; waiting for the person, or an engine coming back, is amber. */
+const failing = (a: CloudAlert) => a.kind === 'failed' || a.kind === 'engine_down' || a.kind === 'crashloop'
+const tone = (a: CloudAlert) => (failing(a) ? 'alert' : 'warn')
+/** The most important first (a failure, a dead engine or a crash loop, then a wait for the person, then a restart): on every screen size. */
+const rank = (a: CloudAlert) => (failing(a) ? 0 : a.kind === 'needs_action' ? 1 : 2)
+/** A wait for the person's approval is never dropped by a click that did not read it. */
+const waits = (a: CloudAlert) => a.kind === 'needs_action'
+const action = (a: CloudAlert) => (a.kind === 'needs_action' ? 'Review' : 'Open')
+
+/** Where the alert's action goes: the deployment's screen to approve it, its record when it failed, else the environment. */
+export function routeOf(a: CloudAlert): Route {
+  if (a.kind === 'needs_action' && a.deployment) return { at: 'deploy', env: a.environment_id, deploy: a.deployment.id }
+  if (a.kind === 'failed' && a.deployment) return { at: 'env', env: a.environment_id, deploy: a.deployment.id }
+  return { at: 'env', env: a.environment_id }
+}
+
+const subscribePhone = (l: () => void) => {
+  if (typeof window.matchMedia !== 'function') return () => undefined
+  const q = window.matchMedia(PHONE)
+  q.addEventListener('change', l)
+  return () => q.removeEventListener('change', l)
+}
+const onPhone = () => typeof window.matchMedia === 'function' && window.matchMedia(PHONE).matches
+
+/** The book, as the worker holds it: the first read, then every push (a push wins over a read that came later). */
+function useAlerts(host: Host): CloudAlert[] {
+  const [alerts, setAlerts] = useState<CloudAlert[]>([])
+  useEffect(() => {
+    let pushed = false
+    const off = host.iii.on<{ record?: Alerts }>(HANDLER, (ev) => {
+      if (!ev?.record || !Array.isArray(ev.record.alerts)) return
+      pushed = true
+      setAlerts(ev.record.alerts)
+    })
+    const unobserve = host.iii.observe(
+      { function_id: 'iii-cloud::on-change', filters: { 'input.kind': { $eq: 'alerts' } } },
+      `${HANDLER}::${host.iii.browserId}`,
+    )
+    host.iii
+      .call<Alerts>('iii-cloud::alerts', {})
+      .then((r) => {
+        if (!pushed && Array.isArray(r?.alerts)) setAlerts(r.alerts)
+      })
+      .catch(() => undefined)
+    return () => {
+      unobserve()
+      off()
+    }
+  }, [host])
+  return alerts
+}
+
+export function AlertOverlay({ host }: { host: Host }) {
+  const alerts = useAlerts(host)
+  const phone = useSyncExternalStore(subscribePhone, onPhone, () => false)
+  const [expanded, setExpanded] = useState(false)
+  const dismiss = useCallback(
+    (body: { id: string } | { all: true }) => {
+      void host.iii.call('iii-cloud::alerts::dismiss', body).catch(() => undefined)
+    },
+    [host],
+  )
+  // Open the page where the alert is, and dismiss it: the person has seen it (an approval stays until it is decided). An environment of another project is
+  // taken up first (`project::use`), as the page does for its own switch.
+  const open = useCallback(
+    async (a: CloudAlert) => {
+      if (!waits(a)) dismiss({ id: a.id })
+      try {
+        const s = await host.iii.call<Status>('iii-cloud::status', {})
+        const here =
+          s.project?.environments.some((e) => e.id === a.environment_id) ||
+          s.project?.environment?.id === a.environment_id
+        const recent = here ? undefined : s.recent_projects?.find((r) => r.cloud_project_id === a.cloud_project_id)
+        if (recent)
+          await host.iii.call('iii-cloud::project::use', {
+            path: recent.path,
+            cloud_project_id: recent.cloud_project_id,
+            environment_id: a.environment_id,
+            mode: recent.mode,
+          })
+      } catch {
+        // The page opens anyway: it says what it cannot show.
+      }
+      host.panels?.open({ pageId: PAGE_ID, context: routeOf(a) as never })
+    },
+    [host, dismiss],
+  )
+  if (alerts.length === 0) return null
+  const ranked = [...alerts].sort((x, y) => rank(x) - rank(y))
+  const shown = expanded ? ranked : ranked.slice(0, STACK)
+  const dropable = alerts.filter((a) => !waits(a))
+  const note = (a: CloudAlert) => `${a.project} · ${a.environment} · ${ago(a.at).replace('just now', 'now')}`
+
+  if (phone) {
+    // "N more" opens the rest.
+    const list = expanded ? ranked : ranked.slice(0, 1)
+    return (
+      <section className="iii-cloud-alerts" data-iii-ui="iii-cloud" data-phone="" aria-label="From iii cloud">
+        {list.map((a, i) => (
+          <div className="iii-cloud-alert" key={a.id} role="status">
+            <Dot tone={tone(a)} />
+            <div className="iii-cloud-alert-body">
+              <strong className="iii-cloud-alert-title">{a.title}</strong>
+              <span className="iii-cloud-alert-meta">{note(a)}</span>
+              <span className="iii-cloud-alert-detail">{a.detail}</span>
+              <div className="iii-cloud-alert-actions">
+                <Button size="lg" variant="secondary" onClick={() => void open(a)}>
+                  {action(a)}
+                </Button>
+                {i === 0 && alerts.length > 1 ? (
+                  <Button size="lg" variant="ghost" onClick={() => setExpanded(!expanded)}>
+                    {expanded ? 'Show less' : `${alerts.length - 1} more`}
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+            <IconButton label="Dismiss" variant="ghost" onClick={() => dismiss({ id: a.id })}>
+              <X />
+            </IconButton>
+          </div>
+        ))}
+      </section>
+    )
+  }
+  return (
+    <section className="iii-cloud-alerts" data-iii-ui="iii-cloud" aria-label="From iii cloud">
+      {alerts.length > 1 ? (
+        <div className="iii-cloud-alerts-head">
+          <span>
+            {alerts.length} from iii cloud
+            {dropable.length < alerts.length ? `, ${alerts.length - dropable.length} waiting for you` : ''}
+          </span>
+          {dropable.length ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                for (const a of dropable) dismiss({ id: a.id })
+              }}
+            >
+              {dropable.length < alerts.length ? 'Dismiss the others' : 'Dismiss all'}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {shown.map((a) => (
+        <div className="iii-cloud-alert" key={a.id} role="status">
+          <Dot tone={tone(a)} />
+          <div className="iii-cloud-alert-body">
+            <span className="iii-cloud-alert-meta">{note(a)}</span>
+            <strong className="iii-cloud-alert-title">{a.title}</strong>
+            <span className="iii-cloud-alert-detail">{a.detail}</span>
+            <div className="iii-cloud-alert-actions">
+              <Button size="sm" variant="secondary" onClick={() => void open(a)}>
+                {action(a)}
+              </Button>
+            </div>
+          </div>
+          <IconButton label="Dismiss" variant="ghost" onClick={() => dismiss({ id: a.id })}>
+            <X />
+          </IconButton>
+        </div>
+      ))}
+      {alerts.length > STACK ? (
+        <Button size="sm" variant="ghost" onClick={() => setExpanded(!expanded)}>
+          {expanded ? 'Show less' : `${alerts.length - STACK} more`}
+        </Button>
+      ) : null}
+    </section>
+  )
+}

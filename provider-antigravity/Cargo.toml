@@ -1,0 +1,50 @@
+[workspace]
+
+[package]
+name = "provider-antigravity"
+version = "0.3.2"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "POC: the Antigravity CLI (agy acp) as the llm-router provider antigravity, with native function calling."
+
+[[bin]]
+name = "provider-antigravity"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+llm-router = { path = "../llm-router", default-features = false }
+# Must match llm-router's pin so the provider and router share one IIIClient type.
+iii-sdk = "=0.27.0"
+iii-config-client = { path = "../crates/config-client" }
+iii-console-ui = { path = "../crates/console-ui" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Must stay on the same schemars major as iii-sdk so the derived
+# request/response schemas match what the SDK emits at registration.
+schemars = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "signal", "process", "io-util", "fs"] }
+futures = "0.3"
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+regex = "1"
+uuid = { version = "1", features = ["v4"] }
+hostname = "0.4"
+# setsid for agy's own session, and signals to its process group.
+libc = "0.2"
+
+[dev-dependencies]
+# The fake engine in tests/support: a WebSocket server playing the bus.
+tokio-tungstenite = "0.28"
+
+# Release profile for published binaries: thin LTO with one codegen unit runs
+# faster than Cargo's default, and strip drops the symbol table for a smaller
+# download at no runtime cost.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

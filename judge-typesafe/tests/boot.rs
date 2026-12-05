@@ -1,6 +1,6 @@
 //! Exercise the real binary against an isolated configuration/engine websocket.
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     io::{BufRead, BufReader},
@@ -43,9 +43,13 @@ async fn check_boot(shutdown_signal: Option<&str>) {
         let mut socket = accept_async(stream).await.unwrap();
         socket
             .send(Message::Text(
-                json!({"type":"workerregistered","worker_id":"boot-test"})
-                    .to_string()
-                    .into(),
+                json!({
+                    "type": "workerregistered",
+                    "worker_id": "boot-test",
+                    "features": ["observe.v1", "observe.v2"]
+                })
+                .to_string()
+                .into(),
             ))
             .await
             .unwrap();
@@ -84,8 +88,11 @@ async fn check_boot(shutdown_signal: Option<&str>) {
             }
         }
     });
+    // The worker writes an `iii ps` marker under $HOME/.iii/run.
+    let home = tempfile::tempdir().unwrap();
     let mut worker = Worker(
         Command::new(env!("CARGO_BIN_EXE_judge-typesafe"))
+            .env("HOME", home.path())
             .env("III_URL", url)
             .env("III_CONFIG_NAME", "jev-boot-test")
             .env_remove("TYPESAFE_API_KEY")
@@ -112,6 +119,7 @@ async fn check_boot(shutdown_signal: Option<&str>) {
             "judge-typesafe::evaluate".to_owned(),
             "judge-typesafe::models::list".to_owned(),
             "judge-typesafe::cancel".to_owned(),
+            "judge-typesafe::status".to_owned(),
             "judge-typesafe::on-config-change".to_owned(),
             "judge-typesafe::on-secret-change".to_owned(),
         ]);
@@ -176,33 +184,49 @@ async fn check_boot(shutdown_signal: Option<&str>) {
                     assert_eq!(value["metadata"]["internal"], true, "{id} must be internal");
                     functions.insert(id.to_owned());
                 }
-                "registertrigger" if value["trigger_type"] == "configuration" => {
-                    assert_eq!(value["function_id"], "judge-typesafe::on-config-change");
+                "observe" if value["source"]["function_id"] == "configuration::on-updated" => {
                     assert_eq!(
-                        value["config"],
+                        value["target"]["function_id"],
+                        "judge-typesafe::on-config-change"
+                    );
+                    assert_eq!(
+                        value["source"]["filters"],
                         json!({
-                            "configuration_id": "jev-boot-test",
-                            "event_types": ["configuration:updated"]
+                            "input.id": { "$eq": "jev-boot-test" },
+                            "input.event_type": { "$eq": "configuration:updated" }
                         })
                     );
+                    assert_eq!(value["source"]["capture"], json!(["output"]));
+                    assert!(value["source"].get("deliver").is_none());
                     reload = true;
                 }
-                // Bound even though no secrets worker exists: the engine parks it.
-                "registertrigger" if value["trigger_type"] == "secrets::changed" => {
-                    assert_eq!(value["function_id"], "judge-typesafe::on-secret-change");
-                    assert_eq!(value["config"], json!({}));
+                // Observed even though no secrets worker exists: the observer stays pending.
+                "observe" if value["source"]["function_id"] == "secrets::on-changed" => {
+                    assert_eq!(
+                        value["target"]["function_id"],
+                        "judge-typesafe::on-secret-change"
+                    );
+                    assert!(value["source"].get("args").is_none());
+                    assert_eq!(value["source"]["capture"], json!(["output"]));
+                    assert!(value["source"].get("deliver").is_none());
                     secret_reload = true;
                 }
-                "registertrigger" if value["trigger_type"] == "console:script" => {
+                "observe"
+                    if value["source"]["function_id"] == "ade::ui::asset"
+                        && value["source"]["args"]["kind"] == "script" =>
+                {
                     assert!(console_ui_enabled);
-                    assert_eq!(value["function_id"], "judge-typesafe::ui-content");
-                    assert_eq!(value["config"]["path"], "judge-typesafe/page.js");
+                    assert_eq!(value["target"]["function_id"], "judge-typesafe::ui-content");
+                    assert_eq!(value["source"]["args"]["path"], "judge-typesafe/page.js");
                     script = true;
                 }
-                "registertrigger" if value["trigger_type"] == "console:style" => {
+                "observe"
+                    if value["source"]["function_id"] == "ade::ui::asset"
+                        && value["source"]["args"]["kind"] == "style" =>
+                {
                     assert!(console_ui_enabled);
-                    assert_eq!(value["function_id"], "judge-typesafe::ui-content");
-                    assert_eq!(value["config"]["path"], "judge-typesafe/styles.css");
+                    assert_eq!(value["target"]["function_id"], "judge-typesafe::ui-content");
+                    assert_eq!(value["source"]["args"]["path"], "judge-typesafe/styles.css");
                     style = true;
                 }
                 "invocationresult" if value["function_id"] == "judge-typesafe::evaluate" => {
@@ -236,11 +260,13 @@ async fn check_boot(shutdown_signal: Option<&str>) {
         })
         .await
         .expect("worker reports readiness");
-        assert!(Command::new("kill")
-            .args([signal, &worker.0.id().to_string()])
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            Command::new("kill")
+                .args([signal, &worker.0.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
         // Exit status alone does not prove the SDK's background thread finished.
         // This record comes from its final telemetry shutdown, after flushing.
         let flushed = timeout(Duration::from_secs(20), async {

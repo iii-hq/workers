@@ -15,17 +15,17 @@ No provider key or network access is required.
 | INT-001 | `streamed-text` | direct | streamed text reaches durable completion |
 | INT-002 | `exactly-once-function` | direct | a native function executes exactly once |
 | INT-003 | `reseed-parked-message` | direct | a message parked during a turn's failing final step is delivered by a harness-reseeded turn |
-| INT-005 | `direct-spawn-leaf-pipeline` | direct | the parent-owned control plane end to end: a barrier-gated wake, a directly spawned leaf writing the state medium, one wake with the aggregate, and no child-outcome injection |
+| INT-005 | `direct-spawn-leaf-pipeline` | direct | the parent-owned control plane end to end: a barrier-gated wake, a directly spawned leaf writing the state medium, one wake with the aggregate, and the successful leaf's failures-only report stays silent |
 | INT-006 | `state-worker-sidecar` | direct | a state-key wake fires through the standalone state worker with its metadata sidecar (probe-hook driven) |
 | INT-010 | `crash-recovery-507` | direct | SIGKILL and restart the engine while a controlled function is in flight, with `context::assemble` held out during boot; the side effect runs once, the interrupted call closes, and the turn completes |
 | INT-011 | `stop-cancel-cascade` | direct | stopping a running root turn cancels the root and spawned children while retaining a queued message |
 | INT-012 | `queued-message-edit-unqueue` | direct | edit one queued message in place and unqueue another while the first turn is streaming; only the edited and untouched rows drain in order |
-| INT-013 | `timer-wake` | direct | a one-shot `timer` registration parks the session and wakes it exactly once on the deadline |
-| INT-014 | `database-row-wake` | direct | a `database::row-changed` wake notifies the owner through the same generic delivery path the state medium uses |
-| INT-015 | `leaf-denied-control-plane` | direct | a spawned child without the orchestrator grant is policy-denied trigger registration and spawning, and sees neither in its toolset |
-| INT-016 | `standing-wake-delivery` | direct | a standing notify binding delivers every fire as a notification AND a trigger_fired record on distinct entry ids (the burst-loss regression: shared wake/record ids let session-manager's entry-id idempotence swallow one append per fire) |
+| INT-013 | `timer-wake` | direct | a one-shot `harness::on-timer` observer parks the session and wakes it exactly once on the deadline |
+| INT-014 | `database-row-wake` | direct | a `database::on-row-changed` wake notifies the owner through the same generic delivery path the state medium uses |
+| INT-015 | `leaf-denied-control-plane` | direct | a spawned child without the orchestrator grant arms a wake for itself but is refused a call target and spawning, and sees no spawn tool; once its own wake ends it, the parent is woken by the child's report |
+| INT-016 | `standing-wake-delivery` | direct | a standing notify binding delivers every fire as a notification AND an observer_fired record on distinct entry ids (the burst-loss regression: shared wake/record ids let session-manager's entry-id idempotence swallow one append per fire) |
 | INT-017 | `wake-expiry-notice` | direct | a parked wake whose lifecycle deadline passes unfired wakes its owner with the expiry notice |
-| INT-018 | `spawn-reuse-guard` | direct | an in-turn spawn into an existing session owned by another parent is refused naming the owner (no hijack turn ever starts); re-spawning its own child appends the new task to the retained transcript and reports `reused: true` |
+| INT-018 | `spawn-reuse-guard` | direct | an in-turn spawn into an existing session owned by another parent is refused naming the owner (no hijack turn ever starts); re-spawning its own child appends the new task to the retained transcript and reports `reused: true`; the parent is woken by the child's report after each child turn, two distinct notifications |
 | INT-019 | `condition-failure-notice` | direct | a binding whose condition ERRORS on a fire wakes its owner with an actionable `[notification]` (once per binding) instead of starving silently; the skip record still lands and the binding stays armed |
 | INT-020 | `child-discovery-granted` | direct | a child narrowed to its work functions can still dispatch the mandatory `engine::functions::list`/`::info` round (the discovery union); its native toolset stays the work functions only |
 | INT-021 | `router-midstream-terminal-error` | direct | partial content and keepalive noise followed by one permanent router error preserve the partial, fail exactly once, and leave no pending work |
@@ -33,25 +33,44 @@ No provider key or network access is required.
 | INT-023 | `function-call-id-collision` | direct | distinct function-call ids whose punctuation previously collapsed retain both executed function results |
 | INT-024 | `truncated-function-call-stream` | direct | a provider stream cut inside function-call arguments keeps the partial text, never executes the degraded call, resumes once, runs the re-issued call exactly once, and a follow-up on the same session is answered without a restart |
 | INT-025 | `function-contract-reuse` | direct | a repeated `engine::functions::info` call still executes and retains exact details while its unchanged model-facing contract reuses the full earlier result |
-| INT-026 | `agent-identity` | direct | a send naming `options.agent` runs as the directory profile (the profile body IS the prompt, nothing built-in underneath) and a spawn with `agent: coder` seeds the child with the prompt resolved through `extends` |
+| INT-026 | `agent-identity` | direct | a send naming `options.agent` runs as the directory profile (the profile body IS the prompt, nothing built-in underneath) and a spawn with `agent: coder` seeds the child with the prompt resolved through `extends`; the parent is woken by the child's report |
 | INT-027 | `agent-preloaded-functions` | direct | a profile's `functions:` (its own plus its parent's through `extends`, root-first, once each) render as a `<preloaded_functions>` block of live contracts in the frozen system prompt, after the identity; an id the engine does not know is named as unavailable instead of failing the session |
 | INT-028 | `agent-preloaded-skills` | direct | a profile's `skills:` (its own plus its parent's through `extends`, root-first, once each) are PRELOADED: each skill's body from the real directory is frozen as a `<skill id>` section of a `<preloaded_skills>` block after the identity; an id the directory cannot serve is named as unavailable, and an undeclared skill gets no block (the profile never narrows the skills index) |
-| INT-029 | `provider-startup-timeout` | direct | keepalives followed by a transient startup timeout fail once with durable diagnostics, no fabricated partial output, and no automatic resume |
+| INT-029 | `provider-startup-timeout` | direct | a transient startup timeout after a function call retries with the same model input and completes with the function executed once |
 | INT-030 | `oversized-function-result` | direct | a function result over the capture-time byte cap (`max_result_bytes`) reaches the model as an elision marker and the turn completes with the stack still connected |
-| INT-031 | `agent-shared-prompt-prefix` | direct | two sessions running as the same directory profile (a send and a spawned peer) send the router byte-identical `system_sections[0]` and `cache_intent.surface_digest`, differ only in the per-session tail, and keep the flat `system_prompt` equal to the sections joined |
+| INT-031 | `agent-shared-prompt-prefix` | direct | two sessions running as the same directory profile (a send and a spawned peer) send the router byte-identical `system_sections[0]` and `cache_intent.surface_digest`, differ only in the per-session tail, and keep the flat `system_prompt` equal to the sections joined; the parent is woken by the peer's report |
 | INT-032 | `repeated-failed-call-breaker` | direct | after a function fails twice with the identical error (same function and arguments), the third identical call is answered locally with `is_error` and `details.error: "repeated_failure"`; the target runs exactly twice and the turn completes |
 | INT-033 | `call-argument-reconciliation` | direct | a call whose arguments carry stringified JSON the schema rejects (`"true"`, `"5"`) is repaired before dispatch: the target receives typed values, the call succeeds first time, and the result notes the repair (MOT-4847) |
 | INT-034 | `call-argument-diagnosis` | direct | a malformed call the harness cannot repair (`"many"` for an integer) runs and fails; the result names the violating field from the schema, and a valid retry that fails the same way gets no diagnosis (MOT-4847) |
 | INT-035 | `compaction-anchor` | direct | a `compaction` record whose `tail_start_entry_id` is not on the path anchors the next turn on the whole path under its summary instead of an empty context; a `null` boundary opens the window after the record; the snapshot reports `compacted` |
-| INT-036 | `binding-prefix-append-only` | direct | across two function calls, a queued steer, and a second turn that moves the working directory, every router request extends the session's previous one: `system_prompt`, `system_sections`, `tools` and every earlier message unchanged, so thinking bound to the prefix survives (MOT-4845) |
+| INT-036 | `binding-prefix-append-only` | direct | across two function calls, a queued steer, and a second turn that moves the working directory, every router request extends the session's previous one: `system_prompt`, `system_sections`, `tools` and every earlier message unchanged, so thinking bound to the prefix survives (MOT-4845); each assistant entry's `origin.req` is the digest of the request the router received |
 | INT-037 | `ask-ends-turn` | direct | a valid `harness::ask` is answered by the turn loop (`details.status: "awaiting_answer"`, the card's questions) and the turn completes without a second model call; the answer arrives later as the user's next message |
-| INT-038 | `ask-bypasses-approval-hook` | direct | a `pre_trigger` hook that holds every call (`*`) is bound after turn 1; turn 2's `harness::ask` never reaches it (zero hook invocations), nothing parks, the result is `awaiting_answer`, and the turn completes without another model call |
+| INT-038 | `ask-bypasses-approval-hook` | direct | a `harness::hook::on-pre-call` observer that holds every call (`*`) is added after turn 1; turn 2's `harness::ask` never reaches it (zero hook invocations), nothing parks, the result is `awaiting_answer`, and the turn completes without another model call |
 | INT-039 | `stop-held-call` | direct | `harness::stop` cancels a turn while its function call is still held, without waiting for the call to return; the call closes as a `cancelled` error |
+| INT-040 | `call-argument-contract` | direct | through `agent_call`, a malformed call whose contract the model never fetched gets the compacted request schema in its diagnosis (no `engine::functions::info` step needed); after the model fetches the contract, the next diagnosis only points at it |
+| INT-041 | `stop-parked-quiet-deadline` | direct | a person's Stop (`quiet_deadlines`) on a parked session: its wake's deadline starts no turn and the exchange ends `terminal: true` |
+| INT-042 | `stop-parked-next-wake` | direct | an agent's stop on a parked session leaves it to end on its next wake, the deadline notice included |
+| INT-043 | `harness-crash-recovery` | direct | SIGKILL the harness while a controlled function is in flight and start a new harness process; the queue delivers the interrupted step again, the call closes as `interrupted`, and the turn completes inside the orphan redrive window |
+| INT-044 | `provider-recovery-exhausted` | direct | A stream breaks after partial output, then every reconnect fails before any output. The turn keeps the partial result and reports exhaustion after three retries. |
+| INT-045 | `set-description-ends-turn` | direct | a step whose only call is `harness::set-description`, beside reply text, is answered by the turn loop for the turn's own session (one `session::patch-meta`), `session::on-meta-updated` carries the description; with `work_remains: false` the turn ends on the reply with one model call |
+| INT-046 | `side-chat-same-prefix` | direct | after the conversation's turn, the probe opens a side chat at its reply (`harness::side-chat::open`) and sends in it; the side chat's first router request carries the conversation's system prompt (its frozen runtime context included), system sections and tools, its history starts with the conversation's, and nothing reaches the conversation |
+| INT-047 | `ask-open-answer` | direct | an ask remains listed and observable while steering continues the turn; a later operator answer arrives once, agent answers remain denied, and status/completion expose `open_asks` |
+| INT-048 | `account-usage-limit-retry` | direct | a stand-in `tmux::accounts::list` offers two Claude Code accounts and a setup call creates a project over the send's folder pinned to the second; the conversation joins it, its turn carries `provider_options.claude-code.account` of the pinned account, and the router answers `rate_limited` with `error_details.usage_limit`. The turn fails once with `llm.usage_limit` naming the account and no resume; after `session::patch-meta` names the other account, `harness::retry` runs the turn on it with no second user message, and the verbose status shows `account {id, source: "session"}` |
+| INT-049 | `autocompact-turn-end` | direct | a setup call turns autocompact on at its 20k floor (`harness::chat-settings::set`); after three turns, the last billing 24,000 input tokens, the turn compacts before it completes: context-manager summarises the first exchange through the router (a scripted summariser generation with no request id) and keeps the last two turns, and the transcript holds the start notice "Auto-compacting at 20k…", one `compaction` record with `trigger: "auto"`, `threshold_tokens`, the global `rule` and `context_before`/`context_after` after it; the status snapshot keeps `autocompact {setting_tokens, effective_tokens, rule}` |
+| INT-050 | `agent-functions-policy` | direct | a send running as a profile whose `functions_policy` allows only `state::get` is clamped to it although the send itself allows everything (`allow: ["*"]`, what a workflow node sends): `state::set` comes back denied by policy and `state::get` still runs |
+| INT-051 | `cross-session-isolation` | direct | the session observes a plain controlled function with a standing binding; a setup call stores a stranger session's turn record, and after the arm turn the probe calls the function through `harness::function::call` for the stranger, then for the session: only the session's own call wakes it, once (one notification, one `observer_fired` record) |
+| INT-052 | `child-report-wakes-parent` | direct | a parent that spawns a reply-only child parks on its report; the child's end wakes it once with `[notification] child Reader finished: …` and its final reply, through one engine activation of the report observer on `harness::child-report` stamped for the parent and one retiring `observer_fired` record |
+| INT-053 | `child-failure-wakes-barrier-parent` | direct | a parent that armed its own wake before spawning gets a failures-only report: the child's failure wakes it with `[notification] child ended: … status=failed`, it stays parked on its own wake, and that wake ends the run |
+| INT-054 | `stop-parent-waiting-on-child` | direct | a person's Stop (`quiet_deadlines`) on a parent parked on its child's report cancels the child, which never reports, and closes the parent at once: `cancelled`, no notification, no new turn |
+| INT-055 | `wake-after-spawn-silences-report` | direct | a parent that spawns first and then arms its own once wake in the same turn switches the child's report to failures-only: the child succeeds and writes the key, and the parent's own wake is its one notification, never `[notification] child … finished` |
 | UI-001 | `console-streamed-text` | playground | a message sent by the Console streams to durable completion |
 | UI-002 | `multi-turn-traces` | playground | a native function turn and a Console turn expose distinct traces and function-call events |
 | UI-003 | `console-anthropic-messages-error` | playground | an Anthropic Messages permanent provider failure is shown and the chat recovers |
 | UI-004 | `console-openai-chat-error` | playground | an OpenAI Chat Completions permanent provider failure is shown and the chat recovers |
 | UI-005 | `console-openai-responses-error` | playground | an OpenAI Responses permanent provider failure is shown and the chat recovers |
+| UI-006 | `console-set-description` | playground | a Console turn whose reply comes with `harness::set-description`: the description reaches the header and the sidebar, the transcript shows no call, and the turn ends on the reply with one model call (`work_remains: false`) |
+| UI-007 | `console-side-chat` | playground | after the conversation's turn, the Console opens a side chat at its reply (`harness::side-chat::open`) and sends in it with no model or effort; the run waits for that second generation (`await_generations`). Its request carries the conversation's system prompt, system sections and tools, its history starts with the conversation's, nothing reaches the conversation, and the run makes exactly two model calls |
+| UI-008 | `console-account-usage-limit` | playground | Playwright stands in for tmux (`tmux::accounts::list` and the rest, registered with iii-browser-sdk; the fixture has no stand-in of its own) with `personal` global, and a setup call creates the project `acme-web` over the send's folder, following the global. The turn runs on `personal` and the router answers its five-hour usage limit; the Console's limit card ("Continue in Work") writes `claude_account: default` and calls `harness::retry`, and the turn runs again on `default` with no second user message. `verify` is INT-048's |
 | UI-SEC-001 | `adversarial-content-rendering` | playground | hostile-looking user, model, function-argument, and function-result content remains inert across persistence, rendering, and reload |
 
 Each fixture is defined end to end in its own `src/scenarios/*.rs` file with a
@@ -60,6 +79,13 @@ response behavior, controlled function, function history, and verification
 visible at the call site. Builders compile directly to the runtime types; there
 is no YAML, macro layer, inferred history, or generic authored-scenario
 compiler.
+
+Two builders reach outside the stack's workers. A stand-in function
+(`stand_in_function`) is registered by the probe before the harness starts
+and answers every call with a fixed value, standing in for a worker the stack
+does not run (INT-048's `tmux::accounts::list`). A setup call (`setup_call`)
+runs once the harness is ready and before the send, and its response must
+contain the expected subset (INT-048's `harness::projects::create`).
 
 ## Run the direct scenarios
 
@@ -89,7 +115,7 @@ Exit codes are:
 make -C harness integration-playground III_BIN=<path-to-pinned-iii>
 ```
 
-The command builds and starts the production Console together with the
+The command builds and starts the production ADE worker together with the
 isolated integration stack. It creates the scenario session and prints its
 Console URL. For the default UI-001 scenario:
 
@@ -109,7 +135,7 @@ The underlying command accepts one scenario only:
 harness-integration playground \
   --engine-bin <iii> \
   --harness-bin <harness> \
-  --console-bin <console> \
+  --console-bin <ade> \
   --worker-bin queue=<queue> \
   --worker-bin session-manager=<session-manager> \
   --worker-bin context-manager=<context-manager> \
@@ -126,6 +152,16 @@ scenario, model, message, controlled function ids, compiled direct send, and
 result path. There is no separate start signal: Playwright either invokes the
 compiled send through the SDK or submits through the Console UI.
 
+UI-007 (`console-side-chat`) needs two stimuli. After the manifest's `send`
+completes (reply `Five attempts cover the provider's usual outage window.`),
+the Console opens a side chat of the manifest's session at that reply
+(`harness::side-chat::open`: "Side chat" on the reply, or "+ New" in the
+Sidechats section) and sends `Why five attempts and not eight?` in it
+through `harness::send` with no `model`, `provider` or effort option. The
+scripted provider answers `Eight would outlast the delivery receipt's
+expiry.` The run holds until that second generation was served, then takes
+the shutdown and grades it.
+
 ## Validate fixtures
 
 ```bash
@@ -136,7 +172,7 @@ cargo clippy --manifest-path harness/Cargo.toml \
 ```
 
 `validate --scenario all` checks every fixture. `run --scenario all` executes
-all direct scenarios; UI-001 through UI-005 and UI-SEC-001 must use
+all direct scenarios; UI-001 through UI-008 and UI-SEC-001 must use
 `playground`. INT-003 produces
 two terminal turns from one send: generation 1
 steers a message into the running session (it parks durably) and then fails,
@@ -154,8 +190,8 @@ The fixture tests pin:
 
 - the streamed frame sequence and terminal response agreement;
 - function-call and function-result history for INT-002;
-- fault timing, held-response wiring, and restart deadlines for INT-010;
-- the Console-specific system-prompt and `agent_trigger` tool matchers;
+- fault timing, held-response wiring, and restart deadlines for INT-010 and INT-043;
+- the Console-specific system-prompt and `agent_call` tool matchers;
 - serialization round trips and the authoritative `harness::send` schema.
 
 ## Runtime and evidence
@@ -165,7 +201,7 @@ grade → teardown → report. Playground replaces send with an externally
 initiated Console or SDK turn and waits for shutdown after completion.
 
 - Harness readiness, completion, and trace stabilization are awakened by iii
-  triggers. A bounded boot-only discovery barrier verifies the authoritative
+  observers. A bounded boot-only discovery barrier verifies the authoritative
   function surface because the engine does not replay its current
   registry to late subscribers.
 - All RPCs and event waits use bounded monotonic deadlines.

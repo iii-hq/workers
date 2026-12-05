@@ -49,8 +49,8 @@ pub struct ChromiumStatusOutput {
     /// cache copy on a Linux that blocks the user-namespace sandbox).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandboxed: Option<bool>,
-    /// The configured interactive engine (`chromium` or `lightpanda`).
-    /// Scrapling's browser tiers use Chromium either way.
+    /// The configured interactive engine (`chromium`, `lightpanda`, or
+    /// `obscura`). Scrapling's browser tiers use Chromium either way.
     pub engine: String,
     /// The places looked, in order.
     pub searched: Vec<String>,
@@ -81,8 +81,8 @@ pub enum InstallStatus {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ChromiumInstallOutput {
-    /// The install job; its progress arrives on the
-    /// `browser::chromium-install-progress` trigger and in
+    /// The install job; its progress arrives as calls of
+    /// `browser::on-chromium-install-progress` and in
     /// `browser::chromium::status` (`job`). Absent for `already-installed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,

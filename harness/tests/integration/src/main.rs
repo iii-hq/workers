@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
-use harness_integration::fixtures::{scenario_fixtures, ScenarioFixture};
+use harness_integration::fixtures::{ScenarioFixture, scenario_fixtures};
 use harness_integration::scenario::{playground_scenario, run_scenario};
 use harness_integration::scenarios::ScenarioDriver;
 use harness_integration::stack::StackBins;
@@ -25,7 +25,7 @@ enum Command {
     Run(RunArgs),
     /// Validate registered fixtures without booting a stack.
     Validate(SelectionArgs),
-    /// Boot one stack and Console for manual or Playwright stimulus.
+    /// Boot one stack and ADE for manual or Playwright stimulus.
     Playground(PlaygroundArgs),
 }
 
@@ -69,11 +69,11 @@ struct PlaygroundArgs {
     #[command(flatten)]
     bins: StackBinArgs,
 
-    /// Production Console binary to run against the isolated stack.
+    /// Production ADE binary to run against the isolated stack.
     #[arg(long)]
     console_bin: PathBuf,
 
-    /// Optional file atomically published after the Console is ready.
+    /// Optional file atomically published after ADE is ready.
     #[arg(long)]
     ready_file: Option<PathBuf>,
 

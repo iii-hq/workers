@@ -2,7 +2,7 @@
 //! authoritative store; no committed config.yaml). Defaults live in
 //! `WorkerConfig::default()` and every field hot-reloads: tuning knobs are
 //! read from the live snapshot per call, and the structural half
-//! (`boot_signature`) re-binds the prune cron trigger.
+//! (`boot_signature`) observes `cron::on-tick` for the new prune schedule.
 
 use anyhow::Result;
 use globset::{Glob, GlobSet, GlobSetBuilder};
@@ -274,7 +274,7 @@ impl Default for WorkerConfig {
 }
 
 /// Comparison key for the structural half of the config. A changed
-/// signature re-binds the prune cron trigger; everything else is a
+/// signature replaces the prune observer of `cron::on-tick`; everything else is a
 /// tuning-only snapshot swap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BootSignature {
@@ -324,7 +324,7 @@ impl WorkerConfig {
     /// `${VAR:default}` against the process env, then parse YAML.
     pub fn from_yaml(contents: &str) -> Result<Self> {
         let expanded = expand_env(contents);
-        let cfg: WorkerConfig = serde_yaml::from_str(&expanded)?;
+        let cfg: WorkerConfig = serde_yaml_ng::from_str(&expanded)?;
         Ok(cfg)
     }
 
@@ -370,7 +370,7 @@ mod tests {
 
     #[test]
     fn defaults_from_empty_yaml() {
-        let cfg: WorkerConfig = serde_yaml::from_str("{}").unwrap();
+        let cfg: WorkerConfig = serde_yaml_ng::from_str("{}").unwrap();
         assert_eq!(cfg, WorkerConfig::default());
         assert_eq!(cfg.land_queue, "worktree-land");
         assert_eq!(cfg.prune_expire_hours, 72);
@@ -475,13 +475,33 @@ mod tests {
 
     #[test]
     fn env_expansion_supports_defaults() {
-        std::env::set_var("WT_TEST_ROOT", "/data/w");
+        const CHILD: &str = "III_EDITION_2024_ENV_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let module = module_path!().split_once("::").unwrap().1;
+            let test_name = format!("{module}::env_expansion_supports_defaults");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &test_name, "--nocapture"])
+                .env(CHILD, "1")
+                .env("WT_TEST_ROOT", "/data/w")
+                .output()
+                .expect("start isolated test process");
+            assert!(
+                output.status.success(),
+                "isolated environment test failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "isolated test was not executed: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
         assert_eq!(expand_env("root: ${WT_TEST_ROOT}"), "root: /data/w");
         assert_eq!(
             expand_env("root: ${WT_TEST_MISSING:/fallback}"),
             "root: /fallback"
         );
-        std::env::remove_var("WT_TEST_ROOT");
     }
 
     #[test]

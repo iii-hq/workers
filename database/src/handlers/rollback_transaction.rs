@@ -89,7 +89,7 @@ pub async fn handle(state: &AppState, req: RollbackTxReq) -> Result<RollbackTxRe
 mod tests {
     use super::*;
     use crate::handlers::begin_transaction::tests::state;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -97,9 +97,9 @@ mod tests {
         serde_json::from_value(v).unwrap()
     }
 
-    fn state_with_bus() -> (AppState, Arc<crate::triggers::RowChangeBus>) {
+    fn state_with_bus() -> (AppState, Arc<crate::row_changes::RowChangeBus>) {
         let mut st = state();
-        let bus = Arc::new(crate::triggers::RowChangeBus::new(
+        let bus = Arc::new(crate::row_changes::RowChangeBus::new(
             Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9")),
             100,
         ));
@@ -239,6 +239,7 @@ mod tests {
             transactions: crate::transaction::TxRegistry::new(),
             log: iii_helpers::observability::Logger::new(),
             row_changes: None,
+            runtime: Default::default(),
         };
 
         crate::handlers::execute::handle(

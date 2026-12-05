@@ -1,9 +1,5 @@
-import type { IIIClient } from 'iii-sdk';
-import { ChannelReader } from 'iii-sdk/channel';
-import { createChannel } from 'iii-sdk/helpers';
+import { InputStream, type IIIClient } from 'iii-sdk';
 import { expect, expectEqual, type CaseContext, type TestCase } from './cases.ts';
-
-const URL = process.env.III_URL ?? 'ws://127.0.0.1:49134';
 
 interface CapturedCall {
   function_id: string;
@@ -15,11 +11,8 @@ let nextResponse: any = null;
 let nextErrorMessage: string | null = null;
 let sandboxWriteDrainedBytes: Buffer | null = null;
 let sandboxReadBytesToServe: Buffer | null = null;
-let mockSdk: IIIClient | null = null;
-let mockRefs: Array<{ unregister(): void }> = [];
 
 export function resetMocks(): void {
-  refreshSandboxMocks();
   captured.length = 0;
   nextResponse = null;
   nextErrorMessage = null;
@@ -49,25 +42,19 @@ export function getCapturedCalls(): readonly CapturedCall[] {
 
 export const SANDBOX_ID = '11111111-2222-3333-4444-555555555555';
 
-export function setupSandboxMocks(iii: IIIClient): void {
-  mockSdk = iii;
-  refreshSandboxMocks();
-}
-
-function refreshSandboxMocks(): void {
-  const sdk = mockSdk;
-  if (sdk === null) return;
-  // The real iii-sandbox worker can register the same fs ids after the harness
-  // starts; re-own them before each mock case so wire-shape tests stay isolated.
-  for (const ref of mockRefs) {
-    ref.unregister();
-  }
-  mockRefs = [];
-
+// The harness is the `sandbox-mock` adapter (config.yaml binds it): ide calls
+// sandbox::fs::* in `default` and the engine's router forwards each call to
+// the sandbox-mock::fs::* id registered here, in the harness's namespace.
+export function setupSandboxMocks(sdk: IIIClient): void {
+  sdk.registerFunction('sandbox-mock::adapter::info', async () => ({
+    adapter: 'sandbox-mock',
+    adapter_version: '0.0.0',
+    contract: { major: 1, minor: 0 },
+  }));
   const simpleOps = ['ls', 'stat', 'mkdir', 'rm', 'chmod', 'mv', 'grep', 'sed'];
   for (const op of simpleOps) {
-    const ref = sdk.registerFunction(`sandbox::fs::${op}`, async (payload: any) => {
-      captured.push({ function_id: `sandbox::fs::${op}`, payload });
+    sdk.registerFunction(`sandbox-mock::fs::${op}`, async (payload: any) => {
+      captured.push({ function_id: `sandbox-mock::fs::${op}`, payload });
       if (nextErrorMessage !== null) {
         const m = nextErrorMessage;
         nextErrorMessage = null;
@@ -77,59 +64,55 @@ function refreshSandboxMocks(): void {
       nextResponse = null;
       return r ?? {};
     });
-    mockRefs.push(ref);
   }
-  mockRefs.push(sdk.registerFunction('sandbox::fs::write', async (payload: any) => {
-    captured.push({ function_id: 'sandbox::fs::write', payload });
+  sdk.registerFunction('sandbox-mock::fs::write', async (payload: any) => {
+    captured.push({ function_id: 'sandbox-mock::fs::write', payload });
     sandboxWriteDrainedBytes = null;
     if (nextErrorMessage !== null) {
       const m = nextErrorMessage;
       nextErrorMessage = null;
       throw new Error(m);
     }
-    const reader: ChannelReader = payload.content;
-    const drained = await reader.readAll();
+    // A ref in handler input arrives as an InputStream.
+    const reader: InputStream = payload.content;
+    const drained = await reader.bytes();
     sandboxWriteDrainedBytes = drained;
     const r = nextResponse;
     nextResponse = null;
     return r ?? { bytes_written: drained.length, path: payload.path };
-  }));
-  mockRefs.push(sdk.registerFunction('sandbox::fs::read', async (payload: any) => {
-    captured.push({ function_id: 'sandbox::fs::read', payload });
+  });
+  sdk.registerFunction('sandbox-mock::fs::read', async (payload: any) => {
+    captured.push({ function_id: 'sandbox-mock::fs::read', payload });
     if (nextErrorMessage !== null) {
       const m = nextErrorMessage;
       nextErrorMessage = null;
       throw new Error(m);
     }
     const bytes = sandboxReadBytesToServe ?? Buffer.from('');
-    const channel = await createChannel(sdk, 64);
-    (async () => {
-      channel.writer.stream.write(bytes, (err: Error | null | undefined) => {
-        if (err) {
-          channel.writer.close();
-          return;
-        }
-        channel.writer.stream.end(() => channel.writer.close());
-      });
+    const pipe = await sdk.pipe({ bufferSize: 64 });
+    void (async () => {
+      try {
+        await pipe.output.write(bytes);
+      } finally {
+        await pipe.output.close();
+      }
     })();
     const r = nextResponse;
     nextResponse = null;
     return (
       r ?? {
-        content: channel.readerRef,
+        content: pipe.input,
         size: bytes.length,
         mode: '0644',
         mtime: 1700000000,
       }
     );
-  }));
-  // NOTE: we deliberately do NOT mock `sandbox::exec` here. The
-  // exec-side e2e cases (cases-exec-sandbox.ts) drive the *real*
-  // iii-sandbox worker so the test exercises the full
-  // shell -> sandbox::exec -> microVM -> response path, not just
-  // shell's wire shape. The fs::* mocks above remain because the
-  // fs-sandbox cases test wire-level forwarding shape only and would
-  // otherwise need a real sandbox per case (slow cold-boot churn).
+  });
+  // NOTE: no sandbox-mock::create / exec / stop. The exec-side cases
+  // (cases-exec-sandbox.ts) need a real VM: here sandbox::create gets S304
+  // and they SKIP, on KVM hosts too (real-VM coverage: template-stack check,
+  // spec 11). The fs mocks test wire-level forwarding shape only, without a
+  // VM per case.
 }
 
 export const FS_SANDBOX_CASES: TestCase[] = [
@@ -149,7 +132,7 @@ export const FS_SANDBOX_CASES: TestCase[] = [
       expectEqual(r.entries.length, 1, 'response.entries len');
       expectEqual(r.entries[0].name, 'a.txt', 'forwarded entry name');
       expectEqual(captured.length, 1, 'mock invocation count');
-      expectEqual(captured[0].function_id, 'sandbox::fs::ls', 'forwarded function id');
+      expectEqual(captured[0].function_id, 'sandbox-mock::fs::ls', 'forwarded function id');
       expectEqual(captured[0].payload.sandbox_id, SANDBOX_ID, 'sandbox_id injected');
       expectEqual(captured[0].payload.path, '/x', 'path forwarded');
     },
@@ -352,24 +335,17 @@ export const FS_SANDBOX_CASES: TestCase[] = [
     name: 'fs_sandbox_write_forwards_content_ref_and_passes_bytes_through',
     async run(ctx: CaseContext) {
       resetMocks();
-      const channel = await createChannel(ctx.iii, 64);
-      const writePromise = new Promise<void>((resolve, reject) => {
-        channel.writer.stream.once('error', reject);
-        channel.writer.stream.write(Buffer.from('hello sandbox'), (err) => {
-          if (err) { reject(err); return; }
-          channel.writer.stream.end(() => resolve());
-        });
-      });
-      const triggerPromise = ctx.call('shell::fs::write', {
+      const pipe = await ctx.iii.pipe({ bufferSize: 64 });
+      const callPromise = ctx.call('shell::fs::write', {
         target: { kind: 'sandbox', sandbox_id: SANDBOX_ID },
         path: '/sb/x',
         mode: '0644',
         parents: false,
-        content: channel.readerRef,
+        content: pipe.input,
       });
-      await writePromise;
-      channel.writer.close();
-      const r = await triggerPromise;
+      await pipe.output.write(Buffer.from('hello sandbox'));
+      await pipe.output.close();
+      const r = await callPromise;
       expectEqual(r.bytes_written, 13, 'bytes_written round-trips');
       expectEqual(r.path, '/sb/x', 'path forwarded');
       expectEqual(captured.length, 1, 'mock invoked exactly once');
@@ -380,8 +356,8 @@ export const FS_SANDBOX_CASES: TestCase[] = [
       const fwdedPayload = captured[0].payload;
       expectEqual(fwdedPayload.path, '/sb/x', 'forwarded payload.path');
       expectEqual(fwdedPayload.mode, '0644', 'forwarded payload.mode');
-      expect(fwdedPayload.content instanceof ChannelReader,
-        'forwarded payload.content resolved to ChannelReader by SDK',
+      expect(fwdedPayload.content instanceof InputStream,
+        'forwarded payload.content resolved to an InputStream by the SDK',
       );
     },
   },
@@ -396,11 +372,10 @@ export const FS_SANDBOX_CASES: TestCase[] = [
       });
       expectEqual(r.size, 15, 'size from engine');
       expectEqual(r.mode, '0644', 'mode from engine');
-      expect(r.content && typeof r.content.channel_id === 'string',
-        `engine response.content shape: ${JSON.stringify(r.content)}`,
+      expect(r.content instanceof InputStream,
+        'engine response.content resolved to an InputStream by the SDK',
       );
-      const reader = new ChannelReader(URL, r.content);
-      const data = await reader.readAll();
+      const data = await (r.content as InputStream).bytes();
       expectEqual(data.toString('utf8'), 'sandbox payload', 'streamed bytes');
       const fwdedPayload = captured[0].payload;
       expectEqual(fwdedPayload.path, '/sb/y', 'forwarded payload.path');

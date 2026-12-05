@@ -12,6 +12,7 @@
  * travels browser → engine → `secrets::set` and is kept nowhere else.
  */
 
+import { functionRegistered } from '@/lib/function-presence'
 import { getIiiClient } from '@/lib/iii-client'
 import { normalizeErrorMessage } from '@/lib/providers'
 
@@ -235,9 +236,12 @@ export interface SecretsStatus {
 
 /** `undefined` when the secrets worker is not running. */
 export async function getSecretsStatus(): Promise<SecretsStatus | undefined> {
+  // Ask the catalog first: a call to an unregistered function is an engine
+  // error each time, even though it is handled here.
+  if (!(await functionRegistered('secrets::status'))) return undefined
   const client = await getIiiClient()
   try {
-    return await client.trigger<SecretsStatus>(
+    return await client.call<SecretsStatus>(
       'secrets::status',
       {},
       { timeoutMs: 10_000 },
@@ -252,9 +256,10 @@ export async function getSecretsStatus(): Promise<SecretsStatus | undefined> {
 export async function detectKeys(
   names: readonly string[],
 ): Promise<KeyDetection[] | null> {
+  if (!(await functionRegistered('secrets::detect'))) return null
   const client = await getIiiClient()
   try {
-    const result = await client.trigger<{ results?: KeyDetection[] }>(
+    const result = await client.call<{ results?: KeyDetection[] }>(
       'secrets::detect',
       { names },
       { timeoutMs: 15_000 },
@@ -275,9 +280,10 @@ export async function getSecret(
   name: string,
   store: KeyStore = 'vault',
 ): Promise<SecretMeta | null | undefined> {
+  if (!(await functionRegistered('secrets::get'))) return undefined
   const client = await getIiiClient()
   try {
-    return await client.trigger<SecretMeta | null>(
+    return await client.call<SecretMeta | null>(
       'secrets::get',
       store === 'env' ? { name, store } : { name },
       { timeoutMs: 10_000 },
@@ -306,13 +312,13 @@ export async function storeKey(
   const merged = mergeConsumers(existing?.consumers, consumers)
   if (input.mode === 'env' || store === 'env') {
     if (input.mode === 'env') {
-      return client.trigger<SecretMeta>(
+      return client.call<SecretMeta>(
         'secrets::access',
         { name, consumers: merged, store },
         { timeoutMs: 10_000 },
       )
     }
-    return client.trigger<SecretMeta>(
+    return client.call<SecretMeta>(
       input.mode === 'import' ? 'secrets::import' : 'secrets::set',
       input.mode === 'import'
         ? { name, source: input.source, consumers: merged, description, store }
@@ -329,13 +335,13 @@ export async function storeKey(
   if (input.mode === 'stored') {
     if (!existing) throw new Error(`${name} is not in the secrets store`)
     if (merged.length === existing.consumers.length) return existing
-    return client.trigger<SecretMeta>(
+    return client.call<SecretMeta>(
       'secrets::access',
       { name, consumers: merged },
       { timeoutMs: 10_000 },
     )
   }
-  return client.trigger<SecretMeta>(
+  return client.call<SecretMeta>(
     input.mode === 'import' ? 'secrets::import' : 'secrets::set',
     input.mode === 'import'
       ? { name, source: input.source, consumers: merged, description }

@@ -1,7 +1,7 @@
 //! Real R2 round-trip. Gated on R2_ACCOUNT_ID + R2_ACCESS_KEY_ID + R2_SECRET_ACCESS_KEY + R2_TEST_BUCKET.
 
 use std::collections::HashMap;
-use storage::backend::{factory, GetReq, PutReq};
+use storage::backend::{GetReq, PutReq, factory};
 use storage::config::{BucketConfig, ProvidersConfig, R2BucketConfig};
 
 #[tokio::test]
@@ -23,10 +23,19 @@ async fn r2_round_trip() {
         secret_access_key: sk,
         endpoint_url: None,
         notifications: None,
+        display: None,
     });
-    let backend = factory::build("e2e", &cfg, &ProvidersConfig::default(), None)
-        .await
-        .expect("backend build");
+    let material = storage::material::Material::literal(&cfg).expect("literal credentials");
+    let backend = factory::build(
+        "e2e",
+        &cfg,
+        &ProvidersConfig::default(),
+        None,
+        &material,
+        factory::Purpose::Live,
+    )
+    .await
+    .expect("backend build");
     let key = format!(
         "e2e/storage/{}.bin",
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)

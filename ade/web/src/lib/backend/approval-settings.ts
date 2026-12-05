@@ -1,7 +1,7 @@
 /**
  * RPC adapters for the per-session approval settings (`approval::*`
  * functions on the standalone approval-gate worker). These are
- * user-initiated RPCs only — agent function triggers cannot reach them
+ * user-initiated RPCs only — agent function calls cannot reach them
  * (the gate hard-denies approval::* function ids).
  */
 
@@ -10,6 +10,8 @@ import { getIiiClient } from '@/lib/iii-client'
 export type PermissionMode = 'manual' | 'auto' | 'full'
 
 export interface AlwaysAllowEntry {
+  /** Namespace the grant covers; absent = the call's implicit namespace. */
+  namespace?: string
   function_id: string
   granted_at: number
   granted_by: 'user_click' | 'seed'
@@ -38,6 +40,9 @@ function coerceEntries(raw: unknown): AlwaysAllowEntry[] {
     )
     .map(
       (entry): AlwaysAllowEntry => ({
+        ...(typeof entry.namespace === 'string' && entry.namespace.length > 0
+          ? { namespace: entry.namespace }
+          : {}),
         function_id: String(entry.function_id ?? ''),
         granted_at: Number(entry.granted_at ?? 0),
         granted_by: entry.granted_by === 'seed' ? 'seed' : 'user_click',
@@ -70,7 +75,7 @@ export async function getApprovalSettings(
   sessionId: string,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.trigger('approval::get-settings', {
+  const raw = await client.call('approval::get-settings', {
     session_id: sessionId,
   })
   return coerceSettings(raw)
@@ -81,7 +86,7 @@ export async function setApprovalMode(
   mode: PermissionMode,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.trigger('approval::set-mode', {
+  const raw = await client.call('approval::set-mode', {
     session_id: sessionId,
     mode,
   })
@@ -93,7 +98,7 @@ export async function addAlwaysAllow(
   functionId: string,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.trigger('approval::add-always-allow', {
+  const raw = await client.call('approval::add-always-allow', {
     session_id: sessionId,
     function_id: functionId,
   })
@@ -105,7 +110,7 @@ export async function removeAlwaysAllow(
   functionId: string,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.trigger('approval::remove-always-allow', {
+  const raw = await client.call('approval::remove-always-allow', {
     session_id: sessionId,
     function_id: functionId,
   })
@@ -115,11 +120,13 @@ export async function removeAlwaysAllow(
 export async function approveAlways(
   sessionId: string,
   functionId: string,
+  namespace?: string,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.trigger('approval::approve-always', {
+  const raw = await client.call('approval::approve-always', {
     session_id: sessionId,
     function_id: functionId,
+    ...(namespace !== undefined ? { namespace } : {}),
   })
   return coerceSettings(raw)
 }
@@ -127,7 +134,7 @@ export async function approveAlways(
 export async function clearApprovalSettings(sessionId: string): Promise<void> {
   const client = await getIiiClient()
   await client
-    .trigger('approval::clear-settings', { session_id: sessionId })
+    .call('approval::clear-settings', { session_id: sessionId })
     .catch(() => {
       /* best-effort cleanup on conversation deletion */
     })

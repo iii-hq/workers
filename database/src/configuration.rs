@@ -5,9 +5,8 @@ use crate::config::WorkerConfig;
 use crate::handlers::AppState;
 use crate::pool::{self, Pool};
 use iii_sdk::errors::Error;
-use iii_sdk::protocol::{RegisterTriggerInput, TriggerRequest};
-use iii_sdk::{IIIClient, RegisterFunction};
-use serde_json::{json, Value};
+use iii_sdk::{CallRequest, Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -57,7 +56,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
 /// Initialize atomically when supported, otherwise use the warned legacy path.
 async fn ensure_configuration(iii: &IIIClient, payload: serde_json::Value) -> Result<(), String> {
     initialization::ensure_with(payload, |function, payload| {
-        trigger_configuration_with_retry(iii, function, payload)
+        call_configuration_with_retry(iii, function, payload)
     })
     .await
 }
@@ -72,7 +71,7 @@ pub async fn fetch_config(iii: &IIIClient) -> Result<WorkerConfig, String> {
         tracing::info!("no configuration value found; using built-in default configuration");
         return Ok(WorkerConfig::default());
     }
-    WorkerConfig::from_json(&value)
+    WorkerConfig::from_json_isolating(&value)
 }
 
 async fn get_config_value(iii: &IIIClient) -> Result<Value, String> {
@@ -86,7 +85,7 @@ async fn get_config_value(iii: &IIIClient) -> Result<Value, String> {
 
 /// Returns `Ok(None)` when the entry does not exist (`NOT_FOUND`).
 async fn try_get_config_value(iii: &IIIClient) -> Result<Option<Value>, String> {
-    match trigger_configuration_with_retry(iii, "configuration::get", json!({ "id": config_id() }))
+    match call_configuration_with_retry(iii, "configuration::get", json!({ "id": config_id() }))
         .await
     {
         Ok(resp) => Ok(resp.get("value").cloned()),
@@ -95,7 +94,45 @@ async fn try_get_config_value(iii: &IIIClient) -> Result<Option<Value>, String> 
     }
 }
 
-/// Build connection pools for every configured database.
+/// The stored value as written (`raw: true`): `${VAR}` templates and
+/// `secret://` references unexpanded. `Value::Null` when nothing is stored.
+pub async fn get_raw_value(iii: &IIIClient) -> Result<Value, String> {
+    match call_configuration_with_retry(
+        iii,
+        "configuration::get",
+        json!({ "id": config_id(), "raw": true }),
+    )
+    .await
+    {
+        Ok(resp) => Ok(resp.get("value").cloned().unwrap_or(Value::Null)),
+        Err(e) if is_not_found(&e) => Ok(Value::Null),
+        Err(e) => Err(e),
+    }
+}
+
+/// Replace the stored value (validated against the registered schema by the
+/// configuration worker, which then notifies every consumer).
+pub async fn set_value(iii: &IIIClient, value: Value) -> Result<(), String> {
+    // One attempt: a rejected value (schema) must surface at once, and the
+    // caller reports a transport failure as such.
+    iii.call(
+        CallRequest {
+            function_id: "configuration::set".to_string(),
+            payload: json!({ "id": config_id(), "value": value }),
+            action: None,
+            timeout_ms: Some(CONFIG_TIMEOUT_MS),
+        }
+        .namespace("default"),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// Build connection pools for every configured database from literal values
+/// (references fail), all-or-nothing. Tests and tools; the worker goes
+/// through [`apply_config`], which resolves references and isolates a
+/// failing connection from the rest.
 pub async fn build_pools(cfg: &WorkerConfig) -> Result<HashMap<String, Pool>, String> {
     let mut pools = HashMap::new();
     for (name, db) in &cfg.databases {
@@ -108,25 +145,254 @@ pub async fn build_pools(cfg: &WorkerConfig) -> Result<HashMap<String, Pool>, St
     Ok(pools)
 }
 
+/// Make `cfg` live: resolve its references, (re)build the pools whose entry
+/// or resolved secrets changed, keep the others as they are, and swap the
+/// snapshot. A connection that cannot be built (unresolvable reference, SSH
+/// failure, unreadable certificate) gets no pool and an error that
+/// `listDatabases` reports and its calls return; every other connection
+/// keeps working. Never fails as a whole: `cfg` was validated when parsed.
 pub async fn apply_config(
     state: &AppState,
     cfg: WorkerConfig,
-    listeners: Option<&crate::triggers::NativeListeners>,
+    listeners: Option<&crate::row_changes::NativeListeners>,
 ) -> Result<(), String> {
-    let new_pools = build_pools(&cfg).await?;
-    // A failed pool build leaves everything untouched, listeners included.
-    if let Some(listeners) = listeners {
-        listeners.sync(&cfg);
+    use crate::connector::{self, Connector, Material, Stage};
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    let runtime = state.runtime.clone();
+    let _reload = runtime.reload.lock().await;
+
+    let references: BTreeSet<String> = cfg
+        .databases
+        .values()
+        .flat_map(connector::references)
+        .collect();
+    runtime.secrets.ensure(references.iter().cloned()).await;
+    runtime.secrets.retain(&references);
+
+    let current_pools = state.pools.read().await.clone();
+    let previous_errors = runtime.errors();
+    let builds = cfg.databases.iter().map(|(name, db)| {
+        let runtime = runtime.clone();
+        let current = current_pools
+            .get(name)
+            .cloned()
+            .zip(runtime.connector(name));
+        async move {
+            let material = Material::resolve(db, |key| runtime.secrets.lookup(key))?;
+            let fingerprint = connector::fingerprint(db, &material);
+            if let Some((pool, built_from)) = current
+                && built_from.fingerprint == fingerprint
+            {
+                return Ok((pool, built_from));
+            }
+            let connector = Connector::build(name, db, &material)?;
+            connector.check_tunnel().await?;
+            let connector = Arc::new(connector);
+            let pool = pool::from_connector(name, connector.clone(), &db.pool).map_err(|e| {
+                let message = match e {
+                    crate::error::DbError::ConfigError { message } => message,
+                    other => other.to_string(),
+                };
+                connector::ConnectError::new(Stage::Config, message)
+            })?;
+            tracing::info!(db = %name, driver = ?pool.driver(), "pool ready");
+            Ok::<_, connector::ConnectError>((pool, connector))
+        }
+    });
+    let names: Vec<String> = cfg.databases.keys().cloned().collect();
+    let results = futures_util::future::join_all(builds).await;
+
+    let mut new_pools = HashMap::new();
+    let mut connectors = HashMap::new();
+    let mut errors = HashMap::new();
+    for (name, why) in &cfg.invalid {
+        if previous_errors.get(name).map(|p| &p.message) != Some(why) {
+            tracing::warn!(db = %name, error = %why, "connection entry invalid; skipped");
+        }
+        errors.insert(
+            name.clone(),
+            connector::ConnectError::new(Stage::Config, why.clone()),
+        );
+    }
+    for (name, result) in names.into_iter().zip(results) {
+        match result {
+            Ok((pool, connector)) => {
+                new_pools.insert(name.clone(), pool);
+                connectors.insert(name, connector);
+            }
+            Err(e) => {
+                // Only a new or changed failure is worth a log line: the
+                // maintenance tick retries failed connections.
+                if previous_errors.get(&name).map(|p| &p.message) != Some(&e.message) {
+                    tracing::warn!(db = %name, stage = ?e.stage, error = %e.message, "connection unavailable");
+                }
+                errors.insert(name, e);
+            }
+        }
+    }
+
+    let registered = runtime.listeners();
+    if let Some(listeners) = listeners.or(registered.as_deref()) {
+        listeners.sync_with(&cfg, &connectors);
     }
     // Swap pools and the config snapshot inside one critical section (pools
     // lock first, then config) so a concurrent reader never observes new
-    // pools paired with the old config or vice-versa. A failed build above
-    // leaves both untouched.
+    // pools paired with the old config or vice-versa.
     let mut pools_guard = state.pools.write().await;
     let mut config_guard = state.config.write().await;
     *pools_guard = new_pools;
     *config_guard = cfg;
+    runtime.replace(errors, connectors);
+    drop(config_guard);
+    drop(pools_guard);
+    // Each observer is served as the new config says: capture installed
+    // where its database became native or moved, or a late rejection (its
+    // `ready()` side moves to `error`) when the config cannot serve it.
+    if let Some(bus) = &state.row_changes {
+        bus.capture().revalidate().await;
+    }
     Ok(())
+}
+
+/// How often the maintenance tick looks for failed connections to retry and
+/// secret values past their TTL.
+pub const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Retry failed connections (a secrets worker that came up late, a bastion
+/// back online) and re-read secrets past their TTL; a value that changed
+/// rebuilds only its connection's pool.
+pub fn spawn_maintenance(
+    state: AppState,
+    listeners: Option<std::sync::Arc<crate::row_changes::NativeListeners>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(MAINTENANCE_INTERVAL);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            if !(state.runtime.has_errors() || state.runtime.secrets.any_stale()) {
+                continue;
+            }
+            let cfg = state.config.read().await.clone();
+            let _ = apply_config(&state, cfg, listeners.as_deref()).await;
+        }
+    })
+}
+
+const SECRET_FN_ID: &str = "database::on-secret-change";
+
+/// A `secrets::on-changed` event for `reference` (canonical). Whatever uses
+/// it, its cached value is dropped; when a stored connection uses it, it is
+/// re-read now and the connections whose resolved values changed are rebuilt
+/// (deleted → those connections report the error; re-created → they come
+/// back).
+pub async fn on_secret_changed(
+    state: &AppState,
+    reference: &str,
+    listeners: Option<&crate::row_changes::NativeListeners>,
+) {
+    let cfg = state.config.read().await.clone();
+    let referenced = cfg.databases.values().any(|db| {
+        crate::connector::references(db)
+            .iter()
+            .any(|r| r == reference)
+    });
+    if !referenced {
+        state.runtime.secrets.forget(reference);
+        return;
+    }
+    state
+        .runtime
+        .secrets
+        .refresh([reference.to_string()], crate::secrets::Refetch::Invalidate)
+        .await;
+    let _ = apply_config(state, cfg, listeners).await;
+}
+
+/// Register the internal `database::on-secret-change` handler and observe
+/// `secrets::on-changed` with it, the event captured as the envelope's
+/// output. A rotated,
+/// deleted or re-shared secret that a connection references is re-read, and
+/// only the connections whose resolved values changed are rebuilt. The event
+/// is advisory (it never carries a value) and anything unrelated is ignored,
+/// so a direct call can at most cause a re-read.
+///
+/// `secrets::on-changed` belongs to the optional secrets worker: while it is
+/// absent the observer stays pending, and the engine activates it once the
+/// function registers. The TTLs bound staleness meanwhile.
+pub fn observe_secret_changes(
+    iii: &IIIClient,
+    state: AppState,
+    listeners: Option<std::sync::Arc<crate::row_changes::NativeListeners>>,
+) -> ObserverHandle {
+    let st = state.clone();
+    iii.register_function(
+        SECRET_FN_ID,
+        RegisterFunction::new_async(move |event: ObservedSecretChange| {
+            let st = st.clone();
+            let listeners = listeners.clone();
+            async move {
+                let Some(reference) = secret_change_reference(event) else {
+                    return Ok::<OnConfigChangeResponse, Error>(OnConfigChangeResponse {
+                        ok: false,
+                    });
+                };
+                on_secret_changed(&st, &reference, listeners.as_deref()).await;
+                Ok(OnConfigChangeResponse { ok: true })
+            }
+        })
+        .description(
+            "Internal: re-read a rotated or revoked secret:// / env:// value and rebuild the \
+             connections that reference it.",
+        )
+        .metadata(json!({ "internal": true, "trace_hidden": true })),
+    );
+    iii.observe(secret_change_source(), SECRET_FN_ID)
+}
+
+/// What the secret watcher receives: the activation envelope, the advisory
+/// `secrets::on-changed` event as its `output`.
+pub type ObservedSecretChange = iii_sdk::Observed<Value, OnSecretChangeEvent>;
+
+/// The reference an observed secret change names, if any. An activation
+/// without an output names nothing.
+pub fn secret_change_reference(observed: ObservedSecretChange) -> Option<String> {
+    let event = observed.output?;
+    crate::secrets::event_reference(&json!({ "name": event.name, "ref": event.reference }))
+}
+
+/// `secrets::on-changed`, the event as the envelope's output.
+pub fn secret_change_source() -> Source {
+    Source::function(crate::secrets::ON_CHANGED_FN).capture([Capture::Output])
+}
+
+/// `configuration::on-updated` for this worker's entry. The handler ignores
+/// the payload and re-fetches the authoritative value, so the capture only
+/// has to be one the engine accepts (caller-only is refused): the output.
+pub fn config_change_source() -> Source {
+    Source::function("configuration::on-updated")
+        .namespace("default")
+        .filters(json!({
+            "input.id": { "$eq": config_id() },
+            "input.event_type": { "$eq": "configuration:updated" },
+        }))
+        .capture([Capture::Output])
+}
+
+/// The advisory `secrets::on-changed` event (never carries a value).
+#[derive(Debug, Default, serde::Deserialize, schemars::JsonSchema)]
+pub struct OnSecretChangeEvent {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default, rename = "ref")]
+    pub reference: Option<String>,
+    /// `created` | `rotated` | `deleted` | `access_changed` (advisory).
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub action: Option<String>,
 }
 
 /// Event delivered to the internal `database::on-config-change` handler. A struct
@@ -147,12 +413,13 @@ pub struct OnConfigChangeResponse {
     pub ok: bool,
 }
 
-/// Register the internal config-change handler and bind a `configuration` trigger.
-pub fn register_config_trigger(
+/// Register the internal config-change handler and observe the engine's
+/// `configuration::on-updated` with it, for this worker's entry.
+pub fn observe_config_changes(
     iii: &IIIClient,
     state: AppState,
-    listeners: Option<std::sync::Arc<crate::triggers::NativeListeners>>,
-) -> Result<(), Error> {
+    listeners: Option<std::sync::Arc<crate::row_changes::NativeListeners>>,
+) -> ObserverHandle {
     let st = state.clone();
     let engine = iii.clone();
     iii.register_function(
@@ -171,21 +438,12 @@ pub fn register_config_trigger(
         )
         .metadata(json!({ "internal": true })),
     );
-
-    iii.register_trigger(RegisterTriggerInput::new(
-        "configuration".to_string(),
-        CONFIG_FN_ID.to_string(),
-        json!({
-            "configuration_id": config_id(),
-            "event_types": ["configuration:updated"],
-        }),
-    ))?;
-    Ok(())
+    iii.observe(config_change_source(), CONFIG_FN_ID)
 }
 
 /// Reload pools from the AUTHORITATIVE configuration.
 ///
-/// The caller-supplied trigger payload is intentionally ignored:
+/// The caller-supplied payload is intentionally ignored:
 /// `database::on-config-change` is a discoverable bus function, so trusting
 /// `payload.new_value` would let any caller replace the live connection pools
 /// (e.g. point them at an attacker-controlled database) without updating
@@ -193,7 +451,7 @@ pub fn register_config_trigger(
 async fn on_config_change(
     iii: &IIIClient,
     state: &AppState,
-    listeners: Option<&crate::triggers::NativeListeners>,
+    listeners: Option<&crate::row_changes::NativeListeners>,
 ) {
     let cfg = match fetch_config(iii).await {
         Ok(cfg) => cfg,
@@ -237,7 +495,7 @@ fn is_not_found(error: &str) -> bool {
         || raw.starts_with("remote error (NOT_FOUND): ")
 }
 
-async fn trigger_configuration_with_retry(
+async fn call_configuration_with_retry(
     iii: &IIIClient,
     function_id: &str,
     payload: Value,
@@ -245,8 +503,8 @@ async fn trigger_configuration_with_retry(
     let mut last_err = String::new();
     for attempt in 1..=CONFIG_RETRIES {
         match iii
-            .trigger(
-                TriggerRequest {
+            .call(
+                CallRequest {
                     function_id: function_id.to_string(),
                     payload: payload.clone(),
                     action: None,
@@ -293,5 +551,108 @@ mod tests {
     #[test]
     fn is_not_found_matches_only_the_envelope_code() {
         assert_missing_entry_contract(super::is_not_found);
+    }
+
+    fn observed(function_id: &str, output: Option<serde_json::Value>) -> serde_json::Value {
+        let mut envelope = serde_json::json!({
+            "observer_id": "obs-1",
+            "activation_id": "act-1",
+            "function_id": function_id,
+            "invocation_id": "inv-1",
+            "status": "success",
+            "started_at_ms": 1,
+            "duration_ms": 0.5,
+        });
+        if let Some(output) = output {
+            envelope["output"] = output;
+        }
+        envelope
+    }
+
+    /// The secret watcher's target reads the advisory event from the
+    /// envelope's `output`; without one there is nothing to re-read.
+    #[test]
+    fn the_secret_watcher_reads_the_event_from_the_observed_envelope() {
+        let expected =
+            crate::secrets::event_reference(&serde_json::json!({ "ref": "secret://db-pass" }));
+        assert!(expected.is_some(), "fixture ref must parse");
+        let event: super::ObservedSecretChange = serde_json::from_value(observed(
+            crate::secrets::ON_CHANGED_FN,
+            Some(serde_json::json!({ "name": "db-pass", "ref": "secret://db-pass", "action": "rotated" })),
+        ))
+        .unwrap();
+        assert_eq!(super::secret_change_reference(event), expected);
+        let event: super::ObservedSecretChange =
+            serde_json::from_value(observed(crate::secrets::ON_CHANGED_FN, None)).unwrap();
+        assert_eq!(super::secret_change_reference(event), None);
+    }
+
+    /// Both watchers ask for a capture the engine accepts: the output (the
+    /// config watcher ignores it and re-fetches; caller-only is refused).
+    #[test]
+    fn the_watchers_capture_the_output() {
+        use iii_sdk::{Capture, Source};
+        assert_eq!(
+            super::secret_change_source(),
+            Source::function(crate::secrets::ON_CHANGED_FN).capture([Capture::Output])
+        );
+        assert_eq!(
+            super::config_change_source(),
+            Source::function("configuration::on-updated")
+                .namespace("default")
+                .filters(serde_json::json!({
+                    "input.id": { "$eq": super::config_id() },
+                    "input.event_type": { "$eq": "configuration:updated" },
+                }))
+                .capture([Capture::Output])
+        );
+    }
+
+    /// A hand-edited entry with an absurd pool size becomes that
+    /// connection's error; the worker and the other connections carry on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_bad_stored_entry_costs_only_its_connection() {
+        use crate::handlers::AppState;
+        let cfg = crate::config::WorkerConfig::from_json_isolating(&serde_json::json!({
+            "databases": {
+                "good": { "url": "sqlite::memory:" },
+                "huge": { "url": "sqlite::memory:", "pool": { "max": 1_000_000_000u64 } }
+            }
+        }))
+        .unwrap();
+        let st = AppState {
+            pools: Default::default(),
+            config: std::sync::Arc::new(tokio::sync::RwLock::new(cfg.clone())),
+            handles: std::sync::Arc::new(crate::handle::HandleRegistry::new()),
+            transactions: crate::transaction::TxRegistry::new(),
+            log: iii_helpers::observability::Logger::new(),
+            row_changes: None,
+            runtime: Default::default(),
+        };
+        super::apply_config(&st, cfg, None).await.unwrap();
+        let ok = crate::handlers::query::handle(
+            &st,
+            serde_json::from_value(serde_json::json!({ "db": "good", "sql": "SELECT 1 AS one" }))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok.rows[0]["one"], 1);
+        let err = crate::handlers::query::handle(
+            &st,
+            serde_json::from_value(serde_json::json!({ "db": "huge", "sql": "SELECT 1" })).unwrap(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.contains("CONFIG_ERROR") && err.contains("`pool.max`"),
+            "{err}"
+        );
+        let listed = crate::handlers::list_databases::handle(&st, Default::default())
+            .await
+            .unwrap();
+        let huge = listed.databases.iter().find(|d| d.name == "huge").unwrap();
+        assert!(huge.error.as_deref().unwrap().contains("`pool.max`"));
+        assert_eq!(listed.count, 2);
     }
 }

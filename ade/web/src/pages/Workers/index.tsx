@@ -4,14 +4,18 @@ import {
   usePaneState,
   useWorkerLive,
 } from '@iii-dev/console-ui/hooks'
-import { Boxes, ChevronLeft, Layers, Plus, X } from 'lucide-react'
+import {
+  Boxes,
+  Check,
+  ChevronLeft,
+  CircleAlert,
+  Layers,
+  Plus,
+  X,
+} from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Badge } from '@/components/ui/Badge'
-import { Button } from '@/components/ui/Button'
-import { useConfirm } from '@/components/ui/ConfirmDialog'
-import { EmptyState } from '@/components/ui/EmptyState'
+import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
-import { List, ListGroup, ListGroupLabel, ListItem } from '@/components/ui/List'
 import { LiveRegion } from '@/components/ui/LiveRegion'
 import {
   PageBody,
@@ -20,19 +24,19 @@ import {
   PageShell,
 } from '@/components/ui/PageChrome'
 import { PageSidebar } from '@/components/ui/PageSidebar'
-import { SearchField } from '@/components/ui/SearchField'
 import { Skeleton } from '@/components/ui/Skeleton'
-import { StatusDot } from '@/components/ui/StatusDot'
-import { StatusPanel } from '@/components/ui/StatusPanel'
 import type { LiveAnnouncement } from '@/hooks/use-live-announcer'
 import { getDefaultBackend } from '@/lib/backend'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
+import { cn } from '@/lib/utils'
 import type {
   ExtensionIii,
   PageCommandsApi,
   PanelSide,
 } from '@/types/injectable-ui'
 import { AddWorkerDialog } from './add-worker'
+import { Empty, Notice, useConfirm } from './components/kit'
+import { PROJECT, WorkerSidebar } from './components/WorkerSidebar'
 import {
   type Accepted,
   composeApi,
@@ -40,9 +44,13 @@ import {
   type OperationSnapshot,
   type Snapshot,
 } from './compose-api'
-import { ContainerView, WorkerView } from './container'
+import {
+  type ContainerSettingsState,
+  ContainerView,
+  WorkerView,
+} from './container'
 import { followOperation } from './follow-operation'
-import { groupContainers, toneFor } from './model'
+import { groupContainers, hasSettingsChanges } from './model'
 import { takePendingWorkerSearch } from './pending-selection'
 import { ProjectView } from './project'
 import './workers.css'
@@ -59,8 +67,7 @@ interface WorkersProps {
   setDirty?: (dirty: boolean | string) => void
 }
 
-const PROJECT = 'project'
-const SKELETON_ROWS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+const SURFACE = 'wk-surface font-inter'
 
 export type Activity = {
   label: string
@@ -68,6 +75,9 @@ export type Activity = {
   operationId?: string
   snapshot?: OperationSnapshot
   detail?: string
+  localResult?: boolean
+  settingsWorker?: string
+  resultHeadline?: string
 }
 
 /** Everything a view needs to change the project and follow the result. */
@@ -79,10 +89,14 @@ export type Actions = {
    * An operation the daemon accepts and runs in the background (add, update,
    * remove, edit), followed by its pushed progress. `start` must submit it
    * under `operationId`: its progress is bound before it is submitted.
+   * A caller handling failure locally owns the detailed result; project
+   * activity keeps a concise notice instead of duplicating that result.
    */
   track: (
     label: string,
     start: (operationId: string) => Promise<Accepted>,
+    onFailure?: (detail: string | undefined) => void,
+    settingsWorker?: string,
   ) => Promise<boolean>
   confirm: ReturnType<typeof useConfirm>['confirm']
   /** Declared containers that are stopped or failed: an add or remove starts them. */
@@ -99,6 +113,19 @@ function progressDetail(
     : detail
 }
 
+function completedActivity(label: string) {
+  const verbs: Record<string, string> = {
+    Saving: 'Saved',
+    Restarting: 'Restarted',
+    Starting: 'Started',
+    Stopping: 'Stopped',
+    Updating: 'Updated',
+    Removing: 'Removed',
+    Adding: 'Added',
+  }
+  return label.replace(/^\w+/, (verb) => verbs[verb] ?? verb)
+}
+
 /** The console's Workers screen: every worker the compose daemon runs or the engine sees. */
 export function Workers(props: WorkersProps) {
   const real = getDefaultBackend().id === 'real'
@@ -113,13 +140,14 @@ export function Workers(props: WorkersProps) {
   }, [real])
   if (!real) {
     return (
-      <PageShell aria-label="workers">
+      <PageShell className={SURFACE} aria-label="workers">
         <PageHeader
+          className="wk-header"
           icon={<Layers />}
           title="Workers"
           onClose={props.onRequestClose}
         />
-        <EmptyState
+        <Empty
           icon={Boxes}
           title="No live workers here"
           description="Workers are listed when the console is connected to an engine."
@@ -129,8 +157,9 @@ export function Workers(props: WorkersProps) {
   }
   if (!client) {
     return (
-      <PageShell aria-label="workers">
+      <PageShell className={SURFACE} aria-label="workers">
         <PageHeader
+          className="wk-header"
           icon={<Layers />}
           title="Workers"
           onClose={props.onRequestClose}
@@ -162,7 +191,7 @@ function WorkersPage({
   const api = useMemo(() => composeApi(iii, () => fileRef.current), [iii])
   const live = useWorkerLive<Snapshot>({
     iii,
-    triggers: ['console::compose::changed'],
+    sources: ['ade::compose::on-changed'],
     handlerId: 'iii::console::workers::changed',
     fetch: api.snapshot,
   })
@@ -176,14 +205,37 @@ function WorkersPage({
   const [drilled, setDrilled] = useState(false)
   const [query, setQuery] = useState('')
   const [adding, setAdding] = useState(false)
+  // Draft credentials stay in memory, scoped to this pane and worker.
+  const [settingsByWorker, setSettingsByWorker] = useState(
+    () => new Map<string, ContainerSettingsState>(),
+  )
   const [activity, setActivity] = useState<Activity | null>(null)
   const [announcement, setAnnouncement] = useState<LiveAnnouncement | null>(
     null,
   )
   const { confirm, dialog } = useConfirm()
-  const { ref: bodyRef, narrow } = useContainerNarrow()
+  const { ref: bodyRef, narrow } = useContainerNarrow({ below: 840 })
   const filterRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLElement>(null)
   const alive = useRef(true)
+  const dirtyWorkers = [...settingsByWorker]
+    .filter(([, settings]) => {
+      const baseline = settings.submittedEntry ?? settings.entry
+      return baseline && settings.draft
+        ? hasSettingsChanges(baseline, settings.draft)
+        : false
+    })
+    .map(([name]) => name)
+  const awaitingVerificationWorkers = [...settingsByWorker]
+    .filter(([, settings]) => !!settings.submittedEntry)
+    .map(([name]) => name)
+  const dirtyLabel = dirtyWorkers.length
+    ? `Unsaved settings: ${dirtyWorkers.join(', ')}`
+    : false
+  useEffect(() => {
+    setDirty?.(dirtyLabel)
+  }, [dirtyLabel, setDirty])
+  useEffect(() => () => setDirty?.(false), [setDirty])
   // Operations this page follows: leaving it unbinds their progress.
   const following = useRef(new Set<AbortController>())
   useEffect(() => {
@@ -216,7 +268,11 @@ function WorkersPage({
       if (!alive.current) return
       setActivity(next)
       announce(
-        next.state === 'failed' ? `${next.label} failed` : `${next.label} done`,
+        next.state === 'failed'
+          ? next.localResult
+            ? `The settings operation${next.settingsWorker ? ` for ${next.settingsWorker}` : ''} ended with an error. Check the worker's Settings result.`
+            : `${next.label} failed`
+          : completedActivity(next.label),
         next.state === 'failed' ? 'assertive' : 'polite',
       )
       live.refresh()
@@ -224,7 +280,9 @@ function WorkersPage({
     [announce, live],
   )
 
-  const busy = activity?.state === 'running'
+  const busy =
+    activity?.state === 'running' ||
+    [...settingsByWorker.values()].some((settings) => settings.saving)
   const idle = useMemo(
     () =>
       (data?.status.containers ?? [])
@@ -254,7 +312,7 @@ function WorkersPage({
           return false
         }
       },
-      async track(label, start) {
+      async track(label, start, onFailure, settingsWorker) {
         setActivity({ label, state: 'running' })
         const controller = new AbortController()
         following.current.add(controller)
@@ -277,17 +335,29 @@ function WorkersPage({
           })
           if (snapshot === null || !alive.current) return false
           const ok = snapshot.status === 'succeeded'
+          const detail = ok ? undefined : snapshot.last_event?.detail
           finish({
             label:
               snapshot.status === 'cancelled' ? `${label} (cancelled)` : label,
             state: ok ? 'succeeded' : 'failed',
             operationId: snapshot.operation_id,
             snapshot,
-            detail: ok ? undefined : snapshot.last_event?.detail,
+            detail,
+            localResult: !!onFailure,
+            settingsWorker,
           })
+          if (!ok) onFailure?.(detail)
           return ok
         } catch (cause) {
-          finish({ label, state: 'failed', detail: errorMessage(cause) })
+          const detail = errorMessage(cause)
+          finish({
+            label,
+            state: 'failed',
+            detail,
+            localResult: !!onFailure,
+            settingsWorker,
+          })
+          onFailure?.(detail)
           return false
         } finally {
           following.current.delete(controller)
@@ -297,6 +367,26 @@ function WorkersPage({
     [api, busy, confirm, finish, idle, iii],
   )
 
+  const settingsResultHeadline =
+    activity?.resultHeadline ??
+    (activity?.state === 'failed' &&
+    activity.localResult &&
+    activity.settingsWorker
+      ? settingsByWorker.get(activity.settingsWorker)?.notice?.headline
+      : undefined)
+  const settingsAttention = settingsResultHeadline
+    ? `${activity?.settingsWorker}: ${settingsResultHeadline}. See the worker's Settings result.`
+    : `The settings operation${activity?.settingsWorker ? ` for ${activity.settingsWorker}` : ''} ended with an error. See the worker's Settings result.`
+  useEffect(() => {
+    if (!activity || activity.resultHeadline || !settingsResultHeadline) return
+    setActivity((current) =>
+      current === activity
+        ? { ...current, resultHeadline: settingsResultHeadline }
+        : current,
+    )
+    announce(settingsAttention, 'assertive')
+  }, [activity, announce, settingsAttention, settingsResultHeadline])
+
   const declared = useMemo(
     () => new Map((data?.project?.containers ?? []).map((c) => [c.name, c])),
     [data],
@@ -304,8 +394,8 @@ function WorkersPage({
   const containers = data?.status.containers ?? []
   const workers = data?.workers ?? []
   const groups = useMemo(
-    () => groupContainers(containers, declared, query, workers),
-    [containers, declared, query, workers],
+    () => groupContainers(containers, declared, '', workers),
+    [containers, declared, workers],
   )
   const selected =
     selection === PROJECT
@@ -319,6 +409,9 @@ function WorkersPage({
         ) ?? null)
   const ready = containers.filter((c) => c.state === 'ready').length
   const failing = containers.filter((c) => c.state === 'failed').length
+  const outsideCount = workers.filter(
+    (w) => w.managementKind !== 'compose',
+  ).length
 
   // A worker that went away (removed, disconnected, another file) falls back
   // to the project. One this page has not seen yet (just added, the snapshot
@@ -363,7 +456,7 @@ function WorkersPage({
         },
         {
           id: 'add',
-          title: 'Add worker…',
+          title: 'Add worker',
           detail: 'Declare one from the registry or a local directory',
           keywords: ['compose', 'install', 'registry'],
           run: () => setAdding(true),
@@ -401,6 +494,23 @@ function WorkersPage({
   const updates = containers.filter((c) => latest.outdated(c.container)).length
   const showMain = !narrow || drilled
   const showSide = !narrow || !drilled
+  const listLoaded = !!data
+  useEffect(() => {
+    if (
+      !listLoaded ||
+      !showSide ||
+      (query &&
+        selection !== PROJECT &&
+        !selection.toLowerCase().includes(query.trim().toLowerCase()))
+    )
+      return
+    const frame = window.requestAnimationFrame(() => {
+      listRef.current
+        ?.querySelector<HTMLElement>('[aria-current="page"]')
+        ?.scrollIntoView({ block: 'nearest' })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [selection, showSide, query, listLoaded])
 
   const sidebar = (
     <PageSidebar
@@ -410,129 +520,75 @@ function WorkersPage({
       collapsible
       resizable
       storageKey="workers:list"
-      defaultWidth={300}
+      defaultWidth={288}
       minWidth={220}
       maxWidth={420}
+      className="wk-sidebar"
+      header={
+        <span className="flex min-w-0 flex-1 items-center gap-2">
+          <span className="truncate font-inter text-body font-medium text-foreground">
+            Workers
+          </span>
+          {data ? (
+            <span className="font-inter text-xs tabular-nums text-muted-foreground">
+              {containers.length + outsideCount}
+            </span>
+          ) : null}
+        </span>
+      }
     >
-      <div className="wk-side">
-        <SearchField
-          ref={filterRef}
-          aria-label="Filter workers"
-          placeholder="Filter workers"
-          value={query}
-          onChange={setQuery}
-        />
-        {!data ? (
-          <div
-            className="wk-skeletons"
-            role="status"
-            aria-busy="true"
-            aria-label="Loading workers"
-          >
-            {SKELETON_ROWS.map((id) => (
-              <Skeleton key={id} className="wk-skeleton-row" />
-            ))}
-          </div>
-        ) : (
-          <List aria-label="Project and workers">
-            {data.composed ? (
-              <ListItem
-                selected={selection === PROJECT}
-                aria-current={selection === PROJECT ? 'page' : undefined}
-                leading={<Layers />}
-                label="Project"
-                description={[
-                  `${ready} of ${containers.length} ready`,
-                  updates
-                    ? `${updates} update${updates === 1 ? '' : 's'}`
-                    : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-                trailing={
-                  failing ? (
-                    <Badge variant="alert">{failing} failed</Badge>
-                  ) : undefined
-                }
-                onClick={() => select(PROJECT)}
-              />
-            ) : null}
-            {groups.map((group) => (
-              <ListGroup key={group.id}>
-                <ListGroupLabel>{group.label}</ListGroupLabel>
-                {group.items.map((item) => {
-                  const tone = toneFor(item.state)
-                  const update = latest.outdated(item.name)
-                  return (
-                    <ListItem
-                      key={item.name}
-                      selected={selection === item.name}
-                      aria-current={
-                        selection === item.name ? 'page' : undefined
-                      }
-                      leading={
-                        <StatusDot
-                          tone={tone.dot}
-                          pulse={item.state === 'starting'}
-                          aria-label={item.state}
-                        />
-                      }
-                      label={<span className="wk-mono">{item.name}</span>}
-                      description={
-                        <span
-                          className={item.failed ? 'wk-alert-text' : undefined}
-                        >
-                          {item.detail}
-                        </span>
-                      }
-                      trailing={
-                        update ? (
-                          <Badge
-                            variant="accent"
-                            aria-label={`Update available: ${update}`}
-                          >
-                            {update}
-                          </Badge>
-                        ) : undefined
-                      }
-                      onClick={() => select(item.name)}
-                    />
-                  )
-                })}
-              </ListGroup>
-            ))}
-            {query && groups.length === 0 ? (
-              <EmptyState
-                compact
-                icon={Boxes}
-                title="No containers match"
-                description={`Nothing is called “${query}”.`}
-                action={{ label: 'Clear filter', onClick: () => setQuery('') }}
-              />
-            ) : null}
-          </List>
-        )}
-      </div>
+      <WorkerSidebar
+        loaded={!!data}
+        composed={!!data?.composed}
+        groups={groups}
+        query={query}
+        onQueryChange={setQuery}
+        selection={selection}
+        onSelect={select}
+        project={{
+          ready,
+          total: containers.length,
+          updates,
+          failing,
+        }}
+        flags={(name) => ({
+          update: latest.outdated(name),
+          dirty: dirtyWorkers.includes(name),
+          awaiting: awaitingVerificationWorkers.includes(name),
+        })}
+        filterRef={filterRef}
+        listRef={listRef}
+      />
     </PageSidebar>
   )
 
   return (
-    <PageShell className="wk-shell" aria-label="workers">
+    <PageShell className={cn('wk-shell', SURFACE)} aria-label="workers">
       <PageHeader
+        className="wk-header"
         icon={<Layers />}
         title="Workers"
         description={
           data?.status.namespace ? (
-            <span className="wk-mono">{data.status.namespace}</span>
+            <span className="wk-chip">{data.status.namespace}</span>
           ) : undefined
         }
         actions={
           <>
-            <span className="wk-live" role="status">
-              <StatusDot
-                tone={live.error ? 'warn' : 'accent'}
-                pulse={live.live}
+            <span
+              className="wk-live mr-1 inline-flex h-7 items-center gap-1.5 rounded-md px-2 font-inter text-xs text-muted-foreground"
+              role="status"
+            >
+              <span
                 aria-hidden
+                className={cn(
+                  'size-2 rounded-full',
+                  live.error
+                    ? 'bg-warn'
+                    : live.live
+                      ? 'bg-ok pulse-dot'
+                      : 'bg-ink-ghost ',
+                )}
               />
               {live.error
                 ? 'daemon unreachable'
@@ -540,9 +596,16 @@ function WorkersPage({
                   ? 'live'
                   : 'polling'}
             </span>
-            <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>
-              <Plus />
-              Add worker
+            <Button
+              variant="outline"
+              size="default"
+              className="wk-add-worker wk-press font-inter"
+              // Named here: in a narrow pane the label folds to the +.
+              aria-label="Add worker"
+              onClick={() => setAdding(true)}
+            >
+              <Plus data-icon="inline-start" />
+              <span className="wk-add-worker-label">Add worker</span>
             </Button>
           </>
         }
@@ -556,35 +619,63 @@ function WorkersPage({
               {narrow ? (
                 <Button
                   variant="ghost"
-                  size="sm"
-                  className="wk-back"
+                  className="wk-back wk-press font-inter"
                   onClick={() => setDrilled(false)}
                 >
-                  <ChevronLeft />
+                  <ChevronLeft data-icon="inline-start" />
                   Workers
                 </Button>
               ) : null}
               {data && !data.composed ? (
-                <StatusPanel
+                <Notice
                   variant="info"
                   headline="No compose daemon answered"
                   detail="Only the workers connected to the engine are listed. Start one with iii compose in the project directory."
                 />
               ) : null}
               {live.error ? (
-                <StatusPanel
+                <Notice
                   variant="warn"
                   headline="Workers are unavailable"
                   detail={live.error}
                   action={
-                    <Button variant="pill" size="sm" onClick={live.refresh}>
+                    <Button
+                      variant="outline"
+                      className="wk-press font-inter"
+                      onClick={live.refresh}
+                    >
                       Retry
                     </Button>
                   }
                 />
               ) : null}
-              {activity ? (
-                <StatusPanel
+              {activity?.state === 'succeeded' ||
+              (activity?.state === 'failed' && activity.localResult) ? (
+                <div className="wk-activity-complete">
+                  {activity.state === 'succeeded' ? (
+                    <Check aria-hidden className="size-4" />
+                  ) : (
+                    <CircleAlert aria-hidden className="size-4 wk-alert-text" />
+                  )}
+                  <span>
+                    {activity.state === 'succeeded'
+                      ? `Project activity: ${completedActivity(activity.label)}`
+                      : settingsAttention}
+                  </span>
+                  <IconButton
+                    label={
+                      activity.state === 'succeeded'
+                        ? 'Dismiss completed activity'
+                        : 'Dismiss activity notice'
+                    }
+                    variant="ghost"
+                    onClick={() => setActivity(null)}
+                  >
+                    <X />
+                  </IconButton>
+                </div>
+              ) : activity ? (
+                <Notice
                   variant={
                     activity.state === 'running'
                       ? 'info'
@@ -609,7 +700,7 @@ function WorkersPage({
                       activity.operationId ? (
                         <Button
                           variant="ghost"
-                          size="sm"
+                          className="wk-press font-inter"
                           onClick={() =>
                             void api.cancel(activity.operationId as string)
                           }
@@ -650,20 +741,36 @@ function WorkersPage({
                   status={data.status}
                   latest={latest.of(selected.container)}
                   onSelect={select}
-                  onRemoved={() => select(PROJECT)}
-                  setDirty={setDirty}
+                  onRemoved={() => {
+                    setSettingsByWorker((previous) => {
+                      const next = new Map(previous)
+                      next.delete(selected.container)
+                      return next
+                    })
+                    select(PROJECT)
+                  }}
+                  settings={settingsByWorker.get(selected.container)}
+                  onSettingsChange={(next) =>
+                    setSettingsByWorker((previous) => {
+                      const updated = new Map(previous)
+                      const current: ContainerSettingsState = previous.get(
+                        selected.container,
+                      ) ?? { tab: 'log', entry: null, draft: null }
+                      updated.set(selected.container, {
+                        ...current,
+                        ...(typeof next === 'function' ? next(current) : next),
+                      })
+                      return updated
+                    })
+                  }
+                  commands={commands}
                   connected={workers.some(
                     (w) =>
                       w.name === selected.container && w.status === 'connected',
                   )}
                 />
               ) : outside ? (
-                <WorkerView
-                  key={outside.name}
-                  worker={outside}
-                  actions={actions}
-                  onStopped={live.refresh}
-                />
+                <WorkerView key={outside.name} worker={outside} />
               ) : data.composed ? (
                 <ProjectView
                   api={api}
@@ -673,10 +780,10 @@ function WorkersPage({
                   onSelect={select}
                 />
               ) : (
-                <EmptyState
+                <Empty
                   icon={Boxes}
                   title="Pick a worker"
-                  description="Its functions and trigger types show here."
+                  description="Its functions and observers show here."
                 />
               )}
             </PageMain>

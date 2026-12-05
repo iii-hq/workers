@@ -1,6 +1,6 @@
 //! Native ChatGPT device OAuth HTTP adapter; credential storage belongs to the caller.
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::fmt;
 use std::time::{Duration, SystemTime};
 
@@ -12,7 +12,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const DEFAULT_INTERVAL: u64 = 5;
 const DEVICE_LIFETIME_SECS: i64 = 900;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Credential {
     pub access_token: String,
     pub refresh_token: Option<String>,

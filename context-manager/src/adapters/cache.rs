@@ -3,7 +3,7 @@
 //! the resolver was hitting `router::models::budget` on every non-inline
 //! assemble/compact/count call. The decorator bounds that to one bus round
 //! trip per (provider, id) per TTL window, and [`CachingModelResolver::flush`]
-//! empties it eagerly when the router announces `router::models::changed`.
+//! empties it eagerly on every call of the router's `router::models::on-changed`.
 //!
 //! TTLs: known budgets are safe to hold for a minute (staleness only skews
 //! an estimate reserve); an unknown model (`Ok(None)`) is held briefly so a
@@ -14,14 +14,16 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
-use iii_sdk::protocol::RegisterTriggerInput;
-use iii_sdk::{IIIClient, RegisterFunction};
+use iii_sdk::{Capture, IIIClient, RegisterFunction, Source};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::ports::{Clock, ModelBudget, ModelResolver};
+use crate::ports::{Clock, ModelBudget, ModelResolver, TurnKnobs};
+use crate::types::{AgentFunction, AgentMessage};
 
 const MODELS_CHANGED_FN_ID: &str = "context::on-models-changed";
+/// The router's catalog-change event.
+const ROUTER_MODELS_ON_CHANGED_FN: &str = "router::models::on-changed";
 
 const HIT_TTL_MS: i64 = 60_000;
 const NEGATIVE_TTL_MS: i64 = 5_000;
@@ -46,7 +48,7 @@ impl CachingModelResolver {
         }
     }
 
-    /// Drop every cached budget (bound to `router::models::changed`).
+    /// Drop every cached budget (on every `router::models::on-changed` call).
     pub fn flush(&self) {
         self.entries
             .write()
@@ -96,9 +98,24 @@ impl ModelResolver for CachingModelResolver {
             );
         Ok(budget)
     }
+
+    /// Never cached: the count is of this request.
+    async fn count_prompt_tokens(
+        &self,
+        provider: Option<&str>,
+        id: &str,
+        system_prompt: &str,
+        tools: &[AgentFunction],
+        messages: &[AgentMessage],
+        knobs: TurnKnobs<'_>,
+    ) -> Result<u64, String> {
+        self.inner
+            .count_prompt_tokens(provider, id, system_prompt, tools, messages, knobs)
+            .await
+    }
 }
 
-/// `router::models::changed` payload — `{ provider, count }`. The handler
+/// The `router::models::on-changed` event — `{ provider, count }`. The handler
 /// flushes everything regardless, so the fields are advisory only.
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 struct OnModelsChangedEvent {
@@ -113,11 +130,11 @@ struct OnModelsChangedResponse {
     ok: bool,
 }
 
-/// Best-effort flush binding: when the router announces a catalog change
-/// (`router::models::changed`), drop every cached budget so the next call
-/// re-resolves. A failed registration (router absent at boot, older router
-/// without the trigger type) only costs TTL-bounded staleness — never boot.
-pub fn register_models_changed_flush(iii: &IIIClient, cache: Arc<CachingModelResolver>) {
+/// Flush on catalog changes: observe `router::models::on-changed`, so every
+/// catalog change drops every cached budget and the next call re-resolves.
+/// The observer stays `pending` while the router is absent; until it is
+/// active, invalidation is TTL-only — never a boot failure.
+pub fn observe_models_changed_flush(iii: &IIIClient, cache: Arc<CachingModelResolver>) {
     iii.register_function(
         MODELS_CHANGED_FN_ID,
         RegisterFunction::new_async(move |_event: OnModelsChangedEvent| {
@@ -133,16 +150,11 @@ pub fn register_models_changed_flush(iii: &IIIClient, cache: Arc<CachingModelRes
         .metadata(json!({ "internal": true, "trace_hidden": true })),
     );
 
-    if let Err(e) = iii.register_trigger(RegisterTriggerInput::new(
-        "router::models::changed".to_string(),
-        MODELS_CHANGED_FN_ID.to_string(),
-        json!({}),
-    )) {
-        tracing::warn!(
-            error = %e,
-            "could not bind router::models::changed; model-budget cache degrades to TTL-only invalidation"
-        );
-    }
+    // The observer lives as long as the worker's connection.
+    iii.observe(
+        Source::function(ROUTER_MODELS_ON_CHANGED_FN).capture([Capture::Output]),
+        MODELS_CHANGED_FN_ID,
+    );
 }
 
 #[cfg(test)]
@@ -172,6 +184,19 @@ mod tests {
         ) -> Result<Option<ModelBudget>, String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.response.clone()
+        }
+
+        async fn count_prompt_tokens(
+            &self,
+            _provider: Option<&str>,
+            _id: &str,
+            _system_prompt: &str,
+            _tools: &[AgentFunction],
+            messages: &[AgentMessage],
+            _knobs: TurnKnobs<'_>,
+        ) -> Result<u64, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(messages.len() as u64)
         }
     }
 
@@ -204,17 +229,21 @@ mod tests {
     #[tokio::test]
     async fn hit_within_ttl_avoids_the_inner_call() {
         let (inner, clock, cache) = harness(Ok(Some(budget())));
-        assert!(cache
-            .get_model_budget(Some("p"), "m")
-            .await
-            .unwrap()
-            .is_some());
+        assert!(
+            cache
+                .get_model_budget(Some("p"), "m")
+                .await
+                .unwrap()
+                .is_some()
+        );
         clock.0.store(HIT_TTL_MS, Ordering::SeqCst); // exactly at the TTL edge
-        assert!(cache
-            .get_model_budget(Some("p"), "m")
-            .await
-            .unwrap()
-            .is_some());
+        assert!(
+            cache
+                .get_model_budget(Some("p"), "m")
+                .await
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(inner.calls.load(Ordering::SeqCst), 1);
     }
 
@@ -239,17 +268,21 @@ mod tests {
     #[tokio::test]
     async fn unknown_model_uses_the_short_negative_ttl() {
         let (inner, clock, cache) = harness(Ok(None));
-        assert!(cache
-            .get_model_budget(Some("p"), "m")
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            cache
+                .get_model_budget(Some("p"), "m")
+                .await
+                .unwrap()
+                .is_none()
+        );
         clock.0.store(NEGATIVE_TTL_MS + 1, Ordering::SeqCst);
-        assert!(cache
-            .get_model_budget(Some("p"), "m")
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            cache
+                .get_model_budget(Some("p"), "m")
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(
             inner.calls.load(Ordering::SeqCst),
             2,
@@ -262,6 +295,22 @@ mod tests {
         let (inner, _clock, cache) = harness(Err("router unreachable".into()));
         assert!(cache.get_model_budget(Some("p"), "m").await.is_err());
         assert!(cache.get_model_budget(Some("p"), "m").await.is_err());
+        assert_eq!(inner.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn prompt_counts_reach_the_inner_resolver_every_time() {
+        let (inner, _clock, cache) = harness(Ok(Some(budget())));
+        let messages: Vec<AgentMessage> = serde_json::from_value(serde_json::json!([
+            { "role": "user", "content": [{ "type": "text", "text": "hi" }], "timestamp": 1 }
+        ]))
+        .unwrap();
+        for _ in 0..2 {
+            let counted = cache
+                .count_prompt_tokens(Some("p"), "m", "", &[], &messages, TurnKnobs::default())
+                .await;
+            assert_eq!(counted, Ok(1));
+        }
         assert_eq!(inner.calls.load(Ordering::SeqCst), 2);
     }
 

@@ -3,7 +3,7 @@
 use code_runner::{node_bus::IIIEngine, python_bus::IIIBridge};
 use iii_node_core::engine::Engine;
 use iii_python_core::runner::GuestBridge;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ const FORBIDDEN: &[&str] = &[
     "provider::openai-codex::login::cancel",
     "provider::openai-codex::auth::status",
     "provider::openai-codex::auth::logout",
+    "provider::openai-codex::auth::token",
     "provider::openai-codex::auth::future-operation",
     "provider-openai-codex::state::get",
     "provider-openai-codex::state::list",
@@ -21,6 +22,18 @@ const FORBIDDEN: &[&str] = &[
     "harness::state::get",
     "harness::state::compare-and-set",
     "state::claim-namespace",
+    "engine::observers::dispose",
+    "mcp-client::servers::approve",
+    "mcp-client::login::start",
+    "secrets::resolve",
+    "secrets::set",
+    "secrets::compare-and-set",
+    "secrets::access",
+    "secrets::delete",
+    "secrets::import",
+    "secrets::on-config-change",
+    "secrets::on-changed",
+    "secrets::future-operation",
 ];
 
 async fn denied<T: std::fmt::Debug>(
@@ -45,7 +58,7 @@ async fn node_and_python_reject_operator_calls_including_queued_and_void_calls()
     for &target in FORBIDDEN {
         for action in [
             None,
-            Some("void".into()),
+            Some(r#"{"type":"void"}"#.into()),
             Some(r#"{"type":"enqueue","queue":"q"}"#.into()),
         ] {
             denied(target, node.call(target.into(), json!({}), 10_000, action)).await;
@@ -54,37 +67,30 @@ async fn node_and_python_reject_operator_calls_including_queued_and_void_calls()
     }
 }
 
+/// A guest observer can neither observe an operator-only function (its
+/// inputs and outputs would reach the guest's target) nor target one (it
+/// would run on every call of the guest's source).
 #[tokio::test]
-async fn guest_and_raw_trigger_registration_cannot_bind_operator_targets() {
+async fn guest_observers_cannot_observe_or_target_operator_functions() {
     let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:0"));
-    let node = IIIEngine::new(iii.clone());
-    let python = IIIBridge::new(iii);
-    for target in FORBIDDEN
-        .iter()
-        .copied()
-        .chain(["engine::register_trigger", "engine::unregister_trigger"])
-    {
+    let node = IIIEngine::new(iii);
+    for &operator in FORBIDDEN {
         denied(
-            target,
-            node.register_trigger(json!({
-                "type": "state", "function_id": target, "config": {}
+            operator,
+            node.observe(json!({
+                "source": { "function_id": operator },
+                "target": "app::react",
+                "options": { "id": "app::watch" },
             })),
         )
         .await;
-        let payload = json!({"trigger_type": "state", "function_id": target, "config": {}});
         denied(
-            target,
-            node.call(
-                "engine::register_trigger".into(),
-                payload.clone(),
-                10_000,
-                None,
-            ),
-        )
-        .await;
-        denied(
-            target,
-            python.call("engine::register_trigger".into(), payload, 10_000),
+            operator,
+            node.observe(json!({
+                "source": { "function_id": "state::on-changed" },
+                "target": operator,
+                "options": { "id": "app::watch" },
+            })),
         )
         .await;
     }
@@ -101,6 +107,10 @@ async fn ordinary_calls_still_reach_the_transport() {
         "provider::openai-codex::stream",
         "provider::openai-codex::authenticate",
         "provider-openai-codex::state-info",
+        "secrets::list",
+        "secrets::get",
+        "secrets::status",
+        "secrets::detect",
     ] {
         for call in [
             node.call(target.into(), Value::Null, 1, None),

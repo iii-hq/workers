@@ -15,8 +15,8 @@ does not restate any of it.
 | How injection works, the `ui/` project layout, `setup(host)` and every slot, the wire contract, the shared build driver and its lint, scoped CSS, hooks/format/icons, debugging, the testing layers, the definition of done | `ade/skills/injectable-ui.md` (`ade/injectable-ui`) |
 | Responsive UX, archetypes, configuration and provider forms, the validation matrix | `ade/skills/design-console-ui.md` (`ade/design-console-ui`) |
 | Tokens, typography, shared components, every number | `ade/skills/design-system.md` (`ade/design-system`) |
-| The console worker: functions, trigger types, `console::ui-manifest` | `ade/skills/SKILL.md` |
-| Trigger-activity renderer authoring and its test matrix | `ade/web/docs/custom-trigger-components.md` |
+| The ADE worker: functions, the observable functions it hosts (`ade::ui::asset`, `ade::ui::on-assets-changed`), `ade::ui-manifest` | `ade/skills/SKILL.md` |
+| Observer-activity renderer authoring and its test matrix | `ade/web/docs/custom-observer-components.md` |
 | Per-worker conformance inventory and the deliberate local exceptions | `docs/sops/console-ui-conformance.md` |
 | The crate: defaults, overrides, what `register` does | `crates/console-ui/README.md`, `crates/console-ui/src/lib.rs` |
 | Node workers | No helper exists; implement the wire contract directly (`ade/injectable-ui` › Registration). `pi`, `vscode`, `onboarding` and `claude-code` are the examples. |
@@ -27,9 +27,9 @@ does not restate any of it.
 |---|---|
 | Two assets, the template to copy | `state/Cargo.toml`, `state/build.rs`, `state/src/ui.rs`, `state/src/boot.rs` |
 | Extra script assets (vendor bundles) | `canvas/src/ui.rs`, `canvas/build.rs` |
-| A lazy `console:module` (xterm, loaded when a terminal opens) | `ide/src/ui.rs`, `ide/build.rs`, `ide/ui/build.mjs` |
+| A lazy `module` asset (xterm, loaded when a terminal opens) | `ide/src/ui.rs`, `ide/build.rs`, `ide/ui/build.mjs` |
 | Custom content function id | `code-runner/src/ui.rs` |
-| A worker that owns a trigger type | `cron/src/ui.rs` |
+| A worker that hosts an event source | `cron/src/ui.rs` |
 
 ## 1. Link the crate
 
@@ -39,29 +39,57 @@ does not restate any of it.
 iii-console-ui = { path = "../crates/console-ui" }
 ```
 
-Linked by path, never published: it versions with the console worker in this
+Linked by path, never published: it versions with the ADE worker in this
 repo, not with the SDK.
 
 ## 2. Keep `ui/dist` fresh from `build.rs`
 
 `src/ui.rs` embeds `ui/dist/page.js` and `ui/dist/styles.css` with
 `include_str!`, so the build script must guarantee they exist and are current
-before rustc runs. Copy `state/build.rs`. It:
+before rustc runs. Copy `state/build.rs`: it forwards `TARGET` as
+`env!("TARGET")` for the manifest and makes one call to the shared helper,
+which it compiles straight from source (std only, no build-dependency):
 
-- forwards `TARGET` as `env!("TARGET")` for the manifest;
-- declares `rerun-if-changed` for `ui/page.tsx`, `ui/styles.css`, `ui/src`,
-  `ui/build.mjs`, `ui/package.json`, `ui/tsconfig.json` and the root
-  `../pnpm-lock.yaml` — never `ui/dist`, which would rebuild-loop on its own
-  output;
-- returns early when every dist asset is at least as new as every source
-  (`dist_is_fresh`);
-- otherwise runs `pnpm install` then `pnpm build` inside `ui/` and panics if
-  an asset is still missing afterwards;
-- honours `SKIP_UI_BUILD=1` (use the existing `dist/` as-is, panic if an
+```rust
+#[path = "../crates/console-ui/src/ui_build.rs"]
+mod ui_build;
+
+fn main() {
+    // ...the TARGET line...
+    ui_build::ensure_console_ui(&["dist/page.js", "dist/styles.css"]);
+}
+```
+
+`ensure_console_ui` (`crates/console-ui/src/ui_build.rs`):
+
+- watches every input with `rerun-if-changed`: the top-level files of `ui/`
+  and its `src/` tree, the same for `packages/console-ui` (its `/format`,
+  `/hooks` and `/ui-classes` subpaths are bundled into `page.js`), and the
+  root `pnpm-lock.yaml` and `pnpm-workspace.yaml`. It never enters
+  `node_modules`, `dist` or dot directories, so the build does not loop on
+  its own output. It also watches each asset, so deleting one rebuilds it;
+- returns early when every asset exists and `ui/.ui-build`, the marker a
+  successful build writes, lists the current inputs and is newer than all
+  of them (an added or deleted input, or an unreadable directory, is
+  stale). Without a marker, as after a plain `pnpm build` (CI pre-builds
+  that way), the assets must be newer than every input instead;
+- otherwise marks the build as running and runs `pnpm install` then
+  `pnpm build` inside `ui/`, then writes the marker dated to the start of
+  the build, so an input saved meanwhile rebuilds next time. A failed or
+  interrupted build leaves the assets in place and the marker saying
+  "building", so the next build runs pnpm again (the shared builder checks
+  its output after esbuild wrote it), and an asset still missing after a
+  successful build panics. Builds of one checkout from several cargo
+  processes (another target dir, rust-analyzer) take turns on the
+  gitignored `.ui-build.lock` at the repo root;
+- honours `SKIP_UI_BUILD=1` (use whatever `dist/` was last written, even by
+  a build whose checks failed, as release jobs restore it; panic if an
   asset is missing) and `PNPM=<path>` when pnpm is not on `PATH`.
 
-Extend the dist asset list when the worker ships more than `page.js` and
-`styles.css` (`canvas/build.rs` lists four).
+List every embedded asset (`canvas/build.rs` lists four). A project in
+another directory, another bundled package or an input outside the project
+uses `ui_build::ensure_built(&Frontend { .. })` (`ade/build.rs` for `web/`,
+`browser/build.rs` for `native-ui/`).
 
 ## 3. Embed and register in `src/ui.rs`
 
@@ -91,26 +119,37 @@ pub fn register(iii: &Arc<IIIClient>) {
 ```
 
 - `pub mod ui;` in `lib.rs`; `crate::ui::register(&iii)` in the boot path
-  right after the functions are registered (`state/src/boot.rs`). The content
-  function must exist before the triggers name it. The console may come up
-  later: the engine parks the registration until a console owns the type.
+  right after the functions are registered (`state/src/boot.rs`). Each asset
+  is an observer of `ade::ui::asset` with args `{ kind, path }` and the
+  content function as its target, so the content function must exist before
+  the observers name it. The ADE worker may come up later: each observer stays
+  `pending` until the ADE worker registers `ade::ui::asset`.
 - The name passed to `ConsoleUi::new` is the worker's registry name. Every
   asset path starts with it: the first segment becomes the `data-iii-ui`
   style scope and the only attribution, and the builder warns when it does
   not match.
-- One more `console:script` (a vendor bundle, a second page) is one more
+- One more `script` asset (a vendor bundle, a second page) is one more
   `.script(path, include_str!(…))` here, one more dist asset in `build.rs`,
   and one more `entryPoints` entry in `ui/build.mjs`.
 - Code only one view needs (the ide's xterm terminal) ships as a
-  `console:module` instead: `.module(path, include_str!(…))` here, the dist
+  `module` asset instead: `.module(path, include_str!(…))` here, the dist
   asset in `build.rs`, and an `entryPoints` entry that emits a fixed-name
   `dist/<name>.js`. The console serves it but never imports it at mount; the
   page calls `host.importModule<typeof import('./<name>')>(path)` and imports
   the library itself only as types (`ade/injectable-ui` › Lazy modules).
-- The builder panics on a path the console would reject: empty, over 512
+- Modules come first, in every SDK. The console commits assets in the order
+  their observers reach it, and every SDK sends a worker's observers to the
+  engine in the order the worker created them, on the first connection and
+  on every reconnect. `register` observes modules and styles at once, and
+  each script once every module observer is active or has failed, so the
+  console serves the modules a script imports before the script reaches a
+  tab. A Node or Go worker that observes `ade::ui::asset` itself
+  observes its module assets before its scripts.
+- The builder panics on a path the ADE worker would reject: empty, over 512
   characters, a leading `/`, an empty, `.` or `..` segment, characters outside
   `[a-z0-9._-]`, an extension that does not match the asset kind, or a
-  duplicate. Runtime trigger failures are warn-logged, not fatal.
+  duplicate. An asset observer the console rejects at runtime is warn-logged,
+  not fatal.
 - Defaults derive from the worker name (`<worker>::ui-content`,
   `III_<WORKER>_UI_WATCH`, `ui/dist`) and each has a builder override
   (`.content_function_id`, `.watch_env`, `.watch_default_dir`). Only
@@ -121,13 +160,13 @@ pub fn register(iii: &Arc<IIIClient>) {
 With the watch env var set, the crate polls the build output once a second.
 `1` or `true` means the default directory; any other value names a directory
 (a `.js` file path means its parent). On change it swaps the served bytes,
-registers a fresh trigger for the same path, then unregisters the previous
-handle, so open tabs never see a zero-trigger window and the SDK holds one
-trigger per path across reconnects.
+observes `ade::ui::asset` for the same path afresh, then disposes the
+previous observer, so open tabs never see a window without the asset and the
+SDK replays one observer per path across reconnects.
 
 ```bash
 pnpm --dir mywork/ui watch                    # esbuild --watch → ui/dist
-cd mywork && III_MYWORK_UI_WATCH=1 cargo run  # poll ui/dist, re-register on change
+cd mywork && III_MYWORK_UI_WATCH=1 cargo run  # poll ui/dist, re-observe on change
 ```
 
 `workers-dev` does both for a container whose `ui/` declares a `watch`
@@ -157,8 +196,8 @@ Testing.
 
 - `ui/` exists per `ade/injectable-ui` › Project layout and builds clean.
 - `Cargo.toml` links the crate by path.
-- `build.rs` is copied and its dist asset list matches `ui/dist`.
+- `build.rs` calls `ui_build::ensure_console_ui` with every embedded asset.
 - `src/ui.rs` embeds every asset, `lib.rs` exports the module, boot calls
   `ui::register` after the functions.
 - `cargo test` runs the three UI tests.
-- `console::ui-manifest` lists the paths with an empty `warnings` array.
+- `ade::ui-manifest` lists the paths with an empty `warnings` array.

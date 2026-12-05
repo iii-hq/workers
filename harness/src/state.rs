@@ -4,7 +4,7 @@
 //! progress, per-send options, per-call checkpoints),
 //! `harness_prompt/<sha256:hex>` holds each frozen prompt body the records
 //! reference ([`PROMPT_SCOPE`]),
-//! `harness_idem/<idempotency_key>` holds the webhook-dedupe row,
+//! private `harness_idem/<idempotency_key>` holds the webhook-dedupe row,
 //! `harness_queue/<session_id>:<id>` holds one [`QueuedMessage`] per message
 //! that arrived while a step was streaming (drained by the loop), and
 //! `harness_binding/<binding_id>` holds one [`crate::bindings::Binding`].
@@ -13,16 +13,16 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use iii_sdk::protocol::TriggerRequest;
 use iii_sdk::IIIClient;
+use iii_sdk::protocol::CallRequest;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::error::HarnessError;
 use crate::trace_tags::run_hidden;
 use crate::types::message::AgentMessage;
-use crate::types::turn::{IdemRecord, TurnRecord, TurnStatus};
+use crate::types::turn::{IdemRecord, TurnRecord};
 
 pub const TURN_SCOPE: &str = "harness_turn";
 pub const IDEM_SCOPE: &str = "harness_idem";
@@ -30,8 +30,8 @@ pub const QUEUE_SCOPE: &str = "harness_queue";
 /// Per-session anonymous-usage bookkeeping (`usage_report::UsageRow`): which
 /// milestones and outcomes this session has already announced.
 pub const USAGE_SCOPE: &str = "harness_usage";
-/// One durable trigger binding per key (`bindings::Binding`). The engine-side
-/// trigger metadata holds only this key; everything the fire needs is here.
+/// One durable observer binding per key (`bindings::Binding`). The observer's
+/// metadata holds only this key; everything a delivery needs is here.
 pub const BINDING_SCOPE: &str = "harness_binding";
 /// Per-owner binding ids. Updated with CAS so capacity reservation and binding
 /// insertion are one logical operation across concurrent harness workers.
@@ -98,7 +98,7 @@ pub(crate) async fn state_get(
     let call = || async {
         run_hidden(
             HIDDEN_FAMILY,
-            iii.trigger(TriggerRequest {
+            iii.call(CallRequest {
                 function_id: function_id.into(),
                 payload: json!({ "scope": scope, "key": key }),
                 action: None,
@@ -122,7 +122,7 @@ pub(crate) async fn state_set(
     value: Value,
     timeout_ms: u64,
 ) -> Result<(), HarnessError> {
-    if is_deletion_scope(scope) {
+    if is_deletion_scope(scope) || matches!(scope, crate::ask_store::SCOPE | IDEM_SCOPE) {
         for _ in 0..8 {
             let current = state_get(iii, scope, key, timeout_ms).await?;
             if cas_value(
@@ -145,7 +145,7 @@ pub(crate) async fn state_set(
     }
     run_hidden(
         HIDDEN_FAMILY,
-        iii.trigger(TriggerRequest {
+        iii.call(CallRequest {
             function_id: STATE_SET_ID.into(),
             payload: json!({ "scope": scope, "key": key, "value": value }),
             action: None,
@@ -163,12 +163,12 @@ pub(crate) async fn state_delete(
     key: &str,
     timeout_ms: u64,
 ) -> Result<(), HarnessError> {
-    if is_deletion_scope(scope) {
+    if is_deletion_scope(scope) || matches!(scope, crate::ask_store::SCOPE | IDEM_SCOPE) {
         return state_set(iii, scope, key, Value::Null, timeout_ms).await;
     }
     run_hidden(
         HIDDEN_FAMILY,
-        iii.trigger(TriggerRequest {
+        iii.call(CallRequest {
             function_id: STATE_DELETE_ID.into(),
             payload: json!({ "scope": scope, "key": key }),
             action: None,
@@ -282,10 +282,10 @@ const STORED_REFS: [(&str, &str, &str); 2] = [
 
 fn refs_to_stored(record: &mut Value) {
     for (at, text, slot) in STORED_REFS {
-        if let Some(fields) = record.pointer_mut(at).and_then(Value::as_object_mut) {
-            if let Some(digest) = fields.remove(slot) {
-                fields.insert(text.to_owned(), json!({ "$ref": digest }));
-            }
+        if let Some(fields) = record.pointer_mut(at).and_then(Value::as_object_mut)
+            && let Some(digest) = fields.remove(slot)
+        {
+            fields.insert(text.to_owned(), json!({ "$ref": digest }));
         }
     }
 }
@@ -295,12 +295,12 @@ fn refs_to_stored(record: &mut Value) {
 /// fails ([`read_listed_turn`] still needs its refs).
 fn parse_stored_turn(record: &mut Value) -> serde_json::Result<Option<TurnRecord>> {
     for (at, text, slot) in STORED_REFS {
-        if let Some(fields) = record.pointer_mut(at).and_then(Value::as_object_mut) {
-            if let Some(digest) = fields.get_mut(text).and_then(|t| t.get_mut("$ref")) {
-                let digest = digest.take();
-                fields.remove(text);
-                fields.insert(slot.to_owned(), digest);
-            }
+        if let Some(fields) = record.pointer_mut(at).and_then(Value::as_object_mut)
+            && let Some(digest) = fields.get_mut(text).and_then(|t| t.get_mut("$ref"))
+        {
+            let digest = digest.take();
+            fields.remove(text);
+            fields.insert(slot.to_owned(), digest);
         }
     }
     Option::<TurnRecord>::deserialize(&*record)
@@ -392,6 +392,9 @@ async fn store_prompt_body(
     text: &str,
     timeout_ms: u64,
 ) -> Result<(), HarnessError> {
+    // Before the skip below: a body this process does not write again must
+    // still read back here if the store has lost it since.
+    remember_body(digest, text);
     let now = AgentMessage::now_ms();
     let fresh = |known: &BTreeMap<String, i64>| {
         known
@@ -447,7 +450,10 @@ pub(crate) async fn collect_prompt_bodies(
     Ok(collected)
 }
 
-/// Bodies read back. They never change, so an entry never goes stale.
+/// Bodies this process wrote or read back. They never change, so an entry
+/// never goes stale. A written body enters too: [`store_prompt_body`] skips
+/// a body this process wrote minutes ago, and the records written since must
+/// still read back here when the store has lost it.
 // ponytail: FIFO, not LRU; the live stack has ~40 distinct bodies.
 static BODY_CACHE: std::sync::Mutex<VecDeque<(String, String)>> =
     std::sync::Mutex::new(VecDeque::new());
@@ -483,12 +489,28 @@ async fn load_prompt_body(
             "prompt body {digest} for {session_id} does not match its digest"
         )));
     }
+    remember_body(digest, &body);
+    Ok(body)
+}
+
+/// Enter a body into [`BODY_CACHE`], once.
+fn remember_body(digest: &str, body: &str) {
     let mut cache = BODY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.iter().any(|(d, _)| d == digest) {
+        return;
+    }
     if cache.len() >= BODY_CACHE_CAP {
         cache.pop_front();
     }
-    cache.push_back((digest.to_owned(), body.clone()));
-    Ok(body)
+    cache.push_back((digest.to_owned(), body.to_owned()));
+}
+
+/// Whether a [`hydrate`] error says a body is gone for good (absent, or not the
+/// text its digest names) rather than a failed store read a retry can still
+/// load. String-matched for the same reason as [`is_timeout`].
+pub(crate) fn is_lost_prompt_body(error: &HarnessError) -> bool {
+    let message = error.to_string();
+    message.contains("missing prompt body") || message.contains("does not match its digest")
 }
 
 /// Whether a state error is the caller-side invocation timeout (the SDK's
@@ -572,14 +594,14 @@ async fn read_listed_turn(
 /// `state::get` is a root trace carrying the whole record, so re-reading every
 /// session ever run each pass flooded the trace store.
 ///
-/// `view` maps each turn key to whether its record was last seen `Running`
-/// (an orphan candidate). One `state::list_keys`, then a read of each key
-/// that is new to the view (an empty view reads them all: the first pass
-/// after boot), that this process wrote or deleted since the last pass, or
-/// that was last seen `Running`. Keys gone from `list_keys` leave the view.
-/// Returns the records read, which include every `Running` one. Callers
-/// serialize passes over one view (a stale pass must not overwrite a newer
-/// one's entries).
+/// `view` maps each turn key to whether its record was last seen awaiting a
+/// step ([`TurnRecord::awaits_step`], an orphan candidate). One
+/// `state::list_keys`, then a read of each key that is new to the view (an
+/// empty view reads them all: the first pass after boot), that this process
+/// wrote or deleted since the last pass, or that was last seen awaiting a
+/// step. Keys gone from `list_keys` leave the view. Returns the records read,
+/// which include every one awaiting a step. Callers serialize passes over one
+/// view (a stale pass must not overwrite a newer one's entries).
 ///
 /// Limitation: an EXISTING key rewritten behind this process's writes (by a
 /// second harness process, a state-store rollback, a console edit) is seen
@@ -604,10 +626,7 @@ pub async fn read_changed_turns(
                 continue;
             }
             let record = read_listed_turn(iii, &key, timeout_ms, &mut BTreeSet::new()).await?;
-            let running = record
-                .as_ref()
-                .is_some_and(|r| r.status == TurnStatus::Running);
-            view.insert(key, running);
+            view.insert(key, record.as_ref().is_some_and(TurnRecord::awaits_step));
             records.extend(record);
         }
         Ok(records)
@@ -623,7 +642,7 @@ pub async fn read_changed_turns(
     read
 }
 
-/// Read one trigger binding (`None` when absent or null).
+/// Read one observer binding (`None` when absent or null).
 pub async fn get_binding(
     iii: &IIIClient,
     id: &str,
@@ -706,7 +725,7 @@ pub(crate) async fn cas_value(
     let resp = with_private_namespace(iii, timeout_ms, || async {
         run_hidden(
             HIDDEN_FAMILY,
-            iii.trigger(TriggerRequest {
+            iii.call(CallRequest {
                 function_id: STATE_CAS_ID.into(),
                 payload: payload.clone(),
                 action: None,
@@ -748,7 +767,7 @@ pub(crate) async fn state_list(
     let call = || async {
         run_hidden(
             HIDDEN_FAMILY,
-            iii.trigger(TriggerRequest {
+            iii.call(CallRequest {
                 function_id: function_id.into(),
                 payload: json!({ "scope": scope }),
                 action: None,
@@ -773,7 +792,7 @@ async fn state_list_keys(
 ) -> Result<Value, HarnessError> {
     run_hidden(
         HIDDEN_FAMILY,
-        iii.trigger(TriggerRequest {
+        iii.call(CallRequest {
             function_id: STATE_LIST_KEYS_ID.into(),
             payload: json!({ "scope": scope }),
             action: None,
@@ -790,12 +809,11 @@ async fn state_list_keys(
 async fn claim_private_namespace(iii: &IIIClient, timeout_ms: u64) -> Result<(), HarnessError> {
     run_hidden(
         HIDDEN_FAMILY,
-        iii.trigger(TriggerRequest {
+        iii.call(CallRequest {
             function_id: CLAIM_NAMESPACE_ID.into(),
             payload: json!({
                 "functions_prefix": NAMESPACE_PREFIX,
-                "scopes": [BINDING_SCOPE, BINDING_OWNER_SCOPE, crate::functions::delete_session_tree::OPERATIONS,
-                    crate::functions::delete_session_tree::GUARDS, crate::functions::delete_session_tree::DISPATCHES],
+                "scopes": PRIVATE_SCOPES,
             }),
             action: None,
             timeout_ms: Some(timeout_ms),
@@ -804,6 +822,21 @@ async fn claim_private_namespace(iii: &IIIClient, timeout_ms: u64) -> Result<(),
     .await
     .map(|_| ())
     .map_err(|e| HarnessError::State(format!("{CLAIM_NAMESPACE_ID}: {e}")))
+}
+
+/// Claim the private namespace once at boot, before the first private read
+/// (`delete_session_tree::recover`). Without it that read targets a
+/// `harness::state::*` accessor the state worker has not registered yet: the
+/// engine logs the miss as a `Function not found` ERROR before
+/// [`with_private_namespace`] claims and retries. Best-effort: on failure the
+/// miss-then-claim path still covers it (and a later state restart).
+pub async fn claim_private_namespace_at_boot(iii: &IIIClient, timeout_ms: u64) {
+    if let Err(error) = claim_private_namespace(iii, timeout_ms).await {
+        tracing::warn!(
+            %error,
+            "could not claim the private state namespace at boot; the first private call claims it"
+        );
+    }
 }
 
 /// The state worker only registers `harness::state::*` once we have claimed
@@ -838,8 +871,25 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
     message.contains("function_not_found") || message.contains("not found")
 }
 
+/// Every scope the private namespace claims, and so every scope the
+/// `harness::state::*` accessors serve: one list, so the claim and the
+/// routing ([`is_binding_scope`]) cannot drift apart.
+const PRIVATE_SCOPES: [&str; 9] = [
+    crate::ask_store::SCOPE,
+    IDEM_SCOPE,
+    BINDING_SCOPE,
+    BINDING_OWNER_SCOPE,
+    crate::hooks::recall::SCOPE,
+    crate::functions::delete_session_tree::OPERATIONS,
+    crate::functions::delete_session_tree::GUARDS,
+    crate::functions::delete_session_tree::DISPATCHES,
+    // One ring every harness instance updates with compare-and-set; it names
+    // every conversation's title, so agents' public state reads never see it.
+    crate::autocompact::LOG_SCOPE,
+];
+
 fn is_binding_scope(scope: &str) -> bool {
-    matches!(scope, BINDING_SCOPE | BINDING_OWNER_SCOPE) || is_deletion_scope(scope)
+    PRIVATE_SCOPES.contains(&scope)
 }
 
 fn is_deletion_scope(scope: &str) -> bool {
@@ -893,6 +943,13 @@ pub struct QueuedMessage {
     pub entry_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Value>,
+    /// How the message reached the session: `direct` is a person (or a
+    /// client acting as one), `notification` an observer or system notice,
+    /// `invoked-agent` a sub-agent's opening task. Absent on rows parked by
+    /// a harness that predates the field. The console hides every row that
+    /// is not `direct` from the person's queued-messages strip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<crate::functions::send::DeliveryChannel>,
     pub queued_at: i64,
 }
 
@@ -1095,14 +1152,16 @@ mod tests {
 
     /// The orphan redrive reads only what changed: every key on the first
     /// pass, then keys new to the view, keys this process wrote or deleted, and
-    /// keys last seen `Running`. A pass that fails re-marks what it drained,
-    /// and a write is marked after it lands.
+    /// keys last seen awaiting a step. A pass that fails re-marks what it
+    /// drained, and a write is marked after it lands.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn read_changed_turns_reads_only_what_changed() {
         use futures_util::{SinkExt, StreamExt};
         use std::sync::{Arc, Mutex};
         use tokio_tungstenite::tungstenite::Message;
 
+        // The orphan redrive's passes drain the same marks: one at a time.
+        let _redrive = crate::inflight::TURN_VIEW.lock().await;
         fn turn(id: &str, status: &str) -> Value {
             json!({ "turn_id": "t", "session_id": id, "status": status, "step": 0,
                 "turn_count": 0, "depth": 0, "options": { "model": "m", "max_turns": 16 },
@@ -1243,6 +1302,15 @@ mod tests {
         *hang.lock().unwrap() = None;
         assert_eq!(pass(&iii, &mut view, &calls).await, ["rv_c"]);
         assert_eq!(view.get("rv_c"), Some(&true));
+        // A finished turn that still promises a reseed awaits its step too:
+        // re-read every pass.
+        let mut promised = record("rv_c", "completed");
+        promised.continues = true;
+        put_turn(&iii, &promised, 2_000).await.unwrap();
+        for _ in 0..2 {
+            assert_eq!(pass(&iii, &mut view, &calls).await, ["rv_c"]);
+            assert_eq!(view.get("rv_c"), Some(&true));
+        }
 
         iii.shutdown();
         server.abort();
@@ -1272,6 +1340,7 @@ mod tests {
                 message: AgentMessage::user_text("hi"),
                 entry_id: format!("e_{id}"),
                 origin: None,
+                channel: None,
                 queued_at: at,
             }
         }
@@ -1308,15 +1377,31 @@ mod tests {
     /// the state worker hard-scopes them, so a drift here would break reads.
     #[test]
     fn the_claim_covers_every_private_scope() {
-        for scope in [BINDING_SCOPE, BINDING_OWNER_SCOPE] {
+        for scope in [
+            BINDING_SCOPE,
+            BINDING_OWNER_SCOPE,
+            IDEM_SCOPE,
+            crate::ask_store::SCOPE,
+            crate::autocompact::LOG_SCOPE,
+        ] {
             assert!(
                 is_binding_scope(scope),
                 "{scope} must route to the accessors"
             );
+            assert!(PRIVATE_SCOPES.contains(&scope), "{scope} must be claimed");
         }
+        for scope in [
+            crate::functions::delete_session_tree::OPERATIONS,
+            crate::functions::delete_session_tree::GUARDS,
+            crate::functions::delete_session_tree::DISPATCHES,
+        ] {
+            assert!(is_deletion_scope(scope) && is_binding_scope(scope));
+        }
+        // The back-off and the models index are public, like the turn's.
+        assert!(!is_binding_scope(crate::autocompact::BACKOFF_SCOPE));
+        assert!(!is_binding_scope(crate::autocompact::MODELS_SCOPE));
         assert!(!is_binding_scope(TURN_SCOPE));
         assert!(!is_binding_scope(QUEUE_SCOPE));
-        assert!(!is_binding_scope(IDEM_SCOPE));
     }
 
     type Store = std::sync::Arc<std::sync::Mutex<BTreeMap<(String, String), Value>>>;
@@ -1605,7 +1690,9 @@ mod tests {
             (TURN_SCOPE.into(), "mb_1".into()),
             serde_json::to_value(&record).unwrap(),
         );
-        let error = get_turn(&iii, "mb_1", 2_000).await.unwrap_err().to_string();
+        let error = get_turn(&iii, "mb_1", 2_000).await.unwrap_err();
+        assert!(is_lost_prompt_body(&error), "{error}");
+        let error = error.to_string();
         assert!(
             error.contains("missing prompt body sha256:missing_body_is_an_error for mb_1"),
             "{error}"
@@ -1631,8 +1718,12 @@ mod tests {
             (PROMPT_SCOPE.into(), digest.clone()),
             json!({ "body": "a tampered prompt", "created_at": 1 }),
         );
-        let error = get_turn(&iii, "bd_1", 2_000).await.unwrap_err().to_string();
-        assert!(error.contains("does not match its digest"), "{error}");
+        let error = get_turn(&iii, "bd_1", 2_000).await.unwrap_err();
+        assert!(is_lost_prompt_body(&error), "{error}");
+        assert!(
+            error.to_string().contains("does not match its digest"),
+            "{error}"
+        );
         store.lock().unwrap().insert(
             (PROMPT_SCOPE.into(), digest.clone()),
             json!({ "body": prompt, "created_at": 1 }),
@@ -1708,6 +1799,35 @@ mod tests {
         assert_eq!(body_keys(&store), [digest]);
         let read = get_turn(&iii, "lb_1", 2_000).await.unwrap().unwrap();
         assert_eq!(read.options.system_prompt.as_deref(), Some(prompt));
+        iii.shutdown();
+        server.abort();
+    }
+
+    /// The store can lose a body this process wrote minutes ago, while the
+    /// process still trusts that write and skips writing the body again. The
+    /// records written before and since reference it: this process still
+    /// reads them back (a turn's next step, a side chat opened on it).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_body_the_store_lost_still_reads_back_in_the_process_that_wrote_it() {
+        let (iii, store, calls, server) = fake_state().await;
+        let prompt = "store_lost_body prompt";
+        let digest = prompt_digest(prompt);
+        put_turn(&iii, &prompt_record("sl_1", Some(prompt), None), 2_000)
+            .await
+            .unwrap();
+        store
+            .lock()
+            .unwrap()
+            .remove(&(PROMPT_SCOPE.to_owned(), digest.clone()));
+        put_turn(&iii, &prompt_record("sl_2", Some(prompt), None), 2_000)
+            .await
+            .unwrap();
+        assert_eq!(body_writes(&calls), 1, "not written again within minutes");
+        assert!(body_keys(&store).is_empty());
+        for sid in ["sl_1", "sl_2"] {
+            let read = get_turn(&iii, sid, 2_000).await.unwrap().unwrap();
+            assert_eq!(read.options.system_prompt.as_deref(), Some(prompt), "{sid}");
+        }
         iii.shutdown();
         server.abort();
     }

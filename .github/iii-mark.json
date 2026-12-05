@@ -1,0 +1,42 @@
+{
+  "sources": [
+    {
+      "path": "ade/web/src/lib/iii-mark.ts",
+      "import": "lib/iii-mark"
+    },
+    {
+      "path": "packages/native-ui-docs/src/components/logo.tsx",
+      "import": "components/logo"
+    }
+  ],
+  "favicons": {
+    "svg": [
+      {
+        "path": "ade/web/public/icons/icon.svg"
+      },
+      {
+        "path": "ade/web/.storybook/public/favicon.svg"
+      }
+    ],
+    "png": [
+      {
+        "path": "ade/web/public/icons/iii-192.png",
+        "size": 192
+      },
+      {
+        "path": "ade/web/public/icons/iii-512.png",
+        "size": 512
+      },
+      {
+        "path": "ade/web/public/icons/iii-maskable-512.png",
+        "size": 512,
+        "layout": "maskable"
+      },
+      {
+        "path": "ade/web/public/icons/iii-apple-touch.png",
+        "size": 180,
+        "layout": "tile"
+      }
+    ]
+  }
+}

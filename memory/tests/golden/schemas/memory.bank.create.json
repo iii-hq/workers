@@ -1,12 +1,12 @@
 {
-  "description": "Create a named memory bank: an isolated scope of rules and memories, e.g. one per project or persona. Idempotent; sessions select it via metadata `memory_bank`.",
+  "description": "Create a named memory bank: an isolated scope of rules and memories, e.g. one per project or persona; its description tells extraction what the bank is for, narrowing what is kept. Idempotent; sessions select it via metadata `memory_bank`.",
   "function_id": "memory::bank::create",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "description": {
         "default": null,
-        "description": "Human description shown in listings and the console.",
+        "description": "Human description shown in listings and the console, and told to extraction as what this bank is for: it narrows what is kept.",
         "type": [
           "string",
           "null"
@@ -33,6 +33,32 @@
             "default": "",
             "type": "string"
           },
+          "entities_over_link": {
+            "default": 0,
+            "description": "Entities on more than 5 live memories: topics, which link no update to a told line.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "entities_over_pool": {
+            "default": 0,
+            "description": "Entities on more than 4 x `recall_limit` live memories (24 by default): more than the pair passes read.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "largest_entity": {
+            "default": "",
+            "description": "The entity on the most live memories, `user` aside (recall links on the rest); `\"\"` when none.",
+            "type": "string"
+          },
+          "largest_entity_memories": {
+            "default": 0,
+            "description": "Live memories on `largest_entity`.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "memories": {
             "description": "Live memory (memory) count.",
             "format": "uint",
@@ -49,6 +75,13 @@
           },
           "rules": {
             "description": "Rule (always-injected markdown) count.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "vectors": {
+            "default": 0,
+            "description": "Live memories with a vector in the current embedding space (the model the provider last reported; any vector before its first reply since boot). Below `memories` while backfill has work left.",
             "format": "uint",
             "minimum": 0.0,
             "type": "integer"

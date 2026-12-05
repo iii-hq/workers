@@ -93,7 +93,7 @@ const HANDLER_PREFIX = /^handler error: /
 const str = (v) => (typeof v === 'string' && v.length > 0 ? v : undefined)
 
 /**
- * The wire error object a rejected `iii.trigger` throws, normalised: the
+ * The wire error object a rejected `iii.call` throws, normalised: the
  * human text lives under `message`, `error`, `reason` or `detail` (an
  * `error` object nests one level further).
  */
@@ -132,7 +132,7 @@ function unwrap(body) {
   return current
 }
 
-/** The innermost error code a rejected trigger carries (outer code as fallback). */
+/** The innermost error code a rejected call carries (outer code as fallback). */
 export function errorCode(err) {
   const body = bodyOf(err)
   if (!body) return undefined
@@ -140,7 +140,7 @@ export function errorCode(err) {
 }
 
 /**
- * One readable string out of whatever a rejected `iii.trigger` throws.
+ * One readable string out of whatever a rejected `iii.call` throws.
  * The browser SDK rejects with the wire error *object*, so a naive
  * `String(err)` renders `[object Object]`; this unwraps the envelope, keeps
  * the handler's own code (`D214: …`) and drops transport-only ones.
@@ -182,9 +182,20 @@ function execCommandFallback(text) {
   textarea.setAttribute('readonly', '')
   textarea.style.position = 'fixed'
   textarea.style.left = '-9999px'
-  document.body.appendChild(textarea)
+  // Inside an open modal (Radix Dialog / BottomSheet) the focus trap pulls
+  // focus back from anything outside it, the selection goes with it and
+  // nothing is copied — so the textarea goes into the modal itself.
+  const modal =
+    typeof prior?.closest === 'function'
+      ? prior.closest('[role="dialog"], [role="alertdialog"]')
+      : null
+  ;(modal ?? document.body).appendChild(textarea)
   try {
+    textarea.focus?.({ preventScroll: true })
     textarea.select()
+    // Another focus trap (a modal menu, say) took focus back: the selection
+    // went with it, and execCommand would report a copy of nothing.
+    if (document.activeElement !== textarea) return false
     return document.execCommand('copy')
   } catch {
     return false

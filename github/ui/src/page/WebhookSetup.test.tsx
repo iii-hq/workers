@@ -4,7 +4,7 @@ import { act, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNod
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type Host } from '@iii-dev/console-ui'
-import { QuickTunnelInstallDialog, WebhookSetup } from './WebhookSetup'
+import { TunnelInstallDialog, WebhookSetup } from './WebhookSetup'
 
 const mocks = vi.hoisted(() => ({ confirm: vi.fn() }))
 
@@ -109,7 +109,7 @@ function mount(onInstall = vi.fn(), onOpenChange = vi.fn()) {
   root = createRoot(container)
   act(() =>
     root!.render(
-      <QuickTunnelInstallDialog open onOpenChange={onOpenChange} onInstall={onInstall} />,
+      <TunnelInstallDialog open onOpenChange={onOpenChange} onInstall={onInstall} />,
     ),
   )
   return { container, onInstall, onOpenChange }
@@ -133,27 +133,21 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('QuickTunnelInstallDialog', () => {
-  it('shows the requested webhook benefit, cloudflared warning, and official guide', () => {
+describe('TunnelInstallDialog', () => {
+  it('shows the webhook benefit and that nothing else needs installing', () => {
     const { container } = mount()
     expect(normalizedText(container)).toContain(
       'Would you like to add Webhook support so your agents can react to Github events?',
     )
     expect(normalizedText(container)).toContain(
-      'Clicking install will install the quick-tunnel worker to this project which supports cloudflared. You must first install cloudflared on this computer before proceeding.',
+      'Clicking install will add the tunnel worker to this project. It publishes a stable public address through OpenTunnel, so nothing else needs to be installed.',
     )
-    expect(container.querySelector('label')?.textContent).toBe('I have installed cloudflared')
-    expect(container.querySelector<HTMLAnchorElement>('a')?.href).toBe(
-      'https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/',
-    )
+    expect(container.querySelector('input[type="checkbox"]')).toBeNull()
   })
 
-  it('keeps Install disabled until cloudflared is confirmed and installs only once', () => {
+  it('installs only once', () => {
     const { container, onInstall } = mount()
     const install = button(container, 'Install')
-    const checkbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!
-    expect(install.disabled).toBe(true)
-    act(() => checkbox.click())
     expect(install.disabled).toBe(false)
     act(() => {
       install.click()
@@ -190,7 +184,7 @@ const updateHttpStatus = {
   ready: false,
   restart_required: false,
   checks: [
-    { id: 'quick_tunnel', title: 'quick-tunnel worker', state: 'ok', detail: 'Installed.' },
+    { id: 'tunnel', title: 'tunnel worker', state: 'ok', detail: 'Installed.' },
     { id: 'cloudflared', title: 'cloudflared binary', state: 'ok', detail: 'Found.' },
     {
       id: 'http_listener',
@@ -212,7 +206,7 @@ const installHttpStatus = {
   ready: false,
   restart_required: false,
   checks: [
-    { id: 'quick_tunnel', title: 'quick-tunnel worker', state: 'ok', detail: 'Installed.' },
+    { id: 'tunnel', title: 'tunnel worker', state: 'ok', detail: 'Installed.' },
     { id: 'cloudflared', title: 'cloudflared binary', state: 'ok', detail: 'Found.' },
     {
       id: 'http_listener',
@@ -228,21 +222,21 @@ const installHttpStatus = {
   ],
 } as const
 
-const installQuickTunnelStatus = {
+const installTunnelStatus = {
   enabled: false,
   active: false,
   ready: false,
   restart_required: false,
   checks: [
     {
-      id: 'quick_tunnel',
-      title: 'quick-tunnel worker',
+      id: 'tunnel',
+      title: 'tunnel worker',
       state: 'missing',
-      detail: 'Install quick-tunnel.',
+      detail: 'Install tunnel.',
       fix: {
         kind: 'install_worker',
-        worker: 'quick-tunnel',
-        command: 'compose::add { worker: "quick-tunnel" }',
+        worker: 'tunnel',
+        command: 'compose::add { worker: "tunnel" }',
       },
     },
     { id: 'cloudflared', title: 'cloudflared binary', state: 'blocked', detail: 'Waiting.' },
@@ -250,61 +244,58 @@ const installQuickTunnelStatus = {
   ],
 } as const
 
-function mountSetup(trigger: Host['iii']['trigger']) {
+function mountSetup(call: Host['iii']['call']) {
   const container = document.body.appendChild(document.createElement('div'))
   root = createRoot(container)
-  act(() => root!.render(<WebhookSetup host={{ iii: { trigger } } as Host} />))
+  act(() => root!.render(<WebhookSetup host={{ iii: { call } } as Host} />))
   return container
 }
 
 describe('WebhookSetup worker updates', () => {
-  it('installs quick-tunnel with compose::add, then follows and re-checks the operation', async () => {
+  it('installs tunnel with compose::add, then follows and re-checks the operation', async () => {
     const operation = deferred<{ status: string }>()
-    const trigger = vi.fn((functionId: string) => {
+    const call = vi.fn((functionId: string) => {
       if (functionId === 'github::setup::webhooks-status') {
-        return Promise.resolve(installQuickTunnelStatus)
+        return Promise.resolve(installTunnelStatus)
       }
       if (functionId === 'compose::add') return Promise.resolve({ changed: true })
       if (functionId === 'compose::operation') return operation.promise
       return Promise.reject(new Error(`Unexpected function: ${functionId}`))
     })
-    const container = mountSetup(trigger as Host['iii']['trigger'])
+    const container = mountSetup(call as Host['iii']['call'])
 
     await settle(550)
-    act(() => button(container, 'Install quick-tunnel').click())
-    const checkbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!
-    expect(button(container, 'Install').disabled).toBe(true)
-    act(() => checkbox.click())
+    act(() => button(container, 'Install tunnel').click())
     act(() => button(container, 'Install').click())
     await settle()
 
-    expect(trigger).toHaveBeenCalledWith(
+    expect(call).toHaveBeenCalledWith(
       'compose::add',
       expect.objectContaining({
-        workers: ['quick-tunnel'],
-        operation_id: expect.stringMatching(/^github-install-quick-tunnel-/),
+        workers: ['tunnel'],
+        operation_id: expect.stringMatching(/^github-install-tunnel-/),
       }),
       { timeoutMs: 60_000 },
     )
-    expect(trigger.mock.calls.some(([functionId]) => functionId === 'compose::install')).toBe(false)
+    expect(call.mock.calls.some(([functionId]) => functionId === 'compose::install')).toBe(false)
 
     operation.resolve({ status: 'succeeded' })
     await settle(550)
     expect(
-      trigger.mock.calls.filter(([functionId]) => functionId === 'github::setup::webhooks-status'),
+      call.mock.calls.filter(([functionId]) => functionId === 'github::setup::webhooks-status'),
     ).toHaveLength(2)
   })
 
   it('confirms and installs a missing http worker with compose::add', async () => {
     const operation = deferred<{ status: string }>()
-    const trigger = vi.fn((functionId: string) => {
+    const call = vi.fn((functionId: string) => {
       if (functionId === 'github::setup::webhooks-status') return Promise.resolve(installHttpStatus)
       if (functionId === 'compose::add') return Promise.resolve({ changed: true })
       if (functionId === 'compose::operation') return operation.promise
       return Promise.reject(new Error(`Unexpected function: ${functionId}`))
     })
     mocks.confirm.mockResolvedValue(true)
-    const container = mountSetup(trigger as Host['iii']['trigger'])
+    const container = mountSetup(call as Host['iii']['call'])
 
     await settle(550)
     act(() => button(container, 'Install http').click())
@@ -318,7 +309,7 @@ describe('WebhookSetup worker updates', () => {
     expect(button(container, 'Installing…').disabled).toBe(true)
     expect(button(container, 'Installing…').getAttribute('aria-busy')).toBe('true')
     expect(container.textContent).not.toContain('I have installed cloudflared')
-    expect(trigger).toHaveBeenCalledWith(
+    expect(call).toHaveBeenCalledWith(
       'compose::add',
       expect.objectContaining({
         workers: ['http'],
@@ -330,20 +321,20 @@ describe('WebhookSetup worker updates', () => {
     operation.resolve({ status: 'succeeded' })
     await settle(550)
     expect(
-      trigger.mock.calls.filter(([functionId]) => functionId === 'github::setup::webhooks-status'),
+      call.mock.calls.filter(([functionId]) => functionId === 'github::setup::webhooks-status'),
     ).toHaveLength(2)
   })
 
   it('offers and follows an http update, then re-checks the prerequisites', async () => {
     const operation = deferred<{ status: string }>()
-    const trigger = vi.fn((functionId: string) => {
+    const call = vi.fn((functionId: string) => {
       if (functionId === 'github::setup::webhooks-status') return Promise.resolve(updateHttpStatus)
       if (functionId === 'compose::update') return Promise.resolve({ changed: true })
       if (functionId === 'compose::operation') return operation.promise
       return Promise.reject(new Error(`Unexpected function: ${functionId}`))
     })
     mocks.confirm.mockResolvedValue(true)
-    const container = mountSetup(trigger as Host['iii']['trigger'])
+    const container = mountSetup(call as Host['iii']['call'])
 
     await settle(550)
     const update = button(container, 'Update http')
@@ -360,7 +351,7 @@ describe('WebhookSetup worker updates', () => {
     })
     expect(button(container, 'Updating…').disabled).toBe(true)
     expect(button(container, 'Updating…').getAttribute('aria-busy')).toBe('true')
-    expect(trigger).toHaveBeenCalledWith(
+    expect(call).toHaveBeenCalledWith(
       'compose::update',
       expect.objectContaining({
         workers: ['http'],
@@ -372,26 +363,26 @@ describe('WebhookSetup worker updates', () => {
     operation.resolve({ status: 'succeeded' })
     await settle(550)
     expect(
-      trigger.mock.calls.filter(([functionId]) => functionId === 'github::setup::webhooks-status'),
+      call.mock.calls.filter(([functionId]) => functionId === 'github::setup::webhooks-status'),
     ).toHaveLength(2)
     expect(button(container, 'Update http').disabled).toBe(false)
   })
 
 
   it('does not start an update when confirmation is cancelled', async () => {
-    const trigger = vi.fn((functionId: string) => {
+    const call = vi.fn((functionId: string) => {
       if (functionId === 'github::setup::webhooks-status') return Promise.resolve(updateHttpStatus)
       return Promise.reject(new Error(`Unexpected function: ${functionId}`))
     })
     mocks.confirm.mockResolvedValue(false)
-    const container = mountSetup(trigger as Host['iii']['trigger'])
+    const container = mountSetup(call as Host['iii']['call'])
 
     await settle(550)
     act(() => button(container, 'Update http').click())
     await settle()
 
     expect(mocks.confirm).toHaveBeenCalledOnce()
-    expect(trigger).not.toHaveBeenCalledWith(
+    expect(call).not.toHaveBeenCalledWith(
       'compose::update',
       expect.anything(),
       expect.anything(),
@@ -400,7 +391,7 @@ describe('WebhookSetup worker updates', () => {
   })
 
   it.each(['failed', 'cancelled'])('reports a %s update outcome', async (status) => {
-    const trigger = vi.fn((functionId: string) => {
+    const call = vi.fn((functionId: string) => {
       if (functionId === 'github::setup::webhooks-status') return Promise.resolve(updateHttpStatus)
       if (functionId === 'compose::update') return Promise.resolve({ changed: true })
       if (functionId === 'compose::operation') {
@@ -409,7 +400,7 @@ describe('WebhookSetup worker updates', () => {
       return Promise.reject(new Error(`Unexpected function: ${functionId}`))
     })
     mocks.confirm.mockResolvedValue(true)
-    const container = mountSetup(trigger as Host['iii']['trigger'])
+    const container = mountSetup(call as Host['iii']['call'])
 
     await settle(550)
     act(() => button(container, 'Update http').click())
@@ -422,7 +413,7 @@ describe('WebhookSetup worker updates', () => {
 
   it('stops polling and reports when the update times out', async () => {
     const clock = { now: 0 }
-    const trigger = vi.fn((functionId: string) => {
+    const call = vi.fn((functionId: string) => {
       if (functionId === 'github::setup::webhooks-status') return Promise.resolve(updateHttpStatus)
       if (functionId === 'compose::update') return Promise.resolve({ changed: true })
       if (functionId === 'compose::operation') {
@@ -432,7 +423,7 @@ describe('WebhookSetup worker updates', () => {
       return Promise.reject(new Error(`Unexpected function: ${functionId}`))
     })
     mocks.confirm.mockResolvedValue(true)
-    const container = mountSetup(trigger as Host['iii']['trigger'])
+    const container = mountSetup(call as Host['iii']['call'])
 
     await settle(550)
     vi.spyOn(Date, 'now').mockImplementation(() => clock.now)

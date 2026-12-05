@@ -46,7 +46,9 @@ impl TurnStatus {
 #[serde(rename_all = "snake_case")]
 pub enum ExposeMode {
     #[default]
-    AgentTrigger,
+    // Stored configuration written before 0.26 names it `agent_trigger`.
+    #[serde(alias = "agent_trigger")]
+    AgentCall,
     Native,
 }
 
@@ -87,12 +89,19 @@ pub struct SkillAck {
     pub generation: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
+    /// Skill ids the admitted view listed, so a mid-turn change appends only
+    /// the ids that joined or left instead of the whole catalog again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    // Boxed on purpose: a plain Vec grows every future that carries the ack
+    // and pushes `stack_tests` past the SDK thread's 2 MiB stack.
+    #[allow(clippy::box_collection)]
+    pub ids: Option<Box<Vec<String>>>,
 }
 
 /// The agent profile a turn runs as, frozen at resolution time
 /// (`options.agent` on `harness::send`, `agent` on `harness::spawn`). Only
 /// what later turn machinery needs survives here: the id for display and
-/// inheritance. Which agent profile a spawn may name is the prompt's decision — the
+/// inheritance, and the profile's enforced function policy. Which agent profile a spawn may name is the prompt's decision — the
 /// profile body steers it; nothing gates it. Directory edits after
 /// resolution never reach a live session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -106,11 +115,16 @@ pub struct AgentIdentity {
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// The profile's `functions_policy` ceiling (a missing `allow` is `["*"]`).
+    /// Every send that keeps this identity has its `options.functions`
+    /// clamped to it (`policy::clamp_to`); shed together with the identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub functions_policy: Option<FunctionPolicy>,
 }
 
 /// The language every user-facing text of a session is written in: detected
 /// from the user's first message with enough prose (`crate::language`), then
-/// pinned. Named to the model in the runtime context and the `agent_trigger`
+/// pinned. Named to the model in the runtime context and the `agent_call`
 /// schema so it never guesses one from names, paths or the locale.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ResponseLanguage {
@@ -118,6 +132,23 @@ pub struct ResponseLanguage {
     pub code: String,
     /// English name (`English`, `Portuguese`, `Spanish`).
     pub name: String,
+}
+
+/// A budget ledger several root sessions share, keyed by an opaque id (the
+/// workflow worker sends `wf:<run id>`). Created by the first send that names
+/// it; its limits are frozen then.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BudgetLedger {
+    /// 1 to 128 characters.
+    pub id: String,
+    /// Input-plus-output token cap shared by every session on the ledger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_total_tokens: Option<u64>,
+    /// USD cap shared by every session on the ledger; every model used must
+    /// advertise catalog pricing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd: Option<f64>,
 }
 
 /// Per-send options frozen onto the turn record when it is created; they
@@ -140,7 +171,8 @@ pub struct TurnOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills_prompt: Option<String>,
     /// Names-and-descriptions-only skill context for new-format sessions.
-    /// Absence identifies a durable legacy session.
+    /// Absence identifies a durable legacy session, or one started as a
+    /// profile with `skills_index: false` (no index).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill_context: Option<SkillContext>,
     pub max_turns: u32,
@@ -158,6 +190,11 @@ pub struct TurnOptions {
     /// bookkeeping populated by `harness::send` and inherited by sub-agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_root_session_id: Option<String>,
+    /// Shared run ledger this session (and every sub-agent it spawns) also
+    /// charges, joined by the workflow worker's first send. Fixed for the
+    /// session's life.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_ledger: Option<BudgetLedger>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<ThinkingLevel>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -188,18 +225,31 @@ pub struct TurnOptions {
     /// prefix; its digests are merged into `preloaded_contracts`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seeded_contracts: Option<String>,
+    /// The directory profiles this session added to its frozen prompt with
+    /// `harness::agent::extend`, in call order (at most four): their text is
+    /// already in `system_prompt` and their contract digests in
+    /// `preloaded_contracts`. Travels with `agent`: inherited and shed with
+    /// it, and resolved again for a spawned child that inherits the profile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_extensions: Vec<String>,
     /// The session's pinned response language. Set once from the first user
     /// message whose prose detects reliably (mirrored in session metadata
     /// `response_language`), inherited by every later turn and copied to
     /// spawned children. `None` until a message is long enough to tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_language: Option<ResponseLanguage>,
+    /// The run settings picked in the composer for this turn's agent profile
+    /// (`crate::composer_args`), re-read from session metadata on every send
+    /// that seeds a turn and never inherited by a spawned child.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composer_args: Option<String>,
     /// Cap on output-contract validation retries before finalising with a
     /// best-effort result (harness.md § Output contract).
     #[serde(default = "default_max_validation_retries")]
     pub max_validation_retries: u32,
-    /// Mid-stream transient failures that may resume from the preserved
-    /// transcript before this turn fails.
+    /// Retryable failures in a row that may resume from the preserved
+    /// transcript before this turn fails; a successful generation resets the
+    /// count.
     #[serde(default = "default_max_transient_resumes")]
     pub max_transient_resumes: u32,
 }
@@ -273,14 +323,15 @@ impl TurnOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CallState {
-    #[serde(alias = "dispatched")]
-    Triggered,
+    // Turn records written before 0.26 name it `triggered`.
+    #[serde(alias = "triggered")]
+    Dispatched,
     Pending,
     Done,
 }
 
-/// One call's checkpoint on the turn record. `held_by` marks a `pre_trigger`
-/// hook hold; `child_*` marks a `harness::spawn` pending trigger.
+/// One call's checkpoint on the turn record. `held_by` marks a `pre_call`
+/// hook hold; `child_*` marks a `harness::spawn` pending call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CallCheckpoint {
     pub state: CallState,
@@ -313,6 +364,9 @@ pub struct CallCheckpoint {
     pub pending_timeout_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_at: Option<i64>,
+    /// The call's explicit `agent_call` namespace; absent: today's routing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
 }
 
 /// Sub-agent linkage recorded on a child turn (harness.md § Sub-agents).
@@ -337,7 +391,7 @@ pub struct FunctionContractLedgerEntry {
     pub eligible: bool,
     /// How many times this turn answered a request for this contract from
     /// the ledger instead of sending it. Drives the re-fetch loop breaker in
-    /// `trigger::prepare_info_result`; reset at the start of every turn.
+    /// `call::prepare_info_result`; reset at the start of every turn.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub repeats: u32,
 }
@@ -355,12 +409,56 @@ pub struct FailedCall {
     pub count: u32,
 }
 
+/// The failure a `failed` turn ended on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TurnFailure {
+    /// The failure code, e.g. `router/provider_transient` or `harness.turn_internal`.
+    pub code: String,
+    /// The failure is temporary, so a later send into the session may succeed: a
+    /// provider outage, rate limit or cut stream that outlasted the turn's
+    /// `max_transient_resumes` consecutive recovery generations, or a turn the
+    /// harness could not schedule.
+    pub retryable: bool,
+    /// What the code alone does not say: for `llm.usage_limit`, the limit's
+    /// window and reset and the account that hit it; for
+    /// `harness.unknown_account`, the account that is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<TurnFailureDetails>,
+}
+
+/// [`TurnFailure::details`] (chat-projects contract D).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TurnFailureDetails {
+    /// The Claude Code account reached its plan's usage limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub usage_limit: bool,
+    /// The limit's window: `five_hour` or `week`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
+    /// When the limit's window resets, in unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_ms: Option<u64>,
+    /// The tmux account id the turn ran on, or was pinned to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
 /// The durable loop record (`harness_turn/<session_id>`). Seeded by CAS from
 /// `harness::send` / `spawn`, advanced one step per `harness::turn`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TurnRecord {
     pub turn_id: String,
     pub session_id: String,
+    /// Resolved from Harness-owned delivery receipts on the active path,
+    /// not writer-supplied transcript origin or options metadata. Each step
+    /// resolves it again, and it holds the user's text, so it is never stored.
+    #[serde(skip)]
+    pub recall_context: Option<Value>,
+    /// A step of this turn sent recall provenance to Memory, which may have
+    /// acknowledged it: only then does the turn's end record an extraction
+    /// boundary, even when Memory is gone by then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recall_sent: bool,
     pub status: TurnStatus,
     /// Monotonic step counter; guards against stale/duplicate dequeues.
     pub step: u64,
@@ -374,6 +472,25 @@ pub struct TurnRecord {
     pub message_preview: Option<String>,
     #[serde(default)]
     pub abort: bool,
+    /// A stopped turn already has its `terminal: true` completion. It can come from
+    /// the turn's finalizer or from any of its wakes going, and those who wait on it
+    /// act on each one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exchange_finished: bool,
+    /// A finished turn whose finalize drained a queued message and reseeds the
+    /// session: `harness::status` reports `expects_wake` on it until the
+    /// reseeded turn replaces this record.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continues: bool,
+    /// A finished turn that dropped its promised reseed and has not yet sent the
+    /// completion that ends its exchange: stored by the write that drops
+    /// `continues`, cleared once that completion is sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owes_completion: bool,
+    /// Wake bindings whose fire this turn's own queue drain delivered: their
+    /// claimed record can outlive the delivery, and must not park this turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub took_wakes: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watermark_entry_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -399,13 +516,16 @@ pub struct TurnRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub functions_acknowledged: Option<Vec<u32>>,
     /// Function contracts whose exact full source result was retained in the
-    /// most recently assembled model context for this session.
+    /// most recently assembled model context for this session, keyed by
+    /// `call::contract_key(namespace, id)`; rows from engines without
+    /// namespaced info keep the bare id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub function_contract_ledger: BTreeMap<String, FunctionContractLedgerEntry>,
     /// Identical failures this turn, keyed by the digest of
-    /// `[function_id, arguments]`: an entry that reaches the repeat limit makes
-    /// the next identical call fail locally instead of re-running the target.
-    /// A success clears its entry; every new turn starts empty.
+    /// `[namespace, function_id, arguments]`: an entry that reaches the repeat limit
+    /// makes the next identical call fail locally instead of re-running the target.
+    /// A success clears its entry, a root move clears all; every new turn starts
+    /// empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub failed_calls: BTreeMap<String, FailedCall>,
     /// Last effective names-only skill view admitted to the transcript.
@@ -419,6 +539,12 @@ pub struct TurnRecord {
     /// `harness_context/<session_id>` once the generation completes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_snapshot: Option<crate::context_snapshot::ContextSnapshotV1>,
+    /// What dynamic pre_generate hooks added to the system prompt on the
+    /// session's last prompt-only measurement (carried into the next turn);
+    /// sizes the next step's assembly reservation. `context_snapshot.categories.hook_guidance` cannot carry
+    /// it: exact provider counts fold it into `system_prompt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_generate_hook_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -429,15 +555,53 @@ pub struct TurnRecord {
     /// exhausted budget from a lean `harness::status` reader.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<String>,
+    /// Why a `failed` turn failed, machine-readable; absent on any other turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<TurnFailure>,
+    /// The Claude Code account this turn runs on and why (chat-projects D139),
+    /// resolved once at its start and frozen: it is also written into
+    /// `options.provider_options["claude-code"].account`. Absent for any other
+    /// provider, and with no tmux worker to resolve it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<crate::accounts::TurnAccount>,
+    /// The autocompact setting this turn follows (chat-projects phase 3),
+    /// resolved at its first step: the inline budget it sends and the
+    /// threshold its snapshot marks. Absent before the first step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autocompact: Option<crate::autocompact::TurnAutocompact>,
+    /// The compaction the end of this turn runs (D158), while it runs: the
+    /// record stays `running`, so sends queue, and a side chat reads its
+    /// reply as final.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compacting: Option<String>,
+    /// A Stop abandoned the compaction at the end of this turn. It stopped
+    /// the compaction only: the reply was already final, and a message
+    /// queued during it keeps its continuation, so `harness::stop` neither
+    /// takes that continuation back nor stops the turn it seeds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compaction_stopped: bool,
     /// Function ids the spawn granted at dispatch level only (the discovery
     /// pair, the skills fetch): callable by id, never surfaced as native
     /// tools, so a narrowed child's toolset stays exactly its work functions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dispatch_only_functions: Vec<String>,
+    /// The native tool names of the step's last generate request. Its reply,
+    /// replayed too, is resolved through these, never through a newer registry.
+    /// shortcut: one row per tool not named by its bare id, written on every
+    /// turn write; keep only the names the reply used if that grows.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub native_names: crate::policy::NativeNames,
     #[serde(default)]
     pub validation_retries: u32,
+    /// Transient resumes spent on retryable failures in a row: a generation
+    /// that succeeds ends the streak, so `max_transient_resumes` bounds each
+    /// streak rather than the whole turn.
     #[serde(default)]
     pub transient_resumes: u32,
+    /// Every transient resume this turn spent, across streaks. It numbers the
+    /// recovery and nudge transcript entries, which the store dedupes by id.
+    #[serde(default)]
+    pub transient_resumes_total: u32,
     /// The step whose `harness::ask` was accepted (its card is shown). Read
     /// back to end the turn on the question, also when the step is
     /// redelivered after a crash.
@@ -448,16 +612,31 @@ pub struct TurnRecord {
     /// step), also when the step is redelivered after a crash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_seen_step: Option<u64>,
+    /// Under the text contract, the reply text of the last step whose only
+    /// calls were descriptions and that went on to the model. If the step
+    /// after it ends with no text, the turn completes with this reply instead
+    /// of an empty result. Reset by every step with calls, except
+    /// description-only steps with no text, and by a newly read user message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_reply: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
 impl TurnRecord {
-    /// Function_call ids still awaiting a result (`triggered` or `pending`).
+    /// Whether a `harness::turn` step must still run for this record: a
+    /// finished turn that still promises a reseed, or still owes its exchange's
+    /// completion, needs its step delivered again, like a running one.
+    pub fn awaits_step(&self) -> bool {
+        self.status == TurnStatus::Running
+            || (self.status.is_terminal() && (self.continues || self.owes_completion))
+    }
+
+    /// Function_call ids still awaiting a result (dispatched or pending).
     pub fn pending_call_ids(&self) -> Vec<String> {
         self.calls
             .iter()
-            .filter(|(_, c)| matches!(c.state, CallState::Pending | CallState::Triggered))
+            .filter(|(_, c)| matches!(c.state, CallState::Pending | CallState::Dispatched))
             .map(|(id, _)| id.clone())
             .collect()
     }
@@ -495,7 +674,7 @@ impl TurnRecord {
     /// Drop what only a running turn reads, before the terminal write: done
     /// calls without a child, the per-turn failure counts, the steering
     /// watermark and the stream id. Open calls stay (deletion refuses a
-    /// `Triggered` one; verbose status lists pending ids) and so do calls with
+    /// `Dispatched` one; verbose status lists pending ids) and so do calls with
     /// a child (status children, stop cascade). `seed_new` resets all of these
     /// for the next turn.
     pub(crate) fn slim_finished(&mut self) {
@@ -554,12 +733,18 @@ pub(crate) mod tests {
         TurnRecord {
             turn_id: "t_1".into(),
             session_id: "s_1".into(),
+            recall_context: None,
+            recall_sent: false,
             status: TurnStatus::AwaitingFunctions,
             step: 2,
             turn_count: 1,
             depth: 0,
             message_preview: None,
             abort: false,
+            exchange_finished: false,
+            continues: false,
+            owes_completion: false,
+            took_wakes: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,
             options: TurnOptions {
@@ -573,6 +758,7 @@ pub(crate) mod tests {
                 max_total_tokens: None,
                 max_cost_usd: None,
                 budget_root_session_id: None,
+                budget_ledger: None,
                 thinking_level: None,
                 provider_options: None,
                 output: OutputContract::Text,
@@ -583,8 +769,10 @@ pub(crate) mod tests {
                 max_transient_resumes: 1,
                 preloaded_contracts: None,
                 seeded_contracts: None,
+                agent_extensions: Vec::new(),
                 system_prompt_ref: None,
                 response_language: None,
+                composer_args: None,
             },
             calls: Default::default(),
             parent: None,
@@ -595,17 +783,73 @@ pub(crate) mod tests {
             skill_ack: None,
             skills_started: false,
             context_snapshot: None,
+            pre_generate_hook_tokens: None,
             result: None,
             result_error: None,
             stop_reason: None,
+            failure: None,
+            account: None,
+            autocompact: None,
+            compacting: None,
+            compaction_stopped: false,
             dispatch_only_functions: Vec::new(),
+            native_names: Default::default(),
             validation_retries: 0,
             transient_resumes: 0,
+            transient_resumes_total: 0,
             ask_step: None,
             ask_seen_step: None,
+            kept_reply: None,
             created_at: 1,
             updated_at: 1,
         }
+    }
+
+    #[test]
+    fn failure_is_omitted_when_unset_and_defaults_on_legacy_records() {
+        // A record written before the field existed has no `failure` key.
+        let legacy = serde_json::to_value(record()).unwrap();
+        assert!(legacy.get("failure").is_none(), "{legacy}");
+        let decoded: TurnRecord = serde_json::from_value(legacy).unwrap();
+        assert_eq!(decoded.failure, None);
+
+        let failed = TurnRecord {
+            status: TurnStatus::Failed,
+            failure: Some(TurnFailure {
+                code: "router/provider_transient".into(),
+                retryable: true,
+                details: None,
+            }),
+            ..record()
+        };
+        let wire = serde_json::to_value(&failed).unwrap();
+        assert_eq!(
+            wire["failure"],
+            json!({"code": "router/provider_transient", "retryable": true})
+        );
+        let decoded: TurnRecord = serde_json::from_value(wire).unwrap();
+        assert_eq!(decoded.failure, failed.failure);
+    }
+
+    #[test]
+    fn a_step_is_awaited_while_running_or_while_a_finished_turn_promises_one() {
+        let with = |status, continues| TurnRecord {
+            status,
+            continues,
+            ..record()
+        };
+        assert!(with(TurnStatus::Running, false).awaits_step());
+        assert!(with(TurnStatus::Completed, true).awaits_step());
+        assert!(!with(TurnStatus::Completed, false).awaits_step());
+        assert!(!with(TurnStatus::Cancelled, false).awaits_step());
+        assert!(!with(TurnStatus::AwaitingFunctions, false).awaits_step());
+        let owing = |status| TurnRecord {
+            status,
+            owes_completion: true,
+            ..record()
+        };
+        assert!(owing(TurnStatus::Completed).awaits_step());
+        assert!(!owing(TurnStatus::AwaitingFunctions).awaits_step());
     }
 
     #[test]
@@ -694,7 +938,24 @@ pub(crate) mod tests {
             reconciled: None,
             pending_timeout_ms: None,
             pending_at: None,
+            namespace: None,
         }
+    }
+
+    #[test]
+    fn a_checkpoint_keeps_the_call_namespace_and_old_records_have_none() {
+        let mut held = cp(CallState::Pending, None, false);
+        held.namespace = Some("laptop".into());
+        let stored = serde_json::to_value(&held).unwrap();
+        assert_eq!(stored["namespace"], "laptop");
+        assert_eq!(
+            serde_json::from_value::<CallCheckpoint>(stored).unwrap(),
+            held
+        );
+        let old: CallCheckpoint =
+            serde_json::from_value(json!({ "state": "pending", "function_id": "shell::exec" }))
+                .unwrap();
+        assert_eq!(old.namespace, None);
     }
 
     #[test]
@@ -716,13 +977,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pending_call_ids_lists_triggered_and_pending() {
+    fn pending_call_ids_lists_dispatched_and_pending() {
         let mut r = record();
         r.calls.insert("a".into(), cp(CallState::Done, None, false));
         r.calls
             .insert("b".into(), cp(CallState::Pending, None, false));
         r.calls
-            .insert("c".into(), cp(CallState::Triggered, None, false));
+            .insert("c".into(), cp(CallState::Dispatched, None, false));
         let mut ids = r.pending_call_ids();
         ids.sort();
         assert_eq!(ids, vec!["b", "c"]);
@@ -736,7 +997,7 @@ pub(crate) mod tests {
             .insert("a".into(), cp(CallState::Pending, Some("s_child"), false));
         r.calls
             .insert("b".into(), cp(CallState::Pending, None, false)); // hook hold, no child
-                                                                      // Fire-and-forget spawn: Done instantly, still counts.
+        // Fire-and-forget spawn: Done instantly, still counts.
         r.calls
             .insert("c".into(), cp(CallState::Done, Some("s_done"), true));
         let children = r.spawned_children();
@@ -775,7 +1036,7 @@ pub(crate) mod tests {
         r.calls
             .insert("pending".into(), cp(CallState::Pending, None, false));
         r.calls
-            .insert("triggered".into(), cp(CallState::Triggered, None, false));
+            .insert("dispatched".into(), cp(CallState::Dispatched, None, false));
         r.failed_calls.insert(
             "digest".into(),
             FailedCall {
@@ -792,7 +1053,7 @@ pub(crate) mod tests {
 
         assert_eq!(
             r.calls.keys().map(String::as_str).collect::<Vec<_>>(),
-            vec!["done_child", "pending", "triggered"]
+            vec!["dispatched", "done_child", "pending"]
         );
         assert!(r.failed_calls.is_empty());
         assert_eq!(r.watermark_entry_id, None);
@@ -824,7 +1085,7 @@ pub(crate) mod tests {
         let mut r = record();
         r.calls
             .insert("a".into(), cp(CallState::Pending, Some("s_child"), false));
-        // Populate the trigger-spawn fields so the round trip exercises them
+        // Populate the pending-spawn fields so the round trip exercises them
         // with values, not just their skip-if-none defaults.
         r.display_parent_session_id = Some("s_display_parent".into());
         let back: TurnRecord = serde_json::from_value(serde_json::to_value(&r).unwrap()).unwrap();
@@ -853,22 +1114,46 @@ pub(crate) mod tests {
         assert_eq!(r.options.agent, None);
         assert_eq!(r.options.preloaded_contracts, None);
         assert_eq!(r.options.seeded_contracts, None);
+        assert!(r.options.agent_extensions.is_empty());
         assert_eq!(r.options.response_language, None);
+        assert_eq!(r.options.composer_args, None);
+    }
+
+    #[test]
+    fn composer_args_round_trip_and_stay_off_the_wire_when_absent() {
+        let mut r = record();
+        assert!(
+            serde_json::to_value(&r.options)
+                .unwrap()
+                .get("composer_args")
+                .is_none()
+        );
+        r.options.composer_args = Some("approve=on finish=pr".into());
+        let value = serde_json::to_value(&r).unwrap();
+        assert_eq!(value["options"]["composer_args"], "approve=on finish=pr");
+        assert_eq!(serde_json::from_value::<TurnRecord>(value).unwrap(), r);
     }
 
     #[test]
     fn agent_identity_round_trips_and_stays_off_the_wire_when_absent() {
         let mut r = record();
-        assert!(!serde_json::to_value(&r.options)
-            .unwrap()
-            .as_object()
-            .unwrap()
-            .contains_key("agent"));
+        assert!(
+            !serde_json::to_value(&r.options)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("agent")
+        );
         r.options.agent = Some(AgentIdentity {
             id: "tech-leader".into(),
             name: Some("Tech Leader".into()),
             icon: Some("agent".into()),
             color: Some("purple".into()),
+            functions_policy: Some(FunctionPolicy {
+                allow: vec!["state::get".into()],
+                deny: vec!["shell::*".into()],
+                expose: ExposeMode::AgentCall,
+            }),
         });
         let back: TurnRecord = serde_json::from_value(serde_json::to_value(&r).unwrap()).unwrap();
         assert_eq!(back, r);
@@ -885,6 +1170,7 @@ pub(crate) mod tests {
         r.skill_ack = Some(SkillAck {
             generation: 3,
             fingerprint: Some("sha256:abc".into()),
+            ids: Some(Box::new(vec!["review".into()])),
         });
         r.skills_started = true;
 
@@ -905,10 +1191,12 @@ pub(crate) mod tests {
             name: "English".into(),
         };
         let mut r = record();
-        assert!(serde_json::to_value(&r.options)
-            .unwrap()
-            .get("response_language")
-            .is_none());
+        assert!(
+            serde_json::to_value(&r.options)
+                .unwrap()
+                .get("response_language")
+                .is_none()
+        );
         r.options.response_language = Some(english.clone());
         let value = serde_json::to_value(&r).unwrap();
         assert_eq!(

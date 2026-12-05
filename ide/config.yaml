@@ -20,7 +20,9 @@ env:
   # worker's own identity (III_WORKER_NAME, III_NAMESPACE) is always stripped
   # so an `iii` CLI or SDK script started from here connects as itself.
   inherit: true
-  # When `inherit` is false, ONLY these keys are forwarded to children. Has
+  # When `inherit` is false, ONLY these keys (plus the engine's telemetry
+  # opt-outs: III_TELEMETRY_ENABLED, III_TELEMETRY_DEV and the CI markers, when
+  # set) are forwarded to children. Has
   # no effect on per-call `env` (deny-only, see line 16 above) — this list
   # governs forwarding only, never what a caller may override per call.
   # git fetch/push over SSH needs the agent socket (SSH_AUTH_SOCK), but every
@@ -128,9 +130,12 @@ sandbox:
 # Durable per-session change history behind shell::turns::list/get: one small
 # JSON record per session plus content-addressed pre-image blobs, pruned
 # oldest-first past max_blob_bytes. Never stored in the state worker.
+# Each turn also snapshots its root; files over snapshot_max_file_bytes
+# (databases, media, disk images, logs) are left out of those snapshots.
 turns:
   data_dir: data/shell/turns
   max_blob_bytes: 268435456
+  snapshot_max_file_bytes: 16777216
 
 # The Commit panel's "Generate" button (shell::scm::commit-message). Read live
 # on every call, so edits apply without a restart.

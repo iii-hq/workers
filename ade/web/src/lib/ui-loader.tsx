@@ -2,27 +2,30 @@
  * The browser loader for injectable UI — Vite HMR semantics without Vite
  * (iii/tech-specs/2026-07-17-injectable-ui/hot-reload.md).
  *
- * Boot is one step: register a `console:assets` trigger whose function_id
- * is this tab's own handler. The console worker answers with a `sync` push
- * (the subscription IS the seed) and follows with incremental `set`/`delete`
- * pushes. The loader diffs every event against loaded state — new/changed
+ * Boot is one step: observe `ade::ui::on-assets-changed` with this tab's
+ * own handler as the target. Once the observer is active the ADE worker calls
+ * the function for it alone with a `sync` event (the observer IS the seed)
+ * and follows with incremental `set`/`delete` events; every event arrives in
+ * the same shape. The loader diffs every event against
+ * loaded state — new/changed
  * hash ⇒ cache-busted import + `setup(host)` + atomic swap; missing path ⇒
  * dispose. Styles are `<link>` swaps; scripts are ES modules; modules are
  * only recorded, and imported when a script calls `host.importModule`.
  */
 
+import { decisionChatCapabilities } from '@/components/chat/decision/host'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { hashForWorkerPage, workerRouteFromHash } from '@/hooks/use-hash-route'
-import {
-  listHarnessProjects,
-  recentHarnessProjectPaths,
-} from '@/lib/backend/projects'
+import { listSavedFolders, recentFolderPaths } from '@/lib/backend/folders'
 import {
   attachToComposer,
+  composerForSession,
   insertIntoComposer,
+  mountedComposerCount,
   requestComposerFocus,
 } from '@/lib/composer-insert'
 import type { IiiClient } from '@/lib/iii-client'
+import { MESSAGE_BLOCK_TAG } from '@/lib/message-blocks'
 import { registerPageCommands } from '@/lib/page-commands'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { registerPaletteSource } from '@/lib/palette/providers'
@@ -36,36 +39,43 @@ import {
   registerExtComposerAction,
   registerExtComposerControl,
   registerExtConfigForm,
+  registerExtContextSection,
   registerExtMentionRenderer,
+  registerExtMessageBlockRenderer,
+  registerExtObserverActivityRenderer,
   registerExtOverlay,
   registerExtPage,
   registerExtProviderConfigForm,
   registerExtRenderer,
   registerExtSessionChip,
   registerExtSessionTurnSummary,
-  registerExtTriggerActivityRenderer,
   setUiAssetsStatus,
 } from '@/lib/ui-slots'
 import { requestWorkingDirectoryChange } from '@/lib/working-directory-request'
-import { isValidScreen } from '@/lib/workspace-tabs'
+import { CHAT_SCREEN, isValidScreen } from '@/lib/workspace-tabs'
 import type {
   ComposerActionProps,
   ComposerControlProps,
   ConfigFormProps,
   ConsoleApi,
+  ContextSectionProps,
+  DecisionChatHandle,
   Host,
+  MessageBlockProps,
   ProviderConfigFormProps,
   SessionChipProps,
   SessionTurnSummaryProps,
   SetupFn,
   UiAssetKind,
   UiAssetRef,
-  UiAssetsPush,
+  UiAssetsEvent,
 } from '@/types/injectable-ui'
 
 /** The per-tab push handler id; `client.on` namespaces it `::<browserId>`.
  *  The `iii::` prefix keeps rebuild-loop pushes span-suppressed. */
 export const UI_ASSETS_FN = 'iii::console::ui-assets'
+/** The console worker's feed of asset changes this tab observes. */
+export const ON_ASSETS_CHANGED_FN = 'ade::ui::on-assets-changed'
 
 interface LoadedScript {
   kind: 'script'
@@ -95,8 +105,25 @@ interface UiLoaderOptions {
 
 export interface ConversationAdapter {
   selectConversation(sessionId: string): void
-  openDraft(draft: { text: string; title?: string }): void
+  /** The session in a new pane beside the chat. */
+  openConversation(sessionId: string): void
+  openDraft(
+    draft: { text: string; title?: string },
+    options?: { show?: boolean },
+  ): string
   composerModel(conversationId?: string | null): string | null
+  /**
+   * A new chat that sends `text` the way a setup example prompt does: the
+   * agent profile selected (the default one when absent or not served; an
+   * unserved profile leaves the text as a draft), the first listed model
+   * this machine has chosen, then the chat shown. Resolves to its id.
+   */
+  startChat(request: {
+    text: string
+    agent?: string
+    models?: { provider: string; model: string; effort?: string }[]
+    effort?: string
+  }): Promise<string>
 }
 
 /**
@@ -131,7 +158,7 @@ export function ScopedExtension({
 export function ExtErrorChip({ path, error }: { path: string; error: Error }) {
   return (
     <span
-      className="inline-flex items-center gap-1 rounded-sm bg-alert-muted px-2 py-0.5 font-mono text-[11px] text-alert"
+      className="inline-flex items-center gap-1 rounded-sm bg-alert-muted px-2 py-0.5 font-mono text-meta text-alert"
       title={error.message}
     >
       extension crashed · {path}
@@ -152,6 +179,25 @@ function makeHost(
   const track = (off: () => void): (() => void) => {
     cleanups.push(off)
     return off
+  }
+  const decisionChat = decisionChatCapabilities(api.iii)
+  const trackDecisionChat = async <T extends DecisionChatHandle | null>(
+    pending: Promise<T>,
+  ): Promise<T> => {
+    const handle = await pending
+    if (handle) {
+      if (entry.screenDisposed) handle.detach()
+      else {
+        const detach = handle.detach
+        handle.detach = () => {
+          detach()
+          const index = cleanups.indexOf(handle.detach)
+          if (index !== -1) cleanups.splice(index, 1)
+        }
+        track(handle.detach)
+      }
+    }
+    return handle
   }
   return {
     iii: api.iii,
@@ -203,7 +249,7 @@ function makeHost(
     },
     workspace: {
       recentDirectories() {
-        return recentHarnessProjectPaths()
+        return recentFolderPaths()
       },
     },
     palette: {
@@ -214,15 +260,15 @@ function makeHost(
         requestPaletteOpen(options)
       },
     },
-    functionTriggers: {
+    functionCalls: {
       register(renderer) {
         return track(registerExtRenderer({ renderer, scope, path }))
       },
     },
-    triggerRenderers: {
+    observerRenderers: {
       register(renderer) {
         return track(
-          registerExtTriggerActivityRenderer({ renderer, scope, path }),
+          registerExtObserverActivityRenderer({ renderer, scope, path }),
         )
       },
     },
@@ -244,7 +290,20 @@ function makeHost(
         requestPanelOpen(request)
       },
       openScreen(request) {
-        const { screen, relativeTo, direction } = request
+        const { screen, relativeTo, direction, replaces, draft } = request
+        if (replaces !== undefined && !isValidScreen(replaces)) {
+          throw new Error(`panels.openScreen: unknown replaces '${replaces}'`)
+        }
+        if (
+          draft !== undefined &&
+          (typeof draft?.text !== 'string' ||
+            !screen.startsWith('chat:') ||
+            (draft.title !== undefined && typeof draft.title !== 'string'))
+        ) {
+          throw new Error(
+            'panels.openScreen: draft needs a chat:<id> screen and { text, title? }',
+          )
+        }
         if (!isValidScreen(screen)) {
           throw new Error(`panels.openScreen: unknown screen '${screen}'`)
         }
@@ -275,9 +334,9 @@ function makeHost(
             ...overlay,
             scope,
             path,
-            render: () => (
+            render: (renderProps) => (
               <ScopedExtension scope={scope} path={path}>
-                <Overlay />
+                <Overlay {...renderProps} />
               </ScopedExtension>
             ),
           }),
@@ -341,8 +400,16 @@ function makeHost(
       },
     },
     chat: {
-      openDraft(draft) {
-        conversationAdapter.openDraft(draft)
+      async openDecisionChat(request) {
+        return trackDecisionChat(decisionChat.openDecisionChat(request))
+      },
+      rebindDecisionChat(request) {
+        return trackDecisionChat(decisionChat.rebindDecisionChat(request))
+      },
+      openDraft(draft, options) {
+        return options
+          ? conversationAdapter.openDraft(draft, options)
+          : conversationAdapter.openDraft(draft)
       },
       registerSessionChip(chip) {
         const Chip = chip.render
@@ -369,6 +436,45 @@ function makeHost(
             render: (props: SessionTurnSummaryProps) => (
               <ScopedExtension scope={scope} path={path}>
                 <Summary {...props} />
+              </ScopedExtension>
+            ),
+          }),
+        )
+      },
+      registerContextSection(section) {
+        const Body = section.render
+        return track(
+          registerExtContextSection({
+            ...section,
+            scope,
+            path,
+            render: (props: ContextSectionProps) => (
+              <ScopedExtension scope={scope} path={path}>
+                <Body {...props} />
+              </ScopedExtension>
+            ),
+          }),
+        )
+      },
+      registerMessageBlockRenderer(renderer) {
+        if (
+          !renderer?.render ||
+          typeof renderer.tag !== 'string' ||
+          !MESSAGE_BLOCK_TAG.test(renderer.tag)
+        ) {
+          throw new Error(
+            'chat.registerMessageBlockRenderer: render and a tag matching ^[a-z][a-z0-9_-]*$ are required',
+          )
+        }
+        const Block = renderer.render
+        return track(
+          registerExtMessageBlockRenderer({
+            tag: renderer.tag,
+            scope,
+            path,
+            render: (props: MessageBlockProps) => (
+              <ScopedExtension scope={scope} path={path}>
+                <Block {...props} />
               </ScopedExtension>
             ),
           }),
@@ -405,6 +511,42 @@ function makeHost(
         )
       },
       compose(draft) {
+        // Addressed to one chat (a card inside it): that chat's composer or
+        // nothing. Never the chat used last, which may be another session.
+        if (draft.sessionId !== undefined) {
+          const target = composerForSession(draft.sessionId)
+          if (target === null) return 'unavailable'
+          if (draft.files && draft.files.length > 0)
+            attachToComposer(draft.files, target)
+          if (draft.text) {
+            insertIntoComposer(draft.text, {
+              inline: draft.inline === true,
+              submit: draft.submit === true,
+              composerId: target,
+            })
+          }
+          requestComposerFocus(target)
+          return 'composed'
+        }
+        const open = mountedComposerCount()
+        // Several chats and a caller that must not guess: nothing lands.
+        if (draft.ifUnambiguous === true && open > 1) return 'ambiguous'
+        // No chat to see it land in: the chat opens beside the caller's
+        // screen, at a third of the room, and takes the draft as it mounts.
+        // The isolated `#/worker/…` shell has no workspace to place it in.
+        if (
+          open === 0 &&
+          draft.beside !== undefined &&
+          isValidScreen(draft.beside) &&
+          !workerRouteFromHash(window.location.hash)
+        ) {
+          requestScreenOpen({
+            screen: CHAT_SCREEN,
+            relativeTo: draft.beside,
+            direction: 'right',
+            sizes: [2, 1],
+          })
+        }
         if (draft.files && draft.files.length > 0) attachToComposer(draft.files)
         if (draft.text) {
           insertIntoComposer(draft.text, {
@@ -413,9 +555,13 @@ function makeHost(
           })
         }
         requestComposerFocus()
+        return 'composed'
       },
       selectConversation(sessionId) {
         conversationAdapter.selectConversation(sessionId)
+      },
+      openConversation(sessionId) {
+        conversationAdapter.openConversation(sessionId)
       },
       requestWorkingDirectoryChange(request) {
         return requestWorkingDirectoryChange(request)
@@ -425,6 +571,9 @@ function makeHost(
       },
       composerModel(conversationId) {
         return conversationAdapter.composerModel(conversationId)
+      },
+      startChat(request) {
+        return conversationAdapter.startChat(request)
       },
     },
   }
@@ -442,14 +591,14 @@ export function startUiLoader(
   options: UiLoaderOptions = {},
 ): () => void {
   const loaded = new Map<string, Loaded>()
-  /** `console:module` hashes by path; never imported at mount. */
+  /** `module` asset hashes by path; never imported at mount. */
   const modules = new Map<string, string>()
   let active = true
   let receivedInitialSync = false
   setUiAssetsStatus('loading')
   // Keep the synchronous injected-UI compatibility view backed by the same
   // durable harness catalog as the first-party project picker.
-  void listHarnessProjects(client).catch(() => undefined)
+  void listSavedFolders(client).catch(() => undefined)
   // Asset URLs resolve against the DOCUMENT base (the console supports
   // arbitrary subpath mounting); the loader itself lives in a Vite chunk
   // under assets/, so module-relative resolution would be wrong.
@@ -599,10 +748,10 @@ export function startUiLoader(
     })
   }
 
-  const offHandler = client.on<UiAssetsPush>(UI_ASSETS_FN, (payload) => {
+  const offHandler = client.on<UiAssetsEvent>(UI_ASSETS_FN, (payload) => {
     enqueue(() => {
       if (!payload || typeof payload !== 'object') return
-      switch (payload.event) {
+      switch (payload.op) {
         case 'sync':
           return applySync(
             Array.isArray(payload.assets) ? payload.assets : [],
@@ -611,7 +760,12 @@ export function startUiLoader(
             if (active) setUiAssetsStatus('ready')
           })
         case 'set':
-          return applySet(payload.path, payload.kind, payload.hash)
+          if (!payload.asset) return
+          return applySet(
+            payload.asset.path,
+            payload.asset.kind,
+            payload.asset.hash,
+          )
         case 'delete':
           return void dispose(payload.path)
         default:
@@ -620,22 +774,21 @@ export function startUiLoader(
     })
   })
 
-  const offTrigger = client.registerTrigger({
-    type: 'console:assets',
-    function_id: `${UI_ASSETS_FN}::${client.browserId}`,
-    config: {},
-  })
+  // One event at a time, in the order the ADE's asset queue sends them: a
+  // `sync` applied after a newer `set` would dispose that asset.
+  const offObserver = client.observe(
+    ON_ASSETS_CHANGED_FN,
+    `${UI_ASSETS_FN}::${client.browserId}`,
+    { max_in_flight: 1 },
+  )
 
-  // With injectable UI disabled, the console intentionally does not own the
-  // `console:assets` trigger type, so no initial sync will arrive. The
-  // manifest remains registered specifically to expose that kill switch and
-  // lets built-in forms fall back instead of waiting forever.
+  // With injectable UI disabled, the ADE worker intentionally does not host
+  // `ade::ui::on-assets-changed`, so the observer stays pending and no
+  // initial sync will arrive. The manifest remains registered specifically
+  // to expose that kill switch and lets built-in forms fall back instead of
+  // waiting forever.
   void client
-    .trigger<{ disabled?: boolean }>(
-      'console::ui-manifest',
-      {},
-      { timeoutMs: 5_000 },
-    )
+    .call<{ disabled?: boolean }>('ade::ui-manifest', {}, { timeoutMs: 5_000 })
     .then((manifest) => {
       if (active && !receivedInitialSync && manifest.disabled) {
         setUiAssetsStatus('unavailable')
@@ -649,7 +802,7 @@ export function startUiLoader(
 
   return () => {
     active = false
-    offTrigger()
+    offObserver()
     offHandler()
     for (const path of [...loaded.keys()]) dispose(path)
     setUiAssetsStatus('unavailable')

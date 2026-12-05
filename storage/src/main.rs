@@ -2,18 +2,17 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{register_worker, InitOptions, RegisterFunction, RegisterTriggerType};
+use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use storage::config::{redact_url, WorkerConfig};
+use storage::config::{WorkerConfig, redact_url};
 use storage::configuration;
+use storage::events::dispatcher::EngineDispatcher;
 use storage::handlers::{
-    delete_object, get_object, head_object, list_buckets, list_objects, presign_post, presign_url,
-    put_object, AppState,
+    AppState, buckets, copy_object, delete_object, get_object, head_object, list_buckets,
+    list_objects, multipart, parse_request, presign_post, presign_url, put_object, schema_of,
+    test_bucket,
 };
-use storage::triggers::dispatcher::EngineDispatcher;
-use storage::triggers::handler::{ObjectCreatedHandler, ObjectDeletedHandler};
-use storage::triggers::registry::TriggerRegistry;
 use tokio::sync::RwLock;
 
 #[derive(Parser, Debug)]
@@ -100,16 +99,25 @@ async fn main() -> Result<()> {
         .map_err(anyhow::Error::msg)
         .context("loading storage configuration")?;
 
-    let registry = Arc::new(TriggerRegistry::new());
-    let dispatcher = Arc::new(EngineDispatcher::new(
-        iii.as_ref().clone(),
-        registry.clone(),
-    ));
+    let dispatcher = Arc::new(EngineDispatcher::new(iii.as_ref().clone()));
 
-    let state = AppState::new(HashMap::new());
+    // `secret://` / `env://` values resolve through the secrets worker; the
+    // cache is filled when the configuration is applied below.
+    let secrets = Arc::new(storage::secrets::SecretCache::new(
+        storage::secrets::bus_fetch(iii.clone()),
+    ));
+    let state = AppState::with_secrets(HashMap::new(), secrets);
     let wired_buckets = Arc::new(RwLock::new(HashSet::new()));
-    let runtime =
-        configuration::StorageRuntime::new(dispatcher.clone(), &state, wired_buckets.clone());
+    let store: Arc<dyn configuration::ConfigStore> =
+        Arc::new(configuration::EngineStore::new(iii.as_ref().clone()));
+    let runtime = configuration::StorageRuntime::with_store(
+        dispatcher.clone(),
+        &state,
+        wired_buckets.clone(),
+        Some(store),
+    );
+    // A bucket that cannot be built (unresolvable secret, bad field) is
+    // reported, not fatal; only the local listener can fail this.
     runtime
         .apply_config(&state, cfg)
         .await
@@ -134,11 +142,16 @@ async fn main() -> Result<()> {
         let st = state.clone();
         iii.register_function(
             "storage::getObject",
-            RegisterFunction::new_async(move |req: get_object::GetReq| {
+            // Parsed here so a wrong-typed field (offset: -1) is a CONFIG_ERROR.
+            RegisterFunction::new_async(move |req: serde_json::Value| {
                 let st = st.clone();
-                async move { get_object::handle(&st, req).await.map_err(Error::from) }
+                async move {
+                    let req: get_object::GetReq = parse_request(req)?;
+                    get_object::handle(&st, req).await.map_err(Error::from)
+                }
             })
-            .description("Download a small object inline as base64 (10 MiB hard limit). This buffers and inflates the payload; use a presignUrl GET for files and large objects."),
+            .request_format(schema_of::<get_object::GetReq>())
+            .description("Download a small object, or a byte range of any object (offset, length), inline as base64. At most 10 MiB per call; use a presignUrl GET for files when the client can reach the provider, ranged reads when it cannot."),
         );
     }
     {
@@ -173,7 +186,83 @@ async fn main() -> Result<()> {
                 let st = st.clone();
                 async move { list_buckets::handle(&st, req).await.map_err(Error::from) }
             })
-            .description("List configured worker-facing storage buckets and their providers."),
+            .description("List the configured buckets with their provider, provider-side bucket, region or endpoint, display, whether they use secrets and allow direct downloads, and the error of any bucket that could not be built."),
+        );
+    }
+    {
+        let (st, rt) = (state.clone(), runtime.clone());
+        iii.register_function(
+            "storage::getBucket",
+            // Unknown keys and wrong-typed fields are CONFIG_ERROR.
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let (st, rt) = (st.clone(), rt.clone());
+                async move {
+                    let req: buckets::GetBucketReq = parse_request(req)?;
+                    buckets::get(&st, &rt, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<buckets::GetBucketReq>())
+            .description(
+                "Read one stored bucket entry for editing: references and templates intact, literal secret keys, session tokens, credentials JSON and API tokens as \"__redacted__\".",
+            ),
+        );
+    }
+    {
+        let (st, rt) = (state.clone(), runtime.clone());
+        iii.register_function(
+            "storage::saveBucket",
+            // Unknown keys and wrong-typed fields are CONFIG_ERROR.
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let (st, rt) = (st.clone(), rt.clone());
+                async move {
+                    let req: buckets::SaveBucketReq = parse_request(req)?;
+                    buckets::save(&st, &rt, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<buckets::SaveBucketReq>())
+            // Its input may carry literal credentials.
+            .observable(false)
+            .description(
+                "Create, update (previous_name = name) or rename (previous_name = old) a bucket in the storage configuration; \"__redacted__\" keeps a stored value, credentials go as secret:// references or in `credentials`, create_bucket creates an s3/r2 bucket that does not exist. Returns after the runtime reloaded, with the bucket's error if any.",
+            ),
+        );
+    }
+    {
+        let (st, rt) = (state.clone(), runtime.clone());
+        iii.register_function(
+            "storage::deleteBucket",
+            // Unknown keys and wrong-typed fields are CONFIG_ERROR.
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let (st, rt) = (st.clone(), rt.clone());
+                async move {
+                    let req: buckets::DeleteBucketReq = parse_request(req)?;
+                    buckets::delete(&st, &rt, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<buckets::DeleteBucketReq>())
+            .description(
+                "Remove a bucket from the storage configuration. Objects, local data and secrets are never deleted; the worker may run with zero buckets.",
+            ),
+        );
+    }
+    {
+        let (st, rt) = (state.clone(), runtime.clone());
+        iii.register_function(
+            "storage::testBucket",
+            // Unknown keys and wrong-typed fields are CONFIG_ERROR.
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let (st, rt) = (st.clone(), rt.clone());
+                async move {
+                    let req: test_bucket::TestBucketReq = parse_request(req)?;
+                    test_bucket::handle(&st, &rt, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<test_bucket::TestBucketReq>())
+            // A candidate entry may carry literal credentials.
+            .observable(false)
+            .description(
+                "Test a candidate bucket entry (or a stored one by name) with a throwaway client and freshly resolved secrets: lists one object at the root. Live buckets are untouched; reports ok/provider/latency, the failing stage (config, secrets, endpoint, auth, bucket, list) and bucket_missing; failures are data, not errors.",
+            ),
         );
     }
     {
@@ -216,31 +305,120 @@ async fn main() -> Result<()> {
         );
     }
 
-    let _ = iii.register_trigger_type(RegisterTriggerType::new(
-        "storage::object-created",
-        "Fires when an object is written to a configured bucket whose notifications source is wired up.",
-        ObjectCreatedHandler {
-            registry: registry.clone(),
-            wired_buckets: wired_buckets.clone(),
-            reconfigure_gate: state.reconfigure_gate.clone(),
-        },
-    ));
-    let _ = iii.register_trigger_type(RegisterTriggerType::new(
-        "storage::object-deleted",
-        "Fires when an object is removed from a configured bucket whose notifications source is wired up.",
-        ObjectDeletedHandler {
-            registry: registry.clone(),
-            wired_buckets: wired_buckets.clone(),
-            reconfigure_gate: state.reconfigure_gate.clone(),
-        },
-    ));
+    {
+        let st = state.clone();
+        iii.register_function(
+            "storage::copyObject",
+            RegisterFunction::new_async(move |req: copy_object::CopyReq| {
+                let st = st.clone();
+                async move { copy_object::handle(&st, req).await.map_err(Error::from) }
+            })
+            .description(
+                "Copy an object to another key or configured bucket. The provider copies it itself when both buckets share an endpoint and credentials (S3, R2, local); otherwise it goes through the worker, up to 64 MiB.",
+            ),
+        );
+    }
 
-    configuration::register_config_trigger(&iii, state.clone(), runtime.clone())
-        .context("registering configuration change trigger")?;
+    {
+        let st = state.clone();
+        iii.register_function(
+            "storage::createMultipartUpload",
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let st = st.clone();
+                async move {
+                    let req: multipart::CreateReq = parse_request(req)?;
+                    multipart::create(&st, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<multipart::CreateReq>()),
+        );
+    }
+    {
+        let st = state.clone();
+        iii.register_function(
+            "storage::presignUploadPart",
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let st = st.clone();
+                async move {
+                    let req: multipart::PresignReq = parse_request(req)?;
+                    multipart::presign(&st, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<multipart::PresignReq>()),
+        );
+    }
+    {
+        let st = state.clone();
+        iii.register_function(
+            "storage::listMultipartParts",
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let st = st.clone();
+                async move {
+                    let req: multipart::Identity = parse_request(req)?;
+                    multipart::list(&st, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<multipart::Identity>()),
+        );
+    }
+    {
+        let st = state.clone();
+        iii.register_function(
+            "storage::completeMultipartUpload",
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let st = st.clone();
+                async move {
+                    let req: multipart::CompleteReq = parse_request(req)?;
+                    multipart::complete(&st, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<multipart::CompleteReq>()),
+        );
+    }
+    {
+        let st = state.clone();
+        iii.register_function(
+            "storage::abortMultipartUpload",
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let st = st.clone();
+                async move {
+                    let req: multipart::Identity = parse_request(req)?;
+                    multipart::abort(&st, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<multipart::Identity>()),
+        );
+    }
+
+    {
+        let st = state.clone();
+        iii.register_function(
+            "storage::multipartCapabilities",
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let st = st.clone();
+                async move {
+                    let req: multipart::CapabilitiesReq = parse_request(req)?;
+                    multipart::capabilities(&st, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<multipart::CapabilitiesReq>())
+            .description("Read the configured bucket's multipart wire contract after a successful bucket HEAD; no object bodies or writes."),
+        );
+    }
+
+    // storage::on-object-created / storage::on-object-deleted: private,
+    // observed per bucket, called by the notifications sources.
+    storage::events::source::register(&iii, wired_buckets.clone(), state.reconfigure_gate.clone());
+
+    configuration::observe_config_changes(&iii, state.clone(), runtime.clone());
+    configuration::observe_secret_changes(&iii, state.clone(), runtime.clone());
+    let _maintenance = runtime.spawn_maintenance(state.clone());
 
     storage::ui::register(&iii);
 
-    tracing::info!("storage registered 8 functions and 2 trigger types, waiting for invocations");
+    tracing::info!(
+        "storage registered 12 functions, storage::on-object-created and storage::on-object-deleted, waiting for invocations"
+    );
     wait_for_shutdown_signal().await?;
     tracing::info!("storage shutting down");
     runtime.shutdown().await;
@@ -251,7 +429,7 @@ async fn main() -> Result<()> {
 async fn wait_for_shutdown_signal() -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{signal, SignalKind};
+        use tokio::signal::unix::{SignalKind, signal};
         let mut sigterm = signal(SignalKind::terminate())?;
         tokio::select! {
             r = tokio::signal::ctrl_c() => r,

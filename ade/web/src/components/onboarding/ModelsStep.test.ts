@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { ProviderChoice } from '@/lib/onboarding/plan'
-import { draftsAfterConnect, preselected, resolveDraft } from './ModelsStep'
+import {
+  connectBlocker,
+  draftsAfterConnect,
+  preselected,
+  resolveDraft,
+} from './ModelsStep'
 
 describe('drafts after Connect', () => {
   it('keeps every checkbox as the person left it and drops typed keys', () => {
@@ -53,5 +58,65 @@ describe('preselected', () => {
   it('never checks a provider that already serves models, or one that is not signed in', () => {
     expect(preselected({ ...codex, ready: true }, true)).toBe(false)
     expect(preselected({ ...codex, usable: false }, true)).toBe(false)
+  })
+})
+
+describe('connectBlocker', () => {
+  const anthropic = {
+    kind: 'key',
+    providerId: 'anthropic',
+    title: 'Anthropic',
+  } as unknown as ProviderChoice
+  const copilot = {
+    kind: 'device',
+    providerId: 'github-copilot',
+    title: 'GitHub Copilot',
+  } as unknown as ProviderChoice
+  const claude = {
+    kind: 'subscription',
+    providerId: 'claude-code',
+    title: 'Claude Code',
+  } as unknown as ProviderChoice
+
+  it('points at a ticked key that is empty or too short', () => {
+    expect(
+      connectBlocker({
+        missingKey: { choice: anthropic, key: { mode: 'paste', value: '' } },
+        nothingToDo: false,
+      }),
+    ).toEqual({
+      text: 'Paste your Anthropic key to connect',
+      target: 'anthropic',
+    })
+    expect(
+      connectBlocker({
+        missingKey: {
+          choice: anthropic,
+          key: { mode: 'paste', value: 'sk-ab' },
+        },
+        nothingToDo: false,
+      })?.text,
+    ).toBe('That Anthropic key looks too short')
+  })
+
+  it('names the sign-in a ticked provider still waits on', () => {
+    expect(
+      connectBlocker({ waitingSignIn: claude, nothingToDo: true }),
+    ).toEqual({
+      text: 'Sign in to Claude Code, then scan again',
+      target: 'claude-code',
+    })
+    expect(
+      connectBlocker({ waitingSignIn: copilot, nothingToDo: true })?.text,
+    ).toBe('Finish signing in to GitHub Copilot')
+  })
+
+  it('asks for a tick when nothing is, and stays quiet when Connect can go', () => {
+    expect(connectBlocker({ nothingToDo: true })).toEqual({
+      text: 'Tick a provider to connect it',
+    })
+    expect(
+      connectBlocker({ waitingSignIn: claude, nothingToDo: false }),
+    ).toBeNull()
   })
 })

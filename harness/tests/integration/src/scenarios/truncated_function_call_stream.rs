@@ -10,13 +10,13 @@
 //! same session during the final generation is then answered without any
 //! restart of the provider, router, Harness or Console.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use super::ScenarioDriver;
 use super::dsl::{
     ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send,
     TruncatedCall,
 };
-use super::ScenarioDriver;
 use crate::fixtures::ScenarioFixture;
 
 const ID: &str = "INT-024";
@@ -184,9 +184,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             "recovery and the follow-up must consume exactly four generations: {}",
             run.router_evidence
         );
-        // MOT-4845 residual: orphan result flip (follow-up). The cut call's
-        // synthetic result reads "result unknown" while it is the tail call and
-        // "result elided" from step 2 on, rewriting a message already sent.
+        // The cut call's synthetic "did not run" result must not change once sent.
         let edits: Vec<String> = run
             .append_only_violations()
             .iter()
@@ -195,8 +193,8 @@ pub(super) fn scenario() -> ScenarioFixture {
             })
             .collect();
         anyhow::ensure!(
-            edits == ["step 2 messages[2] changed"],
-            "only the orphan result flip may edit the bound prefix: {edits:?}"
+            edits.is_empty(),
+            "no step may edit the bound prefix: {edits:?}"
         );
         Ok(())
     })
@@ -224,10 +222,12 @@ mod tests {
                 .count(),
             1
         );
-        assert!(generation
-            .frames
-            .iter()
-            .any(|frame| matches!(frame, AssistantMessageEvent::FunctioncallDelta { .. })));
+        assert!(
+            generation
+                .frames
+                .iter()
+                .any(|frame| matches!(frame, AssistantMessageEvent::FunctioncallDelta { .. }))
+        );
         let Some(AssistantMessageEvent::Error { error }) = generation.frames.last() else {
             panic!("the cut stream must end in an error frame")
         };

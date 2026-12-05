@@ -8,7 +8,7 @@ accessibility-tree outline, click and type against element refs, and read the
 page's own console and network history back as data. The single most
 important thing it gives you: "why is my dev server page blank?" becomes
 answerable, because the page's console errors are one
-`browser::console::read` away. The [console](https://github.com/iii-hq/workers/tree/main/ade)
+`browser::console::read` away. The [ADE](https://github.com/iii-hq/workers/tree/main/ade)
 worker adds the human window: a Chrome-style tab strip over a streaming
 viewport (Chromium-pushed screencast frames), an address bar, developer tools
 behind the menu, and click-to-pick elements into chat.
@@ -40,6 +40,31 @@ composer as an actionable ref:
 <a href="https://raw.githubusercontent.com/iii-hq/workers/main/browser/assets/pick.png">
   <img src="https://raw.githubusercontent.com/iii-hq/workers/main/browser/assets/pick.png" alt="pick mode highlighting an element and inserting it into the chat composer" width="100%" />
 </a>
+
+## In the iii app
+
+The worker also publishes a native app, `browser::native-ui`: a bundle
+built from [`native-ui/`](native-ui) by `build.rs` (next to the console UI),
+embedded in the binary and served by its hash. The iii IDE app shows it as
+the Browser app, on a phone, a tablet or the desktop: the tab list
+(incognito tabs under their own header), the live page with touch (a tap
+clicks, a drag scrolls, a long press is the page's menu) and the page's
+keyboard, the address bar with back, forward and find, and console and
+network cards that follow the page live. How a worker ships such an app is
+in [`docs/sops/native-ui.md`](../docs/sops/native-ui.md).
+
+The app drives the same tabs as the console, through what the worker gives
+a native viewer (details in
+[Live view for native viewers](#live-view-for-native-viewers)):
+
+- a named viewer with a lease (`viewer_id`, `lease_ms`), renewed while the
+  page is on screen, so a phone that goes away stops holding the tab;
+- `scale`, the screen's density, so frames are sharp up to `frame_density`
+  (default 2; the app asks for 1 on a metered network);
+- `browser::resize` with `mobile: true` and `fit: true` at the size of its
+  view: the page sees a phone (touch, an Android user agent) and fills it;
+- `browser::act` for a person's own taps and drags (the worker draws
+  nothing into the page; `ghost_cursor` is accepted and ignored).
 
 ## Tabs, sleep, and incognito
 
@@ -79,15 +104,17 @@ visited pages, back/forward stack) and come back after a worker restart.
 - **Live view.** Every tab renders in its own headless window (a window
   shows only its active tab, so tabs sharing one would freeze), and the
   console gets frames at up to 30 fps, latest frame first, whatever the bus
-  latency.
+  latency. Native viewers (the iii app) hold the view through a lease and
+  can ask for sharper frames and a real phone page; see
+  [Live view for native viewers](#live-view-for-native-viewers).
 
 ## Install
 
 ```bash
-iii trigger compose::add worker=browser
+iii call compose::add worker=browser
 ```
 
-`iii trigger compose::add` resolves the worker and its dependencies, writes
+`iii call compose::add` resolves the worker and its dependencies, writes
 exact declarations to `worker-compose.yaml`, and reconciles the Compose
 project. By default the worker drives a Chromium/Chrome already installed on
 the machine; point `executable` at a specific binary if auto-detection picks
@@ -101,8 +128,8 @@ worker is installed and no Chromium is found (Set up the harness → Browser).
 From anywhere else:
 
 ```bash
-iii trigger browser::chromium::status        # what is found, and where it looked
-iii trigger browser::chromium::install       # returns { job_id, status } at once
+iii call browser::chromium::status        # what is found, and where it looked
+iii call browser::chromium::install       # returns { job_id, status } at once
 ```
 
 `browser::chromium::install` downloads the Stable
@@ -116,8 +143,9 @@ unpacks it into a staging folder, runs the binary with `--version`, then
 moves it into place in one rename, so a failed or interrupted install never
 leaves a half-installed browser behind. One job runs per worker (a second
 call returns the running job) and a lock file in the cache keeps two workers
-sharing it apart. Progress arrives on the `browser::chromium-install-progress`
-trigger and in `browser::chromium::status` (`job`). On Linux, a machine
+sharing it apart. Progress arrives as calls of
+`browser::on-chromium-install-progress` (observe it) and in
+`browser::chromium::status` (`job`). On Linux, a machine
 missing Chromium's shared libraries fails at the `--version` step with a
 `hint` listing the Debian packages to install. When a Chromium is already
 found it does nothing unless `force: true`. Agents need approval to call it;
@@ -150,13 +178,14 @@ recognises the marker and offers the install.
 
 ### Engines
 
-Interactive sessions run on one of two engines, both driven over the Chrome
+Interactive sessions run on one of three engines, all driven over the Chrome
 DevTools Protocol, so the `browser::*` functions are the same code path:
 
 | `engine` | What it needs | What you get |
 |---|---|---|
 | `chromium` (default) | Chrome, Chromium, or Edge installed | Everything: live view, real screenshots, pick mode, styles, downloads, `headless: false` |
 | `lightpanda` | The [Lightpanda](https://lightpanda.io) binary (`lightpanda` on PATH, or `executable`) | DOM + JavaScript without rendering: navigate, snapshot, act, evaluate/execute, console and network capture, cookies, history, dom::read |
+| `obscura` | The [Obscura](https://github.com/h4ckf0r0day/obscura) binary (`obscura` on PATH, `executable`, or installed by the worker) | Lightpanda's DOM surface plus its own renderer: real screenshots and the live view (screencast) |
 
 Lightpanda is a headless browser written in Zig (V8 for JavaScript, its own
 DOM, libcurl for HTTP) that drops the rendering engine on purpose: a single
@@ -185,20 +214,51 @@ brew install lightpanda-io/browser/lightpanda
 Then set `engine: lightpanda` in the browser configuration (Settings →
 browser → Launch).
 
+Obscura is a headless browser written in Rust (V8 for JavaScript, its own
+DOM, CSS layout and paint). Like Lightpanda it is one binary the worker
+spawns as `obscura serve` on a loopback port, with the same lifecycle; its
+cookies persist in `data_dir/obscura/cookies.json` (its `--storage-dir`).
+Unlike Lightpanda it lays out and paints, so `browser::screenshot` returns a
+real jpeg or png and the live viewport streams a screencast. The worker
+starts it with `--allow-private-network` (Obscura blocks loopback and
+private addresses by default) so a dev server on localhost loads; the
+worker's own scheme allowlist and origin policies still gate every
+navigation. Stealth mode is never turned on.
+
+What differs from Chromium: rendering is an independent engine, so long-tail
+CSS, some web APIs, media playback and font rasterization can differ (CJK
+text needs fonts it can find); phone emulation only resizes the viewport (no
+touch or mobile user agent); `file://` pages are refused; `headful: true`
+and `browser::sessions::attach` are Chromium only.
+
+Set `engine: obscura` in the browser configuration and you are done: when
+no `executable` is configured and no `obscura` is on PATH, the first tab's
+launch downloads the pinned release (Obscura 0.2.8, about 70 MB, for
+linux x86-64/arm64, macOS x86-64/arm64 and Windows x86-64) into
+`${XDG_CACHE_HOME:-~/.cache}/iii/browser/obscura/<version>/`, refuses it
+unless its sha256 matches the digest pinned in the worker, and runs it.
+That first launch waits for the download. To fetch it ahead of time:
+
+```bash
+iii call browser::obscura::install --timeout-ms 300000   # { status, path, version }
+```
+
+An `obscura` on PATH or a configured `executable` always wins over the
+downloaded copy.
+
 ## Quickstart
 
 Start a session, read the page, act on it, then read the console:
 
 ```rust
-use iii_sdk::protocol::TriggerRequest;
-use iii_sdk::{register_worker, InitOptions};
+use iii_sdk::{register_worker, CallRequest, InitOptions};
 use serde_json::json;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let iii = register_worker("ws://localhost:49134", InitOptions::default());
 
-    let started = iii.trigger(TriggerRequest {
+    let started = iii.call(CallRequest {
         function_id: "browser::sessions::start".into(),
         payload: json!({ "url": "http://localhost:3000" }),
         action: None,
@@ -207,7 +267,7 @@ async fn main() -> anyhow::Result<()> {
     let session_id = started["session_id"].as_str().unwrap();
 
     // The page as text: an a11y outline with [ref=eN] handles.
-    let snapshot = iii.trigger(TriggerRequest {
+    let snapshot = iii.call(CallRequest {
         function_id: "browser::snapshot".into(),
         payload: json!({ "session_id": session_id }),
         action: None,
@@ -216,7 +276,7 @@ async fn main() -> anyhow::Result<()> {
     println!("{}", snapshot["tree"].as_str().unwrap());
 
     // What did the page log? Errors only, no dump.
-    let console = iii.trigger(TriggerRequest {
+    let console = iii.call(CallRequest {
         function_id: "browser::console::read".into(),
         payload: json!({ "session_id": session_id, "level": "error" }),
         action: None,
@@ -235,7 +295,7 @@ each click/type/select/scroll from the table, text comes from the caller's
 `browser::act` (click/hover/type/select/press/scroll by ref or coordinates,
 left/right/middle and double-click; ref targets are scrolled into view and
 refused when disabled, hidden or covered; typing into a field by ref replaces
-its value), `browser::evaluate`
+its value; `scroll` takes `delta_y` down and `delta_x` sideways), `browser::evaluate`
 (JS expression), `browser::screenshot` (viewable JPEG), `browser::history`
 (back/forward/reload, surviving sleep and restarts), `browser::history::list`
 (visited pages for a history panel), `browser::find-in-page` (find bar:
@@ -244,13 +304,19 @@ highlight matches, step next/previous), `browser::zoom` (page zoom
 / `browser::download` / `browser::download::remove` (files the tab
 downloaded), `browser::clear-data` (this site's cookies, storage, and the
 cache), `browser::clear-browser-data` (the whole profile), `browser::resize`
-(live viewport size / device presets), `browser::cookies::list` / `set` /
+(live viewport size / device presets; `mobile: true` emulates a phone),
+`browser::cookies::list` / `set` /
 `clear` (import a cookie file; clear is per site), `browser::network::read`
 (requests + failures), `browser::dom::read` (DOM tree with refs),
 `browser::styles::read` / `browser::styles::write` (computed styles + live
 inline edits, the design panel backing), and `browser::sessions::list` /
 `browser::sessions::stop`. Function ids and schemas live in the code and
-`iii worker info browser`.
+`iii call engine::workers::info name=browser`.
+
+`browser::cookies::list` returns cookie values and `browser::cookies::set`
+takes them. Cookie values are credentials (a logged-in session, an attached
+profile's logins), so both functions are registered with `observable: false`:
+observing either fails with `NOT_OBSERVABLE`.
 
 File transfer functions:
 
@@ -276,7 +342,7 @@ where it came from (`chromium_source`), version, capacity — with an
 `browser::chromium::install` find and fetch Chromium (see
 [No Chrome on the machine?](#no-chrome-on-the-machine)).
 
-`browser::sessions::attach` binds a session to an already-running browser
+`browser::sessions::attach` attaches a session to an already-running browser
 over CDP (start Chrome with `--remote-debugging-port`) instead of launching
 one, so it reaches the real profile with its logins and extensions. It opens
 a fresh tab the session owns, or adopts an existing tab by URL substring and
@@ -287,16 +353,15 @@ browser's tabs. Attach reaches logged-in state, so it is off unless
 `browser::handoff` pauses a session for a step only a human can do (CAPTCHA,
 2FA, payment): it mounts an in-page continue banner and blocks the call until
 the human clicks it, a `browser::handoff::confirm` call resolves it, or the
-timeout elapses, emitting `browser::handoff-requested` for the console to
-surface. Human acknowledgment is not proof, so the caller verifies the
+timeout elapses, calling `browser::on-handoff-requested` for the console to
+surface (and `browser::on-handoff-resolved` once it ends). Human acknowledgment is not proof, so the caller verifies the
 expected page state after it returns.
 
 `browser::recording::start` / `browser::recording::stop` capture a session's
 live viewport to a webm or mp4 file by piping the screencast through ffmpeg
 (turning screencast on if needed); stop returns the path, duration, and
-frame count. While screencast is active a human watching the viewport also
-sees a ghost cursor following the agent's clicks and a session-status badge;
-both are fixed-position in-page overlays that never touch page content.
+frame count. Nothing is injected into the page for the viewer: the live
+viewport shows the page exactly as it draws itself.
 `browser::doctor` reports whether ffmpeg (recording) and attach mode are
 available.
 
@@ -313,7 +378,7 @@ they persist relocation identities in the configured SQLite database. They pair 
 (navigate, read the page, then parse it), but they don't need one.
 
 ```bash
-iii trigger browser::css --payload '{
+iii call browser::css --json '{
   "html": "<ul><li><a class=\"product\" href=\"/sku/1\">Widget</a></li><li><a class=\"product\" href=\"/sku/2\">Gadget</a></li></ul>",
   "query": "a.product",
   "attr": "href",
@@ -326,7 +391,7 @@ iii trigger browser::css --payload '{
 instead of just the first.
 
 ```bash
-iii trigger browser::extract --payload '{
+iii call browser::extract --json '{
   "html": "<div class=\"card\"><h3>Widget</h3><span class=\"price\">$19.99</span><a href=\"/sku/1\">buy</a></div>",
   "selectors": [
     { "name": "title", "css": "h3" },
@@ -361,7 +426,7 @@ Three fetch tiers, cheapest first; escalate only when the cheaper one fails:
 | `stealthy-fetch` | frozen Chrome with the Patchright command/launch sequence | the site sniffs for automation |
 
 ```bash
-iii trigger browser::fetch --json '{
+iii call browser::fetch --json '{
   "url": "https://example.com/",
   "selectors": [{ "name": "title", "css": "h1" }],
   "format": "text"
@@ -391,7 +456,7 @@ process. Compat mode supports request proxies, remote `cdp_url`, and
 stays on the seed domain by default (`www.` folded), strips URL fragments when
 deduping, and stops at `max_pages` (20) or `max_depth` (2). The RPC response carries
 `stats` and only a ≤10-item sample; `crawl: { id, items_function,
-trigger_type, retained, dropped_events }` says where the rest is:
+function_id, retained, dropped_events }` says where the rest is:
 
 - **All items, after the call:** `browser::crawl::items { crawl_id, after?,
   limit? }` pages through every retained item in crawl order (`seq` 1..n,
@@ -399,20 +464,22 @@ trigger_type, retained, dropped_events }` says where the rest is:
   in memory: the last 32 crawls, for 1 h after they finish, 32 MiB per crawl
   and 128 MiB in total, not across worker restarts. A crawl that hit a cap
   reports `retained` below `stats.crawled` and the read says `truncated`.
-- **Live, while it runs:** bind the `browser::crawl-item` trigger type
-  (filter `{ crawl_id }`) *before* calling `browser::crawl { crawl_id }`.
-  Each bound function receives `{ crawl_id, event: "item", seq, item,
-  truncated }` per page, in `seq` order, then one `{ event: "done", seq: n+1,
-  stats, retained, dropped_events }`. Event items cut page content to 64 KiB
-  (`truncated: true`); the full item is in `browser::crawl::items`. Delivery
-  goes through a bounded per-crawl queue and never slows the crawl: when a
-  slow consumer fills it, events are dropped and counted in `dropped_events`,
-  and the consumer reads the missing `seq`s back with `browser::crawl::items`.
+- **Live, while it runs:** observe `browser::on-crawl-item` with args
+  `{ crawl_id }` and await the observer's `ready()` *before* calling
+  `browser::crawl { crawl_id }`. Each target receives `{ crawl_id, event:
+  "item", seq, item, truncated }` per page, in `seq` order, then one
+  `{ event: "done", seq: n+1, stats, retained, dropped_events }`. Event items
+  cut page content to 64 KiB (`truncated: true`); the full item is in
+  `browser::crawl::items`. The crawl calls `browser::on-crawl-item` for every
+  event and awaits the call, which returns `null` once every matching target
+  answered or timed out (5 s each), so a slow consumer slows the crawl. A
+  call that fails is counted in `dropped_events`; a consumer reads any `seq`
+  it missed back with `browser::crawl::items`.
 
 `crawl_id` is optional (default: a random id) and must not name a crawl that
-is still running. The legacy `group_id` input still works as the crawl id.
-`stream_name` is deprecated and ignored: items are no longer written to a
-stream, the call still succeeds, and the response gains a `warnings` entry.
+is still running. The legacy `group_id` input works as the crawl id.
+`stream_name` is deprecated and ignored: the crawl writes to no stream, the
+call succeeds, and the response gains a `warnings` entry.
 `stream: { name, group_id }` is still echoed for older callers; read
 `crawl.id` instead. The crawl works on an engine without any stream worker.
 
@@ -502,8 +569,8 @@ Restart after changing a startup-snapshotted value.
 
 ```yaml
 browser:
-  engine: chromium          # chromium | lightpanda (see Engines above)
-  executable: ''            # empty = auto-detect Chrome/Chromium/Edge (then the browser::chromium::install copy), or `lightpanda` on PATH
+  engine: chromium          # chromium | lightpanda | obscura (see Engines above)
+  executable: ''            # empty = auto-detect Chrome/Chromium/Edge (then the browser::chromium::install copy), or `lightpanda` / `obscura` on PATH
   data_dir: ./data/browser  # profile/ (cookies, logins), downloads/, tabs.json; startup setting
   headless: true            # false shows a real window locally
   max_sessions: 4           # tabs with a page open at once; the LRU unwatched tab sleeps past it
@@ -514,7 +581,9 @@ browser:
   default_timeout_ms: 30000 # navigation/act/evaluate default
   max_timeout_ms: 120000    # ceiling; caller timeout_ms clamped DOWN to this
   inactive_after_ms: 1800000 # unused, unwatched tabs sleep after this (incognito closes); 0 disables
-  screenshot_quality: 60    # JPEG quality 1-100
+  screenshot_quality: 60    # JPEG quality 1-100 (screenshots)
+  frame_density: 2          # 1-3: device pixels per CSS pixel the live view can stream; see below
+  live_view_quality: 70     # JPEG quality 1-100 of live-view frames
   allowed_schemes: [http, https, file]  # `file` lets a local document be rendered; see below
   max_snapshot_nodes: 2000  # a11y outline size cap
   default_origin_policy:    # omitted fields default to allow
@@ -550,6 +619,24 @@ browser:
     adaptive_max_bytes: 268435456 # safe only; compat preserves the unbounded wrapper behavior
 ```
 
+`frame_density` (default 2) launches Chromium with
+`--force-device-scale-factor`, so a native viewer on a dense screen can ask
+for frames at up to that many pixels per CSS pixel (see
+[Live view for native viewers](#live-view-for-native-viewers)). At 1 a
+phone's view gets about 41% of the pixels it shows, and text is blurry; at
+2, about 82%. Measured against 1, the tap-to-frame time (about 90 ms) and
+the frame rate (28-30) do not change; a viewer streaming at scale 2
+receives about 2.5x the bytes per frame, and only while the page changes (a
+412x915 text page at quality 60: about 45 KB per frame at 1x, 113 KB at 2x,
+plus a third more as base64 on the bus). The setting is the whole
+browser's, so every tab, watched or not and agent-only ones included,
+rasterizes at that density: about 10-15% more Chromium memory (some 48 MB
+for the first tab, 16-19 MB for each further one, 30-40 MB more for a
+watched one). On a small host running many agent tabs, set it to 1.
+Screenshots, PDFs, picks and `browser::act` coordinates stay in CSS pixels
+whatever the setting, since every tab keeps an explicit device scale factor
+of 1, and the console keeps getting CSS-sized frames.
+
 `file` is on the default scheme list so a local document can be opened and
 rendered, which is how `document::ocr` gets pixels out of a scanned PDF. It is
 worth knowing what that permits: navigation is not checked against a session's
@@ -577,34 +664,168 @@ The declared production envelope is 4 GiB memory and 2 CPUs. Tier-1 release
 validation budgets for five concurrent browser processes; that is a release
 test envelope, not permission to exceed configured session caps.
 
-## Custom trigger types
+## Event functions
 
-Sibling workers (and the console UI) can subscribe to session activity. All
-session bindings accept an optional `{ "session_id": "..." }` filter;
-`browser::crawl-item` takes `{ "crawl_id": "..." }` instead.
+The worker hosts one function per kind of browser event. Each is private
+(only this worker calls it), and its handler returns the event it is called
+with, so an observer receives the event. The worker calls a function only
+while something observes it. Other workers and the console UI observe them
+with `iii.observe`:
 
-| Trigger type | Fires when | Payload to subscribers |
-|---|---|---|
-| `browser::session-started` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do) |
-| `browser::session-stopped` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed", timestamp }` |
-| `browser::session-updated` | A tab woke (`active: true`), went to sleep (`active: false`), or its live page's title changed (`active: true`) | `{ session_id, active, url, title, timestamp }` |
-| `browser::navigated` | The page committed a navigation | `{ session_id, url, timestamp }` |
-| `browser::console-event` | A console/log/exception entry was captured | `{ session_id, entry }` |
-| `browser::picked` | The human picked an element in inspect mode | `{ session_id, element, timestamp }` |
-| `browser::handoff-requested` | A session paused for a human step (CAPTCHA, 2FA, payment) | `{ session_id, handoff_id, instructions, timestamp }` |
-| `browser::frame-event` | Internal: a live screencast frame of a watched tab (console viewport plumbing) | `{ session_id, frame, width, height, frame_seq, timestamp }` |
-| `browser::chromium-install-progress` | A `browser::chromium::install` job entered a phase or moved ~1 % (at most every 250 ms) | `{ job_id, phase: "resolving" \| "downloading" \| "extracting" \| "verifying" \| "done" \| "failed", version?, bytes_done, bytes_total?, path?, error?, hint?, timestamp }` — not a session event: bind it without a `session_id` filter |
-| `browser::crawl-item` | A `browser::crawl` page was crawled, or the crawl ended | `{ crawl_id, event: "item", seq, item, truncated }` per page in `seq` order, then `{ crawl_id, event: "done", seq, stats, retained, dropped_events }` — filter is `{ crawl_id }` instead of `session_id`; see Fetching, sessions and crawl |
+| Function | Args | Called when | Event (what observers receive) |
+|---|---|---|---|
+| `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do) |
+| `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed", timestamp }` |
+| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), or its live page's title changed (`active: true`) | `{ session_id, active, url, title, timestamp }` |
+| `browser::on-navigated` | none; filter on `input.session_id` | The page committed a navigation | `{ session_id, url, timestamp }` |
+| `browser::on-console-event` | none; filter on `input.session_id` | A console/log/exception entry was captured | `{ session_id, entry }` |
+| `browser::on-network-event` | none; filter on `input.session_id` | A network request completed or failed | `{ session_id, entry }` |
+| `browser::on-picked` | none; filter on `input.session_id` | The human picked an element in inspect mode | `{ session_id, element, timestamp }` |
+| `browser::on-handoff-requested` | none; filter on `input.session_id` | A session paused for a human step (CAPTCHA, 2FA, payment) | `{ session_id, handoff_id, instructions, timestamp }` |
+| `browser::on-handoff-resolved` | none; filter on `input.session_id` | A paused handoff finished | `{ session_id, handoff_id, via: "in_page" \| "confirm_call" \| "timeout" \| "cancelled", timestamp }` |
+| `browser::on-download-changed` | none; filter on `input.session_id` | A download started, progressed, or finished (re-read `browser::downloads::list`) | `{ session_id, timestamp }` |
+| `browser::on-frame-event` | `{ session_id? }` | Internal: a live screencast frame of a watched tab (console viewport plumbing) | `{ session_id, frame, width, height, frame_seq, timestamp }` |
+| `browser::on-chromium-install-progress` | none; filter on `input.job_id` or `input.phase` | A `browser::chromium::install` job entered a phase or moved ~1 % (at most every 250 ms) | `{ job_id, phase: "resolving" \| "downloading" \| "extracting" \| "verifying" \| "done" \| "failed", version?, bytes_done, bytes_total?, path?, error?, hint?, timestamp }` |
+| `browser::on-crawl-item` | `{ crawl_id? }` (at most 256 bytes) | A `browser::crawl` page was crawled, or the crawl ended | `{ crawl_id, event: "item", seq, item, truncated }` per page in `seq` order, then `{ crawl_id, event: "done", seq, stats, retained, dropped_events }`; see Fetching, sessions and crawl |
 
-`browser::console-event` is high-volume; bind it with a `session_id` filter
-and treat `browser::console::read` as the durable record. `browser::picked`
-elements carry a `ref` that `browser::act` accepts directly, so a human pick
-flows straight into agent action.
+Delivery. iii delivers each call to every observer whose filters match, with
+two exceptions:
+
+- `browser::on-frame-event` gives each frame to the observers of its tab
+  (args `{ session_id }`) and to the observers without args, and the frame
+  pump copies no frame for a tab nobody observes. Viewers observe with
+  `max_in_flight: 1`: one still painting a frame skips the frames that
+  arrive meanwhile.
+- `browser::on-crawl-item` calls each matching observer's target itself, with
+  the event as its payload, and waits for the answer (5 s each). The caller
+  gets `null` once every target answered or timed out. The crawl awaits each
+  call, so a consumer's events arrive in `seq` order and a slow consumer
+  slows the crawl. `capture` does not apply. The worker accepts at most 64
+  observers (`OBSERVER_LIMIT`), and a disposed observer frees its place; an
+  empty or longer than 256 bytes `crawl_id` is `INVALID_ARGS`.
+
+Every other function takes no args: an observer that passes args gets
+`INVALID_ARGS` from the engine.
+
+```ts
+// each target receives the Observed envelope; the event is its `output`
+
+// one tab's console entries, as they are captured
+iii.observe(
+  {
+    function_id: 'browser::on-console-event',
+    filters: { 'input.session_id': { $eq: sessionId } },
+    capture: ['output'],
+  },
+  'my-worker::on-console-entry',
+)
+
+// every tab opening and closing
+iii.observe({ function_id: 'browser::on-session-started', capture: ['output'] }, 'my-worker::on-tab')
+iii.observe({ function_id: 'browser::on-session-stopped', capture: ['output'] }, 'my-worker::on-tab')
+
+// one tab's live frames
+iii.observe(
+  { function_id: 'browser::on-frame-event', args: { session_id: sessionId }, capture: ['output'] },
+  'my-viewer::paint',
+  { max_in_flight: 1 },
+)
+
+// one crawl's items: observe, wait until the observer is active, then crawl
+const items = iii.observe(
+  { function_id: 'browser::on-crawl-item', args: { crawl_id: 'docs' } },
+  'my-worker::on-crawl-item',
+)
+await items.ready()
+await iii.call({ function_id: 'browser::crawl', payload: { url: 'https://example.com/', crawl_id: 'docs' } })
+await items.dispose()
+```
+
+`browser::on-console-event` is high-volume; observe it with an
+`input.session_id` filter and treat `browser::console::read` as the durable
+record. `browser::on-picked` elements carry a `ref` that `browser::act`
+accepts directly, so a human pick flows straight into agent action.
+
+### What the worker observes
+
+- `configuration::on-updated`, filtered to the `configuration:updated`
+  events of its own entry (`input.id`, `input.event_type`), with
+  `browser::on-config-change` as the target, which re-reads the entry and
+  applies it.
+- `harness::hook::on-pre-generate`, with args
+  `{ on_error: "fail_open", inject_prompt }` and `browser::inject-guidance`
+  as the target, while `scrapling.inject_guidance` is on: the harness appends
+  the scraping guidance to agent system prompts. Turning the setting off
+  disposes the observer; turning it on observes again, without a restart.
+  The observer stays `pending` while no harness runs.
+
+## Live view for native viewers
+
+The console's live view is anonymous: each `browser::screencast::start`
+counts one more viewer and each `browser::screencast::stop` one fewer. A
+native app cannot promise that stop (the OS may kill it in the background),
+so it names itself instead and holds a lease:
+
+```json
+{ "session_id": "b1", "viewer_id": "android-7f3c-12-1", "lease_ms": 20000, "scale": 2.63 }
+```
+
+- `viewer_id` (up to 128 characters) makes `screencast::start` idempotent:
+  the first call joins (one screencast consumer, one pane viewer unless
+  `preview`), every later one only renews the lease and updates `scale`.
+  Renew well inside `lease_ms` (default 20000, held to 5000..120000; the
+  app renews every 6 s). `screencast::stop` with the same `viewer_id`
+  releases it; an unknown or lapsed id releases nothing.
+- A viewer whose lease lapsed is dropped within about two seconds (a reaper
+  runs every 2 s; the worker logs `screencast viewer lease expired`). The
+  screencast stops if nobody else watches, and the tab, unwatched again,
+  sleeps on its `inactive_after_ms` like any other. Leases live with the
+  page: a tab that sleeps or closes drops them, and the next renewal after
+  a wake joins afresh.
+- `scale` (0.5..3, default 1) is the frame pixels the viewer wants per CSS
+  pixel. The cast runs at the largest named viewer's scale, held to
+  `frame_density` (so at a `frame_density` of 1 only a scale below 1
+  changes anything: smaller frames, less to send) and to at least 1 while
+  the console also watches. A change restarts the cast. Frames keep reporting
+  `width`/`height` as the viewport in CSS pixels, the coordinate space of
+  `browser::act`, whatever the JPEG's own size.
+- Every restart of the cast (a viewer joining, a resize, a navigation, a
+  change of scale) brings a frame of the current viewport with a newer
+  `frame_seq`, even on a page that never repaints: Chromium does not always
+  send one there (the frame of a restart can come at the old size, which
+  is never published, or not at all), so when none has gone out 150 ms
+  after the restart the worker captures the visible viewport, sized like
+  the cast's frames, and publishes it.
+
+`browser::resize` with `mobile: true` makes the tab a phone the page can
+see: the mobile viewport, touch input (`navigator.maxTouchPoints` 5,
+`(pointer: coarse)`), and an Android Chrome user agent of the running
+Chromium's major version with matching client hints
+(`navigator.userAgentData.mobile`, platform `Android`). A left click from
+`browser::act` then arrives as a tap (`Input.dispatchTouchEvent`: touch
+events, then the click the page makes of them). `mobile: false` (or
+omitting it) restores the desktop page exactly as the tab opened it. The
+response carries `mobile` (the mode in force) and `mode_changed`: the user
+agent reaches the page on its next load, so reload once when it is true. A
+pane fit that is only grown because several viewers watch keeps the mode.
+The emulation lives with the page: a tab that slept wakes as a desktop at
+the configured viewport, so a viewer resizes again when it reattaches.
+
+`browser::act` `scroll` takes `delta_x` (positive scrolls right) next to
+`delta_y`; a scroll that names only `delta_x` moves sideways only, and one
+that names neither still pages down 600 px; each delta is held to
+±100 000 px, and `click_count` to 1–3. Nothing is drawn into the page
+for an action, an agent's or a person's: the live view is the page as it
+draws itself (`ghost_cursor` is accepted for older callers and ignored).
+
+Every tab opens on `about:blank` before its first page; `browser::history`
+never steps back (or forward) onto it, so Back from a tab's first page
+answers `moved: false` at once.
 
 ## Element picking
 
 `browser::pick::start` puts the page in DevTools inspect mode (native hover
 highlight); the human's click resolves to tag, attributes, outer HTML, text,
-bounds, and recent console errors, emitted as `browser::picked`. The pick,
+bounds, and recent console errors, emitted as a call of `browser::on-picked`. The pick,
 hint, screencast, and frame functions are internal: console-UI plumbing, not
 agent surface, and they stay out of agent tool lists.

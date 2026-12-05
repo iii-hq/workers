@@ -15,12 +15,23 @@ import {
 import { cn } from '@/lib/utils'
 import {
   ActivityLog,
+  SlowStepNotice,
   StepHeader,
   StepLayout,
   type StepPosition,
   stepEyebrow,
+  useNow,
 } from './parts'
-import type { OnboardingController } from './use-onboarding'
+import {
+  type OnboardingController,
+  SKIPPED,
+  SLOW_STEP_MS,
+} from './use-onboarding'
+
+const ENGINE_NAMES: Record<string, string> = {
+  lightpanda: 'Lightpanda',
+  obscura: 'Obscura',
+}
 
 const LEAD =
   'Agents open the pages they build in Chromium to make sure they work.'
@@ -52,11 +63,16 @@ export function BrowserStep({
     installChromium,
     checkChromium,
     chromiumProgress,
+    skipStep,
   } = onboarding
   const state = snapshot.browser
   const log = activity.filter((entry) => entry.group === 'browser')
   const installedHere = log.some((entry) => entry.status === 'done')
   const installing = running === 'browser'
+  const now = useNow(installing)
+  const startedAt = log.at(-1)?.startedAt
+  const slow =
+    installing && startedAt !== undefined && now - startedAt >= SLOW_STEP_MS
   const busy = running !== null
   const [failure, setFailure] = useState<{
     error: string
@@ -72,14 +88,17 @@ export function BrowserStep({
   const readFailed =
     scanned && state === null && hasWorker && snapshot.browserError !== null
   const loading = state === null && !workerAbsent && !readFailed
-  const found = state?.found === true || state?.engine === 'lightpanda'
+  const found =
+    state?.found === true || (state !== null && state.engine !== 'chromium')
   const canInstall = state?.canInstall === true
 
   const download = async () => {
     setFailure(null)
     setStillMissing(false)
     const outcome = await installChromium()
-    if (!outcome.ok && outcome.error !== 'cancelled') {
+    // Done, or skipped as taking too long: either way, on to the next step.
+    if (outcome.ok || outcome.error === SKIPPED) onNext()
+    else if (outcome.error !== 'cancelled') {
       setFailure({ error: outcome.error, hint: outcome.hint })
     }
   }
@@ -120,7 +139,7 @@ export function BrowserStep({
     <StepLayout
       footer={
         <>
-          <Button variant="ghost" onClick={onBack} disabled={busy}>
+          <Button variant="secondary" onClick={onBack} disabled={busy}>
             Back
           </Button>
           <span className="flex items-center gap-2">
@@ -148,7 +167,7 @@ export function BrowserStep({
         <div
           role="status"
           aria-label="Looking for Chromium"
-          className="flex flex-col gap-2 rounded-md bg-surface px-4 py-4"
+          className="flex flex-col gap-2 rounded-xl bg-surface px-4 py-4"
         >
           <Skeleton className="h-4 w-1/2" />
           <Skeleton className="h-3 w-5/6" />
@@ -156,26 +175,29 @@ export function BrowserStep({
       ) : readFailed ? (
         <p
           role="alert"
-          className="rounded-md bg-surface px-4 py-3 font-sans text-[14px] text-ink"
+          className="rounded-xl bg-surface px-4 py-3 font-sans text-sm text-ink"
         >
           The browser worker did not say whether it has Chromium:{' '}
           {snapshot.browserError}
         </p>
       ) : workerAbsent ? (
-        <p className="rounded-md bg-surface px-4 py-3 font-sans text-[14px] text-ink">
+        <p className="rounded-xl bg-surface px-4 py-3 font-sans text-sm text-ink">
           This project doesn't run the browser worker, so there is nothing to
           set up here.
         </p>
       ) : found && state ? (
         <ReadyPanel state={state} installedHere={installedHere} />
       ) : installing ? (
-        <ProgressPanel progress={chromiumProgress} state={state} />
+        <>
+          <ProgressPanel progress={chromiumProgress} state={state} />
+          {slow ? <SlowStepNotice onSkip={skipStep} /> : null}
+        </>
       ) : failure ? (
         <FailurePanel failure={failure} />
       ) : canInstall && state ? (
         <DownloadPanel state={state} />
       ) : state ? (
-        <p className="rounded-md bg-surface px-4 py-3 text-pretty font-sans text-[14px] leading-relaxed text-ink">
+        <p className="rounded-xl bg-surface px-4 py-3 text-pretty font-sans text-sm leading-relaxed text-ink">
           {state.installReason ??
             'Setup cannot download Chromium on this system.'}{' '}
           Install it with the command below, then check again.
@@ -208,16 +230,16 @@ function DownloadPanel({ state }: { state: ChromiumState }) {
   return (
     <section
       aria-label="Download Chromium"
-      className="flex gap-3 rounded-md bg-card-highlight px-4 py-4"
+      className="flex gap-3 rounded-xl bg-card-highlight px-4 py-4"
     >
       <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-surface text-ink">
         <AppWindow className="size-4" aria-hidden />
       </span>
       <span className="flex min-w-0 flex-col gap-1">
-        <h3 className="font-sans text-[14px] font-semibold text-ink">
+        <h3 className="font-sans text-sm font-semibold text-ink">
           Download Chromium, just for agents
         </h3>
-        <p className="text-pretty font-sans text-[13px] leading-relaxed text-ink">
+        <p className="text-pretty font-sans text-body leading-relaxed text-ink">
           About {state.approxDownloadMb} MB, downloaded once for this machine.
           It leaves any Chrome you install yourself untouched.
         </p>
@@ -240,17 +262,17 @@ function ProgressPanel({
   return (
     <section
       aria-label="Chromium download"
-      className="flex flex-col gap-3 rounded-md bg-surface px-4 py-4"
+      className="flex flex-col gap-3 rounded-xl bg-surface px-4 py-4"
     >
       <div className="flex items-baseline justify-between gap-3">
         <span
           role="status"
-          className="min-w-0 font-sans text-[14px] font-medium text-ink"
+          className="min-w-0 font-sans text-sm font-medium text-ink"
         >
           {line}
         </span>
         {percent !== undefined ? (
-          <span className="shrink-0 font-mono text-[12px] tabular-nums text-ink">
+          <span className="shrink-0 font-mono text-xs tabular-nums text-ink">
             {percent}%
           </span>
         ) : null}
@@ -272,7 +294,7 @@ function ProgressPanel({
           style={{ width: `${percent ?? 100}%` }}
         />
       </span>
-      <p className="font-sans text-[13px] leading-relaxed text-ink">
+      <p className="font-sans text-body leading-relaxed text-ink">
         {progress?.bytes_total
           ? `${megabytes(progress.bytes_total)} in all`
           : `About ${state?.approxDownloadMb ?? 200} MB in all`}
@@ -291,22 +313,22 @@ function FailurePanel({
     <section
       role="alert"
       aria-label="Download failed"
-      className="flex gap-3 rounded-md bg-surface px-4 py-4"
+      className="flex gap-3 rounded-xl bg-surface px-4 py-4"
     >
       <CircleAlert className="mt-0.5 size-4 shrink-0 text-alert" aria-hidden />
       <span className="flex min-w-0 flex-col gap-1">
-        <span className="font-sans text-[14px] font-medium text-alert-strong">
+        <span className="font-sans text-sm font-medium text-alert-strong">
           Chromium could not be downloaded
         </span>
-        <span className="break-words font-sans text-[13px] leading-relaxed text-ink">
+        <span className="break-words font-sans text-body leading-relaxed text-ink">
           {failure.error}
         </span>
         {failure.hint ? (
-          <span className="break-words font-sans text-[13px] leading-relaxed text-ink">
+          <span className="break-words font-sans text-body leading-relaxed text-ink">
             {failure.hint}
           </span>
         ) : null}
-        <span className="font-sans text-[13px] text-ink">
+        <span className="font-sans text-body text-ink">
           Retry the download, or install it yourself below.
         </span>
       </span>
@@ -322,26 +344,27 @@ function ReadyPanel({
   installedHere: boolean
 }) {
   const name = 'Chromium'
-  if (state.engine === 'lightpanda' && !state.found) {
+  if (state.engine !== 'chromium' && !state.found) {
     return (
-      <p className="rounded-md bg-ok-muted px-4 py-3 font-sans text-[14px] text-ink">
-        The browser worker runs Lightpanda, which needs no Chromium.
+      <p className="rounded-xl bg-ok-muted px-4 py-3 font-sans text-sm text-ink">
+        The browser worker runs {ENGINE_NAMES[state.engine] ?? state.engine},
+        which needs no Chromium.
       </p>
     )
   }
   return (
     <section
       aria-label="Chromium ready"
-      className="flex gap-3 rounded-md bg-ok-muted px-4 py-4"
+      className="flex gap-3 rounded-xl bg-ok-muted px-4 py-4"
     >
       <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-ok-muted text-ok">
         <Check className="size-4" aria-hidden />
       </span>
       <span className="flex min-w-0 flex-col gap-1">
-        <span className="font-sans text-[14px] font-medium text-ink">
+        <span className="font-sans text-sm font-medium text-ink">
           {installedHere ? `${name} is ready` : `${name} is already here`}
         </span>
-        <span className="font-sans text-[13px] leading-relaxed text-ink">
+        <span className="font-sans text-body leading-relaxed text-ink">
           Agents can open the pages they build and check that they work.
         </span>
       </span>
@@ -369,27 +392,25 @@ function ManualInstall({
   const manual = manualInstall(state.platform)
   return (
     <details
-      className="group rounded-md bg-surface px-4 py-3"
+      className="group rounded-xl bg-surface px-4 py-3"
       open={open || undefined}
     >
-      <summary className="cursor-pointer font-sans text-[14px] font-medium text-ink">
+      <summary className="cursor-pointer font-sans text-sm font-medium text-ink">
         I'd rather install it myself
       </summary>
       <div className="mt-3 flex flex-col gap-2">
-        <p className="font-sans text-[13px] text-ink">
-          On {manual.system}, run:
-        </p>
+        <p className="font-sans text-body text-ink">On {manual.system}, run:</p>
         <div className="flex items-center gap-2 rounded-sm bg-bg px-3 py-2">
-          <code className="min-w-0 flex-1 break-all font-mono text-[13px] text-ink">
+          <code className="min-w-0 flex-1 break-all font-mono text-body text-ink">
             {manual.command}
           </code>
           <CopyMessageButton text={manual.command} label="copy command" />
         </div>
-        <p className="font-sans text-[13px] leading-relaxed text-ink">
+        <p className="font-sans text-body leading-relaxed text-ink">
           {manual.alternative} The browser worker finds it by itself.
         </p>
         {stillMissing ? (
-          <p role="status" className="font-sans text-[13px] text-alert-strong">
+          <p role="status" className="font-sans text-body text-alert-strong">
             Still no Chromium. Once the install finishes, check again.
           </p>
         ) : null}

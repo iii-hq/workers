@@ -12,7 +12,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   # Atomic worker initialization requires configuration::ensure (MOT-4736).
-  III_RELEASE_TAG: 'iii/v0.24.0-rc.2'
+  III_RELEASE_TAG: 'iii/v0.27.0'
 
 jobs:
   scripts-tests:
@@ -27,10 +27,14 @@ jobs:
           python-version: '3.11'
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: 24
+          node-version: 22
           package-manager-cache: false
       - run: pip install --quiet pytest pyyaml
       - run: pytest .github/scripts/tests/ ade/web/e2e/test_namespaced_provider_ports.py -v
+      # One geometry for the iii mark in every drawing and favicon (the same
+      # script and rule in iii-hq/registry and iii-hq/iii-cloud).
+      - name: The iii mark
+        run: python3 .github/scripts/iii_mark.py check
       - name: Validate GitHub Actions workflows
         run: |
           set -euo pipefail
@@ -51,6 +55,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.bucket.outputs.rust }}
+      go: ${{ steps.bucket.outputs.go }}
+      binary: ${{ steps.bucket.outputs.binary }}
       node: ${{ steps.bucket.outputs.node }}
       python: ${{ steps.bucket.outputs.python }}
       crates: ${{ steps.bucket.outputs.crates }}
@@ -59,6 +65,10 @@ jobs:
       integration_changed: ${{ steps.bucket.outputs.integration_changed }}
       llm_router_integration: ${{ steps.bucket.outputs.llm_router_integration }}
       provider_contract: ${{ steps.bucket.outputs.provider_contract }}
+      native_ui: ${{ steps.bucket.outputs.native_ui }}
+      traces_ui: ${{ steps.bucket.outputs.traces_ui }}
+      native_ui_docs: ${{ steps.bucket.outputs.native_ui_docs }}
+      ade_web: ${{ steps.bucket.outputs.ade_web }}
       any: ${{ steps.bucket.outputs.any }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -144,6 +154,19 @@ jobs:
     defaults:
       run:
         working-directory: ${{ matrix.worker }}
+    # One sccache compile cache shared by every worker and every run, on the
+    # GitHub Actions cache backend. GitHub scopes those entries by ref: pull
+    # requests read main's entries and never write (READ_ONLY), and only the
+    # trusted push after merge publishes. Release builds (_deploy-build.yml)
+    # use their own S3 cache and never read this one. rust-cache keeps the
+    # per-worker target/ below: when it restores, Cargo compiles almost
+    # nothing; when it misses (new lockfile, evicted entry), sccache serves
+    # the dependencies another worker already compiled. A lookup the cache
+    # service rate-limits (HTTP 429) is compiled as a miss.
+    env:
+      SCCACHE_GHA_ENABLED: 'true'
+      SCCACHE_GHA_VERSION: ci-rust-v1
+      SCCACHE_GHA_RW_MODE: ${{ github.event_name == 'push' && 'READ_WRITE' || 'READ_ONLY' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -158,11 +181,33 @@ jobs:
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
-          shared-key: worker-${{ matrix.worker }}
+          shared-key: worker-${{ matrix.worker }}${{ matrix.worker == 'voice' && format('-{0}', hashFiles('.cargo/config.toml', 'voice/cmake/whisper.cmake')) || '' }}
           # PRs restore the trusted default-branch cache but never publish a
           # branch-scoped copy. The push after merge advances the canonical key.
           save-if: ${{ github.event_name == 'push' }}
           workspaces: ${{ matrix.worker }} -> target
+
+      - name: Install sccache
+        continue-on-error: true
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+        with:
+          # SCCACHE_GHA_RW_MODE needs a recent sccache; pin it instead of
+          # resolving the latest release on every run.
+          version: v0.19.0
+
+      # Set after rust-cache so its key does not change. sccache cannot cache
+      # incremental builds. A missing binary or an unreachable cache service
+      # (fork token, rate limit, outage) compiles without the cache instead
+      # of failing the job.
+      - name: Enable sccache
+        run: |
+          echo 'CARGO_INCREMENTAL=0' >> "$GITHUB_ENV"
+          if sccache rustc -vV >/dev/null 2>&1; then
+            echo 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
+          else
+            sccache --stop-server >/dev/null 2>&1 || true
+            echo '::warning::sccache unavailable; compiling without the shared cache'
+          fi
 
       # Workers and their direct local Rust dependencies can embed a frontend
       # through build.rs. For example, approval-gate's tests depend on harness,
@@ -185,7 +230,9 @@ jobs:
 
           bundles=()
           for root in "${roots[@]}"; do
-            for directory in web ui; do
+            # native-ui/: a worker's native app for the iii app (its build.rs
+            # embeds native-ui/dist/native.js, docs/sops/native-ui.md).
+            for directory in web ui native-ui; do
               if [[ -f "$root/$directory/package.json" ]]; then
                 bundles+=("$root/$directory")
               fi
@@ -215,7 +262,7 @@ jobs:
           # pnpm-lock.yaml); the glob also covers standalone web/ locks.
           cache-dependency-path: '**/pnpm-lock.yaml'
 
-      - name: Pre-build frontend bundle (web/ and/or ui/)
+      - name: Pre-build frontend bundle (web/, ui/ and/or native-ui/)
         if: steps.frontends.outputs.found == 'true'
         run: |
           set -euo pipefail
@@ -224,8 +271,48 @@ jobs:
             (cd "$directory" && pnpm install --frozen-lockfile && pnpm build)
           done
 
+      # memory: the rule editor's save merges and retries; workflow: the chat
+      # cards and the Context section; mcp-client: the page's rules
+      # (presentation, access, schema form); iii-cloud: the page's model and
+      # components, plus its biome lint; iii-directory: the composer's
+      # run-settings model and menu. Installed by the pre-build.
+      - name: UI tests
+        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory'
+        working-directory: ${{ matrix.worker }}/ui
+        run: pnpm test
+
+      - name: UI lint (iii-cloud)
+        if: matrix.worker == 'iii-cloud'
+        working-directory: iii-cloud/ui
+        run: pnpm lint
+
+      # The worker's web/, ui/ and native-ui/ projects are members of the root
+      # pnpm workspace, which the pre-build above installed. Warning only.
+      - name: Check unused Node dependencies (warning only)
+        if: steps.frontends.outputs.found == 'true'
+        working-directory: ${{ github.workspace }}
+        env:
+          WORKER: ${{ matrix.worker }}
+        run: python3 .github/scripts/unused_deps.py knip -- --workspace "./$WORKER/*"
+
       - name: Check formatting
         run: cargo fmt --all -- --check
+
+      # Unused dependencies are a warning, never a failure: findings become
+      # annotations on the manifest lines (.github/scripts/unused_deps.py).
+      # A failed install only makes the check warn that it could not run.
+      - name: Install cargo-shear
+        uses: taiki-e/install-action@82cd3e7658a6f96c86c0234aeeda1748937cb0a1 # v2.85.13
+        continue-on-error: true
+        with:
+          tool: cargo-shear@1.13.4
+          fallback: none
+
+      - name: Check unused dependencies (warning only)
+        working-directory: ${{ github.workspace }}
+        env:
+          WORKER: ${{ matrix.worker }}
+        run: python3 .github/scripts/unused_deps.py cargo-shear --directory "$WORKER"
 
       # browser is the one worker whose --all-features build needs external
       # pinned artifacts: `scrapling-compat` links a certified
@@ -259,21 +346,98 @@ jobs:
           sudo apt-get update && sudo apt-get install -y cmake libvulkan-dev glslc spirv-headers
           find target -xtype l -print -delete 2>/dev/null || true
 
+      - name: Provision Whisper build tools (Voice)
+        if: matrix.worker == 'voice'
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
+
       - name: Run clippy
-        if: matrix.worker != 'browser'
+        if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun'
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
       - name: Run clippy (default features)
         if: matrix.worker == 'browser'
         run: cargo clippy --locked --all-targets -- -D warnings
 
+      # The state worker's Redis adapter tests skip when no server answers:
+      # give them one, and make a missing one fail instead of skip.
+      - name: Start Redis for the state tests
+        if: matrix.worker == 'state'
+        run: |
+          docker run -d --name redis -p 6379:6379 valkey/valkey:8.1.10-alpine
+          for _ in $(seq 1 30); do docker exec redis valkey-cli ping 2>/dev/null | grep -q PONG && break; sleep 1; done
+          echo "III_REDIS_REQUIRE=1" >> "$GITHUB_ENV"
+
+      # iii-cloud: its real-engine tests (delivery, traces: a secret value is
+      # not recorded) need III_ENGINE_BIN. Under CI=true they fail without it.
+      - name: Install pinned iii engine (iii-cloud)
+        if: matrix.worker == 'iii-cloud'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
+          iii --version
+
       - name: Run tests
-        if: matrix.worker != 'browser'
+        if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun'
         run: cargo test --locked --all-features
 
       - name: Run tests (default features)
         if: matrix.worker == 'browser'
         run: cargo test --locked
+
+      # sandbox-libkrun: --all-features would turn on embed-init and
+      # embed-libkrunfw without a built guest init, so it gets its own steps.
+      # integration-vm needs KVM and runs in sandbox-libkrun-vm-linux.
+      - name: Install libcap-ng (sandbox-libkrun)
+        if: matrix.worker == 'sandbox-libkrun'
+        run: |
+          sudo apt-get install -y libcap-ng-dev \
+            || { sudo apt-get update && sudo apt-get install -y libcap-ng-dev; }
+
+      # The only CI run of the fail-closed tests: the embed features compile
+      # them out.
+      - name: Fail-closed tests without embedded artifacts (sandbox-libkrun)
+        if: matrix.worker == 'sandbox-libkrun'
+        run: cargo test --locked --lib fails_closed
+
+      # embed-init embeds a real init, so build it first. rust-lld links musl:
+      # no musl-tools needed.
+      - name: Build the guest init (sandbox-libkrun)
+        if: matrix.worker == 'sandbox-libkrun'
+        run: BUILD_TARGET=x86_64-unknown-linux-gnu scripts/build-init.sh
+
+      - name: Run clippy with embedded artifacts (sandbox-libkrun)
+        if: matrix.worker == 'sandbox-libkrun'
+        run: cargo clippy --locked --workspace --all-targets --features embed-init,embed-libkrunfw -- -D warnings
+
+      - name: Run tests with embedded artifacts (sandbox-libkrun)
+        if: matrix.worker == 'sandbox-libkrun'
+        run: cargo test --locked --workspace --features embed-init,embed-libkrunfw
+
+      # computer vendors xa11y-linux (AT-SPI only, patched; see
+      # computer/vendor/xa11y-linux/PATCHES.md) outside its workspace, so its
+      # tests run here. The musl build is the guard for "no system C library
+      # on Linux": any -l<system lib> fails to link there.
+      - name: Vendored xa11y-linux tests (computer)
+        if: matrix.worker == 'computer'
+        run: cargo test --locked --manifest-path vendor/xa11y-linux/Cargo.toml --lib
+
+      - name: Pure-Rust Linux build (computer, musl)
+        if: matrix.worker == 'computer'
+        run: |
+          sudo apt-get update && sudo apt-get install -y musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --locked --target x86_64-unknown-linux-musl
+
+      - name: sccache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        run: sccache --show-stats
 
   # ──────────────────────────────────────────────────────────────
   # iii-directory links a static ONNX Runtime on five release targets; the
@@ -322,6 +486,323 @@ jobs:
           SKIP_UI_BUILD: "1"
           III_REQUIRE_MINILM: "1"
         run: cargo test --locked --test minilm_target
+
+  # ──────────────────────────────────────────────────────────────
+  # sandbox-libkrun boots libkrun microVMs. The rust job above lints and
+  # tests it with the guest init and firmware embedded; these two prove the
+  # rest. macOS: the Apple Silicon build and the platform crates the ubuntu
+  # gate never compiles. Linux: real VMs on KVM, the integration-vm suite and
+  # the isolation e2e. The Linux job has no continue-on-error: it gates
+  # every release, so a 0.2.x whose fixtures drifted from the contract or whose
+  # VMs do not boot cannot ship.
+  # ──────────────────────────────────────────────────────────────
+  sandbox-libkrun-macos:
+    name: "sandbox-libkrun: lint + test (macos)"
+    needs: discover
+    if: contains(needs.discover.outputs.rust, '"sandbox-libkrun"')
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: sandbox-libkrun
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Rewrite SSH to HTTPS for public deps
+        run: git config --local url."https://github.com/".insteadOf "ssh://git@github.com/"
+
+      # build-init.sh adds the musl target the guest init needs.
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+          components: clippy
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: worker-sandbox-libkrun-macos
+          save-if: ${{ github.event_name == 'push' }}
+          workspaces: sandbox-libkrun -> target
+
+      - name: Build the guest init
+        run: BUILD_TARGET=aarch64-apple-darwin scripts/build-init.sh
+
+      - name: Run clippy with embedded artifacts
+        run: cargo clippy --locked --all-targets --features embed-init,embed-libkrunfw -- -D warnings
+
+      - name: Run tests with embedded artifacts
+        run: cargo test --locked --features embed-init,embed-libkrunfw
+
+      - name: Run iii-filesystem tests
+        run: cargo test --locked -p iii-filesystem
+
+  # ide ships Darwin builds, and what its jobs rely on (sessions and terminals,
+  # stop reporting, open-file limits) behaves differently there.
+  ide-macos:
+    name: "ide: lint + test (macos)"
+    needs: discover
+    if: contains(needs.discover.outputs.rust, '"ide"')
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: ide
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Rewrite SSH to HTTPS for public deps
+        run: git config --local url."https://github.com/".insteadOf "ssh://git@github.com/"
+
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+          components: clippy
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          save-if: ${{ github.event_name == 'push' }}
+          workspaces: ide -> target
+
+      # ide/build.rs builds the injectable UI (ide/ui) via pnpm.
+      # Version comes from the repo-root package.json `packageManager` field.
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+
+      - name: Setup Node
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: 'pnpm'
+          cache-dependency-path: '**/pnpm-lock.yaml'
+
+      - name: Pre-build the UI
+        run: cd ui && pnpm install --frozen-lockfile && pnpm build
+
+      - name: Run clippy
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+      - name: Run tests
+        run: cargo test --locked --all-features
+
+  sandbox-libkrun-vm-linux:
+    name: "sandbox-libkrun: KVM VM tests + isolation e2e (linux)"
+    needs: discover
+    if: contains(needs.discover.outputs.rust, '"sandbox-libkrun"')
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: sandbox-libkrun
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Rewrite SSH to HTTPS for public deps
+        run: git config --local url."https://github.com/".insteadOf "ssh://git@github.com/"
+
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: worker-sandbox-libkrun-vm-linux
+          save-if: ${{ github.event_name == 'push' }}
+          workspaces: sandbox-libkrun -> target
+
+      - name: Enable KVM
+        run: |
+          test -e /dev/kvm || { echo "::error::/dev/kvm missing on this runner"; exit 1; }
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install libcap-ng (sandbox-libkrun)
+        run: |
+          sudo apt-get install -y libcap-ng-dev \
+            || { sudo apt-get update && sudo apt-get install -y libcap-ng-dev; }
+
+      - name: Install pinned iii engine
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          {
+            echo "$HOME/.local/bin"
+            echo "$HOME/.iii/bin"
+          } >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
+          iii --version
+
+      - name: Build the guest init
+        run: BUILD_TARGET=x86_64-unknown-linux-gnu scripts/build-init.sh
+
+      - name: Run tests with real VMs
+        run: cargo test --locked --features embed-init,embed-libkrunfw,integration-vm
+
+      - name: Build the adapter
+        run: cargo build --locked --features embed-init,embed-libkrunfw
+
+      - name: Sandbox isolation end to end (UBI 9 image, real microVMs)
+        env:
+          # The script drives sandbox::*; the engine routes it to the adapter.
+          SANDBOX_ID_PREFIX: sandbox
+        run: |
+          III_BIN="$III_ENGINE_BIN" ADAPTER_BIN=target/debug/sandbox-libkrun \
+            WORK="$RUNNER_TEMP/sandbox-isolation" bash scripts/sandbox-isolation-e2e.sh
+
+      # The copied fixtures pin this worker's wire shape to the contract's.
+      # Comparing them with the contract's own copies on iii main keeps a
+      # later 0.2.x from shipping a shape the contract has moved past. It runs
+      # last so a drift (or a contract not on main yet) never hides the VM results.
+      - name: Contract drift check
+        run: |
+          set -euo pipefail
+          for f in sandbox_error_codes.json wire_examples.json operation_schemas.json; do
+            curl -fsSL "https://raw.githubusercontent.com/iii-hq/iii/main/crates/iii-sandbox-contract/tests/fixtures/$f" \
+              | diff -u - "tests/fixtures/$f"
+          done
+
+      - name: Upload isolation e2e logs
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: sandbox-isolation-logs
+          path: ${{ runner.temp }}/sandbox-isolation/logs
+          if-no-files-found: ignore
+
+  # ──────────────────────────────────────────────────────────────
+  # computer's native driver and accessibility layer per OS. macOS and
+  # Windows: the full suite (the ubuntu gate above never builds their code)
+  # and, on Windows (hosted runners have an interactive desktop, so UI
+  # Automation works), the semantic e2e against the AccessKit fixture. Linux:
+  # the rust job already lints and tests, so only the e2e runs here, on a
+  # private Xvfb + D-Bus + AT-SPI stack (tests/run-linux-live.sh). macOS e2e
+  # stays manual: TCC grants to cargo-hashed test binaries are not reliable on
+  # hosted runners.
+  # ──────────────────────────────────────────────────────────────
+  computer-native:
+    name: "computer: native build + semantic e2e (${{ matrix.os }})"
+    needs: discover
+    if: contains(needs.discover.outputs.rust, '"computer"')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: computer
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Rewrite SSH to HTTPS for public deps
+        run: git config --local url."https://github.com/".insteadOf "ssh://git@github.com/"
+
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+          components: clippy
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: worker-computer-${{ matrix.os }}
+          save-if: ${{ github.event_name == 'push' }}
+          workspaces: |
+            computer -> target
+            computer/tests/fixture -> target
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+
+      # Node 24, not the repo-wide 22: computer/ui runs its .ts tests straight
+      # through `node --test` (see the header of src/lib/computer.test.ts).
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          cache: 'pnpm'
+          cache-dependency-path: '**/pnpm-lock.yaml'
+
+      - name: Build the console UI
+        working-directory: computer/ui
+        # Only this package and its workspace deps: a full-workspace install
+        # on Windows would let an unrelated package break this job.
+        run: pnpm --filter '@iii-workers/computer-ui...' install --frozen-lockfile && pnpm build
+
+      - name: Console UI tests
+        if: runner.os == 'Windows'
+        working-directory: computer/ui
+        run: pnpm test
+
+      - name: Clippy
+        if: runner.os != 'Linux'
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+      - name: Tests
+        if: runner.os != 'Linux'
+        run: cargo test --locked --all-features
+
+      # computer vendors xa11y-macos (patched; see
+      # computer/vendor/xa11y-macos/PATCHES.md) outside its workspace. Only
+      # the patch tests: the upstream ones that build a provider need TCC.
+      - name: Vendored xa11y-macos patch tests (computer)
+        if: runner.os == 'macOS'
+        run: cargo test --locked --manifest-path vendor/xa11y-macos/Cargo.toml --lib vendored_patches
+
+      - name: Linux desktop runtime (Xvfb, D-Bus, AT-SPI, the fixture's X libraries)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb dbus at-spi2-core libx11-6 libx11-xcb1 \
+            libxcursor1 libxi6 libxrandr2 libxkbcommon-x11-0
+
+      - name: Build the accessibility fixture
+        if: runner.os != 'macOS'
+        run: cargo build --locked --manifest-path tests/fixture/Cargo.toml
+
+      # Compile outside the e2e's timeout: a cold cache would spend it building.
+      - name: Build the live tests (Linux)
+        if: runner.os == 'Linux'
+        run: cargo test --locked --no-run
+
+      - name: Linux e2e (X11 driver + semantic layer against the fixture)
+        if: runner.os == 'Linux'
+        timeout-minutes: 15
+        env:
+          COMPUTER_A11Y_FIXTURE_LOG_DIR: ${{ runner.temp }}
+        run: tests/run-linux-live.sh
+
+      - name: Semantic e2e against the fixture
+        if: runner.os == 'Windows'
+        timeout-minutes: 15
+        env:
+          COMPUTER_A11Y_FIXTURE: ${{ github.workspace }}/computer/tests/fixture/target/debug/computer-a11y-fixture.exe
+          COMPUTER_A11Y_FIXTURE_LOG_DIR: ${{ runner.temp }}
+        run: cargo test --locked --test semantic_live -- --ignored --test-threads=1
+
+      - name: Upload the fixture logs
+        if: failure() && runner.os != 'macOS'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: a11y-fixture-logs-${{ runner.os }}
+          path: ${{ runner.temp }}/a11y-fixture-*.log
+          if-no-files-found: ignore
 
   # ──────────────────────────────────────────────────────────────
   # crates/llama-native builds llama.cpp per target: shared libraries and
@@ -504,11 +985,244 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      # Unused dependencies are a warning, never a failure: findings become
+      # annotations on the manifest lines (.github/scripts/unused_deps.py).
+      # A failed install only makes the check warn that it could not run.
+      - name: Install cargo-shear
+        uses: taiki-e/install-action@82cd3e7658a6f96c86c0234aeeda1748937cb0a1 # v2.85.13
+        continue-on-error: true
+        with:
+          tool: cargo-shear@1.13.4
+          fallback: none
+
+      - name: Check unused dependencies (warning only)
+        working-directory: ${{ github.workspace }}
+        env:
+          CRATE: crates/${{ matrix.crate }}
+        run: python3 .github/scripts/unused_deps.py cargo-shear --directory "$CRATE"
+
       - name: Run clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
       - name: Run tests
         run: cargo test --locked --all-features
+
+  # ──────────────────────────────────────────────────────────────
+  # Worker native UI: the @iii-dev/native-ui SDK (packages/native-ui) and
+  # every worker's native app built with it (<worker>/native-ui). The rust
+  # matrix only builds an app's bundle on the way to its worker's binary;
+  # this job runs their own suites: the SDK's (the QuickJS harness, the
+  # runtime, the build, the conformance flows), its generated catalogue and
+  # conformance files, biome, and each app's typecheck and tests. discover's
+  # native_ui gates it: the SDK, an app, crates/native-ui, the root pnpm
+  # workspace or this CI changed. A source change in the SDK also puts the
+  # workers that bundle it in the rust matrix (discover's BUNDLED_PACKAGES).
+  # ──────────────────────────────────────────────────────────────
+  native-ui:
+    name: "native-ui: SDK + native apps"
+    needs: discover
+    if: needs.discover.outputs.native_ui == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # The test host's step and load deadlines are wall time (250 ms and 2 s,
+      # the device's); a shared runner took over 250 ms for a 42 ms step.
+      III_NATIVE_UI_BUDGET_SCALE: '4'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: 'pnpm'
+          cache-dependency-path: '**/pnpm-lock.yaml'
+
+      - name: Install the SDK and the native apps
+        # Only these packages and their workspace deps (as computer-native
+        # does): an unrelated package must not break this job. Native apps are
+        # named @iii-workers/<worker>-native-ui; selected by name, the closure
+        # follows their workspace devDependencies too (the browser's imports
+        # its console UI's address helpers, whose tsconfig needs that UI's own
+        # install), which a path selector does not.
+        run: pnpm --filter '@iii-dev/native-ui...' --filter '@iii-workers/*-native-ui...' install --frozen-lockfile
+
+      - name: Biome
+        # packages/native-ui and every <worker>/native-ui.
+        run: |
+          mapfile -t dirs < <(dirname -- */native-ui/package.json)
+          npx --yes @biomejs/biome@2.4.10 ci "${dirs[@]}"
+
+      - name: SDK typecheck
+        run: pnpm --filter '@iii-dev/native-ui' typecheck
+
+      - name: SDK tests
+        run: pnpm --filter '@iii-dev/native-ui' test
+
+      - name: Generated catalogue and conformance files are fresh
+        working-directory: packages/native-ui
+        run: |
+          node scripts/gen-catalog.mjs --check
+          node scripts/gen-conformance.mjs --check
+
+      - name: Native apps typecheck
+        run: pnpm --filter '@iii-workers/*-native-ui' typecheck
+
+      - name: Native apps tests
+        run: pnpm --filter '@iii-workers/*-native-ui' test
+
+  # ──────────────────────────────────────────────────────────────
+  # The traces page package (packages/traces-ui, @iii-dev/traces-ui). The rust
+  # matrix only builds it into ade's bundle on the way to the binary (and
+  # discover's BUNDLED_PACKAGES puts ade there when it changes); this job runs
+  # its own biome, typecheck, tests and build (the ADE design scans that cover
+  # its sources run in ade-web). discover's traces_ui gates it.
+  # ──────────────────────────────────────────────────────────────
+  traces-ui:
+    name: "traces-ui: package"
+    needs: discover
+    if: needs.discover.outputs.traces_ui == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: 'pnpm'
+          cache-dependency-path: '**/pnpm-lock.yaml'
+
+      - name: Install the package
+        run: pnpm --filter '@iii-dev/traces-ui...' install --frozen-lockfile
+
+      - name: Biome
+        run: npx --yes @biomejs/biome@2.4.10 ci packages/traces-ui
+
+      - name: Typecheck
+        run: pnpm --filter '@iii-dev/traces-ui' typecheck
+
+      - name: Tests
+        run: pnpm --filter '@iii-dev/traces-ui' test
+
+      - name: Build (what npm gets)
+        run: pnpm --filter '@iii-dev/traces-ui' build
+
+  # ──────────────────────────────────────────────────────────────
+  # The native-ui web host and docs site: @iii-dev/native-ui-web (runs a
+  # native-ui bundle in a Web Worker and draws it with React) and
+  # @iii-dev/native-ui-docs (iii.dev/components, a Next.js site whose live
+  # examples are built with the SDK's buildNativeUi). Both are private: no
+  # worker bundles them and nothing publishes them. This job runs their biome,
+  # typecheck, tests and the site's build. discover's native_ui_docs gates it.
+  # ──────────────────────────────────────────────────────────────
+  native-ui-docs:
+    name: "native-ui-docs: web host + docs site"
+    needs: discover
+    if: needs.discover.outputs.native_ui_docs == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # The examples' smoke runs keep the device's wall-time deadlines (see native-ui).
+      III_NATIVE_UI_BUDGET_SCALE: '4'
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: 'pnpm'
+          cache-dependency-path: '**/pnpm-lock.yaml'
+
+      - name: Install the packages
+        run: pnpm --filter '@iii-dev/native-ui-docs...' install --frozen-lockfile
+
+      - name: Biome
+        run: npx --yes @biomejs/biome@2.4.10 ci packages/native-ui-web packages/native-ui-docs
+
+      - name: Web host typecheck
+        run: pnpm --filter '@iii-dev/native-ui-web' typecheck
+
+      - name: Web host tests
+        run: pnpm --filter '@iii-dev/native-ui-web' test
+
+      - name: Docs typecheck
+        run: pnpm --filter '@iii-dev/native-ui-docs' typecheck
+
+      - name: Docs tests
+        run: pnpm --filter '@iii-dev/native-ui-docs' test
+
+      - name: Docs build (every example through buildNativeUi, then next build)
+        run: pnpm --filter '@iii-dev/native-ui-docs' build
+
+  # ──────────────────────────────────────────────────────────────
+  # The ADE console's vitest suite (ade/web, chat-app) and ade/ui's tests. The
+  # suite reads every worker UI, provider icons and fixtures shared with Rust
+  # crates, so discover's ade_web gates it on those paths too.
+  # ──────────────────────────────────────────────────────────────
+  ade-web:
+    name: "ade-web: vitest"
+    needs: discover
+    if: needs.discover.outputs.ade_web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: 'pnpm'
+          cache-dependency-path: '**/pnpm-lock.yaml'
+
+      - name: Install the ADE console, ide/ui and ade/ui
+        # ade/web imports ide/ui sources by path, so ide/ui needs its own deps.
+        run: pnpm --filter 'chat-app...' --filter '@iii-workers/shell-ui...' --filter '@iii-workers/console-worker-ui...' install --frozen-lockfile
+
+      - name: ADE design system (@shadcn/lint)
+        # Raw palette colours, off-scale values, restyled components, inline
+        # styles and classes Tailwind cannot generate fail the build. Code
+        # older than the gate is counted in ade/web/eslint-suppressions.json;
+        # a file may not grow its count, and a fixed finding must be pruned
+        # (pnpm --filter chat-app lint:design:prune) so the count shrinks.
+        run: pnpm --filter chat-app lint:design
+
+      - name: ADE design system baseline never grows
+        # ESLint accepts any count in eslint-suppressions.json, so a raised
+        # count would hide a new finding. Compare with the base revision;
+        # no baseline there (the gate's first) passes.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+        run: |
+          set -euo pipefail
+          base_file="$RUNNER_TEMP/base-eslint-suppressions.json"
+          if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && ! "$BASE_SHA" =~ ^0+$ ]]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            git show "$BASE_SHA:ade/web/eslint-suppressions.json" > "$base_file" 2>/dev/null || rm -f "$base_file"
+          fi
+          node ade/web/scripts/check-suppression-growth.mjs "$base_file" ade/web/eslint-suppressions.json
+
+      - name: ADE console tests
+        run: pnpm --filter chat-app test
+
+      - name: ade/ui tests
+        run: pnpm --filter '@iii-workers/console-worker-ui' test
 
   # ──────────────────────────────────────────────────────────────
   # llm-router lifecycle contract: unlike the regular Rust job, this always
@@ -579,7 +1293,7 @@ jobs:
           [[ -x "$state_bin" ]] || { echo "::error::state worker is unavailable"; exit 3; }
           echo "III_STATE_BIN=$state_bin" >> "$GITHUB_ENV"
 
-      - name: Run real-engine router lifecycle suite
+      - name: Run real-engine router lifecycle and retry suites
         run: |
           set -euo pipefail
           [[ -x "$III_ENGINE_BIN" ]] || { echo "::error::III_ENGINE_BIN is unavailable"; exit 3; }
@@ -588,6 +1302,7 @@ jobs:
             --manifest-path llm-router/Cargo.toml \
             --no-default-features \
             --test integration \
+            --test request_retry \
             -- --nocapture --test-threads=1
 
   # ──────────────────────────────────────────────────────────────
@@ -682,6 +1397,15 @@ jobs:
             --features "${{ matrix.provider }}" \
             tests::provider_contract -- --ignored --exact --nocapture
 
+      - name: Run Codex login and migration contracts
+        if: matrix.provider == 'provider-openai-codex'
+        run: |
+          cargo test \
+            --locked \
+            --manifest-path crates/provider-integration-testkit/Cargo.toml \
+            --features provider-openai-codex \
+            codex_login -- --ignored --nocapture
+
       - name: Write contract summary
         if: success()
         env:
@@ -724,7 +1448,7 @@ jobs:
           }
 
   # ──────────────────────────────────────────────────────────────
-  # Interface boot smoke: build each changed Rust worker from source,
+  # Interface boot smoke: build each changed binary worker from source,
   # boot it against a live engine exactly as the registry-publish flow
   # does, and assert its interface is collectable & non-empty. This is
   # the PR-time guard for the class of failure that broke publish in
@@ -732,14 +1456,14 @@ jobs:
   # liveness check but then crashed building its SQLite pool because
   # the default `sqlite:./data/iii.db` parent dir was missing — so
   # `Collect worker interface` timed out at release time, never on PRs.
-  # Scoped to Rust workers (the binary-deploy bucket where this lives);
+  # Scoped to Rust and Go workers (the binary-deploy bucket);
   # building from source means a clean checkout with no `data/` dir,
   # which is precisely the condition that triggered the crash.
   # ──────────────────────────────────────────────────────────────
   interface-smoke:
     name: "${{ matrix.worker }}: interface boot smoke"
     needs: discover
-    if: github.event_name == 'pull_request' && needs.discover.outputs.rust != '[]'
+    if: github.event_name == 'pull_request' && needs.discover.outputs.binary != '[]'
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -747,7 +1471,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        worker: ${{ fromJSON(needs.discover.outputs.rust) }}
+        worker: ${{ fromJSON(needs.discover.outputs.binary) }}
+    # This job restores the `rust` job's target/ (same rust-cache key), which
+    # was built with RUSTC_WRAPPER=sccache. The cmake crate records that as
+    # CMAKE_C_COMPILER_LAUNCHER in the cached CMakeCache.txt, so a cmake build
+    # (llama.cpp in the judge workers) calls sccache here too: install it the
+    # same way, read-only.
+    env:
+      SCCACHE_GHA_ENABLED: 'true'
+      SCCACHE_GHA_VERSION: ci-rust-v1
+      SCCACHE_GHA_RW_MODE: READ_ONLY
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -771,6 +1504,7 @@ jobs:
           set -euo pipefail
           skip=$(WORKER="$WORKER" python3 -c 'import os, sys; sys.path.insert(0, ".github/scripts"); import _lib; m = _lib.read_worker(os.environ["WORKER"]); print("true" if m.validation.get("interface") == "skipped" else "false")')
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          WORKER="$WORKER" python3 -c 'import os, sys; sys.path.insert(0, ".github/scripts"); import _lib; m = _lib.read_worker(os.environ["WORKER"]); print("kind=" + m.artifact_kind); print("go_version=" + str(m.artifact.get("toolchain", {}).get("version", "")))' >> "$GITHUB_OUTPUT"
           if [[ "$skip" == "true" ]]; then
             echo "::notice::$WORKER has no static Registry interface (iii.worker.yaml registry_interface: false)"
           fi
@@ -780,28 +1514,52 @@ jobs:
         run: git config --local url."https://github.com/".insteadOf "ssh://git@github.com/"
 
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
-        if: steps.optout.outputs.skip != 'true'
+        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary'
         with:
           toolchain: 1.97.1
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: steps.optout.outputs.skip != 'true'
+        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary'
         with:
-          shared-key: worker-${{ matrix.worker }}
+          shared-key: worker-${{ matrix.worker }}${{ matrix.worker == 'voice' && format('-{0}', hashFiles('.cargo/config.toml', 'voice/cmake/whisper.cmake')) || '' }}
           save-if: false
           workspaces: ${{ matrix.worker }} -> target
 
-      # Workers that embed a Vite SPA into the binary (e.g. console) have a
+      - name: Install sccache
+        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary'
+        continue-on-error: true
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+        with:
+          version: v0.19.0
+
+      - name: Enable sccache
+        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary'
+        run: |
+          echo 'CARGO_INCREMENTAL=0' >> "$GITHUB_ENV"
+          if sccache rustc -vV >/dev/null 2>&1; then
+            echo 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
+          else
+            sccache --stop-server >/dev/null 2>&1 || true
+            echo '::warning::sccache unavailable; compiling without the shared cache'
+          fi
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'go-binary'
+        with:
+          go-version: ${{ steps.optout.outputs.go_version }}
+          cache-dependency-path: ${{ matrix.worker }}/go.sum
+
+      # Workers that embed a Vite SPA into the binary (e.g. ade) have a
       # build.rs that shells out to pnpm. Pre-build the dist so `cargo build`
       # short-circuits it — mirrors the `rust` job above. provider-opencode-go
       # embeds the llm-router UI transitively, so it needs that UI prepared too.
       - name: Setup pnpm (workers with bundled web/)
-        if: hashFiles(format('{0}/web/package.json', matrix.worker), format('{0}/ui/package.json', matrix.worker)) != '' || matrix.worker == 'provider-opencode-go'
+        if: steps.optout.outputs.kind == 'rust-binary' && (hashFiles(format('{0}/web/package.json', matrix.worker), format('{0}/ui/package.json', matrix.worker), format('{0}/native-ui/package.json', matrix.worker)) != '' || matrix.worker == 'provider-opencode-go')
         # Version comes from the repo-root package.json packageManager field.
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
 
       - name: Setup Node (workers with bundled web/)
-        if: hashFiles(format('{0}/web/package.json', matrix.worker), format('{0}/ui/package.json', matrix.worker)) != '' || matrix.worker == 'provider-opencode-go'
+        if: steps.optout.outputs.kind == 'rust-binary' && (hashFiles(format('{0}/web/package.json', matrix.worker), format('{0}/ui/package.json', matrix.worker), format('{0}/native-ui/package.json', matrix.worker)) != '' || matrix.worker == 'provider-opencode-go')
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
@@ -810,11 +1568,11 @@ jobs:
           # pnpm-lock.yaml); the glob also covers standalone web/ locks.
           cache-dependency-path: '**/pnpm-lock.yaml'
 
-      - name: Pre-build frontend bundle (web/ and/or ui/)
-        if: hashFiles(format('{0}/web/package.json', matrix.worker), format('{0}/ui/package.json', matrix.worker)) != '' || matrix.worker == 'provider-opencode-go'
+      - name: Pre-build frontend bundle (web/, ui/ and/or native-ui/)
+        if: steps.optout.outputs.kind == 'rust-binary' && (hashFiles(format('{0}/web/package.json', matrix.worker), format('{0}/ui/package.json', matrix.worker), format('{0}/native-ui/package.json', matrix.worker)) != '' || matrix.worker == 'provider-opencode-go')
         run: |
           set -euo pipefail
-          for d in "${{ matrix.worker }}/web" "${{ matrix.worker }}/ui"; do
+          for d in "${{ matrix.worker }}/web" "${{ matrix.worker }}/ui" "${{ matrix.worker }}/native-ui"; do
             if [[ -f "$d/package.json" ]]; then
               (cd "$d" && pnpm install --frozen-lockfile && pnpm build)
             fi
@@ -840,12 +1598,51 @@ jobs:
           sudo apt-get update && sudo apt-get install -y cmake libvulkan-dev glslc spirv-headers
           find "${{ matrix.worker }}/target" -xtype l -print -delete 2>/dev/null || true
 
+      - name: Install libcap-ng (sandbox-libkrun)
+        if: steps.optout.outputs.skip != 'true' && matrix.worker == 'sandbox-libkrun'
+        run: |
+          sudo apt-get install -y libcap-ng-dev \
+            || { sudo apt-get update && sudo apt-get install -y libcap-ng-dev; }
+
+      - name: Provision Whisper build tools (Voice)
+        if: steps.optout.outputs.skip != 'true' && matrix.worker == 'voice'
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
+
       # Build with default features so we boot the same artifact that ships
       # in the GitHub Release (the release build uses default features).
       - name: Build worker binary
-        if: steps.optout.outputs.skip != 'true'
+        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'rust-binary' && matrix.worker != 'voice'
         working-directory: ${{ matrix.worker }}
         run: cargo build --locked
+
+      - name: Build Voice release archive
+        if: steps.optout.outputs.skip != 'true' && matrix.worker == 'voice'
+        env:
+          SKIP_UI_BUILD: '1'
+          SOURCE_DATE_EPOCH: '0'
+          COMPILER_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/deployment_compiler.py compile-index \
+            --root . --source-sha "$(git rev-parse HEAD)" \
+            --compiler-repository "$COMPILER_REPO" --output-dir voice-descriptors
+          python3 .github/scripts/deployment_train.py build \
+            --descriptor voice-descriptors/descriptors/voice.json \
+            --unit voice-x86_64-unknown-linux-gnu --out voice-release
+          sh voice/scripts/verify-linux-build.sh voice/target/x86_64-unknown-linux-gnu/release/voice
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: steps.optout.outputs.skip != 'true' && matrix.worker == 'voice'
+        with:
+          name: voice-linux-x86_64-release
+          path: voice-release/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Build Go worker binary
+        if: steps.optout.outputs.skip != 'true' && steps.optout.outputs.kind == 'go-binary'
+        working-directory: ${{ matrix.worker }}
+        run: make build
 
       - name: Install iii CLI + engine
         if: steps.optout.outputs.skip != 'true'
@@ -877,7 +1674,7 @@ jobs:
               cat iii-engine.log
               exit 1
             fi
-            if timeout --signal=KILL 5s iii trigger 'engine::workers::list' --json '{}' >/dev/null 2>&1; then
+            if timeout --signal=KILL 5s iii call 'engine::workers::list' --json '{}' >/dev/null 2>&1; then
               exit 0
             fi
             sleep 1
@@ -887,26 +1684,25 @@ jobs:
           cat iii-engine.log || true
           exit 1
 
-      - name: Snapshot engine baselines
+      - name: Snapshot engine baseline
         if: steps.optout.outputs.skip != 'true'
         run: |
           set -euo pipefail
-          iii trigger 'engine::triggers::list' --json '{"include_internal": false}' \
-            > trigger-types-baseline.json
-          iii trigger 'engine::workers::list' --json '{}' > workers-baseline.json
+          iii call 'engine::workers::list' --json '{}' > workers-baseline.json
 
       - name: Start worker from source
         if: steps.optout.outputs.skip != 'true'
         env:
           WORKER: ${{ matrix.worker }}
+          KIND: ${{ steps.optout.outputs.kind }}
         run: |
           set -euo pipefail
-          # Resolve the cargo binary from the canonical catalog.
+          # Resolve the executable from the canonical catalog.
           bin=$(WORKER="$WORKER" python3 -c 'import os, sys; sys.path.insert(0, ".github/scripts"); import _lib; m = _lib.read_worker(os.environ["WORKER"]); print(m.binary or m.catalog_id)')
 
           worker_log="worker-$WORKER.log"
           # Interface collection only needs the worker to connect and register
-          # its functions/trigger types — not a working backend. A worker may
+          # its functions — not a working backend. A worker may
           # ship config.collect.yaml to boot a lighter copy for this. storage's
           # default config.yaml declares a local bucket and spawns a rustfs
           # sidecar that isn't available here, crashing startup with
@@ -917,6 +1713,14 @@ jobs:
           if [[ -f "$WORKER/config.collect.yaml" ]]; then
             echo "Using interface-collection config: $WORKER/config.collect.yaml"
             collect_args+=(--config ./config.collect.yaml)
+          fi
+          executable="./target/debug/$bin"
+          if [[ "$WORKER" == voice ]]; then
+            executable="./target/x86_64-unknown-linux-gnu/release/$bin"
+          fi
+          if [[ "$KIND" == go-binary ]]; then
+            executable="./bin/$bin"
+            collect_args+=(--local-config --collect-interface)
           fi
           # Boot the llama.cpp workers on their committed tiny fixtures so
           # nothing can trigger a multi-gigabyte download.
@@ -929,12 +1733,15 @@ jobs:
           elif [[ "$WORKER" == judge-clef ]]; then
             export III_CLEF_CHECKPOINT_DIR="$PWD/judge-clef/tests/fixtures/tiny"
           fi
+          # mcp-server boots with its config.collect.yaml (interface_only:
+          # registers its functions, serves nothing), so it needs neither
+          # rbac-proxy nor an http worker here.
           # Run from inside the worker dir — this is what makes a relative
           # default db path (sqlite:./data/iii.db) resolve against a clean
           # checkout with no data/ dir, reproducing the publish boot exactly.
           pushd "$WORKER" >/dev/null
-          echo "Starting local worker: (cd $WORKER && ./target/debug/$bin ${collect_args[*]})"
-          "./target/debug/$bin" "${collect_args[@]}" > "../$worker_log" 2>&1 &
+          echo "Starting local worker: (cd $WORKER && $executable ${collect_args[*]})"
+          "$executable" "${collect_args[@]}" > "../$worker_log" 2>&1 &
           echo "$!" > ../worker.pid
           popd >/dev/null
 
@@ -954,16 +1761,20 @@ jobs:
           python3 .github/scripts/collect_worker_interface.py \
             --worker "$WORKER" \
             --out worker-interface.json \
+            --observers-out worker-observers.json \
             --wait-seconds 120 \
-            --trigger-types-baseline trigger-types-baseline.json \
             --workers-baseline workers-baseline.json
 
-      - name: Assert worker interface was collected
+      # The functions must be non-empty and typed; no observer the worker
+      # created may be in state `error` (rejected by the observed function's
+      # host, not acked in time, or invalid against its registration).
+      - name: Assert worker interface and observers
         if: steps.optout.outputs.skip != 'true'
         run: |
           set -euo pipefail
           python3 .github/scripts/collect_worker_interface.py \
-            --assert-non-empty --assert-typed-schemas --assert-file worker-interface.json
+            --assert-non-empty --assert-typed-schemas --assert-file worker-interface.json \
+            --assert-observers worker-observers.json
 
       - name: Dump logs on failure
         if: failure()
@@ -1010,7 +1821,9 @@ jobs:
   # those workers built from the PR head. It warns and never gates: the job
   # turns red when the stack did not pass, and no branch rule waits for it.
   # The verdict is read from the run's summary, not its conclusion. A newer
-  # push cancels this job, which cancels the run it started.
+  # push cancels this job, which cancels the run it started. Branches under
+  # `eval/` are written by the eval worker's fixer: the run executes the PR
+  # head with provider keys, so it is left to a person to start by hand there.
   # ──────────────────────────────────────────────────────────────
   harness-e2e:
     name: harness e2e (pr suite)
@@ -1018,6 +1831,7 @@ jobs:
     if: >-
       github.event_name == 'pull_request'
       && github.event.pull_request.head.repo.full_name == github.repository
+      && !startsWith(github.head_ref, 'eval/')
       && needs.discover.outputs.changed_workers != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -1037,7 +1851,7 @@ jobs:
 
       - name: Run the pr suite on the workers built from this PR
         id: e2e
-        uses: iii-hq/harness-e2e/.github/actions/verify-stack@e13e884fb6c292e5796e445be67157ef4bfce04e
+        uses: iii-hq/harness-e2e/.github/actions/verify-stack@8d40a4ead930cae748b6d1d822312633583ec514
         with:
           token: ${{ steps.app.outputs.token }}
           comment-token: ${{ github.token }}
@@ -1052,6 +1866,123 @@ jobs:
         run: |
           echo "::warning::Harness E2E: ${SUMMARY:-no verdict}"
           exit 1
+
+  # ──────────────────────────────────────────────────────────────
+  # Memory E2E (non-required). A pull request from this repository that
+  # changes memory or memory-consolidate runs harness-e2e's `memory` and
+  # `memory-learning` suites, with the changed ones of the two built from the
+  # PR head and the rest released: on stacks/memory.yaml when only memory
+  # changed, else on stacks/memory-consolidated.yaml, where each attempt's bank
+  # is consolidated before the session reads it. A PR that changes both is
+  # therefore not comparable with a memory-only run. Neither worker is in the
+  # harness graph, so the pr suite above never builds them. Like that job it
+  # warns and never gates; each suite keeps its own PR comment.
+  # ──────────────────────────────────────────────────────────────
+  memory-e2e:
+    name: memory e2e (${{ matrix.suite }})
+    needs: discover
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && !startsWith(github.head_ref, 'eval/')
+      && (contains(fromJSON(needs.discover.outputs.changed_workers), 'memory')
+      || contains(fromJSON(needs.discover.outputs.changed_workers), 'memory-consolidate'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [memory, memory-learning]
+    steps:
+      - name: Mint a token that can run iii-hq/harness-e2e
+        id: app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ secrets.III_CI_APP_ID }}
+          private-key: ${{ secrets.III_CI_APP_PRIVATE_KEY }}
+          owner: iii-hq
+          repositories: harness-e2e
+          permission-actions: write
+
+      - name: Run the ${{ matrix.suite }} suite on the memory workers built from this PR
+        id: e2e
+        # A pin the stack does not declare is ignored; this commit has stacks/memory-consolidated.yaml.
+        uses: iii-hq/harness-e2e/.github/actions/verify-stack@3d1c3566d116882f4efdb07a9c445d9b662fe9c0
+        with:
+          token: ${{ steps.app.outputs.token }}
+          comment-token: ${{ github.token }}
+          pins: ${{ contains(fromJSON(needs.discover.outputs.changed_workers), 'memory') && '["memory","memory-consolidate"]' || '["memory-consolidate"]' }}
+          commit: ${{ github.event.pull_request.head.sha }}
+          suite: ${{ matrix.suite }}
+          stack: ${{ contains(fromJSON(needs.discover.outputs.changed_workers), 'memory-consolidate') && 'memory-consolidated' || 'memory' }}
+          comment-pr: ${{ github.repository }}#${{ github.event.pull_request.number }}
+
+      - name: Turn red when the suite did not pass
+        if: steps.e2e.outputs.status != 'passed' && steps.e2e.outputs.status != 'skipped'
+        env:
+          SUITE: ${{ matrix.suite }}
+          SUMMARY: ${{ steps.e2e.outputs.summary }}
+        run: |
+          echo "::warning::Memory E2E (${SUITE}): ${SUMMARY:-no verdict}"
+          exit 1
+
+  # ──────────────────────────────────────────────────────────────
+  # Go per-worker formatting, vet, tests, and the release build.
+  # ──────────────────────────────────────────────────────────────
+  go:
+    name: "${{ matrix.worker }}: go lint + test"
+    needs: discover
+    if: needs.discover.outputs.go != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        worker: ${{ fromJSON(needs.discover.outputs.go) }}
+    defaults:
+      run:
+        working-directory: ${{ matrix.worker }}
+    env:
+      CGO_ENABLED: '0'
+      GOWORK: 'off'
+      GOFLAGS: '-mod=readonly'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: ${{ matrix.worker }}/go.mod
+          cache-dependency-path: ${{ matrix.worker }}/go.sum
+      # Vet and test the configuration the release builds, with its build tags.
+      - name: Use the release build tags
+        working-directory: .
+        env:
+          WORKER: ${{ matrix.worker }}
+        run: |
+          set -euo pipefail
+          pip install --quiet pyyaml
+          tags=$(python3 -c 'import os, sys; sys.path.insert(0, ".github/scripts"); import _lib; print(",".join(_lib.read_worker(os.environ["WORKER"]).artifact.get("tags", [])))')
+          if [[ -n "$tags" ]]; then
+            echo "GOFLAGS=$GOFLAGS -tags=$tags" >> "$GITHUB_ENV"
+          fi
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)"
+      # Modules `go mod tidy` would drop become warnings, never a failure.
+      - name: Check unused dependencies (warning only)
+        working-directory: ${{ github.workspace }}
+        env:
+          WORKER: ${{ matrix.worker }}
+        run: python3 .github/scripts/unused_deps.py go --directory "$WORKER"
+      - name: Vet
+        run: go vet ./...
+      - name: Run tests
+        run: go test ./...
+      - name: Build release binary
+        run: make build
 
   # ──────────────────────────────────────────────────────────────
   # Node per-worker lint (biome) + test
@@ -1087,6 +2018,12 @@ jobs:
 
       - name: Biome lint
         run: npx --yes @biomejs/biome@2.4.10 ci ${{ matrix.worker }}
+
+      # knip over the worker's own project; findings are warnings only.
+      - name: Check unused dependencies (warning only)
+        env:
+          WORKER: ${{ matrix.worker }}
+        run: python3 .github/scripts/unused_deps.py knip --directory "$WORKER"
 
       - name: Run tests
         if: hashFiles(format('{0}/tests/**', matrix.worker)) != ''
@@ -1125,6 +2062,17 @@ jobs:
       - name: Install worker
         working-directory: ${{ matrix.worker }}
         run: pip install -e ".[dev]" || pip install -e .
+
+      # deptry reads the worker's installed environment; findings are warnings
+      # only, and a failed install only makes the check warn that it could not run.
+      - name: Install deptry
+        continue-on-error: true
+        run: pip install --quiet deptry==0.25.1
+
+      - name: Check unused dependencies (warning only)
+        env:
+          WORKER: ${{ matrix.worker }}
+        run: python3 .github/scripts/unused_deps.py deptry --directory "$WORKER"
 
       - name: Run pytest
         if: hashFiles(format('{0}/tests/**', matrix.worker)) != ''

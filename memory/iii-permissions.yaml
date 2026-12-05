@@ -1,23 +1,43 @@
-# Agent permissions for the memory worker.
+# Agent permissions for the memory worker: a suggested policy for deployments
+# that run a policy worker; nothing loads this file at run time.
+# The worker itself refuses every function denied after `memory::rest` when
+# the call comes from inside an agent turn, and holds an agent's save, update
+# and delete to its own note (README § Permissions). It also refuses a
+# direct call of `memory::on-turn-completed`, `memory::on-session-deleted`,
+# `memory::on-ticket-changed` and `memory::extract-job`, and runs only an
+# extraction job it queued itself; the other internal seams and
+# `memory::rest` rely on this policy alone.
 # Spec: tech-specs/2026-06-agentic/memory.md § Security.
 version: 1
 
 rules:
   # Internal seams: the harness invokes the hook, the queue delivers
-  # extraction jobs, session-manager GC and the configuration worker drive
-  # the rest. Never agent-callable.
+  # extraction jobs, session-manager GC, kanban's ticket changes and the
+  # configuration worker drive the rest. Never agent-callable.
   - '!memory::hook::pre-generate'
   - '!memory::on-turn-completed'
   - '!memory::on-session-deleted'
+  - '!memory::on-ticket-changed'
   - '!memory::extract-job'
   - '!memory::on-config-change'
-  # Bank and rule writes are human-owned surfaces (console, REST, CLI) by
-  # default; agents read and save memories but do not reshape banks or the
-  # always-injected rules without an explicit grant.
+  # The REST adapter runs whichever public function a route's path names,
+  # the ones denied below included; only the http worker's routes call it.
+  - '!memory::rest'
+  # Bank and rule writes are human-owned surfaces (console, REST, CLI); agents
+  # read and save memories but do not reshape banks or the always-injected
+  # rules.
   # Consolidation seam: sibling workers retire duplicates through this;
   # agents never rewrite history directly.
   - '!memory::supersede'
+  # The verify tier's seams: the source transcript of a note, and the
+  # one-append correction of a note that transcript contradicts.
+  - '!memory::correct'
+  - '!memory::transcript'
   - '!memory::bank::create'
   - '!memory::bank::delete'
   - '!memory::rule::set'
   - '!memory::reload'
+  # Pinning is the user's: a pinned memory is untouchable by every automatic
+  # path, and no turn may update or delete it.
+  - '!memory::pin'
+  # memory::conversations stays allowed, as memory::recall is: its gate is the bank filter, the in-turn own-bank rule and redaction; an operator who wants it gated adds '!memory::conversations'.

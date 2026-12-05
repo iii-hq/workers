@@ -6,7 +6,7 @@ through the model.
 
 ## Install
 
-    iii trigger compose::add worker=fp
+    iii call compose::add worker=fp
 
 The worker is a `deploy: binary` Rust worker with no configuration.
 
@@ -14,29 +14,31 @@ The worker is a `deploy: binary` Rust worker with no configuration.
 
 An agent that fetches a document and re-types it into the next call's
 arguments burns its context window and stalls the provider stream mid-call.
-`fp::pipe` runs the whole move in one call — each step triggers a function
+`fp::pipe` runs the whole move in one call — each step calls a function
 and its result lands in the next step's payload — so the value flows
 worker→worker and the chat only ever sees per-step sizes and a preview.
 
 While connected (and unless turned off) the worker also injects a usage
-section into the agent system prompt via the harness `pre-generate` hook
-(`fp::inject-guidance`). The knob lives in the builtin `configuration`
+section into the agent system prompt: `fp::inject-guidance` observes the
+harness's `harness::hook::on-pre-generate` with args
+`{ on_error: "fail_open", inject_prompt: <the guidance> }`. The knob lives in the builtin `configuration`
 worker under the `fp` entry: `inject_guidance` is ON by default; turn it
 off in global Settings (or via `configuration::set`) to save
 the ~750 tokens per generation (the harness's `# Granted functions` catalog
-still advertises the `fp::*` ids) — it hot-applies, the worker binds or
-unbinds the hook on the spot, no restart. The Console renders the entry with
-its explicit worker settings form. The guidance stays presence-gated either way
-(no fp worker, no prompt text). When enabled, the binding relies on the
-engine's recoverable triggers (iii #1962): bound before the harness is up,
-it parks as a pending intent and activates when the harness registers the
-trigger type.
+still advertises the `fp::*` ids) — it hot-applies, the worker observes the
+hook or disposes the observer on the spot, no restart. The Console renders the
+entry with its explicit worker settings form. The guidance stays
+presence-gated either way (no fp worker, no prompt text). When enabled before
+the harness is up, the observer stays `pending` and becomes active when the
+harness registers the hook function. The worker also observes
+`configuration::on-updated` for its own entry (`fp::on-config-change`).
 
 ## Functions
 
 | function | lodash | request |
 |---|---|---|
-| `fp::pipe` | — | `{ through: [{function, payload?, into?}], preview_chars? }` |
+| `fp::pipe` | — | `{ through: [{function, payload?, into?, namespace?}], preview_chars? }` |
+| `fp::batch` | — | `{ calls: [{id?, function, payload?, namespace?, timeout_ms?}], concurrency?, stop_on_error?, timeout_ms?, max_entry_bytes?, max_calls? }` — independent calls, every answer in place (experimental) |
 | `fp::get` | `_.get` | `{ value, path }` — JSON pointer; a miss names the available keys |
 | `fp::pick` | `_.pick` | `{ value, paths }` — subset an object by top-level keys |
 | `fp::omit` | `_.omit` | `{ value, paths }` — drop top-level keys |
@@ -47,6 +49,8 @@ trigger type.
 | `fp::split` | `_.split` | `{ value, separator }` |
 | `fp::join` | `_.join` | `{ value, separator? }` (default `,`) |
 | `fp::uniq` | `_.uniq` | `{ value }` — dedupe, first occurrences win |
+| `fp::uniqBy` | `_.uniqBy` | `{ value, path }` — dedupe by a plucked key, the first element per key wins (`""` = the element itself); a miss names the element index |
+| `fp::differenceBy` | `_.differenceBy` | `{ value, path }` — `value` is `[array, ...arrays to exclude]`: the elements of the first array whose key is in none of the others (`""` = the element itself); a miss names the element and its array |
 | `fp::size` | `_.size` | `{ value }` — array length / string chars / object key count |
 | `fp::compact` | `_.compact` | `{ value }` — remove `null` elements (`0`/`false`/`""` are kept) |
 | `fp::nth` | `_.nth` | `{ value, n }` — element at index; negative counts from the end |
@@ -60,6 +64,8 @@ trigger type.
 | `fp::max` | `_.max` / `_.maxBy` | `{ value, path? }` — largest NUMBER (not the element holding it); an empty array errors |
 | `fp::groupBy` | `_.groupBy` | `{ value, path }` — `{ key: [elements] }` bucketed by a plucked key (`""` = the element itself) |
 | `fp::countBy` | `_.countBy` | `{ value, path }` — `{ key: count }` with the same key rules |
+| `fp::when` | — | `{ value, path?, op, to? }` — `{ passed, value }`; as a pipe step a failing comparison stops the pipe (`short_circuited: true`) |
+| `fp::condition` | — | `{ event, condition_config: { path?, op, to?, negate? } }` — `{ decision: "allow" \| "skip", reason }`: the `fp::when` comparison as a guard in a harness observer's `conditions` (`harness::observe`) |
 
 The reductions are the worker's arithmetic: all-integer inputs fold to an
 integer (so the result compares cleanly in a `fp::when` guard), a non-numeric
@@ -106,12 +112,43 @@ fp::pipe { through: [
   (a fetch, a `state::get`) or seed a leading transform via `payload.value`.
   An unseeded leading transform fails validation before anything runs.
 - `fp::*` transform steps run inline in this worker; every other step is
-  one bus trigger with a 120 s budget. The whole pipe must also fit the
+  one bus call with a 120 s budget. The whole pipe must also fit the
   caller's own dispatch timeout on `fp::pipe`.
 - 1–12 steps. The response is receipts only: `{ steps: [{function, chars}],
   value_preview }` (`preview_chars` sizes the preview, default 400, capped at
   8000 — the receipt must never become the bulk channel it replaces).
 - A failing step stops the pipe; the error carries the completed-step trail.
+- A step may name the `namespace` of its function (default: this worker's); while the approval gate runs, a step in another namespace is refused, so call it directly with `namespace`.
+
+## The batch (experimental)
+
+```jsonc
+fp::batch { calls: [
+  { id: "info",   function: "engine::workers::info", payload: { name: "todo" } },
+  { id: "http",   function: "http::status" },
+  { id: "logs",   function: "compose::logs", payload: { container: "todo", tail: 40 } }
+]}
+```
+
+- Independent calls, nothing threaded. They run at once, or `concurrency`
+  at a time; `stop_on_error: true` runs them in order and stops after the
+  first error (the rest answer `SKIPPED`).
+- One result per call, in order: `{ id, function, status: "ok", result,
+  chars, truncated? }` or `{ id, function, status: "error", code, message }`.
+  `id` defaults to the position. `ok` is true only when every call answered.
+- Defaults: 10 s per call (`timeout_ms`, per call or per request), 16 KB per
+  result (`max_entry_bytes`; a bigger result comes back as the first bytes
+  of its JSON text with `truncated: true` and the full `chars`), 12 calls
+  per request (`max_calls`; more still runs, with a warning that the
+  response may be too large to deliver; hard ceiling 64).
+- A default `session::read-attachment` window is larger than 16 KB. Give each
+  one in a batch `max_chars: 4000` and read the rest of a long file with direct
+  calls from its `next_offset`.
+- Same refusals as pipe steps, plus no nested batch and no pipe as a call. A batch is not a pipe step, and a pipe is not a batch call.
+- While the approval gate runs, a call naming another namespace is refused; call it directly with `namespace`.
+- Every refusal lists all the problems of the request, not only the first; fix them all in one resend.
+- `completed` and `failed` count the outcomes; `ok` is true only when `failed` is 0.
+  Same approval surface: the batch runs with this worker's authority.
 
 ### Boundaries
 
@@ -128,18 +165,33 @@ fp::pipe { through: [
   directory, or a non-harness caller — cron, worker-to-worker) scoped steps
   are refused, fail-closed. A path-access rejection inside a pipe just fails
   the step; only a direct call offers the access-grant ladder.
-- Statically refused as steps: `engine::register_trigger`/`engine::unregister_trigger`
-  (need the harness trusted-session stamp), nested pipes, and every class the
+- Statically refused as steps: `fp::batch` and `fp::pipe` (no nesting), `engine::observers::dispose` (observer
+  control; agents observe through `harness::observe`), nested pipes, and every class the
   agent policy hard-denies — session writes and `session::store::*`,
-  `approval::*`, `configuration::*`/`oauth::*` (credentials),
-  `router::*`/`provider::*` (model spend), `harness::*`/`run::*` (turn
-  control), `stream::*` (the deprecated iii-stream surface) and bus internals, `*::on-config-change` — because
-  steps run with worker authority and must not ride past those denies.
+  `approval::*`, `configuration::*`/`oauth::*` and `secrets::*` except the
+  metadata reads `list`/`get`/`status`/`detect` (credentials),
+  `router::*`/`provider::*` (model spend; the catalog reads
+  `router::models::list`/`get`/`budget`/`supports` and `router::provider::list`
+  spend nothing and are allowed), `harness::*`/`run::*` (turn
+  control), `workflow::start` (the harness hook stamps the caller's session
+  and folder on a direct call; `workflow::status`/`stop` are allowed), `stream::*` (the deprecated iii-stream surface) and bus internals (with `engine::queue::enqueue`, which calls any function later), event hooks
+  (any id whose last segment starts `on-` or `on_`), terminals and console UI
+  plumbing, and every other call the root `iii-permissions.yaml` denies — because
+  steps run with worker authority and must not ride past those denies. A test
+  in `src/pipe.rs` reads the root file with the approval gate's matcher and
+  fails when fp accepts a call it denies. Rules an operator adds at runtime are
+  not seen.
   Session READS (`session::get`/`list`/`messages*`/`get-message`/
-  `get-attachment`/`list-attachments`) are allowed, like `database::query`:
-  the policy only gates them behind approval, and the pipe call is that
-  surface — pulling an attachment out of the session and threading it on is
-  exactly what a pipe is for. `state::*` is the deliberate exception on the
-  write side: persisting the threaded value is the pipe's purpose.
-  `state::claim-namespace` and `provider-openai-codex::state::*` remain
-  operator-only and cannot be pipe steps, even when the pipe itself is approved.
+  `get-attachment`/`list-attachments`/`read-attachment`) are allowed, like
+  `database::query`: the policy at most gates them behind approval, and the pipe
+  call is that surface — pulling an attachment out of the session and threading
+  it on is exactly what a pipe is for. Denied calls a step may still make are listed,
+  each with its reason, in `ALLOWED_ON_PURPOSE` (`src/pipe.rs`): `state::set`/
+  `update`/`delete` (persisting the threaded value is the pipe's purpose) and
+  the kanban planning writes (`kanban::ticket::restore`, `kanban::project::update`/
+  `archive`/`restore`, `kanban::release::create`/`update`/`ship`/`reopen`,
+  `kanban::label::convert`; kanban deletes stay refused). The 7 policy-denied
+  `database::*` ids are refused only while the approval gate runs.
+  `state::claim-namespace`, `provider-openai-codex::state::*` and
+  `mcp-client::*` remain operator-only and cannot be pipe steps, even when the
+  pipe itself is approved.

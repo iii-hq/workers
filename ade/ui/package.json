@@ -5,11 +5,13 @@
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
-    "test": "node --test configuration-forms.test.mjs",
+    "test": "node --test configuration-forms.test.mjs observers.test.mjs cli-command.test.mjs schema-check.test.mjs worker-filter.test.mjs catalog-namespace.test.mjs",
     "watch": "node build.mjs --watch"
   },
   "dependencies": {
-    "@iii-dev/console-ui": "workspace:*"
+    "@iii-dev/console-ui": "workspace:*",
+    "@iii-workers/editor-prefs": "workspace:*",
+    "@iii-workers/terminal-font": "workspace:*"
   },
   "devDependencies": {
     "@types/react": "catalog:",

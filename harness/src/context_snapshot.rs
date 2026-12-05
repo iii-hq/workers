@@ -3,10 +3,10 @@
 //! usage that came back for it. Built from the assembly the loop already
 //! performs (no extra counting round trips), stamped with usage after the
 //! terminal frame, stored once per generate step. Read back by
-//! `harness::metrics` and pushed on `harness::turn-completed`.
+//! `harness::metrics` and pushed on `harness::on-turn-completed`.
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
 use std::sync::OnceLock;
@@ -162,6 +162,12 @@ pub struct ContextSnapshotV1 {
     /// most [`MAX_PREFIX_DIVERGENCES`]), carried from step to step.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prefix_divergences: Vec<PrefixDivergenceV1>,
+    /// The autocompact threshold the meters mark (chat-projects phase 3):
+    /// the setting this step followed, where the end of a turn compacts and
+    /// the inline budget context-manager applied. Absent from a harness that
+    /// predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autocompact: Option<crate::autocompact::SnapshotAutocompactV1>,
     pub timestamp: i64,
 }
 
@@ -344,6 +350,59 @@ pub fn prefix_change(
     })
 }
 
+/// The window an explicit compaction left, on top of the last generate
+/// step's snapshot: the summary in place of the previous one (or none) in the
+/// system prompt, the verbatim tail's messages, everything else unchanged.
+/// No generation ran, so there is no provider bill for it (`usage: None`).
+/// Without this the `context` chip and `harness::status` kept showing the
+/// pre-compaction window until the next turn.
+pub fn after_compaction(
+    last: &ContextSnapshotV1,
+    messages: SnapshotMessagesV1,
+    previous_summary_tokens: u64,
+    summary_tokens: u64,
+    summarized_head_tokens: u64,
+    timestamp: i64,
+) -> ContextSnapshotV1 {
+    let mut next = last.clone();
+    let categories = &mut next.categories;
+    // The previous summary is only in the prompt when the last window carried one.
+    let replaced = if last.compacted {
+        previous_summary_tokens
+    } else {
+        0
+    };
+    categories.system_prompt = categories
+        .system_prompt
+        .saturating_sub(replaced)
+        .saturating_add(summary_tokens);
+    categories.messages = messages;
+    categories.hook_guidance = 0;
+    next.total = categories.system_prompt
+        + categories.skills
+        + categories.tools
+        + categories.messages.total()
+        + categories.overhead;
+    next.free = next.usable.saturating_sub(next.total);
+    next.compacted = true;
+    next.summarized_head_tokens = Some(summarized_head_tokens);
+    next.usage = None;
+    next.timestamp = timestamp;
+    next
+}
+
+/// The newer of two snapshots of one session: the turn record keeps the last
+/// generate step's, the store also gets the one an explicit compaction writes.
+pub fn newest(
+    a: Option<ContextSnapshotV1>,
+    b: Option<ContextSnapshotV1>,
+) -> Option<ContextSnapshotV1> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(if b.timestamp > a.timestamp { b } else { a }),
+        (a, b) => a.or(b),
+    }
+}
+
 /// Store the session's latest snapshot (whole-value write; the loop holds
 /// the only writer per session).
 pub async fn put(
@@ -512,6 +571,12 @@ async fn counted_delta(
 /// system prompt and tool schemas are counted once via the provider's
 /// tokenizer (cached by content), and the message window is the remainder.
 /// A rig without a provider counter keeps the heuristic snapshot untouched.
+///
+/// Only cached counts are applied. A provider count is a round trip (~65 ms
+/// on Anthropic) that the step would otherwise wait on, and every new
+/// session's system prompt misses the cache. On a miss the counts are taken
+/// in the background and this step keeps its estimates; the next step on the
+/// same prompt and tools is exact.
 pub async fn exactify(
     snapshot: &mut ContextSnapshotV1,
     router: &RouterClient,
@@ -528,42 +593,44 @@ pub async fn exactify(
         return;
     }
     let provider = snapshot.provider.clone();
-    let provider = provider.as_deref();
     let model = snapshot.model.clone();
+    let system_prompt = system_prompt.filter(|p| !p.is_empty());
+    let skills_prompt = skills_prompt.filter(|p| !p.is_empty());
 
-    // Every part's delta subtracts the same probe base, so count it once for
-    // the whole snapshot rather than once per part.
-    let Some(base) = probe_base(router, &model, provider).await else {
-        return;
+    let from_cache = |part: Option<Part<'_>>| match part {
+        Some(part) => cached(cache_key(
+            &model,
+            provider.as_deref(),
+            part.kind(),
+            &part.content_key(),
+        ))
+        .map(|(tokens, estimator)| Counted { tokens, estimator }),
+        None => Some(Counted::default()),
     };
-
-    let system_part = system_prompt.filter(|p| !p.is_empty()).map(Part::System);
-    let skills_part = skills_prompt.filter(|p| !p.is_empty()).map(Part::Skills);
-    let tools_part = (!tools.is_empty()).then_some(Part::Tools(tools));
-    // Independent round trips: run them together.
-    let (counted_system, counted_skills, counted_tools) = tokio::join!(
-        async {
-            match system_part {
-                Some(part) => counted_delta(router, &model, provider, base, part).await,
-                None => Some(Counted::default()),
-            }
-        },
-        async {
-            match skills_part {
-                Some(part) => counted_delta(router, &model, provider, base, part).await,
-                None => Some(Counted::default()),
-            }
-        },
-        async {
-            match tools_part {
-                Some(part) => counted_delta(router, &model, provider, base, part).await,
-                None => Some(Counted::default()),
-            }
-        },
+    let counted = (
+        cached(cache_key(&model, provider.as_deref(), "base", "")),
+        from_cache(system_prompt.map(Part::System)),
+        from_cache(skills_prompt.map(Part::Skills)),
+        from_cache((!tools.is_empty()).then_some(Part::Tools(tools))),
     );
-    let (Some(counted_system), Some(counted_skills), Some(counted_tools)) =
-        (counted_system, counted_skills, counted_tools)
-    else {
+    let (Some(_), Some(counted_system), Some(counted_skills), Some(counted_tools)) = counted else {
+        let (router, system, skills, tools) = (
+            router.clone(),
+            system_prompt.map(str::to_string),
+            skills_prompt.map(str::to_string),
+            tools.to_vec(),
+        );
+        tokio::spawn(async move {
+            count_parts(
+                &router,
+                &model,
+                provider.as_deref(),
+                system.as_deref(),
+                skills.as_deref(),
+                &tools,
+            )
+            .await;
+        });
         return;
     };
     let estimator = counted_system
@@ -581,6 +648,44 @@ pub async fn exactify(
         &counted_tools,
         estimator,
     );
+}
+
+/// Count every part over the wire into the process cache.
+async fn count_parts(
+    router: &RouterClient,
+    model: &str,
+    provider: Option<&str>,
+    system_prompt: Option<&str>,
+    skills_prompt: Option<&str>,
+    tools: &[AgentFunction],
+) {
+    // Every part's delta subtracts the same probe base, so count it once for
+    // the whole snapshot rather than once per part.
+    let Some(base) = probe_base(router, model, provider).await else {
+        return;
+    };
+
+    let system_part = system_prompt.map(Part::System);
+    let skills_part = skills_prompt.map(Part::Skills);
+    let tools_part = (!tools.is_empty()).then_some(Part::Tools(tools));
+    // Independent round trips: run them together.
+    tokio::join!(
+        count_part(router, model, provider, base, system_part),
+        count_part(router, model, provider, base, skills_part),
+        count_part(router, model, provider, base, tools_part),
+    );
+}
+
+async fn count_part(
+    router: &RouterClient,
+    model: &str,
+    provider: Option<&str>,
+    base: u64,
+    part: Option<Part<'_>>,
+) {
+    if let Some(part) = part {
+        counted_delta(router, model, provider, base, part).await;
+    }
 }
 
 fn apply_exact_counts(
@@ -670,6 +775,111 @@ mod tests {
         assert!(!change.before.contains("<summary>"), "{}", change.before);
     }
 
+    fn step_snapshot(compacted: bool) -> ContextSnapshotV1 {
+        serde_json::from_value(json!({
+            "session_id": "s_1", "turn_id": "t_1", "step": 9, "model": "m",
+            "usable": 800_000, "effective_max_output_tokens": 64_000,
+            "total": 480_000, "free": 320_000,
+            "categories": {
+                "system_prompt": 12_000, "skills": 3_000, "tools": 4_000,
+                "messages": { "user": 20_000, "assistant": 140_000, "function_result": 300_000, "custom": 0 },
+                "overhead": 100, "hook_guidance": 900
+            },
+            "compacted": compacted,
+            "usage": { "input": 479_000, "output": 2_000 },
+            "session_cost_usd": 12.5,
+            "timestamp": 1_000
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_compaction_replaces_the_messages_and_swaps_the_summary() {
+        let tail = SnapshotMessagesV1 {
+            user: 1_000,
+            assistant: 2_000,
+            function_result: 500,
+            custom: 0,
+        };
+        let next = after_compaction(
+            &step_snapshot(true),
+            tail.clone(),
+            2_500,
+            3_000,
+            470_000,
+            2_000,
+        );
+        assert_eq!(next.categories.system_prompt, 12_000 - 2_500 + 3_000);
+        assert_eq!(next.categories.messages, tail);
+        assert_eq!(next.categories.hook_guidance, 0);
+        assert_eq!(next.total, 12_500 + 3_000 + 4_000 + 3_500 + 100);
+        assert_eq!(next.free, 800_000 - next.total);
+        assert!(next.compacted);
+        assert_eq!(next.summarized_head_tokens, Some(470_000));
+        assert_eq!(next.usage, None, "no generation billed this window");
+        assert_eq!(next.timestamp, 2_000);
+        // Identity, budget and running cost carry over.
+        assert_eq!(
+            (next.turn_id.as_str(), next.step, next.usable),
+            ("t_1", 9, 800_000)
+        );
+        assert_eq!(next.session_cost_usd, Some(12.5));
+    }
+
+    /// Phase 3: the autocompact threshold the meters mark survives a
+    /// compaction (the next generate step recomputes it).
+    #[test]
+    fn a_compaction_keeps_the_autocompact_threshold() {
+        let mut last = step_snapshot(true);
+        let autocompact = crate::autocompact::SnapshotAutocompactV1 {
+            setting_tokens: Some(160_000),
+            effective_tokens: Some(160_000),
+            cap_tokens: Some(180_000),
+            rule: Some(crate::autocompact::Rule::global()),
+        };
+        last.autocompact = Some(autocompact.clone());
+        let next = after_compaction(&last, SnapshotMessagesV1::default(), 2_500, 3_000, 1, 2_000);
+        assert_eq!(next.autocompact, Some(autocompact));
+        let wire = serde_json::to_value(&next).unwrap();
+        assert_eq!(wire["autocompact"]["cap_tokens"], 180_000);
+        // A snapshot from before phase 3 reads with none, and writes none.
+        assert_eq!(step_snapshot(false).autocompact, None);
+        assert!(
+            serde_json::to_value(step_snapshot(false))
+                .unwrap()
+                .get("autocompact")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_first_compaction_has_no_previous_summary_to_replace() {
+        let next = after_compaction(
+            &step_snapshot(false),
+            SnapshotMessagesV1::default(),
+            2_500,
+            3_000,
+            1,
+            2_000,
+        );
+        assert_eq!(next.categories.system_prompt, 15_000);
+    }
+
+    #[test]
+    fn the_newer_snapshot_wins() {
+        let old = step_snapshot(false);
+        let mut new = old.clone();
+        new.timestamp = 5_000;
+        assert_eq!(
+            newest(Some(old.clone()), Some(new.clone())),
+            Some(new.clone())
+        );
+        assert_eq!(newest(Some(new.clone()), Some(old.clone())), Some(new));
+        assert_eq!(newest(None, Some(old.clone())), Some(old.clone()));
+        assert_eq!(newest(Some(old.clone()), None), Some(old));
+        assert_eq!(newest(None, None), None);
+    }
+
     #[test]
     fn snapshot_without_skills_category_defaults_to_zero() {
         let value = serde_json::json!({
@@ -727,6 +937,7 @@ mod tests {
             prompt_surface_digest: None,
             prompt_sections_fallback: None,
             prefix_divergences: Vec::new(),
+            autocompact: None,
             timestamp: 1,
         };
 
@@ -807,6 +1018,7 @@ mod tests {
                 provider_note: None,
                 cache_read: Some(7_000),
             }],
+            autocompact: None,
             timestamp: 1_722_700_000_000,
         };
         let mut value = serde_json::to_value(&snapshot).unwrap();

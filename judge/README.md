@@ -10,11 +10,11 @@ by registering the same three functions under their own `judge-<provider>` id.
 ## Install
 
 ```bash
-iii trigger compose::add worker=judge
+iii call compose::add worker=judge
 ```
 
 Compose starts the hub with its `judge-typesafe` dependency, which in turn needs
-`configuration`. Use engine **`iii/v0.24.0-rc.2`**, the verified release used by
+`configuration`. Use engine **`iii/v0.26.0`**, the verified release used by
 this repository's CI. Wait for `judge::evaluate` to register before calling it.
 
 ## Quickstart
@@ -25,7 +25,7 @@ or supply `TYPESAFE_API_KEY` in that worker's environment (see the
 a support ticket needs urgent attention:
 
 ```bash
-iii trigger judge::evaluate --timeout-ms 65000 --json '{
+iii call judge::evaluate --timeout-ms 65000 --json '{
   "timeout_ms": 60000,
   "evaluations": [{
     "id": "ticket-42",
@@ -79,7 +79,8 @@ Six ship today: [`judge-typesafe`](../judge-typesafe/) (TypeSafe's hosted JEV),
 the calling session's provider: the console's composer (beside the model
 picker) stores it as the session's `judge_provider` metadata, the harness
 stamps it on every turn as the `iii.judge.provider` OTel baggage, and callers
-in that turn (function search, call reconciliation, `browser::run`) send it as
+in that turn (function search, call reconciliation, `browser::run`,
+`computer::run`) send it as
 `provider`; a request without one falls back to that baggage, then to the
 default. Each session routes on its own; no session changes another's judge
 or the default. A local provider keeps its model loaded while it is the
@@ -89,9 +90,12 @@ may not outlast, and the model is released after 10 idle minutes. Picking a
 provider in the composer starts that load. The composer's judge picker is
 laid out like the model picker: each provider shows the model its settings
 name, **Configure** edits a provider's settings (or the hub's) inside the
-picker, and **+** adds a judge worker from the registry. A new provider is a
+picker, and **+** adds a judge worker from the registry. A choice that would
+not be used (its worker is not running, or it has no usable key) shows a
+warning on the composer and beside it in the list. A new provider is a
 worker that registers `judge-<provider>::evaluate`, `::models::list` and
-`::cancel` with the [`judge-contract`](../crates/judge-contract/) types,
+`::cancel` (plus `::status` when it needs a key) with the
+[`judge-contract`](../crates/judge-contract/) types,
 marked `metadata.internal: true` so default discovery shows only the hub, and
 accepts request ids up to 512 bytes; the hub needs no change. See
 [Configuration](reference.md#configuration) and
@@ -103,7 +107,9 @@ Because the harness always runs the judge, the judge also delivers chat
 mentions to agents: a user's `@kanban(id="…")` (or any worker-defined
 mention) reaches the agent with a one-line summary of the item and a
 pre-verified call for its full details, and agents learn which mention names
-they may write in replies. See [Chat mentions](reference.md#chat-mentions);
+they may write in replies: `judge::mentions::pre-generate` observes the
+harness's `harness::hook::on-pre-generate` hook point with `on_error:
+fail_open`. See [Chat mentions](reference.md#chat-mentions);
 `JUDGE_MENTIONS=false` turns it off.
 
 The hub holds no credentials; its configuration entry (`judge`, or

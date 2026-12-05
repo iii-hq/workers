@@ -1,15 +1,19 @@
-import type { LexicalEditor } from 'lexical'
+import { $getNodeByKey, $getRoot, type LexicalEditor } from 'lexical'
 import {
-  ArrowUp,
+  BookOpen,
   ChevronDown,
   ChevronUp,
+  ClipboardCheck,
   Loader2,
-  MoreHorizontal,
+  Plus,
   Square,
 } from 'lucide-react'
+import { motion, useReducedMotion } from 'motion/react'
 import {
+  createContext,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -18,6 +22,8 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { PermissionModePicker } from '@/components/permissions/PermissionModePicker'
+import { Hint } from '@/components/ui/Hint'
+import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
   type DraftAttachmentChange,
@@ -26,21 +32,34 @@ import {
 import { attachmentsFromFiles } from '@/lib/attachments/from-files'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import {
+  markComposerUsed,
   onComposerAttach,
   onComposerFocusRequest,
   onComposerInsert,
+  registerComposer,
   requestComposerFocus,
 } from '@/lib/composer-insert'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
-import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
+import {
+  ALL_HARNESS_CAPABILITIES,
+  type HarnessCapabilities,
+} from '@/lib/harnesses'
+import {
+  bindingMatchesEvent,
+  formatBinding,
+  shortcutPlatform,
+} from '@/lib/keybindings/bindings'
 import type { MentionSearchContext } from '@/lib/mentions/types'
+import type { ProviderListEntry } from '@/lib/models-catalog'
+import { type SendKey, sendBinding, useSendKey } from '@/lib/send-key'
 import { cn } from '@/lib/utils'
 import type {
   Attachment,
   ModelId,
   ModelOption,
+  SpeedLevel,
   ThinkingLevel,
 } from '@/types/chat'
 import type {
@@ -48,16 +67,25 @@ import type {
   ComposerControlRegistration,
 } from '@/types/injectable-ui'
 import { AttachmentButton } from './AttachmentButton'
-import { AttachmentChip } from './AttachmentChip'
 import { GENERIC_COMPOSER_PLACEHOLDER } from './agent-defaults'
 import { BankPicker } from './BankPicker'
+import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
+import './conversation-design.css'
 import { composerCardClass, toolbarIconButtonClass } from './composer-chrome'
 import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
-import { LexicalShell, SEND_BINDING } from './LexicalShell'
+import { LexicalShell } from './LexicalShell'
+import {
+  $insertAttachmentNodes,
+  AttachmentNode,
+  attachmentIdOf,
+} from './lexical/AttachmentNode'
+import { ComposerAttachmentsContext } from './lexical/attachment-context'
 import { $fillComposerMarkdown } from './lexical/composer-markdown'
-import { ModelPicker } from './ModelPicker'
+import { effortOptionsFor, ModelPicker } from './ModelPicker'
+import { CYCLE_EFFORT_BINDING } from './PinnedModelMenu'
 import { nextHistoryTarget } from './queue-history'
+import { TOGGLE_FAST_BINDING, toggledSpeed } from './SpeedControl'
 import { useFileDrop } from './use-file-drop'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -66,10 +94,28 @@ import { useFileDrop } from './use-file-drop'
 
 const WIDE_TOOLBAR_QUERY = '(min-width: 640px)'
 
-/** The send key spelled for this keyboard: ↵ (Shift+↵ breaks the line). */
-function sendShortcutLabel(): string {
+const STARTER_PROMPTS = [
+  {
+    label: 'Explain this project',
+    prompt: "Explain this project's architecture and where I should start.",
+    icon: BookOpen,
+  },
+  {
+    label: 'Review my changes',
+    prompt: 'Review my current changes and identify issues I should fix.',
+    icon: ClipboardCheck,
+  },
+  {
+    label: 'Build a feature',
+    prompt: 'Help me plan and build a new feature: ',
+    icon: Plus,
+  },
+]
+
+/** The chosen send key spelled for this keyboard: ↵, ⌘↵, ⌥↵ or ⇧↵. */
+function sendShortcutLabel(sendKey: SendKey): string {
   const platform = shortcutPlatform()
-  return formatBinding(SEND_BINDING, platform).join(
+  return formatBinding(sendBinding(sendKey), platform).join(
     platform === 'mac' ? '' : '+',
   )
 }
@@ -112,20 +158,66 @@ function ComposerActionsSlot({
 /**
  * Injected composer controls (`host.chat.registerComposerControl`) rendered
  * for one session and split by where they sit: `project` ones go to the
- * working-directory strip, the rest (and a placement this console does not
- * know) beside the model picker.
+ * working-directory strip, `agent` ones beside the agent picker (in the
+ * Options list when the chat has none), the rest (and a placement this
+ * console does not know) beside the model picker.
  */
 export function composerControlNodes(
   controls: readonly ComposerControlRegistration[],
   props: ComposerControlProps,
-): { footer: ReactNode[]; project: ReactNode[] } {
-  const nodes = { footer: [] as ReactNode[], project: [] as ReactNode[] }
-  for (const { id, placement, render: Control } of controls) {
-    nodes[placement === 'project' ? 'project' : 'footer'].push(
-      <Control key={id} {...props} />,
-    )
+  hasAgentPicker = true,
+): { footer: ReactNode[]; project: ReactNode[]; agent: ReactNode[] } {
+  const nodes = {
+    footer: [] as ReactNode[],
+    project: [] as ReactNode[],
+    agent: [] as ReactNode[],
+  }
+  for (const { id, placement, label, render: Control } of controls) {
+    if (placement === 'project') {
+      nodes.project.push(<Control key={id} {...props} />)
+    } else if (placement === 'agent' && hasAgentPicker) {
+      nodes.agent.push(<Control key={id} {...props} />)
+    } else {
+      nodes.footer.push(
+        <ComposerPickerRow key={id} label={label}>
+          <Control {...props} />
+        </ComposerPickerRow>,
+      )
+    }
   }
   return nodes
+}
+
+/**
+ * Where the pickers after the model are rendered: on their own (the phone
+ * sheet) they are bare pills; in the Options popover's list each sits
+ * beside its name.
+ */
+export const ComposerPickerListContext = createContext(false)
+
+function ComposerPickerRow({
+  label,
+  children,
+}: {
+  label?: string
+  children: ReactNode
+}) {
+  const listed = useContext(ComposerPickerListContext)
+  if (!listed) return <>{children}</>
+  if (!label) {
+    // A control that renders null leaves its display:contents wrapper empty: no row.
+    return (
+      <span className="col-span-2 flex min-h-9 min-w-0 items-center has-[>[data-iii-ui]:empty]:hidden">
+        {children}
+      </span>
+    )
+  }
+  return (
+    <>
+      <span className="text-sm text-ink-faint">{label}</span>
+      <span className="flex min-h-9 min-w-0 items-center">{children}</span>
+    </>
+  )
 }
 
 export interface ComposerSubmitPayload {
@@ -136,23 +228,38 @@ export interface ComposerSubmitPayload {
 /** Round icon action button (send / queue / stop) at the composer's edge. */
 const actionButtonClass = cn(
   'composer-action inline-flex size-11 shrink-0 items-center justify-center rounded-full sm:size-10',
-  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus',
+  // Idle → armed eases the fill in; the press itself is the spring below.
+  'transition-[background-color,color,box-shadow] duration-200 ease-out',
+  'focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
   'disabled:pointer-events-none disabled:opacity-40',
 )
 
-/** Send/stop is armed: inverted ink fill (light chip in dark mode). */
-const actionReadyClass = 'bg-ink text-bg hover:bg-ink/90'
+/** Send/stop is armed: inverted ink fill (light chip in dark mode), lifted. */
+const actionReadyClass =
+  'bg-ink text-bg shadow-[0_1px_2px_rgb(0_0_0/0.16),0_2px_8px_-2px_rgb(0_0_0/0.24)] hover:bg-ink/90'
 
-/** Composer is empty: the action recedes into the surface. */
+/** Composer is empty: a quiet outlined chip that recedes into the surface. */
 const actionIdleClass =
-  'bg-surface text-ink-faint hover:bg-surface-hover hover:text-ink'
+  'bg-transparent text-ink-faint ring-1 ring-edge ring-inset hover:bg-surface-hover/60 hover:text-ink'
 
-/** The chevron at the project strip's edge that folds the card away (phone only). */
+/** The action's press: a quick spring, a touch of give on hover. */
+const actionPressVariants = {
+  rest: { scale: 1 },
+  hover: { scale: 1.06 },
+  pressed: { scale: 0.96 },
+}
+const actionPressSpring = {
+  type: 'spring',
+  stiffness: 520,
+  damping: 26,
+  mass: 0.6,
+} as const
+
+/** The project row chevron folds the editor away on phones. */
 const stripToggleClass = cn(
-  // Offset by the strip's 1px transparent border, so it sits where it did.
-  'absolute -top-px right-[3px] flex size-8 items-center justify-center rounded-full text-ink-faint sm:hidden',
+  'ml-auto flex size-10 shrink-0 items-center justify-center rounded-full text-ink-faint sm:hidden',
   'hover:bg-surface-hover hover:text-ink',
-  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus',
+  'focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
 )
 
 interface ComposerProps {
@@ -163,6 +270,11 @@ interface ComposerProps {
   modelPickerOpenRequest?: number
   /** Agent profile owns model + effort for this session. */
   modelLocked?: boolean
+  /**
+   * A side chat's lock (chat-projects §2.3.2): the model label with a lock
+   * instead of the picker, and what a tap on it says.
+   */
+  lockedModel?: { label: string; hint: string }
   /**
    * Per-conversation permission mode (manual / auto / full). Owned by
    * the backend `approval_settings` scope; ChatView passes the loaded
@@ -177,6 +289,10 @@ interface ComposerProps {
    */
   showPermissionMode?: boolean
   thinkingLevel: ThinkingLevel
+  /** This chat's inference speed; shown for models that advertise a tier. */
+  speed?: SpeedLevel
+  /** Absent hides the Speed switch. */
+  onSpeedChange?: (next: SpeedLevel) => void
   /** Show the per-session working-directory picker (real backend only). */
   showWorkingDir?: boolean
   workingDir?: string | null
@@ -219,6 +335,13 @@ interface ComposerProps {
   /** Prevent sending without locking the editor (e.g. transcript hydration). */
   submitBlocked?: boolean
   /**
+   * While true, a send that `submitBlocked` stops is held instead of ignored:
+   * it goes, with the editor's text at that moment, as soon as the composer
+   * can send. For a block that ends by itself, such as the transcript read of
+   * a chat that has just opened, where an Enter would otherwise do nothing.
+   */
+  holdSubmit?: boolean
+  /**
    * Claims a send someone already decided for this chat's draft (see
    * `sendDraftWhenReady`), answering the text it was decided for. Asked the
    * first time the composer can send; the draft goes only if it still holds
@@ -234,11 +357,37 @@ interface ComposerProps {
    */
   idlePlaceholder?: string
   /**
+   * The editor's accessible name when it is not the chat's own composer (a
+   * side chat's: "Ask aside…"); default `message composer`.
+   */
+  inputLabel?: string
+  /**
    * Put the caret in the editor on mount. The caller decides, because only it
    * knows whether focus is welcome: on a touch device it raises the on-screen
    * keyboard over the conversation, which is worse than aiming once.
    */
   autoFocus?: boolean
+  /**
+   * Take inserts, attachments and focus requests from other surfaces (on by
+   * default). A side chat's composer turns it off: those belong to the main
+   * chat.
+   */
+  externalInput?: boolean
+  /** This composer's address on the insert bus (`lib/composer-insert`):
+ with several chats open, an insert or a focus request reaches one
+ composer only. Generated when absent. */
+  composerId?: string
+  /** The chat session this composer sends into: an insert addressed to that
+      session (`host.chat.compose({ sessionId })`) reaches this composer. */
+  sessionId?: string
+  /** Shown at the top of the card, above attachments: a side chat's quote. */
+  header?: ReactNode
+  /**
+   * On a phone, one row: settings (+, attachments included), the field and
+   * send. For the side chat, where every line counts; the agent and model
+   * pickers live in the settings sheet. Wider layouts are unchanged.
+   */
+  compact?: boolean
   /** Initial editor content (applied once on mount). */
   initialContent?: (editor: LexicalEditor) => void
   /**
@@ -278,6 +427,28 @@ interface ComposerProps {
    * `host.chat.registerComposerAction` slot), already built by the host.
    */
   composerActions?: ReactNode
+  agentPicker?: ReactNode
+  /**
+   * The Harness chip (chat harnesses M2), first in the bar: who runs this
+   * conversation. Absent on an engine without the harness catalogue.
+   */
+  harnessPicker?: ReactNode
+  /**
+   * The controls the conversation's harness takes (D10): without `model`
+   * there is no model picker, without `effort` no effort slider, without
+   * `attachments` no attach button. Absent = every control.
+   */
+  harnessControls?: HarnessCapabilities
+  /**
+   * The model picker's groups when the list is not the chat context's (a
+   * conversation on another harness, D15): that harness's providers, with
+   * no provider setup (which configures iii's model layer).
+   */
+  modelProviders?: ProviderListEntry[]
+  /** The line under a new chat's composer: who runs it. */
+  harnessNote?: ReactNode
+  /** Starter prompts fill this composer without sending. */
+  showSuggestions?: boolean
   /**
    * Injected per-session settings rendered beside the model picker (the
    * `host.chat.registerComposerControl` slot), already built by the host.
@@ -308,18 +479,35 @@ interface ComposerProps {
   onOpenFileMention?: (ref: FileMentionRef) => void
   /**
    * Queued messages the composer can browse+edit with ↑/↓, oldest→newest.
-   * Non-destructive: browsing just loads a message; the change is committed on
-   * submit (see `onEditQueued`). When set alongside `onEditQueued`, ↑/↓ cycle.
+   * Browsing into one reserves it (`onReserveQueued`): the host takes it
+   * out of the queue so it cannot go to the agent mid-edit. When set
+   * alongside `onEditQueued`, ↑/↓ cycle.
    */
   queuedForEdit?: Array<{ id: string; text: string; attachments: Attachment[] }>
   /**
-   * Submit while browsing a queued message: save the edit in place (preserving
-   * its queue position) with the new text + attachments, or remove it when the
-   * payload is `null` (submitting an emptied composer). Given its id.
+   * Submit while browsing a queued message: send the edit with the new text
+   * + attachments, or remove the message when the payload is `null`
+   * (submitting an emptied composer). Given its id.
    */
   onEditQueued?: (
     id: string,
     payload: { text: string; attachments: Attachment[] } | null,
+  ) => void
+  /**
+   * Browsing reached this queued message: take it out of the queue. Resolves
+   * `false` when it had already gone to the agent — the composer then drops
+   * its copy rather than send the message twice.
+   */
+  onReserveQueued?: (id: string) => Promise<boolean>
+  /** Browsing left this queued message unchanged: put it back in the queue. */
+  onReleaseQueued?: (id: string) => void
+  /**
+   * The composer is unmounting while it holds a browsed queued message (with
+   * whatever the person typed): the host keeps it so the only copy is not lost.
+   */
+  onAbandonQueued?: (
+    id: string,
+    payload: { text: string; attachments: Attachment[] },
   ) => void
   /** Which queued message is being browsed (`null` = live draft), for highlight. */
   onBrowseChange?: (id: string | null) => void
@@ -331,10 +519,13 @@ export function Composer({
   catalogLoading,
   modelPickerOpenRequest,
   modelLocked,
+  lockedModel,
   permissionMode,
   permissionModeLoading,
   showPermissionMode = true,
   thinkingLevel,
+  speed,
+  onSpeedChange,
   showWorkingDir,
   workingDir,
   showMemoryBank,
@@ -355,10 +546,17 @@ export function Composer({
   queueWhileStreaming,
   blocked,
   submitBlocked,
+  holdSubmit,
   claimDraftSend,
   blockedPlaceholder = 'chat unavailable…',
   idlePlaceholder = GENERIC_COMPOSER_PLACEHOLDER,
+  inputLabel,
   autoFocus,
+  externalInput = true,
+  composerId: composerIdProp,
+  sessionId,
+  header,
+  compact = false,
   initialContent,
   initialText,
   onTextChange,
@@ -366,6 +564,12 @@ export function Composer({
   onAttachmentsChange,
   syncedAttachments,
   composerActions,
+  agentPicker,
+  harnessPicker,
+  harnessControls = ALL_HARNESS_CAPABILITIES,
+  modelProviders,
+  harnessNote,
+  showSuggestions = false,
   composerControls,
   projectControls,
   functionEntries,
@@ -374,6 +578,9 @@ export function Composer({
   onOpenFileMention,
   queuedForEdit,
   onEditQueued,
+  onReserveQueued,
+  onReleaseQueued,
+  onAbandonQueued,
   onBrowseChange,
 }: ComposerProps) {
   const [attachments, setAttachmentsState] = useState<Attachment[]>(
@@ -400,13 +607,15 @@ export function Composer({
     setCollapsed(next)
   }, [])
   const mobileLayout = useMediaQuery(MOBILE_LAYOUT_QUERY)
+  const sendKey = useSendKey()
   const hasProjectStrip = Boolean(showWorkingDir && onWorkingDirChange)
   const cardHidden = collapsed && mobileLayout && hasProjectStrip
   const cardId = useId()
+  const lexicalEditorRef = useRef<LexicalEditor | null>(null)
   const textRef = useRef(initialContent ? '' : (initialText ?? ''))
   /* Boolean mirror of "the editor holds text": the action button swaps on
-     the empty↔non-empty transition, and state updates for an unchanged
-     boolean bail out — so plain typing still never re-renders the tree. */
+ the empty↔non-empty transition, and state updates for an unchanged
+ boolean bail out — so plain typing still never re-renders the tree. */
   const [hasText, setHasText] = useState(
     () => textRef.current.trim().length > 0,
   )
@@ -415,24 +624,38 @@ export function Composer({
   // Runs inside Lexical's initial-state update, so $-functions apply directly.
   // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only initializer, matching LexicalShell's one-shot initialConfig semantics.
   const resolvedInitialContent = useMemo(() => {
-    if (initialContent) return initialContent
-    const text = initialText
-    if (!text) return undefined
-    // The draft was saved as composer markdown, so its lists and code
-    // blocks come back as the blocks they were.
-    return () => $fillComposerMarkdown(text)
+    const chips = initialAttachments ?? []
+    const seedText = initialContent
+      ? initialContent
+      : initialText
+        ? // The draft was saved as composer markdown, so its lists and code
+          // blocks come back as the blocks they were.
+          () => $fillComposerMarkdown(initialText)
+        : undefined
+    if (chips.length === 0) return seedText
+    // Restored chips lead the draft: where they sat in the text is not
+    // kept, and the head is where the eye looks for them.
+    return (editor: LexicalEditor) => {
+      seedText?.(editor)
+      $insertAttachmentNodes(chips, 'start')
+    }
   }, [])
 
   // ↑/↓ browse the queued messages for editing. `browseId` is the message the
-  // editor currently holds (null = a live draft). Navigation is non-destructive
-  // — the message is removed from the queue only when the edit is submitted.
-  // The ref mirror gates `onTextChange` synchronously: `setBrowse` runs before
-  // the loaded text echoes back through the editor's change event, so browsed
-  // queue text is never reported as the live draft.
+  // editor currently holds (null = a live draft). Browsing into a message
+  // reserves it with the host (it leaves the queue while it is edited);
+  // browsing away unchanged releases it. The ref mirror gates `onTextChange`
+  // synchronously: `setBrowse` runs before the loaded text echoes back
+  // through the editor's change event, so browsed queue text is never
+  // reported as the live draft.
   const [browseId, setBrowseId] = useState<string | null>(null)
   const browseIdRef = useRef<string | null>(null)
+  // Bumped on every browse change, so a reservation answer is matched to the
+  // browse that asked for it, not just to a row id a later ↑ may share.
+  const browseTokenRef = useRef(0)
   const setBrowse = useCallback(
     (id: string | null) => {
+      browseTokenRef.current += 1
       browseIdRef.current = id
       setBrowseId(id)
       onBrowseChange?.(id)
@@ -440,12 +663,40 @@ export function Composer({
     [onBrowseChange],
   )
 
-  // Drop the browse cursor if the message it pointed at left the queue.
+  // The browsed message already went to the agent: the copy here would only
+  // be sent a second time, so the editor goes back to a blank draft.
+  const dropBrowsed = useCallback(() => {
+    textRef.current = ''
+    setHasText(false)
+    setAttachments([])
+    setBrowse(null)
+    setClearToken((t) => t + 1)
+  }, [setAttachments, setBrowse])
+
+  // The message being browsed left the queue without this composer sending
+  // it: it drained into the chat. The host keeps a browsed message's row
+  // until its edit settles, so leaving means delivered.
   useEffect(() => {
     if (browseId !== null && !queuedForEdit?.some((m) => m.id === browseId)) {
-      setBrowse(null)
+      dropBrowsed()
     }
-  }, [queuedForEdit, browseId, setBrowse])
+  }, [queuedForEdit, browseId, dropBrowsed])
+
+  // Unmounting mid-edit (another chat, a remount): a reserved message lives
+  // only in this editor, so it goes to the host rather than vanish.
+  const onAbandonQueuedRef = useRef(onAbandonQueued)
+  onAbandonQueuedRef.current = onAbandonQueued
+  useEffect(
+    () => () => {
+      const id = browseIdRef.current
+      if (id === null) return
+      onAbandonQueuedRef.current?.(id, {
+        text: textRef.current.trim(),
+        attachments: attachmentsRef.current,
+      })
+    },
+    [],
+  )
 
   // Apply the pure ↑/↓ decision (see queue-history): load the chosen message
   // (returning its text for LexicalShell to insert) or return null to let the
@@ -457,15 +708,46 @@ export function Composer({
         browseId,
         textRef.current,
         direction,
+        attachmentsRef.current,
       )
       if (result.kind === 'noop') return null
-      setBrowse(result.target.id)
+      const target = result.target.id
+      // Only a pristine message navigates (see queue-history: text and
+      // chips), so leaving one means it is unchanged: it goes back to the
+      // queue.
+      if (browseId !== null && browseId !== target) onReleaseQueued?.(browseId)
+      setBrowse(target)
+      const browseToken = browseTokenRef.current
       setAttachments(result.target.attachments)
       textRef.current = result.target.text
       setHasText(result.target.text.trim().length > 0)
+      // The shell loads the text when this returns; the chips go in after
+      // it, at the head of the loaded message.
+      const chips = result.target.attachments
+      if (chips.length > 0) {
+        queueMicrotask(() => {
+          lexicalEditorRef.current?.update(() => {
+            $insertAttachmentNodes(chips, 'start')
+          })
+        })
+      }
+      if (target !== null && onReserveQueued) {
+        void onReserveQueued(target).then((reserved) => {
+          if (reserved || browseTokenRef.current !== browseToken) return
+          dropBrowsed()
+        })
+      }
       return result.target.text
     },
-    [queuedForEdit, browseId, setBrowse, setAttachments],
+    [
+      queuedForEdit,
+      browseId,
+      setBrowse,
+      setAttachments,
+      onReserveQueued,
+      onReleaseQueued,
+      dropBrowsed,
+    ],
   )
 
   // Every gesture-driven change goes through here so the host hears about it
@@ -486,11 +768,20 @@ export function Composer({
   const optionsDisabled = isStreaming || blocked
 
   const handleSubmit = useCallback(() => {
-    if (submitDisabled) return
+    if (submitDisabled) {
+      // A chat that has just opened is still reading its transcript: the
+      // send is held and goes the moment it can (the pending-send effect
+      // below), its text left in the editor until then.
+      if (holdSubmit && browseId === null && textRef.current.trim()) {
+        pendingSubmitRef.current = true
+      }
+      return
+    }
     const text = textRef.current.trim()
     const empty = !text && attachments.length === 0
-    // Editing a queued message: save it in place (or remove it when emptied)
-    // instead of sending a new message. A blank live composer is a no-op.
+    // Editing a queued message: send the edit (or remove the message when
+    // emptied) through the host, not as a fresh send. A blank live composer
+    // is a no-op.
     if (browseId !== null) {
       onEditQueued?.(browseId, empty ? null : { text, attachments })
       setBrowse(null)
@@ -510,6 +801,7 @@ export function Composer({
     setClearToken((t) => t + 1)
   }, [
     submitDisabled,
+    holdSubmit,
     attachments,
     onSubmit,
     browseId,
@@ -535,21 +827,87 @@ export function Composer({
       updateAttachments([...attachmentsRef.current, ...next], {
         reason: 'attach',
       })
+      // The chips go into the draft where the caret is (the toolbar's
+      // pointerdown is cancelled, so it is still there), or at its end.
+      lexicalEditorRef.current?.update(() => {
+        $insertAttachmentNodes(next, 'caret')
+      })
       // Chips land in the card; a fold would hide what was just added.
       if (collapsedRef.current) setFolded(false)
     },
     [setFolded, updateAttachments],
   )
 
-  const handleRemoveAttachment = useCallback(
-    (id: string) => {
-      updateAttachments(
-        attachmentsRef.current.filter((a) => a.id !== id),
-        { reason: 'remove' },
-      )
-    },
-    [updateAttachments],
-  )
+  // The chips in the editor and the list here are one thing seen twice.
+  // A chip the editor loses (Backspace on it, its X, a cut) leaves the list;
+  // one it gets back (undo, paste) returns from the graveyard with its
+  // bytes; a chip pasted in from somewhere else, which the list never knew,
+  // is a stray and goes. Clearing on send destroys nodes for chips already
+  // reported as sent, which the list no longer holds, so nothing fires.
+  const graveyardRef = useRef(new Map<string, Attachment>())
+  const updateAttachmentsRef = useRef(updateAttachments)
+  updateAttachmentsRef.current = updateAttachments
+  useEffect(() => {
+    const editor = lexicalEditorRef.current
+    if (!editor) return
+    return editor.registerMutationListener(
+      AttachmentNode,
+      (mutations, { prevEditorState }) => {
+        const removed: string[] = []
+        const created: Array<{ key: string; id: string }> = []
+        const state = editor.getEditorState()
+        for (const [key, kind] of mutations) {
+          if (kind === 'destroyed') {
+            const id = attachmentIdOf(prevEditorState, key)
+            if (id) removed.push(id)
+          } else if (kind === 'created') {
+            const id = attachmentIdOf(state, key)
+            if (id) created.push({ key, id })
+          }
+        }
+        const createdIds = new Set(created.map((entry) => entry.id))
+        let next = attachmentsRef.current
+        let dropped = false
+        for (const id of removed) {
+          if (createdIds.has(id)) continue
+          const chip = next.find((a) => a.id === id)
+          if (!chip) continue
+          graveyardRef.current.set(id, chip)
+          next = next.filter((a) => a.id !== id)
+          dropped = true
+        }
+        if (dropped) updateAttachmentsRef.current(next, { reason: 'remove' })
+        const restored: Attachment[] = []
+        const strays: string[] = []
+        for (const { key, id } of created) {
+          if (
+            next.some((a) => a.id === id) ||
+            restored.some((a) => a.id === id)
+          ) {
+            continue
+          }
+          const chip = graveyardRef.current.get(id)
+          if (chip) {
+            graveyardRef.current.delete(id)
+            restored.push(chip)
+          } else {
+            strays.push(key)
+          }
+        }
+        if (restored.length > 0) {
+          updateAttachmentsRef.current([...next, ...restored], {
+            reason: 'attach',
+          })
+        }
+        if (strays.length > 0) {
+          editor.update(() => {
+            for (const key of strays) $getNodeByKey(key)?.remove()
+          })
+        }
+      },
+      { skipInitialization: true },
+    )
+  }, [])
 
   // Ids and bytes learned about chips after they were attached (see the
   // prop). Merging by id keeps the composer's list authoritative: a chip the
@@ -570,9 +928,19 @@ export function Composer({
     },
     [handleAttach],
   )
+  const generatedComposerId = useId()
+  const composerId = composerIdProp ?? generatedComposerId
+  // One of the chats outside text can be handed to while it is mounted.
   useEffect(
-    () => onComposerAttach((files) => void attachFiles(files)),
-    [attachFiles],
+    () => (externalInput ? registerComposer(composerId, sessionId) : undefined),
+    [composerId, externalInput, sessionId],
+  )
+  useEffect(
+    () =>
+      externalInput
+        ? onComposerAttach((files) => void attachFiles(files), composerId)
+        : undefined,
+    [attachFiles, externalInput, composerId],
   )
 
   // A folded card can neither take the caret nor show what lands in it, so
@@ -585,27 +953,63 @@ export function Composer({
   // `onChange` below. Held in a ref because the insert and the change are two
   // separate turns of the event loop.
   const pendingSubmitRef = useRef(false)
+  // A send that arrived while a draft was being written: it goes on its own
+  // (the draft stays as it was), the moment the composer can send.
+  const heldSendsRef = useRef<string[]>([])
+  const [heldToken, setHeldToken] = useState(0)
   useEffect(() => {
+    if (!externalInput) return
     const unfold = () => {
       if (!collapsedRef.current) return
       refocusAfterUnfoldRef.current = true
       setFolded(false)
     }
-    const offFocus = onComposerFocusRequest(unfold)
+    const offFocus = onComposerFocusRequest(unfold, composerId)
     const offInsert = onComposerInsert((insert) => {
-      if (insert.submit) pendingSubmitRef.current = true
+      if (insert.submit) {
+        const drafting =
+          textRef.current.trim().length > 0 || attachmentsRef.current.length > 0
+        if (drafting) {
+          heldSendsRef.current.push(insert.text)
+          setHeldToken((t) => t + 1)
+          return
+        }
+        pendingSubmitRef.current = true
+      }
       unfold()
-    })
+    }, composerId)
     return () => {
       offFocus()
       offInsert()
     }
-  }, [setFolded])
+  }, [setFolded, externalInput, composerId])
   useEffect(() => {
     if (collapsed || !refocusAfterUnfoldRef.current) return
     refocusAfterUnfoldRef.current = false
-    requestComposerFocus()
-  }, [collapsed])
+    requestComposerFocus(composerId)
+  }, [collapsed, composerId])
+  // Sends held off a draft go, in order, as soon as the composer can send;
+  // the editor is never touched.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: heldToken marks a new held send
+  useEffect(() => {
+    if (submitDisabled || !model || heldSendsRef.current.length === 0) return
+    const texts = heldSendsRef.current.splice(0)
+    for (const text of texts) onSubmit({ text, attachments: [] })
+  }, [submitDisabled, model, onSubmit, heldToken])
+  // A send that arrived while the composer could not send (a chat pane just
+  // opened again, its session still loading; an Enter held by `holdSubmit`)
+  // goes the moment it can.
+  useEffect(() => {
+    if (
+      submitDisabled ||
+      !model ||
+      !pendingSubmitRef.current ||
+      !textRef.current.trim()
+    )
+      return
+    pendingSubmitRef.current = false
+    handleSubmit()
+  }, [submitDisabled, model, handleSubmit])
 
   // The drop zone is the whole chat pane, claimed in the capture phase — see
   // `use-file-drop`. A drop onto the transcript, where people actually let go
@@ -619,272 +1023,508 @@ export function Composer({
     onFiles: (files) => void attachFiles(files),
   })
 
+  const attachmentsContext = useMemo(
+    () => ({ byId: new Map(attachments.map((a) => [a.id, a])) }),
+    [attachments],
+  )
+
+  // ⌘⇧/ steps the effort to the next level the model offers, wrapping; the
+  // menu's footer names the chord and does the same on click.
+  const selectedOption = modelOptions.find((option) => option.id === model)
+  const takesEffort = harnessControls.model && harnessControls.effort
+  const cycleEffort = useCallback(() => {
+    if (!takesEffort || optionsDisabled || modelLocked || lockedModel) return
+    const levels = effortOptionsFor(selectedOption).filter(
+      (option) => !option.disabled,
+    )
+    if (levels.length < 2) return
+    const at = levels.findIndex((option) => option.effort === thinkingLevel)
+    const next = levels[(at + 1) % levels.length]
+    if (next) onThinkingLevelChange(next.effort)
+  }, [
+    takesEffort,
+    optionsDisabled,
+    modelLocked,
+    lockedModel,
+    selectedOption,
+    thinkingLevel,
+    onThinkingLevelChange,
+  ])
+
+  // Listened for on the shell, so the chord works from the editor and from
+  // any picker inside the card alike.
+  const cycleEffortRef = useRef(cycleEffort)
+  cycleEffortRef.current = cycleEffort
+  // ⌘⇧E flips Fast on a model that offers it (the Fast row names the chord).
+  // True when it did: only then does the chord claim the key.
+  const toggleFast = (): boolean => {
+    if (optionsDisabled || modelLocked || lockedModel || !onSpeedChange)
+      return false
+    const next = toggledSpeed(selectedOption, speed)
+    if (!next) return false
+    onSpeedChange(next)
+    return true
+  }
+  const toggleFastRef = useRef(toggleFast)
+  toggleFastRef.current = toggleFast
+  // Both chords reach the whole chat pane, not just the editor: pressed with
+  // the transcript focused (a click in the message area focuses the pane) they
+  // still apply. In a split each pane answers only for itself; a composer
+  // outside a workspace pane (an aside) keeps to its own card. The model menu
+  // renders outside the pane and answers ⌘⇧E itself (ModelPicker).
+  useEffect(() => {
+    const node = shell.current
+    if (!node) return
+    const scope = node.closest<HTMLElement>('[data-workspace-pane-id]') ?? node
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.target instanceof Node) || !scope.contains(event.target))
+        return
+      if (bindingMatchesEvent(TOGGLE_FAST_BINDING, event)) {
+        if (toggleFastRef.current()) event.preventDefault()
+        return
+      }
+      if (!bindingMatchesEvent(CYCLE_EFFORT_BINDING, event)) return
+      event.preventDefault()
+      cycleEffortRef.current()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  const reduceMotion = useReducedMotion()
   const renderActionButton = () =>
     isStreaming &&
     !(queueWhileStreaming && (hasText || attachments.length > 0)) ? (
-      <button
-        type="button"
-        onClick={onStop}
-        disabled={stopping}
-        aria-label={stopping ? 'stopping' : 'stop generating'}
-        className={cn(actionButtonClass, actionReadyClass)}
-      >
-        {stopping ? (
-          <Loader2 aria-hidden className="size-4 shrink-0 animate-spin" />
-        ) : (
-          <Square aria-hidden className="size-4 shrink-0 fill-current" />
-        )}
-      </button>
+      <Hint label={stopping ? 'Stopping' : 'Stop generating'} side="top">
+        <motion.button
+          initial="rest"
+          animate="rest"
+          whileHover={reduceMotion ? undefined : 'hover'}
+          whileTap={reduceMotion ? undefined : 'pressed'}
+          variants={actionPressVariants}
+          transition={actionPressSpring}
+          type="button"
+          onClick={onStop}
+          disabled={stopping}
+          aria-label={stopping ? 'stopping' : 'stop generating'}
+          className={cn(actionButtonClass, actionReadyClass)}
+        >
+          {stopping ? (
+            <Loader2 aria-hidden className="size-4 shrink-0 animate-spin" />
+          ) : (
+            <Square aria-hidden className="size-4 shrink-0 fill-current" />
+          )}
+        </motion.button>
+      </Hint>
     ) : (
-      <button
-        type="button"
-        onClick={handleSubmit}
-        disabled={submitDisabled}
-        aria-label={isStreaming ? 'queue message' : 'send message'}
-        title={`${isStreaming ? 'queue message' : 'send message'} (${sendShortcutLabel()})`}
-        className={cn(
-          actionButtonClass,
-          hasText || attachments.length > 0
-            ? actionReadyClass
-            : actionIdleClass,
-        )}
+      <Hint
+        label={`${isStreaming ? 'Queue message' : 'Send message'} · ${sendShortcutLabel(sendKey)}`}
+        side="top"
       >
-        <ArrowUp aria-hidden className="size-[22px] shrink-0" />
-      </button>
+        <motion.button
+          initial="rest"
+          animate="rest"
+          whileHover={reduceMotion ? undefined : 'hover'}
+          whileTap={reduceMotion ? undefined : 'pressed'}
+          variants={actionPressVariants}
+          transition={actionPressSpring}
+          type="button"
+          onClick={handleSubmit}
+          disabled={submitDisabled}
+          aria-label={isStreaming ? 'queue message' : 'send message'}
+          className={cn(
+            actionButtonClass,
+            hasText || attachments.length > 0
+              ? actionReadyClass
+              : actionIdleClass,
+          )}
+        >
+          <SendGlyph />
+        </motion.button>
+      </Hint>
     )
+
+  const editor = (
+    <ComposerAttachmentsContext.Provider value={attachmentsContext}>
+      <LexicalShell
+        lexicalEditorRef={lexicalEditorRef}
+        ariaLabel={inputLabel}
+        onChange={(text) => {
+          textRef.current = text
+          setHasText(text.trim().length > 0)
+          if (browseIdRef.current === null) onTextChange?.(text)
+          // The editor has the inserted text now, so a send that came in
+          // with it can go. Out of band: `handleSubmit` clears the editor,
+          // which must not run inside its own change.
+          if (
+            pendingSubmitRef.current &&
+            text.trim().length > 0 &&
+            !submitDisabled &&
+            model
+          ) {
+            pendingSubmitRef.current = false
+            queueMicrotask(handleSubmit)
+          }
+        }}
+        onSubmit={handleSubmit}
+        clearToken={clearToken}
+        placeholder={
+          blocked
+            ? blockedPlaceholder
+            : isStreaming
+              ? queueWhileStreaming
+                ? 'Queue a message…'
+                : 'Generating a response…'
+              : idlePlaceholder
+        }
+        disabled={inputDisabled}
+        autoFocus={autoFocus}
+        slashCompact={harnessControls.compact}
+        externalInput={externalInput}
+        composerId={composerId}
+        initialContent={resolvedInitialContent}
+        functionEntries={functionEntries}
+        searchFiles={searchFiles}
+        mentionContext={mentionContext}
+        onOpenFileMention={onOpenFileMention}
+        menuFrameRef={card}
+        onHistoryNav={onEditQueued ? handleHistoryNav : undefined}
+      />
+    </ComposerAttachmentsContext.Provider>
+  )
+  const compactRow = compact && mobileLayout
+  const attachInputRef = useRef<HTMLInputElement>(null)
 
   return (
     <div
       ref={shell}
+      // The chat the person typed in last is where outside text goes when
+      // several are open.
+      onFocusCapture={() => markComposerUsed(composerId)}
       data-composer-streaming={isStreaming ? 'true' : undefined}
-      className={cn(
-        // onboarding-composer: tour anchor (workers/onboarding). Do not remove.
-        'onboarding-composer composer-shell relative',
-        hasProjectStrip ? 'pt-8' : 'pt-0',
-      )}
+      data-composer-compact={compactRow ? 'true' : undefined}
+      // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
+      className="learn-iii-composer composer-shell relative"
+      data-composer-welcome={showSuggestions || undefined}
     >
-      {showWorkingDir && onWorkingDirChange ? (
-        /* The project strip: a bar inset 8px from the card's edges and
-           tucked behind its top edge. It is taller than what shows (its
-           bottom padding hides under the card), so the folder and the
-           project controls after it sit centred in what shows; folded, the
-           card is gone and the strip rounds off on its own. Fill and ink are
-           both nudged a few percent toward each other so the strip reads as
-           a step behind the card in either theme, and its type and ink carry
-           into the controls. The folder is a pill as wide as its name that
-           only nudges the fill further on hover or while its picker is open
-           — no outline. */
-        <div
-          className={cn(
-            'composer-project-tab absolute inset-x-2 top-0 z-0 flex items-center gap-1 border border-transparent pr-12 pl-[7px] text-xs font-medium text-[color-mix(in_oklab,var(--color-ink)_80%,var(--color-panel-raised))]',
-            cardHidden
-              ? 'h-8 rounded-xl shadow-lift'
-              : 'h-11 rounded-t-xl pb-3',
-            // While options are locked the fill fades with the folder, as
-            // the one-button strip did; controls that stay usable (the fold
-            // toggle, a project control) keep their full ink.
-            optionsDisabled
-              ? 'bg-[color-mix(in_oklab,var(--color-panel-raised)_96%,var(--color-ink))]/50'
-              : 'bg-[color-mix(in_oklab,var(--color-panel-raised)_96%,var(--color-ink))]',
-          )}
-        >
-          <DirectoryPicker
-            value={workingDir ?? null}
-            onChange={onWorkingDirChange}
-            locked={workingDirLocked}
-            disabled={optionsDisabled}
-            externalError={workingDirError}
-            defaultDir={defaultWorkingDir}
-            worktrees={worktreePicker}
-            popoverAlign="start"
-            // A finger gets a bigger target around the pill, reaching down
-            // under the strip rather than up over what sits above it.
-            className="[&>button]:relative [&>button]:h-7 [&>button]:rounded-full [&>button]:px-2 [&>button]:text-xs [&>button]:text-inherit [&>button:hover]:bg-[color-mix(in_oklab,var(--color-panel-raised)_90%,var(--color-ink))] [&>button[aria-expanded=true]]:bg-[color-mix(in_oklab,var(--color-panel-raised)_90%,var(--color-ink))] pointer-coarse:[&>button]:after:absolute pointer-coarse:[&>button]:after:-inset-x-1 pointer-coarse:[&>button]:after:-top-0.5 pointer-coarse:[&>button]:after:-bottom-2.5 pointer-coarse:[&>button]:after:content-['']"
-          />
-          {projectControls}
-          <button
-            type="button"
-            onClick={() => setFolded(!collapsedRef.current)}
-            aria-label={collapsed ? 'expand composer' : 'collapse composer'}
-            aria-expanded={!collapsed}
-            aria-controls={cardId}
-            className={stripToggleClass}
-          >
-            <span
-              className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-              aria-hidden="true"
-            />
-            {collapsed ? (
-              <ChevronUp className="size-4 shrink-0" aria-hidden />
-            ) : (
-              <ChevronDown className="size-4 shrink-0" aria-hidden />
-            )}
-          </button>
-        </div>
-      ) : null}
-
       <div
-        id={cardId}
         ref={card}
-        hidden={cardHidden}
         className={cn(
-          'composer-card relative z-10 transition-shadow',
+          'composer-card relative',
           composerCardClass,
-          dragging && 'ring-2 ring-rule-focus',
+          dragging && 'ring-3 ring-ring/50',
         )}
       >
-        {dragging ? (
-          <div className="flex items-center justify-center border-b border-rule-2 px-3 py-2 font-mono text-[12px] text-ink-faint">
-            drop to attach
+        {showWorkingDir && onWorkingDirChange ? (
+          <div className="composer-project-context flex min-w-0 flex-nowrap items-center gap-1 px-3 pt-3 pb-1 font-inter text-xs text-ink-faint">
+            <DirectoryPicker
+              value={workingDir ?? null}
+              onChange={onWorkingDirChange}
+              locked={workingDirLocked}
+              disabled={optionsDisabled}
+              externalError={workingDirError}
+              defaultDir={defaultWorkingDir}
+              worktrees={worktreePicker}
+              triggerAppearance="chip"
+              popoverAlign="start"
+              className="min-w-0 max-w-[55%] shrink-0 [&>button]:min-h-8 [&>button]:rounded-xl [&>button]:border [&>button]:border-border [&>button]:bg-background [&>button]:px-2.5 [&>button]:text-xs [&>button]:text-ink-faint [&>button:hover]:bg-muted dark:[&>button]:bg-transparent"
+            />
+            {projectControls}
+            <Hint
+              label={collapsed ? 'Expand composer' : 'Collapse composer'}
+              side="top"
+            >
+              <button
+                type="button"
+                onClick={() => setFolded(!collapsedRef.current)}
+                aria-label={collapsed ? 'expand composer' : 'collapse composer'}
+                aria-expanded={!collapsed}
+                aria-controls={cardId}
+                className={stripToggleClass}
+              >
+                <span
+                  className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
+                  aria-hidden="true"
+                />
+                {collapsed ? (
+                  <ChevronUp className="size-4 shrink-0" aria-hidden />
+                ) : (
+                  <ChevronDown className="size-4 shrink-0" aria-hidden />
+                )}
+              </button>
+            </Hint>
           </div>
         ) : null}
 
-        {attachments.length > 0 ? (
-          <div className="flex flex-wrap gap-2 border-b border-rule-2 p-3">
-            {attachments.map((a) => (
-              <AttachmentChip
-                key={a.id}
-                attachment={a}
-                onRemove={handleRemoveAttachment}
-              />
-            ))}
-          </div>
-        ) : null}
+        <div id={cardId} hidden={cardHidden}>
+          {dragging ? (
+            <div className="flex items-center justify-center border-b border-border px-3 py-2 font-mono text-xs text-ink-faint">
+              drop to attach
+            </div>
+          ) : null}
 
-        <div className="composer-editor-slot px-1 pt-1">
-          <LexicalShell
-            onChange={(text) => {
-              textRef.current = text
-              setHasText(text.trim().length > 0)
-              if (browseIdRef.current === null) onTextChange?.(text)
-              // The editor has the inserted text now, so a send that came in
-              // with it can go. Out of band: `handleSubmit` clears the editor,
-              // which must not run inside its own change.
-              if (pendingSubmitRef.current && text.trim().length > 0) {
-                pendingSubmitRef.current = false
-                queueMicrotask(handleSubmit)
-              }
-            }}
-            onSubmit={handleSubmit}
-            clearToken={clearToken}
-            placeholder={
-              blocked
-                ? blockedPlaceholder
-                : isStreaming
-                  ? queueWhileStreaming
-                    ? 'queue a message…'
-                    : 'streaming response…'
-                  : idlePlaceholder
-            }
-            disabled={inputDisabled}
-            autoFocus={autoFocus}
-            initialContent={resolvedInitialContent}
-            functionEntries={functionEntries}
-            searchFiles={searchFiles}
-            mentionContext={mentionContext}
-            onOpenFileMention={onOpenFileMention}
-            menuFrameRef={card}
-            onHistoryNav={onEditQueued ? handleHistoryNav : undefined}
-          />
-        </div>
+          {header}
 
-        {/* Tapping a toolbar button must not take the caret: on a phone the
-            blur folds the card to one line and drops the keyboard, so the
-            tap would land on a surface that just moved. The pickers open on
-            click, which a cancelled pointerdown leaves alone. */}
-        <div
-          className="composer-mobile-toolbar flex min-w-0 items-center gap-1 px-2 pb-2 sm:hidden"
-          onPointerDown={(event) => event.preventDefault()}
-        >
-          <AttachmentButton
-            onAttach={handleAttach}
-            disabled={inputDisabled}
-            className={toolbarIconButtonClass}
-          />
-          <ComposerActionsSlot layout="narrow">
-            {composerActions}
-          </ComposerActionsSlot>
-          <button
-            type="button"
-            onClick={() => setMobileSettingsOpen(true)}
-            aria-label="chat settings"
-            className="relative flex size-12 shrink-0 items-center justify-center rounded-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus"
-          >
-            <span
-              className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-              aria-hidden="true"
+          {/* The attachments are chips in the draft itself (see
+              `lexical/AttachmentNode`): there is no strip above it. */}
+
+          {compactRow ? (
+            <div className="flex items-end gap-1 p-1">
+              <button
+                type="button"
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={() => setMobileSettingsOpen(true)}
+                aria-label="attach files, model and settings"
+                className="relative flex size-11 shrink-0 items-center justify-center rounded-full text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              >
+                <Plus className="size-5 shrink-0" aria-hidden />
+              </button>
+              <div className="composer-editor-slot min-w-0 flex-1">
+                {editor}
+              </div>
+              <div onPointerDown={(event) => event.preventDefault()}>
+                {renderActionButton()}
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="composer-editor-slot px-1 pt-1">{editor}</div>
+
+              {/* Tapping a toolbar button must not take the caret: on a phone the
+ blur folds the card to one line and drops the keyboard, so the
+ tap would land on a surface that just moved. The pickers open on
+ click, which a cancelled pointerdown leaves alone. */}
+              {/* One row at every phone width, never wrapping. Leading: what
+ the message goes out with — the + menu (attach, model,
+ permissions, memory, folder), the agent and the model, which
+ truncates first. Trailing: mic and send together, where the
+ thumb lands. */}
+              <div
+                className="composer-mobile-toolbar flex min-w-0 flex-nowrap items-center gap-1 px-2 pb-2 sm:hidden"
+                onPointerDown={(event) => event.preventDefault()}
+              >
+                <button
+                  type="button"
+                  onClick={() => setMobileSettingsOpen(true)}
+                  aria-label="attach files, model and settings"
+                  className="relative flex size-11 shrink-0 items-center justify-center rounded-full text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                >
+                  <Plus className="size-5 shrink-0" aria-hidden />
+                </button>
+                {harnessPicker}
+                <ComposerActionsSlot layout="narrow">
+                  {agentPicker}
+                </ComposerActionsSlot>
+                {!harnessControls.model ? null : lockedModel ? (
+                  // The narrowest panes shed it like the picker (the
+                  // `composer-mobile-model` rule).
+                  <span className="composer-mobile-model flex min-w-0 shrink">
+                    <LockedModelLabel
+                      label={lockedModel.label}
+                      hint={lockedModel.hint}
+                      className="min-w-0"
+                    />
+                  </span>
+                ) : (
+                  <ModelPicker
+                    value={model}
+                    options={modelOptions}
+                    openRequest={modelPickerOpenRequest}
+                    thinkingLevel={thinkingLevel}
+                    onChange={onModelChange}
+                    onThinkingLevelChange={onThinkingLevelChange}
+                    speed={speed}
+                    onSpeedChange={onSpeedChange}
+                    disabled={optionsDisabled || modelLocked}
+                    loading={catalogLoading}
+                    showRefresh={false}
+                    showReasoningEffort={harnessControls.effort}
+                    providers={modelProviders}
+                    showProviderConfiguration={modelProviders === undefined}
+                    triggerAppearance="subtle"
+                    className="composer-mobile-model min-w-0 shrink"
+                  />
+                )}
+                <span aria-hidden className="min-w-2 flex-1" />
+                {composerActions ? (
+                  <div className="flex shrink-0 items-center">
+                    <ComposerActionsSlot layout="narrow">
+                      {composerActions}
+                    </ComposerActionsSlot>
+                  </div>
+                ) : null}
+                {renderActionButton()}
+              </div>
+            </>
+          )}
+          {mobileLayout ? (
+            <input
+              ref={attachInputRef}
+              type="file"
+              multiple
+              hidden
+              onChange={async (event) => {
+                const files = Array.from(event.target.files ?? [])
+                event.target.value = ''
+                if (files.length > 0) {
+                  handleAttach(await attachmentsFromFiles(files))
+                }
+              }}
             />
-            <MoreHorizontal className="size-5 shrink-0" aria-hidden />
-          </button>
-          {composerControls}
-          <ModelPicker
-            value={model}
-            options={modelOptions}
-            openRequest={modelPickerOpenRequest}
-            thinkingLevel={thinkingLevel}
-            onChange={onModelChange}
-            onThinkingLevelChange={onThinkingLevelChange}
-            disabled={optionsDisabled || modelLocked}
-            loading={catalogLoading}
-            showRefresh={false}
-            triggerAppearance="subtle"
-            className="ml-auto min-w-0"
-          />
-          {renderActionButton()}
-        </div>
+          ) : null}
 
-        {/* Desktop toolbar: attach (and the optional memory / permission
-            pickers) on the left; the quiet model label and the send button
-            on the right, where the eye lands after typing. */}
-        <div className="hidden min-w-0 items-center gap-1 px-2 pb-2 sm:flex">
-          <div className="flex min-w-0 flex-1 items-center gap-1">
-            <AttachmentButton
-              onAttach={handleAttach}
-              disabled={inputDisabled}
-              className={toolbarIconButtonClass}
-            />
-            <ComposerActionsSlot layout="wide">
-              {composerActions}
-            </ComposerActionsSlot>
-            {showMemoryBank && onMemoryBankChange ? (
-              <BankPicker
-                value={memoryBank ?? null}
-                onChange={onMemoryBankChange}
-                disabled={optionsDisabled}
-              />
-            ) : null}
-            {showPermissionMode ? (
-              <PermissionModePicker
-                value={permissionMode}
-                onChange={onPermissionModeChange}
-                disabled={optionsDisabled || !!permissionModeLoading}
-              />
-            ) : null}
-          </div>
+          {/* Desktop toolbar: what the message goes out as on the left —
+ the model (with its provider), a worker's controls, then the
+ agent, memory and permission pickers; what you do with it on the right — injected
+ actions, attach, and send, where the eye lands after typing. */}
+          {/* One row at every pane width: the model, then one Options pill
+ for everything else the message goes out with (a worker's control
+ such as the judge, the agent, the memory bank, the permission
+ mode), each on its own named row in the popover. */}
+          <div className="composer-desktop-toolbar hidden min-w-0 items-center gap-1 px-2 pb-2 sm:flex">
+            <div className="flex min-w-0 flex-1 items-center gap-1">
+              {harnessPicker}
+              {!harnessControls.model ? null : lockedModel ? (
+                <LockedModelLabel
+                  label={lockedModel.label}
+                  hint={lockedModel.hint}
+                  className="max-w-[24rem]"
+                />
+              ) : (
+                <ModelPicker
+                  value={model}
+                  options={modelOptions}
+                  openRequest={modelPickerOpenRequest}
+                  thinkingLevel={thinkingLevel}
+                  onChange={onModelChange}
+                  onThinkingLevelChange={onThinkingLevelChange}
+                  speed={speed}
+                  onSpeedChange={onSpeedChange}
+                  disabled={optionsDisabled || modelLocked}
+                  loading={catalogLoading}
+                  showRefresh={false}
+                  showReasoningEffort={harnessControls.effort}
+                  providers={modelProviders}
+                  showProviderConfiguration={modelProviders === undefined}
+                  triggerAppearance="subtle"
+                  className="min-w-0 max-w-[24rem]"
+                />
+              )}
+              {/* What the message goes out with, in the order it is
+ decided: a worker's controls (the judge), the agent, memory and
+ permissions. Each folds to its icon as the row narrows, least
+ important first (see `.composer-fold`); none hides behind a menu. */}
+              {composerControls ? (
+                <span
+                  className="composer-fold flex min-w-0 shrink-0 items-center gap-1"
+                  data-fold="controls"
+                >
+                  {composerControls}
+                </span>
+              ) : null}
+              {agentPicker ? (
+                <span
+                  className="composer-fold flex shrink-0 items-center"
+                  data-fold="agent"
+                >
+                  <ComposerActionsSlot layout="wide">
+                    {agentPicker}
+                  </ComposerActionsSlot>
+                </span>
+              ) : null}
+              {showMemoryBank && onMemoryBankChange ? (
+                <span
+                  className="composer-fold flex shrink-0 items-center"
+                  data-fold="memory"
+                >
+                  <BankPicker
+                    value={memoryBank ?? null}
+                    onChange={onMemoryBankChange}
+                    disabled={optionsDisabled}
+                  />
+                </span>
+              ) : null}
+              {showPermissionMode ? (
+                <span
+                  className="composer-fold flex shrink-0 items-center"
+                  data-fold="permissions"
+                >
+                  <PermissionModePicker
+                    value={permissionMode}
+                    onChange={onPermissionModeChange}
+                    disabled={optionsDisabled || !!permissionModeLoading}
+                  />
+                </span>
+              ) : null}
+            </div>
 
-          <div className="flex min-w-0 shrink-0 items-center gap-1.5">
-            {composerControls}
-            <ModelPicker
-              value={model}
-              options={modelOptions}
-              openRequest={modelPickerOpenRequest}
-              thinkingLevel={thinkingLevel}
-              onChange={onModelChange}
-              onThinkingLevelChange={onThinkingLevelChange}
-              disabled={optionsDisabled || modelLocked}
-              loading={catalogLoading}
-              showRefresh={false}
-              triggerAppearance="subtle"
-              className="min-w-0 max-w-[16rem]"
-            />
-            {/* ONE action button. Mid-stream the slot shows Stop, but the moment
-                the composer holds queueable content (text or attachments) it
-                flips to send — the editor advertises "queue a message…", and the
-                click must queue it, not kill the turn. */}
-            {renderActionButton()}
+            <div className="flex shrink-0 items-center gap-1">
+              <ComposerActionsSlot layout="wide">
+                {composerActions}
+              </ComposerActionsSlot>
+              {harnessControls.attachments ? (
+                <AttachmentButton
+                  onAttach={handleAttach}
+                  disabled={inputDisabled}
+                  className={toolbarIconButtonClass}
+                />
+              ) : null}
+              {/* ONE action button. Mid-stream the slot shows Stop, but the moment
+ the composer holds queueable content (text or attachments) it
+ flips to send — the editor advertises "queue a message…", and the
+ click must queue it, not kill the turn. */}
+              {renderActionButton()}
+            </div>
           </div>
         </div>
       </div>
+      {showSuggestions && harnessNote && !cardHidden ? (
+        <p
+          data-harness-note
+          className="mt-3 px-4 text-center text-xs leading-5 text-pretty text-ink-faint"
+        >
+          {harnessNote}
+        </p>
+      ) : null}
+      {/* The prompts stay mounted while a draft exists — faded and inert —
+ because the welcome stack is centred: unmounting them on the first
+ keystroke would shrink the stack and drop the composer mid-type. */}
+      {showSuggestions && !inputDisabled && !isStreaming && !cardHidden ? (
+        <section
+          className="composer-suggestions mt-4 flex flex-wrap justify-center gap-2"
+          aria-label="Suggested prompts"
+          data-dormant={hasText || attachments.length > 0 || undefined}
+          inert={hasText || attachments.length > 0}
+        >
+          {STARTER_PROMPTS.map(({ label, prompt, icon: Icon }) => (
+            <button
+              key={label}
+              type="button"
+              className="group/starter inline-flex h-9 items-center gap-2 rounded-full border border-border bg-transparent pr-4 pl-3.5 font-inter text-sm text-ink-faint transition-[background-color,border-color,color,scale] duration-150 ease-out hover:border-input hover:bg-muted hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring motion-safe:active:scale-96"
+              onClick={() => {
+                if (textRef.current.trim()) return
+                const target = lexicalEditorRef.current
+                // Commit the content before focus adds a history-merge tag,
+                // which the editor's draft-change listener deliberately skips.
+                target?.update(
+                  () => {
+                    $fillComposerMarkdown(prompt)
+                    $getRoot().getLastChild()?.selectEnd()
+                  },
+                  { discrete: true },
+                )
+                target?.focus()
+              }}
+            >
+              <Icon
+                aria-hidden
+                className="size-4 text-ink-ghost transition-colors duration-150 group-hover/starter:text-ink"
+              />
+              {label}
+            </button>
+          ))}
+        </section>
+      ) : null}
 
       <ChatSettingsSheet
         open={mobileSettingsOpen}
@@ -896,6 +1536,8 @@ export function Composer({
         permissionModeLoading={permissionModeLoading}
         showPermissionMode={showPermissionMode}
         thinkingLevel={thinkingLevel}
+        speed={speed}
+        onSpeedChange={onSpeedChange}
         showWorkingDir={showWorkingDir}
         workingDir={workingDir}
         showMemoryBank={showMemoryBank}
@@ -905,12 +1547,25 @@ export function Composer({
         defaultWorkingDir={defaultWorkingDir}
         worktreePicker={worktreePicker}
         disabled={optionsDisabled}
-        modelDisabled={modelLocked}
+        modelDisabled={
+          modelLocked || lockedModel !== undefined || !harnessControls.model
+        }
         onModelChange={onModelChange}
         onMemoryBankChange={onMemoryBankChange}
         onWorkingDirChange={onWorkingDirChange}
         onThinkingLevelChange={onThinkingLevelChange}
         onPermissionModeChange={onPermissionModeChange}
+        attachDisabled={inputDisabled}
+        controls={composerControls}
+        onAttachFiles={
+          mobileLayout && harnessControls.attachments
+            ? () => {
+                // Inside the tap, so the browser lets the picker open.
+                attachInputRef.current?.click()
+                setMobileSettingsOpen(false)
+              }
+            : undefined
+        }
       />
     </div>
   )

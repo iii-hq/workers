@@ -17,7 +17,8 @@ pub fn new_run_id() -> String {
     format!("r_{}", short_uuid())
 }
 
-/// node_uid: node_id for a normal node, "{node_id}#{i}" for a fanned item.
+/// node_uid: node_id for a normal node, "{node_id}#{i}" for a fanned item. Inside a
+/// loop `node_id` is the pass's group uid (`iter_uid`), so copy 3 of pass 2 is `find#it2#3`.
 pub fn node_uid(node_id: &str, item: Option<u32>) -> String {
     match item {
         None => node_id.to_string(),
@@ -25,9 +26,50 @@ pub fn node_uid(node_id: &str, item: Option<u32>) -> String {
     }
 }
 
+/// Uid of loop pass `k` of a node: `"{node_id}#it{k}"`, or `node_id` itself for
+/// the first pass (`k == 0`).
+pub fn iter_uid(node_id: &str, k: u32) -> String {
+    match k {
+        0 => node_id.to_string(),
+        k => format!("{node_id}#it{k}"),
+    }
+}
+
+/// Split a uid `<id>[#it<k>][#<i>]` into its node id, loop pass and fanout copy:
+/// `"v#it2"` → `("v", 2, None)`, `"read#3"` → `("read", 0, Some(3))`,
+/// `"find#it2#3"` → `("find", 2, Some(3))`. A uid that does not parse is
+/// `(uid, 0, None)`. Sorting by the tuple orders passes and copies by number.
+pub fn split_uid(uid: &str) -> (&str, u32, Option<u32>) {
+    let num = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| s.parse().ok())
+            .flatten()
+    };
+    let pass = |s: &str| s.strip_prefix("it").and_then(num);
+    let mut parts = uid.split('#');
+    let id = parts.next().unwrap_or(uid);
+    let rest: Vec<&str> = parts.collect();
+    let parsed = match rest[..] {
+        [] => Some((0, None)),
+        [p] => pass(p)
+            .map(|k| (k, None))
+            .or_else(|| num(p).map(|i| (0, Some(i)))),
+        [p, c] => pass(p).zip(num(c)).map(|(k, i)| (k, Some(i))),
+        _ => None,
+    };
+    parsed.map_or((uid, 0, None), |(k, i)| (id, k, i))
+}
+
 /// Deterministic child session id (opaque idempotency handle; never parsed back).
 pub fn child_session_id(run_id: &str, node_uid: &str) -> String {
     format!("wf_{}_{}", run_id, node_uid)
+}
+
+/// Session id of one node attempt (`wf_<run>_<uid>@r<attempt>`), also its
+/// `harness::send` idempotency key.
+pub fn attempt_session_id(run_id: &str, node_uid: &str, attempt: u32) -> String {
+    child_session_id(run_id, &format!("{node_uid}@r{attempt}"))
 }
 
 /// Key within scope "workflow_node_result" for a node's stored result blob.
@@ -55,6 +97,38 @@ mod tests {
     }
 
     #[test]
+    fn iter_uid_node_uid_and_split_uid_round_trip() {
+        assert_eq!(iter_uid("v", 0), "v");
+        assert_eq!(iter_uid("v", 3), "v#it3");
+        for k in 0..=9 {
+            assert_eq!(
+                split_uid(&iter_uid("kan-12-verify", k)),
+                ("kan-12-verify", k, None)
+            );
+            for i in [0, 3, 10] {
+                let copy = node_uid(&iter_uid("read", k), Some(i));
+                assert_eq!(split_uid(&copy), ("read", k, Some(i)), "{copy}");
+            }
+        }
+        assert_eq!(node_uid(&iter_uid("find", 2), Some(3)), "find#it2#3");
+        assert_eq!(split_uid("edit"), ("edit", 0, None));
+        // `#it0` is the first pass, as input.
+        assert_eq!(split_uid("find#it0#1"), ("find", 0, Some(1)));
+        // Not uids: a bare `#it`, a non-number, the copy before the pass, a third part.
+        for bad in [
+            "v#it",
+            "v#itx",
+            "read#x",
+            "read#",
+            "read#3#it2",
+            "f#it1#2#3",
+            "f#it1#x",
+        ] {
+            assert_eq!(split_uid(bad), (bad, 0, None), "{bad}");
+        }
+    }
+
+    #[test]
     fn test_child_session_id() {
         assert_eq!(child_session_id("r_1", "read#0"), "wf_r_1_read#0");
     }
@@ -68,7 +142,7 @@ mod tests {
 
     #[test]
     fn test_child_session_id_distinct_per_attempt_but_stable_within_attempt() {
-        // fire_node uses child_session_id(run, "{node_uid}@r{attempt}") as BOTH the
+        // The tick uses attempt_session_id(run, node_uid, attempt) as BOTH the
         // session_id AND the harness idempotency_key. That is the crash-resume
         // fail-safe: re-firing the SAME attempt (a tick replay after a crash) reuses
         // the SAME key so harness::send dedups and does not double-spawn, while a

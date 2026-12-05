@@ -1,10 +1,10 @@
 //! `storage::putObject` — write an object to a configured bucket.
 
-use super::{err_to_str, AppState, INLINE_BODY_CAP};
+use super::{AppState, INLINE_BODY_CAP, err_to_str, validate_key};
 use crate::backend::PutReq as BackendPutReq;
-use crate::error::{backend_error_to_storage, StorageError};
-use base64::engine::general_purpose::STANDARD as B64;
+use crate::error::{StorageError, backend_error_to_storage};
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -34,11 +34,7 @@ pub struct PutResp {
 }
 
 pub async fn handle(state: &AppState, req: PutReq) -> Result<PutResp, String> {
-    if req.key.is_empty() {
-        return Err(err_to_str(StorageError::ConfigError {
-            message: "key must not be empty".into(),
-        }));
-    }
+    validate_key(&req.key).map_err(err_to_str)?;
     let backend = state.backend(&req.bucket).await.map_err(err_to_str)?;
     // Reject before allocating: a base64 string of length L decodes to at
     // most (L*3)/4 bytes. If even the upper bound exceeds the cap, refuse
@@ -91,8 +87,8 @@ pub async fn handle(state: &AppState, req: PutReq) -> Result<PutResp, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::mock::{MockBackend, MockCall};
     use crate::backend::Backend;
+    use crate::backend::mock::{MockBackend, MockCall};
     use serde_json::json;
     use std::sync::Arc;
 

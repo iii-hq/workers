@@ -7,10 +7,10 @@ use serde_json::Value;
 /// Map an Anthropic HTTP status + error body to the shared taxonomy.
 /// `None` status = the request never got a response (connect/read failure).
 pub fn classify(status: Option<u16>, message: &str) -> ErrorKind {
-    if let Ok(v) = serde_json::from_str::<Value>(message) {
-        if let Some(kind) = classify_anthropic_value(&v, status) {
-            return kind;
-        }
+    if let Ok(v) = serde_json::from_str::<Value>(message)
+        && let Some(kind) = classify_anthropic_value(&v, status)
+    {
+        return kind;
     }
     match status {
         Some(401) | Some(403) => ErrorKind::AuthExpired,
@@ -65,6 +65,33 @@ fn is_context_overflow_message(message: &str) -> bool {
         || m.contains("exceeds context")
         || m.contains("context window")
         || m.contains("context length")
+}
+
+/// The `claude` CLI renews its own token when it runs; this provider never does.
+pub const SIGN_IN_EXPIRED: &str =
+    "Your Claude Code sign-in has expired. Run `claude` once to renew it, then try again.";
+
+/// Anthropic turned the OAuth token down (revoked, replaced, or corrupted).
+pub const SIGN_IN_REJECTED: &str =
+    "Claude Code rejected the current sign-in. Run `claude` and /login, then try again.";
+
+/// Anthropic accepted the token but refused this request (403): signing in
+/// again does not change that.
+pub const REQUEST_REFUSED: &str =
+    "Anthropic refused this request for the current Claude Code sign-in.";
+
+/// Anthropic answered 429 with the account's usage limit reached
+/// (`limits::is_usage_limit`): waiting a moment does not help.
+pub const USAGE_LIMIT_REACHED: &str = "This Claude Code account has reached its usage limit.";
+
+/// A sign-in that cannot be used, as `provider/auth_expired`: the setup wizard
+/// reads that code as "sign in again" instead of waiting for models.
+pub fn auth_expired(message: impl Into<String>) -> Error {
+    Error::Remote {
+        code: "provider/auth_expired".to_string(),
+        message: message.into(),
+        stacktrace: None,
+    }
 }
 
 /// Invalid handler input surfaced on the bus in the `{ code, message }`

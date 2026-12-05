@@ -17,6 +17,52 @@ pub mod s3;
 
 #[async_trait]
 pub trait Backend: Send + Sync {
+    /// Verify bucket existence/access without creating it or listing object metadata.
+    async fn head_bucket(&self) -> Result<(), BackendError> {
+        Err(BackendError::PresignUnsupported(
+            "bucket HEAD unsupported".into(),
+        ))
+    }
+    async fn multipart_create(
+        &self,
+        _req: &crate::handlers::multipart::CreateReq,
+    ) -> Result<crate::handlers::multipart::CreateResp, BackendError> {
+        Err(BackendError::PresignUnsupported(
+            "multipart unsupported".into(),
+        ))
+    }
+    async fn multipart_presign(
+        &self,
+        _req: &crate::handlers::multipart::PresignReq,
+    ) -> Result<crate::handlers::multipart::PresignResp, BackendError> {
+        Err(BackendError::PresignUnsupported(
+            "multipart unsupported".into(),
+        ))
+    }
+    async fn multipart_list(
+        &self,
+        _req: &crate::handlers::multipart::Identity,
+    ) -> Result<crate::handlers::multipart::ListResp, BackendError> {
+        Err(BackendError::PresignUnsupported(
+            "multipart unsupported".into(),
+        ))
+    }
+    async fn multipart_complete(
+        &self,
+        _req: &crate::handlers::multipart::CompleteReq,
+    ) -> Result<crate::handlers::multipart::CompleteResp, BackendError> {
+        Err(BackendError::PresignUnsupported(
+            "multipart unsupported".into(),
+        ))
+    }
+    async fn multipart_abort(
+        &self,
+        _req: &crate::handlers::multipart::Identity,
+    ) -> Result<(), BackendError> {
+        Err(BackendError::PresignUnsupported(
+            "multipart unsupported".into(),
+        ))
+    }
     async fn put(&self, req: PutReq) -> Result<PutResp, BackendError>;
     async fn get(&self, req: GetReq) -> Result<GetResp, BackendError>;
     async fn head(&self, req: HeadReq) -> Result<HeadResp, BackendError>;
@@ -30,8 +76,147 @@ pub trait Backend: Send + Sync {
         ))
     }
 
+    /// Copy `req.source_key` of `source` (another configured bucket, or this
+    /// one) into `req.key` of this bucket without the bytes passing through
+    /// the worker. `Ok(None)` when this pair of buckets cannot copy that way
+    /// (another provider, account or endpoint); `storage::copyObject` then
+    /// copies through the worker.
+    async fn copy_from(
+        &self,
+        _source: &dyn Backend,
+        _req: &CopyReq,
+    ) -> Result<Option<CopyResp>, BackendError> {
+        Ok(None)
+    }
+
+    /// The concrete backend behind a `dyn Backend`, so `copy_from` can tell
+    /// whether the source is one it can copy from.
+    fn as_any(&self) -> &dyn std::any::Any;
+
     /// Provider tag used in error envelopes.
     fn provider(&self) -> &'static str;
+
+    /// Whether a presigned GET from this backend is fetchable by a client
+    /// (`storage::listBuckets` `direct_downloads`).
+    fn direct_downloads(&self) -> bool {
+        true
+    }
+
+    /// Reach the bucket the way `storage::testBucket` does: list at most one
+    /// object at the root. Failures say which stage failed.
+    async fn probe(&self) -> Result<(), ProbeFailure> {
+        match self
+            .list(ListReq {
+                prefix: String::new(),
+                delimiter: Some("/".into()),
+                cursor: None,
+                limit: 1,
+            })
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(BackendError::NotFound) => Err(ProbeFailure::missing("the bucket does not exist")),
+            Err(BackendError::AuthFailed(message)) => {
+                Err(ProbeFailure::new(crate::material::Stage::Auth, message))
+            }
+            Err(other) => Err(ProbeFailure::new(
+                crate::material::Stage::List,
+                other.to_string(),
+            )),
+        }
+    }
+
+    /// Create the provider-side bucket when it does not exist: `Ok(true)`
+    /// when this call created it, `Ok(false)` when it was already there.
+    async fn ensure_bucket(&self) -> Result<bool, BackendError> {
+        Err(BackendError::Provider {
+            inner_code: Some("CREATE_BUCKET_UNSUPPORTED".into()),
+            message: format!(
+                "creating the bucket is not supported for {} buckets",
+                self.provider()
+            ),
+        })
+    }
+}
+
+/// An error and its causes, `: `-joined (SDK errors' Display alone hides
+/// why), skipping a cause whose text the chain already holds.
+pub fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut out = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if !out.contains(&text) {
+            out.push_str(": ");
+            out.push_str(&text);
+        }
+        source = cause.source();
+    }
+    out
+}
+
+/// Why a probe failed, as data for `storage::testBucket`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeFailure {
+    pub stage: crate::material::Stage,
+    pub message: String,
+    /// The provider said the bucket does not exist.
+    pub bucket_missing: bool,
+}
+
+impl ProbeFailure {
+    pub fn new(stage: crate::material::Stage, message: impl Into<String>) -> Self {
+        Self {
+            stage,
+            message: message.into(),
+            bucket_missing: false,
+        }
+    }
+
+    pub fn missing(message: impl Into<String>) -> Self {
+        Self {
+            stage: crate::material::Stage::Bucket,
+            message: message.into(),
+            bucket_missing: true,
+        }
+    }
+}
+
+/// A byte range of an object: `length` bytes from `offset`, or to the end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ByteRange {
+    pub offset: u64,
+    pub length: Option<u64>,
+}
+
+impl ByteRange {
+    /// The `[start, end)` span this range covers in an object of `size`
+    /// bytes, clamped to the end. An offset past the end is
+    /// `InvalidRange`; an offset equal to the size is an empty span.
+    pub fn span(&self, size: u64) -> Result<(u64, u64), BackendError> {
+        if self.offset > size {
+            return Err(BackendError::InvalidRange {
+                offset: self.offset,
+                size,
+            });
+        }
+        let end = match self.length {
+            Some(length) => self.offset.saturating_add(length).min(size),
+            None => size,
+        };
+        Ok((self.offset, end))
+    }
+
+    /// `ObjectTooLarge` when the span is longer than `cap`.
+    pub fn check_cap(start: u64, end: u64, cap: Option<u64>) -> Result<(), BackendError> {
+        match cap {
+            Some(cap) if end - start > cap => Err(BackendError::ObjectTooLarge {
+                actual_size: end - start,
+                cap,
+            }),
+            _ => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -57,27 +242,65 @@ pub struct GetReq {
     /// If set, the backend MUST return `BackendError::ObjectTooLarge` (with the
     /// real size) instead of buffering an object whose advertised content_length
     /// exceeds this cap. Prevents memory amplification when callers only accept
-    /// inline-sized objects.
+    /// inline-sized objects. With `range`, the cap applies to the bytes
+    /// returned, not to the object.
     pub max_inline_bytes: Option<u64>,
+    /// Read only these bytes. `None` reads the whole object.
+    pub range: Option<ByteRange>,
 }
 
 #[derive(Debug, Clone)]
 pub struct GetResp {
+    /// The bytes read: the whole object, or the requested range.
     pub body: Vec<u8>,
     pub content_type: String,
     pub etag: String,
     pub last_modified: DateTime<Utc>,
+    /// The object's total size.
     pub size: u64,
+    /// Where `body` starts in the object (0 for a whole read).
+    pub offset: u64,
+}
+
+/// A copy into this bucket (`Backend::copy_from`). A `None` field keeps the
+/// source object's value; setting any of them replaces the destination's
+/// content type, cache control and metadata together (S3's `REPLACE`), the
+/// unset content type and metadata taken from the source.
+#[derive(Debug, Clone, Default)]
+pub struct CopyReq {
+    pub source_key: String,
+    pub key: String,
+    pub content_type: Option<String>,
+    pub cache_control: Option<String>,
+    pub metadata: Option<HashMap<String, String>>,
+}
+
+impl CopyReq {
+    /// Whether the destination keeps the source's headers as they are.
+    pub fn keeps_headers(&self) -> bool {
+        self.content_type.is_none() && self.cache_control.is_none() && self.metadata.is_none()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CopyResp {
+    pub etag: String,
+    pub size: u64,
+    pub version_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct HeadReq {
     pub key: String,
     pub version_id: Option<String>,
+    pub checksum_mode: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct HeadResp {
+    pub metadata: Option<HashMap<String, String>>,
+    pub checksum_sha256: Option<String>,
+    pub checksum_type: Option<String>,
     pub content_type: String,
     pub etag: String,
     pub last_modified: DateTime<Utc>,
@@ -177,6 +400,10 @@ pub enum BackendError {
     #[error("object too large: {actual_size} > {cap}")]
     ObjectTooLarge { actual_size: u64, cap: u64 },
 
+    /// A ranged read whose offset is past the end of the object.
+    #[error("offset {offset} past the end of a {size}-byte object")]
+    InvalidRange { offset: u64, size: u64 },
+
     /// Wraps any other provider-side error. `inner_code` is the SDK's stable
     /// code (e.g. AWS error code, GCS HTTP status, CF API error number).
     #[error("provider error: {message}")]
@@ -241,24 +468,27 @@ pub mod mock {
         }
 
         async fn get(&self, req: GetReq) -> Result<GetResp, BackendError> {
-            // Mirror real backends: reject oversized objects BEFORE returning
+            // Mirror real backends: reject oversized reads BEFORE returning
             // the body so handler tests exercise the same cap path as production.
             let cap = req.max_inline_bytes;
+            let range = req.range;
             self.calls.lock().unwrap().push(MockCall::Get(req));
-            let resp = self
+            let mut resp = self
                 .responses
                 .lock()
                 .unwrap()
                 .get
                 .clone()
                 .unwrap_or_else(|| Err(BackendError::NotFound))?;
-            if let Some(c) = cap {
-                if resp.size > c {
-                    return Err(BackendError::ObjectTooLarge {
-                        actual_size: resp.size,
-                        cap: c,
-                    });
-                }
+            let (start, end) = match range {
+                Some(range) => range.span(resp.size)?,
+                None => (0, resp.size),
+            };
+            ByteRange::check_cap(start, end, cap)?;
+            if range.is_some() {
+                let body_end = (end as usize).min(resp.body.len());
+                resp.body = resp.body[(start as usize).min(body_end)..body_end].to_vec();
+                resp.offset = start;
             }
             Ok(resp)
         }
@@ -337,6 +567,10 @@ pub mod mock {
                 })
         }
 
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
         fn provider(&self) -> &'static str {
             "mock"
         }
@@ -353,6 +587,10 @@ pub mod mock {
                 BackendError::ObjectTooLarge { actual_size, cap } => BackendError::ObjectTooLarge {
                     actual_size: *actual_size,
                     cap: *cap,
+                },
+                BackendError::InvalidRange { offset, size } => BackendError::InvalidRange {
+                    offset: *offset,
+                    size: *size,
                 },
                 BackendError::Provider {
                     inner_code,
@@ -418,6 +656,9 @@ mod backend_tests {
     async fn mock_head_records_call_and_returns_canned_response() {
         let m = MockBackend::default();
         let canned = HeadResp {
+            metadata: None,
+            checksum_sha256: None,
+            checksum_type: None,
             content_type: "image/png".to_string(),
             etag: "\"abc123\"".to_string(),
             last_modified: Utc::now(),
@@ -428,6 +669,7 @@ mod backend_tests {
             .head(HeadReq {
                 key: "img.png".into(),
                 version_id: None,
+                checksum_mode: false,
             })
             .await
             .unwrap();

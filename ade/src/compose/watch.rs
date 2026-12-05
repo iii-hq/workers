@@ -1,18 +1,24 @@
-use std::collections::HashMap;
+//! The compose project watch behind `ade::compose::on-changed`: one
+//! filesystem watch of the daemon's state dir and the compose file's dir,
+//! started with the function's first observer and closed with its last.
+
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use iii_sdk::errors::Error;
-use iii_sdk::protocol::{TriggerRequest, TriggerRequestWithMetadata};
-use iii_sdk::trigger::{TriggerConfig, TriggerHandler};
-use iii_sdk::IIIClient;
+use iii_sdk::{
+    AddedHook, CallAction, CallRequest, IIIClient, ObserveRejection, Observer, RemovedHook,
+};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{Mutex, mpsc};
+
+use super::ON_CHANGED_FN;
 
 pub const STATE_FILE: &str = "state.json";
 const COALESCE: Duration = Duration::from_millis(200);
@@ -41,14 +47,17 @@ pub struct ProjectLocation {
     pub state_dir: PathBuf,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ChangeKind {
     State,
     File,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+/// The event `ade::compose::on-changed` is called with: what changed
+/// (`state`: the daemon wrote state.json; `file`: the compose file), in
+/// which project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ChangedEvent {
     pub kind: ChangeKind,
     pub file: String,
@@ -58,28 +67,16 @@ pub struct ChangedEvent {
     pub captured_at: u64,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ChangedTriggerSpec {}
-
-#[derive(Debug, Clone)]
-struct Binding {
-    function_id: String,
-    namespace: Option<String>,
-}
-
-type Bindings = Arc<RwLock<HashMap<String, Binding>>>;
-
 pub async fn compose_status(iii: &IIIClient, file: Option<&str>) -> Result<ComposeStatus, Error> {
     let value = iii
-        .trigger(TriggerRequest {
+        .call(super::compose_request(CallRequest {
             function_id: "compose::status".to_string(),
             payload: file
                 .map(|file| serde_json::json!({ "file": file }))
                 .unwrap_or_else(|| serde_json::json!({})),
             action: None,
             timeout_ms: Some(10_000),
-        })
+        }))
         .await?;
     serde_json::from_value(value)
         .map_err(|error| Error::Handler(format!("invalid compose::status response: {error}")))
@@ -99,35 +96,78 @@ pub async fn locate(iii: &IIIClient, file: Option<&str>) -> Result<Option<Projec
     }))
 }
 
+/// A running watch of one project. Dropping it stops the watch.
 struct WatchHandle {
     location: ProjectLocation,
+    /// Cleared when the watch stops on its own (a watcher error), so the
+    /// next observer starts it again.
     healthy: Arc<AtomicBool>,
+    _running: Box<dyn Send>,
+}
+
+/// The filesystem watcher and the task that turns its events into calls.
+struct FsWatch {
     _watcher: RecommendedWatcher,
     task: tokio::task::JoinHandle<()>,
 }
 
-impl Drop for WatchHandle {
+impl Drop for FsWatch {
     fn drop(&mut self) {
         self.task.abort();
     }
 }
 
+/// Where the watched project is and how its watch starts: the compose
+/// daemon and the filesystem ([`ComposeFs`]), or a stand-in in tests.
+#[async_trait]
+trait WatchBackend: Send + Sync + 'static {
+    async fn locate(&self) -> Result<Option<ProjectLocation>, Error>;
+    fn start(&self, location: ProjectLocation) -> notify::Result<WatchHandle>;
+}
+
+struct ComposeFs {
+    iii: Arc<IIIClient>,
+}
+
+#[async_trait]
+impl WatchBackend for ComposeFs {
+    async fn locate(&self) -> Result<Option<ProjectLocation>, Error> {
+        // This ADE's own project: a daemon running several would otherwise
+        // report the one in its working directory, and this project's
+        // changes would go unseen.
+        locate(&self.iii, super::project_file().as_deref()).await
+    }
+
+    fn start(&self, location: ProjectLocation) -> notify::Result<WatchHandle> {
+        start_watch(self.iii.clone(), location)
+    }
+}
+
+/// The watch `ade::compose::on-changed` runs while it is observed: the
+/// added hook starts it with the first observer (and re-arms one that
+/// dropped), the removed hook closes it with the last.
 #[derive(Clone)]
 pub struct StateWatcher {
-    iii: Arc<IIIClient>,
-    bindings: Bindings,
+    backend: Arc<dyn WatchBackend>,
+    observers: Arc<std::sync::Mutex<HashSet<String>>>,
     active: Arc<Mutex<Option<WatchHandle>>>,
 }
 
 impl StateWatcher {
-    fn new(iii: Arc<IIIClient>, bindings: Bindings) -> Self {
+    pub fn new(iii: Arc<IIIClient>) -> Self {
+        Self::with_backend(Arc::new(ComposeFs { iii }))
+    }
+
+    fn with_backend(backend: Arc<dyn WatchBackend>) -> Self {
         Self {
-            iii,
-            bindings,
+            backend,
+            observers: Arc::default(),
             active: Arc::new(Mutex::new(None)),
         }
     }
 
+    /// The running watch's project, starting the watch when none runs or
+    /// the last one dropped. `None` while the daemon names no project.
     pub async fn ensure(&self) -> Result<Option<ProjectLocation>, Error> {
         let mut active = self.active.lock().await;
         if let Some(watch) = active.as_ref() {
@@ -136,10 +176,12 @@ impl StateWatcher {
             }
             active.take();
         }
-        let Some(location) = locate(&self.iii, None).await? else {
+        let Some(location) = self.backend.locate().await? else {
             return Ok(None);
         };
-        let watch = start_watch(self.iii.clone(), self.bindings.clone(), location.clone())
+        let watch = self
+            .backend
+            .start(location.clone())
             .map_err(|error| Error::Handler(format!("compose watch failed: {error}")))?;
         *active = Some(watch);
         Ok(Some(location))
@@ -148,79 +190,62 @@ impl StateWatcher {
     pub async fn close(&self) {
         self.active.lock().await.take();
     }
-}
 
-#[derive(Clone)]
-pub struct ChangedTriggerHandler {
-    bindings: Bindings,
-    watcher: StateWatcher,
-}
-
-impl ChangedTriggerHandler {
-    pub fn new(iii: Arc<IIIClient>) -> Self {
-        let bindings = Arc::new(RwLock::new(HashMap::new()));
-        Self {
-            watcher: StateWatcher::new(iii, bindings.clone()),
-            bindings,
-        }
-    }
-
-    pub fn watcher(&self) -> StateWatcher {
-        self.watcher.clone()
-    }
-}
-
-#[async_trait]
-impl TriggerHandler for ChangedTriggerHandler {
-    async fn register_trigger(&self, config: TriggerConfig) -> Result<(), Error> {
-        serde_json::from_value::<ChangedTriggerSpec>(config.config.clone()).map_err(|error| {
-            Error::Handler(format!(
-                "console::compose::changed config must be an empty object: {error}"
-            ))
-        })?;
-        self.bindings
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(
-                config.id,
-                Binding {
-                    function_id: config.function_id,
-                    namespace: config.namespace,
-                },
+    /// An observer was added: make sure the watch runs, then count it.
+    async fn observer_added(&self, observer_id: &str) -> Result<(), Error> {
+        if self.ensure().await?.is_none() {
+            tracing::warn!(
+                "compose daemon not reachable yet; watching starts with the next observer"
             );
-        if self.watcher.ensure().await?.is_none() {
-            tracing::warn!("compose daemon not reachable yet; watching starts on the next binding");
         }
+        self.observers().insert(observer_id.to_string());
         Ok(())
     }
 
-    async fn unregister_trigger(&self, config: TriggerConfig) -> Result<(), Error> {
-        self.bindings
-            .write()
+    /// An observer was removed: close the watch with the last one.
+    async fn observer_removed(&self, observer_id: &str) {
+        let last = {
+            let mut observers = self.observers();
+            observers.remove(observer_id);
+            observers.is_empty()
+        };
+        if last {
+            self.close().await;
+            tracing::info!("compose state watch closed with its last observer");
+        }
+    }
+
+    fn observers(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.observers
+            .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&config.id);
-        Ok(())
     }
 }
 
-fn start_watch(
-    iii: Arc<IIIClient>,
-    bindings: Bindings,
-    location: ProjectLocation,
-) -> notify::Result<WatchHandle> {
+impl AddedHook for StateWatcher {
+    async fn on_added(&self, obs: Observer) -> Result<(), ObserveRejection> {
+        Ok(self.observer_added(obs.id()).await?)
+    }
+}
+
+impl RemovedHook for StateWatcher {
+    async fn on_removed(&self, obs: Observer) {
+        self.observer_removed(obs.id()).await;
+    }
+}
+
+fn start_watch(iii: Arc<IIIClient>, location: ProjectLocation) -> notify::Result<WatchHandle> {
     let (tx, rx) = mpsc::unbounded_channel();
     let mut watcher = notify::recommended_watcher(move |event| {
         let _ = tx.send(event);
     })?;
-    watcher.watch(&location.state_dir, RecursiveMode::NonRecursive)?;
-    let compose_dir = location.file.parent().unwrap_or_else(|| Path::new("."));
-    watcher.watch(compose_dir, RecursiveMode::NonRecursive)?;
+    let state_dir = watch_dirs(&mut watcher, &location)?;
 
     let healthy = Arc::new(AtomicBool::new(true));
     let task_location = location.clone();
     let task_health = healthy.clone();
     let task = tokio::spawn(async move {
-        run_watch(iii, bindings, task_location, rx, task_health).await;
+        run_watch(iii, task_location, state_dir, rx, task_health).await;
     });
     tracing::info!(
         state_dir = %location.state_dir.display(),
@@ -230,9 +255,27 @@ fn start_watch(
     Ok(WatchHandle {
         location,
         healthy,
-        _watcher: watcher,
-        task,
+        _running: Box::new(FsWatch {
+            _watcher: watcher,
+            task,
+        }),
     })
+}
+
+/// Watches the state dir and the compose file's dir; returns the state dir
+/// in the form events name it.
+fn watch_dirs(watcher: &mut impl Watcher, location: &ProjectLocation) -> notify::Result<PathBuf> {
+    // FSEvents reports resolved paths (`/var/..` arrives as `/private/var/..`)
+    // and `III_COMPOSE_STATE_DIR` reaches us unresolved, so state.json is
+    // matched against the resolved dir; watching it makes inotify agree.
+    let state_dir = location
+        .state_dir
+        .canonicalize()
+        .unwrap_or_else(|_| location.state_dir.clone());
+    watcher.watch(&state_dir, RecursiveMode::NonRecursive)?;
+    let compose_dir = location.file.parent().unwrap_or_else(|| Path::new("."));
+    watcher.watch(compose_dir, RecursiveMode::NonRecursive)?;
+    Ok(state_dir)
 }
 
 #[derive(Debug)]
@@ -243,8 +286,8 @@ struct PendingEvent {
 
 async fn run_watch(
     iii: Arc<IIIClient>,
-    bindings: Bindings,
     location: ProjectLocation,
+    state_dir: PathBuf,
     mut rx: mpsc::UnboundedReceiver<notify::Result<Event>>,
     healthy: Arc<AtomicBool>,
 ) {
@@ -264,7 +307,7 @@ async fn run_watch(
                 let Some(event) = event else { break };
                 match event {
                     Ok(event) => {
-                        for (kind, path) in changes_for_event(&location, &event) {
+                        for (kind, path) in changes_for_event(&location, &state_dir, &event) {
                             pending.insert(kind, PendingEvent {
                                 path,
                                 due: tokio::time::Instant::now() + COALESCE,
@@ -272,7 +315,7 @@ async fn run_watch(
                         }
                     }
                     Err(error) => {
-                        tracing::warn!(error = %error, "compose filesystem watch dropped; it will re-arm on the next request or binding");
+                        tracing::warn!(error = %error, "compose filesystem watch dropped; it re-arms with the next observer");
                         healthy.store(false, Ordering::Release);
                         break;
                     }
@@ -286,7 +329,7 @@ async fn run_watch(
                     .collect();
                 for kind in due {
                     if let Some(event) = pending.remove(&kind) {
-                        emit_change(&iii, &bindings, &location, kind, event.path);
+                        emit_change(&iii, &location, kind, event.path);
                     }
                 }
             }
@@ -295,7 +338,11 @@ async fn run_watch(
     healthy.store(false, Ordering::Release);
 }
 
-fn changes_for_event(location: &ProjectLocation, event: &Event) -> Vec<(ChangeKind, String)> {
+fn changes_for_event(
+    location: &ProjectLocation,
+    state_dir: &Path,
+    event: &Event,
+) -> Vec<(ChangeKind, String)> {
     if matches!(event.kind, EventKind::Access(_)) {
         return Vec::new();
     }
@@ -311,7 +358,7 @@ fn changes_for_event(location: &ProjectLocation, event: &Event) -> Vec<(ChangeKi
                     .into_owned(),
             ));
         }
-        if path.parent() == Some(location.state_dir.as_path())
+        if path.parent() == Some(state_dir)
             && path.file_name().and_then(|name| name.to_str()) == Some(STATE_FILE)
         {
             changes.push((ChangeKind::State, STATE_FILE.to_string()));
@@ -325,18 +372,17 @@ fn changes_for_event(location: &ProjectLocation, event: &Event) -> Vec<(ChangeKi
     changes
 }
 
-fn emit_change(
-    iii: &Arc<IIIClient>,
-    bindings: &Bindings,
-    location: &ProjectLocation,
-    kind: ChangeKind,
-    path: String,
-) {
+/// Call `ade::compose::on-changed` once with the change, when anyone
+/// observes it.
+fn emit_change(iii: &Arc<IIIClient>, location: &ProjectLocation, kind: ChangeKind, path: String) {
+    if !iii.is_observed(ON_CHANGED_FN) {
+        return;
+    }
     let captured_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
-    let payload = ChangedEvent {
+    let event = ChangedEvent {
         kind,
         file: location.file.to_string_lossy().into_owned(),
         namespace: location.namespace.clone(),
@@ -344,35 +390,19 @@ fn emit_change(
         path,
         captured_at,
     };
-    let bindings: Vec<Binding> = bindings
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .values()
-        .cloned()
-        .collect();
-    for binding in bindings {
-        let iii = iii.clone();
-        let payload = payload.clone();
-        tokio::spawn(async move {
-            let request = TriggerRequest {
-                function_id: binding.function_id.clone(),
-                payload: serde_json::to_value(payload).expect("ChangedEvent serializes"),
-                action: None,
-                timeout_ms: Some(10_000),
-            };
-            let request: TriggerRequestWithMetadata = match binding.namespace {
-                Some(namespace) => request.namespace(namespace),
-                None => request.into(),
-            };
-            if let Err(error) = iii.trigger(request).await {
-                tracing::warn!(
-                    function_id = %binding.function_id,
-                    error = %error,
-                    "compose change subscriber rejected an event"
-                );
-            }
-        });
-    }
+    let iii = iii.clone();
+    tokio::spawn(async move {
+        let payload = serde_json::to_value(event).expect("ChangedEvent serializes");
+        let request = CallRequest {
+            function_id: ON_CHANGED_FN.to_string(),
+            payload,
+            action: Some(CallAction::Void),
+            timeout_ms: None,
+        };
+        if let Err(error) = iii.call(request).await {
+            tracing::warn!(error = %error, "{ON_CHANGED_FN} call failed");
+        }
+    });
 }
 
 #[cfg(test)]
@@ -400,8 +430,9 @@ mod tests {
             ],
             attrs: Default::default(),
         };
+        let location = location();
         assert_eq!(
-            changes_for_event(&location(), &event),
+            changes_for_event(&location, &location.state_dir, &event),
             [
                 (ChangeKind::State, "state.json".to_string()),
                 (ChangeKind::File, "worker-compose.yaml".to_string()),
@@ -416,6 +447,209 @@ mod tests {
             paths: vec![PathBuf::from("/state/app/state.json")],
             attrs: Default::default(),
         };
-        assert!(changes_for_event(&location(), &event).is_empty());
+        let location = location();
+        assert!(changes_for_event(&location, &location.state_dir, &event).is_empty());
+    }
+
+    /// A stand-in for the daemon and the filesystem: a project at a fixed
+    /// location (or none yet), counting the watches it starts and the ones
+    /// that stop.
+    #[derive(Default)]
+    struct FakeBackend {
+        project: std::sync::Mutex<Option<ProjectLocation>>,
+        lookup_fails: AtomicBool,
+        started: std::sync::atomic::AtomicUsize,
+        stopped: Arc<std::sync::atomic::AtomicUsize>,
+        last_health: std::sync::Mutex<Option<Arc<AtomicBool>>>,
+    }
+
+    impl FakeBackend {
+        fn with_project() -> Arc<Self> {
+            let backend = Self::default();
+            *backend.project.lock().unwrap() = Some(location());
+            Arc::new(backend)
+        }
+
+        fn started(&self) -> usize {
+            self.started.load(Ordering::SeqCst)
+        }
+
+        fn stopped(&self) -> usize {
+            self.stopped.load(Ordering::SeqCst)
+        }
+
+        /// The running watch drops, as a watcher error ends it.
+        fn drop_watch(&self) {
+            let health = self.last_health.lock().unwrap();
+            health.as_ref().unwrap().store(false, Ordering::Release);
+        }
+    }
+
+    struct CountsStop(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Drop for CountsStop {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait]
+    impl WatchBackend for FakeBackend {
+        async fn locate(&self) -> Result<Option<ProjectLocation>, Error> {
+            if self.lookup_fails.load(Ordering::SeqCst) {
+                return Err(Error::Handler("compose::status failed".to_string()));
+            }
+            Ok(self.project.lock().unwrap().clone())
+        }
+
+        fn start(&self, location: ProjectLocation) -> notify::Result<WatchHandle> {
+            self.started.fetch_add(1, Ordering::SeqCst);
+            let healthy = Arc::new(AtomicBool::new(true));
+            *self.last_health.lock().unwrap() = Some(healthy.clone());
+            Ok(WatchHandle {
+                location,
+                healthy,
+                _running: Box::new(CountsStop(self.stopped.clone())),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_first_observer_arms_the_watch_and_the_last_closes_it() {
+        let backend = FakeBackend::with_project();
+        let watcher = StateWatcher::with_backend(backend.clone());
+
+        watcher.observer_added("obs-1").await.unwrap();
+        assert_eq!((backend.started(), backend.stopped()), (1, 0));
+        watcher.observer_added("obs-2").await.unwrap();
+        watcher.observer_added("obs-3").await.unwrap();
+        assert_eq!(
+            (backend.started(), backend.stopped()),
+            (1, 0),
+            "later observers reuse the running watch"
+        );
+
+        watcher.observer_removed("obs-1").await;
+        watcher.observer_removed("obs-3").await;
+        assert_eq!(
+            backend.stopped(),
+            0,
+            "the watch runs while an observer remains"
+        );
+        watcher.observer_removed("obs-2").await;
+        assert_eq!(backend.stopped(), 1, "the last observer closes the watch");
+
+        watcher.observer_added("obs-4").await.unwrap();
+        assert_eq!(
+            (backend.started(), backend.stopped()),
+            (2, 1),
+            "an observer after the last one left arms a new watch"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dropped_watch_is_armed_again_by_the_next_observer() {
+        let backend = FakeBackend::with_project();
+        let watcher = StateWatcher::with_backend(backend.clone());
+
+        watcher.observer_added("obs-1").await.unwrap();
+        backend.drop_watch();
+        watcher.observer_added("obs-2").await.unwrap();
+        assert_eq!((backend.started(), backend.stopped()), (2, 1));
+
+        watcher.observer_removed("obs-1").await;
+        assert_eq!(backend.stopped(), 1);
+        watcher.observer_removed("obs-2").await;
+        assert_eq!(backend.stopped(), 2);
+    }
+
+    #[tokio::test]
+    async fn without_a_project_the_watch_starts_with_a_later_observer() {
+        let backend = Arc::new(FakeBackend::default());
+        let watcher = StateWatcher::with_backend(backend.clone());
+
+        watcher.observer_added("obs-1").await.unwrap();
+        assert_eq!(backend.started(), 0, "nothing to watch yet");
+
+        *backend.project.lock().unwrap() = Some(location());
+        watcher.observer_added("obs-2").await.unwrap();
+        assert_eq!(backend.started(), 1);
+
+        watcher.observer_removed("obs-2").await;
+        assert_eq!(
+            backend.stopped(),
+            0,
+            "obs-1 still observes, so the watch stays"
+        );
+        watcher.observer_removed("obs-1").await;
+        assert_eq!(backend.stopped(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_lookup_refuses_the_observer_and_leaves_it_uncounted() {
+        let backend = FakeBackend::with_project();
+        let watcher = StateWatcher::with_backend(backend.clone());
+
+        backend.lookup_fails.store(true, Ordering::SeqCst);
+        assert!(watcher.observer_added("obs-1").await.is_err());
+        assert_eq!(backend.started(), 0);
+
+        backend.lookup_fails.store(false, Ordering::SeqCst);
+        watcher.observer_added("obs-2").await.unwrap();
+        watcher.observer_removed("obs-2").await;
+        assert_eq!(
+            (backend.started(), backend.stopped()),
+            (1, 1),
+            "the refused observer does not keep the watch open"
+        );
+    }
+
+    /// iii-compose uses `III_COMPOSE_STATE_DIR` as given, so the state dir can
+    /// sit behind a symlink (macOS `/var`, a linked home): FSEvents reports the
+    /// resolved path.
+    #[cfg(unix)]
+    #[test]
+    fn state_dir_behind_a_symlink_reports_state_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let location = ProjectLocation {
+            file: tmp
+                .path()
+                .canonicalize()
+                .unwrap()
+                .join("worker-compose.yaml"),
+            namespace: "app".to_string(),
+            state_dir: link.clone(),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut watcher = notify::recommended_watcher(tx).unwrap();
+        let state_dir = watch_dirs(&mut watcher, &location).unwrap();
+        let state_change = (ChangeKind::State, STATE_FILE.to_string());
+
+        std::fs::write(link.join(STATE_FILE), "{}").unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let event = rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .expect("state.json written through the link")
+                .unwrap();
+            if changes_for_event(&location, &state_dir, &event).contains(&state_change) {
+                break;
+            }
+        }
+
+        // The FSEvents form, checked on every platform.
+        let resolved = Event {
+            kind: EventKind::Modify(ModifyKind::Any),
+            paths: vec![real.canonicalize().unwrap().join(STATE_FILE)],
+            attrs: Default::default(),
+        };
+        assert_eq!(
+            changes_for_event(&location, &state_dir, &resolved),
+            [state_change]
+        );
     }
 }

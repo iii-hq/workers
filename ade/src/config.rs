@@ -1,16 +1,16 @@
-//! Local seed/fallback configuration for the `console` worker.
+//! Local seed/fallback configuration for the `ade` worker.
 //!
 //! The YAML config file exposes three operator-facing knobs:
 //!
-//! - `http_host` — HTTP bind address. Defaults to `0.0.0.0` (all IPv4
-//!   interfaces); set `127.0.0.1` for local access only. Boot-time only.
+//! - `http_host` — HTTP bind address. Defaults to `127.0.0.1` (local access
+//!   only); set `0.0.0.0` to expose all IPv4 interfaces. Boot-time only.
 //! - `http_port` — first-registration seed/fallback for the TCP port serving
 //!   `/`, `/assets/*`, and `/ws`. Defaults to `3113`; after registration the
 //!   central `console.http_port` value is authoritative and hot-reloads.
 //! - `injectable_ui` — kill switch for runtime-injected worker UI
-//!   (`console:script` / `console:style` / `console:module` /
-//!   `console:assets` trigger types, the `/ui` + `/vendor` routes, and the
-//!   SPA loader). Defaults to `true`.
+//!   (the `ade::ui::asset` and `ade::ui::on-assets-changed`
+//!   functions, the `/ui` + `/vendor` routes, and the SPA loader). Defaults
+//!   to `true`.
 //! - `data_dir` — first-registration seed/fallback for the directory holding
 //!   ephemeral per-instance state (the workspace tabs/panes layout). Defaults
 //!   to `data/ade`, resolved against `III_COMPOSE_DIR` like every other
@@ -26,11 +26,29 @@ use serde::Deserialize;
 /// Default iii engine WebSocket URL (CLI `--url` default).
 pub const DEFAULT_ENGINE_URL: &str = "ws://127.0.0.1:49134";
 
+/// The engine URL with any `user:secret@` stripped. The engine WebSocket
+/// URL is operator-controlled and can carry credentials in
+/// `wss://user:secret@host` form; the redactor keeps them out of `tracing`
+/// output, `ade::status` and the `/runtime` answer the browser shows. Falls
+/// back to the original string on parse failure.
+pub fn redact_url(s: &str) -> String {
+    match url::Url::parse(s) {
+        // Nothing to hide: keep the address exactly as given.
+        Ok(u) if u.username().is_empty() && u.password().is_none() => s.to_string(),
+        Ok(mut u) => {
+            let _ = u.set_username("");
+            let _ = u.set_password(None);
+            u.to_string()
+        }
+        Err(_) => s.to_string(),
+    }
+}
+
 #[derive(Deserialize, Debug, Clone)]
 pub struct ConsoleConfig {
-    /// Interface the HTTP listener binds. Defaults to all IPv4 interfaces
-    /// (`0.0.0.0`); set `127.0.0.1` to limit the console and its engine
-    /// WebSocket proxy to local access.
+    /// Interface the HTTP listener binds. Defaults to `127.0.0.1`, limiting
+    /// the ADE worker and its engine WebSocket proxy to local access. Set
+    /// `0.0.0.0` to expose all IPv4 interfaces.
     #[serde(default = "default_http_host")]
     pub http_host: String,
     #[serde(default = "default_http_port")]
@@ -44,7 +62,7 @@ pub struct ConsoleConfig {
 }
 
 fn default_http_host() -> String {
-    "0.0.0.0".to_string()
+    "127.0.0.1".to_string()
 }
 
 fn default_http_port() -> u16 {
@@ -72,7 +90,7 @@ impl Default for ConsoleConfig {
 
 pub fn load_config(path: &str) -> Result<ConsoleConfig> {
     let contents = std::fs::read_to_string(path)?;
-    let cfg: ConsoleConfig = serde_yaml::from_str(&contents)?;
+    let cfg: ConsoleConfig = serde_yaml_ng::from_str(&contents)?;
     Ok(cfg)
 }
 
@@ -81,9 +99,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn redact_url_strips_userinfo_only() {
+        assert_eq!(redact_url("ws://127.0.0.1:49134"), "ws://127.0.0.1:49134");
+        assert_eq!(
+            redact_url("wss://user:secret@iii.example.com:1234/path"),
+            "wss://iii.example.com:1234/path"
+        );
+        assert_eq!(redact_url("not a url"), "not a url");
+    }
+
+    #[test]
     fn defaults_from_empty_yaml() {
-        let cfg: ConsoleConfig = serde_yaml::from_str("{}").unwrap();
-        assert_eq!(cfg.http_host, "0.0.0.0");
+        let cfg: ConsoleConfig = serde_yaml_ng::from_str("{}").unwrap();
+        assert_eq!(cfg.http_host, "127.0.0.1");
         assert_eq!(cfg.http_port, 3113);
         assert!(cfg.injectable_ui);
         assert_eq!(cfg.data_dir, "data/ade");
@@ -91,31 +119,47 @@ mod tests {
 
     #[test]
     fn custom_yaml_overrides_data_dir() {
-        let cfg: ConsoleConfig = serde_yaml::from_str("data_dir: /var/lib/iii/ade\n").unwrap();
+        let cfg: ConsoleConfig = serde_yaml_ng::from_str("data_dir: /var/lib/iii/ade\n").unwrap();
         assert_eq!(cfg.data_dir, "/var/lib/iii/ade");
     }
 
     #[test]
-    fn custom_yaml_overrides_http_host() {
-        let cfg: ConsoleConfig = serde_yaml::from_str("http_host: 127.0.0.1\n").unwrap();
-        assert_eq!(cfg.http_host, "127.0.0.1");
+    fn custom_yaml_allows_explicit_wildcard_host() {
+        let cfg: ConsoleConfig = serde_yaml_ng::from_str("http_host: 0.0.0.0\n").unwrap();
+        assert_eq!(cfg.http_host, "0.0.0.0");
+    }
+
+    #[test]
+    fn shipped_configs_restrict_the_listener_to_loopback() {
+        let seed: ConsoleConfig = serde_yaml_ng::from_str(include_str!("../config.yaml")).unwrap();
+        let worker: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(include_str!("../iii.worker.yaml")).unwrap();
+        let packaged: ConsoleConfig = serde_yaml_ng::from_value(worker["config"].clone()).unwrap();
+
+        for cfg in [seed, packaged] {
+            let host: std::net::IpAddr = cfg.http_host.parse().unwrap();
+            assert!(
+                host.is_loopback(),
+                "shipped config exposes the ADE worker on {host}"
+            );
+        }
     }
 
     #[test]
     fn injectable_ui_kill_switch() {
-        let cfg: ConsoleConfig = serde_yaml::from_str("injectable_ui: false\n").unwrap();
+        let cfg: ConsoleConfig = serde_yaml_ng::from_str("injectable_ui: false\n").unwrap();
         assert!(!cfg.injectable_ui);
     }
 
     #[test]
     fn custom_yaml_overrides_http_port() {
-        let cfg: ConsoleConfig = serde_yaml::from_str("http_port: 9090\n").unwrap();
+        let cfg: ConsoleConfig = serde_yaml_ng::from_str("http_port: 9090\n").unwrap();
         assert_eq!(cfg.http_port, 9090);
     }
 
     #[test]
     fn impl_default_matches_yaml_defaults() {
-        let from_empty: ConsoleConfig = serde_yaml::from_str("{}").unwrap();
+        let from_empty: ConsoleConfig = serde_yaml_ng::from_str("{}").unwrap();
         let from_default = ConsoleConfig::default();
         assert_eq!(from_empty.http_host, from_default.http_host);
         assert_eq!(from_empty.http_port, from_default.http_port);

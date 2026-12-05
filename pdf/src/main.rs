@@ -10,15 +10,15 @@
 //! 5. register and fetch the configuration — a required boot dependency, so a
 //!    failure here aborts rather than running on guessed limits
 //! 6. register the functions, then the console UI they drive
-//! 7. bind the configuration trigger LAST, so its handler closes over fully
-//!    built state
+//! 7. observe `configuration::on-updated` LAST, so its handler closes over
+//!    fully built state
 //! 8. wait for a signal, then shut the SDK down cleanly
 
 use std::sync::Arc;
 
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{register_worker, InitOptions};
+use iii_sdk::{InitOptions, register_worker};
 use tokio::sync::RwLock;
 use tracing_subscriber::EnvFilter;
 
@@ -46,11 +46,11 @@ struct Cli {
 /// Wait for either interrupt or terminate.
 ///
 /// A managed worker is stopped with SIGTERM, and a process that only listens
-/// for ctrl-c dies without running `shutdown_async`, which leaves its
-/// Message-path triggers registered against a function that no longer exists.
+/// for ctrl-c dies without running `shutdown_async`, so the engine sees a
+/// dropped connection instead of a clean disconnect.
 #[cfg(unix)]
 async fn wait_for_shutdown() -> anyhow::Result<()> {
-    use tokio::signal::unix::{signal, SignalKind};
+    use tokio::signal::unix::{SignalKind, signal};
     let mut terminate = signal(SignalKind::terminate())?;
     tokio::select! {
         result = tokio::signal::ctrl_c() => result?,
@@ -65,8 +65,7 @@ async fn wait_for_shutdown() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -85,8 +84,17 @@ async fn main() -> anyhow::Result<()> {
 
     // Before anything parses a document: without this, CID fonts with no
     // ToUnicode table decode to empty text and nothing says so.
-    cmaps::materialize();
+    // SAFETY: synchronous startup, before this binary starts any threads.
+    unsafe { cmaps::materialize() };
 
+    // Environment mutation must finish before Tokio creates worker threads.
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run(cli))
+}
+
+async fn run(cli: Cli) -> anyhow::Result<()> {
     let iii = register_worker(
         &cli.url,
         InitOptions {
@@ -135,8 +143,7 @@ async fn main() -> anyhow::Result<()> {
     functions::register_all(&iii, &cell);
     ui::register(&iii);
 
-    configuration::register_config_trigger(&iii, cell.clone())
-        .map_err(|e| anyhow::anyhow!("configuration trigger registration failed: {e}"))?;
+    configuration::register_config_observer(&iii, cell.clone());
 
     tracing::info!(url = %cli.url, "pdf worker ready");
 

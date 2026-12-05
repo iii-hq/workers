@@ -7,6 +7,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import os
 import shutil
 import stat
 import subprocess
@@ -17,10 +18,14 @@ from pathlib import Path
 
 import deployment_targets
 import validate_oci_dockerfile
+import worker_screenshots
 
-def run(*command: str, cwd: Path | None = None) -> None:
+# Where the prepared directory carries the descriptor's screenshots, by name.
+PREPARED_SCREENSHOTS = "screenshots"
+
+def run(*command: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
     print("+", " ".join(command))
-    subprocess.run(command, cwd=cwd, check=True)
+    subprocess.run(command, cwd=cwd, check=True, env=env)
 
 
 def sha256(path: Path) -> str:
@@ -61,10 +66,12 @@ def verify_descriptor(descriptor: object) -> dict[str, object]:
         "descriptor_sha256", "source", "artifact", "runtime",
         "interface_capture", "publish", "build_units", "registry_projection",
     }
-    if set(descriptor) != required:
+    # Present only when the worker has a screenshots list.
+    optional = {"screenshots"}
+    if not required <= set(descriptor) or set(descriptor) - required - optional:
         raise SystemExit(
             "deployment descriptor fields differ from compiler contract: "
-            f"missing={sorted(required - set(descriptor))} unknown={sorted(set(descriptor) - required)}"
+            f"missing={sorted(required - set(descriptor))} unknown={sorted(set(descriptor) - required - optional)}"
         )
     if descriptor["contract"] != "deployment-descriptor":
         raise SystemExit("deployment descriptor contract mismatch")
@@ -79,6 +86,17 @@ def verify_descriptor(descriptor: object) -> dict[str, object]:
         raise SystemExit("deployment descriptor interface_capture must be required or skipped")
     if not isinstance(descriptor["build_units"], list) or not descriptor["build_units"]:
         raise SystemExit("deployment descriptor build_units must be non-empty")
+    if "screenshots" in descriptor:
+        try:
+            worker_screenshots.check_descriptor_entries(
+                descriptor["screenshots"],
+                kind=str(descriptor["artifact"].get("kind")),
+                # The slug the registry publishes the worker under.
+                worker=str(descriptor["registry_projection"].get("worker_name", descriptor["worker"])),
+                source_path=str(descriptor["source"].get("path", "")),
+            )
+        except worker_screenshots.ScreenshotError as error:
+            raise SystemExit(f"deployment descriptor screenshots: {error}") from None
     return descriptor
 
 
@@ -317,13 +335,14 @@ def build_metadata(args: argparse.Namespace) -> int:
         "toolchain_name": "",
         "toolchain_version": "",
     }
-    if kind == "rust-binary":
+    if kind in {"rust-binary", "go-binary"}:
         toolchain = artifact.get("toolchain")
         if not isinstance(toolchain, dict) or set(toolchain) != {"name", "version"}:
-            raise SystemExit("rust artifact toolchain differs from compiler contract")
-        if toolchain["name"] != "rust" or not isinstance(toolchain["version"], str) or not toolchain["version"]:
-            raise SystemExit("rust build requires an explicit Rust toolchain")
-        metadata.update(toolchain_name="rust", toolchain_version=toolchain["version"])
+            raise SystemExit("binary artifact toolchain differs from compiler contract")
+        language = "go" if kind == "go-binary" else "rust"
+        if toolchain["name"] != language or not isinstance(toolchain["version"], str) or not toolchain["version"]:
+            raise SystemExit(f"{kind} build requires an explicit {language} toolchain")
+        metadata.update(toolchain_name=language, toolchain_version=toolchain["version"])
     elif kind in {"javascript-bundle", "python-bundle"}:
         required = {
             "kind", "workspace_root", "runtime", "package_manager", "lockfile",
@@ -462,7 +481,7 @@ def matrix(args: argparse.Namespace) -> int:
             raise SystemExit("build unit must be an object")
         kind = str(unit.get("kind"))
         target = str(unit.get("target") or unit.get("platform") or "none")
-        if kind == "rust-binary":
+        if kind in {"rust-binary", "go-binary"}:
             runner = deployment_targets.TARGET_LARGER_RUNNERS.get(target)
             if runner is None:
                 raise SystemExit(f"no runner configured for target {target}")
@@ -489,35 +508,60 @@ def build(args: argparse.Namespace) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     kind = str(artifact["kind"])
 
-    if kind == "rust-binary":
+    if kind in {"rust-binary", "go-binary"}:
         target = str(unit.get("target") or "")
-        manifest = source_dir / str(source["package_manifest"])
-        command = ["cargo", "build", "--release", "--target", target, "--manifest-path", str(manifest)]
-        if (source_dir / "Cargo.lock").is_file():
-            command.append("--locked")
-        run(*command)
         binary = str(artifact["binary"])
         is_windows = target.endswith("-pc-windows-msvc")
         binary_filename = f"{binary}.exe" if is_windows else binary
-        binary_path = source_dir / "target" / target / "release" / binary_filename
-        if not binary_path.is_file():
-            raise SystemExit(f"built binary not found at {binary_path}")
-        # Companions ship beside the binary as plain (non-executable) files, so
-        # the installer still picks the binary as the archive's program. A
-        # pattern may match nothing on targets that link statically; symlinks
-        # (unversioned library names left by the build) are never shipped.
-        entries = [(binary_path, binary_filename)]
-        for pattern in artifact.get("companions") or []:
-            for path in sorted(binary_path.parent.glob(str(pattern))):
-                if path.is_file() and not path.is_symlink() and path != binary_path:
-                    if all(path.name != name for _, name in entries):
-                        entries.append((path, path.name))
-        if is_windows:
-            archive = args.out / f"{binary}-{target}.zip"
-            normalized_zip(entries, archive, executables={binary_filename})
-        else:
-            archive = args.out / f"{binary}-{target}.tar.gz"
-            normalized_tar(entries, archive, executables={binary})
+        with tempfile.TemporaryDirectory(prefix="release-binary-") as temporary:
+            if kind == "go-binary":
+                binary_path = Path(temporary) / binary_filename
+                environment = os.environ.copy()
+                environment.update(deployment_targets.go_target_env(target))
+                environment.update(CGO_ENABLED="0", GOWORK="off", GOTOOLCHAIN="local")
+                tags = ["-tags", ",".join(str(tag) for tag in artifact["tags"])] if artifact.get("tags") else []
+                run(
+                    "go", "build", "-mod=readonly", "-trimpath", "-ldflags",
+                    f"-s -w -X main.version={descriptor['package_manifest_version']}",
+                    "-o", str(binary_path), *tags, ".", cwd=source_dir, env=environment,
+                )
+            else:
+                manifest = source_dir / str(source["package_manifest"])
+                prebuild = artifact.get("prebuild")
+                if prebuild:
+                    run(*(str(part) for part in prebuild), cwd=source_dir, env={**os.environ, "BUILD_TARGET": target})
+                command = ["cargo", "build", "--release", "--target", target, "--manifest-path", str(manifest)]
+                if (source_dir / "Cargo.lock").is_file():
+                    command.append("--locked")
+                if artifact.get("features"):
+                    command += ["--features", ",".join(str(feature) for feature in artifact["features"])]
+                run(*command)
+                binary_path = source_dir / "target" / target / "release" / binary_filename
+            if not binary_path.is_file():
+                raise SystemExit(f"built binary not found at {binary_path}")
+            entitlements = artifact.get("macos_entitlements")
+            if entitlements and target.endswith("-apple-darwin"):
+                # Sign at build time, so the runtime self-sign finds the entitlements and never re-signs the cached binary.
+                run("codesign", "--sign", "-", "--entitlements", str(source_dir / str(entitlements)),
+                    "--force", str(binary_path))
+                signed = subprocess.check_output(
+                    ["codesign", "-d", "--entitlements", "-", str(binary_path)], stderr=subprocess.STDOUT, text=True,
+                )
+                if "com.apple.security.hypervisor" not in signed:
+                    raise SystemExit(f"{binary_path} was signed without com.apple.security.hypervisor")
+            # Runtime-loaded companions ship beside the executable.
+            entries = [(binary_path, binary_filename)]
+            for pattern in artifact.get("companions") or []:
+                for path in sorted(binary_path.parent.glob(str(pattern))):
+                    if path.is_file() and not path.is_symlink() and path != binary_path:
+                        if all(path.name != name for _, name in entries):
+                            entries.append((path, path.name))
+            if is_windows:
+                archive = args.out / f"{binary}-{target}.zip"
+                normalized_zip(entries, archive, executables={binary_filename})
+            else:
+                archive = args.out / f"{binary}-{target}.tar.gz"
+                normalized_tar(entries, archive, executables={binary})
         role = "binary"
     elif kind in {"javascript-bundle", "python-bundle"}:
         workspace_root = Path(str(artifact["workspace_root"]))
@@ -600,6 +644,7 @@ def assemble(args: argparse.Namespace) -> int:
     actual_units = {entry["unit"] for entry in entries if entry["role"] != "checksum"}
     if expected_units != actual_units:
         raise SystemExit(f"assembled units differ: expected={sorted(expected_units)} actual={sorted(actual_units)}")
+    _assemble_screenshots(descriptor, args.source_root, args.out)
     (args.out / "deployment-descriptor.json").write_bytes(descriptor_bytes)
     prepared = {"contract": "prepared-artifacts", "worker": descriptor["worker"],
                 "source_sha": descriptor["source_sha"], "descriptor_sha256": descriptor["descriptor_sha256"],
@@ -607,6 +652,50 @@ def assemble(args: argparse.Namespace) -> int:
     (args.out / "prepared-artifacts.json").write_text(json.dumps(prepared, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps(prepared, sort_keys=True))
     return 0
+
+
+def _assemble_screenshots(descriptor: dict, source_root: Path, out: Path) -> None:
+    """Copy the descriptor's screenshots from the source checkout to `<out>/screenshots/<name>`.
+
+    The bytes are the ones the compiler read at the same source SHA: size,
+    SHA-256, format and pixel size are checked against the descriptor before
+    anything is written, and the checked bytes are what is written.
+    """
+    entries = descriptor.get("screenshots") or []
+    if not entries:
+        return
+    folder = out / PREPARED_SCREENSHOTS
+    folder.mkdir()
+    for entry in entries:
+        try:
+            data = worker_screenshots.verify_file(source_root / str(entry["path"]), entry)
+        except worker_screenshots.ScreenshotError as error:
+            raise SystemExit(f"screenshot {entry['name']} differs from the deployment descriptor: {error}") from None
+        (folder / str(entry["name"])).write_bytes(data)
+
+
+def _verify_prepared_screenshots(descriptor: dict, root: Path) -> None:
+    """The prepared `screenshots/` folder holds exactly the descriptor's images, byte for byte."""
+    entries = descriptor.get("screenshots") or []
+    folder = root / PREPARED_SCREENSHOTS
+    if not entries:
+        if os.path.lexists(folder):
+            raise SystemExit("prepared directory carries screenshots the deployment descriptor does not list")
+        return
+    if folder.is_symlink() or not folder.is_dir():
+        raise SystemExit("prepared screenshots must be a directory")
+    expected = {str(entry["name"]) for entry in entries}
+    actual = {path.name for path in folder.iterdir()}
+    if actual != expected:
+        raise SystemExit(
+            f"prepared screenshots differ from the deployment descriptor: missing={sorted(expected - actual)} "
+            f"unknown={sorted(actual - expected)}"
+        )
+    for entry in entries:
+        try:
+            worker_screenshots.verify_file(folder / str(entry["name"]), entry)
+        except worker_screenshots.ScreenshotError as error:
+            raise SystemExit(f"prepared screenshot bytes differ from the deployment descriptor: {error}") from None
 
 
 def _verify_prepared_inventory(descriptor: dict, descriptor_path: Path, prepared_path: Path) -> dict:
@@ -652,6 +741,7 @@ def _verify_prepared_inventory(descriptor: dict, descriptor_path: Path, prepared
             f"prepared directory differs from inventory: missing={sorted(expected_files - actual)} "
             f"unknown={sorted(actual - expected_files)}"
         )
+    _verify_prepared_screenshots(descriptor, prepared_path.parent)
     return prepared
 
 
@@ -699,6 +789,8 @@ def make_parser() -> argparse.ArgumentParser:
     assemble_parser.set_defaults(handler=assemble)
     assemble_parser.add_argument("--descriptor", type=Path, required=True)
     assemble_parser.add_argument("--artifacts-dir", type=Path, required=True)
+    # The source checkout the descriptor's screenshot paths are relative to.
+    assemble_parser.add_argument("--source-root", type=Path, default=Path("."))
     assemble_parser.add_argument("--out", type=Path, required=True)
     verify_parser = sub.add_parser("verify-prepared")
     verify_parser.set_defaults(handler=verify_prepared)

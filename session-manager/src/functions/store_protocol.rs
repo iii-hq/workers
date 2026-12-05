@@ -3,16 +3,18 @@
 //! as their `SessionStore`, plus the event ingest that makes the main
 //! the single fan-out point.
 //!
-//! Only authoritative (fs-mode) instances register these; bridge mode
-//! never serves them (a bridge forwarding to itself would recurse).
+//! Every instance registers these, so an adapter hot-reload needs no
+//! registration, and only an authoritative (fs-mode) instance serves them:
+//! in bridge mode each call is refused (a bridge forwarding to itself would
+//! recurse).
 //! These functions bypass all domain logic — they are deployment
 //! plumbing, not an app API. Deny them to agents like every other
 //! mutating surface.
 
 use std::sync::Arc;
 
-use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
@@ -173,8 +175,7 @@ pub(crate) fn decode_base64(data: &str) -> Result<Vec<u8>, Error> {
 /// Message returned when a non-authoritative (bridge-mode) instance is asked to
 /// serve the raw store protocol. Only an fs-main instance is the durable store;
 /// a bridge forwarding these to itself would recurse.
-const BRIDGE_MODE_REJECT: &str =
-    "session::store::* is served only by an authoritative (fs-mode) instance; \
+const BRIDGE_MODE_REJECT: &str = "session::store::* is served only by an authoritative (fs-mode) instance; \
      this instance is currently in bridge mode";
 
 /// The live store, or a rejection when the instance is not fs-main. Snapshotted
@@ -520,8 +521,8 @@ pub fn register_store_protocol(iii: &Arc<IIIClient>, state: AppState) {
             }
         })
         .description(
-            "Internal store protocol: ingest a bridged instance's event envelopes and fan them \
-             out to local subscribers and every attached bridge.",
+            "Internal store protocol: ingest a bridged instance's event envelopes and call this \
+             instance's session::on-* event functions and session::store::on-events with them.",
         )
         .metadata(json!({ "internal": true, "trace_hidden": true })),
     );
@@ -533,8 +534,7 @@ pub fn register_store_protocol(iii: &Arc<IIIClient>, state: AppState) {
 mod tests {
     use super::*;
     use crate::config::{BridgeBackendConfig, StorageAdapter, WorkerConfig};
-    use crate::events::{BridgeSubscribers, TriggerSets};
-    use crate::runtime::{build_runtime, SessionBuildContext};
+    use crate::runtime::{SessionBuildContext, build_runtime};
 
     #[tokio::test]
     async fn store_protocol_gated_off_in_bridge_mode() {
@@ -553,8 +553,6 @@ mod tests {
         let ctx = Arc::new(SessionBuildContext {
             iii,
             local_url: "ws://127.0.0.1:59641".to_string(),
-            sets: TriggerSets::new(),
-            bridge_subscribers: BridgeSubscribers::new(),
             config_cell,
         });
         let runtime = build_runtime(&cfg, &ctx).expect("bridge runtime builds");

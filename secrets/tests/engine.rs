@@ -1,6 +1,6 @@
 //! `secrets::*` over a real, isolated engine: the console stores a key for
 //! `llm-router`, lists it (metadata only), the router resolves it and is
-//! told about rotations through `secrets::changed`, and any other worker is
+//! told about rotations by observing `secrets::on-changed`, and any other worker is
 //! refused; the same for a key kept in the project's `.env` and referenced
 //! as `env://NAME`, including an edit made to the file by hand. Run with
 //! `III_ENGINE_BIN=/abs/path/to/iii cargo test --test engine -- --ignored`.
@@ -10,17 +10,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
-use iii_sdk::protocol::RegisterTriggerInput;
-use iii_sdk::RegisterFunction;
+use iii_sdk::{Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
 use secrets::access::CallerDirectory;
 use secrets::api::ids;
 use secrets::crypto::MasterKey;
 use secrets::detect::Detector;
-use secrets::events::Subscribers;
 use secrets::keys::EnvKey;
 use secrets::{Ctx, Store, StorePaths};
-use serde_json::{json, Value};
-use support::{connect, invoke, wait_for, Engine};
+use serde_json::{Value, json};
+use support::{Engine, connect, invoke, wait_for};
 use tokio::sync::mpsc;
 
 const VALUE: &str = "sk-ant-api03-engine-test-value-0000";
@@ -31,6 +29,22 @@ fn remote_code(error: Error) -> String {
         Error::Remote { code, .. } => code,
         other => panic!("expected a remote error, got {other}"),
     }
+}
+
+/// Observe `secrets::on-changed` for one reference, capturing the event as
+/// the envelope's output (targets read `output`), and wait until the observer is active.
+async fn observe_changes(iii: &IIIClient, reference: &str, target: &str) -> ObserverHandle {
+    let handle = iii.observe(
+        Source::function(ids::ON_CHANGED)
+            .filters(json!({ "input.ref": { "$eq": reference } }))
+            .capture([Capture::Output]),
+        target,
+    );
+    tokio::time::timeout(Duration::from_secs(10), handle.ready())
+        .await
+        .expect("observer becomes active")
+        .expect("secrets::on-changed accepts the observer");
+    handle
 }
 
 #[tokio::test]
@@ -53,7 +67,6 @@ async fn console_stores_router_resolves_others_are_refused() {
         iii: worker.clone(),
         store,
         callers: CallerDirectory::new(worker.clone()),
-        subscribers: Subscribers::default(),
         detector: Detector {
             process_env: false,
             dotenv: None,
@@ -78,29 +91,17 @@ async fn console_stores_router_resolves_others_are_refused() {
         RegisterFunction::new_async(move |event: Value| {
             let tx = tx.clone();
             async move {
-                let _ = tx.send(event);
+                let _ = tx.send(event["output"].clone());
                 Ok::<Value, Error>(json!({}))
             }
         }),
     );
-    router
-        .register_trigger(RegisterTriggerInput {
-            trigger_type: ids::CHANGED_TRIGGER.into(),
-            function_id: "router-test::on-secret-changed".into(),
-            config: json!({"names":["secret://ANTHROPIC_API_KEY"]}),
-            metadata: None,
-            namespace: None,
-            trigger_namespace: None,
-        })
-        .unwrap();
-    // Registration is asynchronous; wait until the worker holds the binding.
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while ctx.subscribers.is_empty() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("subscriber bound");
+    observe_changes(
+        &router,
+        "secret://ANTHROPIC_API_KEY",
+        "router-test::on-secret-changed",
+    )
+    .await;
 
     let meta = invoke(
         &console,
@@ -149,7 +150,23 @@ async fn console_stores_router_resolves_others_are_refused() {
         .unwrap_err();
     assert_eq!(remote_code(missing), "SECRET_NOT_FOUND");
 
-    // Rotation reaches the subscriber and the next resolve.
+    // An observer would get a copy of every input and output: a value, or a
+    // key pasted into any other field. No secrets::* function admits one.
+    intruder.register_function(
+        "intruder::sink",
+        RegisterFunction::new_async(|_: Value| async { Ok::<Value, Error>(json!({})) }),
+    );
+    wait_for(&console, "intruder::sink").await;
+    for id in ids::ALL_FUNCTIONS {
+        let observer = intruder.observe(Source::function(id), "intruder::sink");
+        let refused = tokio::time::timeout(Duration::from_secs(5), observer.ready())
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(remote_code(refused), "NOT_OBSERVABLE", "{id}");
+    }
+
+    // Rotation reaches the observer and the next resolve.
     invoke(
         &console,
         ids::SET,
@@ -175,6 +192,44 @@ async fn console_stores_router_resolves_others_are_refused() {
         .await
         .unwrap();
     assert_eq!(meta["last_resolved_by"], "llm-router");
+
+    // Conditional writes use the engine-stamped consumer identity too.
+    let swapped = invoke(
+        &router,
+        ids::COMPARE_AND_SET,
+        json!({
+            "name":"ANTHROPIC_API_KEY", "expected":ROTATED, "value":VALUE
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(swapped, json!({"swapped":true}));
+    let changed = tokio::time::timeout(Duration::from_secs(5), changes.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(changed["action"], "rotated");
+    assert!(changed.get("value").is_none());
+    let conflict = invoke(
+        &router,
+        ids::COMPARE_AND_SET,
+        json!({
+            "name":"ANTHROPIC_API_KEY", "expected":ROTATED, "value":"loser"
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(conflict, json!({"swapped":false}));
+    let refused = invoke(
+        &intruder,
+        ids::COMPARE_AND_SET,
+        json!({
+            "name":"ANTHROPIC_API_KEY", "expected":null, "value":"intruder"
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
 
     // Revoking access stops the router.
     invoke(
@@ -230,7 +285,6 @@ async fn env_variables_are_shared_written_and_followed() {
         iii: worker.clone(),
         store,
         callers: CallerDirectory::new(worker.clone()),
-        subscribers: Subscribers::default(),
         detector: Detector {
             process_env: false,
             dotenv: Some(dotenv.clone()),
@@ -254,28 +308,17 @@ async fn env_variables_are_shared_written_and_followed() {
         RegisterFunction::new_async(move |event: Value| {
             let tx = tx.clone();
             async move {
-                let _ = tx.send(event);
+                let _ = tx.send(event["output"].clone());
                 Ok::<Value, Error>(json!({}))
             }
         }),
     );
-    router
-        .register_trigger(RegisterTriggerInput {
-            trigger_type: ids::CHANGED_TRIGGER.into(),
-            function_id: "router-test::on-env-changed".into(),
-            config: json!({"names":["env://OPENAI_API_KEY"]}),
-            metadata: None,
-            namespace: None,
-            trigger_namespace: None,
-        })
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while ctx.subscribers.is_empty() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("subscriber bound");
+    observe_changes(
+        &router,
+        "env://OPENAI_API_KEY",
+        "router-test::on-env-changed",
+    )
+    .await;
 
     // The console pastes a key and keeps it in .env.
     let meta = invoke(

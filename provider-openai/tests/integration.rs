@@ -3,11 +3,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iii_sdk::protocol::TriggerRequest;
-use iii_sdk::{register_worker, IIIClient};
+use iii_sdk::{CallRequest, IIIClient, register_worker};
 use llm_router::register::register_router;
 use provider_openai::register::register_provider;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 // ── engine bootstrap ── shared with llm-router and every provider suite; see
 // llm-router/tests/support/engine_fixture.rs for what it spawns (bare engine +
@@ -21,7 +20,7 @@ async fn call(
     function_id: &str,
     payload: Value,
 ) -> Result<Value, iii_sdk::errors::Error> {
-    iii.trigger(TriggerRequest {
+    iii.call(CallRequest {
         function_id: function_id.into(),
         payload,
         action: None,
@@ -34,24 +33,25 @@ async fn call(
 async fn consumer_channel(
     iii: &IIIClient,
 ) -> (
-    iii_sdk::channel::StreamChannelRef,
+    iii_sdk::protocol::StreamChannelRef,
     Arc<std::sync::Mutex<Vec<String>>>,
     tokio::task::JoinHandle<()>,
 ) {
-    let channel = iii_sdk::helpers::create_channel(iii, None)
-        .await
-        .expect("channel");
+    let pipe = iii.pipe().await.expect("channel");
+    // The write end's ref goes to the router; its serialized form is the ref.
+    let writer_ref: iii_sdk::protocol::StreamChannelRef =
+        serde_json::from_value(serde_json::to_value(&pipe.output).expect("ref")).expect("ref");
     let frames = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let f2 = frames.clone();
-    channel
-        .reader
-        .on_message(move |m| {
-            f2.lock().unwrap().push(m);
-        })
-        .await;
-    let writer_ref = channel.writer_ref.clone();
+    let input = pipe.input;
     let pump = tokio::spawn(async move {
-        let _ = channel.reader.read_all().await;
+        use futures::StreamExt;
+        let mut items = input.frames();
+        while let Some(Ok(item)) = items.next().await {
+            if let iii_sdk::protocol::ChannelItem::Text(m) = item {
+                f2.lock().unwrap().push(m);
+            }
+        }
     });
     (writer_ref, frames, pump)
 }
@@ -76,6 +76,8 @@ const STUB_RESPONSES_SSE: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-st
 
 const STUB_401: &str = "HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"message\":\"Incorrect API key provided.\",\"type\":\"invalid_request_error\",\"code\":\"invalid_api_key\"}}";
 
+const STUB_INPUT_TOKENS: &str = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"object\":\"response.input_tokens\",\"input_tokens\":1545}";
+
 const STUB_MODELS: &str = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"data\":[{\"id\":\"gpt-5.2\",\"object\":\"model\"},{\"id\":\"gpt-5.2-2025-12-11\",\"object\":\"model\"},{\"id\":\"gpt-5.4-2026-03-05\",\"object\":\"model\"},{\"id\":\"o3-mini\",\"object\":\"model\"},{\"id\":\"text-embedding-3-large\",\"object\":\"model\"}]}";
 
 async fn stub_upstream(messages_response: &'static str) -> StubUpstream {
@@ -97,6 +99,8 @@ async fn stub_upstream_at(messages_response: &'static str, endpoint: &str) -> St
                 let head = String::from_utf8_lossy(&buf[..n]);
                 let response = if head.starts_with("GET /v1/models") {
                     STUB_MODELS
+                } else if head.starts_with("POST /v1/responses/input_tokens ") {
+                    STUB_INPUT_TOKENS
                 } else {
                     messages_response
                 };
@@ -242,7 +246,7 @@ async fn chat_streams_end_to_end_with_cost_fill() {
     let consumer = register_worker(&engine.url, test_init_options());
     let (writer_ref, frames, pump) = consumer_channel(&consumer).await;
     let res = consumer
-        .trigger(TriggerRequest {
+        .call(CallRequest {
             function_id: "router::chat".into(),
             payload: json!({
                 "writer_ref": writer_ref,
@@ -289,7 +293,7 @@ async fn responses_streams_end_to_end() {
     let consumer = register_worker(&engine.url, test_init_options());
     let (writer_ref, frames, pump) = consumer_channel(&consumer).await;
     let response = consumer
-        .trigger(TriggerRequest {
+        .call(CallRequest {
             function_id: "router::chat".into(),
             payload: json!({
                 "writer_ref": writer_ref,
@@ -325,6 +329,32 @@ async fn responses_streams_end_to_end() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn count_tokens_meters_through_the_resolved_responses_endpoint() {
+    let engine = engine_or_skip!();
+    let stub = stub_upstream_at(STUB_RESPONSES_SSE, "/v1/responses").await;
+    let (router_iii, provider_iii) = boot_stack(&engine.url).await;
+    configure_stub_key(&router_iii, &stub.url).await;
+    // Same sequencing as the stream tests: the refresh lands the new slice.
+    refresh_and_wait(&router_iii, &provider_iii, "gpt-5.2").await;
+
+    let metered = call(
+        &provider_iii,
+        "provider::openai::count_tokens",
+        json!({
+            "model": "gpt-5.2",
+            "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }], "timestamp": 1 }],
+        }),
+    )
+    .await
+    .expect("count succeeds");
+    assert_eq!(metered["estimator"], "metered", "{metered}");
+    assert_eq!(metered["tokens"], 1545);
+
+    router_iii.shutdown();
+    provider_iii.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn upstream_401_surfaces_as_auth_expired_error_frame() {
     let engine = engine_or_skip!();
     let stub = stub_upstream(STUB_401).await;
@@ -334,7 +364,7 @@ async fn upstream_401_surfaces_as_auth_expired_error_frame() {
     let consumer = register_worker(&engine.url, test_init_options());
     let (writer_ref, frames, pump) = consumer_channel(&consumer).await;
     let res = consumer
-        .trigger(TriggerRequest {
+        .call(CallRequest {
             function_id: "router::chat".into(),
             payload: json!({
                 "writer_ref": writer_ref,
@@ -424,7 +454,7 @@ async fn provider_redeclares_on_router_ready() {
         .await
         .expect("router reboots");
 
-    // router::ready trigger → provider re-declares with its persisted token
+    // router::on-ready → provider re-declares with its persisted token
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let list = call(&router2, "router::provider::list", json!({}))

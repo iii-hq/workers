@@ -10,8 +10,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Engine HTTP `api_path`s for the bridge ingress routes, and the suffixes
-/// appended to `public_base_url` to build the URLs Slack posts to.
+/// Paths of the bridge ingress routes (`http::on-request` observers, with a
+/// leading `/`), and the suffixes appended to `public_base_url` to build the
+/// URLs Slack posts to.
 pub const EVENTS_API_PATH: &str = "slack/events";
 pub const INTERACTIONS_API_PATH: &str = "slack/interactions";
 
@@ -63,7 +64,7 @@ pub struct WorkerConfig {
     pub allowed_teams: Vec<String>,
 
     /// Bridge: fire a harness turn in channels only on an explicit @bot mention.
-    /// DMs always trigger. Default true.
+    /// DMs always run a turn. Default true.
     #[serde(default = "default_true")]
     pub require_mention: bool,
 
@@ -133,7 +134,7 @@ impl Default for WorkerConfig {
 impl WorkerConfig {
     pub fn from_yaml(yaml: &str) -> Result<Self, String> {
         let expanded = expand_env(yaml);
-        serde_yaml::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))
+        serde_yaml_ng::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))
     }
 
     pub fn from_file(path: &str) -> Result<Self, String> {

@@ -1,10 +1,12 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useState } from 'react'
 import type { ProviderListEntry } from '@/lib/models-catalog'
+import type { PinnedModel } from '@/lib/pinned-models'
 import type { RegistryWorker } from '@/lib/workers-registry'
 import type { ModelId, ModelOption, ThinkingLevel } from '@/types/chat'
 import { AddProviderPanel } from './AddProviderPanel'
-import { ModelPickerPanel } from './ModelPicker'
+import { ModelPicker, ModelPickerPanel } from './ModelPicker'
+import { PinnedModelMenu } from './PinnedModelMenu'
 import { ReasoningEffortSlider } from './ReasoningEffortSlider'
 
 /* Two real marks (Simple Icons, CC0) so the rail shows worker-declared SVGs
@@ -185,11 +187,13 @@ function InteractivePanel({
   initialModel = 'openai::gpt-5',
   initialEffort = 'medium',
   showReasoningEffort = true,
+  automaticLabel,
 }: {
   width?: number
   initialModel?: ModelId | null
   initialEffort?: ThinkingLevel
   showReasoningEffort?: boolean
+  automaticLabel?: string
 }) {
   const [model, setModel] = useState<ModelId | null>(initialModel)
   const [effort, setEffort] = useState<ThinkingLevel>(initialEffort)
@@ -205,8 +209,43 @@ function InteractivePanel({
         onConfigureProvider={() => {}}
         onAddProvider={() => {}}
         showReasoningEffort={showReasoningEffort}
+        automatic={
+          automaticLabel === undefined
+            ? undefined
+            : { label: automaticLabel, onSelect: () => setModel(null) }
+        }
       />
     </PanelFrame>
+  )
+}
+
+/** A worker form's model field: the trigger with an Automatic choice. */
+function AutomaticField({
+  label,
+  options = OPTIONS,
+  loading = false,
+}: {
+  label: string
+  options?: ModelOption[]
+  loading?: boolean
+}) {
+  const [model, setModel] = useState<ModelId | null>(null)
+  return (
+    <div className="w-[280px]">
+      <ModelPicker
+        value={model}
+        options={options}
+        providers={PROVIDERS}
+        thinkingLevel="default"
+        onChange={setModel}
+        onThinkingLevelChange={() => {}}
+        automatic={{ label, onSelect: () => setModel(null) }}
+        loading={loading}
+        showRefresh={false}
+        showProviderConfiguration={false}
+        showReasoningEffort={false}
+      />
+    </div>
   )
 }
 
@@ -266,6 +305,33 @@ export const Empty: Story = {
   ),
 }
 
+/** Unset and resolved: Automatic leads the list, selected, naming its model. */
+export const AutomaticResolved: Story = {
+  render: () => (
+    <div className="flex flex-col gap-6">
+      <AutomaticField label="Automatic · claude opus 4.7" />
+      <InteractivePanel
+        initialModel={null}
+        initialEffort="default"
+        showReasoningEffort={false}
+        automaticLabel="Automatic · claude opus 4.7"
+      />
+    </div>
+  ),
+}
+
+/** Unset with no usable provider: the trigger says so instead of "No models". */
+export const AutomaticNothingUsable: Story = {
+  render: () => (
+    <AutomaticField label="Automatic · no usable model" options={[]} />
+  ),
+}
+
+/** While the catalog loads, the trigger already reads Automatic. */
+export const AutomaticLoading: Story = {
+  render: () => <AutomaticField label="Automatic" options={[]} loading />,
+}
+
 /** The registry page: installed workers are left out, the rest offer Add. */
 export const AddProvider: Story = {
   render: () => (
@@ -306,4 +372,35 @@ export const EffortSlider: Story = {
       </div>
     )
   },
+}
+
+/** The composer's model menu: favorites, All models, effort and footer. A
+    search holds the list's height, so the menu never resizes as you type. */
+function InteractivePinnedMenu() {
+  const [model, setModel] = useState<ModelId | null>(OPTIONS[0]?.id ?? null)
+  const [effort, setEffort] = useState<ThinkingLevel>('medium')
+  const [pinned, setPinned] = useState<PinnedModel[]>(
+    OPTIONS.slice(0, 5).map((option) => ({ id: option.id, effort: 'default' })),
+  )
+  return (
+    <div className="flex max-h-[560px] w-[360px] flex-col overflow-hidden rounded-xl border border-edge bg-popover text-ink shadow-floating">
+      <PinnedModelMenu
+        value={model}
+        options={OPTIONS}
+        providers={PROVIDERS}
+        pinned={pinned}
+        thinkingLevel={effort}
+        efforts={[]}
+        onSelect={(id) => setModel(id)}
+        onThinkingLevelChange={setEffort}
+        onPinnedChange={setPinned}
+        onAddProvider={() => {}}
+        onEdit={() => {}}
+      />
+    </div>
+  )
+}
+
+export const PinnedMenu: Story = {
+  render: () => <InteractivePinnedMenu />,
 }

@@ -1,5 +1,8 @@
 static LAST_SUBSCRIBER_RECONCILE: std::sync::atomic::AtomicI64 =
     std::sync::atomic::AtomicI64::new(0);
+/// Subscribers without an observer at the last reconciliation.
+static ABSENT_SUBSCRIBERS: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
 use super::*;
 use sha2::Digest;
 
@@ -65,7 +68,7 @@ impl Service {
                 || spec.expires_at > now + chrono::Duration::days(i64::from(max_days))
             {
                 return Err(Failure::Invalid(format!(
-                    "expires_at must be in the future and at most {max_days} days away (webhooks.max_watch_days; never above 30, the quick-tunnel lease limit)"
+                    "expires_at must be in the future and at most {max_days} days away (webhooks.max_watch_days; never above 30, the tunnel lease limit)"
                 )));
             }
             ensure_repo(d, &spec.repo);
@@ -89,23 +92,22 @@ impl Service {
             .watches
             .get(&spec.watch_id)
             .is_some_and(Watch::live)
+            && let Err(e) = self.prepare_watch(&spec.watch_id).await
         {
-            if let Err(e) = self.prepare_watch(&spec.watch_id).await {
-                // Even an unavailable tunnel must not disguise an already-merged PR.
-                let reconciliation = self
-                    .reconcile_watch(&spec.watch_id, "initial-fallback")
-                    .await;
-                // Run both even when publication fails; retain the original
-                // preparation error in health, never disguise a failed setup.
-                let publication = self.publish_pending().await;
-                let cleanup = self.cleanup().await;
-                self.watch_error(&spec.watch_id, &e)?;
-                self.record_failure(&e)?;
-                reconciliation?;
-                publication?;
-                cleanup?;
-                return Err(e);
-            }
+            // Even an unavailable tunnel must not disguise an already-merged PR.
+            let reconciliation = self
+                .reconcile_watch(&spec.watch_id, "initial-fallback")
+                .await;
+            // Run both even when publication fails; retain the original
+            // preparation error in health, never disguise a failed setup.
+            let publication = self.publish_pending().await;
+            let cleanup = self.cleanup().await;
+            self.watch_error(&spec.watch_id, &e)?;
+            self.record_failure(&e)?;
+            reconciliation?;
+            publication?;
+            cleanup?;
+            return Err(e);
         }
         self.status(&spec.watch_id)
     }
@@ -120,7 +122,7 @@ impl Service {
     async fn acquire_lease(&self, id: &str) -> Result<()> {
         let data = self.store()?.read()?;
         let w = data.watches.get(id).ok_or(Failure::NotFound)?;
-        let lease = self.invoke("quick-tunnel::acquire", json!({"consumer_id": consumer_id(&data.installation, id), "tunnel_id": self.config.tunnel_id, "expires_at": w.spec.expires_at.to_rfc3339()})).await?;
+        let lease = self.invoke("tunnel::acquire", json!({"consumer_id": consumer_id(&data.installation, id), "tunnel_id": self.config.tunnel_id, "expires_at": w.spec.expires_at.to_rfc3339()})).await?;
         let lease_id = lease["lease_id"]
             .as_str()
             .filter(|id| !id.is_empty())
@@ -139,13 +141,10 @@ impl Service {
         if w.lease_id.is_none() {
             self.acquire_lease(id).await?;
         }
-        // Registration was submitted before acquire; the SDK does not expose
-        // binding acknowledgement. One status read closes the ready-event race.
+        // The tunnel observer was submitted before acquire and becomes
+        // active asynchronously. One status read closes the ready-event race.
         let status = self
-            .invoke(
-                "quick-tunnel::status",
-                json!({"tunnel_id":self.config.tunnel_id}),
-            )
+            .invoke("tunnel::status", json!({"tunnel_id":self.config.tunnel_id}))
             .await?;
         let status: TunnelSnapshot = serde_json::from_value(status)?;
         self.apply_tunnel(&status).await?;
@@ -183,10 +182,7 @@ impl Service {
         // UUID generations are identities, not sortable versions. Always use
         // this ONE authoritative read, including for delayed failure/ready events.
         let current = self
-            .invoke(
-                "quick-tunnel::status",
-                json!({"tunnel_id":self.config.tunnel_id}),
-            )
+            .invoke("tunnel::status", json!({"tunnel_id":self.config.tunnel_id}))
             .await;
         let current: TunnelSnapshot = match current.and_then(|v| Ok(serde_json::from_value(v)?)) {
             Ok(current) => current,
@@ -244,6 +240,15 @@ impl Service {
             }
             let result = async {
                 let changed = self.ensure_hook(&repo, url, &status.generation).await?;
+                if changed {
+                    // Best effort: a leftover hook only fails its deliveries,
+                    // so pruning it must never fail the watch.
+                    match self.prune_untracked_hooks(&repo, url).await {
+                        Ok(0) => {}
+                        Ok(pruned) => tracing::info!(%repo, pruned, "deleted untracked webhooks on this worker's public URL"),
+                        Err(error) => tracing::warn!(%repo, %error, "could not prune untracked webhooks"),
+                    }
+                }
                 if changed
                     || self.store()?.read()?.watches.values().any(|w| {
                         w.live() && w.spec.repo == repo && w.status == WatchState::Preparing
@@ -362,6 +367,69 @@ impl Service {
         })?;
         Ok(true)
     }
+    /// Deletes hooks in `repo` that target this worker's webhook route on the
+    /// current public URL but that this installation does not track.
+    ///
+    /// Only one installation serves `/webhooks/github/:endpoint_id` on the
+    /// listener, so such a hook is a leftover of this worker (lost state or an
+    /// interrupted cleanup) whose deliveries can only fail. OpenTunnel keeps the
+    /// public URL across restarts, so its leftovers keep matching it; with
+    /// cloudflared the URL changes per process and old leftovers cannot be
+    /// told apart from foreign hooks. Returns how many hooks were deleted.
+    pub(super) async fn prune_untracked_hooks(
+        &self,
+        repo: &str,
+        public_url: &str,
+    ) -> Result<usize> {
+        let prefix = format!("{}/webhooks/github/", public_url.trim_end_matches('/'));
+        let data = self.store()?.read()?;
+        // A create in flight has no hook id yet; its hook must not look stray.
+        if data
+            .repos
+            .values()
+            .any(|h| h.hook_id.is_none() && h.create_started)
+        {
+            return Ok(0);
+        }
+        let known_ids: std::collections::BTreeSet<u64> =
+            data.repos.values().filter_map(|h| h.hook_id).collect();
+        let known_urls: std::collections::BTreeSet<&str> = data
+            .repos
+            .values()
+            .flat_map(|h| [h.url.as_deref(), h.pending_url.as_deref()])
+            .flatten()
+            .collect();
+        let base = format!("repos/{repo}/hooks");
+        let mut endpoint = format!("{base}?per_page=100");
+        let mut seen = std::collections::BTreeSet::new();
+        let mut stale = Vec::new();
+        loop {
+            if seen.len() >= 5 || !seen.insert(endpoint.clone()) {
+                return Err(Failure::AmbiguousHook);
+            }
+            let output = self.api_output("GET", &endpoint, None, true).await?;
+            let (hooks, next) = hook_page(&output, &base)?;
+            for hook in hooks.as_array().ok_or(Failure::AmbiguousHook)? {
+                let id = hook["id"].as_u64().ok_or(Failure::AmbiguousHook)?;
+                let Some(url) = hook.pointer("/config/url").and_then(Value::as_str) else {
+                    continue;
+                };
+                if url.starts_with(&prefix) && !known_ids.contains(&id) && !known_urls.contains(url)
+                {
+                    stale.push(id);
+                }
+            }
+            match next {
+                Some(next) => endpoint = next,
+                // Only a complete listing proves which hooks are untracked.
+                None => break,
+            }
+        }
+        for id in &stale {
+            self.api("DELETE", &format!("{base}/{id}"), None).await?;
+        }
+        Ok(stale.len())
+    }
     async fn reconcile_create(&self, repo: &str) -> Result<()> {
         let data = self.store()?.read()?;
         let hook = data.repos.get(repo).ok_or(Failure::NotFound)?;
@@ -468,7 +536,7 @@ impl Service {
         if !w.live() {
             return Ok(());
         }
-        // Bindings were submitted, not acknowledged. A starting tunnel can
+        // Observers were submitted, not yet active. A starting tunnel can
         // resolve an already-merged PR, but an open watch must stay Preparing.
         let pr = self
             .api(
@@ -595,20 +663,19 @@ impl Service {
             {
                 continue;
             }
-            if let Some(lease_id) = &w.lease_id {
-                if let Err(e) = self
-                    .invoke("quick-tunnel::release", json!({"lease_id":lease_id}))
+            if let Some(lease_id) = &w.lease_id
+                && let Err(e) = self
+                    .invoke("tunnel::release", json!({"lease_id":lease_id}))
                     .await
-                {
-                    self.store()?.change(|d| {
-                        let w = d.watches.get_mut(id).ok_or(Failure::NotFound)?;
-                        w.status = WatchState::CleanupPending;
-                        w.error = Some(e.to_string());
-                        Ok(())
-                    })?;
-                    first_error.get_or_insert(e);
-                    continue;
-                }
+            {
+                self.store()?.change(|d| {
+                    let w = d.watches.get_mut(id).ok_or(Failure::NotFound)?;
+                    w.status = WatchState::CleanupPending;
+                    w.error = Some(e.to_string());
+                    Ok(())
+                })?;
+                first_error.get_or_insert(e);
+                continue;
             }
             self.store()?.change(|d| {
                 let w = d.watches.get_mut(id).ok_or(Failure::NotFound)?;
@@ -622,9 +689,9 @@ impl Service {
         }
         first_error.map_or(Ok(()), Err)
     }
-    /// Remove bindings, then stop every watch that lost its last listener.
+    /// Remove subscribers, then stop every watch that lost its last listener.
     /// Cleanup releases those leases and deletes the repository hook once no
-    /// live watch remains; quick-tunnel stops with its last lease.
+    /// live watch remains; tunnel stops with its last lease.
     pub(super) async fn drop_subscribers(&self, ids: &[String]) -> Result<Vec<String>> {
         let _guard = self.operations.lock().await;
         let grace = self.cell.read().await.webhooks.orphan_grace_minutes;
@@ -636,13 +703,13 @@ impl Service {
             for id in ids {
                 d.subscribers.remove(id);
             }
-            // Explicit cancellation means no further callback to these bindings.
+            // Explicit cancellation means no further callback to these subscribers.
             d.jobs.retain(|_, j| {
                 !matches!(j, Job::Notify { target, .. } | Job::ReviewNotify { target, .. } if ids.contains(&target.id))
             });
-            // A one-shot wake is unregistered right after it fires and re-armed
-            // at the end of its turn; only a grace period tells that apart from
-            // an owner that is gone for good.
+            // A one-shot wake is disposed right after it fires and observes
+            // again at the end of its turn; only a grace period tells that
+            // apart from an owner that is gone for good.
             let orphans = super::listeners::mark_orphans(d, &removed, Utc::now());
             if grace == 0 {
                 for id in &orphans {
@@ -665,9 +732,13 @@ impl Service {
         }
         Ok(stopped)
     }
-    /// Bindings removed while this worker was offline never reach
-    /// unregister_trigger. At most every five minutes, drop local copies the
-    /// engine no longer has (which also stops watches left without listeners).
+    /// Observers disposed while this worker was offline never reach its
+    /// removed hook: after a restart the engine announces only the current
+    /// ones. At most every five minutes, compare the local subscribers with
+    /// the observers this worker holds (`iii.observers`), and drop those
+    /// missing at two reconciliations in a row, so an observer the engine
+    /// has not announced yet is never dropped (which also stops watches left
+    /// without listeners).
     pub(super) async fn reconcile_subscribers(&self) -> Result<Vec<String>> {
         use std::sync::atomic::Ordering::Relaxed;
         let now = Utc::now().timestamp();
@@ -675,30 +746,25 @@ impl Service {
             return Ok(vec![]);
         }
         LAST_SUBSCRIBER_RECONCILE.store(now, Relaxed);
-        // Read before listing: a binding registered meanwhile is never dropped.
+        // Read before the observers: an observer added meanwhile is never dropped.
         let known: std::collections::BTreeSet<String> =
             self.store()?.read()?.subscribers.keys().cloned().collect();
-        if known.is_empty() {
-            return Ok(vec![]);
-        }
-        let listed = self
-            .invoke(
-                "engine::registered-triggers::list",
-                json!({"trigger_type": "github::pr::event", "include_pending": true, "include_internal": true}),
-            )
-            .await?;
-        let Some(rows) = listed["registered_triggers"].as_array() else {
-            return Ok(vec![]);
-        };
-        let engine = rows
+        let observed: std::collections::BTreeSet<String> = self
+            .iii
+            .observers(super::ON_EVENT_FN)
             .iter()
-            .filter_map(|r| r["id"].as_str().map(str::to_owned))
+            .map(|obs| obs.id().to_owned())
             .collect();
-        let stale = super::listeners::stale(&known, &engine);
+        let stale = {
+            let mut absent = ABSENT_SUBSCRIBERS.lock().unwrap_or_else(|e| e.into_inner());
+            let (stale, still_absent) = super::listeners::stale(&known, &observed, &absent);
+            *absent = still_absent;
+            stale
+        };
         if stale.is_empty() {
             return Ok(vec![]);
         }
-        tracing::info!(subscribers = ?stale, "dropping bindings the engine no longer has");
+        tracing::info!(subscribers = ?stale, "dropping subscribers without an observer");
         self.drop_subscribers(&stale).await
     }
     /// Maintenance only expires deadlines and drains/retries pending local work.
@@ -873,16 +939,15 @@ impl Service {
             }
             // Ingress can durably accept deliveries while the history is being
             // fetched (or a prior POST runs). Never reuse the initial snapshot.
-            if let Some(guid) = guid {
-                if self
+            if let Some(guid) = guid
+                && self
                     .store()?
                     .read()?
                     .deliveries
                     .contains(&format!("{id}:{guid}"))
-                {
-                    guids.insert(guid.to_owned());
-                    continue;
-                }
+            {
+                guids.insert(guid.to_owned());
+                continue;
             }
             self.api(
                 "POST",

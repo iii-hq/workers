@@ -1,12 +1,22 @@
 {
-  "description": "Search a bank's memories relevant to a query (BM25 + entities + corroboration + recency; no LLM). The same scorer the pre-generate hook uses — call it to preview an injection.",
+  "description": "Search a bank's memories relevant to a query (BM25 + entities + corroboration + recency; no LLM). The same scorer the pre-generate hook uses; the hook injects only the hits with evidence, one line per fact and the newer of a stated change, never an unpinned work-item or transient line stated over 7 days ago, and memory::preview shows exactly what it injects. mode lexical/semantic returns one raw arm (plain BM25, or cosine).",
   "function_id": "memory::recall",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "RecallMode": {
+        "enum": [
+          "hybrid",
+          "lexical",
+          "semantic"
+        ],
+        "type": "string"
+      }
+    },
     "properties": {
       "bank": {
         "default": null,
-        "description": "Bank to search; the configured default when omitted.",
+        "description": "Bank to search; omitted: the calling session's bank (with the default bank's memories about the user under one its directory chose, and its agent profile's bank, as the hook reads), else the configured default.",
         "type": [
           "string",
           "null"
@@ -29,6 +39,14 @@
           "integer",
           "null"
         ]
+      },
+      "mode": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/RecallMode"
+          }
+        ],
+        "description": "`hybrid` (default) is the fused scorer the hook uses. `lexical` and `semantic` return ONE raw arm (plain BM25, or cosine as the score) for callers that fuse arms themselves — consolidation interleaves both so a near-duplicate is never buried by the fused rank."
       },
       "query": {
         "type": "string"
@@ -69,7 +87,7 @@
             "type": "string"
           },
           {
-            "description": "Saved explicitly by an agent or a human (highest trust).",
+            "description": "Saved explicitly through `memory::save`: by a human (console, REST, CLI), or by an agent from a turn: then `source.turn_id` is set and it is that agent's note, not a fact the user stated.",
             "enum": [
               "stated"
             ],
@@ -139,6 +157,15 @@
               }
             ]
           },
+          "stated_at": {
+            "description": "When the fact was last STATED (said, re-observed, text edited): an extracted memory takes its message's time, not the pass's. Unlike `updated_at`, pin/tag/entity edits never bump it, so recency, the shown date and \"which statement is current\" go by it. Legacy records load as None.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "superseded_by": {
             "description": "Memory id that replaced this one, when superseded by content.",
             "type": [
@@ -181,7 +208,22 @@
               "null"
             ]
           },
+          "correction_reason": {
+            "description": "Set on a record written by `memory::correct`: why the old text was replaced, quoting the source conversation.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "entry_id": {
+            "description": "The last entry of the run the memory was extracted from.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "first_entry_id": {
+            "description": "The first entry of that run: with `entry_id` it bounds the span of transcript the memory came from. Absent on records written before spans were kept.",
             "type": [
               "string",
               "null"
@@ -192,12 +234,26 @@
               "string",
               "null"
             ]
+          },
+          "turn_id": {
+            "description": "The turn an explicit save was called from (`memory::save` inside a turn).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "type": "object"
       },
       "ScoredMemory": {
         "properties": {
+          "bank": {
+            "description": "The bank holding it, when not `bank`: the default bank, read under a bank the session's directory chose, or its agent profile's bank.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "memory": {
             "$ref": "#/definitions/Memory"
           },
@@ -209,6 +265,26 @@
         "required": [
           "memory",
           "score"
+        ],
+        "type": "object"
+      },
+      "VectorCoverage": {
+        "description": "Live memories of the response's `bank` with a vector comparable with the query's, of all its live memories. Layers read under it are not counted.",
+        "properties": {
+          "covered": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "live": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "covered",
+          "live"
         ],
         "type": "object"
       }
@@ -224,8 +300,19 @@
         "type": "array"
       },
       "retrieval": {
-        "description": "Retrieval mode actually used — degradation is explicit, never silent. Currently always `bm25-entity`; a semantic signal joins when the router grows an embeddings surface.",
+        "description": "Retrieval mode actually used — degradation is explicit, never silent. `hybrid`: `bm25-entity`, or `bm25-entity-semantic` when the query was embedded through `router::embed`. `lexical`: `lexical`. `semantic`: `semantic`, or `semantic-unavailable` (empty result — NOT \"no matches\") when the query could not be embedded. A label with semantic does not say every memory has a vector: see `vector_coverage`.",
         "type": "string"
+      },
+      "vector_coverage": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/VectorCoverage"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "How much of `bank` the semantic signal could reach. Present when the query was embedded and `bank` exists, so never in `lexical` mode. `covered < live` means some live memories have no vector in the query's model yet (backfill or a re-embed is still running), and the semantic arm cannot find them; `retrieval` does not change."
       }
     },
     "required": [

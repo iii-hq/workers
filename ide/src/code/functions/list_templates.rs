@@ -8,9 +8,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::code::config::CoderConfig;
-use crate::code::error::{err_to_string, CoderError};
+use crate::code::error::{CoderError, err_to_string};
 use crate::code::templates::{
-    load_worker_templates, resolve_source, Language, ResolvedSource, TemplateSourceInfo,
+    Language, ResolvedSource, TemplateSourceInfo, load_worker_templates, resolve_source,
 };
 
 // examples are wire-contract; goldens pin them.
@@ -85,6 +85,7 @@ fn listing(source: ResolvedSource) -> Result<ListTemplatesOutput, CoderError> {
 /// when the worker is named "a".
 #[cfg(test)]
 pub(crate) mod fixture {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
@@ -99,7 +100,7 @@ files:
   - workers/my-worker/src/index.ts
   - workers/my-worker/scripts/dev.sh
 next_steps:
-  - 'Call: iii trigger my-worker::hello'
+  - 'Call: iii call my-worker::hello'
 worker:
   dir: workers/my-worker
   name: my-worker
@@ -172,6 +173,7 @@ worker:
         for (path, body) in text {
             put(&root.join(path), body.as_bytes());
         }
+        #[cfg(unix)]
         std::fs::set_permissions(
             root.join("worker-node-ade/workers/my-worker/scripts/dev.sh"),
             std::fs::Permissions::from_mode(0o755),

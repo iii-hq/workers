@@ -1,5 +1,5 @@
 {
-  "description": "Count prompt tokens for {model, system_prompt?, tools?, messages} through the llama-server's own count endpoint, using the loaded model's tokenizer; never runs the model and costs nothing.",
+  "description": "Count prompt tokens for {model, system_prompt?, tools?, messages, thinking_level?, response_format?} through the llama-server's own count endpoint, using the loaded model's tokenizer; never runs the model and costs nothing.",
   "function_id": "provider::llamacpp::count_tokens",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -58,6 +58,17 @@
               "$ref": "#/definitions/ContentBlock"
             },
             "type": "array"
+          },
+          "error_details": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ErrorDetails"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What `error_kind` alone does not say, such as an account's usage limit. Omitted when absent; readers that don't know it ignore it."
           },
           "error_kind": {
             "anyOf": [
@@ -356,6 +367,37 @@
         ],
         "type": "string"
       },
+      "ErrorDetails": {
+        "description": "What an error's kind alone does not say. Optional on the assistant message and on the router's `ErrorShape`, and serialized only when present, so every reader that does not know it ignores it: `ErrorKind` itself keeps its five values, because its copies elsewhere deserialize it strictly.",
+        "properties": {
+          "resets_at_ms": {
+            "description": "When that limit resets, in milliseconds since the epoch.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "usage_limit": {
+            "default": false,
+            "description": "The account's usage limit is reached: a `rate_limited` that waiting a moment does not fix, so the router never retries it.",
+            "type": "boolean"
+          },
+          "window": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/UsageWindow"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Which limit was reached, when the provider said so. An unknown value reads as absent."
+          }
+        },
+        "type": "object"
+      },
       "ErrorKind": {
         "enum": [
           "auth_expired",
@@ -409,6 +451,18 @@
         ],
         "type": "string"
       },
+      "ResponseFormat": {
+        "properties": {
+          "schema": true,
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
       "StopReason": {
         "enum": [
           "end",
@@ -416,6 +470,18 @@
           "function_call",
           "aborted",
           "error"
+        ],
+        "type": "string"
+      },
+      "ThinkingLevel": {
+        "description": "\"off\" asks the provider not to reason at all and is honoured only where the model advertises `Model::supports_thinking_off` (elsewhere the provider falls back to its own lowest setting, or omits the parameter, and warns). \"minimal\" requests the lowest reasoning effort and needs only `thinking` support; levels map to provider-native knobs via `Model::thinking_budgets`.",
+        "enum": [
+          "off",
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
         ],
         "type": "string"
       },
@@ -471,6 +537,25 @@
         },
         "type": "object"
       },
+      "UsageWindow": {
+        "description": "The usage window an account's limit belongs to.",
+        "oneOf": [
+          {
+            "description": "The rolling five-hour window.",
+            "enum": [
+              "five_hour"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The weekly window (any of the plan's seven-day limits).",
+            "enum": [
+              "week"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "UserMessage": {
         "properties": {
           "content": {
@@ -514,6 +599,18 @@
         "description": "Model id the prompt targets; echoed in the reply, since `llama-server` counts with whichever model it has loaded.",
         "type": "string"
       },
+      "response_format": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ResponseFormat"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The turn's structured-output request, sent as the stream sends it."
+      },
       "system_prompt": {
         "default": null,
         "description": "System prompt counted as the leading wire message when present.",
@@ -521,6 +618,18 @@
           "string",
           "null"
         ]
+      },
+      "thinking_level": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ThinkingLevel"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The turn's reasoning level, mapped onto `chat_template_kwargs.enable_thinking` exactly as the stream does; absent counts the thinking-off prompt the stream sends by default."
       },
       "tools": {
         "default": null,

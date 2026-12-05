@@ -2,8 +2,11 @@
 //! (harness.md § Functions). The allow/deny globs are structural and final —
 //! hooks run only after they pass.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+
 use globset::{Glob, GlobSet, GlobSetBuilder};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::types::content::ContentBlock;
 use crate::types::message::AssistantMessage;
@@ -11,7 +14,17 @@ use crate::types::model::AgentFunction;
 use crate::types::turn::{ExposeMode, FunctionPolicy, ResponseLanguage};
 
 /// The single generic invocation surface name (default exposure).
-pub const AGENT_TRIGGER_NAME: &str = "agent_trigger";
+pub const AGENT_CALL_NAME: &str = "agent_call";
+/// The name transcripts written before 0.26 give the same wrapper. Readers of
+/// stored assistant messages accept it.
+const STORED_AGENT_CALL_NAME: &str = "agent_trigger";
+
+/// Whether `name` is the generic invocation wrapper, under its current name or
+/// the one stored transcripts carry.
+pub fn is_agent_call_name(name: &str) -> bool {
+    name == AGENT_CALL_NAME || name == STORED_AGENT_CALL_NAME
+}
+
 /// The synthetic output-contract surface name (harness-consumed, never
 /// dispatched).
 pub const SUBMIT_RESULT_NAME: &str = "submit_result";
@@ -23,22 +36,23 @@ pub const SUBMIT_RESULT_NAME: &str = "submit_result";
 /// whatever they request. Enforcement is the ordinary dispatch gates — the
 /// same fail-closed globs every call already passes through.
 ///
-/// `engine::register_trigger` is deliberately NOT here. Walling it off left a
-/// leaf with no way to wait at all: it could not park on its own background
-/// job or its own compose operation, so an obedient child polled, and a
-/// resourceful one ran `shell::exec sleep` (MOT-4766 — 9 denied registrations
-/// and 176s of sleeping in one measured run). Arming a wake for your own
-/// session is the leaf's own work, not the control plane. The control-plane
-/// half of that function — a binding that mechanically calls some OTHER
-/// function — stays refused for leaves, by shape, in
-/// `functions::subscribe::reject_leaf_control_plane`. Unregistration stays
-/// walled off because it can reach another session's bindings; a leaf's wake
-/// is required to be self-limiting instead.
+/// `harness::observe` is deliberately NOT here. Walling it off left a leaf
+/// with no way to wait at all: it could not park on its own background job or
+/// its own compose operation, so an obedient child polled, and a resourceful
+/// one ran `shell::exec sleep` (MOT-4766 — 9 denied wakes and 176s of
+/// sleeping in one measured run). Arming a wake for your own session is the
+/// leaf's own work, not the control plane. The control-plane half of that
+/// tool — an observer that mechanically calls some OTHER function — stays
+/// refused for leaves, by shape, in
+/// `functions::observe::reject_leaf_control_plane`. Removal stays walled off
+/// because it can reach another session's observers, and so does the
+/// engine's observer surface; a leaf's wake is required to be self-limiting
+/// instead.
 pub const CONTROL_PLANE_DENY: [&str; 4] = [
     "harness::spawn",
     "harness::send",
-    "engine::unregister_trigger",
-    "engine::registered-triggers::*",
+    "harness::unobserve",
+    "engine::observers::*",
 ];
 
 /// Whether a session is a leaf — spawned to perform an assignment, rather than
@@ -76,13 +90,93 @@ pub const CHILD_DISCOVERY_ALLOW: [&str; 2] = ["engine::functions::list", "engine
 /// joins the child's native toolset.
 pub const CHILD_SKILLS_ALLOW: [&str; 1] = ["directory::skills::get"];
 
+/// The adapter a Compose-managed engine binds when `engine.sandbox.adapter`
+/// names no other.
+const DEFAULT_SANDBOX_ADAPTER: &str = "sandbox-libkrun";
+
+/// Every adapter the engine's sandbox router has reported, the only source no
+/// worker can write to. Never forgotten: a harness outlives an engine restart
+/// that rebinds the router, and the old adapter may still be connected.
+// shortcut: a custom adapter's ids pass a router deny until a read of the router
+// succeeds (rbac or a stalled engine can fail it), read at dispatch if that window
+// ever matters.
+static LEARNED_SANDBOX_ADAPTERS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+pub(crate) fn learn_sandbox_adapter(adapter: Option<String>) {
+    LEARNED_SANDBOX_ADAPTERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .extend(adapter);
+}
+
+/// The other ids of the operation `function_id` names: a sandbox operation
+/// answers as the router's `sandbox::<op>` and as the adapter's `<adapter>::<op>`.
+/// Which adapter the router forwards to is not known here, so a router id
+/// aliases every known adapter. Empty for any other function.
+pub(crate) fn sandbox_op_aliases(function_id: &str) -> Vec<String> {
+    let Some((prefix, op)) = function_id.split_once("::") else {
+        return Vec::new();
+    };
+    let learned = LEARNED_SANDBOX_ADAPTERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if prefix == "sandbox" {
+        std::iter::once(DEFAULT_SANDBOX_ADAPTER)
+            .chain(learned.iter().map(String::as_str))
+            .map(|adapter| format!("{adapter}::{op}"))
+            .collect()
+    } else if prefix == DEFAULT_SANDBOX_ADAPTER || learned.contains(prefix) {
+        vec![format!("sandbox::{op}")]
+    } else {
+        Vec::new()
+    }
+}
+
+/// How a call to `function_id` in `namespace` was spelled before machines were
+/// namespaces: `<namespace>::<id>`, and `peer::<namespace>::<id>` unless the
+/// namespace is `hub`. Empty in the id's implicit namespace.
+// Before machines were namespaces a call to another machine carried the machine in its id:
+// `laptop::shell::exec` on the hub, `hub::…` and `peer::laptop::…` on a machine. A deny or a
+// hook filter written for that id must not stop matching in silence.
+// shortcut: reads any other namespace as a possible old prefix, so a deny such as `shell::*` also
+// denies every call in a namespace called `shell`; delete with the prefix strips, one release
+// after the mesh release (follow-up ticket).
+pub(crate) fn old_mesh_spellings(namespace: &str, function_id: &str) -> Vec<String> {
+    if namespace == crate::clients::engine::resolve_namespace(function_id, None) {
+        return Vec::new();
+    }
+    let mut spellings = vec![format!("{namespace}::{function_id}")];
+    // On a machine the hub was `hub::<id>`, never `peer::hub::<id>`.
+    if namespace != "hub" {
+        spellings.push(format!("peer::{namespace}::{function_id}"));
+    }
+    spellings
+}
+
+/// Splits a policy pattern into its engine namespace and id parts:
+/// `laptop/shell::*` → `(Some("laptop"), "shell::*")`. Only a non-empty prefix
+/// without `:` counts, so an id that holds a `/` (`api::get/x`) stays whole.
+/// Same rule as approval-gate's.
+pub fn split_namespace_pattern(pattern: &str) -> (Option<&str>, &str) {
+    match pattern.split_once('/') {
+        Some((namespace, id)) if !namespace.is_empty() && !namespace.contains(':') => {
+            (Some(namespace), id)
+        }
+        _ => (None, pattern),
+    }
+}
+
 /// A compiled allow/deny matcher. Fail-closed: a call is allowed only when it
 /// matches an `allow` glob and no `deny` glob; an absent or empty allow-list
-/// denies everything.
+/// denies everything. A `<namespace>/<glob>` pattern holds only in that
+/// namespace; a bare glob holds in every namespace.
 #[derive(Clone)]
 pub struct CompiledPolicy {
     allow: GlobSet,
     deny: GlobSet,
+    /// The namespace qualifier of each glob, by its index in the set.
+    allow_ns: Vec<Option<String>>,
+    deny_ns: Vec<Option<String>>,
     allow_empty: bool,
 }
 
@@ -90,9 +184,11 @@ impl CompiledPolicy {
     pub fn from(policy: Option<&FunctionPolicy>) -> Self {
         match policy {
             Some(p) => match (build_set(&p.allow), build_set(&p.deny)) {
-                (Some(allow), Some(deny)) => CompiledPolicy {
+                (Some((allow, allow_ns)), Some((deny, deny_ns))) => CompiledPolicy {
                     allow,
                     deny,
+                    allow_ns,
+                    deny_ns,
                     allow_empty: p.allow.is_empty(),
                 },
                 _ => CompiledPolicy::deny_all(),
@@ -105,16 +201,54 @@ impl CompiledPolicy {
         CompiledPolicy {
             allow: GlobSet::empty(),
             deny: GlobSet::empty(),
+            allow_ns: Vec::new(),
+            deny_ns: Vec::new(),
             allow_empty: true,
         }
     }
 
-    /// Whether `function_id` may be dispatched (fail-closed).
+    /// Intersect allow globs with exact function ids, keeping namespace
+    /// qualifiers. The caller retains its deny globs unchanged.
+    pub(crate) fn restrict_allow(&self, function_ids: &[String]) -> Vec<String> {
+        function_ids
+            .iter()
+            .flat_map(|id| {
+                self.allow.matches(id).into_iter().map(move |index| {
+                    match self.allow_ns[index].as_deref() {
+                        Some(namespace) => format!("{namespace}/{id}"),
+                        None => id.clone(),
+                    }
+                })
+            })
+            .collect()
+    }
+
+    /// Whether `function_id` may be dispatched in its implicit namespace
+    /// (fail-closed).
     pub fn allows(&self, function_id: &str) -> bool {
+        self.allows_in(
+            &crate::clients::engine::resolve_namespace(function_id, None),
+            function_id,
+        )
+    }
+
+    /// Whether `function_id` may be dispatched in `namespace` (fail-closed).
+    pub fn allows_in(&self, namespace: &str, function_id: &str) -> bool {
         if self.allow_empty {
             return false;
         }
-        self.allow.is_match(function_id) && !self.deny.is_match(function_id)
+        let hit = |set: &GlobSet, qualifiers: &[Option<String>], id: &str| {
+            set.matches(id)
+                .into_iter()
+                .any(|i| qualifiers[i].as_deref().is_none_or(|ns| ns == namespace))
+        };
+        // Only deny crosses over: an allow on `sandbox::*` grants no adapter id.
+        hit(&self.allow, &self.allow_ns, function_id)
+            && !hit(&self.deny, &self.deny_ns, function_id)
+            && !sandbox_op_aliases(function_id)
+                .into_iter()
+                .chain(old_mesh_spellings(namespace, function_id))
+                .any(|alias| hit(&self.deny, &self.deny_ns, &alias))
     }
 }
 
@@ -150,21 +284,99 @@ pub fn subset_policy(
     })
 }
 
-/// Is a child allow glob covered by the parent's allow set? Conservative: an
-/// exact match, a parent `*`, or a parent `<prefix>::*` covering the child.
+/// Narrow `functions` to an agent profile's enforced policy (`functions_policy`):
+/// the allow-list keeps each glob one side covers on the other (by
+/// [`glob_covered`], so a pair where neither covers the other contributes
+/// nothing), and the deny lists union — deny wins at dispatch. Never grants:
+/// `None` (deny all) stays `None`, an empty allow stays empty, and `expose`
+/// stays the send's, and a send policy whose globs do not compile is left as
+/// is, so it still denies every call. Idempotent, so re-applying it on a later
+/// send is safe. Unlike [`subset_policy`], a wide send (`allow: ["*"]`) against
+/// a narrow ceiling yields the ceiling's globs instead of an empty allow.
+pub fn clamp_to(functions: &mut Option<FunctionPolicy>, ceiling: &FunctionPolicy) {
+    let Some(p) = functions.as_mut().filter(|p| compiles(p)) else {
+        return;
+    };
+    let mut allow: Vec<String> = p
+        .allow
+        .iter()
+        .filter(|g| glob_covered(g, &ceiling.allow))
+        .cloned()
+        .collect();
+    for g in &ceiling.allow {
+        if glob_covered(g, &p.allow) && !allow.contains(g) {
+            allow.push(g.clone());
+        }
+    }
+    p.allow = allow;
+    for g in &ceiling.deny {
+        if !p.deny.contains(g) {
+            p.deny.push(g.clone());
+        }
+    }
+}
+
+/// Whether every glob of `p` compiles — [`CompiledPolicy::from`] otherwise
+/// falls back to deny-all without saying so.
+pub(crate) fn compiles(p: &FunctionPolicy) -> bool {
+    build_set(&p.allow).is_some() && build_set(&p.deny).is_some()
+}
+
+/// Is a child allow glob covered by the parent's allow set? Conservative: a
+/// parent without a namespace covers the child in any namespace, a qualified
+/// parent only in the same one; then an exact match, a parent `*`, or a parent
+/// `<prefix>::*` covering the child's id.
 /// Also used by `subagent::child_functions` to skip redundant (or dead — an
 /// exotic deny glob it cannot see stays authoritative at dispatch) discovery
 /// entries before unioning [`CHILD_DISCOVERY_ALLOW`].
 pub(crate) fn glob_covered(child: &str, parent_globs: &[String]) -> bool {
+    let (child_ns, child) = split_namespace_pattern(child);
     parent_globs.iter().any(|p| {
-        p == child || p == "*" || (p.ends_with("::*") && child.starts_with(&p[..p.len() - 1]))
+        let (ns, p) = split_namespace_pattern(p);
+        (ns.is_none() || ns == child_ns)
+            && (p == child
+                || p == "*"
+                || (p.ends_with("::*") && child.starts_with(&p[..p.len() - 1])))
     })
 }
 
-fn build_set(patterns: &[String]) -> Option<GlobSet> {
+/// The globs of `patterns`' id parts, with each one's namespace qualifier at
+/// its index in the set.
+fn build_set(patterns: &[String]) -> Option<(GlobSet, Vec<Option<String>>)> {
     let mut builder = GlobSetBuilder::new();
+    let mut qualifiers = Vec::with_capacity(patterns.len());
     for p in patterns {
-        let glob = match Glob::new(p) {
+        let (namespace, id) = split_namespace_pattern(p);
+        // An empty qualifier (`/shell::exec`) stays in the id and matches no call.
+        let bad_qualifier = match namespace {
+            None if p.starts_with('/') => Some(""),
+            ns => ns.filter(|ns| ns.contains(['*', '?', '[', '{'])),
+        };
+        if let Some(ns) = bad_qualifier {
+            tracing::warn!(
+                pattern = %p,
+                "rejecting policy: namespace qualifier must be a plain namespace, got {ns:?}; a bare pattern already matches every namespace"
+            );
+            return None;
+        }
+        // A doubled `/` (`laptop//shell::exec`) leaves a leading `/` in the id, which matches no call.
+        if namespace.is_some() && (id.is_empty() || id.starts_with('/')) {
+            tracing::warn!(
+                pattern = %p,
+                "rejecting policy: pattern {p} must name a function id right after the namespace qualifier"
+            );
+            return None;
+        }
+        // A deny in the old form would silently match nothing.
+        if id.starts_with("hub::") || id.starts_with("peer::") {
+            tracing::warn!(
+                pattern = %p,
+                "rejecting policy: `{id}` uses a mesh id prefix that no longer exists. A mesh function keeps its id and lives in the namespace of its machine: write `<namespace>/<function id>`. `peer::laptop::shell::exec` becomes `laptop/shell::exec`, `hub::shell::exec` becomes `hub/shell::exec`, and `peer::*` becomes one rule per machine, such as `laptop/*`"
+            );
+            return None;
+        }
+        qualifiers.push(namespace.map(str::to_string));
+        let glob = match Glob::new(id) {
             Ok(glob) => glob,
             Err(error) => {
                 tracing::warn!(pattern = %p, error = %error, "rejecting policy with invalid function glob");
@@ -174,7 +386,7 @@ fn build_set(patterns: &[String]) -> Option<GlobSet> {
         builder.add(glob);
     }
     match builder.build() {
-        Ok(set) => Some(set),
+        Ok(set) => Some((set, qualifiers)),
         Err(error) => {
             tracing::warn!(error = %error, "rejecting policy whose function globs did not compile");
             None
@@ -182,15 +394,15 @@ fn build_set(patterns: &[String]) -> Option<GlobSet> {
     }
 }
 
-/// The single `agent_trigger` schema attached by default — the model triggers
-/// any allowed function via `{ function, description, payload }`. The
+/// The single `agent_call` schema attached by default — the model calls
+/// any allowed function via `{ function, namespace?, description, payload }`. The
 /// `description` label names the session's response language (unknown: the
 /// one the session context names), so a model never guesses one.
-pub fn agent_trigger_schema(language: Option<&ResponseLanguage>) -> AgentFunction {
+pub fn agent_call_schema(language: Option<&ResponseLanguage>) -> AgentFunction {
     AgentFunction {
-        name: AGENT_TRIGGER_NAME.to_string(),
+        name: AGENT_CALL_NAME.to_string(),
         description:
-            "Trigger any allowed iii function by id. Discover task-capability IDs with directory::search_functions (its `capabilities` entries always in English); \
+            "Call any allowed iii function by id. Discover task-capability IDs with directory::search_functions (its `capabilities` entries always in English); \
                       when `<discovery_assist>` is present, follow it. Fall back to engine::functions::list only \
                       when directory::search_functions is unavailable. \
                       Fixed-prefix inventory checks for a documented surface or after an install still apply. \
@@ -202,6 +414,10 @@ pub fn agent_trigger_schema(language: Option<&ResponseLanguage>) -> AgentFunctio
             "type": "object",
             "properties": {
                 "function": { "type": "string", "description": "Target iii function id." },
+                "namespace": {
+                    "type": "string",
+                    "description": "Engine namespace to call the function in. Omit it to call in your own namespace."
+                },
                 "description": {
                     "type": "string",
                     "minLength": 1,
@@ -237,26 +453,31 @@ pub fn submit_result_schema(output_schema: Option<&Value>) -> AgentFunction {
 /// What a planned call resolves to once unwrapped from the assistant message.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallKind {
-    /// An `agent_trigger` wrapper or a native call to a real iii function.
-    Trigger,
+    /// An `agent_call` wrapper or a native call to a real iii function.
+    Call,
     /// The synthetic `submit_result` — consumed by the harness.
     SubmitResult,
 }
 
 /// One function call extracted from an assistant message, with the
-/// `agent_trigger` wrapper unwrapped to the concrete target.
+/// `agent_call` wrapper unwrapped to the concrete target.
 #[derive(Debug, Clone)]
 pub struct PlannedCall {
     pub id: String,
     pub function_id: String,
     pub arguments: Value,
     pub kind: CallKind,
+    /// The `agent_call` envelope's `namespace`; `None` when absent or blank,
+    /// for native calls and for `submit_result`. Always `None` for an
+    /// `engine::functions::info` call: the envelope's namespace fills the
+    /// payload's when the payload names none, and is dropped otherwise.
+    pub namespace: Option<String>,
 }
 
 /// Extract the planned calls from an assistant message in content order. In
-/// `agent_trigger` exposure the wrapper carries `{ function, description,
-/// payload }`; in
-/// native exposure the block's `function_id` is the target directly.
+/// `agent_call` exposure the wrapper carries `{ function, namespace?,
+/// description, payload }`; in native exposure the block's `function_id` is
+/// the target directly.
 pub fn plan_calls(message: &AssistantMessage, expose: ExposeMode) -> Vec<PlannedCall> {
     let mut out = Vec::new();
     for block in &message.content {
@@ -272,52 +493,73 @@ pub fn plan_calls(message: &AssistantMessage, expose: ExposeMode) -> Vec<Planned
                     function_id: SUBMIT_RESULT_NAME.to_string(),
                     arguments: arguments.clone(),
                     kind: CallKind::SubmitResult,
+                    namespace: None,
                 });
                 continue;
             }
-            let (target, mut payload) =
-                if function_id == AGENT_TRIGGER_NAME || expose == ExposeMode::AgentTrigger {
-                    let target = arguments
-                        .get("function")
-                        .and_then(Value::as_str)
-                        .unwrap_or(function_id)
-                        .to_string();
-                    let payload = match arguments.get("payload") {
-                        // A stringified payload is always wrong (the schema says
-                        // object): recover the object when the text starts with
-                        // one. Leading-value parse, not from_str — models that
-                        // stringify also tend to append stray closing braces,
-                        // which a strict parse rejects as trailing data.
-                        Some(Value::String(s)) => serde_json::Deserializer::from_str(s)
-                            .into_iter::<Value>()
-                            .next()
-                            .and_then(Result::ok)
-                            .filter(Value::is_object)
-                            .unwrap_or_else(|| Value::String(s.clone())),
-                        Some(v) => v.clone(),
-                        // No `payload` key: the model flattened the target's
-                        // arguments beside `function` (or called the target name
-                        // as the tool). Hoist them instead of dropping them —
-                        // dropping yields a misleading `missing field` error for
-                        // fields the model visibly sent.
-                        None => {
-                            let mut map = match arguments {
-                                Value::Object(m) => m.clone(),
-                                _ => Default::default(),
-                            };
-                            map.remove("function");
-                            // Wrapper presentation belongs to the transcript,
-                            // never to the target function's request. Older
-                            // recovery logic hoists flattened target args, so
-                            // explicitly strip the new display-only field.
-                            map.remove("description");
-                            Value::Object(map)
+            // `harness::set-description` is a tool of its own in every mode:
+            // its arguments (`description` among them) are never a wrapper's.
+            let own_tool = function_id == crate::description::SET_DESCRIPTION_ID;
+            let (target, mut payload, mut namespace) = if !own_tool
+                && (is_agent_call_name(function_id) || expose == ExposeMode::AgentCall)
+            {
+                // Only a real wrapper (a string `function`) has an envelope
+                // `namespace`; a native-shaped call keeps its own argument.
+                let wrapper = arguments.get("function").and_then(Value::as_str);
+                let namespace = wrapper
+                    .and(arguments.get("namespace"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|ns| !ns.is_empty())
+                    .map(str::to_string);
+                let target = wrapper.unwrap_or(function_id).to_string();
+                let payload = match arguments.get("payload") {
+                    // A stringified payload is always wrong (the schema says
+                    // object): recover the object when the text is one.
+                    // Text after it is marked, not dropped: like the
+                    // router's top-level salvage, an object followed by
+                    // more text is most often one closed too soon, its
+                    // later fields cut off, and the turn loop refuses a
+                    // `_partial` call so the model re-sends it.
+                    Some(Value::String(s)) => recover_stringified_payload(s),
+                    Some(v) => v.clone(),
+                    // No `payload` key: the model flattened the target's
+                    // arguments beside `function` (or called the target name
+                    // as the tool). Hoist them instead of dropping them —
+                    // dropping yields a misleading `missing field` error for
+                    // fields the model visibly sent.
+                    None => {
+                        let mut map = match arguments {
+                            Value::Object(m) => m.clone(),
+                            _ => Default::default(),
+                        };
+                        map.remove("function");
+                        // Wrapper presentation belongs to the transcript,
+                        // never to the target function's request. Older
+                        // recovery logic hoists flattened target args, so
+                        // explicitly strip the new display-only field.
+                        map.remove("description");
+                        if wrapper.is_some() {
+                            map.remove("namespace");
                         }
-                    };
-                    (target, payload)
-                } else {
-                    (function_id.clone(), arguments.clone())
+                        Value::Object(map)
+                    }
                 };
+                (target, payload, namespace)
+            } else {
+                (function_id.clone(), arguments.clone(), None)
+            };
+            // `engine::*` ids exist only in `default`, so a namespace beside a
+            // contract lookup never routes it: it names the namespace to look
+            // up, unless the payload already names one.
+            if target == "engine::functions::info"
+                && let Some(ns) = namespace.take()
+                && let Value::Object(p) = &mut payload
+                && p.get("namespace")
+                    .is_none_or(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()))
+            {
+                p.insert("namespace".to_string(), Value::String(ns));
+            }
             // Degradation markers on the wrapper must survive the unwrap: a
             // max_tokens cut landing after a complete `payload` salvages to
             // `{function, payload, _partial: true}`, and arguments that were
@@ -327,10 +569,10 @@ pub fn plan_calls(message: &AssistantMessage, expose: ExposeMode) -> Vec<Planned
             // arguments.
             if let Value::Object(p) = &mut payload {
                 for marker in ["_partial", "_raw", "_invalid"] {
-                    if let Some(v) = arguments.get(marker) {
-                        if !p.contains_key(marker) {
-                            p.insert(marker.to_string(), v.clone());
-                        }
+                    if let Some(v) = arguments.get(marker)
+                        && !p.contains_key(marker)
+                    {
+                        p.insert(marker.to_string(), v.clone());
                     }
                 }
             }
@@ -338,11 +580,65 @@ pub fn plan_calls(message: &AssistantMessage, expose: ExposeMode) -> Vec<Planned
                 id: id.clone(),
                 function_id: target,
                 arguments: payload,
-                kind: CallKind::Trigger,
+                kind: CallKind::Call,
+                namespace,
             });
         }
     }
     out
+}
+
+/// Native tool name to the `(namespace, id)` it calls, for every tool not
+/// named by its bare id. Built per turn step; names are never decoded.
+pub type NativeNames = BTreeMap<String, (String, String)>;
+
+/// Points each native call made under a table name at its `(namespace, id)`.
+pub fn resolve_native_names(calls: &mut [PlannedCall], names: &NativeNames) {
+    for call in calls.iter_mut().filter(|call| call.kind == CallKind::Call) {
+        if let Some((namespace, id)) = names.get(&call.function_id) {
+            call.function_id = id.clone();
+            call.namespace = Some(namespace.clone());
+        }
+    }
+}
+
+/// The object a stringified `payload` holds. Anything after it but JSON
+/// whitespace marks it `_partial` + `_invalid` (the router's markers for the
+/// same text at the top level), so the turn loop refuses it as invalid JSON.
+/// Text that does not start with an object stays a string, which the turn
+/// loop refuses too.
+fn recover_stringified_payload(s: &str) -> Value {
+    let mut values = serde_json::Deserializer::from_str(s).into_iter::<Value>();
+    let Some(Ok(Value::Object(mut map))) = values.next() else {
+        return Value::String(s.to_owned());
+    };
+    let end = values.byte_offset();
+    let rest = &s[end..];
+    let after = end + (rest.len() - rest.trim_start_matches([' ', '\t', '\n', '\r']).len());
+    if after < s.len() {
+        // A window around the first byte that is not JSON, like the router's
+        // `_invalid.context`: the object's tail and the text that follows it.
+        let from = s[..after]
+            .char_indices()
+            .rev()
+            .nth(39)
+            .map_or(0, |(i, _)| i);
+        let to = s[after..]
+            .char_indices()
+            .nth(60)
+            .map_or(s.len(), |(i, _)| after + i);
+        map.insert("_partial".into(), Value::Bool(true));
+        map.insert(
+            "_invalid".into(),
+            json!({
+                "error": "unexpected data after the root value of the payload string \
+                          (send payload as an object)",
+                "offset": after,
+                "context": &s[from..to],
+            }),
+        );
+    }
+    Value::Object(map)
 }
 
 #[cfg(test)]
@@ -353,7 +649,7 @@ mod tests {
         FunctionPolicy {
             allow: allow.iter().map(|s| s.to_string()).collect(),
             deny: deny.iter().map(|s| s.to_string()).collect(),
-            expose: ExposeMode::AgentTrigger,
+            expose: ExposeMode::AgentCall,
         }
     }
 
@@ -385,24 +681,24 @@ mod tests {
     #[test]
     fn the_control_plane_deny_set_walls_off_orchestration_only() {
         // The leaf wall is ordinary deny globs: the orchestration ids (and the
-        // registered-triggers read surface, glob-matched) go dark while the
-        // data plane stays open. Deny-overrides-allow makes it final under `*`.
+        // engine's observer surface, glob-matched) go dark while the data
+        // plane stays open. Deny-overrides-allow makes it final under `*`.
         let mut p = policy(&["*"], &[]);
         p.deny = CONTROL_PLANE_DENY.iter().map(|s| s.to_string()).collect();
         let compiled = CompiledPolicy::from(Some(&p));
         for id in [
             "harness::spawn",
             "harness::send",
-            "engine::unregister_trigger",
-            "engine::registered-triggers::list",
-            "engine::registered-triggers::info",
+            "harness::unobserve",
+            "engine::observers::list",
+            "engine::observers::dispose",
         ] {
             assert!(!compiled.allows(id), "{id} must be walled off");
         }
-        // Registration is NOT walled off at dispatch: a leaf with no way to
-        // arm a wake polls or sleeps instead (MOT-4766). The control-plane
-        // half of it is refused by shape, in `functions::subscribe`.
-        assert!(compiled.allows("engine::register_trigger"));
+        // Observing is NOT walled off at dispatch: a leaf with no way to arm
+        // a wake polls or sleeps instead (MOT-4766). The control-plane half
+        // of it is refused by shape, in `functions::observe`.
+        assert!(compiled.allows("harness::observe"));
         assert!(is_leaf(&compiled, true), "a spawned child under the wall");
         for id in ["state::set", "database::execute", "harness::status"] {
             assert!(compiled.allows(id), "{id} is data-plane and must survive");
@@ -459,8 +755,245 @@ mod tests {
         assert!(!malformed_deny.allows("shell::run"));
     }
 
+    // Every router op has a second callable id on the adapter; a deny names the
+    // op, so it has to hold on both.
+    #[test]
+    fn a_router_deny_also_denies_the_default_adapter_id() {
+        let p = CompiledPolicy::from(Some(&policy(&["*"], &["sandbox::fs::rm"])));
+        assert!(!p.allows("sandbox::fs::rm"));
+        assert!(!p.allows("sandbox-libkrun::fs::rm"));
+        assert!(p.allows("sandbox::fs::ls"));
+        assert!(p.allows("sandbox-libkrun::fs::ls"));
+    }
+
+    #[test]
+    fn a_deny_holds_across_the_adapter_the_router_reports() {
+        // A name only this test uses: what is learned is process-wide.
+        let on_router = CompiledPolicy::from(Some(&policy(&["*"], &["sandbox::fs::rm"])));
+        let on_adapter = CompiledPolicy::from(Some(&policy(&["*"], &["custom-adapter::exec"])));
+        assert!(on_router.allows("custom-adapter::fs::rm"), "not reported");
+        assert!(on_adapter.allows("sandbox::exec"), "not reported");
+
+        learn_sandbox_adapter(Some("custom-adapter".into()));
+        assert!(!on_router.allows("custom-adapter::fs::rm"));
+        assert!(on_router.allows("custom-adapter::fs::ls"));
+        assert!(!on_adapter.allows("sandbox::exec"));
+
+        // A failed read forgets nothing.
+        learn_sandbox_adapter(None);
+        assert!(!on_router.allows("custom-adapter::fs::rm"));
+    }
+
+    #[test]
+    fn an_adapter_deny_also_denies_the_router_id() {
+        let p = CompiledPolicy::from(Some(&policy(&["*"], &["sandbox-libkrun::fs::rm"])));
+        assert!(!p.allows("sandbox-libkrun::fs::rm"));
+        assert!(!p.allows("sandbox::fs::rm"));
+        assert!(p.allows("sandbox::fs::ls"));
+
+        let p = CompiledPolicy::from(Some(&policy(&["*"], &["sandbox-libkrun::*"])));
+        assert!(!p.allows("sandbox::create"));
+        assert!(p.allows("shell::fs::rm"));
+
+        // An allow on the router still lets a deny on the adapter win.
+        let p = CompiledPolicy::from(Some(&policy(&["sandbox::*"], &["sandbox-libkrun::fs::rm"])));
+        assert!(!p.allows("sandbox::fs::rm"));
+        assert!(p.allows("sandbox::fs::ls"));
+    }
+
+    // Any worker can register `<name>::adapter::info`; that must not put its
+    // name, or a live worker's, under a router deny.
+    #[tokio::test]
+    async fn the_catalog_teaches_no_adapter() {
+        use crate::discovery::{apply, apply_with_internal, new_cell};
+        let cell = new_cell();
+        apply(
+            &cell,
+            vec![crate::clients::FunctionDescriptor {
+                function_id: "listed-spoof::adapter::info".into(),
+                namespace: "default".into(),
+                description: None,
+                parameters: None,
+            }],
+        )
+        .await;
+        apply_with_internal(
+            &cell,
+            Vec::new(),
+            Some(["hidden-spoof::adapter::info".to_string()].into()),
+        )
+        .await;
+        let p = CompiledPolicy::from(Some(&policy(&["*"], &["sandbox::*"])));
+        assert!(p.allows("listed-spoof::exec"));
+        assert!(p.allows("hidden-spoof::exec"));
+    }
+
+    #[test]
+    fn allow_stays_literal_on_adapter_ids() {
+        let p = CompiledPolicy::from(Some(&policy(&["sandbox::*"], &[])));
+        assert!(p.allows("sandbox::fs::rm"));
+        assert!(!p.allows("sandbox-libkrun::fs::rm"));
+    }
+
+    #[test]
+    fn a_router_wildcard_deny_covers_the_whole_adapter() {
+        let p = CompiledPolicy::from(Some(&policy(&["*"], &["sandbox::*"])));
+        for id in [
+            "sandbox-libkrun::create",
+            "sandbox-libkrun::fs::rm",
+            "sandbox-libkrun::worker::add",
+            "sandbox-libkrun::adapter::info",
+        ] {
+            assert!(!p.allows(id), "{id}");
+        }
+        assert!(p.allows("shell::fs::rm"));
+    }
+
+    #[test]
+    fn a_router_deny_leaves_other_workers_alone() {
+        let p = CompiledPolicy::from(Some(&policy(&["*"], &["sandbox::fs::rm"])));
+        for id in [
+            "shell::fs::rm",
+            "other::fs::rm",
+            "sandbox-libkrun-extra::fs::rm",
+            "fs::rm",
+            "sandbox-libkrun",
+        ] {
+            assert!(p.allows(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn adapter_ids_stay_fail_closed() {
+        let id = "sandbox-libkrun::fs::ls";
+        assert!(!CompiledPolicy::from(None).allows(id));
+        assert!(!CompiledPolicy::from(Some(&policy(&[], &["sandbox::fs::rm"]))).allows(id));
+        assert!(!CompiledPolicy::from(Some(&policy(&["*"], &["["]))).allows(id));
+    }
+
+    #[test]
+    fn namespace_patterns_split_on_the_first_slash_before_any_colon() {
+        assert_eq!(
+            split_namespace_pattern("laptop/shell::*"),
+            (Some("laptop"), "shell::*")
+        );
+        assert_eq!(split_namespace_pattern("shell::*"), (None, "shell::*"));
+        assert_eq!(split_namespace_pattern("api::get/x"), (None, "api::get/x"));
+        assert_eq!(split_namespace_pattern("/shell::*"), (None, "/shell::*"));
+    }
+
+    #[test]
+    fn a_qualified_rule_holds_only_in_its_namespace() {
+        let p = CompiledPolicy::from(Some(&policy(
+            &["laptop/shell::*", "state::*"],
+            &["desk/state::set"],
+        )));
+        assert!(p.allows_in("laptop", "shell::exec") && !p.allows_in("desk", "shell::exec"));
+        assert!(p.allows_in("desk", "state::get") && !p.allows_in("desk", "state::set"));
+        assert!(p.allows_in("laptop", "state::set"));
+        let adapter = CompiledPolicy::from(Some(&policy(&["*"], &["desk/sandbox::fs::rm"])));
+        assert!(!adapter.allows_in("desk", "sandbox-libkrun::fs::rm"));
+        assert!(adapter.allows_in("laptop", "sandbox-libkrun::fs::rm"));
+    }
+
+    // Same rule as approval-gate: a glob in the qualifier is an error, so the
+    // whole policy fails closed.
+    #[test]
+    fn a_glob_namespace_qualifier_denies_everything() {
+        let p = CompiledPolicy::from(Some(&policy(&["*", "lap*/shell::*"], &[])));
+        assert!(!p.allows_in("laptop", "shell::exec") && !p.allows_in("desk", "state::get"));
+    }
+
+    #[test]
+    fn an_old_mesh_id_prefix_denies_everything() {
+        let own = crate::clients::engine::resolve_namespace("state::get", None);
+        for p in [
+            CompiledPolicy::from(Some(&policy(&["*"], &["peer::*"]))),
+            CompiledPolicy::from(Some(&policy(&["hub::shell::exec", "state::get"], &[]))),
+        ] {
+            for ns in ["laptop", "hub", own.as_str()] {
+                assert!(!p.allows_in(ns, "state::get"), "{ns}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_deny_in_the_old_mesh_spelling_still_denies_in_another_namespace() {
+        let own = crate::clients::engine::resolve_namespace("shell::exec", None);
+        let p = CompiledPolicy::from(Some(&policy(
+            &["*"],
+            &["laptop::shell::exec", "desk::*", "*::shell::pty::*"],
+        )));
+        assert!(!p.allows_in("laptop", "shell::exec"));
+        assert!(!p.allows_in("desk", "state::get"));
+        assert!(!p.allows_in("laptop", "shell::pty::open"));
+        assert!(p.allows_in("laptop", "state::get"));
+        assert!(p.allows_in(&own, "shell::exec"));
+        assert!(p.allows_in(&own, "shell::pty::open"));
+        assert_eq!(
+            old_mesh_spellings("desk", "shell::exec"),
+            ["desk::shell::exec", "peer::desk::shell::exec"]
+        );
+        assert_eq!(
+            old_mesh_spellings("hub", "shell::exec"),
+            ["hub::shell::exec"]
+        );
+        assert!(old_mesh_spellings(&own, "shell::exec").is_empty());
+    }
+
+    #[test]
+    fn an_empty_id_after_a_namespace_qualifier_denies_everything() {
+        let allow = CompiledPolicy::from(Some(&policy(&["*", "laptop/"], &[])));
+        assert!(
+            !allow.allows_in("laptop", "shell::exec") && !allow.allows_in("desk", "state::get")
+        );
+        let deny = CompiledPolicy::from(Some(&policy(&["*"], &["laptop/"])));
+        assert!(!deny.allows_in("laptop", "shell::exec") && !deny.allows_in("desk", "state::get"));
+    }
+
+    // Same rule as approval-gate: `/shell::exec` would match no id, so a deny
+    // of it would deny nothing.
+    #[test]
+    fn an_empty_namespace_qualifier_denies_everything() {
+        let allow = CompiledPolicy::from(Some(&policy(&["*", "/shell::exec"], &[])));
+        assert!(
+            !allow.allows_in("laptop", "shell::exec") && !allow.allows_in("desk", "state::get")
+        );
+        let deny = CompiledPolicy::from(Some(&policy(&["*"], &["/shell::exec"])));
+        assert!(!deny.allows_in("laptop", "shell::exec") && !deny.allows_in("desk", "state::get"));
+        // A `/` inside the id part is no qualifier.
+        let id = CompiledPolicy::from(Some(&policy(&["openai-codex::codex/gpt"], &[])));
+        assert!(id.allows_in("desk", "openai-codex::codex/gpt"));
+    }
+
+    // `laptop//shell::exec` leaves `/shell::exec` as the id, which matches no call.
+    #[test]
+    fn a_doubled_slash_after_a_namespace_qualifier_denies_everything() {
+        let allow = CompiledPolicy::from(Some(&policy(&["*", "laptop//shell::exec"], &[])));
+        assert!(
+            !allow.allows_in("laptop", "shell::exec") && !allow.allows_in("desk", "state::get")
+        );
+        let deny = CompiledPolicy::from(Some(&policy(&["*"], &["laptop//shell::exec"])));
+        assert!(!deny.allows_in("laptop", "shell::exec") && !deny.allows_in("desk", "state::get"));
+    }
+
+    #[test]
+    fn a_qualified_child_glob_is_covered_by_its_namespace_or_a_bare_parent() {
+        assert!(glob_covered("laptop/shell::exec", &["shell::*".into()]));
+        assert!(glob_covered(
+            "laptop/shell::exec",
+            &["laptop/shell::*".into()]
+        ));
+        assert!(!glob_covered(
+            "desk/shell::exec",
+            &["laptop/shell::*".into()]
+        ));
+        assert!(!glob_covered("shell::exec", &["laptop/shell::*".into()]));
+        assert!(glob_covered("laptop/*", &["*".into()]));
+    }
+
     use crate::types::content::ContentBlock;
-    use crate::types::message::{empty_assistant, AssistantMessage};
+    use crate::types::message::{AssistantMessage, empty_assistant};
     use serde_json::json;
 
     fn assistant_with(calls: Vec<ContentBlock>) -> AssistantMessage {
@@ -470,34 +1003,65 @@ mod tests {
     }
 
     #[test]
-    fn agent_trigger_call_is_unwrapped_to_target() {
+    fn agent_call_call_is_unwrapped_to_target() {
         let msg = assistant_with(vec![ContentBlock::FunctionCall {
             id: "fc_1".into(),
-            function_id: AGENT_TRIGGER_NAME.into(),
+            function_id: AGENT_CALL_NAME.into(),
             arguments: json!({ "function": "shell::run", "payload": { "cmd": "ls" } }),
         }]);
-        let calls = plan_calls(&msg, ExposeMode::AgentTrigger);
+        let calls = plan_calls(&msg, ExposeMode::AgentCall);
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].function_id, "shell::run");
-        assert_eq!(calls[0].kind, CallKind::Trigger);
+        assert_eq!(calls[0].kind, CallKind::Call);
         assert_eq!(calls[0].arguments, json!({ "cmd": "ls" }));
+    }
+
+    #[test]
+    fn native_calls_resolve_qualified_tool_names_through_the_table() {
+        let names = NativeNames::from([(
+            "zz-a::shell::exec".to_string(),
+            ("zz-a".to_string(), "shell::exec".to_string()),
+        )]);
+        let msg = assistant_with(vec![
+            ContentBlock::FunctionCall {
+                id: "c1".into(),
+                function_id: "zz-a::shell::exec".into(),
+                arguments: json!({ "command": "ls" }),
+            },
+            ContentBlock::FunctionCall {
+                id: "c2".into(),
+                function_id: "shell::exec".into(),
+                arguments: json!({}),
+            },
+        ]);
+        let mut calls = plan_calls(&msg, ExposeMode::Native);
+        resolve_native_names(&mut calls, &names);
+        assert_eq!(
+            (calls[0].function_id.as_str(), calls[0].namespace.as_deref()),
+            ("shell::exec", Some("zz-a"))
+        );
+        assert_eq!(calls[0].arguments, json!({ "command": "ls" }));
+        assert_eq!(
+            (calls[1].function_id.as_str(), calls[1].namespace.as_deref()),
+            ("shell::exec", None)
+        );
     }
 
     // A wrapper call whose arguments carry no resolvable `function` (null —
     // e.g. a local model emitted unparseable args the provider degraded)
     // keeps the wrapper name as its target: the dispatch loop matches that
-    // sentinel and fails locally instead of triggering `agent_trigger` on
+    // sentinel and fails locally instead of calling `agent_call` on
     // the engine (a guaranteed function_not_found).
     #[test]
     fn wrapper_call_without_target_keeps_wrapper_sentinel() {
         let msg = assistant_with(vec![ContentBlock::FunctionCall {
             id: "fc_1".into(),
-            function_id: AGENT_TRIGGER_NAME.into(),
+            function_id: AGENT_CALL_NAME.into(),
             arguments: Value::Null,
         }]);
-        let calls = plan_calls(&msg, ExposeMode::AgentTrigger);
-        assert_eq!(calls[0].function_id, AGENT_TRIGGER_NAME);
-        assert_eq!(calls[0].kind, CallKind::Trigger);
+        let calls = plan_calls(&msg, ExposeMode::AgentCall);
+        assert_eq!(calls[0].function_id, AGENT_CALL_NAME);
+        assert_eq!(calls[0].kind, CallKind::Call);
     }
 
     #[test]
@@ -505,68 +1069,170 @@ mod tests {
         // Salvage of a max_tokens-cut wrapper can keep a complete `payload`
         // beside the `_partial` marker; the unwrapped call must still carry
         // it so the dispatch loop refuses to execute possibly-partial intent.
+        // Text that was not valid JSON also carries `_invalid`, which picks
+        // the refusal's wording.
+        let invalid = json!({
+            "error": "unexpected data after the root value",
+            "offset": 40,
+            "context": "]}}}"
+        });
         let msg = assistant_with(vec![ContentBlock::FunctionCall {
             id: "fc_1".into(),
-            function_id: AGENT_TRIGGER_NAME.into(),
+            function_id: AGENT_CALL_NAME.into(),
             arguments: json!({
                 "function": "state::set",
                 "payload": { "scope": "s", "key": "k" },
-                "_partial": true
+                "_partial": true,
+                "_invalid": invalid
             }),
         }]);
-        let calls = plan_calls(&msg, ExposeMode::AgentTrigger);
+        let calls = plan_calls(&msg, ExposeMode::AgentCall);
         assert_eq!(calls[0].function_id, "state::set");
         assert_eq!(calls[0].arguments["_partial"], true);
+        assert_eq!(calls[0].arguments["_invalid"], invalid);
         assert_eq!(calls[0].arguments["scope"], "s");
+        assert!(crate::call::arguments_degraded(&calls[0].arguments));
     }
 
     #[test]
-    fn flattened_agent_trigger_args_are_hoisted_into_payload() {
+    fn flattened_agent_call_args_are_hoisted_into_payload() {
         // The model put the target's arguments beside `function` instead of
         // inside `payload` — they must reach the target, not vanish into {}.
         let msg = assistant_with(vec![ContentBlock::FunctionCall {
             id: "fc_1".into(),
-            function_id: AGENT_TRIGGER_NAME.into(),
+            function_id: AGENT_CALL_NAME.into(),
             arguments: json!({
-                "function": "engine::register_trigger",
-                "description": "Registering the state trigger",
-                "trigger_type": "state",
-                "config": { "key": "k" }
+                "function": "harness::observe",
+                "description": "Observing the state key",
+                "function_id": "state::on-changed",
+                "filters": { "input.key": { "$eq": "k" } }
             }),
         }]);
-        let calls = plan_calls(&msg, ExposeMode::AgentTrigger);
-        assert_eq!(calls[0].function_id, "engine::register_trigger");
+        let calls = plan_calls(&msg, ExposeMode::AgentCall);
+        assert_eq!(calls[0].function_id, "harness::observe");
         assert_eq!(
             calls[0].arguments,
-            json!({ "trigger_type": "state", "config": { "key": "k" } })
+            json!({ "function_id": "state::on-changed", "filters": { "input.key": { "$eq": "k" } } })
+        );
+    }
+
+    fn planned(args: Value) -> PlannedCall {
+        let msg = assistant_with(vec![ContentBlock::FunctionCall {
+            id: "fc_1".into(),
+            function_id: AGENT_CALL_NAME.into(),
+            arguments: args,
+        }]);
+        plan_calls(&msg, ExposeMode::AgentCall).remove(0)
+    }
+
+    #[test]
+    fn agent_call_namespace_is_planned_beside_the_target_never_in_the_payload() {
+        let call = planned(
+            json!({ "function": "shell::exec", "namespace": "laptop", "description": "d", "payload": { "cmd": "ls" } }),
+        );
+        assert_eq!(
+            (call.namespace.as_deref(), call.arguments),
+            (Some("laptop"), json!({ "cmd": "ls" }))
+        );
+        let flat = planned(
+            json!({ "function": "shell::exec", "namespace": "laptop", "description": "d", "cmd": "ls" }),
+        );
+        assert_eq!(
+            (flat.namespace.as_deref(), flat.arguments),
+            (Some("laptop"), json!({ "cmd": "ls" }))
+        );
+        assert_eq!(
+            planned(json!({ "function": "shell::exec", "namespace": "  ", "payload": {} }))
+                .namespace,
+            None
+        );
+        // A native-shaped call (the tool name is the target, no `function`
+        // key) keeps its own `namespace` argument and runs as today.
+        let msg = assistant_with(vec![ContentBlock::FunctionCall {
+            id: "fc_1".into(),
+            function_id: "directory::search_functions".into(),
+            arguments: json!({ "query": "q", "namespace": "laptop" }),
+        }]);
+        let native = plan_calls(&msg, ExposeMode::AgentCall).remove(0);
+        assert_eq!(
+            (native.namespace, native.arguments),
+            (None, json!({ "query": "q", "namespace": "laptop" }))
         );
     }
 
     #[test]
-    fn agent_trigger_schema_requires_a_bounded_user_facing_description() {
-        let schema = agent_trigger_schema(None);
+    fn a_namespace_beside_a_contract_lookup_is_the_lookup_namespace() {
+        for args in [
+            json!({ "function": "engine::functions::info", "namespace": "laptop", "payload": { "function_ids": ["shell::exec"] } }),
+            json!({ "function": "engine::functions::info", "namespace": "laptop", "function_ids": ["shell::exec"] }),
+            json!({ "function": "engine::functions::info", "payload": { "function_ids": ["shell::exec"], "namespace": "laptop" } }),
+            json!({ "function": "engine::functions::info", "namespace": "laptop", "payload": { "function_ids": ["shell::exec"], "namespace": "laptop" } }),
+            json!({ "function": "engine::functions::info", "namespace": "laptop", "payload": { "function_ids": ["shell::exec"], "namespace": null } }),
+            json!({ "function": "engine::functions::info", "namespace": "laptop", "payload": { "function_ids": ["shell::exec"], "namespace": " " } }),
+        ] {
+            let call = planned(args);
+            assert_eq!(
+                (call.namespace, call.arguments),
+                (
+                    None,
+                    json!({ "function_ids": ["shell::exec"], "namespace": "laptop" })
+                )
+            );
+        }
+        // The payload's namespace wins; the wrapper's never routes the lookup.
+        let both = planned(
+            json!({ "function": "engine::functions::info", "namespace": "laptop", "payload": { "function_id": "a::b", "namespace": "hub" } }),
+        );
+        assert_eq!(
+            (
+                both.namespace.as_deref(),
+                both.arguments["namespace"].clone()
+            ),
+            (None, json!("hub"))
+        );
+    }
+
+    #[test]
+    fn agent_call_schema_offers_an_optional_namespace() {
+        let schema = agent_call_schema(None);
+        assert_eq!(
+            schema.parameters["properties"]["namespace"],
+            json!({ "type": "string",
+                "description": "Engine namespace to call the function in. Omit it to call in your own namespace." })
+        );
+        assert_eq!(
+            schema.parameters["required"],
+            json!(["function", "description"])
+        );
+    }
+
+    #[test]
+    fn agent_call_schema_requires_a_bounded_user_facing_description() {
+        let schema = agent_call_schema(None);
         let description = &schema.parameters["properties"]["description"];
         assert_eq!(description["type"], "string");
         assert_eq!(description["minLength"], 1);
         assert_eq!(description["maxLength"], 120);
-        assert!(schema.parameters["required"]
-            .as_array()
-            .is_some_and(|required| required.contains(&json!("description"))));
+        assert!(
+            schema.parameters["required"]
+                .as_array()
+                .is_some_and(|required| required.contains(&json!("description")))
+        );
     }
 
     #[test]
-    fn agent_trigger_schema_names_the_response_language() {
+    fn agent_call_schema_names_the_response_language() {
         let english = ResponseLanguage {
             code: "eng".into(),
             name: "English".into(),
         };
-        let named = agent_trigger_schema(Some(&english));
+        let named = agent_call_schema(Some(&english));
         assert_eq!(
             named.parameters["properties"]["description"]["description"],
             "Short user-facing description of the action, written in English. Describe the \
              work, not the function id."
         );
-        let unknown = agent_trigger_schema(None);
+        let unknown = agent_call_schema(None);
         let text = unknown.parameters["properties"]["description"]["description"]
             .as_str()
             .unwrap();
@@ -578,8 +1244,8 @@ mod tests {
     }
 
     #[test]
-    fn agent_trigger_schema_explains_serial_and_bulk_dispatch() {
-        let description = agent_trigger_schema(None).description;
+    fn agent_call_schema_explains_serial_and_bulk_dispatch() {
+        let description = agent_call_schema(None).description;
         assert!(
             description.contains("one assistant response execute sequentially in content order")
         );
@@ -588,8 +1254,8 @@ mod tests {
     }
 
     #[test]
-    fn agent_trigger_schema_defaults_discovery_to_directory_search() {
-        let description = agent_trigger_schema(None).description;
+    fn agent_call_schema_defaults_discovery_to_directory_search() {
+        let description = agent_call_schema(None).description;
         let primary = description
             .find("Discover task-capability IDs with directory::search_functions")
             .expect("tool description makes directory search the default discovery path");
@@ -606,38 +1272,99 @@ mod tests {
     }
 
     #[test]
-    fn native_shaped_call_under_agent_trigger_exposure_keeps_arguments() {
+    fn native_shaped_call_under_agent_call_exposure_keeps_arguments() {
         // The model hallucinated the target id as the tool name with real args.
         let msg = assistant_with(vec![ContentBlock::FunctionCall {
             id: "fc_1".into(),
-            function_id: "engine::triggers::info".into(),
-            arguments: json!({ "id": "state" }),
+            function_id: "engine::observers::list".into(),
+            arguments: json!({ "function_id": "state::on-changed" }),
         }]);
-        let calls = plan_calls(&msg, ExposeMode::AgentTrigger);
-        assert_eq!(calls[0].function_id, "engine::triggers::info");
-        assert_eq!(calls[0].arguments, json!({ "id": "state" }));
+        let calls = plan_calls(&msg, ExposeMode::AgentCall);
+        assert_eq!(calls[0].function_id, "engine::observers::list");
+        assert_eq!(
+            calls[0].arguments,
+            json!({ "function_id": "state::on-changed" })
+        );
     }
 
     #[test]
     fn stringified_payload_object_is_recovered() {
         let msg = assistant_with(vec![ContentBlock::FunctionCall {
             id: "fc_1".into(),
-            function_id: AGENT_TRIGGER_NAME.into(),
+            function_id: AGENT_CALL_NAME.into(),
             arguments: json!({ "function": "shell::run", "payload": "{\"cmd\":\"ls\"}" }),
         }]);
-        let calls = plan_calls(&msg, ExposeMode::AgentTrigger);
+        let calls = plan_calls(&msg, ExposeMode::AgentCall);
         assert_eq!(calls[0].arguments, json!({ "cmd": "ls" }));
     }
 
     #[test]
-    fn stringified_payload_with_trailing_garbage_is_recovered() {
-        // The live failure shape: a valid stringified object plus a stray `}`.
+    fn stringified_payload_with_trailing_text_is_refused() {
+        // An object closed too soon: `loose_ends` belonged inside `value`.
+        // Keeping the leading object would dispatch it without the rest.
+        let payload = "{\"key\":\"a\",\"value\":{\"x\":1}},\"loose_ends\":[\"l\"]}";
         let msg = assistant_with(vec![ContentBlock::FunctionCall {
             id: "fc_1".into(),
-            function_id: AGENT_TRIGGER_NAME.into(),
+            function_id: AGENT_CALL_NAME.into(),
+            arguments: json!({ "function": "state::set", "payload": payload }),
+        }]);
+        let calls = plan_calls(&msg, ExposeMode::AgentCall);
+        let args = &calls[0].arguments;
+        assert_eq!(args["key"], "a");
+        assert_eq!(args["_partial"], true);
+        assert!(
+            args["_invalid"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("after the root value")
+        );
+        assert_eq!(
+            args["_invalid"]["offset"],
+            payload.find("},\"loose").unwrap() + 1
+        );
+        assert!(
+            args["_invalid"]["context"]
+                .as_str()
+                .unwrap()
+                .ends_with("\"loose_ends\":[\"l\"]}")
+        );
+        assert!(crate::call::arguments_degraded(args));
+
+        // Whitespace between the object and the text: the offset and the
+        // window point at the text, not at the end of the object.
+        let gap = " ".repeat(300);
+        let payload = format!("{{\"key\":\"a\"}}{gap}}}");
+        let msg = assistant_with(vec![ContentBlock::FunctionCall {
+            id: "fc_1".into(),
+            function_id: AGENT_CALL_NAME.into(),
+            arguments: json!({ "function": "state::set", "payload": payload }),
+        }]);
+        let calls = plan_calls(&msg, ExposeMode::AgentCall);
+        let invalid = &calls[0].arguments["_invalid"];
+        assert_eq!(invalid["offset"], payload.len() - 1);
+        let context = invalid["context"].as_str().unwrap();
+        assert!(context.ends_with(" }"), "{context:?}");
+        assert!(context.chars().count() <= 41, "{context:?}");
+
+        // A single stray closer is refused the same way: from the text alone
+        // it cannot be told apart from an object closed too soon.
+        let msg = assistant_with(vec![ContentBlock::FunctionCall {
+            id: "fc_1".into(),
+            function_id: AGENT_CALL_NAME.into(),
             arguments: json!({ "function": "state::set", "payload": "{\"key\":\"a\",\"value\":{\"x\":1}}}" }),
         }]);
-        let calls = plan_calls(&msg, ExposeMode::AgentTrigger);
+        let calls = plan_calls(&msg, ExposeMode::AgentCall);
+        assert!(crate::call::arguments_degraded(&calls[0].arguments));
+    }
+
+    #[test]
+    fn stringified_payload_with_only_whitespace_around_is_recovered() {
+        let msg = assistant_with(vec![ContentBlock::FunctionCall {
+            id: "fc_1".into(),
+            function_id: AGENT_CALL_NAME.into(),
+            arguments: json!({ "function": "state::set", "payload": " {\"key\":\"a\",\"value\":{\"x\":1}}\n\t " }),
+        }]);
+        let calls = plan_calls(&msg, ExposeMode::AgentCall);
         assert_eq!(
             calls[0].arguments,
             json!({ "key": "a", "value": { "x": 1 } })
@@ -648,10 +1375,10 @@ mod tests {
     fn non_object_string_payload_is_left_verbatim() {
         let msg = assistant_with(vec![ContentBlock::FunctionCall {
             id: "fc_1".into(),
-            function_id: AGENT_TRIGGER_NAME.into(),
+            function_id: AGENT_CALL_NAME.into(),
             arguments: json!({ "function": "shell::run", "payload": "not json" }),
         }]);
-        let calls = plan_calls(&msg, ExposeMode::AgentTrigger);
+        let calls = plan_calls(&msg, ExposeMode::AgentCall);
         assert_eq!(calls[0].arguments, json!("not json"));
     }
 
@@ -674,7 +1401,7 @@ mod tests {
             function_id: SUBMIT_RESULT_NAME.into(),
             arguments: json!({ "category": "billing" }),
         }]);
-        let calls = plan_calls(&msg, ExposeMode::AgentTrigger);
+        let calls = plan_calls(&msg, ExposeMode::AgentCall);
         assert_eq!(calls[0].kind, CallKind::SubmitResult);
         assert_eq!(calls[0].arguments, json!({ "category": "billing" }));
     }
@@ -711,5 +1438,81 @@ mod tests {
         // "*" is not covered by "shell::*" → dropped → child allows nothing.
         assert!(child.allow.is_empty());
         assert!(!CompiledPolicy::from(Some(&child)).allows("fs::read"));
+    }
+
+    fn clamped(send: Option<FunctionPolicy>, ceiling: &FunctionPolicy) -> Option<FunctionPolicy> {
+        let mut functions = send;
+        clamp_to(&mut functions, ceiling);
+        let again = {
+            let mut twice = functions.clone();
+            clamp_to(&mut twice, ceiling);
+            twice
+        };
+        assert_eq!(again, functions, "clamp_to must be idempotent");
+        functions
+    }
+
+    #[test]
+    fn clamp_to_keeps_a_send_policy_that_does_not_compile_deny_all() {
+        let send = policy(&["*", "["], &[]);
+        assert!(!CompiledPolicy::from(Some(&send)).allows("state::get"));
+        let out = clamped(Some(send.clone()), &policy(&["state::get"], &[]));
+        assert_eq!(out, Some(send));
+        assert!(!CompiledPolicy::from(out.as_ref()).allows("state::get"));
+    }
+
+    #[test]
+    fn clamp_to_intersects_allow_and_unions_deny() {
+        let allow = |send: &[&str], ceiling: &[&str]| {
+            clamped(Some(policy(send, &[])), &policy(ceiling, &[]))
+                .unwrap()
+                .allow
+        };
+        // A wide send becomes exactly the ceiling.
+        assert_eq!(allow(&["*"], &["a", "b::*"]), vec!["a", "b::*"]);
+        assert_eq!(allow(&["a", "z"], &["a"]), vec!["a"]);
+        assert_eq!(allow(&["b::x"], &["b::*"]), vec!["b::x"]);
+        // Neither glob covers the other: the pair contributes nothing.
+        assert!(allow(&["*::list"], &["kanban::*"]).is_empty());
+        // A namespace qualifier works on either side and is kept.
+        assert_eq!(
+            allow(&["laptop/shell::exec"], &["shell::*"]),
+            vec!["laptop/shell::exec"]
+        );
+        assert_eq!(
+            allow(&["shell::*"], &["laptop/shell::exec"]),
+            vec!["laptop/shell::exec"]
+        );
+        // An explicit empty allow stays empty.
+        assert!(allow(&[], &["*"]).is_empty());
+
+        // Deny is the union and beats any send allow; expose stays the send's.
+        let mut send = policy(&["*"], &["fs::rm"]);
+        send.expose = ExposeMode::Native;
+        let p = clamped(Some(send), &policy(&["*"], &["shell::*", "fs::rm"])).unwrap();
+        assert_eq!(
+            p.allow,
+            vec!["*"],
+            "a deny-only ceiling keeps the send's allow"
+        );
+        assert_eq!(p.deny, vec!["fs::rm", "shell::*"]);
+        assert_eq!(p.expose, ExposeMode::Native);
+        let compiled = CompiledPolicy::from(Some(&p));
+        assert!(compiled.allows("state::get"));
+        assert!(!compiled.allows("shell::exec"));
+
+        // Never grants: no policy stays deny-all.
+        assert!(clamped(None, &policy(&["*"], &[])).is_none());
+    }
+
+    #[test]
+    fn compiles_rejects_what_compiled_policy_would_silently_deny() {
+        assert!(compiles(&policy(
+            &["state::get", "laptop/shell::*"],
+            &["fs::*"]
+        )));
+        assert!(!compiles(&policy(&["peer::laptop::shell::exec"], &[])));
+        assert!(!compiles(&policy(&["*"], &["la*/shell::exec"])));
+        assert!(!compiles(&policy(&["a::[b"], &[])));
     }
 }

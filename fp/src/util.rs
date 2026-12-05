@@ -8,8 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub const GET_ID: &str = "fp::get";
-pub const GET_DESC: &str =
-    "Extract the single value at a JSON pointer (lodash _.get). A miss names the keys that \
+pub const GET_DESC: &str = "Extract the single value at a JSON pointer (lodash _.get). A miss names the keys that \
      were available.";
 
 pub const PICK_ID: &str = "fp::pick";
@@ -20,24 +19,20 @@ pub const OMIT_ID: &str = "fp::omit";
 pub const OMIT_DESC: &str = "Drop top-level keys from an object (lodash _.omit).";
 
 pub const TAKE_ID: &str = "fp::take";
-pub const TAKE_DESC: &str =
-    "Keep the first n elements of an array or the first n characters of a string (lodash \
+pub const TAKE_DESC: &str = "Keep the first n elements of an array or the first n characters of a string (lodash \
      _.take).";
 
 pub const DROP_ID: &str = "fp::drop";
-pub const DROP_DESC: &str =
-    "Skip the first n elements of an array or the first n characters of a string (lodash \
+pub const DROP_DESC: &str = "Skip the first n elements of an array or the first n characters of a string (lodash \
      _.drop).";
 
 pub const MAP_ID: &str = "fp::map";
-pub const MAP_DESC: &str =
-    "Pluck the value at a JSON pointer from each array element (lodash _.map with a \
+pub const MAP_DESC: &str = "Pluck the value at a JSON pointer from each array element (lodash _.map with a \
      property iteratee). Sporadic misses become null (fp::compact drops them); a path \
      matching NO element errors.";
 
 pub const FILTER_ID: &str = "fp::filter";
-pub const FILTER_DESC: &str =
-    "Keep array elements whose properties equal a partial object (lodash _.filter with a \
+pub const FILTER_DESC: &str = "Keep array elements whose properties equal a partial object (lodash _.filter with a \
      matches iteratee). `matches` is a partial OBJECT, never a bare string/number; only \
      object elements can match.";
 
@@ -51,32 +46,37 @@ pub const JOIN_DESC: &str =
 pub const UNIQ_ID: &str = "fp::uniq";
 pub const UNIQ_DESC: &str = "Deduplicate an array, keeping first occurrences (lodash _.uniq).";
 
+pub const UNIQ_BY_ID: &str = "fp::uniqBy";
+pub const UNIQ_BY_DESC: &str = "Deduplicate array elements by the value at a JSON pointer, keeping the first element \
+     per key (lodash _.uniqBy); path \"\" compares the elements themselves. A path that \
+     misses an element errors naming its index.";
+
+pub const DIFFERENCE_BY_ID: &str = "fp::differenceBy";
+pub const DIFFERENCE_BY_DESC: &str = "Keep the elements of the first array whose key at a JSON pointer is in none of \
+     the other arrays (lodash _.differenceBy): `value` is [array, ...arrays to exclude]; path \
+     \"\" compares the elements themselves. A path that misses an element errors naming it.";
+
 pub const SIZE_ID: &str = "fp::size";
-pub const SIZE_DESC: &str =
-    "Count a collection (lodash _.size): array length, string chars, or object key count. \
+pub const SIZE_DESC: &str = "Count a collection (lodash _.size): array length, string chars, or object key count. \
      Non-collections error instead of returning 0.";
 
 pub const COMPACT_ID: &str = "fp::compact";
-pub const COMPACT_DESC: &str =
-    "Remove null elements from an array (lodash _.compact, null-only: 0, false and \"\" are \
+pub const COMPACT_DESC: &str = "Remove null elements from an array (lodash _.compact, null-only: 0, false and \"\" are \
      KEPT). Pairs with fp::map, whose sporadic misses become null.";
 
 pub const NTH_ID: &str = "fp::nth";
-pub const NTH_DESC: &str =
-    "Return array element n (negative counts from the end, lodash _.nth). Out of bounds \
+pub const NTH_DESC: &str = "Return array element n (negative counts from the end, lodash _.nth). Out of bounds \
      errors naming the length.";
 
 pub const GET_OR_ID: &str = "fp::getOr";
-pub const GET_OR_DESC: &str =
-    "Extract the value at a JSON pointer, or `default` when the path misses (lodash \
+pub const GET_OR_DESC: &str = "Extract the value at a JSON pointer, or `default` when the path misses (lodash \
      fp.getOr). A stored null is a hit, not a miss.";
 
 pub const FLATTEN_ID: &str = "fp::flatten";
 pub const FLATTEN_DESC: &str = "Flatten an array one level (lodash _.flatten).";
 
 pub const SORT_BY_ID: &str = "fp::sortBy";
-pub const SORT_BY_DESC: &str =
-    "Sort array elements ascending by the value at a JSON pointer (lodash _.sortBy, \
+pub const SORT_BY_DESC: &str = "Sort array elements ascending by the value at a JSON pointer (lodash _.sortBy, \
      stable); path \"\" sorts the elements themselves. Keys must all be numbers, strings, \
      or booleans. Pair with fp::reverse for descending.";
 
@@ -84,41 +84,34 @@ pub const REVERSE_ID: &str = "fp::reverse";
 pub const REVERSE_DESC: &str = "Reverse an array (lodash _.reverse, immutable like lodash/fp).";
 
 pub const SUM_ID: &str = "fp::sum";
-pub const SUM_DESC: &str =
-    "Total an array of numbers (lodash _.sum/_.sumBy); `path` plucks the addend from each \
+pub const SUM_DESC: &str = "Total an array of numbers (lodash _.sum/_.sumBy); `path` plucks the addend from each \
      element first. An empty array totals 0; a non-numeric element errors rather than being \
      skipped.";
 
 pub const MEAN_ID: &str = "fp::mean";
-pub const MEAN_DESC: &str =
-    "Average an array of numbers (lodash _.mean/_.meanBy); `path` plucks from each \
+pub const MEAN_DESC: &str = "Average an array of numbers (lodash _.mean/_.meanBy); `path` plucks from each \
      element first. Deviates from lodash: an EMPTY array errors instead of yielding \
      NaN.";
 
 pub const MIN_ID: &str = "fp::min";
-pub const MIN_DESC: &str =
-    "Find the smallest number in an array (lodash _.min/_.minBy); `path` plucks from \
+pub const MIN_DESC: &str = "Find the smallest number in an array (lodash _.min/_.minBy); `path` plucks from \
      each element first. Returns the NUMBER, not the element. An empty array errors.";
 
 pub const MAX_ID: &str = "fp::max";
-pub const MAX_DESC: &str =
-    "Find the largest number in an array (lodash _.max/_.maxBy); `path` plucks from \
+pub const MAX_DESC: &str = "Find the largest number in an array (lodash _.max/_.maxBy); `path` plucks from \
      each element first. Returns the NUMBER, not the element. An empty array errors.";
 
 pub const GROUP_BY_ID: &str = "fp::groupBy";
-pub const GROUP_BY_DESC: &str =
-    "Bucket array elements by a plucked key (lodash _.groupBy) into { \"<key>\": [element, \
+pub const GROUP_BY_DESC: &str = "Bucket array elements by a plucked key (lodash _.groupBy) into { \"<key>\": [element, \
      ...] }; path \"\" groups by the element itself. Keys must be a string, number, or \
      boolean; null or container keys error.";
 
 pub const COUNT_BY_ID: &str = "fp::countBy";
-pub const COUNT_BY_DESC: &str =
-    "Count array elements per plucked key (lodash _.countBy) into { \"<key>\": <count> }; \
+pub const COUNT_BY_DESC: &str = "Count array elements per plucked key (lodash _.countBy) into { \"<key>\": <count> }; \
      path \"\" counts by the element itself. Same key rules as fp::groupBy.";
 
 pub const WHEN_ID: &str = "fp::when";
-pub const WHEN_DESC: &str =
-    "Guard: test the value at a JSON pointer (`path` defaults to the whole value; a pointer \
+pub const WHEN_DESC: &str = "Guard: test the value at a JSON pointer (`path` defaults to the whole value; a pointer \
      miss FAILS, never errors) and return { passed, value }. As a fp::pipe step a passing \
      guard threads the ORIGINAL value onward and a failing one STOPS the pipe \
      (`short_circuited: true`).";
@@ -227,11 +220,13 @@ pub struct GetOrRequest {
     pub default: Value,
 }
 
+/// Shared request for the keyed array ops (sortBy/uniqBy/differenceBy).
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SortByRequest {
     /// Input value (a pipe lands the previous step's value here).
     pub value: Value,
-    /// JSON pointer plucked from each element as the sort key (e.g. `/score`).
+    /// JSON pointer plucked from each element as its sort or dedupe key (e.g.
+    /// `/score`; `""` = the element itself).
     pub path: String,
 }
 
@@ -335,7 +330,7 @@ pub fn when(
                 return Err(format!(
                     "not_empty needs an array/string/object value (got {})",
                     kind_of(other)
-                ))
+                ));
             }
         },
         WhenOp::Eq => Some(target) == to,
@@ -527,6 +522,70 @@ pub fn uniq(value: Value) -> Result<Value, String> {
         }
         other => Err(needs("uniq", "an array value", &other)),
     }
+}
+
+// Same serialized-form keys as `uniq`; a miss errors like `sort_by`, since a
+// missing key would silently keep or drop the element.
+pub fn uniq_by(value: Value, path: &str) -> Result<Value, String> {
+    let Value::Array(items) = value else {
+        return Err(needs("uniqBy", "an array value", &value));
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for (i, el) in items.into_iter().enumerate() {
+        let Some(key) = el.pointer(path) else {
+            return Err(format!(
+                "path {path:?} matched nothing in element {i}; a missing key cannot be \
+                 compared (the JSON pointer for the element itself is \"\")"
+            ));
+        };
+        if seen.insert(key.to_string()) {
+            out.push(el);
+        }
+    }
+    Ok(Value::Array(out))
+}
+
+// Same serialized-form keys and miss rule as `uniq_by`.
+pub fn difference_by(value: Value, path: &str) -> Result<Value, String> {
+    let Value::Array(arrays) = value else {
+        return Err(needs("differenceBy", "an array of arrays value", &value));
+    };
+    let mut lists = Vec::with_capacity(arrays.len());
+    for (i, list) in arrays.into_iter().enumerate() {
+        match list {
+            Value::Array(items) => lists.push(items),
+            other => {
+                return Err(format!(
+                    "differenceBy needs an array of arrays value (element {i} is {})",
+                    kind_of(&other)
+                ));
+            }
+        }
+    }
+    let key = |i: usize, j: usize, el: &Value| {
+        el.pointer(path).map(Value::to_string).ok_or_else(|| {
+            format!(
+                "path {path:?} matched nothing in element {j} of array {i}; a missing key cannot \
+                 be compared (the JSON pointer for the element itself is \"\")"
+            )
+        })
+    };
+    let mut lists = lists.into_iter();
+    let first = lists.next().unwrap_or_default();
+    let mut excluded = std::collections::HashSet::new();
+    for (i, list) in lists.enumerate() {
+        for (j, el) in list.iter().enumerate() {
+            excluded.insert(key(i + 1, j, el)?);
+        }
+    }
+    let mut out = Vec::with_capacity(first.len());
+    for (j, el) in first.into_iter().enumerate() {
+        if !excluded.contains(&key(0, j, &el)?) {
+            out.push(el);
+        }
+    }
+    Ok(Value::Array(out))
 }
 
 pub fn size(value: &Value) -> Result<Value, String> {
@@ -741,7 +800,7 @@ fn group_keys(name: &str, value: Value, path: &str) -> Result<Vec<(String, Value
                     "{name} needs a string, number, or boolean key at {path:?} but element {i} \
                      has {} — group by a scalar field, not a container",
                     kind_of(&other)
-                ))
+                ));
             }
         };
         keyed.push((key, el));
@@ -866,7 +925,7 @@ pub fn sort_by(value: Value, path: &str) -> Result<Value, String> {
         other => {
             return Err(format!(
                 "sortBy keys must be numbers, strings, or booleans (got {other})"
-            ))
+            ));
         }
     }
     Ok(Value::Array(keyed.into_iter().map(|(_, el)| el).collect()))
@@ -928,12 +987,15 @@ pub(crate) fn is_transform(function_id: &str) -> bool {
             | GROUP_BY_ID
             | COUNT_BY_ID
             | WHEN_ID
+            | UNIQ_BY_ID
+            | DIFFERENCE_BY_ID
     )
 }
 
 /// Inline dispatch for pipe steps: `None` when `function_id` is not a
 /// transform, otherwise the transformed value (or a teachable error).
-pub(crate) fn apply(function_id: &str, args: &Value) -> Option<Result<Value, String>> {
+// pub: the workflow worker's tests run its function nodes through it.
+pub fn apply(function_id: &str, args: &Value) -> Option<Result<Value, String>> {
     fn parse<T: serde::de::DeserializeOwned>(args: &Value) -> Result<T, String> {
         serde_json::from_value(args.clone()).map_err(|e| format!("invalid arguments: {e}"))
     }
@@ -965,6 +1027,10 @@ pub(crate) fn apply(function_id: &str, args: &Value) -> Option<Result<Value, Str
         MAX_ID => Some(parse::<ReduceRequest>(args).and_then(|r| max(r.value, r.path.as_deref()))),
         GROUP_BY_ID => Some(parse::<GroupByRequest>(args).and_then(|r| group_by(r.value, &r.path))),
         COUNT_BY_ID => Some(parse::<GroupByRequest>(args).and_then(|r| count_by(r.value, &r.path))),
+        UNIQ_BY_ID => Some(parse::<SortByRequest>(args).and_then(|r| uniq_by(r.value, &r.path))),
+        DIFFERENCE_BY_ID => {
+            Some(parse::<SortByRequest>(args).and_then(|r| difference_by(r.value, &r.path)))
+        }
         _ => None,
     }
 }
@@ -1030,12 +1096,16 @@ mod tests {
             omit(v, &["b".into(), "missing".into()]).unwrap(),
             json!({ "a": 1, "c": 3 })
         );
-        assert!(pick(json!("s"), &["a".into()])
-            .unwrap_err()
-            .contains("object"));
-        assert!(omit(json!([1]), &["a".into()])
-            .unwrap_err()
-            .contains("object"));
+        assert!(
+            pick(json!("s"), &["a".into()])
+                .unwrap_err()
+                .contains("object")
+        );
+        assert!(
+            omit(json!([1]), &["a".into()])
+                .unwrap_err()
+                .contains("object")
+        );
     }
 
     #[test]
@@ -1098,6 +1168,68 @@ mod tests {
     }
 
     #[test]
+    fn difference_by_drops_the_keys_of_the_other_arrays() {
+        let fresh = json!([{"id": 1, "v": "a"}, {"id": 2, "v": "b"}, {"id": 3, "v": "c"}]);
+        assert_eq!(
+            difference_by(json!([fresh.clone(), [{"id": 2, "v": "old"}]]), "/id").unwrap(),
+            json!([{"id": 1, "v": "a"}, {"id": 3, "v": "c"}])
+        );
+        assert_eq!(
+            difference_by(json!([fresh, [{"id": 1}], [{"id": 3}, {"id": 9}]]), "/id").unwrap(),
+            json!([{"id": 2, "v": "b"}]),
+            "every other array excludes"
+        );
+        assert_eq!(
+            difference_by(json!([[1, "1", {"a": 1}], [1, {"a": 1}]]), "").unwrap(),
+            json!(["1"]),
+            "\"\" compares whole elements"
+        );
+        assert_eq!(difference_by(json!([[1, 2]]), "").unwrap(), json!([1, 2]));
+        assert_eq!(difference_by(json!([]), "").unwrap(), json!([]));
+        let err = difference_by(json!([[{"id": 1}], [{"x": 2}]]), "/id").unwrap_err();
+        assert!(err.contains("element 0 of array 1"), "{err}");
+        let err = difference_by(json!([[1], null]), "").unwrap_err();
+        assert!(err.contains("element 1 is null"), "{err}");
+        let err = difference_by(json!({"rows": []}), "").unwrap_err();
+        assert!(
+            err.contains("differenceBy") && err.contains("rows"),
+            "{err}"
+        );
+        assert_eq!(
+            apply(
+                DIFFERENCE_BY_ID,
+                &json!({"value": [[{"k": 1}, {"k": 2}], [{"k": 1}]], "path": "/k"})
+            ),
+            Some(Ok(json!([{"k": 2}])))
+        );
+    }
+
+    #[test]
+    fn uniq_by_keeps_the_first_element_per_key() {
+        let rows = json!([
+            {"id": 1, "v": "a"}, {"id": 2, "v": "b"}, {"id": 1, "v": "c"}, {"id": "1", "v": "d"}
+        ]);
+        assert_eq!(
+            uniq_by(rows, "/id").unwrap(),
+            json!([{"id": 1, "v": "a"}, {"id": 2, "v": "b"}, {"id": "1", "v": "d"}])
+        );
+        // "" keys by the element itself: the same as uniq.
+        let plain = json!([1, {"a": 1}, 1, {"a": 1}, "1"]);
+        assert_eq!(uniq_by(plain.clone(), "").unwrap(), uniq(plain).unwrap());
+        let err = uniq_by(json!([{"id": 1}, {"x": 2}]), "/id").unwrap_err();
+        assert!(err.contains("element 1"), "{err}");
+        let err = uniq_by(json!({"rows": []}), "/id").unwrap_err();
+        assert!(err.contains("uniqBy") && err.contains("rows"), "{err}");
+        assert_eq!(
+            apply(
+                UNIQ_BY_ID,
+                &json!({"value": [{"k": 1}, {"k": 1}], "path": "/k"})
+            ),
+            Some(Ok(json!([{"k": 1}])))
+        );
+    }
+
+    #[test]
     fn is_transform_matches_exactly_the_pure_ops() {
         for id in [
             GET_ID,
@@ -1123,6 +1255,7 @@ mod tests {
             MAX_ID,
             GROUP_BY_ID,
             COUNT_BY_ID,
+            UNIQ_BY_ID,
         ] {
             assert!(is_transform(id), "{id} must run inline as a pipe step");
         }
@@ -1161,9 +1294,11 @@ mod tests {
     fn large_integer_reductions_stay_exact() {
         let large = 9_007_199_254_740_993_u64;
         assert_eq!(sum(json!([large, 2]), None).unwrap(), json!(large + 2));
-        assert!(mean(json!([large, 2]), None)
-            .unwrap_err()
-            .contains("not exactly representable"));
+        assert!(
+            mean(json!([large, 2]), None)
+                .unwrap_err()
+                .contains("not exactly representable")
+        );
         assert_eq!(
             mean(json!([large, large + 2]), None).unwrap(),
             json!(large + 1)
@@ -1221,18 +1356,24 @@ mod tests {
         assert!(err.contains("`path`"), "points at the fix: {err}");
 
         // Objects: the hint is the path form, since that is the real fix.
-        assert!(sum(json!([{"amount": 1}]), None)
-            .unwrap_err()
-            .contains("`path`"));
+        assert!(
+            sum(json!([{"amount": 1}]), None)
+                .unwrap_err()
+                .contains("`path`")
+        );
         // With a path, a plucked null (a sporadic miss) still errors.
-        assert!(sum(json!([{"a": 1}, {"a": null}]), Some("/a"))
-            .unwrap_err()
-            .contains("number"));
+        assert!(
+            sum(json!([{"a": 1}, {"a": null}]), Some("/a"))
+                .unwrap_err()
+                .contains("number")
+        );
         // Non-arrays are refused like every other collection op.
         assert!(sum(json!(5), None).unwrap_err().contains("array"));
-        assert!(sum(json!(5), Some("/amount"))
-            .unwrap_err()
-            .starts_with("sum needs an array"));
+        assert!(
+            sum(json!(5), Some("/amount"))
+                .unwrap_err()
+                .starts_with("sum needs an array")
+        );
     }
 
     #[test]
@@ -1306,9 +1447,11 @@ mod tests {
         assert!(err.contains("element 1"), "{err}");
         assert!(err.contains("would drop rows"), "{err}");
         // The "." mis-guess gets the same hint sortBy gives.
-        assert!(group_by(json!(["a"]), ".")
-            .unwrap_err()
-            .contains("the element itself is \"\""));
+        assert!(
+            group_by(json!(["a"]), ".")
+                .unwrap_err()
+                .contains("the element itself is \"\"")
+        );
         assert!(group_by(json!(5), "/k").unwrap_err().contains("array"));
     }
 
@@ -1394,9 +1537,11 @@ mod tests {
 
         // path "" sorts primitives by themselves; "." gets the redirect hint
         assert_eq!(sort_by(json!([3, 1, 2]), "").unwrap(), json!([1, 2, 3]));
-        assert!(sort_by(json!([2, 1]), ".")
-            .unwrap_err()
-            .contains("element itself"));
+        assert!(
+            sort_by(json!([2, 1]), ".")
+                .unwrap_err()
+                .contains("element itself")
+        );
 
         // holes and mixed types would scramble the order — loud, not coerced
         let err = sort_by(json!([{ "s": 1 }, {}]), "/s").unwrap_err();
@@ -1433,9 +1578,11 @@ mod tests {
         );
         // empty matches keeps everything (vacuous truth, lodash-compatible)
         assert_eq!(filter(v.clone(), &Map::new()).unwrap(), v);
-        assert!(filter(json!({}), &Map::new())
-            .unwrap_err()
-            .contains("array"));
+        assert!(
+            filter(json!({}), &Map::new())
+                .unwrap_err()
+                .contains("array")
+        );
     }
 
     #[test]
@@ -1485,18 +1632,26 @@ mod tests {
         // Default path tests the whole value.
         assert_eq!(w(None, WhenOp::Exists, None), Ok(true));
         // Teachable errors: missing/extra `to`, non-number ordering.
-        assert!(w(Some("/name"), WhenOp::Ge, None)
-            .unwrap_err()
-            .contains("needs `to`"));
-        assert!(w(Some("/name"), WhenOp::Exists, Some(json!(1)))
-            .unwrap_err()
-            .contains("meaningless"));
-        assert!(w(Some("/name"), WhenOp::Ge, Some(json!(1)))
-            .unwrap_err()
-            .contains("numbers"));
-        assert!(w(Some("/rows/0/n"), WhenOp::NotEmpty, None)
-            .unwrap_err()
-            .contains("array/string/object"));
+        assert!(
+            w(Some("/name"), WhenOp::Ge, None)
+                .unwrap_err()
+                .contains("needs `to`")
+        );
+        assert!(
+            w(Some("/name"), WhenOp::Exists, Some(json!(1)))
+                .unwrap_err()
+                .contains("meaningless")
+        );
+        assert!(
+            w(Some("/name"), WhenOp::Ge, Some(json!(1)))
+                .unwrap_err()
+                .contains("numbers")
+        );
+        assert!(
+            w(Some("/rows/0/n"), WhenOp::NotEmpty, None)
+                .unwrap_err()
+                .contains("array/string/object")
+        );
     }
 
     #[test]
@@ -1505,9 +1660,11 @@ mod tests {
         assert_eq!(eval_when(&args), Ok((true, json!({ "n": 5 }))));
         let args = json!({ "value": { "n": 1 }, "path": "/n", "op": ">=", "to": 3 });
         assert_eq!(eval_when(&args), Ok((false, json!({ "n": 1 }))));
-        assert!(eval_when(&json!({ "op": ">=" }))
-            .unwrap_err()
-            .contains("invalid arguments"));
+        assert!(
+            eval_when(&json!({ "op": ">=" }))
+                .unwrap_err()
+                .contains("invalid arguments")
+        );
     }
 
     #[test]
@@ -1535,9 +1692,11 @@ mod tests {
             Some(Ok(json!([{"s": 2}])))
         );
         // bad shape is a step error, not a panic
-        assert!(apply(TAKE_ID, &json!({ "value": "x" }))
-            .unwrap()
-            .unwrap_err()
-            .contains("invalid arguments"));
+        assert!(
+            apply(TAKE_ID, &json!({ "value": "x" }))
+                .unwrap()
+                .unwrap_err()
+                .contains("invalid arguments")
+        );
     }
 }

@@ -1,138 +1,218 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { z } from 'zod'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
+import { awaitFunctions } from '@/lib/onboarding/functions'
 import { normalizeErrorMessage } from '@/lib/providers'
-import { useWorkerLifecycle } from './use-worker-lifecycle'
+import { followOperation } from '@/pages/Workers/follow-operation'
+import { workerListed } from './use-worker-presence'
+import { useWorkersChanged } from './use-workers-changed'
 
 /**
- * Watches the engine for the `harness` worker and drives an in-app install of
- * it via `compose::add`, surfacing live progress.
+ * Watches the engine and the compose daemon for the `harness` worker and
+ * drives an in-app install, start or update of it.
  *
- * Two signals feed `present`:
- *   1. An initial `engine::workers::list` read on mount.
- *   2. A real-time `worker` lifecycle trigger (operations: ['add']) so the UI
- *      reacts the instant harness is added — whether from the in-app CTA or a
- *      `iii trigger compose::add worker=harness` run in the operator's own terminal (this is the
- *      educational, "you can do this in the CLI too" angle).
+ * `present` is an `engine::workers::list` read on mount, read again on every
+ * `engine::on-workers-changed` event, so the UI reacts the instant harness is
+ * added — whether from the in-app CTA or an `iii call compose::add` run in
+ * the operator's own terminal (this is the educational, "you can do this in
+ * the CLI too" angle).
  *
- * `install()` triggers `compose::add` for the registry `harness` worker. It
- * resolves with a terminal outcome, but the per-stage progress
- * (started -> downloading -> downloaded -> done) only arrives through the
- * `worker` trigger, so we render that as a small console. When the trigger type
- * isn't published (or no events arrive) we still resolve cleanly off the
- * `compose::add` result and a presence re-check — a graceful, progress-less
- * fallback.
+ * `stopped` is a `compose::list` read: the harness is declared in a compose
+ * project but its container is not running. Read on mount, again on every
+ * `ade::compose::on-changed` event (the daemon wrote its state, or the
+ * compose file changed) and alongside every presence re-read. A
+ * `compose::add` of a worker that is already declared changes nothing, so a
+ * stopped harness needs `start()` (`compose::up`) or `updateAndStart()`
+ * (`compose::update`, then `compose::up` if it is still down) instead of
+ * `install()`.
  */
 
-/** Registry name + engine worker name for the harness meta-worker. */
+/** Registry name + engine worker name + compose container for the harness meta-worker. */
 const HARNESS_WORKER_NAME = 'harness'
-/** Base id for the browser-local handler bound to the `worker` trigger. */
-const HARNESS_WATCH_FN = 'console::harness-watch'
+/** Base id for the browser-local `engine::on-workers-changed` handler. */
+const HARNESS_WATCH_FN = 'ade::harness-watch'
+/** Base id for the browser-local `ade::compose::on-changed` handler. */
+const HARNESS_COMPOSE_WATCH_FN = 'ade::harness-compose-watch'
+/** The ADE's compose project watch: called when the daemon's state or the compose file changes. */
+const COMPOSE_CHANGED_FN = 'ade::compose::on-changed'
+/** `compose::up` waits for the container to come up; the Workers page gives it the same. */
+const COMPOSE_UP_TIMEOUT_MS = 600_000
 
-/** One line in the install console (mapped from a `worker` lifecycle event). */
-export interface InstallStage {
-  /** Lifecycle stage: started | downloading | downloaded | done | failed | … */
-  stage: string
-  /** Canonical worker name / source label carried by the event. */
-  worker?: string
-  /** Optional 0..1 download progress. */
-  progress?: number
-  /** Present when `stage === 'failed'`. */
-  error?: { code?: string; message?: string }
-  /** Event timestamp (ms) or arrival time. */
-  at: number
-}
+/** The compose action in flight or the one that failed. */
+export type HarnessAction = 'add' | 'start' | 'update'
 
 export interface HarnessStatus {
   /** Whether the `harness` worker is currently connected. */
   present: boolean
   /** Initial presence probe in flight. */
   loading: boolean
-  /** An add is in progress (in-app or detected from the CLI). */
+  /**
+   * Declared in a compose project but not running (stopped or failed), and
+   * not connected to the engine. `install()` would change nothing here;
+   * `start()` or `updateAndStart()` brings it up.
+   */
+  stopped: boolean
+  /** An in-app add, start or update is in progress. */
   installing: boolean
-  /** Ordered console lines for the current/last add. */
-  stages: InstallStage[]
-  /** Last install error message, or null. */
+  /** Which action is in progress, or which one failed; null when neither. */
+  action: HarnessAction | null
+  /** Last action's error message, or null. */
   error: string | null
+  /**
+   * What the action in progress waits on right now ("Waiting for the Compose
+   * daemon to register compose::add"), or null while it runs its command.
+   */
+  note: string | null
   /** Add the harness registry worker to the active Compose project. */
   install: () => void
-  /** Clear the error and retry the add. */
+  /** Start the declared, stopped harness container (`compose::up`). */
+  start: () => void
+  /** Update the declared harness to the latest release, then start it. */
+  updateAndStart: () => void
+  /** Clear the error and retry the last action. */
   retry: () => void
 }
 
-/**
- * `WorkerCallRequest` — the payload bound functions receive on each `worker`
- * lifecycle transition. Parsed loosely: the engine is the source of truth and
- * we only read a handful of fields.
- */
-const workerEventSchema = z.object({
-  operation: z.string().optional(),
-  stage: z.string().optional(),
-  worker: z.string().nullable().optional(),
-  source: z.unknown().optional(),
-  version: z.string().nullable().optional(),
-  status: z.string().nullable().optional(),
-  progress: z.number().nullable().optional(),
-  timestamp_ms: z.number().nullable().optional(),
-  error: z
-    .object({
-      code: z.string().optional(),
-      message: z.string().optional(),
-    })
-    .nullable()
-    .optional(),
-})
-type WorkerEvent = z.infer<typeof workerEventSchema>
-
-function parseWorkerEvent(payload: unknown): WorkerEvent | null {
-  const parsed = workerEventSchema.safeParse(payload)
-  return parsed.success ? parsed.data : null
+/** Where compose has the harness declared: the project file and the container's state. */
+export interface HarnessDeclaration {
+  file: string | undefined
+  state: string
 }
 
-/** Loose match: is this lifecycle event about the harness worker? */
-function isHarnessEvent(evt: WorkerEvent): boolean {
-  const w = typeof evt.worker === 'string' ? evt.worker.toLowerCase() : ''
-  if (w === HARNESS_WORKER_NAME || w.includes(HARNESS_WORKER_NAME)) return true
-  if (evt.source != null) {
-    try {
-      if (
-        JSON.stringify(evt.source).toLowerCase().includes(HARNESS_WORKER_NAME)
-      ) {
-        return true
+/** Container states in which compose is bringing the harness up by itself. */
+const STARTING_STATES: ReadonlySet<string> = new Set(['starting', 'restarting'])
+/** Container states in which compose considers the harness up. */
+const RUNNING_STATES: ReadonlySet<string> = new Set([
+  'starting',
+  'restarting',
+  'ready',
+])
+
+interface ComposeProjectList {
+  projects?: {
+    file?: string
+    containers?: { container?: string; state?: string }[]
+  }[]
+}
+
+/**
+ * The harness's compose declaration in a `compose::list` answer, or null
+ * when no loaded project declares it (or the daemon did not answer).
+ */
+export function harnessDeclaration(list: unknown): HarnessDeclaration | null {
+  const projects = (list as ComposeProjectList | null | undefined)?.projects
+  if (!Array.isArray(projects)) return null
+  for (const project of projects) {
+    const container = project?.containers?.find(
+      (entry) => entry?.container === HARNESS_WORKER_NAME,
+    )
+    if (container) {
+      return {
+        file: typeof project.file === 'string' ? project.file : undefined,
+        state: typeof container.state === 'string' ? container.state : '',
       }
-    } catch {
-      // non-serialisable source; fall through
     }
   }
-  return false
-}
-
-function toStage(evt: WorkerEvent): InstallStage {
-  return {
-    stage: evt.stage ?? 'unknown',
-    worker: evt.worker ?? undefined,
-    progress: typeof evt.progress === 'number' ? evt.progress : undefined,
-    error: evt.error ?? undefined,
-    at: typeof evt.timestamp_ms === 'number' ? evt.timestamp_ms : Date.now(),
-  }
+  return null
 }
 
 async function checkHarnessPresent(client: IiiClient): Promise<boolean> {
-  const res = await client.trigger<{ workers?: Array<{ name?: unknown }> }>(
-    'engine::workers::list',
-    {},
+  return workerListed(
+    await client.call('engine::workers::list', {}),
+    HARNESS_WORKER_NAME,
   )
-  const workers = Array.isArray(res?.workers) ? res.workers : []
-  return workers.some((w) => w?.name === HARNESS_WORKER_NAME)
 }
 
-/** Add harness to the active Compose project and wait for reconciliation. */
+/** The harness's compose declaration; null when compose does not answer. */
+async function readHarnessDeclaration(
+  client: Pick<IiiClient, 'call'>,
+): Promise<HarnessDeclaration | null> {
+  try {
+    return harnessDeclaration(
+      await client.call('compose::list', {}, { timeoutMs: 10_000 }),
+    )
+  } catch {
+    return null
+  }
+}
+
+function withFile(
+  file: string | undefined,
+  payload: Record<string, unknown>,
+): Record<string, unknown> {
+  return file ? { file, ...payload } : payload
+}
+
+/**
+ * Add harness to the active Compose project and wait for reconciliation.
+ * The daemon may still be registering `compose::add` right after the
+ * project started: the add waits for it (`report` says so) instead of
+ * failing with "function not found".
+ */
 export async function addHarnessToCompose(
-  client: Pick<IiiClient, 'trigger'>,
+  client: Pick<IiiClient, 'call'>,
+  report?: (progress: { note: string }) => void,
 ): Promise<void> {
-  await client.trigger('compose::add', {
+  await awaitFunctions(['compose::add'], { report })
+  report?.({ note: '' })
+  await client.call('compose::add', {
     workers: [HARNESS_WORKER_NAME],
   })
+}
+
+/** Start the declared harness container; `compose::up` answers once it is up or failed. */
+export async function startHarnessInCompose(
+  client: Pick<IiiClient, 'call'>,
+  file: string | undefined,
+): Promise<void> {
+  const outcome = await client.call<{
+    status?: 'ok' | 'failed'
+    error?: { code: string; message: string } | null
+  }>('compose::up', withFile(file, { container: HARNESS_WORKER_NAME }), {
+    timeoutMs: COMPOSE_UP_TIMEOUT_MS,
+  })
+  if (outcome?.status === 'failed') {
+    throw new Error(outcome.error?.message || 'compose::up failed')
+  }
+}
+
+/**
+ * Update the declared harness to the latest release, following the
+ * operation by its pushed progress, then start it if the update left it
+ * down (an update restarts only what changed; a stopped container with
+ * nothing new stays stopped).
+ */
+export async function updateAndStartHarnessInCompose(
+  client: Pick<IiiClient, 'call' | 'on' | 'observe' | 'browserId'>,
+  file: string | undefined,
+): Promise<void> {
+  const snapshot = await followOperation({
+    iii: client,
+    start: (operationId) =>
+      client.call(
+        'compose::update',
+        withFile(file, {
+          workers: [HARNESS_WORKER_NAME],
+          operation_id: operationId,
+        }),
+        { timeoutMs: 60_000 },
+      ),
+    read: (operation_id) =>
+      client.call(
+        'compose::operation',
+        { operation_id },
+        { timeoutMs: 10_000 },
+      ),
+  })
+  if (snapshot === null) return
+  if (snapshot.status !== 'succeeded') {
+    throw new Error(
+      snapshot.last_event?.detail || `compose::update ${snapshot.status}`,
+    )
+  }
+  const declared = await readHarnessDeclaration(client)
+  if (declared && !RUNNING_STATES.has(declared.state)) {
+    await startHarnessInCompose(client, declared.file ?? file)
+  }
 }
 
 /**
@@ -142,51 +222,100 @@ export async function addHarnessToCompose(
  */
 export function useHarnessStatus(enabled: boolean): HarnessStatus {
   const [present, setPresent] = useState<boolean>(!enabled)
+  const [declared, setDeclared] = useState<HarnessDeclaration | null>(null)
   const [loading, setLoading] = useState<boolean>(enabled)
-  const [installing, setInstalling] = useState<boolean>(false)
-  const [stages, setStages] = useState<InstallStage[]>([])
+  const [busy, setBusy] = useState<boolean>(false)
+  const [action, setAction] = useState<HarnessAction | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [note, setNote] = useState<string | null>(null)
+  const declaredRef = useRef(declared)
+  declaredRef.current = declared
 
-  // Process a single inbound `worker` lifecycle event. Uses functional
-  // setState only so the handler has no reactive deps and stays stable.
-  const handleEvent = useCallback((payload: unknown) => {
-    const evt = parseWorkerEvent(payload)
-    if (!evt) return
-    if (evt.operation !== 'add' || !isHarnessEvent(evt)) return
-
-    setStages((prev) => [...prev, toStage(evt)])
-
-    if (evt.stage === 'failed') {
-      setError(
-        evt.error?.message
-          ? normalizeErrorMessage(evt.error)
-          : 'failed to add the harness worker',
-      )
-      setInstalling(false)
-    } else if (evt.stage === 'done') {
-      setPresent(true)
-      setInstalling(false)
-    } else {
-      // started / downloading / downloaded — make sure the console is shown
-      // even when the add was kicked off from the CLI rather than the CTA.
-      setInstalling(true)
-      setError(null)
-    }
+  // Overlapping reads can resolve out of order: a reply older than one
+  // already applied is dropped so it never overwrites newer presence.
+  const reads = useRef({ issued: 0, applied: 0 })
+  const applyPresence = useCallback((seq: number, found: boolean) => {
+    if (seq <= reads.current.applied) return
+    reads.current.applied = seq
+    setPresent(found)
   }, [])
 
-  // Live `worker` add subscription for install progress + CLI detection.
-  // The shared hook always sends a `stages` filter — omitting it matches no
-  // events (the engine filters on operations AND stages).
-  useWorkerLifecycle({
-    enabled,
-    fnId: HARNESS_WATCH_FN,
-    operations: ['add'],
-    onEvent: handleEvent,
-  })
+  // The same for the compose declaration.
+  const composeReads = useRef({ issued: 0, applied: 0 })
+  const applyDeclaration = useCallback(
+    (seq: number, next: HarnessDeclaration | null) => {
+      if (seq <= composeReads.current.applied) return
+      composeReads.current.applied = seq
+      setDeclared(next)
+    },
+    [],
+  )
 
-  // One-time presence probe on mount. Live changes — the in-app CTA or a CLI
-  // `iii trigger compose::add worker=harness` — arrive through the worker add trigger
-  // above (the engine's push channel). No polling, no focus re-checks.
+  // Compose state changed (the daemon started or stopped a container, or
+  // the file changed): read the declaration again.
+  const recheckCompose = useCallback(() => {
+    const seq = ++composeReads.current.issued
+    void (async () => {
+      try {
+        const client = await getIiiClient()
+        applyDeclaration(seq, await readHarnessDeclaration(client))
+      } catch {
+        // keep the last known declaration
+      }
+    })()
+  }, [applyDeclaration])
+
+  // Harness added or removed out of band (a CLI `compose::add`): read the
+  // worker list again. A failed re-read keeps the last answer.
+  const recheck = useCallback(() => {
+    const seq = ++reads.current.issued
+    void (async () => {
+      try {
+        const client = await getIiiClient()
+        applyPresence(seq, await checkHarnessPresent(client))
+      } catch {
+        // keep the last known presence
+      }
+    })()
+    recheckCompose()
+  }, [applyPresence, recheckCompose])
+
+  useWorkersChanged({ enabled, fnId: HARNESS_WATCH_FN, onChange: recheck })
+
+  // `ade::compose::on-changed`, with a browser-local handler unique per tab
+  // and per mount (same scheme as `useWorkersChanged`).
+  const instanceId = useId().replace(/[^a-zA-Z0-9]/g, '')
+  useEffect(() => {
+    if (!enabled) return
+    let cancelled = false
+    let offHandler: (() => void) | undefined
+    let offObserver: (() => void) | undefined
+    void (async () => {
+      try {
+        const client = await getIiiClient()
+        if (cancelled) return
+        const localFnId = `${HARNESS_COMPOSE_WATCH_FN}::${instanceId}`
+        offHandler = client.on(localFnId, () => recheckCompose())
+        offObserver = client.observe(
+          COMPOSE_CHANGED_FN,
+          `${localFnId}::${client.browserId}`,
+        )
+      } catch {
+        offObserver?.()
+        offHandler?.()
+        offObserver = undefined
+        offHandler = undefined
+      }
+    })()
+    return () => {
+      cancelled = true
+      offObserver?.()
+      offHandler?.()
+    }
+  }, [enabled, instanceId, recheckCompose])
+
+  // Presence and declaration probes on mount; later changes arrive through
+  // the observers above. No polling, no focus re-checks.
   useEffect(() => {
     if (!enabled) {
       setLoading(false)
@@ -194,13 +323,18 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
       return
     }
     let cancelled = false
+    const seq = ++reads.current.issued
+    const composeSeq = ++composeReads.current.issued
     void (async () => {
       const client = await getIiiClient()
       try {
-        const found = await checkHarnessPresent(client)
-        if (!cancelled) setPresent(found)
-      } catch {
-        if (!cancelled) setPresent(false)
+        const [found, declaration] = await Promise.all([
+          checkHarnessPresent(client).catch(() => false),
+          readHarnessDeclaration(client),
+        ])
+        if (cancelled) return
+        applyPresence(seq, found)
+        applyDeclaration(composeSeq, declaration)
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -208,56 +342,119 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
     return () => {
       cancelled = true
     }
-  }, [enabled])
+  }, [enabled, applyPresence, applyDeclaration])
 
-  const install = useCallback(() => {
-    if (!enabled) return
-    setError(null)
-    setStages([])
-    setInstalling(true)
-    void (async () => {
-      const client = await getIiiClient()
-      try {
-        await addHarnessToCompose(client)
-        // Terminal success. Trigger events may have already flipped these, but
-        // setting them again is harmless and covers the no-events fallback.
-        setPresent(true)
-        setInstalling(false)
-      } catch (err) {
-        setInstalling(false)
-        // The add may have actually landed even though the call rejected
-        // (e.g. a late timeout) — re-check before surfacing the error.
+  const run = useCallback(
+    (
+      next: HarnessAction,
+      perform: (
+        client: IiiClient,
+        report: (progress: { note: string }) => void,
+      ) => Promise<void>,
+    ) => {
+      if (!enabled) return
+      setError(null)
+      setNote(null)
+      setAction(next)
+      setBusy(true)
+      const report = ({ note }: { note: string }) => setNote(note || null)
+      void (async () => {
+        const client = await getIiiClient()
         try {
-          if (await checkHarnessPresent(client)) {
-            setPresent(true)
-            setError(null)
-            return
+          await perform(client, report)
+          // Terminal success. A workers-changed event may have already set
+          // present; setting it again is harmless. Reads still in flight are
+          // older than this and must not undo it.
+          applyPresence(++reads.current.issued, true)
+          setBusy(false)
+        } catch (err) {
+          setBusy(false)
+          // The action may have actually landed even though the call
+          // rejected (e.g. a late timeout) — re-check before surfacing the
+          // error. Numbered before the read, so a re-read issued meanwhile
+          // wins.
+          const seq = ++reads.current.issued
+          try {
+            if (await checkHarnessPresent(client)) {
+              applyPresence(seq, true)
+              setError(null)
+              return
+            }
+          } catch {
+            // ignore; fall through to the original error
           }
-        } catch {
-          // ignore; fall through to the original error
+          setError(normalizeErrorMessage(err))
+        } finally {
+          setNote(null)
+          recheckCompose()
         }
-        setError(normalizeErrorMessage(err))
-      }
-    })()
-  }, [enabled])
+      })()
+    },
+    [enabled, applyPresence, recheckCompose],
+  )
 
-  return useMemo(
-    () => ({
+  const install = useCallback(
+    () => run('add', (client, report) => addHarnessToCompose(client, report)),
+    [run],
+  )
+  const start = useCallback(
+    () =>
+      run('start', (client) =>
+        startHarnessInCompose(client, declaredRef.current?.file),
+      ),
+    [run],
+  )
+  const updateAndStart = useCallback(
+    () =>
+      run('update', (client) =>
+        updateAndStartHarnessInCompose(client, declaredRef.current?.file),
+      ),
+    [run],
+  )
+  const retry = useCallback(() => {
+    if (action === 'start') start()
+    else if (action === 'update') updateAndStart()
+    else install()
+  }, [action, install, start, updateAndStart])
+
+  return useMemo(() => {
+    // Compose is bringing it up on its own (a CLI `compose::up`, a restart):
+    // show that as a start in progress rather than a stopped harness.
+    const composeStarting =
+      !present && declared !== null && STARTING_STATES.has(declared.state)
+    const stopped = !present && declared !== null && !composeStarting
+    const installing = busy || (error === null && composeStarting)
+    return {
       present,
       loading,
+      stopped,
       installing,
-      stages,
+      action: busy || error !== null ? action : installing ? 'start' : null,
       error,
+      note: busy ? note : null,
       install,
-      retry: install,
-    }),
-    [present, loading, installing, stages, error, install],
-  )
+      start,
+      updateAndStart,
+      retry,
+    }
+  }, [
+    present,
+    declared,
+    loading,
+    busy,
+    action,
+    error,
+    note,
+    install,
+    start,
+    updateAndStart,
+    retry,
+  ])
 }
 
 /**
  * Whether harness-owned bus functions (`router::models::list`, etc.) are
- * registered and safe to trigger. False during the initial presence probe and
+ * registered and safe to call. False during the initial presence probe and
  * while the worker is absent.
  *
  * NOTE: `approval::*` is NOT harness-owned — it lives on the standalone,
@@ -283,6 +480,11 @@ export function isChatBlockedByHarness(status: HarnessStatus): boolean {
 
 /** Composer placeholder copy while the harness gate is closed. */
 export function harnessComposerPlaceholder(status: HarnessStatus): string {
-  if (status.installing) return 'installing harness…'
+  if (status.installing) {
+    if (status.action === 'start') return 'starting harness…'
+    if (status.action === 'update') return 'updating harness…'
+    return 'installing harness…'
+  }
+  if (status.stopped) return 'start the harness worker to send a message…'
   return 'install the harness worker to send a message…'
 }

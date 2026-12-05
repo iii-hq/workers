@@ -6,11 +6,11 @@
 //! router resolves; an empty id lets the router pick.
 
 use base64::Engine as _;
-use iii_sdk::errors::Error;
-use iii_sdk::protocol::TriggerRequest;
+use iii_sdk::CallRequest;
 use iii_sdk::IIIClient;
+use iii_sdk::errors::Error;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::audio;
 use crate::audio::TARGET_SAMPLE_RATE;
@@ -81,7 +81,7 @@ async fn call(
     payload: Value,
     timeout_ms: u64,
 ) -> Result<Value, String> {
-    iii.trigger(TriggerRequest {
+    iii.call(CallRequest {
         function_id: function_id.to_string(),
         payload,
         action: None,
@@ -162,6 +162,7 @@ pub async fn transcribe_within(
             text: wire.text,
             segments,
             duration_secs,
+            detected_language: None,
         },
         format!("{}::{}", wire.provider, wire.model),
     ))

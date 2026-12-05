@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::client::DEFAULT_CALL_TIMEOUT_MS;
 use crate::deadline::Deadline;
@@ -43,11 +43,22 @@ impl ScenarioRunner<'_> {
             let mut actions = self.fixture.probe_actions.clone();
             actions.sort_by_key(|a| a.after_turns);
             for action in actions {
-                if let Err(error) = services
-                    .probe()
-                    .wait_for_completion_turns(action.after_turns, deadline)
-                    .await
-                {
+                let boundary = match action.after_parked {
+                    Some(parked) => {
+                        services
+                            .probe()
+                            .wait_for_parked_completions(parked, deadline)
+                            .await
+                    }
+                    // A call-count action alone waits on no completion.
+                    None if action.after_turns == 0 => Ok(()),
+                    None => services
+                        .probe()
+                        .wait_for_completion_turns(action.after_turns, deadline)
+                        .await
+                        .map(drop),
+                };
+                if let Err(error) = boundary {
                     if deadline.is_expired() {
                         active.timed_out = true;
                         return Ok(());
@@ -62,22 +73,21 @@ impl ScenarioRunner<'_> {
                 // observable milestone is a controlled-function call (e.g. a
                 // call-mode reaction on its completion), so an action can gate
                 // on that instead of tracked-session turns alone.
-                if let Some(calls) = action.after_target_calls {
-                    if let Err(error) = services
+                if let Some(calls) = action.after_target_calls
+                    && let Err(error) = services
                         .probe()
                         .wait_for_target_calls(calls, deadline)
                         .await
-                    {
-                        if deadline.is_expired() {
-                            active.timed_out = true;
-                            return Ok(());
-                        }
-                        return Err(RunError::runner(
-                            phase,
-                            "wait for probe-action call boundary",
-                            error,
-                        ));
+                {
+                    if deadline.is_expired() {
+                        active.timed_out = true;
+                        return Ok(());
                     }
+                    return Err(RunError::runner(
+                        phase,
+                        "wait for probe-action call boundary",
+                        error,
+                    ));
                 }
                 self.fire_probe_action(services, &action, deadline).await?;
             }
@@ -124,7 +134,7 @@ impl ScenarioRunner<'_> {
             Err(error) => {
                 return Err(RunError::runner(
                     phase,
-                    "wait for harness::turn-completed signal(s)",
+                    "wait for harness::on-turn-completed signal(s)",
                     error,
                 ));
             }
@@ -164,6 +174,26 @@ impl ScenarioRunner<'_> {
             while services.router().generations_consumed() < services.router().total_generations() {
                 if deadline.is_expired() {
                     active.timed_out = true;
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+
+        // A turn in an untracked session (a side chat the Console opened and
+        // sent in) has no completion here: the router's count is its only
+        // milestone. In the playground this holds the run open until the
+        // Console's send was served.
+        if self.fixture.await_generations {
+            while services.router().generations_consumed() < services.router().total_generations() {
+                if deadline.is_expired() {
+                    active.timed_out = true;
+                    tracing::error!(
+                        target: "harness_integration::scenario",
+                        "await timed out with {} of {} scripted generations served",
+                        services.router().generations_consumed(),
+                        services.router().total_generations()
+                    );
                     return Ok(());
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -233,7 +263,7 @@ impl ScenarioRunner<'_> {
     /// payload first. A failed dispatch is a runner error — the scenario's
     /// premise (the reaction it should trip) can't hold without it.
     async fn fire_probe_action(
-        &self,
+        &mut self,
         services: &RunServices,
         action: &crate::fixtures::ProbeAction,
         deadline: Deadline,
@@ -244,13 +274,62 @@ impl ScenarioRunner<'_> {
             .map_err(|error| {
                 RunError::runner(RunPhase::Await, "expand probe-action payload", error)
             })?;
-        services
-            .client()
-            .call_until_deadline(&action.function_id, payload, deadline)
-            .await
-            .map_err(|error| {
-                RunError::runner(RunPhase::Await, "fire probe action", anyhow::anyhow!(error))
-            })?;
+        if action.function_id == crate::fixtures::OBSERVE_ACTION {
+            return observe_probe_action(services, &payload, deadline).await;
+        }
+        if action.function_id == crate::fixtures::SIDE_CHAT_ACTION {
+            return side_chat_probe_action(services, &self.session_id, &payload, deadline).await;
+        }
+        if action.function_id == crate::fixtures::GATE_ACTION {
+            return gate_probe_action(services, &payload, deadline).await;
+        }
+        if action.function_id == crate::fixtures::CALL_WHEN_PARKED_ACTION {
+            return call_when_parked_probe_action(services, &payload, deadline).await;
+        }
+        let output = if action.function_id == crate::fixtures::ANSWER_RACE_ACTION {
+            let (first, second) = tokio::join!(
+                services.client().call_until_deadline(
+                    "harness::ask::answer",
+                    payload.clone(),
+                    deadline,
+                ),
+                services
+                    .client()
+                    .call_until_deadline("harness::ask::answer", payload, deadline,),
+            );
+            self.write_artifact(
+                &self.fixture.scenario.id,
+                "answer-race.json",
+                &(&first, &second),
+                RunPhase::Await,
+            )?;
+            answer_race_output(first, second).map_err(|error| {
+                RunError::with_source(
+                    RunPhase::Await,
+                    crate::runtime::RunErrorKind::Contract,
+                    "concurrent answers must have one winner and one already-answered refusal",
+                    error,
+                )
+            })?
+        } else {
+            services
+                .client()
+                .call_until_deadline(&action.function_id, payload, deadline)
+                .await
+                .map_err(|error| {
+                    RunError::runner(RunPhase::Await, "fire probe action", anyhow::anyhow!(error))
+                })?
+        };
+        if let Some(expected) = &action.expected_output {
+            let matched = crate::matcher::evaluate("probe output", expected, Some(&output));
+            if !matched.passed {
+                return Err(RunError::new(
+                    RunPhase::Await,
+                    crate::runtime::RunErrorKind::Contract,
+                    matched.detail,
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -277,5 +356,245 @@ impl ScenarioRunner<'_> {
                 )
             })?;
         Ok(())
+    }
+}
+
+/// Open a side chat of `session_id`, send the payload's `message` in it, and
+/// wait until its turn is terminal ([`crate::fixtures::SIDE_CHAT_ACTION`]).
+/// Its completion reaches no observer of the run, so its status is read.
+async fn side_chat_probe_action(
+    services: &RunServices,
+    session_id: &str,
+    payload: &Value,
+    deadline: Deadline,
+) -> Result<(), RunError> {
+    let failed = |what: &str, error: String| {
+        RunError::runner(
+            RunPhase::Await,
+            "side chat probe action",
+            anyhow::anyhow!("{what}: {error}"),
+        )
+    };
+    let opened = services
+        .client()
+        .call_until_deadline(
+            "harness::side-chat::open",
+            json!({ "session_id": session_id }),
+            deadline,
+        )
+        .await
+        .map_err(|error| failed("harness::side-chat::open", error))?;
+    let side_chat = opened["session_id"]
+        .as_str()
+        .ok_or_else(|| {
+            failed(
+                "harness::side-chat::open",
+                format!("no session_id: {opened}"),
+            )
+        })?
+        .to_string();
+    services
+        .client()
+        .call_until_deadline(
+            "harness::send",
+            json!({ "session_id": side_chat, "message": payload["message"] }),
+            deadline,
+        )
+        .await
+        .map_err(|error| failed("harness::send in the side chat", error))?;
+    loop {
+        let status = services
+            .client()
+            .call_with_deadline(
+                "harness::status",
+                json!({ "session_id": side_chat }),
+                deadline,
+                DEFAULT_CALL_TIMEOUT_MS,
+            )
+            .await
+            .map_err(|error| failed("harness::status of the side chat", error))?;
+        if matches!(
+            status["status"].as_str(),
+            Some("completed" | "failed" | "cancelled")
+        ) {
+            return Ok(());
+        }
+        if deadline.is_expired() {
+            return Err(failed(
+                "side chat turn",
+                format!("not terminal before the deadline: {status}"),
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Wait for a generation at the payload's `gate`, make its optional `call`,
+/// then release the gate ([`crate::fixtures::GATE_ACTION`]).
+async fn gate_probe_action(
+    services: &RunServices,
+    payload: &Value,
+    deadline: Deadline,
+) -> Result<(), RunError> {
+    let gate = payload["gate"].as_str().ok_or_else(|| {
+        RunError::runner(
+            RunPhase::Await,
+            "gate probe action",
+            anyhow::anyhow!("needs a gate: {payload}"),
+        )
+    })?;
+    services
+        .router()
+        .wait_for_gate(gate, 1, deadline)
+        .await
+        .map_err(|error| RunError::runner(RunPhase::Await, "wait for the probe gate", error))?;
+    if !payload["call"].is_null() {
+        probe_call(services, &payload["call"], deadline).await?;
+    }
+    services
+        .router()
+        .release_gate(gate)
+        .map_err(|error| RunError::runner(RunPhase::Await, "release the probe gate", error))
+}
+
+/// Poll the payload session's status until it is parked (`completed` with
+/// `expects_wake: true`), then make the payload's `call`
+/// ([`crate::fixtures::CALL_WHEN_PARKED_ACTION`]).
+async fn call_when_parked_probe_action(
+    services: &RunServices,
+    payload: &Value,
+    deadline: Deadline,
+) -> Result<(), RunError> {
+    let failed = |error: anyhow::Error| {
+        RunError::runner(RunPhase::Await, "call-when-parked probe action", error)
+    };
+    let session_id = payload["session_id"]
+        .as_str()
+        .ok_or_else(|| failed(anyhow::anyhow!("needs a session_id: {payload}")))?;
+    loop {
+        let status = services
+            .client()
+            .call_with_deadline(
+                "harness::status",
+                json!({ "session_id": session_id }),
+                deadline,
+                DEFAULT_CALL_TIMEOUT_MS,
+            )
+            .await
+            .map_err(|error| failed(anyhow::anyhow!(error)))?;
+        if status["status"].as_str() == Some("completed") && status["expects_wake"] == json!(true) {
+            break;
+        }
+        if deadline.is_expired() {
+            return Err(failed(anyhow::anyhow!(
+                "{session_id} did not park before the deadline: {status}"
+            )));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    probe_call(services, &payload["call"], deadline).await
+}
+
+/// Make one `{function_id, payload}` call for a probe action.
+async fn probe_call(
+    services: &RunServices,
+    call: &Value,
+    deadline: Deadline,
+) -> Result<(), RunError> {
+    let function_id = call["function_id"].as_str().ok_or_else(|| {
+        RunError::runner(
+            RunPhase::Await,
+            "probe call",
+            anyhow::anyhow!("needs a function_id: {call}"),
+        )
+    })?;
+    services
+        .client()
+        .call_until_deadline(function_id, call["payload"].clone(), deadline)
+        .await
+        .map(drop)
+        .map_err(|error| RunError::runner(RunPhase::Await, "probe call", anyhow::anyhow!(error)))
+}
+
+fn answer_race_output(
+    first: Result<Value, String>,
+    second: Result<Value, String>,
+) -> anyhow::Result<Value> {
+    match (first, second) {
+        (Ok(entry), Err(error)) | (Err(error), Ok(entry))
+            if entry["by"]["channel"].as_str().is_some_and(|channel| {
+                error.contains(&format!("already answered by {channel}"))
+            }) =>
+        {
+            Ok(entry)
+        }
+        results => anyhow::bail!("unexpected answer race results: {results:?}"),
+    }
+}
+
+/// Create the observer an [`crate::fixtures::OBSERVE_ACTION`] describes and
+/// wait until it is active. The probe keeps no handle: the observer lives
+/// with the probe connection for the rest of the run.
+async fn observe_probe_action(
+    services: &RunServices,
+    payload: &Value,
+    deadline: Deadline,
+) -> Result<(), RunError> {
+    let invalid = |what: &str| {
+        RunError::runner(
+            RunPhase::Await,
+            "observe probe action",
+            anyhow::anyhow!("probe observe action needs {what}: {payload}"),
+        )
+    };
+    let function_id = payload["function_id"]
+        .as_str()
+        .ok_or_else(|| invalid("a function_id"))?;
+    let target = payload["target"]
+        .as_str()
+        .ok_or_else(|| invalid("a target"))?;
+    let mut source = iii_sdk::Source::function(function_id);
+    if !payload["args"].is_null() {
+        source = source.args(payload["args"].clone());
+    }
+    if !payload["filters"].is_null() {
+        source = source.filters(payload["filters"].clone());
+    }
+    let handle = services.client().inner().observe(source, target);
+    deadline
+        .timeout("probe observer activation", handle.ready())
+        .await
+        .map_err(|error| RunError::runner(RunPhase::Await, "observe probe action", error))?
+        .map_err(|error| {
+            RunError::runner(
+                RunPhase::Await,
+                "observe probe action",
+                anyhow::anyhow!("observer {} failed: {error}", handle.id()),
+            )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answer_race_requires_one_winner_and_one_already_answered_refusal() {
+        let entry = json!({ "state": "answered", "by": { "channel": "control-plane" } });
+        let refused = Err("invalid request: already answered by control-plane".to_string());
+        assert_eq!(
+            answer_race_output(Ok(entry.clone()), refused.clone()).unwrap(),
+            entry
+        );
+        assert_eq!(
+            answer_race_output(refused.clone(), Ok(entry.clone())).unwrap(),
+            entry
+        );
+        assert!(answer_race_output(Ok(entry.clone()), Ok(entry.clone())).is_err());
+        assert!(answer_race_output(refused.clone(), refused).is_err());
+        assert!(
+            answer_race_output(Ok(entry.clone()), Err("already answered by chat".into())).is_err()
+        );
+        assert!(answer_race_output(Ok(entry), Err("transport failed".into())).is_err());
     }
 }

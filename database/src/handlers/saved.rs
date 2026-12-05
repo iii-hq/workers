@@ -13,17 +13,19 @@
 //! (`history_max_entries` / `history_max_bytes`) — an unbounded value grows
 //! until the `state` worker can no longer serve it over its engine
 //! connection, which takes `state::*` down for everyone. History is a
-//! convenience, not an audit log — for an audit trail, bind the
-//! `database::row-changed` trigger instead.
+//! convenience, not an audit log. It is off by default (`history_max_entries`
+//! is `0`) because each recorded query costs a `state::get` and a
+//! `state::set`, often more than the query itself; set it above `0` to turn
+//! it on — for an audit trail, observe
+//! `database::on-row-changed` instead.
 
 use super::query::err_to_str;
 use crate::config::WorkerConfig;
 use crate::error::DbError;
-use iii_sdk::protocol::TriggerRequest;
-use iii_sdk::IIIClient;
+use iii_sdk::{CallRequest, IIIClient};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::RwLock;
@@ -48,7 +50,7 @@ pub(super) async fn call(
     function_id: &str,
     payload: Value,
 ) -> Result<Value, String> {
-    iii.trigger(TriggerRequest {
+    iii.call(CallRequest {
         function_id: function_id.to_string(),
         payload,
         action: None,
@@ -59,7 +61,7 @@ pub(super) async fn call(
         err_to_str(DbError::ConfigError {
             message: format!(
                 "{function_id} failed: {e}. Saved queries and history need the `state` \
-                 worker — run `iii trigger compose::add worker=state`."
+                 worker — run `iii call compose::add worker=state`."
             ),
         })
     })
@@ -310,11 +312,11 @@ pub fn record(
     tokio::spawn(async move {
         let (max_entries, max_bytes) = {
             let cfg = config.read().await;
+            if !cfg.records_history() {
+                return;
+            }
             (cfg.history_max_entries, cfg.history_max_bytes)
         };
-        if max_entries == 0 || max_bytes == 0 {
-            return;
-        }
         let key = history_key(&db);
         let mut items = if reset_pending(&db) {
             Vec::new()

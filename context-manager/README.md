@@ -13,10 +13,10 @@ work standalone.
 ## Install
 
 ```bash
-iii trigger compose::add worker=context-manager
+iii call compose::add worker=context-manager
 ```
 
-`iii trigger compose::add` declares the worker in `worker-compose.yaml` and
+`iii call compose::add` declares the worker in `worker-compose.yaml` and
 starts it as part of the Compose project. Runtime configuration lives in the `configuration` worker
 (enabled by default in the engine): at boot the worker registers its schema and
 fetches the authoritative value, and it hot-reloads on change — every field,
@@ -29,14 +29,14 @@ seeds the first registration.
 Build a budgeted context before every model call:
 
 ```rust
-use iii_sdk::{register_worker, InitOptions, TriggerRequest};
+use iii_sdk::{register_worker, CallRequest, InitOptions};
 use serde_json::json;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let iii = register_worker("ws://localhost:49134", InitOptions::default());
 
-    let result = iii.trigger(TriggerRequest {
+    let result = iii.call(CallRequest {
         function_id: "context::assemble".into(),
         payload: json!({
             "messages": [
@@ -52,7 +52,8 @@ async fn main() -> anyhow::Result<()> {
         timeout_ms: Some(30_000),
     }).await?;
 
-    // -> { system_prompt, messages, token_count, usable, model_resolved,
+    // -> { system_prompt, messages, token_count, usable, compaction_budget,
+    //      compaction?, model_resolved,
     //      applied: { pruned, pruned_tokens, capped_parts, capped_tokens,
     //                 compacted, summary?, tail_start_index? } }
     println!("{result:#?}");
@@ -71,11 +72,19 @@ over-budget request.
 
 Before token accounting, `context::assemble` normalizes images in its cloned
 model-facing view. A known catalog model receives placeholders unless it
-explicitly declares vision support. For a known vision model, tool images age
-after the next assistant response and user images age when a later user turn
-begins after a response. Inline limits and unresolved models keep images. Live
-images cost a fixed 4,096-token heuristic budget; base64 bytes are never counted
-as text. The caller's transcript is unchanged.
+explicitly declares vision support. For a known vision model, tool images the
+model has seen stay; once 16 are live the 8 oldest are replaced by a marker in
+one request, and again every 8. The window is smaller when the usable budget is
+under about 262k tokens; under about 33k it is 0 and every tool image is
+replaced once the model has seen it, as before. User images share that window
+with tool images; a user image counts once a later user turn has followed a
+reply to it, so at window 0 it still goes after one turn. An aged user image
+points at its message's `<attachment>` note when it has one (that read gives
+metadata and a save recipe, not the picture) and otherwise asks the user to
+resend it. Up to 15 live images (about 15 x 4,096 heuristic tokens) can stay at
+the 262k+ tier, where user images used to cost nothing after one turn. Inline limits and unresolved models
+keep images. Live images cost a fixed 4,096-token heuristic budget; base64 bytes
+are never counted as text. The caller's transcript is unchanged.
 
 Before pruning or compaction runs, assemble unconditionally caps any message-level
 or inline function result over `max_result_tokens` (default 20000; 0 disables the
@@ -96,7 +105,16 @@ The other three functions: `context::count-tokens` (estimate messages + tools +
 system prompt vs a model), `context::prune` (replace eligible old function outputs
 with `[output of {function_id} pruned: was ~N tokens; re-call it if still
 needed]` placeholders, no LLM involved), and `context::compact` (summarise the
-head, keep a recent tail verbatim — returns `ok | busy | empty | overflow`).
+head, keep a recent tail verbatim — returns `ok | busy | empty | overflow`, the
+last with the summariser's `failure`).
+
+Model budgets resolved through `router::models::budget` are cached for a
+minute. The worker observes `router::models::on-changed` with the internal
+`context::on-models-changed`, which empties the cache on every catalog change,
+and `configuration::on-updated` (filtered on its own entry) with
+`context::on-config-change`. Both observers stay `pending` until llm-router
+and the configuration worker register those functions; until then the cache
+expires by TTL alone.
 
 ## Configuration
 
@@ -124,7 +142,13 @@ Other details (and the defaults' single source of truth) live in
 cargo test                          # unit + BDD (engine scenarios soft-skip)
 cargo test --test bdd -- --tags @pure    # no engine required
 UPDATE_GOLDENS=1 cargo test --test schemas   # regenerate wire-schema goldens
+III_ENGINE_BIN=$(which iii) cargo test --test integration   # engine + worker binary end to end
 ```
+
+The BDD engine scenarios connect to `III_ENGINE_WS_URL` (default
+`ws://127.0.0.1:49134`). `tests/integration.rs` starts the engine
+`III_ENGINE_BIN` names on an ephemeral port, runs the worker binary against it
+and skips without it, or fails when `III_E2E_REQUIRE=1`.
 
 
 ### Switching to a smaller model (MOT-4937)
@@ -141,9 +165,69 @@ limited by `summarizer_timeout_ms` and the compaction lease lifetime. A failed c
 oversized anchor, deadline or call-count limit does not return a partial summary:
 assembly falls through to its existing emergency reduction and hard-limit check;
 explicit compaction returns `overflow`. No user/assistant text is discarded merely
-to fit a fragment. The estimator remains heuristic, so an upstream overflow can
-still require a larger-budget model, shorter input, or a new conversation.
+to fit a fragment.
 
+Fragments are cut by the heuristic estimate, which can undercount a provider's
+tokenizer well past any headroom. A fragment estimated at a third of the usable
+input or more is first counted by the provider (`router::count_tokens`) as it will
+be sent, and its history is shrunk while that count exceeds the usable input.
+When nothing can count it, or the count still misses, a `router/context_overflow`
+reply retries the same fragment with two thirds of its history, up to six times.
+Either way the shrink caps the history alone and carries over to later
+fragments, so each request still measures the anchor it actually sends. Every
+attempt, retries included, counts against the 32-call limit. Other summariser
+failures are not retried.
+
+
+### Compacting before the model's limit
+
+`context::assemble` compacts at `usable`, the model's limit, unless the caller
+asks for less:
+
+```jsonc
+"options": {
+  "compaction_budget": 176000,          // soft threshold, in tokens
+  "compaction_instructions": "Keep the deploy steps.",
+  "provider_options": { "claude-code": { "account": "acct-work" } }
+}
+```
+
+- **`compaction_budget` is soft.** Prune and compaction start once the request
+  passes `min(usable, compaction_budget)`, and the provider's own count is
+  asked from `min(usable / 3, 0.8 × compaction_budget)`. Emergency reduction
+  and the `context/overflow` error still hold to `usable` alone: when the
+  summariser is busy or fails at the budget, the call returns the whole
+  request as long as it fits the model.
+- **`compaction_instructions`** steer an inline summary as
+  `context::compact`'s `instructions` do: trimmed, ignored when blank, cut past
+  2000 characters.
+- **`provider_options`** ride every `router::chat` call the summary makes,
+  such as the conversation's account. `context::compact` takes them too.
+
+The response says what happened:
+
+- **`compaction_budget`** is the threshold the call applied,
+  `min(usable, compaction_budget)`, or `null` without the option. It is always
+  present from 1.3.0: when it is missing, the context-manager is older and
+  dropped the option.
+- **`compaction`** is present only when the call tried an inline compaction:
+  `{ trigger: "budget" | "usable", status: "compacted" | "failed" | "busy" |
+  "skipped", failure? }`. `trigger` names the threshold the request passed:
+  the budget while still within `usable`, or `usable` itself.
+
+When the summariser fails, `context::compact`'s `overflow` and the assemble's
+`compaction.failure` say why:
+
+```jsonc
+{ "kind": "usage_limit",   // | rate_limited | input_too_large | timeout | unavailable | other
+  "message": "Provider \"claude-code\" reached the usage limit of its account. Try again after the limit resets.",
+  "error_details": { "usage_limit": true, "window": "five_hour", "resets_at_ms": 1764000000000 } }
+```
+
+`error_details` is llm-router's, passed through; `input_too_large` is the only
+kind a larger context window would fix. A `context/overflow` error that follows
+a failed inline compaction ends with `; compaction failed: ` and this object as
+JSON; the message before it is unchanged.
 
 ### Read-only model-switch preview
 

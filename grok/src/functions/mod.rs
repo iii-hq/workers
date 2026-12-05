@@ -1,12 +1,12 @@
 //! Register the grok::* surface. Handlers parse at the unknown boundary and
 //! delegate to the grok turn loop; schemas are published via request_format
-//! so `iii trigger grok::run --help` prints the parameter table.
+//! so `iii call grok::run --help` prints the parameter table.
 
 pub mod types;
 
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::configuration::ConfigCell;
 use crate::grok;
@@ -14,7 +14,7 @@ use crate::state::{list_sessions, load_session, mark_error};
 use types::{RunRequest, SessionIdRequest};
 
 fn schema_value<T: schemars::JsonSchema>() -> Value {
-    let root = schemars::gen::SchemaGenerator::default().into_root_schema_for::<T>();
+    let root = schemars::r#gen::SchemaGenerator::default().into_root_schema_for::<T>();
     let mut v = serde_json::to_value(root).expect("schema serializes");
     // The registry publish validator has no meta-schema registered, so the
     // `$schema` key schemars stamps at the root fails publish. Strip it; the
@@ -60,8 +60,8 @@ pub fn register_all(iii: &IIIClient, cell: ConfigCell) {
             .response_format(run_response_schema())
             .description(
                 "Run a Grok coding-agent turn and wait for its result. Accepts `prompt` or a \
-                 `messages` array; delivers raw Grok events on grok::raw-event and AgentEvent \
-                 frames on grok::agent-event; returns {session_id, result, stop_reason}.",
+                 `messages` array; delivers raw Grok events on grok::on-raw-event and AgentEvent \
+                 frames on grok::on-agent-event; returns {session_id, result, stop_reason}.",
             ),
         );
     }
@@ -113,8 +113,8 @@ pub fn register_all(iii: &IIIClient, cell: ConfigCell) {
                 "properties": { "session_id": { "type": "string" }, "started": { "type": "boolean" } },
             }))
             .description(
-                "Start a Grok turn and return immediately; bind grok::agent-event (or \
-                 grok::raw-event) with { session_id } for progress and turn_end, or poll \
+                "Start a Grok turn and return immediately; observe grok::on-agent-event (or \
+                 grok::on-raw-event) with args { session_id } for progress and turn_end, or poll \
                  grok::status.",
             ),
         );

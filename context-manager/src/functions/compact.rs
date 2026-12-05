@@ -7,20 +7,23 @@
 //! (scope `context_lease`) keeps two callers from summarising the same
 //! logical history concurrently. Without `llm-router` the summariser
 //! is unavailable and the response is `{ status: "overflow" }` —
-//! callers treat it as "compaction unavailable".
+//! callers treat it as "compaction unavailable". Every `overflow` carries
+//! the summariser's `failure` (its kind, a message, the router's
+//! `error_details`), so a caller can tell a usage limit from an input
+//! too large for the window.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::summarize::{summarize_head, PromptSteering};
+use super::summarize::{PromptSteering, summarize_head};
 use crate::core::budget::{default_reserved, preserve_recent_budget, usable};
-use crate::core::estimate::{estimator_for_model, Estimator};
+use crate::core::estimate::{Estimator, estimator_for_model};
 use crate::core::lease;
-use crate::core::selection::select;
+use crate::core::selection::{fit_tail, select};
 use crate::error::ContextError;
 use crate::functions::resolve_model;
 use crate::ports::{Deps, SummarizeError};
-use crate::types::{AgentMessage, ModelInput};
+use crate::types::{AgentMessage, Failure, ModelInput, ProviderOptions};
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct CompactOptions {
@@ -45,6 +48,11 @@ pub struct CompactOptions {
     /// it again to steer a later compaction.
     #[serde(default)]
     pub instructions: Option<String>,
+    /// `router::chat` `provider_options`, namespaced by provider id (e.g.
+    /// the conversation's account under `claude-code`), forwarded verbatim
+    /// to every summariser call. Absent: the router's defaults.
+    #[serde(default)]
+    pub provider_options: Option<ProviderOptions>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -77,8 +85,13 @@ pub enum CompactResponse {
     Busy,
     /// Nothing to compact.
     Empty,
-    /// The summariser is unavailable or itself overflowed.
-    Overflow,
+    /// The summariser is unavailable, overflowed, or returned no summary.
+    Overflow {
+        /// Why: present on every `overflow` from 1.3.0; older versions sent
+        /// none.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        failure: Option<Failure>,
+    },
 }
 
 pub async fn handle(deps: &Deps, req: CompactRequest) -> Result<CompactResponse, ContextError> {
@@ -122,6 +135,7 @@ pub async fn handle(deps: &Deps, req: CompactRequest) -> Result<CompactResponse,
             previous_summary: options.previous_summary.as_deref(),
             instructions: options.instructions.as_deref(),
         },
+        options.provider_options.as_ref(),
         estimator,
     )
     .await;
@@ -140,33 +154,56 @@ async fn summarise(
     input_budget: u64,
     tail_turns: usize,
     steering: PromptSteering<'_>,
+    provider_options: Option<&ProviderOptions>,
     estimator: &dyn Estimator,
 ) -> CompactResponse {
     // One estimate per message; select, tokens_before, and tokens_after
     // all read this memo instead of re-serializing per pass.
     let sizes: Vec<u64> = messages.iter().map(|m| estimator.message(m)).collect();
-    let selection = select(messages, &sizes, budget, tail_turns);
+    // An explicit compaction must free room: when the kept turn alone is
+    // oversized (the one that overflowed the window), cut inside it until
+    // the verbatim tail leaves at least half the input budget free.
+    let selection = fit_tail(
+        messages,
+        &sizes,
+        select(messages, &sizes, budget, tail_turns),
+        input_budget / 2,
+    );
     let head = &messages[..selection.head_len];
     if head.is_empty() {
         return CompactResponse::Empty;
     }
 
     let tokens_before: u64 = sizes[..selection.head_len].iter().sum();
-    let summary = match summarize_head(deps, model, head, input_budget, steering).await {
+    // A direct compaction takes no per-request cap: the configured one.
+    let max_result_tokens = deps.config().await.max_result_tokens;
+    let summary = match summarize_head(
+        deps,
+        model,
+        head,
+        input_budget,
+        max_result_tokens,
+        steering,
+        provider_options,
+    )
+    .await
+    {
         Ok(summary) => summary,
-        Err(SummarizeError::Empty) => {
-            tracing::warn!("summariser produced an empty summary; nothing to compact");
-            return CompactResponse::Empty;
-        }
-        Err(err @ SummarizeError::Unavailable(_)) => {
-            // Spec: without llm-router, compact returns overflow with a
-            // permanent error_kind in the worker log.
-            tracing::error!(error = %err, error_kind = "permanent", "compaction unavailable");
-            return CompactResponse::Overflow;
-        }
         Err(err) => {
-            tracing::error!(error = %err, "summariser failed");
-            return CompactResponse::Overflow;
+            match &err {
+                // `empty` means "nothing to compact"; a blank summary is the
+                // summariser failing on a non-empty head.
+                SummarizeError::Empty => tracing::error!("summariser produced an empty summary"),
+                // Spec: without llm-router, compact returns overflow with a
+                // permanent error_kind in the worker log.
+                SummarizeError::Unavailable(_) => {
+                    tracing::error!(error = %err, error_kind = "permanent", "compaction unavailable")
+                }
+                _ => tracing::error!(error = %err, "summariser failed"),
+            }
+            return CompactResponse::Overflow {
+                failure: Some(err.failure()),
+            };
         }
     };
 

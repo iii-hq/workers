@@ -16,7 +16,8 @@ import { normalizeErrorMessage } from '@/lib/providers'
 import { isMissingFunction, storeKey } from '@/lib/secrets'
 import { fetchEngineWorkersList } from '@/pages/Workers/api/workers'
 import { JUDGE_HUB_WORKER, workerSource } from './catalog'
-import { type Done, type WakeTrigger, waitForEvents } from './event-wait'
+import { type Done, type WakeSource, waitForEvents } from './event-wait'
+import { awaitFunctions } from './functions'
 import type { PlanStep, ProviderState, ToolScan } from './plan'
 import { setPath } from './plan'
 
@@ -48,8 +49,12 @@ export interface StepResult {
 }
 
 const COMPOSE_ADD_TIMEOUT_MS = 600_000
+/** The project setup adds providers to is the one running the router. */
+const ROUTER_WORKER = 'llm-router'
 /** A worker built from source can take minutes to compile on first start. */
 const WORKER_START_TIMEOUT_MS = 600_000
+/** How long a removed worker may take to disconnect. */
+const WORKER_STOP_TIMEOUT_MS = 60_000
 const MODELS_TIMEOUT_MS = 90_000
 /** A local judge may download its model on first start. */
 const JUDGE_TIMEOUT_MS = 600_000
@@ -66,19 +71,49 @@ const COMPOSE_SILENCE_MS = 30_000
 const WORKERS_SILENCE_MS = 30_000
 const MODELS_SILENCE_MS = 15_000
 const JUDGE_SILENCE_MS = 30_000
+/** How often setup re-checks that the hub's default followed a new setting. */
+const JUDGE_DEFAULT_ATTEMPTS = 4
+/** The default provider is loaded by then: its answer is quick. */
+const JUDGE_DEFAULT_WAIT_MS = 30_000
+const JUDGE_DEFAULT_PAUSE_MS = 1_000
 const CONFIGURATION_SILENCE_MS = 10_000
 
-/** Compose streams an add's progress on this trigger type. */
-const COMPOSE_OPERATION_TRIGGER = 'compose-operation'
-/** The engine fires this when a worker connects, registers, or leaves. */
-const WORKERS_AVAILABLE_TRIGGER = 'engine::workers-available'
+/** Compose calls this with each progress event of an add. */
+const COMPOSE_OPERATION_PROGRESS_FN = 'compose::on-operation-progress'
+/** The engine calls this when a worker connects, updates, or leaves. */
+const WORKERS_CHANGED_FN = 'engine::on-workers-changed'
 /** ...and this when the function registry changes. */
-const FUNCTIONS_AVAILABLE_TRIGGER = 'engine::functions-available'
-/** Worker-manager lifecycle, where an engine still publishes it. */
-const WORKER_LIFECYCLE_TRIGGER = 'worker'
-const CONFIGURATION_TRIGGER = 'configuration'
-const ROUTER_MODELS_CHANGED = 'router::models::changed'
-const ROUTER_PROVIDER_CHANGED = 'router::provider::changed'
+const FUNCTIONS_CHANGED_FN = 'engine::on-functions-changed'
+
+/**
+ * The functions each step calls, registered by other workers. A step waits
+ * for them first (see `./functions`): the Compose daemon may still be
+ * starting, the secrets worker the previous step added may not have
+ * registered yet, llm-router may be coming back from a restart. The engine's
+ * own `configuration::*` are listed too: one read, and the same path for
+ * every step.
+ */
+function stepFunctions(step: PlanStep): string[] {
+  switch (step.kind) {
+    case 'add-workers':
+      return ['compose::add', 'compose::operation']
+    case 'remove-workers':
+      return ['compose::remove', 'compose::operation']
+    case 'store-secret':
+      return step.input.mode === 'import'
+        ? ['secrets::import', 'secrets::access']
+        : ['secrets::set', 'secrets::access']
+    case 'set-config':
+      return ['configuration::list', 'configuration::get', 'configuration::set']
+    case 'wait-models':
+      return ['router::provider::list', 'router::models::list']
+    case 'check-judge':
+      return ['judge::models::list']
+  }
+}
+const CONFIGURATION_UPDATED_FN = 'configuration::on-updated'
+const ROUTER_MODELS_CHANGED_FN = 'router::models::on-changed'
+const ROUTER_PROVIDER_CHANGED_FN = 'router::provider::on-changed'
 
 /**
  * An error as the wizard shows it: its own messages keep their sentence
@@ -99,8 +134,8 @@ export function readableError(error: unknown): string {
 export async function fetchOnboardingState(): Promise<OnboardingState | null> {
   const client = await getIiiClient()
   try {
-    return await client.trigger<OnboardingState>(
-      'console::onboarding::get',
+    return await client.call<OnboardingState>(
+      'ade::onboarding::get',
       {},
       { timeoutMs: 5_000 },
     )
@@ -115,8 +150,8 @@ export async function saveOnboardingState(
   summary?: unknown,
 ): Promise<void> {
   const client = await getIiiClient()
-  await client.trigger(
-    'console::onboarding::set',
+  await client.call(
+    'ade::onboarding::set',
     summary === undefined ? { status } : { status, summary },
     { timeoutMs: 5_000 },
   )
@@ -124,8 +159,8 @@ export async function saveOnboardingState(
 
 export async function scanMachine(): Promise<ToolScan[]> {
   const client = await getIiiClient()
-  const result = await client.trigger<{ tools?: ToolScan[] }>(
-    'console::onboarding::scan',
+  const result = await client.call<{ tools?: ToolScan[] }>(
+    'ade::onboarding::scan',
     {},
     { timeoutMs: 15_000 },
   )
@@ -157,8 +192,8 @@ function asString(value: unknown): string | undefined {
 export async function readProviderStates(): Promise<ProviderState[]> {
   const client = await getIiiClient()
   const [providers, models] = await Promise.all([
-    client.trigger<{ providers?: unknown }>('router::provider::list', {}),
-    client.trigger<{ models?: unknown }>('router::models::list', {}),
+    client.call<{ providers?: unknown }>('router::provider::list', {}),
+    client.call<{ models?: unknown }>('router::models::list', {}),
   ])
   const counts = new Map<string, number>()
   for (const raw of Array.isArray(models?.models) ? models.models : []) {
@@ -201,20 +236,50 @@ export async function readConsoleConfig(): Promise<Record<
   }
 }
 
-/** The `provider` the judge hub answers with, or null when it is not set up or unreadable. */
-export async function readJudgeProvider(): Promise<string | null> {
+/**
+ * The `provider` the judge hub answers with: `null` when it has none set,
+ * `undefined` when the read failed — unknown is not the same as none, or
+ * an Apply would replace a default it could not see.
+ */
+export async function readJudgeProvider(): Promise<string | null | undefined> {
   try {
     const id = await configurationId(JUDGE_HUB_WORKER)
     if (!id) return null
     const client = await getIiiClient()
-    const entry = await client.trigger<{ value?: unknown }>(
-      'configuration::get',
-      { id },
-    )
+    const entry = await client.call<{ value?: unknown }>('configuration::get', {
+      id,
+    })
     return asString(asRecord(entry?.value)?.provider) ?? null
   } catch {
-    return null
+    return undefined
   }
+}
+
+/**
+ * The hosted judges that run but hold no key: the hub brings Jev in as its
+ * default, so it is "installed" before anyone gave it a key. Each answers
+ * `judge-<id>::status` with `configured: false` until it has one.
+ */
+export async function readKeylessJudges(
+  workers: readonly { id: string; worker: string }[],
+): Promise<Set<string>> {
+  const client = await getIiiClient()
+  const keyless = new Set<string>()
+  await Promise.all(
+    workers.map(async ({ id, worker }) => {
+      try {
+        const status = await client.call<{ configured?: unknown }>(
+          `${worker}::status`,
+          {},
+          { timeoutMs: 10_000 },
+        )
+        if (status?.configured === false) keyless.add(id)
+      } catch {
+        // An older provider without `status`: nothing to say about its key.
+      }
+    }),
+  )
+  return keyless
 }
 
 interface ConfigurationListing {
@@ -224,7 +289,7 @@ interface ConfigurationListing {
 /** The live entry id of a worker family (`default-llm-router` for `llm-router`). */
 async function configurationId(family: string): Promise<string | null> {
   const client = await getIiiClient()
-  const listing = await client.trigger<ConfigurationListing>(
+  const listing = await client.call<ConfigurationListing>(
     'configuration::list',
     {},
   )
@@ -251,9 +316,12 @@ export async function runStep(
   step: PlanStep,
   context: RunContext,
 ): Promise<StepResult> {
+  await awaitFunctions(stepFunctions(step), context)
   switch (step.kind) {
     case 'add-workers':
       return addWorkers(step.workers, context)
+    case 'remove-workers':
+      return removeWorkers(step.workers, context)
     case 'store-secret':
       return storeSecret(step)
     case 'set-config':
@@ -266,7 +334,7 @@ export async function runStep(
     case 'wait-models':
       return waitForModels(step.providerId, step.title, context)
     case 'check-judge':
-      return checkJudge(step.title, step.hosted, context)
+      return checkJudge(step.title, step.hosted, step.provider, context)
   }
 }
 
@@ -278,7 +346,7 @@ interface OperationSnapshot {
   last_event?: { detail?: string; container?: string | null } | null
 }
 
-/** One `compose-operation` event (iii-compose `ProgressEvent`). */
+/** One `compose::on-operation-progress` event (iii-compose `ProgressEvent`). */
 export interface ComposeProgressEvent {
   operation_id: string
   phase: string
@@ -347,16 +415,64 @@ function newOperationId(): string {
   return `ade-setup:${id}`
 }
 
-function operationTrigger(operationId: string): WakeTrigger {
+function operationProgress(operationId: string): WakeSource {
   return {
-    type: COMPOSE_OPERATION_TRIGGER,
-    config: { operation_id: operationId, terminal_only: false },
+    function_id: COMPOSE_OPERATION_PROGRESS_FN,
+    filters: { 'input.operation_id': { $eq: operationId } },
   }
 }
 
 /**
+ * The compose file the daemon has loaded, for `compose::add` and
+ * `compose::remove`. Without it, compose looks for `worker-compose.yaml` in
+ * its own working directory — not where a daemon started with `--file`
+ * from another directory (`workers-dev` at the repo root, the harness's
+ * file under `harness/`) keeps its project, which fails with "no
+ * worker-compose.yaml here". This ADE's own file when its worker reports
+ * it; else, with several projects loaded, the one running any of `near` (the workers being removed, or `llm-router` for an add);
+ * else the first with a file. `undefined` when the daemon cannot say, in
+ * which case compose keeps its default.
+ */
+async function composeProjectFile(
+  near: readonly string[],
+): Promise<string | undefined> {
+  const client = await getIiiClient()
+  const own = client.connection?.composeFile
+  if (own) return own
+  try {
+    const list = await client.call<ComposeList>(
+      'compose::list',
+      {},
+      { timeoutMs: 10_000 },
+    )
+    return projectFileFor(list, near)
+  } catch {
+    return undefined
+  }
+}
+
+interface ComposeList {
+  projects?: { file?: string; containers?: { container?: string }[] }[]
+}
+
+/** The loaded project running any of `near`, else the first with a file. */
+export function projectFileFor(
+  list: ComposeList | null | undefined,
+  near: readonly string[],
+): string | undefined {
+  const projects = (list?.projects ?? []).filter((project) => project.file)
+  const owner = projects.find((project) =>
+    project.containers?.some(
+      (entry) =>
+        entry.container !== undefined && near.includes(entry.container),
+    ),
+  )
+  return (owner ?? projects[0])?.file
+}
+
+/**
  * `compose::add` and follow its operation to the end through
- * `compose-operation` events: bound before the add starts, one
+ * `compose::on-operation-progress` events: observed before the add starts, one
  * `compose::operation` read to catch up, one more when the terminal event
  * arrives (it carries no status), and one after a long silence.
  */
@@ -372,19 +488,24 @@ async function composeAdd(
   let heard = false
   await waitForEvents<undefined>({
     handler: 'iii::console::onboarding::compose',
-    triggers: [operationTrigger(requested)],
+    sources: [operationProgress(requested)],
     start: async (arm) => {
-      report({ note: 'adding to worker-compose.yaml' })
-      const accepted = await client.trigger<{ operation_id?: string }>(
+      report({ note: 'Adding to worker-compose.yaml' })
+      const file = await composeProjectFile([ROUTER_WORKER])
+      const accepted = await client.call<{ operation_id?: string }>(
         'compose::add',
-        { workers: sources, operation_id: requested },
+        {
+          ...(file ? { file } : {}),
+          workers: sources,
+          operation_id: requested,
+        },
         { timeoutMs: COMPOSE_ADD_TIMEOUT_MS },
       )
       const id = accepted?.operation_id ?? null
       if (id && id !== requested) {
         // An older compose ignored ours: follow the id it chose.
         operationId = id
-        await arm(operationTrigger(id))
+        await arm(operationProgress(id))
       } else if (!id) {
         operationId = null
       }
@@ -402,7 +523,7 @@ async function composeAdd(
       if (!operationId) return { value: undefined }
       let snapshot: OperationSnapshot
       try {
-        snapshot = await client.trigger<OperationSnapshot>(
+        snapshot = await client.call<OperationSnapshot>(
           'compose::operation',
           { operation_id: operationId },
           { timeoutMs: 10_000 },
@@ -442,8 +563,8 @@ async function composeAdd(
 
 /**
  * Wait until every worker in `names` is connected: re-read the worker list
- * once now and once per `engine::workers-available` (a worker connected or
- * registered) — or worker-manager lifecycle — event.
+ * once now and once per `engine::on-workers-changed` event (a worker
+ * connected, updated or left).
  */
 async function waitForWorkers(
   names: readonly string[],
@@ -452,18 +573,12 @@ async function waitForWorkers(
   let waiting = [...names]
   await waitForEvents<undefined>({
     handler: 'iii::console::onboarding::workers',
-    triggers: [
-      { type: WORKERS_AVAILABLE_TRIGGER },
-      {
-        type: WORKER_LIFECYCLE_TRIGGER,
-        config: { operations: ['add'], stages: ['done'] },
-      },
-    ],
+    sources: [{ function_id: WORKERS_CHANGED_FN }],
     check: async () => {
       const connected = await installedWorkerNames()
       waiting = names.filter((worker) => !connected.has(worker))
       if (waiting.length === 0) return { value: undefined }
-      report({ note: `waiting for ${waiting.join(', ')} to connect` })
+      report({ note: `Waiting for ${waiting.join(', ')} to connect` })
       return null
     },
     timeoutMs: WORKER_START_TIMEOUT_MS,
@@ -473,6 +588,129 @@ async function waitForWorkers(
     silenceMs: WORKERS_SILENCE_MS,
     signal,
   })
+}
+
+/**
+ * Wait until every worker in `names` has left: the mirror of
+ * `waitForWorkers`, re-reading the list on the same events.
+ */
+async function waitForWorkersGone(
+  names: readonly string[],
+  { report, signal }: Pick<RunContext, 'report' | 'signal'>,
+): Promise<void> {
+  let lingering = [...names]
+  await waitForEvents<undefined>({
+    handler: 'iii::console::onboarding::workers-gone',
+    sources: [{ function_id: WORKERS_CHANGED_FN }],
+    check: async () => {
+      const connected = await installedWorkerNames()
+      lingering = names.filter((worker) => connected.has(worker))
+      if (lingering.length === 0) return { value: undefined }
+      report({ note: `Waiting for ${lingering.join(', ')} to disconnect` })
+      return null
+    },
+    timeoutMs: WORKER_STOP_TIMEOUT_MS,
+    onTimeout: () => {
+      throw new Error(`${lingering.join(', ')} did not stop in time`)
+    },
+    silenceMs: WORKERS_SILENCE_MS,
+    signal,
+  })
+}
+
+/** Take workers out of the project and wait until they disconnect. */
+async function removeWorkers(
+  workers: readonly string[],
+  { report, signal }: RunContext,
+): Promise<StepResult> {
+  const client = await getIiiClient()
+  const before = await installedWorkerNames()
+  const present = workers.filter((worker) => before.has(worker))
+  if (present.length === 0) return { note: 'already removed' }
+  const file = await composeProjectFile(present)
+  await detachDependents(present, before, file, { report, signal })
+  report({ note: 'Removing from worker-compose.yaml' })
+  const accepted = await client.call<{ operation_id?: string }>(
+    'compose::remove',
+    { ...(file ? { file } : {}), workers: present },
+    { timeoutMs: COMPOSE_ADD_TIMEOUT_MS },
+  )
+  if (accepted?.operation_id) {
+    // Removal is quick; one read of the operation is enough to learn its
+    // outcome, and the worker list below is the proof.
+    const snapshot = await client.call<OperationSnapshot>(
+      'compose::operation',
+      { operation_id: accepted.operation_id },
+      { timeoutMs: 10_000 },
+    )
+    if (snapshot.status === 'failed') {
+      throw new Error(snapshot.last_event?.detail || 'compose failed')
+    }
+  }
+  await waitForWorkersGone(present, { report, signal })
+  return { note: `${present.join(', ')} removed` }
+}
+
+/** How long a dependency edit may take to land before the removal goes on. */
+const DETACH_TIMEOUT_MS = 60_000
+
+/**
+ * A worker that stays may list one being removed under `start_after` (the
+ * template's judge hub waits for Jev): compose refuses the removal while
+ * the file names a container it no longer declares. Drop those references
+ * first, through this ADE's compose edit. Only the judge hub is looked at:
+ * it is the one dependency the wizard creates. An older ADE without the
+ * edit function changes nothing, and the removal reports as before.
+ */
+async function detachDependents(
+  removing: readonly string[],
+  installed: ReadonlySet<string>,
+  file: string | undefined,
+  { report, signal }: Pick<RunContext, 'report' | 'signal'>,
+): Promise<void> {
+  const dependent = JUDGE_HUB_WORKER
+  if (!installed.has(dependent) || removing.includes(dependent)) return
+  const client = await getIiiClient()
+  let entry: { start_after?: unknown } | null = null
+  try {
+    entry = await client.call<{ start_after?: unknown }>(
+      'ade::compose::container',
+      { container: dependent, ...(file ? { file } : {}) },
+      { timeoutMs: 10_000 },
+    )
+  } catch {
+    return
+  }
+  const startAfter = Array.isArray(entry?.start_after)
+    ? entry.start_after.filter(
+        (name): name is string => typeof name === 'string',
+      )
+    : []
+  const kept = startAfter.filter((name) => !removing.includes(name))
+  if (kept.length === startAfter.length) return
+  report({ note: `Letting ${dependent} start without ${removing.join(', ')}` })
+  const accepted = await client.call<{ operation_id?: string }>(
+    'ade::compose::edit',
+    { container: dependent, start_after: kept, ...(file ? { file } : {}) },
+    { timeoutMs: COMPOSE_ADD_TIMEOUT_MS },
+  )
+  const operationId = accepted?.operation_id
+  if (!operationId) return
+  const deadline = Date.now() + DETACH_TIMEOUT_MS
+  while (Date.now() < deadline && !signal.cancelled) {
+    const snapshot = await client
+      .call<OperationSnapshot>(
+        'compose::operation',
+        { operation_id: operationId },
+        { timeoutMs: 10_000 },
+      )
+      .catch(() => null)
+    if (snapshot?.status === 'failed') {
+      throw new Error(snapshot.last_event?.detail || 'compose failed')
+    }
+    if (snapshot && snapshot.status !== 'running') return
+    await new Promise((resolve) => setTimeout(resolve, 1_000))
+  }
 }
 
 async function addWorkers(
@@ -518,11 +756,13 @@ function waitForConfiguration(
     new Error(`the ${family} configuration is not registered`)
   return waitForEvents<string>({
     handler: 'iii::console::onboarding::configuration',
-    triggers: [
+    sources: [
       {
-        type: CONFIGURATION_TRIGGER,
-        config: {
-          event_types: ['configuration:registered', 'configuration:updated'],
+        function_id: CONFIGURATION_UPDATED_FN,
+        filters: {
+          'input.event_type': {
+            $in: ['configuration:registered', 'configuration:updated'],
+          },
         },
       },
     ],
@@ -552,18 +792,18 @@ async function setConfigurationValue(
   const id =
     (await configurationId(family)) ??
     (await waitForConfiguration(family, signal))
-  const current = await client.trigger<{ value?: unknown }>(
-    'configuration::get',
-    { id, raw: true },
-  )
-  await client.trigger('configuration::set', {
+  const current = await client.call<{ value?: unknown }>('configuration::get', {
+    id,
+    raw: true,
+  })
+  await client.call('configuration::set', {
     id,
     value: setPath(current?.value ?? null, path, value),
   })
   return {}
 }
 
-/** The provider a `router::models::changed` / `router::provider::changed` event is about. */
+/** The provider a `router::models::on-changed` / `router::provider::on-changed` event is about. */
 function eventProvider(payload: unknown): string | undefined {
   return asString(asRecord(payload)?.provider)
 }
@@ -571,10 +811,16 @@ function eventProvider(payload: unknown): string | undefined {
 /** The router's events about one provider; everything else is ignored. */
 function providerEvents(providerId: string) {
   return {
-    triggers: [
-      { type: ROUTER_MODELS_CHANGED },
-      { type: ROUTER_PROVIDER_CHANGED },
-    ] satisfies WakeTrigger[],
+    sources: [
+      {
+        function_id: ROUTER_MODELS_CHANGED_FN,
+        filters: { 'input.provider': { $eq: providerId } },
+      },
+      {
+        function_id: ROUTER_PROVIDER_CHANGED_FN,
+        filters: { 'input.provider': { $eq: providerId } },
+      },
+    ] satisfies WakeSource[],
     onEvent: (payload: unknown) =>
       eventProvider(payload) === providerId ? ('check' as const) : 'ignore',
   }
@@ -582,7 +828,7 @@ function providerEvents(providerId: string) {
 
 async function countProviderModels(providerId: string): Promise<number> {
   const client = await getIiiClient()
-  const result = await client.trigger<{ models?: unknown[] }>(
+  const result = await client.call<{ models?: unknown[] }>(
     'router::models::list',
     { provider: providerId },
   )
@@ -590,8 +836,31 @@ async function countProviderModels(providerId: string): Promise<number> {
 }
 
 /**
+ * A provider that signs in by itself answered that its session has to be
+ * signed in again (rejected, expired, or none): waiting cannot fix that, so
+ * the step fails at once and setup offers the sign-in.
+ */
+export class SignInRequiredError extends Error {
+  readonly providerId: string
+
+  constructor(providerId: string, message: string) {
+    super(message)
+    this.name = 'SignInRequiredError'
+    this.providerId = providerId
+  }
+}
+
+/** `provider/auth_expired`, `provider/models_auth_expired`, `provider/models_not_configured`. */
+const SIGN_IN_CODE = /^provider\/(models_)?(auth_expired|not_configured)$/
+
+function needsSignIn(error: unknown): boolean {
+  const code = asString(asRecord(error)?.code)
+  return code !== undefined && SIGN_IN_CODE.test(code)
+}
+
+/**
  * Wait for the provider's chat models to reach the router: re-read once per
- * `router::models::changed` / `router::provider::changed` event about it (a
+ * `router::models::on-changed` / `router::provider::on-changed` event about it (a
  * catalog reconciled, the provider registered or came back).
  */
 async function waitForModels(
@@ -615,33 +884,46 @@ async function waitForModels(
         (provider) => provider.id === providerId,
       )
       if (state?.credentialError) throw new Error(state.credentialError)
-      if (!state?.configured) {
+      // The router holds no key for a provider that signs in by itself, so
+      // it never reads as configured: that one is asked once registered.
+      if (!state?.configured && !state?.ownsAuthentication) {
         report({
           note: state
-            ? 'waiting for the provider to list its models'
-            : 'waiting for the provider to register',
+            ? `Waiting for ${title} to list its models`
+            : `Waiting for ${title} to register with llm-router`,
         })
         return null
       }
       // Once the router holds a credential, ask the provider for its
       // catalog: a rejected key comes back as an empty list, and saying so
       // now beats a timeout a minute and a half later. The answer also
-      // arrives as a `router::models::changed` event, which asks once more.
-      report({ note: 'asking the provider for its models with this key' })
-      const refreshed = await client
-        .trigger<{ count?: number }>(
+      // arrives as a `router::models::on-changed` event, which asks once more.
+      report({ note: `Waiting on response from ${title}` })
+      const signsIn = state?.ownsAuthentication === true
+      let refreshed: { count?: number } | null = null
+      let refusal: string | undefined
+      try {
+        refreshed = await client.call<{ count?: number }>(
           `provider::${providerId}::refresh_models`,
           {},
           { timeoutMs: 30_000 },
         )
-        .catch(() => null)
+      } catch (error) {
+        if (signsIn && needsSignIn(error)) {
+          throw new SignInRequiredError(providerId, readableError(error))
+        }
+        refusal = readableError(error)
+      }
       asked++
       if ((refreshed?.count ?? 0) > 0) {
         const listed = await countProviderModels(providerId)
         if (listed > 0) return found(listed)
       } else if (asked >= 2) {
         throw new Error(
-          `${title} returned no models for this key. Check that the key is valid and has API access, then connect again — or paste a different key.`,
+          signsIn
+            ? (refusal ??
+                `${title} returned no models. Check its sign-in in the model picker.`)
+            : `${title} returned no models for this key. Check that the key is valid and has API access, then connect again — or paste a different key.`,
         )
       }
       return null
@@ -669,7 +951,7 @@ interface JudgeFailure {
 type JudgeAnswer = JudgeFailure & { models?: unknown[]; status?: string }
 
 /**
- * The judge functions an `engine::functions-available` payload lists, as one
+ * The judge functions an `engine::on-functions-changed` event lists, as one
  * comparable string — the hub's and every `judge-<provider>`'s. A provider
  * registers its functions once it is ready (a local one after downloading
  * its model), which is the event worth re-asking on; every other registry
@@ -695,10 +977,100 @@ export function judgeFunctionsSignature(payload: unknown): string | null {
 async function checkJudge(
   title: string,
   hosted: boolean,
-  { report, signal }: RunContext,
+  provider: string,
+  context: RunContext,
 ): Promise<StepResult> {
+  const answered = await askJudge(title, hosted, provider, context)
+  await confirmJudgeDefault(title, provider, answered, context)
+  return { note: 'answering' }
+}
+
+/** The model names a `judge::models::list` answer lists, sorted and joined. */
+function judgeModelNames(answer: JudgeAnswer | null | undefined): string {
+  return (Array.isArray(answer?.models) ? answer.models : [])
+    .map((model) => asString(asRecord(model)?.name) ?? '')
+    .sort()
+    .join(',')
+}
+
+/**
+ * The hub's default answers with `provider` now. A hub that was still
+ * starting can miss the setting written a moment ago (it reads it at boot and
+ * follows changes only once its observer is active), and then keeps calling
+ * its old default. Compare its default answer with `provider`'s own; when
+ * they differ, write the setting again: the hub is listening by now.
+ */
+async function confirmJudgeDefault(
+  title: string,
+  provider: string,
+  expected: string,
+  { report, signal }: RunContext,
+): Promise<void> {
+  // A provider that lists no models leaves nothing to compare with.
+  if (!expected) return
+  const client = await getIiiClient()
+  for (let attempt = 0; attempt < JUDGE_DEFAULT_ATTEMPTS; attempt += 1) {
+    if (signal.cancelled) return
+    // The hub answers a provider failure as a result with `status: "error"`
+    // and the bus rejects with the same shape; anything else that fails
+    // (the bus, a timeout) says nothing about the default, so it is an error.
+    let answer: JudgeAnswer | null
+    try {
+      answer = await client.call<JudgeAnswer>(
+        'judge::models::list',
+        { timeout_ms: JUDGE_DEFAULT_WAIT_MS },
+        { timeoutMs: JUDGE_DEFAULT_WAIT_MS + 10_000 },
+      )
+    } catch (error) {
+      if (!isJudgeAnswer(error)) {
+        throw new Error(
+          `${title} answers, but Judge did not: ${readableError(error)}`,
+        )
+      }
+      answer = error
+    }
+    if (answer?.status !== 'error' && judgeModelNames(answer) === expected) {
+      return
+    }
+    report({ note: `Making ${title} the default` })
+    await setConfigurationValue(
+      JUDGE_HUB_WORKER,
+      ['provider'],
+      provider,
+      signal,
+    )
+    await new Promise((resolve) => setTimeout(resolve, JUDGE_DEFAULT_PAUSE_MS))
+  }
+  throw new Error(
+    `${title} answers, but Judge still uses its previous default. Restart the judge worker from the Workers page.`,
+  )
+}
+
+/** A `judge::*` answer, as a result or as the bus rejects it. */
+function isJudgeAnswer(value: unknown): value is JudgeAnswer {
+  if (!value || typeof value !== 'object') return false
+  const answer = value as JudgeAnswer
+  return (
+    answer.status === 'error' ||
+    answer.status === 'ok' ||
+    Array.isArray(answer.models)
+  )
+}
+
+/** Ask the hub for `provider`'s models until it answers; their names. */
+async function askJudge(
+  title: string,
+  hosted: boolean,
+  provider: string,
+  { report, signal }: RunContext,
+): Promise<string> {
   const client = await getIiiClient()
   const deadlineAt = Date.now() + JUDGE_TIMEOUT_MS
+  // A local judge's first start downloads its model: say so, or the wait
+  // reads as a hang.
+  const waiting = hosted
+    ? `Waiting on response from ${title}`
+    : `Waiting for ${title} to load its model (the first start downloads it)`
   let last = ''
   let seen: string | null = null
   // A provider whose operator lowered its timeout cap refuses the long
@@ -710,9 +1082,9 @@ async function checkJudge(
       Math.max(1_000, deadlineAt - Date.now()),
     )
     try {
-      return await client.trigger<JudgeAnswer>(
+      return await client.call<JudgeAnswer>(
         'judge::models::list',
-        longWait ? { timeout_ms: waitMs } : {},
+        longWait ? { provider, timeout_ms: waitMs } : { provider },
         { timeoutMs: (longWait ? waitMs : 30_000) + 10_000 },
       )
     } catch (error) {
@@ -720,9 +1092,9 @@ async function checkJudge(
       return error && typeof error === 'object' ? (error as JudgeAnswer) : null
     }
   }
-  return waitForEvents<StepResult>({
+  return waitForEvents<string>({
     handler: 'iii::console::onboarding::judge',
-    triggers: [{ type: FUNCTIONS_AVAILABLE_TRIGGER }],
+    sources: [{ function_id: FUNCTIONS_CHANGED_FN }],
     onEvent: (payload) => {
       const signature = judgeFunctionsSignature(payload)
       if (signature === null || signature === seen) return 'ignore'
@@ -730,7 +1102,7 @@ async function checkJudge(
       return 'check'
     },
     check: async () => {
-      report({ note: `asking ${title}` })
+      report({ note: waiting })
       last = ''
       // The hub answers a provider failure as a result with `status:
       // "error"`, and the bus rejects with the same shape; read both alike.
@@ -744,18 +1116,10 @@ async function checkJudge(
       const failure = judgeFailure(answer, title, hosted)
       if (failure) throw new Error(failure)
       if (!last && answer?.status !== 'error') {
-        return {
-          value: {
-            note: 'answering',
-          },
-        }
+        return { value: judgeModelNames(answer) }
       }
       last = answer?.provider_error?.detail?.message ?? last
-      report({
-        note: last
-          ? `waiting for ${title} — ${last}`
-          : `waiting for ${title} to answer`,
-      })
+      report({ note: last ? `Waiting on ${title}: ${last}` : waiting })
       return null
     },
     timeoutMs: JUDGE_TIMEOUT_MS,
@@ -847,14 +1211,14 @@ export async function checkProviderKey(
     return { configured: false, models: 0, error: state?.credentialError }
   }
   const refreshed = await client
-    .trigger<{ count?: number }>(
+    .call<{ count?: number }>(
       `provider::${providerId}::refresh_models`,
       {},
       { timeoutMs: 30_000 },
     )
     .catch(() => null)
   const listed = await client
-    .trigger<{ models?: unknown[] }>('router::models::list', {
+    .call<{ models?: unknown[] }>('router::models::list', {
       provider: providerId,
     })
     .catch(() => null)

@@ -11,16 +11,16 @@
 //! The directory can be re-pointed live (`configuration:updated`); a new
 //! location that has no file yet simply starts from the default layout.
 //! Writes are atomic (temp file + rename) so a browser re-reading the file
-//! through `console::workspace::get` never observes a half-written document.
-//! Every save and re-point bumps [`WorkspaceStore::subscribe`], which the
-//! `console::workspace::changed` trigger turns into a ring to each browser.
+//! through `ade::workspace::get` never observes a half-written document.
+//! Every save and re-point bumps [`WorkspaceStore::subscribe`], which
+//! `ade::workspace::on-changed` turns into a ring to each browser.
 //! Every save also stamps the document's [`revision`], so a read-modify-write
 //! can tell whether another writer moved it in between.
 
 use std::path::PathBuf;
 
 use serde_json::Value;
-use tokio::sync::{watch, Mutex, MutexGuard, RwLock};
+use tokio::sync::{Mutex, MutexGuard, RwLock, watch};
 
 /// File name inside `data_dir` holding the layout document.
 pub const WORKSPACE_FILE: &str = "workspace.json";
@@ -109,7 +109,7 @@ impl WorkspaceStore {
                 return Err(format!(
                     "cannot read workspace layout {}: {error}",
                     path.display()
-                ))
+                ));
             }
         };
         match serde_json::from_slice::<Value>(&bytes) {

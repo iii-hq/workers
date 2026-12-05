@@ -1,5 +1,6 @@
-import { ExternalLink } from 'lucide-react'
+import { ExternalLink, FileKey2, LockKeyhole } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { Checkbox } from '@/components/shadcn/checkbox'
 import { Input } from '@/components/ui/Input'
 import { SegmentedControl } from '@/components/ui/ModeToggle'
 import {
@@ -15,10 +16,23 @@ import {
   secretRef,
   sourceLabel,
 } from '@/lib/secrets'
+import { cn } from '@/lib/utils'
 
-const STORE_OPTIONS: { value: KeyStore; label: string }[] = [
-  { value: 'vault', label: 'Encrypted' },
-  { value: 'env', label: 'Environment variable' },
+const STORE_OPTIONS: {
+  value: KeyStore
+  label: string
+  icon: ReactNode
+}[] = [
+  {
+    value: 'vault',
+    label: 'Encrypted',
+    icon: <LockKeyhole className="size-4" aria-hidden />,
+  },
+  {
+    value: 'env',
+    label: 'Environment variable',
+    icon: <FileKey2 className="size-4" aria-hidden />,
+  },
 ]
 
 /**
@@ -40,9 +54,11 @@ export function KeyChoice({
   disabled,
   stores = ['vault'],
   envFile = DEFAULT_ENV_FILE,
+  className,
 }: {
   /** The secret name; also the variable the key was looked up under. */
   name: string
+  className?: string
   detection: KeyDetection | null
   value: KeyInput | undefined
   onChange: (next: KeyInput) => void
@@ -65,7 +81,10 @@ export function KeyChoice({
     />
   )
   return (
-    <fieldset className="flex flex-col gap-1.5" disabled={disabled}>
+    <fieldset
+      className={cn('flex flex-col gap-1.5', className)}
+      disabled={disabled}
+    >
       <legend className="sr-only">{`Where ${name} comes from`}</legend>
       {stores.includes('env') && stores.includes('vault') ? (
         <SegmentedControl
@@ -231,21 +250,21 @@ export function KeyDestination({
   return (
     <p
       className={
-        className ?? 'font-sans text-[12px] leading-relaxed text-ink-faint'
+        className ?? 'font-sans text-xs leading-relaxed text-ink-faint'
       }
     >
       {keyStore(input) === 'env' ? (
         <>
           The secrets worker reads <span className="font-mono">{name}</span>{' '}
-          from this project's <span className="font-mono">{envFile}</span> each
-          time it is used. Configuration gets{' '}
+          from this project's <span className="font-mono">{envFile}</span>;
+          configuration gets{' '}
           <span className="font-mono text-ink">{envRef(name)}</span>.
         </>
       ) : (
         <>
-          Stored encrypted by the secrets worker. Configuration gets{' '}
-          <span className="font-mono text-ink">{secretRef(name)}</span>, so the
-          key never lands in a file you commit.
+          Encrypted on this machine; configuration gets{' '}
+          <span className="font-mono text-ink">{secretRef(name)}</span>, never
+          the key.
         </>
       )}
     </p>
@@ -280,9 +299,9 @@ function PasteInput({
           href={keysUrl}
           target="_blank"
           rel="noreferrer"
-          className="inline-flex w-fit items-center gap-1 rounded-sm font-sans text-[12px] text-ink-faint hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus"
+          className="inline-flex w-fit items-center gap-1 rounded-sm font-sans text-xs text-ink-faint hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
         >
-          Create a key
+          Create an API key
           <ExternalLink className="size-4" aria-hidden />
         </a>
       ) : null}
@@ -304,19 +323,23 @@ function KeyOption({
   meta?: string
 }) {
   return (
+    // biome-ignore lint/a11y/noLabelWithoutControl: the Checkbox below renders the control (a role="checkbox" plus its hidden input)
     <label className="flex min-h-9 cursor-pointer items-center gap-2.5 rounded-sm px-2 hover:bg-surface-hover">
-      <input
-        type="radio"
+      {/* One choice, drawn as the console's one selection control (a
+ checkbox): ticking a key picks it; the others untick. */}
+      <Checkbox
         name={name}
         checked={checked}
-        onChange={onSelect}
-        className="size-4 shrink-0 accent-[var(--color-accent)]"
+        onCheckedChange={(next) => {
+          if (next) onSelect()
+        }}
+        className="shrink-0"
       />
-      <span className="min-w-0 flex-1 font-sans text-[13px] text-ink">
+      <span className="min-w-0 flex-1 font-sans text-body text-ink">
         {label}
       </span>
       {meta ? (
-        <span className="shrink-0 font-mono text-[11px] text-ink-faint">
+        <span className="shrink-0 font-mono text-xs text-ink-faint">
           {meta}
         </span>
       ) : null}

@@ -1,0 +1,73 @@
+{
+  "description": "The page's own: open a deployment's events (kind deployment, with deployment_id: stages, log lines, statuses) or the environment's machines stream (kind machines: a snapshot on every change, scaling steps). Returns {follow_id}; every event reaches iii-cloud::on-stream with that follow_id. Ends by itself with the deployment's terminal status, when the stream ends and after 30 minutes. Agents never call it.",
+  "function_id": "iii-cloud::stream::follow",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "StreamKind": {
+        "oneOf": [
+          {
+            "description": "A deployment's stages, log lines and statuses.",
+            "enum": [
+              "deployment"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The environment's machines: a snapshot on every change, and scaling steps.",
+            "enum": [
+              "machines"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "`iii-cloud::stream::follow` input.",
+    "properties": {
+      "deployment_id": {
+        "default": null,
+        "description": "Required for `deployment`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "environment_id": {
+        "type": "string"
+      },
+      "follow_id": {
+        "default": null,
+        "description": "As in `iii-cloud::logs::follow`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "kind": {
+        "$ref": "#/definitions/StreamKind"
+      }
+    },
+    "required": [
+      "environment_id",
+      "kind"
+    ],
+    "title": "StreamFollowRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`iii-cloud::logs::follow` and `iii-cloud::stream::follow` output.",
+    "properties": {
+      "follow_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "follow_id"
+    ],
+    "title": "FollowStarted",
+    "type": "object"
+  }
+}

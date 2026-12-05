@@ -1,8 +1,8 @@
 //! Building one line end to end: resolve the spec, put the tree on disk,
 //! run the compiler per project, hash every input, assemble the index,
 //! import the vite output into the content-addressed store, and — for the
-//! working tree — classify the changes against the previous build and emit
-//! `stories:changed`.
+//! working tree — classify the changes against the previous build and call
+//! `stories::on-changed`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use tokio::sync::{Mutex, mpsc};
 
 use crate::compiler::Compiler;
 use crate::config::{ConfigCell, StoriesConfig, WorkspaceConfig};
-use crate::events::{BuildEvent, ChangedEvent, Subscribers, emit_build, emit_changed};
+use crate::events::{BuildEvent, ChangedEvent, emit_build, emit_changed};
 use crate::lines::{self, LineSpec, Resolved};
 use crate::model::{
     ChangeKind, Component, Index, Input, LineInfo, LineKind, ProjectInfo, State, compare,
@@ -47,7 +47,6 @@ pub struct Ctx {
     pub config: ConfigCell,
     pub store: Store,
     pub compiler: Compiler,
-    pub subscribers: Subscribers,
     // ponytail: one global build lock; per-workspace locks if parallel
     // workspaces ever matter.
     pub build_lock: Mutex<()>,
@@ -100,7 +99,6 @@ impl Ctx {
     fn set_build(&self, status: BuildStatus) {
         emit_build(
             &self.iii,
-            &self.subscribers,
             &BuildEvent {
                 workspace: status.workspace.clone(),
                 build_id: status.build_id.clone(),
@@ -165,6 +163,17 @@ fn slug(value: &str) -> String {
         }
     }
     out.trim_matches('-').to_string()
+}
+
+/// The tree the compiler builds, resolved: Vite reports module ids by their
+/// resolved path, so the build and `rel_to` must start from that same form.
+fn resolved_tree(path: PathBuf) -> PathBuf {
+    // shortcut: Windows keeps the configured form, since canonicalize's `\\?\`
+    // prefix would reach Vite; resolve it there if symlinked workspaces matter.
+    if cfg!(windows) {
+        return path;
+    }
+    path.canonicalize().unwrap_or(path)
 }
 
 fn rel_to(root: &Path, path: &str) -> String {
@@ -322,7 +331,7 @@ async fn build_line_inner(
     build_id: &str,
 ) -> Result<Index, String> {
     let ws = workspace.name.as_str();
-    let root = workspace.path_resolved();
+    let root = resolved_tree(workspace.path_resolved());
     if !root.is_dir() {
         return Err(format!(
             "workspace path {} is not a directory",
@@ -346,7 +355,7 @@ async fn build_line_inner(
         _ => {
             let dest = ctx.store.worktrees_dir(ws).join(&resolved.key);
             lines::materialize(&resolved, &root, &dest, &ctx.ide_turns_dir()).await?;
-            dest
+            resolved_tree(dest)
         }
     };
     let result = compile_tree(ctx, workspace, &resolved, &source_root, build_id).await;
@@ -542,7 +551,6 @@ async fn compile_tree(
             if !changes.is_empty() {
                 emit_changed(
                     &ctx.iii,
-                    &ctx.subscribers,
                     &ChangedEvent {
                         workspace: ws.to_string(),
                         line: index.line.clone(),

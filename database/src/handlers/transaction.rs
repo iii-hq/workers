@@ -1,14 +1,14 @@
 //! `database::transaction` — atomic sequence of statements.
 
-use super::tx_sql_guard::is_transaction_control_sql;
 use super::AppState;
+use super::tx_sql_guard::is_transaction_control_sql;
 use crate::driver::{self, Isolation, TxStatement};
 use crate::handlers::query::err_to_str;
 use crate::pool::Pool;
 use crate::value::JsonParam;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 #[derive(Deserialize, JsonSchema)]
 pub struct TxReq {
@@ -25,7 +25,7 @@ pub struct TxReq {
 pub struct TxStmtReq {
     /// One statement. A `RETURNING` clause in the SQL (SQLite, Postgres)
     /// puts the rows in this step's `results[].rows` and on the
-    /// `database::row-changed` event fired for it after commit.
+    /// `database::on-row-changed` event fired for it after commit.
     #[serde(alias = "query")]
     pub sql: String,
     #[serde(default, deserialize_with = "crate::handlers::lenient_params")]
@@ -73,7 +73,7 @@ pub async fn handle(state: &AppState, req: TxReq) -> Result<TxResp, String> {
             return Err(err_to_str(crate::error::DbError::InvalidParam {
                 index: 0,
                 reason: format!("unknown isolation `{other}`"),
-            }))
+            }));
         }
         None => None,
     };
@@ -101,6 +101,7 @@ pub async fn handle(state: &AppState, req: TxReq) -> Result<TxResp, String> {
                     .into(),
             }));
         }
+        crate::handlers::reject_session_prepared_at(i, &s.sql).map_err(err_to_str)?;
         let params = JsonParam::from_json_slice(&s.params).map_err(err_to_str)?;
         stmts.push(TxStatement { sql: s.sql, params });
     }
@@ -185,6 +186,7 @@ mod tests {
             transactions: crate::transaction::TxRegistry::new(),
             log: iii_helpers::observability::Logger::new(),
             row_changes: None,
+            runtime: Default::default(),
         }
     }
 

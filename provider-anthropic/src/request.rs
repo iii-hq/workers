@@ -3,14 +3,15 @@
 use crate::config::{AnthropicConfig, AuthMode};
 use crate::thinking::ThinkingConfig;
 use crate::wire::cache::{
-    apply_messages_cache_anchor, apply_tools_cache_control, build_system_blocks, build_system_field,
+    apply_messages_cache_anchor, apply_tools_cache_control, build_system_blocks,
+    build_system_field, messages_ttl,
 };
 use crate::wire::messages::to_wire_messages;
 use crate::wire::tools::functions_to_wire;
 use llm_router::types::messages::AgentMessage;
 use llm_router::types::model::AgentFunction;
 use llm_router::types::router::PromptSection;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 
@@ -31,6 +32,9 @@ pub struct BodyArgs {
     pub thinking: Option<ThinkingConfig>,
     /// `output_config.effort` for the adaptive-thinking generation.
     pub effort: Option<&'static str>,
+    /// Top-level `speed` (`"fast"`) — fast mode, GA on the models
+    /// `curated::supports_fast` names; `None` sends nothing (standard).
+    pub speed: Option<String>,
     /// `thinking.block_binding.prefix_mismatch_behavior` (`None` = send neither
     /// the field nor its beta); see `thinking::prefix_mismatch`.
     pub prefix_mismatch: Option<&'static str>,
@@ -38,18 +42,20 @@ pub struct BodyArgs {
     /// TTL for the shared-prefix markers on the sectioned path (`None` = the
     /// 5-minute default); see `wire::cache::cache_ttl`.
     pub cache_ttl: Option<&'static str>,
+    /// Opt-in TTL for the per-turn messages anchor, applied only on top of a
+    /// 1-hour prefix; see `wire::cache::messages_cache_ttl`.
+    pub messages_cache_ttl: Option<&'static str>,
 }
 
-/// No `temperature`: the API default applies (required when thinking is on).
-pub fn build_body(args: &BodyArgs, warnings: &mut Vec<String>) -> Value {
-    let mut wire_messages = to_wire_messages(&args.messages);
-    // Claude 4.6+/Sonnet 5/Fable/Mythos reject any request whose final message
-    // is an assistant turn — "Prefilling assistant messages is not supported
-    // for this model" — with or without thinking. A trailing call-less
-    // assistant here is always a dead partial from an aborted stream (a
-    // tool_use turn always gets a tool_result/placeholder user flushed after
-    // it), so drop it instead of failing the whole turn.
-    let mut dropped_prefill = false;
+/// Claude 4.6+/Sonnet 5/Fable/Mythos reject any request whose final message
+/// is an assistant turn — "Prefilling assistant messages is not supported
+/// for this model" — with or without thinking. A trailing call-less
+/// assistant here is always a dead partial from an aborted stream (a
+/// tool_use turn always gets a tool_result/placeholder user flushed after
+/// it), so drop it instead of failing the whole turn. The count body drops
+/// it too, so the count matches what the send bills. True when it dropped.
+pub fn drop_trailing_prefill(wire_messages: &mut Vec<Value>) -> bool {
+    let mut dropped = false;
     while wire_messages
         .last()
         .and_then(|m| m.get("role"))
@@ -57,16 +63,21 @@ pub fn build_body(args: &BodyArgs, warnings: &mut Vec<String>) -> Value {
         == Some("assistant")
     {
         wire_messages.pop();
-        dropped_prefill = true;
+        dropped = true;
     }
-    if dropped_prefill {
+    dropped
+}
+
+/// No `temperature`: the API default applies (required when thinking is on).
+pub fn build_body(args: &BodyArgs, warnings: &mut Vec<String>) -> Value {
+    let mut wire_messages = to_wire_messages(&args.messages);
+    if drop_trailing_prefill(&mut wire_messages) {
         warnings.push(
             "trailing partial assistant message dropped: assistant prefill is not supported \
              (conversation must end with a user message)"
                 .to_string(),
         );
     }
-    apply_messages_cache_anchor(&mut wire_messages, args.cache_enabled);
     let mut wire_tools = functions_to_wire(&args.tools);
     // The long TTL only makes sense when there is a shared prefix to keep warm.
     let sectioned = args
@@ -74,6 +85,11 @@ pub fn build_body(args: &BodyArgs, warnings: &mut Vec<String>) -> Value {
         .as_deref()
         .is_some_and(|s| !s.is_empty());
     let ttl = if sectioned { args.cache_ttl } else { None };
+    apply_messages_cache_anchor(
+        &mut wire_messages,
+        args.cache_enabled,
+        messages_ttl(ttl, args.messages_cache_ttl),
+    );
     apply_tools_cache_control(&mut wire_tools, args.cache_enabled, ttl);
 
     let mut body = json!({
@@ -107,6 +123,9 @@ pub fn build_body(args: &BodyArgs, warnings: &mut Vec<String>) -> Value {
     if let Some(effort) = args.effort {
         body["output_config"] = json!({ "effort": effort });
     }
+    if let Some(speed) = &args.speed {
+        body["speed"] = json!(speed);
+    }
     body
 }
 
@@ -118,9 +137,10 @@ pub fn auth_header(auth_mode: AuthMode, credential_value: &str) -> (&'static str
     }
 }
 
-/// The one beta is derived from the assembled `body`: `THINKING_BINDING_BETA`
+/// The betas are derived from the assembled `body`: `THINKING_BINDING_BETA`
 /// exactly when it carries `thinking.block_binding` (the field without the
-/// beta is a 400), so the two never disagree. Adaptive thinking interleaves
+/// beta is a 400), and the fast-mode preview beta when it asks for `speed` on
+/// a research-preview model, so body and headers never disagree. Adaptive thinking interleaves
 /// natively, and incremental tool-input streaming is the GA per-tool
 /// `eager_input_streaming` flag (stamped in `wire::tools`), not the retired
 /// fine-grained-tool-streaming beta header some gateways now reject.
@@ -130,8 +150,21 @@ pub fn build_headers(cfg: &AnthropicConfig, body: &Value) -> Vec<(&'static str, 
         ("anthropic-version", ANTHROPIC_VERSION.to_string()),
         ("content-type", "application/json".to_string()),
     ];
+    let mut betas = Vec::new();
     if body.pointer("/thinking/block_binding").is_some() {
-        headers.push(("anthropic-beta", THINKING_BINDING_BETA.to_string()));
+        betas.push(THINKING_BINDING_BETA);
+    }
+    // Fast mode on a research-preview model rides behind its beta.
+    if body.get("speed").is_some()
+        && let Some(beta) = body
+            .get("model")
+            .and_then(Value::as_str)
+            .and_then(crate::curated::fast_mode_beta)
+    {
+        betas.push(beta);
+    }
+    if !betas.is_empty() {
+        headers.push(("anthropic-beta", betas.join(",")));
     }
     headers
 }
@@ -156,9 +189,11 @@ mod tests {
             tools: vec![],
             thinking: None,
             effort: None,
+            speed: None,
             prefix_mismatch: None,
             cache_enabled: false,
             cache_ttl: None,
+            messages_cache_ttl: None,
         }
     }
 
@@ -226,6 +261,62 @@ mod tests {
     }
 
     #[test]
+    fn standard_speed_sends_no_speed_field() {
+        let mut w = vec![];
+        let body = build_body(&args(), &mut w);
+        assert!(body.get("speed").is_none());
+    }
+
+    #[test]
+    fn fast_speed_is_a_top_level_field_and_strips_cleanly() {
+        let mut a = args();
+        a.speed = Some("fast".into());
+        let mut w = vec![];
+        let body = build_body(&a, &mut w);
+        assert_eq!(body["speed"], "fast");
+        // GA: no beta header rides with it.
+        let cfg = AnthropicConfig {
+            auth_mode: AuthMode::ApiKey,
+            credential_value: "k".into(),
+            api_url: "https://api.anthropic.com/v1/messages".into(),
+            model: "claude-opus-5-5".into(),
+            max_tokens: 1,
+        };
+        assert!(
+            build_headers(&cfg, &body)
+                .iter()
+                .all(|(n, _)| *n != "anthropic-beta")
+        );
+    }
+
+    #[test]
+    fn fast_on_a_preview_model_adds_its_beta_and_ga_models_add_none() {
+        let cfg = AnthropicConfig {
+            auth_mode: AuthMode::ApiKey,
+            credential_value: "k".into(),
+            api_url: "https://api.anthropic.com/v1/messages".into(),
+            model: "m".into(),
+            max_tokens: 1,
+        };
+        let beta = |model: &str, speed: Option<&str>| {
+            let mut a = args();
+            a.model = model.into();
+            a.speed = speed.map(String::from);
+            let body = build_body(&a, &mut vec![]);
+            build_headers(&cfg, &body)
+                .into_iter()
+                .find(|(n, _)| *n == "anthropic-beta")
+                .map(|(_, v)| v)
+        };
+        assert_eq!(
+            beta("claude-opus-5", Some("fast")).as_deref(),
+            Some("fast-mode-2026-02-01")
+        );
+        assert_eq!(beta("claude-opus-5", None), None);
+        assert_eq!(beta("claude-opus-5-5", Some("fast")), None);
+    }
+
+    #[test]
     fn adaptive_thinking_and_effort_serialize_into_body() {
         let mut a = args();
         a.thinking = Some(crate::thinking::ADAPTIVE);
@@ -235,6 +326,58 @@ mod tests {
         assert_eq!(body["thinking"]["display"], "summarized");
         assert!(body["thinking"].get("budget_tokens").is_none());
         assert_eq!(body["output_config"]["effort"], "xhigh");
+    }
+
+    #[test]
+    fn the_messages_anchor_ttl_follows_the_prefix() {
+        let mut a = args();
+        a.cache_enabled = true;
+        a.cache_ttl = Some("1h");
+        a.messages_cache_ttl = Some("1h");
+        a.messages.push(assistant_msg(vec![ContentBlock::Text {
+            text: "done".into(),
+        }]));
+        a.messages.push(AgentMessage::User(UserMessage {
+            role: UserRoleTag::User,
+            content: vec![ContentBlock::Text {
+                text: "next".into(),
+            }],
+            timestamp: 3,
+        }));
+        a.system_sections = Some(vec![PromptSection {
+            text: "s".repeat(crate::wire::cache::CACHE_MIN_CHARS),
+            cache_boundary: true,
+        }]);
+        let anchor = |body: &serde_json::Value| {
+            body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
+                .find_map(|b| b.get("cache_control").cloned())
+                .expect("a messages anchor")
+        };
+        // a sectioned 1-hour prefix: the messages anchor takes the 1-hour TTL
+        assert_eq!(anchor(&build_body(&a, &mut Vec::new()))["ttl"], "1h");
+        // a flat prompt's system marker is 5 minutes, so the anchor stays at 5 minutes
+        a.system_sections = None;
+        a.system_prompt = "p".repeat(crate::wire::cache::CACHE_MIN_CHARS);
+        assert!(
+            anchor(&build_body(&a, &mut Vec::new()))
+                .get("ttl")
+                .is_none()
+        );
+        // a 5-minute prefix (PROVIDER_*_CACHE_TTL=5m) keeps it at 5 minutes too
+        a.system_sections = Some(vec![PromptSection {
+            text: "s".repeat(crate::wire::cache::CACHE_MIN_CHARS),
+            cache_boundary: true,
+        }]);
+        a.cache_ttl = None;
+        assert!(
+            anchor(&build_body(&a, &mut Vec::new()))
+                .get("ttl")
+                .is_none()
+        );
     }
 
     fn assistant_msg(content: Vec<ContentBlock>) -> AgentMessage {
@@ -247,6 +390,7 @@ mod tests {
             native_stop_reason: None,
             error_message: None,
             error_kind: None,
+            error_details: None,
             warnings: None,
             usage: None,
             model: "m".into(),

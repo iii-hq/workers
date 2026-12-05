@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { Hint } from '@/components/ui/Hint'
 import {
   ImageThumbnailButton,
   ImageViewer,
@@ -29,7 +30,7 @@ function chipIcon(type: string) {
 }
 
 /* A skill chip reads `/coder/index`: the `skill:` namespace stays hidden
-   here as it is in the command pill and the palette. */
+ here as it is in the command pill and the palette. */
 function chipName(attachment: Attachment): string {
   if (attachment.type === 'text/x-skill') {
     return `/${slashCommandLabel(attachment.name)}`
@@ -46,6 +47,13 @@ interface AttachmentChipProps {
    * composer's chips (not yet sent, bytes still local) leave it unset.
    */
   sessionId?: string
+  /**
+   * `composer` is the chip in the draft: a glyph tile, a hairline, the
+   * name, and the remove button — no size, so a row of them reads like
+   * words in the message. `default` is the transcript chip with its
+   * thumbnail, size and download.
+   */
+  appearance?: 'default' | 'composer'
   className?: string
 }
 
@@ -80,6 +88,7 @@ export function AttachmentChip({
   attachment,
   onRemove,
   sessionId,
+  appearance = 'default',
   className,
 }: AttachmentChipProps) {
   const lazy = isLazyImage(attachment, sessionId)
@@ -104,11 +113,65 @@ export function AttachmentChip({
     stored.state.phase === 'failed'
       ? `could not load ${attachment.name} — ${stored.state.reason}${stored.state.retryable ? '; click to retry' : ''}`
       : attachment.name
+  if (appearance === 'composer') {
+    const image = attachment.type.startsWith('image/')
+    const glyph = image ? (
+      <ImageIcon size={16} aria-hidden className="text-ok" />
+    ) : (
+      <Icon size={16} aria-hidden className="text-ink-faint" />
+    )
+    return (
+      <div
+        data-attachment-chip="composer"
+        className={cn(
+          'inline-flex h-8 max-w-[28rem] items-center overflow-hidden rounded-lg bg-surface font-inter text-sm text-ink ring-1 ring-inset ring-edge',
+          className,
+        )}
+      >
+        {viewable ? (
+          <>
+            <ImageThumbnailButton
+              title={thumbnailTitle}
+              onClick={onThumbnailClick}
+              className="flex size-8 shrink-0 items-center justify-center rounded-none border-r border-edge"
+            >
+              {glyph}
+            </ImageThumbnailButton>
+            <ImageViewer
+              open={viewer.open}
+              onOpenChange={viewer.setOpen}
+              src={src}
+              alt={attachment.name}
+              title={attachment.name}
+              description={`${attachment.type.replace('image/', '')} · ${formatSize(attachment.size)}`}
+            />
+          </>
+        ) : (
+          <span className="flex size-8 shrink-0 items-center justify-center border-r border-edge">
+            {glyph}
+          </span>
+        )}
+        <span className="min-w-0 truncate px-2.5" title={attachment.name}>
+          {chipName(attachment)}
+        </span>
+        {onRemove ? (
+          <button
+            type="button"
+            onClick={() => onRemove(attachment.id)}
+            className="flex h-8 w-7 shrink-0 items-center justify-center text-ink-faint transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+            aria-label={`remove ${attachment.name}`}
+          >
+            <X size={16} aria-hidden />
+          </button>
+        ) : null}
+      </div>
+    )
+  }
   return (
     <div
       ref={lazy ? stored.ref : undefined}
       className={cn(
-        'inline-flex items-center gap-x-2 rounded-sm bg-surface px-2 py-1 font-mono text-[12px] text-ink max-w-[260px]',
+        'inline-flex items-center gap-x-2 rounded-sm bg-surface px-2 py-1 font-mono text-xs text-ink max-w-[260px]',
         className,
       )}
       {...(lazy ? { 'data-lazy-image': stored.state.phase } : {})}
@@ -124,7 +187,7 @@ export function AttachmentChip({
               <img
                 src={thumbnail}
                 alt=""
-                className="size-6 border border-rule-2 object-cover"
+                className="size-6 object-cover outline -outline-offset-1 outline-black/10 dark:outline-white/10"
               />
             ) : failed ? (
               <TriangleAlert size={16} aria-hidden className="text-warn" />
@@ -253,20 +316,21 @@ function DownloadButton({
     )
   }
   return (
-    <button
-      type="button"
-      onClick={() => void download()}
-      disabled={state.phase === 'busy'}
-      className="text-ink-faint hover:text-accent transition-colors shrink-0 disabled:cursor-progress"
-      aria-label={`download ${name}`}
-      title={`download ${name}`}
-    >
-      {state.phase === 'busy' ? (
-        <Loader2 size={16} aria-hidden className="animate-spin" />
-      ) : (
-        <Download size={16} aria-hidden />
-      )}
-    </button>
+    <Hint label={`Download ${name}`} side="top">
+      <button
+        type="button"
+        onClick={() => void download()}
+        disabled={state.phase === 'busy'}
+        className="text-ink-faint hover:text-accent transition-colors shrink-0 disabled:cursor-progress"
+        aria-label={`download ${name}`}
+      >
+        {state.phase === 'busy' ? (
+          <Loader2 size={16} aria-hidden className="animate-spin" />
+        ) : (
+          <Download size={16} aria-hidden />
+        )}
+      </button>
+    </Hint>
   )
 }
 

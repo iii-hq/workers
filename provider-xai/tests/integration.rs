@@ -1,13 +1,13 @@
+// Discovery feedback regression uses a real isolated engine/router and local HTTP only.
 //! Engine-backed integration suite — real engine, real router, real provider,
 //! stubbed upstream. Self-skips when no engine is available.
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iii_sdk::protocol::TriggerRequest;
-use iii_sdk::{register_worker, IIIClient};
+use iii_sdk::{CallRequest, IIIClient, register_worker};
 use llm_router::register::register_router;
 use provider_xai::register::register_provider;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 // ── engine bootstrap ── shared with llm-router and every provider suite; see
 // llm-router/tests/support/engine_fixture.rs for what it spawns (bare engine +
@@ -21,7 +21,7 @@ async fn call(
     function_id: &str,
     payload: Value,
 ) -> Result<Value, iii_sdk::errors::Error> {
-    iii.trigger(TriggerRequest {
+    iii.call(CallRequest {
         function_id: function_id.into(),
         payload,
         action: None,
@@ -34,24 +34,25 @@ async fn call(
 async fn consumer_channel(
     iii: &IIIClient,
 ) -> (
-    iii_sdk::channel::StreamChannelRef,
+    iii_sdk::protocol::StreamChannelRef,
     Arc<std::sync::Mutex<Vec<String>>>,
     tokio::task::JoinHandle<()>,
 ) {
-    let channel = iii_sdk::helpers::create_channel(iii, None)
-        .await
-        .expect("channel");
+    let pipe = iii.pipe().await.expect("channel");
+    // The write end's ref goes to the router; its serialized form is the ref.
+    let writer_ref: iii_sdk::protocol::StreamChannelRef =
+        serde_json::from_value(serde_json::to_value(&pipe.output).expect("ref")).expect("ref");
     let frames = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let f2 = frames.clone();
-    channel
-        .reader
-        .on_message(move |m| {
-            f2.lock().unwrap().push(m);
-        })
-        .await;
-    let writer_ref = channel.writer_ref.clone();
+    let input = pipe.input;
     let pump = tokio::spawn(async move {
-        let _ = channel.reader.read_all().await;
+        use futures::StreamExt;
+        let mut items = input.frames();
+        while let Some(Ok(item)) = items.next().await {
+            if let iii_sdk::protocol::ChannelItem::Text(m) = item {
+                f2.lock().unwrap().push(m);
+            }
+        }
     });
     (writer_ref, frames, pump)
 }
@@ -62,6 +63,224 @@ async fn consumer_channel(
 struct StubUpstream {
     url: String, // http://addr/v1/chat/completions — what goes in the config slice
     handle: tokio::task::JoinHandle<()>,
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discovery_feedback_recovery_authorization_and_stale_attempts() {
+    use iii_sdk::{Capture, RegisterFunction, Source, errors::Error};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let engine = engine_or_skip!();
+    let iii = register_worker(&engine.url, test_init_options());
+    register_router(iii.clone()).await.unwrap();
+    let registered = call(
+        &iii,
+        "router::provider::register",
+        serde_json::to_value(provider_xai::register::declaration()).unwrap(),
+    )
+    .await
+    .unwrap();
+    let token = registered["registration_token"].as_str().unwrap();
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    iii.register_function(
+        "probe::discovery_event",
+        RegisterFunction::new_async(move |input: Value| {
+            let events_tx = events_tx.clone();
+            async move {
+                let _ = events_tx.send(input["output"].clone());
+                Ok::<_, Error>(json!({}))
+            }
+        }),
+    );
+    let observer = iii.observe(
+        Source::function("router::models::on-changed")
+            .filters(json!({ "input.provider": { "$eq": "xai" } }))
+            .capture([Capture::Output]),
+        "probe::discovery_event",
+    );
+    // The router calls router::models::on-changed only while it is observed:
+    // wait until the fixture's observer is active before production.
+    tokio::time::timeout(Duration::from_secs(10), observer.ready())
+        .await
+        .expect("router::models::on-changed observer active in time")
+        .expect("router::models::on-changed observer accepted");
+    provider_xai::state::store_token(&iii, token).await.unwrap();
+    let response = Arc::new(std::sync::Mutex::new((403, json!({"code":"permission-denied", "error":"team-PRIVATE has no credits or reached its monthly spending limit; sk-PRIVATE https://private.invalid"}).to_string())));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "http://{}/v1/chat/completions",
+        listener.local_addr().unwrap()
+    );
+    let current = response.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let (status, body) = current.lock().unwrap().clone();
+            socket.write_all(format!("HTTP/1.1 {status} Stub\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        }
+    });
+    configure_stub_key(&iii, &url).await;
+    call(
+        &iii,
+        "router::on_config_changed",
+        json!({"id":"llm-router"}),
+    )
+    .await
+    .unwrap();
+    let http = reqwest::Client::new();
+    let failed = provider_xai::discovery::refresh_models(&iii, &http)
+        .await
+        .unwrap();
+    assert!(!failed.refreshed.ok);
+    assert_eq!(
+        failed.discovery,
+        llm_router::types::router::DiscoveryOutcome::Billing
+    );
+    let event = tokio::time::timeout(Duration::from_secs(5), events_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(event["count"], 0);
+    let list = call(&iii, "router::provider::list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(list["providers"][0]["discovery"]["outcome"], "billing");
+    assert_eq!(list["providers"][0]["configured"], true);
+    let wire = list.to_string();
+    assert!(!wire.contains("PRIVATE"));
+    assert!(!wire.contains("private.invalid"));
+    let restored = llm_router::registry::store::RegistryStore::new(iii.clone());
+    restored.load().await.unwrap();
+    assert_eq!(
+        restored
+            .get("xai")
+            .await
+            .unwrap()
+            .discovery
+            .unwrap()
+            .outcome,
+        failed.discovery
+    );
+
+    let begin = || {
+        call(
+            &iii,
+            "router::provider::resolve",
+            json!({"id":"xai", "token":token, "begin_discovery":true}),
+        )
+    };
+    assert!(
+        call(
+            &iii,
+            "router::provider::resolve",
+            json!({"id":"xai", "begin_discovery":true})
+        )
+        .await
+        .is_err()
+    );
+    let first = begin().await.unwrap()["discovery_attempt"].clone();
+    let latest = begin().await.unwrap()["discovery_attempt"].clone();
+    let report = |attempt: Value| json!({"provider":"xai", "token":token, "models":[], "discovery":{"attempt":attempt, "outcome":"empty", "http_status":200}});
+    let mut unauthorized = report(latest.clone());
+    unauthorized["token"] = json!("wrong-token");
+    assert!(
+        call(&iii, "router::models::reconcile", unauthorized)
+            .await
+            .is_err()
+    );
+    assert!(
+        call(&iii, "router::models::reconcile", report(first))
+            .await
+            .is_err()
+    );
+    let mut unsafe_code = report(latest.clone());
+    unsafe_code["discovery"]["code"] = json!("sk-PRIVATE");
+    assert!(
+        call(&iii, "router::models::reconcile", unsafe_code)
+            .await
+            .is_err()
+    );
+    call(&iii, "router::models::reconcile", report(latest))
+        .await
+        .unwrap();
+    let event = tokio::time::timeout(Duration::from_secs(5), events_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        event["count"], 0,
+        "empty recovery must emit even when count stays zero"
+    );
+    assert_eq!(
+        call(&iii, "router::provider::list", json!({}))
+            .await
+            .unwrap()["providers"][0]["discovery"]["outcome"],
+        "empty"
+    );
+
+    *response.lock().unwrap() = (200, json!({"data":[{"id":"grok-4"}]}).to_string());
+    assert!(
+        provider_xai::discovery::refresh_models(&iii, &http)
+            .await
+            .unwrap()
+            .refreshed
+            .ok
+    );
+    *response.lock().unwrap() = (503, "private outage".into());
+    let transient = provider_xai::discovery::refresh_models(&iii, &http)
+        .await
+        .unwrap();
+    assert!(!transient.refreshed.ok);
+    assert_eq!(transient.refreshed.count, 1);
+    assert_eq!(
+        call(&iii, "router::provider::list", json!({}))
+            .await
+            .unwrap()["providers"][0]["discovery"]["stale"],
+        true
+    );
+    let old_config = begin().await.unwrap()["discovery_attempt"].clone();
+    call(&iii, "configuration::set", json!({"id":"llm-router", "value":{"providers":{"xai":{"api_key":"new-fixture-key", "api_url":url}}}})).await.unwrap();
+    call(
+        &iii,
+        "router::on_config_changed",
+        json!({"id":"llm-router"}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        call(&iii, "router::models::reconcile", report(old_config))
+            .await
+            .is_err()
+    );
+    *response.lock().unwrap() = (200, json!({"data":[]}).to_string());
+    let empty = provider_xai::discovery::refresh_models(&iii, &http)
+        .await
+        .unwrap();
+    assert!(empty.refreshed.ok);
+    assert_eq!(empty.refreshed.count, 0);
+    let list = call(&iii, "router::provider::list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(list["providers"][0]["discovery"]["outcome"], "empty");
+    assert_eq!(list["providers"][0]["discovery"]["stale"], false);
+    assert!(list["providers"][0]["discovery"].get("code").is_none());
+    // Legacy callers still replace their own slice without a discovery report.
+    call(
+        &iii,
+        "router::models::reconcile",
+        json!({"provider":"xai", "token":token, "models":[]}),
+    )
+    .await
+    .unwrap();
+    server.abort();
 }
 
 impl Drop for StubUpstream {
@@ -236,7 +455,7 @@ async fn chat_streams_end_to_end_with_cost_fill() {
     let consumer = register_worker(&engine.url, test_init_options());
     let (writer_ref, frames, pump) = consumer_channel(&consumer).await;
     let res = consumer
-        .trigger(TriggerRequest {
+        .call(CallRequest {
             function_id: "router::chat".into(),
             payload: json!({
                 "writer_ref": writer_ref,
@@ -282,7 +501,7 @@ async fn upstream_401_surfaces_as_auth_expired_error_frame() {
     let consumer = register_worker(&engine.url, test_init_options());
     let (writer_ref, frames, pump) = consumer_channel(&consumer).await;
     let res = consumer
-        .trigger(TriggerRequest {
+        .call(CallRequest {
             function_id: "router::chat".into(),
             payload: json!({
                 "writer_ref": writer_ref,
@@ -369,7 +588,7 @@ async fn provider_redeclares_on_router_ready() {
         .await
         .expect("router reboots");
 
-    // router::ready trigger → provider re-declares with its persisted token
+    // router::on-ready → provider re-declares with its persisted token
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let list = call(&router2, "router::provider::list", json!({}))

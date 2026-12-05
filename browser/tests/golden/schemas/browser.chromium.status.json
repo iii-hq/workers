@@ -18,7 +18,7 @@
     ],
     "properties": {
       "engine": {
-        "description": "The configured interactive engine (`chromium` or `lightpanda`). Scrapling's browser tiers use Chromium either way.",
+        "description": "The configured interactive engine (`chromium`, `lightpanda`, or `obscura`). Scrapling's browser tiers use Chromium either way.",
         "type": "string"
       },
       "found": {
@@ -81,7 +81,7 @@
     },
     "definitions": {
       "InstallProgress": {
-        "description": "`browser::chromium-install-progress` — one install job moved: a new phase, or about 1 % more bytes (at most every 250 ms). Also the `job` field of `browser::chromium::status`.",
+        "description": "`browser::on-chromium-install-progress` — one install job moved: a new phase, or about 1 % more bytes (at most every 250 ms). Also the `job` field of `browser::chromium::status`.",
         "type": "object",
         "required": [
           "bytes_done",

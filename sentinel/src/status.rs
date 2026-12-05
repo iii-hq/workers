@@ -4,11 +4,11 @@
 //! a counter incremented on the path that does the thing — there is no
 //! separate bookkeeping pass to drift out of sync. Two of them are the ones
 //! that matter when something is wrong: `lost_before_capture` says the
-//! engine's ring dropped a trace before the job ran, and `redactions` says
-//! the value redactor is actually firing.
+//! engine's ring dropped a trace before it could be read, and `redactions`
+//! says the value redactor is actually firing.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 
 use crate::{
     EngineStatusV1, GroupCountsV1, IngestStatusV1, InvestigationCountsV1, RepositoryStatusV1,
@@ -36,6 +36,7 @@ pub struct Counters {
     logs_unattributed: AtomicU64,
     redactions: AtomicU64,
     lost_before_capture: AtomicU64,
+    tick_backlog_dropped: AtomicU64,
     dropped_not_ready: AtomicU64,
     dropped_failed: AtomicU64,
     paused_until_ms: AtomicI64,
@@ -60,6 +61,7 @@ impl Default for Counters {
             logs_unattributed: AtomicU64::new(0),
             redactions: AtomicU64::new(0),
             lost_before_capture: AtomicU64::new(0),
+            tick_backlog_dropped: AtomicU64::new(0),
             dropped_not_ready: AtomicU64::new(0),
             dropped_failed: AtomicU64::new(0),
             paused_until_ms: AtomicI64::new(0),
@@ -89,6 +91,7 @@ counter! {
     logs_unattributed => add_logs_unattributed,
     redactions => add_redactions,
     lost_before_capture => add_lost_before_capture,
+    tick_backlog_dropped => add_tick_backlog_dropped,
     dropped_not_ready => add_dropped_not_ready,
     dropped_failed => add_dropped_failed,
 }
@@ -166,6 +169,7 @@ impl Counters {
             logs_unattributed: self.logs_unattributed.load(Ordering::Relaxed),
             redactions: self.redactions.load(Ordering::Relaxed),
             lost_before_capture: self.lost_before_capture.load(Ordering::Relaxed),
+            tick_backlog_dropped: self.tick_backlog_dropped.load(Ordering::Relaxed),
             dropped_not_ready: self.dropped_not_ready.load(Ordering::Relaxed),
             dropped_failed: self.dropped_failed.load(Ordering::Relaxed),
             paused_until: self.paused_until(now_ms),

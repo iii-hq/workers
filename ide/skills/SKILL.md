@@ -27,7 +27,7 @@ in-process, honor `fs.host_roots` when it's configured, and return
 structured results.
 
 Sandbox forwarding (and `shell::fs::*` into a VM) requires the `iii-sandbox`
-worker; `iii trigger compose::add worker=ide` does not pull it in. To surface `shell::*` to LLM
+worker; `iii call compose::add worker=ide` does not pull it in. To surface `shell::*` to LLM
 agents, pair with the `skills` worker.
 
 ## When to Use
@@ -35,7 +35,8 @@ agents, pair with the `skills` worker.
 - Run a one-shot command and block for its full output: `git status`, `wc`,
   `head`, a quick compile probe (`shell::exec`).
 - Kick off long work (build, watcher, wide grep) without blocking the turn,
-  then poll for completion (`shell::exec_bg` + `shell::status`).
+  observe its completion, then read its output (`shell::exec_bg` +
+  `shell::on-job-finished` + `shell::status`).
 - Survey or terminate in-flight background jobs (`shell::list`, `shell::kill`).
 - List, stat, or read files with structured output instead of shelling out to
   `ls`/`stat`/`cat` (`shell::fs::ls`, `shell::fs::stat`, `shell::fs::read`).
@@ -62,6 +63,22 @@ agents, pair with the `skills` worker.
   `shell::fs::*` and an exec `cwd` refuse paths outside that root and the
   session's grants (`C220`/`S220`, `C215`/`S215`); under `configured_roots`
   the root is only the default directory for relative paths.
+- A host `shell::exec` running `git worktree add` that creates a worktree and
+  names its directory on the command line moves the session there, for the
+  rest of the turn and later turns. Run it as the only call of its step; use
+  relative paths in the new worktree only after the session-context note
+  confirms the move (calls already written in the same step are re-anchored).
+  Under `workspace` the old checkout leaves scope and the new worktree needs
+  no grant; under `landlock` it must be where the exec can write (root,
+  grants, `fs.exec_writable`).
+  `git worktree remove` of the worktree you are rooted in returns the session
+  to the main checkout, and `git worktree move` of it takes you along. Under
+  `landlock` that way back needs the worktree's parent and the main checkout
+  writable for the exec; otherwise git empties the worktree, unregisters it
+  and fails, and you stay in the empty directory. For a worktree meant for a child or a side look, pass
+  `follow_worktree: false` on the call: a worktree it adds does not move you
+  (removing or moving the one you are rooted in still takes you back or
+  along). `worktree::create` does not move you either.
 - With `fs.exec_confinement: landlock`, a session's host `shell::exec` /
   `exec_bg` can write only under its root, its grants, the repository's git
   dir and `fs.exec_writable` (`/tmp`, `/dev`, caches, toolchains); reads stay
@@ -85,14 +102,17 @@ agents, pair with the `skills` worker.
   EOF), plus `cwd`/`env` — are rejected with `S210` when supplied on a sandbox
   target, because the sandbox exec protocol does not forward them.
 - `shell::exec_bg`: spawn a command as a background job and return
-  a `job_id` immediately. Host-targeted jobs run until they exit or `shell::kill`
-  terminates them — unbounded by default, capped only when the operator sets a
+  a `job_id` immediately. Host-targeted jobs run until they exit, `shell::kill`
+  terminates them, or `harness::stop` stops the session that started them — unbounded by default, capped only when the operator sets a
   positive `max_bg_timeout_ms` (default `0` = unbounded), after which a runaway
   job is killed and its status becomes `killed`. Sandbox jobs honor `timeout_ms`.
-  Same optional host-only `stdin` as `shell::exec`.
+  Same optional host-only `stdin` as `shell::exec`. Host commands run without a
+  terminal: one that needs it (a password or host-key prompt) fails, and a job
+  that stays stopped for 30 seconds is killed with the reason in its stderr.
 - `shell::status`: fetch one job's full record: state, exit code, and captured
-  stdout/stderr. A missing id (never existed or aged out) returns an `S211`
-  ("no such job") error.
+  stdout/stderr. A running host job shows the last 8 KiB of each stream, flagged
+  truncated when there is more, and the kept output once it ends. A missing id
+  (never existed or aged out) returns an `S211` ("no such job") error.
 - `shell::list`: enumerate current jobs as lightweight summaries (no argv,
   stdout, or stderr).
 - `shell::kill`: terminate a running background job by `job_id`.
@@ -124,22 +144,39 @@ Every `shell::fs::*` call accepts the same optional `target` as `exec`, so host
 and sandbox share one wire shape; reads and writes move bytes over SDK channels
 rather than inlining them.
 
-## Live change feed (`shell::changed`)
+## Observable functions
 
-A custom trigger type backed by a system-level directory watch. Bind it
-with `config: { path: "/some/dir" }` to stream every change under that
-directory — whoever made it: `coder::*` calls, `shell::exec` side
-effects, or an editor outside the engine. Payload:
-`{ path, kind, root, dir }` with `kind` ∈ `created | modified | deleted`,
-`path` relative to `root`, `dir` true for directories (skip those when
-opening files). Events coalesce per path in a short window
-(create + write = `created`; deletion supersedes), `.git` internals are
-filtered, and fan-out is fire-and-forget. Ignored paths (git-ignored, or
-`data/`, `config/`, `.iii/`, `node_modules/` outside a repository) are not
-delivered unless the binding sets `include_ignored: true` — a wake on a
-project root would otherwise fire on the engine's own data writes. Read
-content on demand via `coder::read-file` — the event deliberately carries
-none.
+The worker hosts four private event functions: observe them, never call
+them. An agent observes through `harness::observe`
+(`{ function_id, args?, filters?, once? }`); a worker uses `iii.observe`.
+
+- `shell::on-job-finished`, args `{ job_id? }`: called once when a
+  background job finishes, is killed, or fails, with
+  `{ job_id, argv, status, exit_code, started_at_ms, finished_at_ms, duration_ms }`.
+  Pass your own `job_id` to `shell::exec_bg` and observe it before starting
+  the job, or observe the returned one: an observer added after its job
+  finished receives the event while the job is retained. Read the output
+  with `shell::status`.
+- `shell::on-changed`, args `{ path, include_ignored? }`: a system-level
+  directory watch. Every change under `path` reaches the observer, whoever
+  made it: `coder::*` calls, `shell::exec` side effects, or an editor
+  outside the engine. Event: `{ path, kind, root, dir, ignored }` with
+  `kind` ∈ `created | modified | deleted`, `path` relative to `root`, `dir`
+  true for directories (skip those when opening files). Events coalesce per
+  path in a short window (create + write = `created`; deletion supersedes),
+  `.git` internals are filtered, and delivery is fire-and-forget. Ignored
+  paths (git-ignored, or `data/`, `config/`, `.iii/`, `node_modules/`
+  outside a repository) are not delivered unless the observer sets
+  `include_ignored: true`: a wake on a project root would otherwise fire on
+  the engine's own data writes. Read content on demand via
+  `coder::read-file`; the event carries none.
+- `shell::on-git-changed`, args `{ path }`: one call per ~200 ms batch when
+  the repository `path` sits in changes state, with
+  `{ path, worktree?, git_dir?, common_dir?, changes }` (`head`, `index`,
+  `refs`, `worktrees`, `repository`).
+- `shell::turns::on-changed`, no args (filter on `input.session_id`):
+  `{ session_id }` when a session's change history (`shell::turns::list`)
+  changes.
 
 ## Code files (`coder::*`)
 

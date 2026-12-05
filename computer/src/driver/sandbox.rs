@@ -17,15 +17,18 @@
 //! coordinates are literal arguments and never shell-interpreted.
 
 use async_trait::async_trait;
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use serde_json::{json, Value};
+use base64::engine::general_purpose::STANDARD;
+use serde_json::{Value, json};
 use std::sync::Arc;
 
-use iii_sdk::protocol::TriggerRequest;
-use iii_sdk::IIIClient;
+use iii_sdk::{CallRequest, IIIClient};
 
 use super::{Driver, Screen, Shot};
+
+/// iii-sandbox is engine-owned: its functions exist only in `default`,
+/// whatever namespace this worker runs in (a Compose project's, say).
+const SANDBOX_NAMESPACE: &str = "default";
 
 /// Longest a `sandbox::create` (incl. a cold OCI pull) may take before we give
 /// up. The daemon recommends 300s for a cold pull.
@@ -33,7 +36,7 @@ const BOOT_TIMEOUT_MS: u64 = 300_000;
 /// The virtual display the desktop renders to.
 const DISPLAY: &str = ":0";
 /// Most wheel notches one scroll call will send.
-const MAX_WHEEL_NOTCHES: i64 = 50;
+pub(crate) const MAX_WHEEL_NOTCHES: i64 = 50;
 
 /// One live desktop inside an iii-sandbox microVM.
 pub struct IiiSandboxHost {
@@ -42,6 +45,29 @@ pub struct IiiSandboxHost {
     screen: Screen,
     jpeg_quality: u8,
     command_timeout_ms: u64,
+}
+
+/// The `sandbox::create` request. A zero size leaves it to iii-sandbox's own
+/// default (`default_memory_mb` / `default_cpus`), which may cap it per image.
+fn create_payload(
+    image: &str,
+    network: bool,
+    idle_timeout_secs: u64,
+    memory_mb: u64,
+    cpus: u64,
+) -> Value {
+    let mut payload = json!({
+        "image": image,
+        "network": network,
+        "idle_timeout_secs": idle_timeout_secs,
+    });
+    if memory_mb > 0 {
+        payload["memory_mb"] = memory_mb.into();
+    }
+    if cpus > 0 {
+        payload["cpus"] = cpus.into();
+    }
+    payload
 }
 
 impl IiiSandboxHost {
@@ -57,19 +83,20 @@ impl IiiSandboxHost {
         jpeg_quality: u8,
         network: bool,
         idle_timeout_secs: u64,
+        memory_mb: u64,
+        cpus: u64,
         command_timeout_ms: u64,
     ) -> Result<Self, String> {
         let created = iii
-            .trigger(TriggerRequest {
-                function_id: "sandbox::create".to_string(),
-                payload: json!({
-                    "image": image,
-                    "network": network,
-                    "idle_timeout_secs": idle_timeout_secs,
-                }),
-                action: None,
-                timeout_ms: Some(BOOT_TIMEOUT_MS),
-            })
+            .call(
+                CallRequest {
+                    function_id: "sandbox::create".to_string(),
+                    payload: create_payload(image, network, idle_timeout_secs, memory_mb, cpus),
+                    action: None,
+                    timeout_ms: Some(BOOT_TIMEOUT_MS),
+                }
+                .namespace(SANDBOX_NAMESPACE),
+            )
             .await
             .map_err(|e| format!("sandbox::create({image}) failed: {e}"))?;
         let sandbox_id = created
@@ -119,7 +146,11 @@ impl IiiSandboxHost {
         &self.sandbox_id
     }
 
-    /// Start Xvfb + a window manager and block until the display answers.
+    /// Start Xvfb + the image's desktop and block until the display answers.
+    /// The desktop is whichever the image ships, first found: XFCE, mutter
+    /// with a tint2 panel (the Anthropic computer-use image, whose panel config
+    /// with its launchers lives in its user's home), openbox; with
+    /// none the screen is a bare (black) root window and windows have no frame.
     /// Detach with `setsid` (a new session, not just `nohup`): the daemon
     /// SIGKILLs the exec child's process group on host disconnect, and only a
     /// fresh session escapes that, so the display keeps running between exec
@@ -136,7 +167,16 @@ impl IiiSandboxHost {
                 if [ $n -gt 100 ]; then echo xvfb-timeout >&2; tail -n 20 /tmp/xvfb.log >&2; exit 1; fi; \
                 sleep 0.1; \
              done; \
-             if ! pgrep -x openbox >/dev/null 2>&1; then setsid openbox >/tmp/openbox.log 2>&1 & fi; \
+             if ! pgrep -x xfce4-session >/dev/null 2>&1 && ! pgrep -x mutter >/dev/null 2>&1 \
+                && ! pgrep -x openbox >/dev/null 2>&1; then \
+                if command -v startxfce4 >/dev/null 2>&1; then setsid startxfce4 >/tmp/desktop.log 2>&1 & \
+                elif command -v mutter >/dev/null 2>&1; then \
+                    XDG_SESSION_TYPE=x11 setsid mutter --replace --sm-disable >/tmp/desktop.log 2>&1 & \
+                    rc=$(ls /home/*/.config/tint2/tint2rc 2>/dev/null | head -n 1); \
+                    if command -v tint2 >/dev/null 2>&1; then setsid tint2 ${{rc:+-c \"$rc\"}} >/tmp/tint2.log 2>&1 & fi; \
+                elif command -v openbox >/dev/null 2>&1; then setsid openbox >/tmp/desktop.log 2>&1 & \
+                fi; \
+             fi; \
              echo ready",
             w = self.screen.width,
             h = self.screen.height,
@@ -177,13 +217,16 @@ impl IiiSandboxHost {
     async fn exec(&self, payload: Value) -> Result<ExecOut, String> {
         let v = self
             .iii
-            .trigger(TriggerRequest {
-                function_id: "sandbox::exec".to_string(),
-                payload,
-                action: None,
-                // Give the bus a margin over the daemon's own exec deadline.
-                timeout_ms: Some(self.command_timeout_ms + 5_000),
-            })
+            .call(
+                CallRequest {
+                    function_id: "sandbox::exec".to_string(),
+                    payload,
+                    action: None,
+                    // Give the bus a margin over the daemon's own exec deadline.
+                    timeout_ms: Some(self.command_timeout_ms + 5_000),
+                }
+                .namespace(SANDBOX_NAMESPACE),
+            )
             .await
             .map_err(|e| format!("sandbox::exec failed: {e}"))?;
         ExecOut::from_reply(&v)
@@ -191,12 +234,15 @@ impl IiiSandboxHost {
 
     async fn stop_sandbox(&self) -> Result<(), String> {
         self.iii
-            .trigger(TriggerRequest {
-                function_id: "sandbox::stop".to_string(),
-                payload: json!({ "sandbox_id": self.sandbox_id }),
-                action: None,
-                timeout_ms: Some(self.command_timeout_ms),
-            })
+            .call(
+                CallRequest {
+                    function_id: "sandbox::stop".to_string(),
+                    payload: json!({ "sandbox_id": self.sandbox_id }),
+                    action: None,
+                    timeout_ms: Some(self.command_timeout_ms),
+                }
+                .namespace(SANDBOX_NAMESPACE),
+            )
             .await
             .map(|_| ())
             .map_err(|e| e.to_string())
@@ -258,20 +304,7 @@ impl Driver for IiiSandboxHost {
             q = self.jpeg_quality
         );
         let out = self.exec_sh(&script).await?;
-        let b64 = out.stdout.trim();
-        if b64.is_empty() {
-            return Err(format!(
-                "screenshot: empty capture (stderr: {})",
-                out.stderr.trim()
-            ));
-        }
-        let bytes = STANDARD
-            .decode(b64)
-            .map_err(|e| format!("screenshot: invalid base64 from guest: {e}"))?;
-        if bytes.is_empty() {
-            return Err("screenshot: guest returned an empty image".to_string());
-        }
-        Ok(Shot::new(bytes))
+        Ok(Shot::new(decode_jpeg(&out)?))
     }
 
     async fn left_click(&self, x: i64, y: i64) -> Result<(), String> {
@@ -357,11 +390,6 @@ impl Driver for IiiSandboxHost {
         .map(|_| ())
     }
 
-    async fn accessibility_tree(&self) -> Result<serde_json::Value, String> {
-        // A Linux X guest exposes no macOS-style AX tree.
-        Ok(serde_json::Value::Null)
-    }
-
     async fn close(&self) -> Result<(), String> {
         // Idempotent: a stop against an already-reaped sandbox is a success.
         match self.stop_sandbox().await {
@@ -372,6 +400,34 @@ impl Driver for IiiSandboxHost {
             }
         }
     }
+}
+
+/// The JPEG a screenshot's base64 stdout carries.
+fn decode_jpeg(out: &ExecOut) -> Result<Vec<u8>, String> {
+    let b64 = out.stdout.trim();
+    if b64.is_empty() {
+        return Err(format!(
+            "screenshot: empty capture (stderr: {})",
+            out.stderr.trim()
+        ));
+    }
+    let bytes = STANDARD
+        .decode(b64)
+        .map_err(|e| format!("screenshot: invalid base64 from guest: {e}"))?;
+    if bytes.is_empty() {
+        return Err("screenshot: guest returned an empty image".to_string());
+    }
+    // An adapter that does not flag a cut output (contract 1.0) still cuts it
+    // at its cap, on a base64 boundary: only the missing end-of-image shows it.
+    if !bytes.ends_with(&[0xFF, 0xD9]) {
+        return Err(format!(
+            "screenshot: the guest's JPEG ends after {} bytes without its end marker, \
+             likely cut at sandbox::exec's output cap; lower screenshot_quality for a \
+             smaller capture",
+            bytes.len()
+        ));
+    }
+    Ok(bytes)
 }
 
 /// The subset of a `sandbox::exec` reply we act on.
@@ -406,6 +462,14 @@ impl ExecOut {
                 stdout.trim()
             };
             return Err(format!("guest command exited {code}: {detail}"));
+        }
+        // Only a screenshot prints this much; a cut one decodes to a broken JPEG.
+        if v.get("stdout_truncated").and_then(Value::as_bool) == Some(true) {
+            return Err(format!(
+                "guest output was cut at sandbox::exec's output cap after {} bytes; \
+                 lower screenshot_quality for a smaller capture",
+                stdout.len()
+            ));
         }
         Ok(Self { stdout, stderr })
     }
@@ -457,6 +521,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_create_request_sizes_the_vm_and_zero_takes_the_sandbox_default() {
+        let sized = create_payload("desktop", true, 60, 2048, 2);
+        assert_eq!(
+            sized,
+            json!({"image": "desktop", "network": true, "idle_timeout_secs": 60,
+                   "memory_mb": 2048, "cpus": 2})
+        );
+        let default = create_payload("desktop", false, 60, 0, 0);
+        assert!(default.get("memory_mb").is_none() && default.get("cpus").is_none());
+    }
+
+    #[test]
     fn clamp_floors_negatives() {
         assert_eq!(clamp(-5), "0");
         assert_eq!(clamp(0), "0");
@@ -491,6 +567,33 @@ mod tests {
         let err = bad.unwrap_err();
         assert!(err.contains("exited 2"), "{err}");
         assert!(err.contains("boom"), "{err}");
+    }
+
+    /// A JPEG cut short with no flag saying so (a contract 1.0 adapter) fails.
+    #[test]
+    fn a_jpeg_without_its_end_marker_is_refused() {
+        let out = |bytes: &[u8]| ExecOut {
+            stdout: STANDARD.encode(bytes),
+            stderr: String::new(),
+        };
+        let whole = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0xFF, 0xD9];
+        assert_eq!(decode_jpeg(&out(&whole)).unwrap(), whole);
+        let err = decode_jpeg(&out(&whole[..6])).unwrap_err();
+        assert!(err.contains("screenshot_quality"), "{err}");
+    }
+
+    #[test]
+    fn exec_out_rejects_output_cut_at_the_cap() {
+        let cut = ExecOut::from_reply(&json!({
+            "stdout": "/9j/4AAQ", "exit_code": 0, "success": true, "stdout_truncated": true,
+        }));
+        let err = cut.unwrap_err();
+        assert!(err.contains("output cap"), "{err}");
+        assert!(err.contains("screenshot_quality"), "{err}");
+        let whole = ExecOut::from_reply(&json!({
+            "stdout": "/9j/4AAQ", "exit_code": 0, "success": true, "stdout_truncated": false,
+        }));
+        assert!(whole.is_ok());
     }
 
     #[test]

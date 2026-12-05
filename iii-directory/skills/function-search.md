@@ -31,6 +31,16 @@ ids, then fetch their contracts in one batched `engine::functions::info` call.
   Choose the smallest needed id set and call `engine::functions::info` once with
   `{ "function_ids": [...] }` before using them. Repeat queries in one
   session omit candidates already delivered.
+- When the harness sends its namespace, each candidate lists the `namespaces` that
+  hold its id, and the request takes an optional `namespace` that keeps only
+  functions present there. Read contracts with
+  `engine::functions::info { "function_ids": [...], "namespace": "<ns>" }` once per
+  namespace and call with `namespace` next to `function`; omit it to use your own.
+  When copies of an id differ between namespaces, a search ranks and describes
+  one copy: that of the `namespace` it filters by, else the directory's own
+  namespace's, then `default`'s. A search with `namespace` does not skip
+  candidates already delivered, and the next search without it sends the ids
+  it showed again.
 - The response may also carry an `installable` section: workers from the
   public registry (verified authors only) whose functions match but are NOT
   installed. Those functions are not callable yet — confirm with the user,
@@ -83,15 +93,15 @@ An unversioned package resolves the latest matching version; use an explicit ver
 to keep it pinned. Settings changes can restart a running worker.
 
 Before installation, choose a fresh operation ID that starts with your session id (ids are
-global to Compose and never reusable) and register a one-shot wake with
-`engine::register_trigger { trigger_type: "compose-operation", config: {
-operation_id: "<operation-id>", terminal_only: true }, once: true }`.
-Keep the subscription ID and pass the same `operation_id` to `compose::add`.
+global to Compose and never reusable) and arm a one-shot wake with
+`harness::observe { function_id: "compose::on-operation-progress", filters: {
+"input.operation_id": { "$eq": "<operation-id>" }, "input.terminal": { "$eq": true } }, once: true }`.
+Keep the returned `observer_id` and pass the same `operation_id` to `compose::add`.
 Read `compose::operation { operation_id: "<operation-id>" }` once for race recovery.
-If terminal, unregister the wake and inspect the result; otherwise end the turn with
-the wake armed. Do not poll. Acceptance is not readiness, and a terminal event can
+If terminal, dispose the wake with `harness::unobserve { id: "<observer_id>" }` and inspect
+the result; otherwise end the turn with the wake armed. Do not poll. Acceptance is not readiness, and a terminal event can
 report failure. Search again and fetch function contracts only after terminal success.
-Under the harness, omit `namespace` and `file`; it supplies the Compose scope.
+Under the harness, omit `namespace` and `file` from the Compose payload; it supplies the Compose scope.
 
 `directory::pre-generate`, `directory::on-functions-change`, and
 `directory::hint-preview` are internal handlers, not direct tools.

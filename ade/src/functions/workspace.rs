@@ -1,11 +1,11 @@
-//! `console::workspace::*` — open, list, and close workspace screens over
+//! `ade::workspace::*` — open, list, and close workspace screens over
 //! the bus, plus the `get`/`set` pair the SPA persists the strip through.
 //!
 //! The workspace layout (tabs, columns, screens, active pointer) is
 //! server-persisted in `<data_dir>/workspace.json` ([`WorkspaceStore`]). Every
-//! write rings `console::workspace::changed`, which each connected browser
-//! binds to re-read at once, so a caller that writes it is showing the human
-//! something next to the conversation. It is ephemeral per-instance
+//! write calls `ade::workspace::on-changed`, which each connected browser
+//! observes to re-read at once, so a caller that writes it is showing the
+//! human something next to the conversation. It is ephemeral per-instance
 //! state — deliberately NOT part of the `console` configuration entry, whose
 //! YAML is meant to be committed. These functions wrap the read-modify-write
 //! with the same placement rules the SPA uses (`web/src/lib/workspace-tabs.ts`);
@@ -23,20 +23,17 @@
 //! `revision` belongs to the store: every write stamps it, and `set` refuses
 //! a copy computed from an older one (`WORKSPACE_CONFLICT`).
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, RwLock};
+use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use iii_sdk::errors::Error;
-use iii_sdk::protocol::{TriggerRequest, TriggerRequestWithMetadata};
-use iii_sdk::trigger::{TriggerConfig, TriggerHandler};
-use iii_sdk::{IIIClient, RegisterFunction, RegisterTriggerType, TriggerAction};
+use iii_sdk::{CallAction, CallRequest, IIIClient, Observer, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
-use tokio::sync::mpsc;
+use serde_json::{Map, Value, json};
 
+use crate::for_observer;
 use crate::workspace_store::{self, WorkspaceStore};
 
 pub const CHAT_SCREEN: &str = "chat";
@@ -51,8 +48,8 @@ const CODE_INVALID_LAYOUT: &str = "WORKSPACE_INVALID_LAYOUT";
 const CODE_UNAVAILABLE: &str = "WORKSPACE_UNAVAILABLE";
 const CODE_CONFLICT: &str = "WORKSPACE_CONFLICT";
 
-/// Rung after every layout write; the event is empty, re-read with `list`.
-pub const CHANGED_TRIGGER: &str = "console::workspace::changed";
+/// Called after every layout write; the event is empty, re-read with `list`.
+pub const ON_CHANGED_FN: &str = "ade::workspace::on-changed";
 const RING_GAP: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -85,11 +82,12 @@ impl Tab {
     }
 
     fn normalized_sizes(&self, columns: usize) -> Vec<f64> {
-        if let Some(stored) = &self.sizes {
-            if stored.len() == columns && stored.iter().all(|s| s.is_finite() && *s > 0.0) {
-                let total: f64 = stored.iter().sum();
-                return stored.iter().map(|s| s / total).collect();
-            }
+        if let Some(stored) = &self.sizes
+            && stored.len() == columns
+            && stored.iter().all(|s| s.is_finite() && *s > 0.0)
+        {
+            let total: f64 = stored.iter().sum();
+            return stored.iter().map(|s| s / total).collect();
         }
         vec![1.0 / columns as f64; columns]
     }
@@ -178,11 +176,14 @@ pub fn is_chat_screen(screen: &str) -> bool {
     screen == CHAT_SCREEN || session_id_for_chat_screen(screen).is_some()
 }
 
+/// A stored screen as it reads today (the SPA's `MIGRATED_SCREENS`).
 fn migrate_screen(screen: Option<String>) -> Option<String> {
     match screen.as_deref() {
         Some("configuration") => None,
         Some("worktrees") => Some("ext:worktree".to_string()),
         Some(s @ ("memory" | "browser" | "github")) => Some(format!("{EXT_SCREEN_PREFIX}{s}")),
+        // The catalog's Observers page was `triggers` before 0.26.
+        Some("ext:triggers") => Some("ext:observers".to_string()),
         _ => screen,
     }
 }
@@ -762,7 +763,7 @@ pub struct OpenInput {
     /// Column widths for the tab AFTER this call — one positive number per
     /// column, normalized by their sum. Applied in the same write that places
     /// the screen, so there is no window for another writer in between. Omit
-    /// to let the console share the widths out.
+    /// to let the ADE worker share the widths out.
     #[serde(default)]
     pub sizes: Option<Vec<f64>>,
     /// Make the tab holding the screen the active one in every connected
@@ -783,7 +784,7 @@ pub struct OpenOutput {
     pub placement: Placement,
     pub screens: Vec<Option<String>>,
     /// The tab's column widths as stored, whether they came from `sizes` or
-    /// from the console sharing them out.
+    /// from the ADE worker sharing them out.
     pub sizes: Vec<f64>,
     pub activated: bool,
 }
@@ -831,129 +832,74 @@ pub struct SetOutput {
     pub ok: bool,
 }
 
+/// The event `ade::workspace::on-changed` is called with: empty, a
+/// doorbell. Re-read the layout with `ade::workspace::list`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ChangedSpec {}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ChangedEvent {}
 
-#[derive(Debug, Clone, PartialEq)]
-struct Binding {
-    function_id: String,
-    namespace: Option<String>,
-}
-
-type Bindings = Arc<RwLock<HashMap<String, Binding>>>;
-
-/// The map mirrors the engine's register/unregister callbacks. They reach this
-/// handler in arrival order (the SDK's connection runtime is single-threaded
-/// and FIFO) and are applied without an `.await`; one before the map write
-/// would let a reattach's unregister/register pair land out of order.
-///
-/// ponytail: a binding whose unregister never arrives (engine restart) stays
-/// until the console restarts, and every ring to it logs "function not found"
-/// engine-side. Ring with a short awaited timeout and prune on that error if
-/// the log ever matters.
-struct ChangedHandler {
-    bindings: Bindings,
-    /// Every binding is rung once as soon as it is live: a browser's first read
-    /// raced its registration, and a re-registration after a reconnect missed
-    /// whatever was written while the socket was down.
-    joined: mpsc::UnboundedSender<Binding>,
-}
-
-#[async_trait]
-impl TriggerHandler for ChangedHandler {
-    async fn register_trigger(&self, config: TriggerConfig) -> Result<(), Error> {
-        serde_json::from_value::<ChangedSpec>(config.config.clone()).map_err(|error| {
-            Error::Handler(format!(
-                "{CHANGED_TRIGGER} config must be an empty object: {error}"
-            ))
-        })?;
-        let binding = Binding {
-            function_id: config.function_id,
-            namespace: config.namespace,
-        };
-        self.bindings
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(config.id, binding.clone());
-        let _ = self.joined.send(binding);
-        Ok(())
-    }
-
-    async fn unregister_trigger(&self, config: TriggerConfig) -> Result<(), Error> {
-        self.bindings
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&config.id);
-        Ok(())
-    }
-}
-
-/// Ring every `console::workspace::changed` binding after each store write:
-/// browsers do not poll the layout, they re-read it on the ring. The writer's
-/// own tab is rung too: an injected page (onboarding) calling `open` over the
-/// bus is the tab that has to show the result.
+/// Ring `ade::workspace::on-changed` after each store write: browsers do
+/// not poll the layout, they re-read it on the ring. The writer's own tab is
+/// rung too: an injected page (learn-iii) calling `open` over the bus is the
+/// tab that has to show the result.
 fn register_changed(iii: &Arc<IIIClient>, store: &WorkspaceStore) {
-    let bindings = Bindings::default();
-    let (joined, mut joined_rx) = mpsc::unbounded_channel();
-    let _ = iii.register_trigger_type(
-        RegisterTriggerType::new(
-            CHANGED_TRIGGER,
-            "Fires after every change to the console workspace layout: open, close, or a \
-             browser's own edit, and once when a binding registers. Bind with an empty \
-             config. The event is empty; re-read the layout with console::workspace::list.",
-            ChangedHandler {
-                bindings: bindings.clone(),
-                joined,
-            },
-        )
-        .trigger_request_format::<ChangedSpec>()
-        .call_request_format::<ChangedEvent>(),
-    );
-    let joined_iii = iii.clone();
-    tokio::spawn(async move {
-        while let Some(target) = joined_rx.recv().await {
-            ring(&joined_iii, target).await;
+    // Every observer is rung once as soon as it is active: a browser's first
+    // read raced its observe, and an observer announced again after its
+    // browser reattached missed whatever was written while it was away. The
+    // ring is a call of the function for that observer alone, delivered like
+    // every ring.
+    let ring_iii = iii.clone();
+    iii.on_observer_added_for(ON_CHANGED_FN, move |obs: Observer| {
+        let iii = ring_iii.clone();
+        async move {
+            tokio::spawn(async move {
+                if obs.accepted().await.is_err() {
+                    return;
+                }
+                let request = for_observer::void_call(ON_CHANGED_FN, json!({}), obs.id());
+                if let Err(error) = iii.call(request).await {
+                    tracing::debug!(observer_id = obs.id(), %error, "workspace ring failed");
+                }
+            });
+            Ok(())
         }
     });
+    iii.on_observation_match_for(ON_CHANGED_FN, for_observer::every_call());
+    iii.register_function(
+        ON_CHANGED_FN,
+        RegisterFunction::new(|event: ChangedEvent| Ok::<_, Error>(event))
+            .description(
+                "Called after every change to the console workspace layout: open, close, or \
+                 a browser's own edit. Each new observer also gets one call of its own as \
+                 soon as it is active (metadata for_observer). The event is empty; re-read \
+                 the layout with ade::workspace::list.",
+            )
+            .private(),
+    );
     // Subscribed before the task starts, so no save slips between the two.
     let mut changed = store.subscribe();
     let iii = iii.clone();
     tokio::spawn(async move {
         while changed.changed().await.is_ok() {
-            let targets: Vec<Binding> = bindings
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .values()
-                .cloned()
-                .collect();
-            for target in targets {
-                ring(&iii, target).await;
+            if iii.is_observed(ON_CHANGED_FN) {
+                ring(&iii).await;
             }
             // ponytail: a fixed gap bounds a burst (the divider writes on every
-            // keydown) to ~10 rings/s per browser; the watch channel still rings
-            // once more after the burst ends.
+            // keydown) to ~10 rings/s; the watch channel still rings once more
+            // after the burst ends.
             tokio::time::sleep(RING_GAP).await;
         }
     });
 }
 
-async fn ring(iii: &IIIClient, target: Binding) {
-    let request = TriggerRequest {
-        function_id: target.function_id.clone(),
+async fn ring(iii: &IIIClient) {
+    let request = CallRequest {
+        function_id: ON_CHANGED_FN.to_string(),
         payload: json!({}),
-        action: Some(TriggerAction::Void),
+        action: Some(CallAction::Void),
         timeout_ms: None,
     };
-    let request: TriggerRequestWithMetadata = match target.namespace {
-        Some(namespace) => request.namespace(namespace),
-        None => request.into(),
-    };
-    if let Err(error) = iii.trigger(request).await {
-        tracing::debug!(function_id = %target.function_id, %error, "workspace ring failed");
+    if let Err(error) = iii.call(request).await {
+        tracing::debug!(%error, "workspace ring failed");
     }
 }
 
@@ -1057,7 +1003,7 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
     register_changed(iii, &store);
     let workspace = store.clone();
     iii.register_function(
-        "console::workspace::get",
+        "ade::workspace::get",
         RegisterFunction::new_async(move |_: GetInput| {
             let store = workspace.clone();
             async move {
@@ -1074,14 +1020,14 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
         })
         .description(
             "Internal: read the raw console workspace layout document the SPA renders \
-             (`<data_dir>/workspace.json`). Agents use `console::workspace::list`.",
+             (`<data_dir>/workspace.json`). Agents use `ade::workspace::list`.",
         )
         .metadata(json!({ "internal": true })),
     );
 
     let workspace = store.clone();
     iii.register_function(
-        "console::workspace::set",
+        "ade::workspace::set",
         RegisterFunction::new_async(move |input: SetInput| {
             let store = workspace.clone();
             async move { set(&store, input).await }
@@ -1089,7 +1035,7 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
         .description(
             "Internal: replace the raw console workspace layout document wholesale \
              (the SPA's read-modify-write path; `expected_revision` refuses a stale \
-             copy with WORKSPACE_CONFLICT). Agents use `console::workspace::open` \
+             copy with WORKSPACE_CONFLICT). Agents use `ade::workspace::open` \
              and `close`.",
         )
         .metadata(json!({ "internal": true })),
@@ -1097,7 +1043,7 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
 
     let workspace = store.clone();
     iii.register_function(
-        "console::workspace::list",
+        "ade::workspace::list",
         RegisterFunction::new_async(move |_: ListInput| {
             let store = workspace.clone();
             async move {
@@ -1131,7 +1077,7 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
 
     let workspace = store.clone();
     iii.register_function(
-        "console::workspace::open",
+        "ade::workspace::open",
         RegisterFunction::new_async(move |input: OpenInput| {
             let store = workspace.clone();
             async move { open(&store, input).await }
@@ -1148,7 +1094,7 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
 
     let workspace = store;
     iii.register_function(
-        "console::workspace::close",
+        "ade::workspace::close",
         RegisterFunction::new_async(move |input: CloseInput| {
             let store = workspace.clone();
             async move {
@@ -1448,6 +1394,38 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_triggers_screen_reads_as_the_observers_page() {
+        let value = json!({
+            "activeTabId": "t1",
+            "tabs": [{ "id": "t1", "columns": 2, "screens": ["chat", "ext:triggers"] }]
+        });
+        let tabs = parse_tabs(&value);
+        assert_eq!(
+            tabs[0].screens,
+            vec![Some("chat".to_string()), Some("ext:observers".to_string())]
+        );
+        assert!(tabs[0].has_screen("ext:observers"));
+
+        // Opening the Observers page finds the stored column instead of
+        // placing a second one.
+        let opened = open_screen(
+            &tabs,
+            "t1",
+            "ext:observers",
+            CHAT_SCREEN,
+            Direction::Right,
+            fixed_id,
+            fixed_pane_id,
+        );
+        assert!(opened.tabs.is_none(), "the page is already mounted");
+
+        // Closing it removes the stored column.
+        let (closed, _) = close_screen(&tabs, "ext:observers");
+        let merged = merge_tabs(&raw_tabs(&value), &closed);
+        assert_eq!(merged[0]["screens"], json!(["chat"]));
+    }
+
+    #[test]
     fn merge_keeps_unparsed_and_untouched_entries_verbatim() {
         let raw = vec![
             json!({ "id": "a", "columns": 2, "screens": ["chat", null], "pinned": true }),
@@ -1644,49 +1622,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(store.dir().await);
     }
 
-    fn changed_binding(id: &str, config: Value) -> TriggerConfig {
-        TriggerConfig {
-            id: id.to_string(),
-            function_id: format!("iii::console::workspace_changed::{id}"),
-            config,
-            metadata: None,
-            namespace: Some("my-project".to_string()),
-        }
+    #[test]
+    fn the_changed_event_is_an_empty_object() {
+        assert_eq!(serde_json::to_value(ChangedEvent {}).unwrap(), json!({}));
+        assert!(serde_json::from_value::<ChangedEvent>(json!({})).is_ok());
     }
 
-    #[tokio::test]
-    async fn a_new_binding_is_rung_once_and_a_bad_config_is_refused() {
-        let (joined, mut joined_rx) = mpsc::unbounded_channel();
-        let handler = ChangedHandler {
-            bindings: Bindings::default(),
-            joined,
-        };
-
-        handler
-            .register_trigger(changed_binding("tab", json!({})))
-            .await
-            .unwrap();
-        assert_eq!(
-            joined_rx.try_recv().unwrap(),
-            Binding {
-                function_id: "iii::console::workspace_changed::tab".to_string(),
-                namespace: Some("my-project".to_string()),
-            }
-        );
-        assert!(handler.bindings.read().unwrap().contains_key("tab"));
-
-        assert!(handler
-            .register_trigger(changed_binding("bad", json!({ "screen": "traces" })))
-            .await
-            .is_err());
-        // The engine's unregister carries only the id.
-        handler
-            .unregister_trigger(changed_binding("tab", Value::Null))
-            .await
-            .unwrap();
-        assert!(handler.bindings.read().unwrap().is_empty());
-        assert!(joined_rx.try_recv().is_err());
-    }
     #[tokio::test]
     async fn an_activating_open_always_stamps_so_every_browser_follows() {
         let store = scratch_store("stamp");
@@ -1694,7 +1635,7 @@ mod tests {
         store
             .save(&json!({
                 "tabs": [
-                    { "id": "a", "columns": 2, "screens": ["chat", "ext:onboarding"] },
+                    { "id": "a", "columns": 2, "screens": ["chat", "ext:learn-iii"] },
                     { "id": "b", "columns": 2, "screens": ["chat", "traces"] }
                 ],
                 "activeTabId": "b",
@@ -1718,7 +1659,7 @@ mod tests {
         // A named anchor wins over the active pointer: the tab showing it.
         let out = open(
             &store,
-            input(json!({ "screen": "workers", "relative_to": "ext:onboarding" })),
+            input(json!({ "screen": "workers", "relative_to": "ext:learn-iii" })),
         )
         .await
         .unwrap();
@@ -1727,7 +1668,7 @@ mod tests {
         assert_eq!(doc["activeTabId"], "a");
         assert_eq!(
             doc["tabs"][0]["screens"],
-            json!(["chat", "ext:onboarding", "workers"])
+            json!(["chat", "ext:learn-iii", "workers"])
         );
 
         // `activate: false` on a mounted screen writes nothing.

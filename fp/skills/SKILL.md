@@ -10,7 +10,7 @@ description: >-
 # fp
 
 The fp worker moves bulk data worker→worker. `fp::pipe` runs a short
-pipeline in one call: each step triggers a function and its result lands in
+pipeline in one call: each step calls a function and its result lands in
 the next step's payload at `into` (default `/value`); the caller receives
 per-step sizes and a preview — never the value itself. The ten `fp::*`
 transforms mirror their lodash namesakes, take input at `value`, and run
@@ -39,13 +39,22 @@ for small values).
 - Pipe steps run with the fp worker's authority, not the calling agent's
   per-step dispatch policy, so `fp::pipe` is not agent-callable without
   approval by default; the pure transforms are (see iii-permissions.yaml).
-- Refused as steps: `shell::*`/`coder::*`, trigger control
-  (`engine::register_trigger`/`engine::unregister_trigger`), nested pipes,
+- Refused as steps: `shell::*`/`coder::*`, observer control
+  (`engine::observers::dispose`; observe through `harness::observe`), nested pipes, `fp::batch` as a step (a batch is not a pipe step),
   and the agent-policy hard-denied classes (session writes/`approval::*`,
-  credentials via `configuration::*`/`oauth::*`, model spend via
-  `router::*`/`provider::*`, turn control via `harness::*`/`run::*`, bus
-  internals) — call those directly. Session reads (`session::get-attachment`,
-  `session::messages-tail`, …) and `state::*` stay allowed on purpose.
+  credentials via `configuration::*`/`oauth::*`/`secrets::*` (but
+  `secrets::list`/`get`/`status`/`detect`), model spend via
+  `router::*`/`provider::*` (but `router::models::list`/`get`/`budget`/`supports`
+  and `router::provider::list` are allowed), turn control via `harness::*`/`run::*`, bus
+  internals, event hooks (`*::on-*`, `*::on_*`), terminals and console UI, and every
+  other call the agent policy denies) — call those directly. So is `workflow::start`, which needs the
+  caller stamp a direct call gets; `workflow::status`/`stop` are allowed. Session reads (`session::get-attachment`,
+  `session::read-attachment`, `session::messages-tail`, …), `state::*` and the kanban planning writes
+  (not deletes) stay allowed on purpose. In a `fp::batch` give each `session::read-attachment` `max_chars: 4000`
+  (its default window is larger than the 16 KB an entry keeps) and read the rest of a long file with direct
+  calls from its `next_offset`.
+- While the approval gate runs, a step naming another namespace is refused;
+  call it directly with `namespace`.
 - The first pipe step receives no threaded value — start with a producer
   (a fetch, `state::get`) or seed a leading transform via `payload.value`.
 - 1–12 steps, 120 s per bus step; the whole pipe must fit the caller's
@@ -55,13 +64,15 @@ for small values).
 
 ## Functions
 
-- `fp::pipe` — `{ through: [{function, payload?, into?}], preview_chars? }`
+- `fp::pipe` — `{ through: [{function, payload?, into?, namespace?}], preview_chars? }`
   → `{ steps: [{function, chars}], value_preview }`.
 - `fp::get` / `fp::pick` / `fp::omit` — pointer extract / key
   subset / key drop.
 - `fp::take` / `fp::drop` — first-n / skip-n on strings and arrays.
-- `fp::map` / `fp::filter` / `fp::uniq` — pluck / partial-object
-  match / dedupe on arrays.
+- `fp::map` / `fp::filter` / `fp::uniq` / `fp::uniqBy` — pluck /
+  partial-object match / dedupe / dedupe by a pointer key on arrays.
+- `fp::differenceBy` — `value: [array, ...arrays to exclude]`: the elements
+  of the first array whose pointer key is in none of the others.
 - `fp::split` / `fp::join` — string ↔ array.
 - `fp::size` / `fp::nth` — count a collection / element at index
   (negative counts from the end).

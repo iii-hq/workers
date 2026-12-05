@@ -3,17 +3,18 @@
  * function on the bus — each row led by the `ƒ` tile, grouped by the worker
  * that registered it — and a workspace that is always present: an overview
  * of the bus when nothing is selected, the function document (toolbar,
- * masthead, contract/run/bindings/calls tabs) when one is.
+ * masthead, contract/run/observers/calls tabs) when one is.
  *
  * The document opens on the contract: input schema, output schema,
  * metadata, and how to call it. The masthead carries every identity fact
- * once (worker, runtime, bindings, last call), so no side rail repeats them.
+ * once (worker, runtime, observers, last call), so no side rail repeats
+ * them.
  *
- * Live, never polled. `engine::functions-available` fires when the function
- * set changes and `engine::workers-available` when a worker connects or
- * dies, so either is visible here without a manual refresh (within ~100ms
- * on newer engines; older ones poll on a 5s tick), and rows that arrived on
- * the last tick flash once so the change is legible rather than silent.
+ * Live, never polled. The engine calls `engine::on-functions-changed` when
+ * the function set changes and `engine::on-workers-changed` when a worker
+ * connects or dies, so either is visible here without a manual refresh
+ * (within ~100ms), and rows that arrived on the last tick flash once so the
+ * change is legible rather than silent.
  *
  * `engine::functions::list` is the catalogue (one cheap row per function);
  * `engine::functions::info` is fetched per selection, because that is where
@@ -26,43 +27,31 @@
  */
 
 import {
-  Badge,
-  Breadcrumb,
   Button,
   EmptyState,
-  Eyebrow,
   type Host,
   IconButton,
   JsonHighlight,
   type PageCommandsApi,
   PageHeader,
   SearchField,
+  ShadcnTabs,
+  ShadcnTabsContent,
+  ShadcnTabsList,
+  ShadcnTabsTrigger,
   StatusDot,
-  Switch,
-  Table,
-  TableBody,
-  TableCell,
-  TableFrame,
-  TableHead,
-  TableHeader,
-  TableRow,
-  TableViewport,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-  Toolbar,
-  uiClasses,
 } from '@iii-dev/console-ui'
+import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import {
-  Activity,
-  ArrowLeft,
   Braces,
+  Check,
+  CircleAlert,
+  Copy,
+  LayoutDashboard,
   MessageSquare,
   Play,
   RefreshCw,
   SquareFunction,
-  Zap,
 } from 'lucide-react'
 import {
   Fragment,
@@ -70,49 +59,63 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
-  useMemo,
   useId,
+  useMemo,
   useRef,
   useState,
 } from 'react'
 import { ActivityFeed, agoLabel, formatDuration } from './ActivityFeed'
+import { asCliCommand, cliArgs, cliNamespace } from './cli-command'
 import { nextCronRun, untilLabel } from './cron'
 import {
   type FunctionDetail,
   type FunctionSummary,
   functionInfo,
+  functionKey,
+  isEventSource,
   listFunctions,
+  listObservers,
   listWorkers,
-  type RegisteredTrigger,
+  type ObserverInfo,
   type SpanEvent,
+  soleCopy,
   useLiveSignals,
   useResource,
 } from './engine'
-import { asCliCommand, InvokePanel } from './InvokePanel'
+import { InvokePanel } from './InvokePanel'
 import { LastCallMeta, useLiveActivity } from './live'
+import { familyName } from './names'
+import { CRON_FN, cronExpression, familyOf, summarize } from './observer-kinds'
 import { SchemaTable } from './SchemaTable'
 import { pretty, templateFromSchema } from './schema'
-import { cronExpression, familyOf, summarize } from './trigger-kinds'
 import {
   CatalogListSkeleton,
   CatalogRow,
   CatalogShell,
-  CopyButton,
+  CodeBlock,
   CopyIconButton,
+  DocHead,
+  DocTile,
   ErrorNote,
-  FamilyGlyph,
-  FnGlyph,
+  FamilyIcon,
+  FoldAllButton,
   GroupHeader,
+  IdText,
   LiveDot,
+  type MenuAction,
   Note,
   SideCount,
+  type Stat,
+  StatStrip,
+  SwitchRow,
+  TerminalSnippet,
   useGroupToggle,
 } from './widgets'
 
 /** Worker groups always start expanded; there is no noisy bucket. */
 const alwaysOpen = () => true
 
-type DocTab = 'contract' | 'run' | 'bindings' | 'calls'
+type DocTab = 'contract' | 'run' | 'observers' | 'calls'
 
 export function FunctionsPage({
   host,
@@ -127,10 +130,10 @@ export function FunctionsPage({
 }) {
   const [showInternal, setShowInternal] = useState(false)
   const [search, setSearch] = useState('')
+  // A `functionKey`: the same id in two namespaces is two functions.
   const [selected, setSelected] = useState<string | null>(null)
   const groupState = useGroupToggle(alwaysOpen)
   const searchInputRef = useRef<HTMLInputElement>(null)
-  const internalSwitchId = useId()
   // Set by the mounted InvokePanel (Run tab only) so Mod+Enter can reach
   // its run() without lifting the whole invoke form up to this page.
   const invokeRunRef = useRef<(() => void) | null>(null)
@@ -145,14 +148,13 @@ export function FunctionsPage({
     return { functions, workers }
   }, [host, showInternal])
   const catalog = useResource(load)
-  useLiveSignals(
-    host,
-    ['engine::functions-available', 'engine::workers-available'],
-    catalog.reload,
-  )
+  useLiveSignals(host, ['engine::on-functions-changed', 'engine::on-workers-changed'], catalog.reload)
   const activity = useLiveActivity(host)
 
   const functions = catalog.data?.functions ?? null
+  const selectedFn = functions?.find((fn) => functionKey(fn) === selected) ?? null
+  // The namespace is noise on a bus that has only one.
+  const manyNamespaces = new Set((functions ?? []).map((fn) => fn.namespace)).size > 1
 
   // Ids that appeared on the last tick, so an arrival is visible instead of
   // silently changing the row count. The first load is not "new".
@@ -160,7 +162,7 @@ export function FunctionsPage({
   const seenRef = useRef<Set<string> | null>(null)
   useEffect(() => {
     if (!functions) return
-    const ids = new Set(functions.map((f) => f.function_id))
+    const ids = new Set(functions.map(functionKey))
     const previous = seenRef.current
     seenRef.current = ids
     if (!previous) return
@@ -172,9 +174,7 @@ export function FunctionsPage({
   }, [functions])
 
   const runtimeOf = useMemo(() => {
-    const byName = new Map(
-      (catalog.data?.workers ?? []).map((w) => [w.name, w.runtime]),
-    )
+    const byName = new Map((catalog.data?.workers ?? []).map((w) => [w.name, w.runtime]))
     return (worker: string) => byName.get(worker) ?? undefined
   }, [catalog.data])
 
@@ -184,22 +184,17 @@ export function FunctionsPage({
     for (const fn of functions ?? []) {
       counts.set(fn.worker_name, (counts.get(fn.worker_name) ?? 0) + 1)
     }
-    return [...counts.entries()]
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => a.name.localeCompare(b.name))
+    return [...counts.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => a.name.localeCompare(b.name))
   }, [functions])
 
   const groups = useMemo(() => {
     const needle = search.trim().toLowerCase()
     // Ids and workers only. Description text matches surprised more than
-    // they helped: searching `config` surfaced harness::triggers::list
+    // they helped: searching `config` surfaced harness::observers::list
     // because its description mentions config, which reads as broken.
     const matched = (functions ?? []).filter((fn) => {
       if (!needle) return true
-      return (
-        fn.function_id.toLowerCase().includes(needle) ||
-        fn.worker_name.toLowerCase().includes(needle)
-      )
+      return fn.function_id.toLowerCase().includes(needle) || fn.worker_name.toLowerCase().includes(needle)
     })
     const byWorker = new Map<string, FunctionSummary[]>()
     for (const fn of matched) {
@@ -217,16 +212,14 @@ export function FunctionsPage({
 
   const total = functions?.length ?? 0
   const shown = groups.reduce((n, g) => n + g.items.length, 0)
+  const anyOpen = groups.some((g) => groupState.isOpen(g.label))
+  const foldAll = () => groupState.setAll(!anyOpen)
 
   // A live catalogue can remove the selected row while its document is open.
   // Returning to the list is less surprising than leaving a stale document
   // on screen for a function that no longer exists.
   useEffect(() => {
-    if (
-      selected &&
-      catalog.data &&
-      !catalog.data.functions.some((fn) => fn.function_id === selected)
-    ) {
+    if (selected && catalog.data && !catalog.data.functions.some((fn) => functionKey(fn) === selected)) {
       setSelected(null)
     }
   }, [catalog.data, selected])
@@ -260,15 +253,30 @@ export function FunctionsPage({
         {
           id: 'run-function',
           title: 'Run function',
-          detail: 'Trigger the selected function with its current payload',
-          keywords: ['invoke', 'trigger', 'call'],
+          detail: 'Call the selected function with its current payload',
+          keywords: ['invoke', 'call', 'run'],
           shortcut: 'Mod+Enter',
           firesWhileTyping: true,
           enabled: () => invokeRunRef.current !== null,
           run: () => invokeRunRef.current?.(),
         },
+        {
+          id: 'overview',
+          title: 'Open overview',
+          detail: 'Recent calls across every worker',
+          keywords: ['recent', 'calls', 'home', 'deselect'],
+          run: () => setSelected(null),
+        },
+        {
+          id: 'fold-all',
+          title: anyOpen ? 'Collapse all workers' : 'Expand all workers',
+          detail: anyOpen ? 'Fold every worker in the list' : 'Unfold every worker in the list',
+          keywords: ['collapse', 'expand', 'fold', 'groups'],
+          run: foldAll,
+        },
       ]),
-    [commands, catalog.reload],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [commands, catalog.reload, anyOpen],
   )
 
   const workerTotal = groups.length
@@ -282,16 +290,13 @@ export function FunctionsPage({
   return (
     <CatalogShell
       side={side}
+      label="Functions"
       hasSelection={selected !== null}
       header={
         <PageHeader
           icon={<SquareFunction />}
           title="Functions"
-          description={
-            <span className="console-catalog-header-desc">
-              Every function on the bus, by worker
-            </span>
-          }
+          description={<span className="console-catalog-header-desc">Every function on the bus, by worker</span>}
           onClose={onRequestClose}
           className="console-catalog-page-header"
           actions={
@@ -299,7 +304,7 @@ export function FunctionsPage({
               <LiveDot />
               <IconButton
                 type="button"
-                label={catalog.loading ? 'Refreshing…' : 'Refresh catalog'}
+                label={catalog.loading ? 'Refreshing…' : 'Refresh'}
                 onClick={catalog.reload}
                 disabled={catalog.loading}
               >
@@ -309,25 +314,21 @@ export function FunctionsPage({
           }
         />
       }
-      sideTop={
+      search={
+        <SearchField
+          ref={searchInputRef}
+          name="catalog-search"
+          className="console-catalog-search"
+          value={search}
+          onChange={setSearch}
+          placeholder="Search functions or workers"
+          aria-label="Search functions or workers"
+        />
+      }
+      filters={
         <>
-          <SearchField
-            ref={searchInputRef}
-            name="catalog-search"
-            className="console-catalog-search"
-            value={search}
-            onChange={setSearch}
-            placeholder="Search functions or workers"
-            aria-label="Search functions or workers"
-          />
-          <div className="console-catalog-switch-row">
-            <label htmlFor={internalSwitchId}>Include internal</label>
-            <Switch
-              id={internalSwitchId}
-              checked={showInternal}
-              onChange={(event) => setShowInternal(event.target.checked)}
-            />
-          </div>
+          <FoldAllButton anyOpen={anyOpen} onClick={foldAll} />
+          <SwitchRow label="Include internal" checked={showInternal} onChange={setShowInternal} />
         </>
       }
       sideFooter={<SideCount>{countLine}</SideCount>}
@@ -340,70 +341,75 @@ export function FunctionsPage({
             onRetry={catalog.reload}
           />
         ) : catalog.data === null ? (
-          <CatalogListSkeleton label="loading functions" />
-        ) : shown === 0 ? (
+          <CatalogListSkeleton label="Loading functions" />
+        ) : (
+          <>
+            {/* The overview is a place, so it has a row: the way back from
+                any document without hunting for what to deselect. */}
+            <section className="console-catalog-section console-catalog-pinned" aria-label="Overview">
+              <CatalogRow
+                icon={<LayoutDashboard aria-hidden />}
+                primary={<span className="row-label">Overview</span>}
+                tooltip="Recent calls across every worker"
+                selected={selected === null}
+                onClick={() => setSelected(null)}
+              />
+            </section>
+            {shown === 0 ? (
           <EmptyState
-            title={
-              search.trim() ? 'Nothing matches' : 'No functions registered'
-            }
+            title={search.trim() ? 'Nothing matches' : 'No functions registered'}
             description={
               search.trim()
                 ? 'No function id or worker name contains that text.'
                 : 'Workers register their functions on connect. Start one and it appears here live.'
             }
-            action={
-              search.trim()
-                ? { label: 'Clear search', onClick: () => setSearch('') }
-                : undefined
-            }
+            action={search.trim() ? { label: 'Clear search', onClick: () => setSearch('') } : undefined}
           />
         ) : (
           groups.map((group) => (
-            <div key={group.label} className="console-catalog-section">
+            <section key={group.label} className="console-catalog-section" aria-label={group.label}>
               <GroupHeader
                 label={group.label}
                 meta={runtimeOf(group.label)}
                 count={group.items.length}
-                countLabel="function"
                 open={groupState.isOpen(group.label)}
                 onToggle={() => groupState.toggle(group.label)}
               />
               {!groupState.isOpen(group.label)
                 ? null
-                : group.items.map((fn) => (
-                    <CatalogRow
-                      key={fn.function_id}
-                      icon={<FnGlyph />}
-                      primary={fn.function_id}
-                      secondary={fn.description ?? undefined}
-                      meta={
-                        <LastCallMeta
-                          span={activity.lastCall.get(fn.function_id)}
-                        />
-                      }
-                      selected={selected === fn.function_id}
-                      flash={
-                        arrived.has(fn.function_id) ||
-                        activity.pulsing.has(fn.function_id)
-                      }
-                      onClick={() =>
-                        setSelected((prev) =>
-                          prev === fn.function_id ? null : fn.function_id,
-                        )
-                      }
-                    />
-                  ))}
-            </div>
+                : group.items.map((fn) => {
+                    const key = functionKey(fn)
+                    const label = manyNamespaces ? key : fn.function_id
+                    return (
+                      <CatalogRow
+                        key={key}
+                        primary={<IdText id={label} />}
+                        tooltip={fn.description ? `${label}\n${fn.description}` : label}
+                        // shortcut: spans name the function id only, so two copies of an id share one activity dot; key them by namespace when spans carry it.
+                        meta={<LastCallMeta span={activity.lastCall.get(fn.function_id)} />}
+                        dot={activity.pulsing.has(fn.function_id) ? 'live' : 'idle'}
+                        arrived={arrived.has(key)}
+                        selected={selected === key}
+                        onClick={() => setSelected((prev) => (prev === key ? null : key))}
+                      />
+                    )
+                  })}
+            </section>
           ))
+        )}
+          </>
         )
       }
       main={
-        selected ? (
+        selectedFn ? (
           <FunctionDocument
+            key={functionKey(selectedFn)}
             host={host}
-            functionId={selected}
+            functionId={selectedFn.function_id}
+            namespace={selectedFn.namespace}
+            showNamespace={manyNamespaces || selectedFn.namespace !== 'default'}
             runtimeOf={runtimeOf}
-            lastCall={activity.lastCall.get(selected)}
+            lastCall={activity.lastCall.get(selectedFn.function_id)}
             onBack={() => setSelected(null)}
             onWorker={(worker) => {
               setSelected(null)
@@ -417,7 +423,13 @@ export function FunctionsPage({
             workers={workerCounts}
             runtimeOf={runtimeOf}
             listed={functions}
-            onSelect={setSelected}
+            // Spans name the id only (the shortcut above): an id in several
+            // namespaces narrows the list to its copies for the operator to pick.
+            onSelect={(id) => {
+              const fn = soleCopy(functions ?? [], id)
+              if (fn) setSelected(functionKey(fn))
+              else setSearch(id)
+            }}
             onWorker={setSearch}
           />
         )
@@ -446,100 +458,174 @@ function FunctionsOverview({
   onSelect: (functionId: string) => void
   onWorker: (worker: string) => void
 }) {
-  const known = useMemo(
-    () => new Set((listed ?? []).map((fn) => fn.function_id)),
-    [listed],
-  )
+  const known = useMemo(() => new Set((listed ?? []).map((fn) => fn.function_id)), [listed])
   const now = Date.now()
   return (
     <div className="console-catalog-doc console-fn-overview">
-      <header className="console-fn-overview-head">
-        <h2>Overview</h2>
-        <p>
-          Pick a function to read its contract, run it, or follow its calls.
-          What the bus is doing right now is below.
-        </p>
-      </header>
-      <div className="console-fn-overview-grid">
-        <section className="console-fn-section" aria-label="Recent calls">
-          <div className="console-fn-section-head">
-            <h3>Recent calls</h3>
-            <span className="meta">Live, across every worker</span>
-          </div>
-          {feed.length === 0 ? (
-            <Note>
-              No calls since this page opened. They appear here as the engine
-              records them.
-            </Note>
-          ) : (
-            <ul className="console-fn-feed">
-              {feed.map((span) => (
-                <li key={`${span.functionId}@${span.atMs}`}>
+      <div className="console-catalog-column">
+        <header className="console-fn-overview-head">
+          <h2>Overview</h2>
+          <p>
+            Pick a function to read its contract, run it, or follow its calls. What the bus is doing right now is below.
+          </p>
+        </header>
+        <StatStrip
+          items={[
+            { label: 'Functions', value: String(listed?.length ?? 0), mono: true },
+            { label: 'Workers', value: String(workers.length), mono: true },
+            { label: 'Last call', value: feed[0] ? agoLabel(feed[0].atMs, now) : 'None yet' },
+            { label: 'Recent failures', value: String(feed.filter((span) => !span.ok).length), mono: true },
+          ]}
+        />
+        <div className="console-fn-overview-grid">
+          <RecentCalls feed={feed} known={known} onSelect={onSelect} />
+          <section className="console-fn-section" aria-label="Workers">
+            <div className="console-fn-section-head">
+              <h3>Workers</h3>
+              <span className="meta">{workers.length} with functions</span>
+            </div>
+            <ul className="console-fn-list">
+              {workers.map((worker) => (
+                <li key={worker.name}>
                   <button
                     type="button"
-                    className="console-fn-feed-row"
-                    disabled={!known.has(span.functionId)}
-                    onClick={() => onSelect(span.functionId)}
+                    className="console-fn-worker-row"
+                    title={`Show only ${worker.name}'s functions`}
+                    onClick={() => onWorker(worker.name)}
                   >
-                    <StatusDot tone={span.ok ? 'ok' : 'alert'} />
-                    <span className="fn">{span.functionId}</span>
-                    <span className="worker">{span.worker}</span>
-                    <span className="duration">
-                      {span.durationMs > 0
-                        ? formatDuration(span.durationMs)
-                        : 'running'}
-                    </span>
-                    <span className="ago">{agoLabel(span.atMs, now)}</span>
+                    <span className="name">{worker.name}</span>
+                    <span className="runtime">{runtimeOf(worker.name) ?? '—'}</span>
+                    <span className="count">{worker.count}</span>
                   </button>
                 </li>
               ))}
             </ul>
-          )}
-        </section>
-        <section className="console-fn-section" aria-label="Workers">
-          <div className="console-fn-section-head">
-            <h3>Workers</h3>
-            <span className="meta">{workers.length} with listed functions</span>
-          </div>
-          <TableViewport>
-            <TableFrame>
-              <Table density="compact" aria-label="Workers">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Worker</TableHead>
-                    <TableHead>Runtime</TableHead>
-                    <TableHead className="num">Functions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {workers.map((worker) => (
-                    <TableRow
-                      key={worker.name}
-                      interactive
-                      tabIndex={0}
-                      title={`Show only ${worker.name}'s functions`}
-                      onClick={() => onWorker(worker.name)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter' || event.key === ' ') {
-                          event.preventDefault()
-                          onWorker(worker.name)
-                        }
-                      }}
-                    >
-                      <TableCell>{worker.name}</TableCell>
-                      <TableCell className="mono faint">
-                        {runtimeOf(worker.name) ?? '—'}
-                      </TableCell>
-                      <TableCell className="mono num">{worker.count}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </TableFrame>
-          </TableViewport>
-        </section>
+          </section>
+        </div>
       </div>
     </div>
+  )
+}
+
+/** How long after the last scroll the feed resumes, pointer permitting. */
+const SCROLL_HOLD_MS = 1500
+
+/**
+ * The live call feed: newest first, every worker. Two things keep it
+ * readable on a busy bus. A filter narrows it to the function ids or
+ * workers that contain some text, and the list HOLDS STILL while it is
+ * being read: under the pointer, while it is scrolled, or while a row has
+ * focus. Spans keep arriving underneath; the held copy is swapped for the
+ * live one as soon as the operator leaves.
+ */
+function RecentCalls({
+  feed,
+  known,
+  onSelect,
+}: {
+  feed: readonly SpanEvent[]
+  known: ReadonlySet<string>
+  onSelect: (functionId: string) => void
+}) {
+  const [filter, setFilter] = useState('')
+  const [held, setHeld] = useState<readonly SpanEvent[] | null>(null)
+  const hovering = useRef(false)
+  const scrollTimer = useRef<number | null>(null)
+  const filterId = useId()
+
+  const hold = () => setHeld((prev) => prev ?? feed)
+  const release = () => setHeld(null)
+  const onScroll = () => {
+    hold()
+    if (scrollTimer.current !== null) window.clearTimeout(scrollTimer.current)
+    scrollTimer.current = window.setTimeout(() => {
+      scrollTimer.current = null
+      if (!hovering.current) release()
+    }, SCROLL_HOLD_MS)
+  }
+  useEffect(
+    () => () => {
+      if (scrollTimer.current !== null) window.clearTimeout(scrollTimer.current)
+    },
+    [],
+  )
+
+  const paused = held !== null
+  const needle = filter.trim().toLowerCase()
+  const shown = (held ?? feed).filter(
+    (span) => !needle || span.functionId.toLowerCase().includes(needle) || span.worker.toLowerCase().includes(needle),
+  )
+  const now = Date.now()
+
+  return (
+    <section className="console-fn-section" aria-label="Recent calls">
+      <div className="console-fn-section-head console-fn-feed-head">
+        <h3>Recent calls</h3>
+        <span className="meta" aria-live="polite">
+          {paused ? 'Paused while you read' : 'Live, across every worker'}
+        </span>
+        <input
+          id={filterId}
+          type="search"
+          className="console-fn-feed-filter"
+          value={filter}
+          onChange={(event) => setFilter(event.target.value)}
+          placeholder="Filter by function or worker"
+          aria-label="Filter recent calls by function or worker"
+          autoComplete="off"
+          spellCheck={false}
+        />
+      </div>
+      {feed.length === 0 ? (
+        <div className="console-fn-quiet">No calls since this page opened. They show here as the engine records them.</div>
+      ) : shown.length === 0 ? (
+        <div className="console-fn-quiet">
+          None of the last {feed.length} calls match that.{' '}
+          <button type="button" className="console-catalog-linkish" onClick={() => setFilter('')}>
+            Clear the filter
+          </button>
+        </div>
+      ) : (
+        <ul
+          className="console-fn-list console-fn-feed-list"
+          data-paused={paused || undefined}
+          onPointerEnter={() => {
+            hovering.current = true
+            hold()
+          }}
+          onPointerLeave={() => {
+            hovering.current = false
+            if (scrollTimer.current === null) release()
+          }}
+          onScroll={onScroll}
+          onFocus={hold}
+          onBlur={(event) => {
+            if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
+            if (!hovering.current && scrollTimer.current === null) release()
+          }}
+        >
+          {shown.map((span) => (
+            <li key={`${span.functionId}@${span.atMs}`}>
+              <button
+                type="button"
+                className="console-fn-feed-row"
+                disabled={!known.has(span.functionId)}
+                onClick={() => onSelect(span.functionId)}
+              >
+                <span className="status">
+                  {span.ok ? <StatusDot tone="ok" /> : <CircleAlert aria-hidden />}
+                  <span className="console-catalog-sr">{span.ok ? 'Succeeded' : 'Failed'}</span>
+                </span>
+                <span className="fn">{span.functionId}</span>
+                <span className="worker">{span.worker}</span>
+                <span className="duration">{span.durationMs > 0 ? formatDuration(span.durationMs) : 'running'}</span>
+                <span className="ago">{agoLabel(span.atMs, now)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   )
 }
 
@@ -562,6 +648,8 @@ function breakable(id: string): ReactNode {
 function FunctionDocument({
   host,
   functionId,
+  namespace,
+  showNamespace,
   runtimeOf,
   lastCall,
   onBack,
@@ -570,6 +658,9 @@ function FunctionDocument({
 }: {
   host: Host
   functionId: string
+  namespace: string
+  /** Off on a bus with only `default`, where the namespace is noise. */
+  showNamespace: boolean
   /** Worker name → runtime, from the page-level workers list. */
   runtimeOf: (worker: string) => string | undefined
   lastCall?: SpanEvent
@@ -578,14 +669,24 @@ function FunctionDocument({
   onWorker: (worker: string) => void
   invokeRunRef: MutableRefObject<(() => void) | null>
 }) {
-  const load = useCallback(
-    () => functionInfo(host, functionId),
-    [host, functionId],
-  )
+  const load = useCallback(() => functionInfo(host, functionId, namespace), [host, functionId, namespace])
   const detail = useResource(load)
+  // Observers of this function, and observers whose target it is: one read,
+  // split here, live on observer state changes.
+  const loadObservers = useCallback(() => listObservers(host), [host])
+  const observers = useResource(loadObservers)
+  useLiveSignals(host, ['engine::on-observers-changed'], observers.reload)
+  const related = useMemo(() => {
+    const all = observers.data ?? []
+    return {
+      of: all.filter((o) => o.function_id === functionId && o.namespace === namespace),
+      into: all.filter((o) => o.target.function_id === functionId && o.target.namespace === namespace),
+    }
+  }, [observers.data, functionId, namespace])
   // Selecting a function opens on its contract, not on the editor: the first
   // question an operator has is what the function takes and returns, and a
-  // JSON box answers neither. Run is one click away in the masthead.
+  // JSON box answers neither. Run is the next tab, and the contract's Call
+  // it column opens it with the template filled in.
   const [tab, setTab] = useState<DocTab>('contract')
   const [prefill, setPrefill] = useState<{ value: unknown; nonce: number }>()
 
@@ -604,222 +705,207 @@ function FunctionDocument({
   const data = detail.data
   const worker = data?.worker_name
   const language = worker ? runtimeOf(worker) : undefined
-  const bindings = data?.registered_triggers ?? []
+  const observerCount = related.of.length + related.into.length
   const compose = host.chat?.compose
+  const { state: copyState, copy: copyId } = useCopyFlash(functionId, 2000)
+  const copied = copyState === 'copied'
+
+  const menu: (MenuAction | 'separator')[] = [
+    {
+      label: copied ? 'Copied' : 'Copy function id',
+      icon: copied ? <Check aria-hidden /> : <Copy aria-hidden />,
+      onSelect: copyId,
+      keepOpen: true,
+    },
+  ]
+  if (compose) {
+    menu.push({
+      label: 'Reference in chat',
+      icon: <MessageSquare aria-hidden />,
+      onSelect: () => compose({ text: `\`${functionId}\` ` }),
+    })
+  }
 
   return (
     <div className="console-catalog-doc console-fn-doc">
-      <Toolbar
-        aria-label="Function"
-        className="console-fn-toolbar"
-        end={
-          <>
-            <CopyIconButton value={functionId} label="Copy function id" />
-            {compose ? (
-              <IconButton
-                type="button"
-                label="Reference in chat"
-                onClick={() => compose({ text: `\`${functionId}\` ` })}
-              >
-                <MessageSquare />
-              </IconButton>
-            ) : null}
-          </>
+      <DocHead
+        tile={<DocTile />}
+        eyebrow="Function"
+        title={breakable(functionId)}
+        description={data ? data.description || 'No description provided.' : undefined}
+        menu={menu}
+        menuLabel="More function actions"
+        onBack={onBack}
+        backLabel="Back to functions"
+        stats={
+          data
+            ? functionStats({
+                detail: data,
+                namespace: showNamespace ? namespace : undefined,
+                related,
+                language,
+                lastCall,
+                onWorker,
+              })
+            : undefined
         }
-      >
-        <IconButton
-          type="button"
-          className="console-catalog-back"
-          label="Back to functions"
-          onClick={onBack}
-        >
-          <ArrowLeft />
-        </IconButton>
-        <Breadcrumb
-          items={[
-            { label: 'functions', onClick: onBack, key: 'root' },
-            ...(worker
-              ? [{ label: worker, onClick: () => onWorker(worker), key: 'w' }]
-              : []),
-            { label: functionId, key: 'fn' },
-          ]}
-        />
-      </Toolbar>
-
-      <header className="console-fn-head">
-        <div className="title-row">
-          <div className="title-copy">
-            <h2 className="title">{breakable(functionId)}</h2>
-            {data ? (
-              <p className="description">
-                {data.description || 'No description provided.'}
-              </p>
-            ) : null}
-          </div>
-          {data && tab !== 'run' ? (
-            <Button
-              type="button"
-              variant="primary"
-              size="md"
-              className="run"
-              onClick={() => setTab('run')}
-            >
-              <Play aria-hidden />
-              Run
-            </Button>
-          ) : null}
-        </div>
-        {data ? (
-          <FunctionFacts
-            detail={data}
-            language={language}
-            lastCall={lastCall}
-          />
-        ) : null}
-      </header>
+      />
 
       {detail.error ? (
-        <ErrorNote
-          title="Couldn't load function details"
-          call="engine::functions::info"
-          message={detail.error}
-          onRetry={detail.reload}
-        />
+        <div className="console-catalog-column">
+          <ErrorNote
+            title="Couldn't load function details"
+            call="engine::functions::info"
+            message={detail.error}
+            onRetry={detail.reload}
+          />
+        </div>
       ) : data === null ? (
-        <Note>Loading detail…</Note>
+        <div className="console-catalog-column">
+          <Note>Loading details…</Note>
+        </div>
       ) : (
-        <Tabs
-          value={tab}
-          onValueChange={(value) => setTab(value as DocTab)}
-          className="console-catalog-tabs console-fn-tabs"
-        >
-          <TabsList>
-            <TabsTrigger value="contract" icon={<Braces />}>
-              Contract
-            </TabsTrigger>
-            <TabsTrigger value="run" icon={<Play />}>
+        <ShadcnTabs value={tab} onValueChange={(value) => setTab(value as DocTab)} className="console-catalog-tabs">
+          <ShadcnTabsList variant="line" activateOnFocus className="console-catalog-tablist">
+            <ShadcnTabsTrigger value="contract">Contract</ShadcnTabsTrigger>
+            <ShadcnTabsTrigger value="run">
+              <Play aria-hidden />
               Run
-            </TabsTrigger>
-            <TabsTrigger value="bindings" icon={<Zap />}>
-              Bindings
-              {bindings.length > 0 ? <Badge>{bindings.length}</Badge> : null}
-            </TabsTrigger>
-            <TabsTrigger value="calls" icon={<Activity />}>
-              Calls
-            </TabsTrigger>
-          </TabsList>
-          <TabsContent value="contract">
-            <FunctionContract detail={data} onEdit={() => setTab('run')} />
-          </TabsContent>
-          <TabsContent value="run">
-            <InvokePanel
-              host={host}
-              functionId={functionId}
-              requestSchema={data.request_schema}
-              prefill={prefill}
-              label="Run"
-              runningLabel="Running…"
-              runRef={invokeRunRef}
-              layout="split"
-            />
-          </TabsContent>
-          <TabsContent value="bindings">
-            <FunctionTriggers detail={data} />
-          </TabsContent>
-          <TabsContent value="calls">
-            <ActivityFeed
-              host={host}
-              functionId={functionId}
-              onReplay={replay}
-            />
-          </TabsContent>
-        </Tabs>
+            </ShadcnTabsTrigger>
+            <ShadcnTabsTrigger value="observers">
+              Observers
+              {observerCount > 0 ? <span className="tab-count">{observerCount}</span> : null}
+            </ShadcnTabsTrigger>
+            <ShadcnTabsTrigger value="calls">Calls</ShadcnTabsTrigger>
+          </ShadcnTabsList>
+          <ShadcnTabsContent value="contract" className="console-catalog-panel">
+            <FunctionContract detail={data} namespace={namespace} onEdit={() => setTab('run')} />
+          </ShadcnTabsContent>
+          <ShadcnTabsContent value="run" className="console-catalog-panel">
+            {data.private ? (
+              <Note>
+                This function is private: only the worker that hosts it calls it, with each event. Observe it to receive
+                its calls, or run one of its observers' targets from the Observers tab.
+              </Note>
+            ) : (
+              <InvokePanel
+                host={host}
+                functionId={functionId}
+                namespace={namespace}
+                requestSchema={data.request_schema}
+                prefill={prefill}
+                label="Run"
+                runningLabel="Running…"
+                runRef={invokeRunRef}
+              />
+            )}
+          </ShadcnTabsContent>
+          <ShadcnTabsContent value="observers" className="console-catalog-panel">
+            {observers.error ? (
+              <ErrorNote
+                title="Couldn't load observers"
+                call="engine::observers::list"
+                message={observers.error}
+                onRetry={observers.reload}
+              />
+            ) : (
+              <FunctionObservers detail={data} related={related} />
+            )}
+          </ShadcnTabsContent>
+          <ShadcnTabsContent value="calls" className="console-catalog-panel">
+            <ActivityFeed host={host} functionId={functionId} onReplay={replay} />
+          </ShadcnTabsContent>
+        </ShadcnTabs>
       )}
     </div>
   )
 }
 
+interface RelatedObservers {
+  /** Observers of this function. */
+  of: ObserverInfo[]
+  /** Observers whose target is this function: what makes it run. */
+  into: ObserverInfo[]
+}
+
 /**
  * Every identity fact once, in one line: who serves the function, in what
- * runtime, what fires it, and when it last ran.
+ * runtime, what it is observed by, what makes it run, and when it last ran.
  */
-function FunctionFacts({
+function functionStats({
   detail,
+  namespace,
+  related,
   language,
   lastCall,
+  onWorker,
 }: {
   detail: FunctionDetail
+  /** Shown first when set: Run calls this copy and no other. */
+  namespace?: string
+  related: RelatedObservers
   language?: string
   lastCall?: SpanEvent
-}) {
+  onWorker: (worker: string) => void
+}): Stat[] {
   const now = new Date()
-  const bindings = detail.registered_triggers
-  const byType = new Map<string, number>()
-  for (const ref of bindings) {
-    byType.set(ref.trigger_type, (byType.get(ref.trigger_type) ?? 0) + 1)
+  const bySource = new Map<string, number>()
+  for (const observer of related.into) {
+    bySource.set(observer.function_id, (bySource.get(observer.function_id) ?? 0) + 1)
   }
-  const nextRun = bindings
-    .map((ref) =>
-      cronExpression({
-        id: ref.id,
-        trigger_type: ref.trigger_type,
-        function_id: detail.function_id,
-        worker_name: detail.worker_name,
-        config: ref.config,
-      }),
-    )
+  const nextRun = related.into
+    .filter((observer) => observer.function_id === CRON_FN)
+    .map(cronExpression)
     .map((expression) => (expression ? nextCronRun(expression, now) : null))
     .filter((d): d is Date => d !== null)
     .sort((a, b) => a.getTime() - b.getTime())[0]
 
-  return (
-    <dl className="console-fn-facts">
-      <div>
-        <dt>Worker</dt>
-        <dd className="mono">{detail.worker_name}</dd>
-      </div>
-      {language ? (
-        <div>
-          <dt>Runtime</dt>
-          <dd className="mono">{language}</dd>
-        </div>
-      ) : null}
-      <div>
-        <dt>Bindings</dt>
-        <dd>
-          {bindings.length === 0
-            ? 'None, runs only when called'
-            : [...byType.entries()]
-                .map(([type, n]) => `${n} ${type}`)
-                .join(', ')}
-        </dd>
-      </div>
-      {nextRun ? (
-        <div>
-          <dt>Next run</dt>
-          <dd className="mono">{untilLabel(nextRun, now)}</dd>
-        </div>
-      ) : null}
-      <div>
-        <dt>Last call</dt>
-        <dd>
-          {lastCall ? (
-            <span className="last-call">
-              <StatusDot tone={lastCall.ok ? 'ok' : 'alert'} />
-              <span className="mono">
-                {agoLabel(lastCall.atMs, Date.now())} ·{' '}
-                {lastCall.durationMs > 0
-                  ? formatDuration(lastCall.durationMs)
-                  : 'running'}
-              </span>
-            </span>
-          ) : (
-            'None since this page opened'
-          )}
-        </dd>
-      </div>
-    </dl>
+  const items: Stat[] = namespace ? [{ label: 'Namespace', value: namespace, mono: true }] : []
+  items.push(
+    {
+      label: 'Worker',
+      mono: true,
+      value: (
+        <button
+          type="button"
+          className="console-catalog-linkish"
+          title={`Show only ${detail.worker_name}'s functions`}
+          onClick={() => onWorker(detail.worker_name)}
+        >
+          {detail.worker_name}
+        </button>
+      ),
+    },
   )
+  if (language) items.push({ label: 'Runtime', value: language, mono: true })
+  items.push({
+    label: 'Runs on',
+    value:
+      bySource.size === 0 ? 'Calls only' : [...bySource.entries()].map(([source, n]) => `${n} ${source}`).join(', '),
+  })
+  if (isEventSource(detail) || related.of.length > 0) {
+    items.push({
+      label: 'Observers',
+      value: `${related.of.length}${detail.private ? ' · private source' : ''}`,
+    })
+  }
+  if (nextRun) {
+    items.push({ label: 'Next run', value: untilLabel(nextRun, now), mono: true })
+  }
+  items.push({
+    label: 'Last call',
+    value: lastCall ? (
+      <span className="last-call">
+        <StatusDot tone={lastCall.ok ? 'ok' : 'alert'} />
+        {lastCall.ok ? '' : 'Failed · '}
+        {agoLabel(lastCall.atMs, Date.now())} ·{' '}
+        {lastCall.durationMs > 0 ? formatDuration(lastCall.durationMs) : 'running'}
+      </span>
+    ) : (
+      'None yet'
+    ),
+  })
+  return items
 }
 
 /**
@@ -830,29 +916,26 @@ function FunctionFacts({
  */
 function FunctionContract({
   detail,
+  namespace,
   onEdit,
 }: {
   detail: FunctionDetail
+  namespace: string
   onEdit: () => void
 }) {
   const hasMetadata =
     detail.metadata !== undefined &&
     detail.metadata !== null &&
-    (typeof detail.metadata !== 'object' ||
-      Array.isArray(detail.metadata) ||
-      Object.keys(detail.metadata).length > 0)
+    (typeof detail.metadata !== 'object' || Array.isArray(detail.metadata) || Object.keys(detail.metadata).length > 0)
 
   const template = templateFromSchema(detail.request_schema)
-  const command = asCliCommand(detail.function_id, parseOr(template, {}))
+  const payload = parseOr(template, {})
+  const command = asCliCommand(detail.function_id, payload, namespace)
 
   return (
     <div className="console-fn-contract">
       <div className="contract-main">
-        <SchemaTable
-          label="Input"
-          schema={detail.request_schema}
-          empty="This function registered no input schema."
-        />
+        <SchemaTable label="Input" schema={detail.request_schema} empty="This function registered no input schema." />
         <SchemaTable
           label="Output"
           schema={detail.response_schema}
@@ -863,37 +946,27 @@ function FunctionContract({
             <div className="console-catalog-schema-section">
               <h3 className="label">Metadata</h3>
             </div>
-            <JsonHighlight
-              code={pretty(detail.metadata)}
-              className="console-catalog-json"
-              wrap
-            />
+            <JsonHighlight code={pretty(detail.metadata)} className="console-catalog-json" wrap />
           </div>
         ) : null}
       </div>
       <aside className="console-fn-callit" aria-label="Call this function">
-        <Eyebrow>Call it</Eyebrow>
-        <div className="snippet">
-          <span className="caption">
-            Payload, generated from the input schema
-          </span>
-          <JsonHighlight
-            code={template}
-            className="console-catalog-json"
-            wrap
-          />
-        </div>
-        <div className="snippet">
-          <span className="caption">Terminal</span>
-          <code className="cli">{command}</code>
-        </div>
-        <div className="actions">
-          <Button type="button" variant="ghost" size="sm" onClick={onEdit}>
+        <header className="callit-head">
+          <h3 className="callit-title">Call it</h3>
+          <Button type="button" variant="ghost" size="sm" className="console-catalog-btn" onClick={onEdit}>
             <Play aria-hidden />
-            Edit in Run
+            Open in Run
           </Button>
-          <CopyButton value={command} label="Copy command" />
-        </div>
+        </header>
+        <CodeBlock language="json" icon={<Braces aria-hidden />} copy={template} copyLabel="Copy payload">
+          <JsonHighlight code={template} className="snippet-json" />
+        </CodeBlock>
+        <TerminalSnippet
+          functionId={detail.function_id}
+          namespaceFlag={cliNamespace(namespace)}
+          args={cliArgs(payload)}
+          copy={command}
+        />
       </aside>
     </div>
   )
@@ -908,67 +981,76 @@ function parseOr(text: string, fallback: unknown): unknown {
 }
 
 /**
- * What fires this function, one card per binding: the family tile, the
- * binding in its family's words (`GET /users/:id`, `every 5 min`), and the
- * raw config for the cases those words compress away.
+ * The observers around this function, one card each: those whose target it
+ * is (what makes it run), then those that observe it. Each card names the
+ * observer in its family's words (`GET /users/:id`, `every 5 min`) and keeps
+ * the raw args and filters for the cases those words compress away.
  */
-function FunctionTriggers({ detail }: { detail: FunctionDetail }) {
-  if (detail.registered_triggers.length === 0) {
+function FunctionObservers({ detail, related }: { detail: FunctionDetail; related: RelatedObservers }) {
+  if (related.of.length === 0 && related.into.length === 0) {
     return (
       <Note>
-        Nothing is bound to this function. It runs only when something calls it.
+        {detail.private
+          ? 'Nothing observes this function yet, and nothing calls it through an observer.'
+          : 'Nothing observes this function, and no observer calls it. It runs only when something calls it.'}
       </Note>
     )
   }
+  return (
+    <div className="console-catalog-obscards-groups">
+      {related.into.length > 0 ? (
+        <section className="console-catalog-obsgroup">
+          <h3>Runs on</h3>
+          <ObserverCards observers={related.into} side="source" />
+        </section>
+      ) : null}
+      {related.of.length > 0 ? (
+        <section className="console-catalog-obsgroup">
+          <h3>Observed by</h3>
+          <ObserverCards observers={related.of} side="target" />
+        </section>
+      ) : null}
+    </div>
+  )
+}
+
+function ObserverCards({
+  observers,
+  side,
+}: {
+  observers: ObserverInfo[]
+  /** Which end of each observer the card names beside its summary. */
+  side: 'source' | 'target'
+}) {
   const now = new Date()
   return (
-    <div className="console-catalog-trigcards">
-      {detail.registered_triggers.map((ref) => {
-        // The refs on a function detail carry no worker/summary fields; the
-        // function's own identity fills them so trigger-kinds can read the
-        // binding the same way the triggers page does.
-        const binding: RegisteredTrigger = {
-          id: ref.id,
-          trigger_type: ref.trigger_type,
-          function_id: detail.function_id,
-          worker_name: detail.worker_name,
-          config: ref.config,
-        }
-        const spec = familyOf(ref.trigger_type)
-        const expression = cronExpression(binding)
+    <ul className="console-catalog-obscards">
+      {observers.map((observer) => {
+        const spec = familyOf(observer.function_id)
+        const expression = cronExpression(observer)
         const next = expression ? nextCronRun(expression, now) : null
-        const config = pretty(ref.config ?? {})
+        const args = pretty(observer.args)
+        const filters = pretty(observer.filters)
         return (
-          <div key={ref.id} className="console-catalog-trigcard">
-            <FamilyGlyph family={spec.family} tone={spec.tone} />
+          <li key={observer.id} className="console-catalog-obscard">
+            <FamilyIcon family={spec.family} tone={spec.tone} />
             <div className="copy">
               <div className="line1">
-                <span className="name">{summarize(binding)}</span>
-                <span
-                  className={`${uiClasses.eyebrow} console-catalog-tag`}
-                  data-tone={spec.tone}
-                >
-                  {spec.label}
-                </span>
+                <span className="name">{summarize(observer)}</span>
+                <span className="tag">{familyName(spec)}</span>
               </div>
               <span className="type">
-                {ref.trigger_type} · {ref.id}
+                {side === 'source' ? observer.function_id : `→ ${observer.target.function_id}`}
+                {observer.state === 'active' ? '' : ` · ${observer.state}`}
               </span>
-              {next ? (
-                <span className="fine">Next run {untilLabel(next, now)}</span>
-              ) : null}
-              {config !== '{}' ? (
-                <JsonHighlight
-                  code={config}
-                  className="console-catalog-json"
-                  wrap
-                />
-              ) : null}
+              {next ? <span className="fine">Next run {untilLabel(next, now)}</span> : null}
+              {args !== '{}' ? <JsonHighlight code={args} className="console-catalog-json" wrap /> : null}
+              {filters !== '{}' ? <JsonHighlight code={filters} className="console-catalog-json" wrap /> : null}
             </div>
-            <CopyIconButton value={ref.id} label="Copy binding id" />
-          </div>
+            <CopyIconButton value={observer.id} label="Copy observer id" />
+          </li>
         )
       })}
-    </div>
+    </ul>
   )
 }

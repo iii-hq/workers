@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { onHarnessConfigSaved } from '@/lib/harness-config-events'
+import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import {
   catalogKeysInRouterOrder,
   catalogRowsToModelOptions,
+  fetchHarnessModels,
   fetchModelsCatalog,
   fetchProviderList,
   type ProviderListEntry,
+  subscribeHarnessModelChanges,
   subscribeModelChanges,
   subscribeProviderChanges,
 } from '@/lib/models-catalog'
@@ -24,10 +27,20 @@ import type { ModelOption } from '@/types/chat'
  * by provider/model/configuration events. There is no polling.
  *
  * `harnessAvailable` gates harness-owned RPCs until the worker is connected.
+ *
+ * The list belongs to a harness (chat harnesses D15). With `viaHarness` (the
+ * engine has `harness::harnesses::models`) it is read from there for
+ * `harness` (iii by default, whose list is the router's, row for row) and
+ * re-read on `harness::harnesses::on-models-changed`. Without it, from
+ * `llm-router` directly, as before harnesses.
  */
 export function useModelPickerSource(
   backendId: string,
   harnessAvailable = true,
+  {
+    harness = DEFAULT_HARNESS_ID,
+    viaHarness = false,
+  }: { harness?: string; viaHarness?: boolean } = {},
 ): {
   modelOptions: ModelOption[]
   catalogKeys: string[]
@@ -49,6 +62,7 @@ export function useModelPickerSource(
   )
 
   const refresh = useCallback(async () => {
+    const version = ++providerEventVersion.current
     if (backendId !== 'real') {
       setModelOptions([])
       setCatalogKeys([])
@@ -56,6 +70,7 @@ export function useModelPickerSource(
       return
     }
     if (!harnessAvailable) {
+      setPresentProviders([])
       setModelOptions([])
       setCatalogKeys([])
       setCatalogLoading(false)
@@ -67,46 +82,33 @@ export function useModelPickerSource(
     // person configuring it.
     if (!hasCatalog.current) setCatalogLoading(true)
     try {
-      const rows = await fetchModelsCatalog()
+      const [rows, providers] = viaHarness
+        ? await fetchHarnessModels(harness).then(
+            (list) => [list.rows, list.providers] as const,
+          )
+        : await Promise.all([fetchModelsCatalog(), fetchProviderList()])
+      if (version !== providerEventVersion.current) return
+      setPresentProviders(providers)
       setModelOptions(catalogRowsToModelOptions(rows))
       setCatalogKeys(catalogKeysInRouterOrder(rows))
       hasCatalog.current = true
     } catch {
-      setModelOptions([])
-      setCatalogKeys([])
+      // A transient read failure must not silently replace an existing selection.
+      if (!hasCatalog.current) {
+        setModelOptions([])
+        setCatalogKeys([])
+      }
     } finally {
-      setCatalogLoading(false)
+      if (version === providerEventVersion.current) setCatalogLoading(false)
     }
-  }, [backendId, harnessAvailable])
+  }, [backendId, harnessAvailable, viaHarness, harness])
 
   useEffect(() => {
     void refresh()
-  }, [refresh])
-
-  // One initial snapshot. Subsequent availability changes are applied from
-  // `router::provider::changed`, so model refreshes never re-read this list.
-  useEffect(() => {
-    if (backendId !== 'real' || !harnessAvailable) {
-      setPresentProviders([])
-      return
-    }
-    let cancelled = false
-    const snapshotVersion = providerEventVersion.current
-    void fetchProviderList()
-      .then((providers) => {
-        if (!cancelled && providerEventVersion.current === snapshotVersion) {
-          setPresentProviders(providers)
-        }
-      })
-      .catch(() => {
-        if (!cancelled && providerEventVersion.current === snapshotVersion) {
-          setPresentProviders([])
-        }
-      })
     return () => {
-      cancelled = true
+      providerEventVersion.current += 1
     }
-  }, [backendId, harnessAvailable])
+  }, [refresh])
 
   // Live updates: re-pull the catalog when the harness signals a model change
   // (provider configured/cleared, refresh_models, CLI edits). The harness
@@ -119,14 +121,27 @@ export function useModelPickerSource(
     let timer: ReturnType<typeof setTimeout> | null = null
 
     const onModelsChanged = () => {
+      providerEventVersion.current += 1
       if (timer !== null) clearTimeout(timer)
       timer = setTimeout(() => {
         timer = null
         void refresh()
-        void fetchProviderList()
-          .then(setPresentProviders)
-          .catch(() => undefined)
       }, 150)
+    }
+
+    if (viaHarness) {
+      // The list carries each group's `available`: a re-read is the update.
+      void subscribeHarnessModelChanges(harness, onModelsChanged).then(
+        (dispose) => {
+          if (disposed) dispose()
+          else disposers.push(dispose)
+        },
+      )
+      return () => {
+        disposed = true
+        if (timer !== null) clearTimeout(timer)
+        for (const d of disposers) d()
+      }
     }
 
     void subscribeModelChanges(onModelsChanged).then((dispose) => {
@@ -135,7 +150,8 @@ export function useModelPickerSource(
     })
 
     void subscribeProviderChanges(({ provider, op }) => {
-      providerEventVersion.current += 1
+      onModelsChanged()
+      if (op === 'discovery') return
       setPresentProviders((current) => {
         const available = op !== 'unavailable'
         const existing = current.find((entry) => entry.id === provider)
@@ -166,15 +182,12 @@ export function useModelPickerSource(
       if (timer !== null) clearTimeout(timer)
       for (const d of disposers) d()
     }
-  }, [backendId, harnessAvailable, refresh])
+  }, [backendId, harnessAvailable, refresh, viaHarness, harness])
 
   useEffect(() => {
     if (backendId !== 'real' || !harnessAvailable) return
     return onHarnessConfigSaved(() => {
       void refresh()
-      void fetchProviderList()
-        .then(setPresentProviders)
-        .catch(() => undefined)
     })
   }, [backendId, harnessAvailable, refresh])
 

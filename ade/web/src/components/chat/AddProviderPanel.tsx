@@ -1,13 +1,16 @@
 import { Check, Plus, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { z } from 'zod'
 import { Button } from '@/components/ui/Button'
 import { Skeleton } from '@/components/ui/Skeleton'
-import { useWorkerLifecycle } from '@/hooks/use-worker-lifecycle'
+import { useWorkersChanged } from '@/hooks/use-workers-changed'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
-import { getIiiClient } from '@/lib/iii-client'
 import type { ProviderListEntry } from '@/lib/models-catalog'
-import { normalizeErrorMessage } from '@/lib/providers'
+import { providerIconMaskUrl, providerInitial } from '@/lib/provider-icon'
+import {
+  startProviderInstall,
+  useProviderInstalls,
+} from '@/lib/provider-installs'
+import { bundledProviderMark } from '@/lib/provider-marks'
 import { cn } from '@/lib/utils'
 import {
   fetchRegistryProviders,
@@ -23,24 +26,54 @@ import { ProviderIcon } from './ProviderIcon'
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
 // not pane layout; see viewport-breakpoint-conformance.test.ts.
 
-/** Base id for the browser-local handler bound to the `worker` add trigger. */
-const PROVIDER_ADD_WATCH_FN = 'console::provider-add-watch'
+/**
+ * The provider's logo on a quiet square tile: the mark the running worker
+ * declared, else the one bundled from this repo (a provider that is not
+ * installed has declared nothing yet), else its initial.
+ */
+function ProviderTile({
+  iconSvg,
+  providerId,
+  label,
+}: {
+  iconSvg: string | null | undefined
+  providerId: string
+  label: string
+}) {
+  return (
+    <span
+      aria-hidden
+      className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted ring-1 ring-inset ring-border"
+    >
+      {providerIconMaskUrl(iconSvg) ? (
+        <ProviderIcon
+          iconSvg={iconSvg}
+          providerId={providerId}
+          label={label}
+          className="size-5 sm:size-4"
+        />
+      ) : (
+        <span className="font-inter text-sm font-semibold text-ink-faint">
+          {providerInitial(label)}
+        </span>
+      )}
+    </span>
+  )
+}
 
-type AddStatus =
-  | { kind: 'adding'; progress?: number }
-  | { kind: 'done' }
-  | { kind: 'failed'; error: string }
+/** The dashed action of a search result: the Models dialog's own setup look. */
+const SEARCH_ACTION_CLASS =
+  'flex h-11 w-full items-center justify-center gap-2 rounded-lg border border-dashed border-border px-3 text-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 dark:border-edge'
 
-const workerEventSchema = z.object({
-  operation: z.string().optional(),
-  stage: z.string().optional(),
-  worker: z.string().nullable().optional(),
-  progress: z.number().nullable().optional(),
-  error: z
-    .object({ code: z.string().optional(), message: z.string().optional() })
-    .nullable()
-    .optional(),
-})
+/**
+ * After Add, how long the panel waits for the new provider to register
+ * before it stops holding the dialog: it opens the provider's settings the
+ * moment it appears; past this the row offers Configure instead.
+ */
+export const AUTO_CONFIGURE_TIMEOUT_MS = 5_000
+
+/** Base id for the browser-local `engine::on-workers-changed` handler. */
+const PROVIDER_ADD_WATCH_FN = 'ade::provider-add-watch'
 
 export interface AddProviderPanelProps {
   /** Providers already declared to the router; defaults to the chat context. */
@@ -51,16 +84,33 @@ export interface AddProviderPanelProps {
   installedWorkerNames?: readonly string[]
   /** Jump to a present provider's configuration once it is installed. */
   onConfigureProvider?: (providerId: string) => void
+  /**
+   * Search results mode (the Models dialog's search): only providers whose
+   * name or worker name has every word, under an "Available to add" heading,
+   * with no footnote, scroll area or empty and loading states; nothing renders
+   * when nothing matches.
+   */
+  query?: string
+  /**
+   * How many registry providers match `query` (`null` while the registry
+   * loads); the dialog's empty state reads it.
+   */
+  onMatchCount?: (count: number | null) => void
+  /**
+   * True while an Add waits (up to `AUTO_CONFIGURE_TIMEOUT_MS`) to open the
+   * new provider's settings; the host disables its own controls meanwhile.
+   */
+  onBusyChange?: (busy: boolean) => void
   disabled?: boolean
   className?: string
 }
 
 /**
  * Every provider worker the public registry publishes, with a one-tap add.
- * Adding runs `compose::add` — exactly what `iii trigger compose::add
- * worker=<name>` does in a terminal — and the row follows the worker
- * lifecycle (downloading → done) so the operator sees the same progress the
- * harness install shows. Once the worker registers with the router the
+ * Adding runs `compose::add` — exactly what `iii call compose::add` does in
+ * a terminal — and the row shows it adding until
+ * the add settles. A worker added from a terminal shows as installed once it
+ * connects. Once the worker registers with the router the
  * picker's provider list updates on its own; this panel only has to offer
  * the configuration shortcut.
  */
@@ -69,6 +119,9 @@ export function AddProviderPanel({
   registryWorkers,
   installedWorkerNames,
   onConfigureProvider,
+  query,
+  onMatchCount,
+  onBusyChange,
   disabled,
   className,
 }: AddProviderPanelProps) {
@@ -82,9 +135,12 @@ export function AddProviderPanel({
   const [installed, setInstalled] = useState<ReadonlySet<string>>(
     () => new Set(installedWorkerNames ?? []),
   )
-  const [adds, setAdds] = useState<ReadonlyMap<string, AddStatus>>(
-    () => new Map(),
-  )
+  // Shared with every other Add a provider surface, so an install outlives
+  // this panel (a cleared search, a closed page) and is never started twice.
+  const adds = useProviderInstalls()
+  // The worker an Add is waiting on to open its settings; null once it opens,
+  // fails or the wait runs out.
+  const [awaiting, setAwaiting] = useState<string | null>(null)
 
   const loadRegistry = useCallback((signal?: AbortSignal) => {
     setRegistry({ workers: null, error: false })
@@ -107,100 +163,40 @@ export function AddProviderPanel({
     return () => controller.abort()
   }, [registryWorkers, loadRegistry])
 
-  useEffect(() => {
-    if (installedWorkerNames !== undefined) {
-      setInstalled(new Set(installedWorkerNames))
-      return
-    }
-    if (!live) return
-    let cancelled = false
+  // Workers already connected, read again whenever one connects or leaves,
+  // so a worker added from a terminal drops out of the list too.
+  const refreshInstalled = useCallback(() => {
     void fetchEngineWorkersList()
       .then((list) => {
-        if (cancelled) return
         const names = list.workers
           .map((worker) => worker.name)
           .filter((name): name is string => typeof name === 'string')
         setInstalled((current) => new Set([...current, ...names]))
       })
       .catch(() => undefined)
-    return () => {
-      cancelled = true
-    }
-  }, [installedWorkerNames, live])
-
-  const handleLifecycleEvent = useCallback((payload: unknown) => {
-    const parsed = workerEventSchema.safeParse(payload)
-    if (!parsed.success || parsed.data.operation !== 'add') return
-    const evt = parsed.data
-    const worker = typeof evt.worker === 'string' ? evt.worker : ''
-    if (!worker) return
-    setAdds((current) => {
-      const next = new Map(current)
-      if (evt.stage === 'done') {
-        next.set(worker, { kind: 'done' })
-      } else if (evt.stage === 'failed') {
-        next.set(worker, {
-          kind: 'failed',
-          error: evt.error?.message
-            ? normalizeErrorMessage(evt.error)
-            : 'failed to add the worker',
-        })
-      } else {
-        next.set(worker, {
-          kind: 'adding',
-          progress: typeof evt.progress === 'number' ? evt.progress : undefined,
-        })
-      }
-      return next
-    })
-    if (evt.stage === 'done') {
-      setInstalled((current) => new Set([...current, worker]))
-    }
   }, [])
 
-  useWorkerLifecycle({
+  useEffect(() => {
+    if (installedWorkerNames !== undefined) {
+      setInstalled(new Set(installedWorkerNames))
+      return
+    }
+    if (live) refreshInstalled()
+  }, [installedWorkerNames, live, refreshInstalled])
+
+  useWorkersChanged({
     enabled: live && installedWorkerNames === undefined,
     fnId: PROVIDER_ADD_WATCH_FN,
-    operations: ['add'],
-    onEvent: handleLifecycleEvent,
+    onChange: refreshInstalled,
   })
 
   const addWorker = useCallback(
     (name: string) => {
       if (!live || disabled) return
-      setAdds((current) => new Map(current).set(name, { kind: 'adding' }))
-      void (async () => {
-        const client = await getIiiClient()
-        try {
-          await client.trigger(
-            'compose::add',
-            { workers: [name] },
-            { timeoutMs: 600_000 },
-          )
-          setAdds((current) => new Map(current).set(name, { kind: 'done' }))
-          setInstalled((current) => new Set([...current, name]))
-        } catch (err) {
-          // A late timeout can reject after the add actually landed.
-          try {
-            const list = await fetchEngineWorkersList()
-            if (list.workers.some((worker) => worker.name === name)) {
-              setAdds((current) => new Map(current).set(name, { kind: 'done' }))
-              setInstalled((current) => new Set([...current, name]))
-              return
-            }
-          } catch {
-            // fall through to the original error
-          }
-          setAdds((current) =>
-            new Map(current).set(name, {
-              kind: 'failed',
-              error: normalizeErrorMessage(err),
-            }),
-          )
-        }
-      })()
+      startProviderInstall(name)
+      if (onConfigureProvider) setAwaiting(name)
     },
-    [disabled, live],
+    [disabled, live, onConfigureProvider],
   )
 
   // Providers already running are left out — this page is for what is missing.
@@ -213,14 +209,20 @@ export function AddProviderPanel({
         const present = presentProviders.find((provider) =>
           registryWorkerMatchesProvider(worker.name, provider.id),
         )
+        const providerId = providerIdForRegistryWorker(worker.name)
         return {
           worker,
           present,
-          installed: installed.has(worker.name) || present !== undefined,
+          providerId,
+          iconSvg: present?.icon_svg ?? bundledProviderMark(providerId),
+          installed:
+            installed.has(worker.name) ||
+            present !== undefined ||
+            adds.get(worker.name)?.kind === 'done',
           add: adds.get(worker.name),
           label:
             present?.display_name ??
-            formatProviderLabel(providerIdForRegistryWorker(worker.name)) ??
+            formatProviderLabel(providerId) ??
             worker.name,
         }
       })
@@ -228,6 +230,301 @@ export function AddProviderPanel({
   }, [adds, installed, presentProviders, registry.workers])
   const everythingInstalled =
     (registry.workers?.length ?? 0) > 0 && rows.length === 0
+  const searchMode = query !== undefined
+  const words = (query ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const shownRows = searchMode
+    ? rows.filter((row) => {
+        const haystack = `${row.label} ${row.worker.name}`.toLowerCase()
+        return (
+          words.length > 0 && words.every((word) => haystack.includes(word))
+        )
+      })
+    : rows
+  // Unknown until a read succeeds: a failed read is not "no providers".
+  const matchCount =
+    registry.workers === null || registry.error
+      ? null
+      : searchMode
+        ? shownRows.length
+        : rows.length
+  useEffect(() => {
+    onMatchCount?.(matchCount)
+  }, [matchCount, onMatchCount])
+
+  // The wait after Add: the provider's settings open the moment it
+  // registers; a failure or the timeout releases the dialog, and the row
+  // then offers Retry or Configure.
+  useEffect(() => {
+    if (awaiting === null) return
+    const timer = window.setTimeout(
+      () => setAwaiting(null),
+      AUTO_CONFIGURE_TIMEOUT_MS,
+    )
+    return () => window.clearTimeout(timer)
+  }, [awaiting])
+  useEffect(() => {
+    if (awaiting === null) return
+    const row = rows.find((candidate) => candidate.worker.name === awaiting)
+    if (row?.present && onConfigureProvider) {
+      setAwaiting(null)
+      onConfigureProvider(row.present.id)
+    } else if (!row || row.add?.kind === 'failed') {
+      setAwaiting(null)
+    }
+  }, [awaiting, rows, onConfigureProvider])
+  const busy = awaiting !== null
+  useEffect(() => {
+    onBusyChange?.(busy)
+  }, [busy, onBusyChange])
+  useEffect(() => () => onBusyChange?.(false), [onBusyChange])
+
+  /**
+   * One row's action. It is always the same button whatever the state (Add,
+   * Adding…, Configure, Retry), so the focus stays on it through an add:
+   * swapping it for a label dropped the focus, and the menu's focus trap then
+   * moved it to the list's last button, scrolling the added row off screen.
+   */
+  const actionFor = (row: (typeof rows)[number]) => {
+    const adding = row.add?.kind === 'adding'
+    const failed = row.add?.kind === 'failed'
+    const waiting = awaiting === row.worker.name
+    const blocked = disabled || (busy && !waiting)
+    if (failed) {
+      return {
+        label: 'Retry',
+        ariaLabel: `Retry adding ${row.label}`,
+        icon: 'retry' as const,
+        pending: false,
+        keepsFocus: false,
+        inert: blocked || !live,
+        run: () => addWorker(row.worker.name),
+      }
+    }
+    // Pending while the install runs, and during the wait for the new
+    // provider to register (which opens its settings by itself).
+    if (adding || waiting) {
+      const starting = !adding && row.installed
+      return {
+        label: starting ? 'Starting…' : 'Adding…',
+        ariaLabel: `${starting ? 'Starting' : 'Adding'} ${row.label}`,
+        icon: 'spin' as const,
+        pending: true,
+        keepsFocus: true,
+        inert: true,
+        run: () => undefined,
+      }
+    }
+    if (row.installed) {
+      // Past the wait, Configure is offered whether or not the provider has
+      // registered yet: its settings live in the router's configuration.
+      if (onConfigureProvider) {
+        const id = row.present?.id ?? row.providerId
+        return {
+          label: 'Configure',
+          ariaLabel: `Configure ${row.label}`,
+          icon: null,
+          pending: false,
+          keepsFocus: false,
+          inert: blocked,
+          run: () => onConfigureProvider(id),
+        }
+      }
+      return {
+        label: row.present ? 'Installed' : 'Starting…',
+        ariaLabel: `${row.label} ${row.present ? 'installed' : 'starting'}`,
+        icon: 'check' as const,
+        pending: false,
+        keepsFocus: true,
+        inert: true,
+        run: () => undefined,
+      }
+    }
+    const verb = searchMode ? 'Add provider' : 'Add'
+    return {
+      label: verb,
+      ariaLabel: `${verb} ${row.label}`,
+      icon: 'add' as const,
+      pending: false,
+      keepsFocus: false,
+      inert: blocked || !live,
+      run: () => addWorker(row.worker.name),
+    }
+  }
+  const actionIcon = (icon: 'retry' | 'spin' | 'check' | 'add' | null) =>
+    icon === 'retry' ? (
+      <RefreshCw className="size-4" aria-hidden />
+    ) : icon === 'spin' ? (
+      <RefreshCw className="size-4 animate-spin" aria-hidden />
+    ) : icon === 'check' ? (
+      <Check className="size-4" aria-hidden />
+    ) : icon === 'add' ? (
+      <Plus className="size-4 text-ink-faint" aria-hidden />
+    ) : null
+
+  const providerList = (
+    <ul
+      // biome-ignore lint/a11y/noRedundantRoles: keep list semantics when CSS resets remove markers.
+      role="list"
+      aria-label="providers in the workers registry"
+      className="flex flex-col"
+    >
+      {shownRows.map((row) => {
+        const { worker, providerId, iconSvg, add, label } = row
+        const failed = add?.kind === 'failed'
+        return (
+          <li
+            key={worker.name}
+            className="flex items-center gap-3 rounded-lg px-2 py-2.5 hover:bg-surface-hover"
+          >
+            <ProviderTile
+              iconSvg={iconSvg}
+              providerId={providerId}
+              label={label}
+            />
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <div className="flex min-w-0 items-baseline gap-2">
+                <span className="shrink-0 font-inter text-base font-medium text-ink sm:text-sm">
+                  {label}
+                </span>
+                <span className="hidden min-w-0 truncate font-mono text-xs text-ink-faint sm:inline">
+                  {worker.name}
+                  {worker.version ? `@${worker.version}` : ''}
+                </span>
+              </div>
+              {worker.description ? (
+                <p className="line-clamp-2 font-inter text-sm leading-snug text-pretty text-ink-faint sm:text-xs">
+                  {worker.description}
+                </p>
+              ) : null}
+              {failed ? (
+                <span
+                  role="alert"
+                  className="font-mono text-meta text-alert break-all"
+                >
+                  {add.error}
+                </span>
+              ) : null}
+            </div>
+            <div className="flex shrink-0 items-center">
+              {(() => {
+                const action = actionFor(row)
+                return (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    aria-label={action.ariaLabel}
+                    aria-busy={action.pending || undefined}
+                    // The row being added is never disabled: a disabled
+                    // button drops the focus, and the menu's focus trap then
+                    // jumped to the list's last button. Pending, a click
+                    // does nothing; every other row waits disabled.
+                    disabled={action.inert && !action.keepsFocus}
+                    onClick={() => {
+                      if (!action.inert) action.run()
+                    }}
+                  >
+                    {actionIcon(action.icon)}
+                    {action.label}
+                  </Button>
+                )
+              })()}
+            </div>
+          </li>
+        )
+      })}
+    </ul>
+  )
+
+  if (searchMode && registry.error && words.length > 0) {
+    return (
+      <section
+        aria-label="providers to add"
+        className={cn('min-w-0', className)}
+      >
+        <h3 className="mb-3 flex h-6 items-center text-sm text-ink-faint">
+          Providers to add
+        </h3>
+        <div
+          role="alert"
+          className="flex min-h-11 items-center justify-between gap-3 rounded-lg border border-dashed border-border px-3 py-2 text-sm text-ink-faint dark:border-edge"
+        >
+          <span>The workers registry is unreachable.</span>
+          <button
+            type="button"
+            onClick={() => loadRegistry()}
+            className="shrink-0 rounded-md px-2 py-1 text-xs font-medium text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          >
+            Retry
+          </button>
+        </div>
+      </section>
+    )
+  }
+
+  if (searchMode) {
+    // Each match is one more provider column in the Models dialog's grid,
+    // built like a column still to configure: the provider's mark and name,
+    // then one dashed action. `contents` lets the columns join that grid.
+    return (
+      <div className={cn('contents', className)}>
+        {shownRows.map((row) => {
+          const { worker, providerId, iconSvg, installed, add, label } = row
+          const failed = add?.kind === 'failed'
+          const action = actionFor(row)
+          return (
+            <section
+              key={worker.name}
+              aria-label={label}
+              data-registry-provider={worker.name}
+              className="min-w-0"
+            >
+              <h3 className="mb-3 flex h-6 items-center gap-2 text-sm text-ink-faint">
+                <ProviderIcon
+                  iconSvg={iconSvg}
+                  label={label}
+                  providerId={providerId}
+                />
+                <span className="min-w-0 truncate">{label}</span>
+                <span className="ml-auto shrink-0 text-xs">
+                  {installed ? 'Installed' : 'Not installed'}
+                </span>
+              </h3>
+              <button
+                type="button"
+                aria-label={action.ariaLabel}
+                aria-disabled={action.inert || undefined}
+                aria-busy={action.pending || undefined}
+                onClick={() => {
+                  if (!action.inert) action.run()
+                }}
+                className={cn(
+                  SEARCH_ACTION_CLASS,
+                  'tabular-nums',
+                  action.inert &&
+                    'cursor-default hover:bg-transparent hover:text-ink-faint',
+                  action.inert && !action.pending && 'opacity-40',
+                )}
+              >
+                {actionIcon(action.icon)}
+                {action.label === 'Configure'
+                  ? `Configure ${label}`
+                  : action.label}
+              </button>
+              {failed ? (
+                <p
+                  role="alert"
+                  className="mt-2 font-mono text-xs break-all text-alert"
+                >
+                  {add.error}
+                </p>
+              ) : null}
+            </section>
+          )
+        })}
+      </div>
+    )
+  }
 
   return (
     <div className={cn('flex min-h-0 flex-1 flex-col', className)}>
@@ -237,11 +534,11 @@ export function AddProviderPanel({
             role="status"
             aria-busy="true"
             aria-label="loading providers"
-            className="divide-y divide-edge overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge"
+            className="flex flex-col"
           >
             {[0, 1, 2, 3].map((row) => (
-              <div key={row} className="flex items-center gap-3 px-3 py-3">
-                <Skeleton className="size-5 rounded-xs" />
+              <div key={row} className="flex items-center gap-3 px-2 py-2.5">
+                <Skeleton className="size-9" />
                 <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                   <Skeleton className="h-4 w-32" />
                   <Skeleton className="h-4 w-2/3" />
@@ -251,7 +548,7 @@ export function AddProviderPanel({
             ))}
           </div>
         ) : registry.error ? (
-          <div className="flex flex-col gap-3 rounded-lg bg-surface px-3 py-4 font-sans text-base text-ink-faint sm:text-sm">
+          <div className="flex flex-col gap-3 rounded-xl bg-surface px-3 py-4 font-sans text-base text-ink-faint sm:text-sm">
             <span>The workers registry is unreachable right now.</span>
             <div>
               <Button
@@ -265,114 +562,19 @@ export function AddProviderPanel({
             </div>
           </div>
         ) : rows.length === 0 ? (
-          <div className="rounded-lg bg-surface px-3 py-4 font-sans text-base text-ink-faint sm:text-sm">
+          <div className="rounded-xl bg-surface px-3 py-4 font-sans text-base text-ink-faint sm:text-sm">
             {everythingInstalled
               ? 'Every provider in the registry is already installed.'
               : 'The registry lists no provider workers.'}
           </div>
         ) : (
-          <ul
-            // biome-ignore lint/a11y/noRedundantRoles: keep list semantics when CSS resets remove markers.
-            role="list"
-            aria-label="providers in the workers registry"
-            className="divide-y divide-edge overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge"
-          >
-            {rows.map(({ worker, present, installed, add, label }) => {
-              const adding = add?.kind === 'adding'
-              const failed = add?.kind === 'failed'
-              return (
-                <li
-                  key={worker.name}
-                  className="flex min-h-16 items-center gap-3 px-3 py-2.5"
-                >
-                  <ProviderIcon
-                    iconSvg={present?.icon_svg}
-                    label={label}
-                    className="size-5 text-ink-faint sm:size-4"
-                  />
-                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <div className="flex min-w-0 items-baseline gap-2">
-                      <span className="truncate font-sans text-base font-medium text-ink sm:text-sm">
-                        {label}
-                      </span>
-                      <span className="hidden min-w-0 truncate font-mono text-[11px] text-ink-ghost sm:inline">
-                        {worker.name}
-                        {worker.version ? `@${worker.version}` : ''}
-                      </span>
-                    </div>
-                    {worker.description ? (
-                      <p className="line-clamp-2 font-sans text-sm leading-snug text-pretty text-ink-faint sm:text-[12px]">
-                        {worker.description}
-                      </p>
-                    ) : null}
-                    {failed ? (
-                      <span
-                        role="alert"
-                        className="font-mono text-[11px] text-alert break-all"
-                      >
-                        {add.error}
-                      </span>
-                    ) : null}
-                  </div>
-                  <div className="flex shrink-0 items-center">
-                    {installed && !adding ? (
-                      present && onConfigureProvider ? (
-                        <Button
-                          type="button"
-                          variant="pill"
-                          size="sm"
-                          disabled={disabled}
-                          onClick={() => onConfigureProvider(present.id)}
-                        >
-                          Configure
-                        </Button>
-                      ) : (
-                        <span className="flex items-center gap-1.5 font-sans text-sm text-ink-faint sm:text-[12px]">
-                          <Check className="size-4 shrink-0" aria-hidden />
-                          {present ? 'Installed' : 'Starting…'}
-                        </span>
-                      )
-                    ) : adding ? (
-                      <span
-                        role="status"
-                        className="flex items-center gap-1.5 font-sans text-sm text-ink-faint tabular-nums sm:text-[12px]"
-                      >
-                        <RefreshCw
-                          className="size-4 shrink-0 animate-spin"
-                          aria-hidden
-                        />
-                        {typeof add.progress === 'number'
-                          ? `${Math.round(add.progress * 100)}%`
-                          : 'Adding…'}
-                      </span>
-                    ) : (
-                      <Button
-                        type="button"
-                        variant="pill"
-                        size="sm"
-                        disabled={disabled || !live}
-                        aria-label={`${failed ? 'Retry adding' : 'Add'} ${label}`}
-                        onClick={() => addWorker(worker.name)}
-                      >
-                        {failed ? (
-                          <RefreshCw aria-hidden />
-                        ) : (
-                          <Plus aria-hidden />
-                        )}
-                        {failed ? 'Retry' : 'Add'}
-                      </Button>
-                    )}
-                  </div>
-                </li>
-              )
-            })}
-          </ul>
+          providerList
         )}
       </div>
-      <p className="shrink-0 px-4 pb-3 font-sans text-[12px] leading-relaxed text-ink-ghost">
+      <p className="shrink-0 border-t border-edge px-4 py-3 font-inter text-xs leading-relaxed text-ink-faint">
         Adding a provider runs <span className="font-mono">compose::add</span> —
         the same as{' '}
-        <span className="font-mono">iii trigger compose::add worker=…</span> in
+        <span className="font-mono">iii call compose::add worker=…</span> in
         your terminal. New providers still need credentials: configure them once
         they appear in the list.
       </p>

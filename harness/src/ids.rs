@@ -54,10 +54,16 @@ pub fn assistant_entry_id(turn_id: &str, step: u64) -> String {
 }
 
 /// A function_result entry: `e_<turn_id>_<function_call_id>`. Used by both a
-/// direct trigger and a later `harness::function::resolve` so duplicates hit
+/// direct call and a later `harness::function::resolve` so duplicates hit
 /// the same id.
 pub fn function_result_entry_id(turn_id: &str, function_call_id: &str) -> String {
     format!("e_{turn_id}_{}", sanitize(function_call_id))
+}
+
+/// The report wake an in-turn spawn arms for its parent. The turn id makes it
+/// unique per spawn, because call ids are unique only per turn.
+pub fn child_report_binding_id(turn_id: &str, function_call_id: &str) -> String {
+    format!("cr_{turn_id}_{}", sanitize(function_call_id))
 }
 
 /// A compaction custom entry: `e_<turn_id>_<step>_compaction`.
@@ -74,6 +80,12 @@ pub fn notice_entry_id(turn_id: &str, step: u64, index: usize) -> String {
 /// The id prefix every notice of one step shares.
 pub fn notice_entry_prefix(turn_id: &str, step: u64) -> String {
     format!("e_{turn_id}_{step}_notice_")
+}
+
+/// The id prefix of the generations a regenerated step overwrote:
+/// `e_<turn_id>_<step>_superseded_<reply revision>`.
+pub fn superseded_generation_entry_prefix(turn_id: &str, step: u64) -> String {
+    format!("e_{turn_id}_{step}_superseded_")
 }
 
 /// A message-order decision: `e_<turn_id>_<step>_order`.
@@ -112,6 +124,35 @@ pub fn transient_recovery_entry_id(turn_id: &str, attempt: u32, outcome: &str) -
     )
 }
 
+/// A fresh explicit-compaction id (`cmp_<uuid>`), minted per `/compact`.
+pub fn new_compaction_id() -> String {
+    format!("cmp_{}", short_uuid())
+}
+
+/// The id of the compaction a turn step's assembly made (chat-projects
+/// phase 3): one per `(turn, step)`, so a redelivered step names it again.
+pub fn inline_compaction_id(turn_id: &str, step: u64) -> String {
+    format!("cmp_{}_{step}", sanitize(turn_id))
+}
+
+/// A state key safe for any provider/model pair (the autocompact models
+/// index): readable where the ids are, escaped where they are not.
+pub fn model_key(provider: &str, model: &str) -> String {
+    format!("{}__{}", sanitize(provider), sanitize(model))
+}
+
+/// The notice an explicit compaction appends when it starts, unless the
+/// request names the entry (the sender's `e_idem_` row).
+pub fn compaction_started_entry_id(compaction_id: &str) -> String {
+    format!("e_{}_started", sanitize(compaction_id))
+}
+
+/// The row an explicit compaction ends with: the `compaction` record, or the
+/// notice saying why there is none.
+pub fn compaction_outcome_entry_id(compaction_id: &str) -> String {
+    format!("e_{}_outcome", sanitize(compaction_id))
+}
+
 fn short_uuid() -> String {
     Uuid::new_v4().simple().to_string()
 }
@@ -143,6 +184,8 @@ mod tests {
     fn deterministic_ids_are_stable() {
         assert_eq!(assistant_entry_id("t_1", 3), "e_t_1_3_assistant");
         assert_eq!(function_result_entry_id("t_1", "fc_9"), "e_t_1_fc_9");
+        assert_eq!(child_report_binding_id("t_1", "fc_9"), "cr_t_1_fc_9");
+        assert_eq!(child_report_binding_id("t_1", "a/b"), "cr_t_1_a~2Fb");
         assert_eq!(compaction_entry_id("t_1", 4), "e_t_1_4_compaction");
         assert_eq!(notice_entry_id("t_1", 4, 0), "e_t_1_4_notice_0");
         assert_eq!(order_entry_id("t_1", 4), "e_t_1_4_order");

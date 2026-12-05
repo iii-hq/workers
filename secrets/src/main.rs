@@ -2,21 +2,20 @@
 //!
 //! Boot: before any thread exists, turn off SDK payload tracing and take
 //! `III_SECRETS_KEY` out of the environment; connect; register the `secrets`
-//! configuration entry and read it; open the vault; register the
-//! `secrets::changed` trigger type and the `secrets::*` functions; follow
+//! configuration entry and read it; open the vault; register
+//! `secrets::on-changed` and the `secrets::*` functions; follow
 //! configuration changes and edits to `.env`; sleep until SIGINT/SIGTERM.
 use std::sync::Arc;
 
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{register_worker, InitOptions};
+use iii_sdk::{InitOptions, register_worker};
 use tracing_subscriber::EnvFilter;
 
 use secrets::access::CallerDirectory;
 use secrets::detect::Detector;
-use secrets::events::Subscribers;
 use secrets::keys::EnvKey;
-use secrets::{configuration, Ctx, Store, StorePaths};
+use secrets::{Ctx, Store, StorePaths, configuration};
 
 #[derive(Parser)]
 #[command(
@@ -30,8 +29,12 @@ struct Cli {
 }
 
 fn main() -> anyhow::Result<()> {
-    secrets::disable_trace_payloads();
-    let env_key = EnvKey::take_from_process();
+    // SAFETY: these are the first actions in synchronous main, before this
+    // binary constructs its runtime or starts any threads.
+    let env_key = unsafe {
+        secrets::disable_trace_payloads();
+        EnvKey::take_from_process()
+    };
     let cli = Cli::parse();
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -77,13 +80,12 @@ async fn run(cli: Cli, env_key: EnvKey) -> anyhow::Result<()> {
         iii: iii.clone(),
         store: store.clone(),
         callers: CallerDirectory::new(iii.clone()),
-        subscribers: Subscribers::default(),
         detector: Detector::from_env(),
         env_watch: Default::default(),
     });
     secrets::register(&ctx);
     secrets::envwatch::follow(&ctx).await;
-    configuration::bind_reload(&iii, ctx.clone())?.run().await;
+    configuration::bind_reload(&iii, ctx.clone()).run().await;
     let result = wait_for_shutdown().await;
     ctx.env_watch
         .lock()
@@ -97,7 +99,7 @@ async fn run(cli: Cli, env_key: EnvKey) -> anyhow::Result<()> {
 
 #[cfg(unix)]
 async fn wait_for_shutdown() -> anyhow::Result<()> {
-    use tokio::signal::unix::{signal, SignalKind};
+    use tokio::signal::unix::{SignalKind, signal};
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     tracing::info!("secrets ready");

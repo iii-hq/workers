@@ -1,29 +1,34 @@
-//! Boot wiring: function surface, the router::ready rebind, and the
+//! Boot wiring: function surface, the router::on-ready observer, and the
 //! declare-with-backoff loop (spec § Registration lifecycle).
+use crate::accounts::{AccountSource, TmuxAccounts};
 use crate::config::{DEFAULT_API_URL, DEFAULT_MAX_TOKENS};
 use crate::discovery::{make_refresh_models, refresh_models, refresh_models_periodically};
 use crate::errors::{invalid_request, invalid_request_from_serde};
 use crate::stream_fn::make_stream;
 use crate::surface;
-use crate::{auth, router_client, state, PROVIDER_ID};
+use crate::{PROVIDER_ID, auth, router_client, state};
 use iii_sdk::errors::Error;
-use iii_sdk::protocol::RegisterTriggerInput;
 use iii_sdk::{IIIClient, RegisterFunction};
-use llm_router::provider_scaffold::aborts::{make_abort, StreamAborts};
+use llm_router::provider_scaffold::aborts::{StreamAborts, make_abort};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
 use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
+use llm_router::provider_scaffold::router_client::observe_router_ready;
 use llm_router::types::model::ThinkingLevel;
 use llm_router::types::router::{
     ProviderDeclaration, ProviderDefaults, ProviderReadyAck, RouterReadyEvent,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 pub fn declaration() -> ProviderDeclaration {
     ProviderDeclaration {
         id: PROVIDER_ID.into(),
-        display_name: Some("Claude Code (subscription)".into()),
+        // "Claude", not "Claude Code": in the Chat, Claude Code is a harness
+        // (the agent loop that runs a conversation), and this provider only
+        // serves Claude models on the subscription's sign-in.
+        display_name: Some("Claude (subscription)".into()),
         // OAuth-only: credentials come from the auth-credentials vault (or the
         // ~/.claude/.credentials.json dev fallback), never from a router-config
         // api_key or an env var. API keys belong on provider-anthropic.
@@ -65,19 +70,25 @@ pub fn declaration() -> ProviderDeclaration {
     }
 }
 
+/// Serializes one provider's registration attempts. Boot and
+/// `router::on-ready` both declare; on a first boot, unserialized, both carry
+/// no token and the router rejects whichever binds second.
+pub type DeclareLock = Arc<tokio::sync::Mutex<()>>;
+
 /// One registration attempt: declare (with the persisted token when present)
 /// and persist the token the router returns.
-pub async fn declare_once(iii: &IIIClient) -> Result<(), Error> {
+pub async fn declare_once(iii: &IIIClient, lock: &DeclareLock) -> Result<(), Error> {
+    let _serialized = lock.lock().await;
     let token = state::load_token(iii).await;
     let mut payload = serde_json::to_value(declaration()).expect("serializable declaration");
     if let Some(t) = &token {
         payload["token"] = json!(t);
     }
     let resp = router_client::register(iii, payload).await?;
-    if let Some(t) = resp.get("registration_token").and_then(Value::as_str) {
-        if token.as_deref() != Some(t) {
-            persist_registration_token(iii, t).await?;
-        }
+    if let Some(t) = resp.get("registration_token").and_then(Value::as_str)
+        && token.as_deref() != Some(t)
+    {
+        persist_registration_token(iii, t).await?;
     }
     Ok(())
 }
@@ -103,10 +114,10 @@ async fn persist_registration_token(iii: &IIIClient, token: &str) -> Result<(), 
 /// Retry until acknowledged: covers provider-before-router boot order.
 /// A token mismatch also lands here — it never resolves on its own and
 /// needs the operator to clear the binding (logged every attempt).
-pub async fn declare_with_backoff(iii: IIIClient) {
+pub async fn declare_with_backoff(iii: IIIClient, lock: DeclareLock) {
     let mut delay = Duration::from_millis(500);
     loop {
-        match declare_once(&iii).await {
+        match declare_once(&iii, &lock).await {
             Ok(()) => {
                 println!("[provider-claude-code] registered with llm-router");
                 return;
@@ -124,10 +135,26 @@ pub async fn declare_with_backoff(iii: IIIClient) {
 /// credential yet (best-effort, read-only), then populate the catalog from the
 /// live API. The declaration carries no models, so the slice is empty until
 /// this refresh lands; failures are logged and left to the next refresh.
-pub async fn declare_and_refresh(iii: IIIClient, http: reqwest::Client) {
-    declare_with_backoff(iii.clone()).await;
-    auth::import_claude_home_if_absent(&iii).await;
-    match refresh_models(&iii, &http).await {
+/// While an account source (tmux) holds the accounts, the vault is neither
+/// read nor written, so there is no import (D140).
+pub async fn declare_and_refresh(
+    iii: IIIClient,
+    http: reqwest::Client,
+    lock: DeclareLock,
+    accounts: Arc<dyn AccountSource>,
+) {
+    declare_with_backoff(iii.clone(), lock).await;
+    // Only a confirmed absence imports: a listing that could not be read
+    // (after its retries) may hide a tmux that holds the accounts.
+    match accounts.holds_accounts().await {
+        Ok(false) => auth::import_claude_home_if_absent(&iii).await,
+        Ok(true) => {}
+        Err(error) => eprintln!(
+            "[provider-claude-code] could not tell whether the tmux worker holds the Claude Code \
+             accounts ({error}); skipping the ~/.claude import"
+        ),
+    }
+    match refresh_models(&iii, &http, accounts.as_ref()).await {
         Ok(count) => println!("[provider-claude-code] catalog refreshed: {count} models"),
         Err(e) => eprintln!(
             "[provider-claude-code] post-register refresh failed ({e}); keeping last known catalog"
@@ -149,9 +176,10 @@ fn read_timeout() -> Duration {
 pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     // Shared per-process cache for the registration token and the resolve
     // response (see llm_router::provider_scaffold::cache). Invalidated on
-    // router::ready — a restarted router may carry new config and reissues
+    // router::on-ready — a restarted router may carry new config and reissues
     // declare/refresh anyway — and on upstream auth errors (stream_fn).
     let cache = ScaffoldCache::new();
+    let declare_lock = DeclareLock::default();
     // Streaming uses no total timeout (the router owns stream budgets), but
     // reads are silence-bounded: a stalled upstream otherwise pings the router
     // past its idle guard until the engine kills the call at stream_timeout.
@@ -166,11 +194,20 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     // request_id → live upstream cancel, shared by stream (registers) and
     // abort (signals) — see llm_router::provider_scaffold::aborts.
     let aborts = StreamAborts::new();
+    // Every token comes through here: the tmux worker's accounts when it
+    // runs, else the vault / ~/.claude path (D30, D140).
+    let accounts: Arc<dyn AccountSource> = Arc::new(TmuxAccounts::new(iii.clone()));
 
     iii.register_function(
         surface::STREAM_ID,
         typed_async_with_bad_request(
-            make_stream(iii.clone(), http.clone(), cache.clone(), aborts.clone()),
+            make_stream(
+                iii.clone(),
+                http.clone(),
+                cache.clone(),
+                aborts.clone(),
+                accounts.clone(),
+            ),
             invalid_request_from_serde,
         )
         .description(surface::STREAM_DESC)
@@ -184,23 +221,35 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     );
     iii.register_function(
         surface::REFRESH_MODELS_ID,
-        RegisterFunction::new_async(make_refresh_models(iii.clone(), http.clone()))
-            .description(surface::REFRESH_MODELS_DESC)
-            .metadata(json!({ "internal": true })),
+        RegisterFunction::new_async(make_refresh_models(
+            iii.clone(),
+            http.clone(),
+            accounts.clone(),
+        ))
+        .description(surface::REFRESH_MODELS_DESC)
+        .metadata(json!({ "internal": true })),
     );
 
-    // Re-declare when the router restarts: bind to the router::ready trigger type.
+    // Re-declare whenever the router starts: this handler is the target of
+    // the worker's observer of router::on-ready (observed below).
     {
         let iii_ready = iii.clone();
         let http_ready = http.clone();
+        let lock_ready = declare_lock.clone();
         let cache_ready = cache.clone();
+        let accounts_ready = accounts.clone();
         iii.register_function(
             surface::ON_ROUTER_READY_ID,
             RegisterFunction::new_async(move |_event: RouterReadyEvent| {
-                let (iii, http) = (iii_ready.clone(), http_ready.clone());
+                let (iii, http, lock, accounts) = (
+                    iii_ready.clone(),
+                    http_ready.clone(),
+                    lock_ready.clone(),
+                    accounts_ready.clone(),
+                );
                 cache_ready.invalidate();
                 async move {
-                    tokio::spawn(declare_and_refresh(iii, http));
+                    tokio::spawn(declare_and_refresh(iii, http, lock, accounts));
                     Ok::<_, Error>(ProviderReadyAck { ok: true })
                 }
             })
@@ -212,14 +261,22 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     // Exact prompt token count behind router::count_tokens, authenticated
     // with the same OAuth credential path as stream.
     {
-        let (iii_count, http_count, cache_count) = (iii.clone(), http.clone(), cache.clone());
+        let (iii_count, http_count, cache_count, accounts_count) =
+            (iii.clone(), http.clone(), cache.clone(), accounts.clone());
         iii.register_function(
             surface::COUNT_TOKENS_ID,
             typed_async_with_bad_request(
                 move |req: crate::count_tokens::CountTokensRequest| {
-                    let (iii, http, cache) =
-                        (iii_count.clone(), http_count.clone(), cache_count.clone());
-                    async move { crate::count_tokens::handle(&iii, &http, &cache, req).await }
+                    let (iii, http, cache, accounts) = (
+                        iii_count.clone(),
+                        http_count.clone(),
+                        cache_count.clone(),
+                        accounts_count.clone(),
+                    );
+                    async move {
+                        crate::count_tokens::handle(&iii, &http, &cache, accounts.as_ref(), req)
+                            .await
+                    }
                 },
                 |e: serde_json::Error| invalid_request(format!("bad CountTokensRequest: {e}")),
             )
@@ -227,15 +284,18 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
             .metadata(json!({ "internal": true })),
         );
     }
-    let _ = iii.register_trigger(RegisterTriggerInput::new(
-        "router::ready",
-        surface::ON_ROUTER_READY_ID,
-        json!({}),
-    ));
+    // The observer outlives router restarts: it waits `pending` while
+    // llm-router is down, and every router start's ready event reaches it.
+    observe_router_ready(&iii, surface::ON_ROUTER_READY_ID);
 
     // Boot declare, off the boot path (a missing router must not block boot).
-    tokio::spawn(declare_and_refresh(iii.clone(), http.clone()));
-    tokio::spawn(refresh_models_periodically(iii, http));
+    tokio::spawn(declare_and_refresh(
+        iii.clone(),
+        http.clone(),
+        declare_lock,
+        accounts.clone(),
+    ));
+    tokio::spawn(refresh_models_periodically(iii, http, accounts));
     Ok(())
 }
 

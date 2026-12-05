@@ -20,8 +20,8 @@ import { type MemoryItem, preview, type TurnPreview } from './memory-data'
  * composes the ENTIRE memory payload a chat turn on this bank would get,
  * via `memory::preview`, which runs the same code as the pre-generate
  * hook: the system-prompt section with rules and budgets applied, the
- * memories after the ambient floor and token budget, and the appended
- * message verbatim.
+ * pinned memories every turn opens with, the recalled ones past the
+ * relevance cut and token budget, and the appended message verbatim.
  */
 
 interface RecallPanelProps {
@@ -80,7 +80,9 @@ export function RecallPanel({ host, bank, memories, tags }: RecallPanelProps) {
     }
   }
 
-  const maxScore = result?.memories[0]?.score || 1
+  // Pinned lines lead with score 0: the best recalled line sets the scale.
+  const maxScore =
+    Math.max(0, ...(result?.memories ?? []).map((m) => m.score)) || 1
 
   return (
     <div className="mem-ui-stack">
@@ -166,7 +168,7 @@ export function RecallPanel({ host, bank, memories, tags }: RecallPanelProps) {
           {result.memories.length === 0 ? (
             <EmptyState
               title="no memories would be appended"
-              description="nothing in this bank matches this question and nothing is strong enough for the ambient floor. the rules above still land."
+              description="nothing in this bank is relevant to this message; the rules above still land."
             />
           ) : (
             <div className="mem-ui-stack tight">
@@ -175,31 +177,28 @@ export function RecallPanel({ host, bank, memories, tags }: RecallPanelProps) {
                 retrieval: {result.retrieval || 'bm25-entity'}
               </span>
               <ul className="mem-ui-fact-list">
-                {result.memories.map(({ memory, score }) => (
+                {result.memories.map(({ memory, score, bank }) => (
                   <li key={memory.id} className="mem-ui-recall-item">
                     <div className="mem-ui-row">
                       <span
-                        className={`mem-ui-scorebar${score > 0 ? ' on' : ''}`}
+                        className="mem-ui-scorebar on"
                         style={{
                           width: `${Math.max(4, Math.round((score / maxScore) * 64))}px`,
                         }}
                         aria-hidden
                       />
                       <span className="mem-ui-score">
-                        {score > 0 ? score.toFixed(2) : 'ambient'}
+                        {score > 0 ? score.toFixed(2) : 'always'}
                       </span>
                       {memory.pinned ? (
                         <Badge variant="accent">Pinned</Badge>
                       ) : null}
+                      {bank ? <Badge>{bank}</Badge> : null}
                     </div>
                     <p className="mem-ui-fact-text">{memory.text}</p>
                   </li>
                 ))}
               </ul>
-              <p className="mem-ui-subhint">
-                "ambient" = didn't match the question, but strong enough that
-                every turn gets it (pinned and most-seen memories)
-              </p>
             </div>
           )}
         </div>

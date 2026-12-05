@@ -7,7 +7,7 @@ mod options;
 mod questions;
 pub use options::RequestOptions;
 
-pub use answers::{unique_map, validate_answer, Answer};
+pub use answers::{Answer, unique_map, validate_answer};
 pub use encoding::{
     encode_evaluation, encode_evaluation_with_limits, validate_request,
     validate_request_with_limits,
@@ -21,6 +21,10 @@ use std::collections::BTreeMap;
 pub const FUNCTION_ID: &str = "judge::evaluate";
 pub const MODELS_FUNCTION_ID: &str = "judge::models::list";
 pub const CANCEL_FUNCTION_ID: &str = "judge::cancel";
+/// Read by the Console straight from `judge-<provider>::status` (the hub does
+/// not forward it): whether the provider holds what an evaluation needs.
+/// Providers that need nothing to answer (local models) may not register it.
+pub const STATUS_FUNCTION_ID: &str = "judge::status";
 /// The hub forwards each public function to `judge-<provider>::<surface>`;
 /// provider workers register exactly these ids, as internal functions.
 pub fn provider_function_id(provider: &str, public_id: &str) -> String {
@@ -35,6 +39,12 @@ pub fn provider_function_id(provider: &str, public_id: &str) -> String {
 /// Caller-supplied and unauthenticated: a routing preference, never an
 /// access decision.
 pub const PROVIDER_BAGGAGE_KEY: &str = "iii.judge.provider";
+
+/// The provider value that means "no judge": a session that sets it gets
+/// `ProviderUnavailable` from the hub without any provider being called, so
+/// every caller carries on exactly as it does when no judge is deployed.
+/// Reserved: no `judge-off` worker is ever routed to.
+pub const OFF_PROVIDER: &str = "off";
 
 /// `judge-<provider>` suffixes are worker names: lowercase letters, digits and
 /// hyphens, at most 64 bytes.
@@ -210,6 +220,18 @@ pub enum ErrorCode {
     /// The selected `judge-<provider>` worker is not registered on the engine,
     /// or (a local provider) its model failed to load.
     ProviderUnavailable,
+}
+
+/// `judge-<provider>::status`, answered without network calls or model loads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StatusResponse {
+    /// An evaluation would get past credentials: a hosted provider holds a
+    /// usable key. Says nothing about whether the upstream accepts it.
+    pub configured: bool,
+    /// Why not, naming the fix and never a value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

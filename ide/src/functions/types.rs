@@ -22,8 +22,7 @@ use crate::target::Target;
 /// mistake. Surfaced both from `deserialize_command` (typed-request path)
 /// and from any remaining `Value` parsing sites so the LLM gets the same
 /// recovery hint regardless of how the request was deserialized.
-const COMMAND_ARRAY_HINT: &str =
-    "'command' must be a string (got array). Pass the program name in \
+const COMMAND_ARRAY_HINT: &str = "'command' must be a string (got array). Pass the program name in \
      'command' and arguments in 'args', e.g. \
      {\"command\": \"sh\", \"args\": [\"-lc\", \"ls -la\"]}";
 
@@ -122,6 +121,12 @@ pub struct ExecRequest {
     /// sandbox); omit to leave stdin at /dev/null.
     #[serde(default)]
     pub stdin: Option<String>,
+    /// Whether the session moves into a git worktree this call adds (default
+    /// true). Pass `false` to keep the session in its folder.
+    // The turn hook reads it from the raw call (`worktree_follow`).
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub follow_worktree: Option<bool>,
     /// Where to run the command. Defaults to the host worker; pass
     /// `{ kind: "sandbox", sandbox_id }` to forward the call to a microVM.
     #[serde(default)]
@@ -132,7 +137,7 @@ pub struct ExecRequest {
 // Extends `ExecRequest` with a caller-supplied background job ID.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ExecBgRequest {
-    /// Optional non-blank ID for registering shell::job-finished before
+    /// Optional non-blank ID for observing shell::on-job-finished before
     /// execution. Must be unique among retained jobs in this worker. Omit
     /// or pass null to generate a job-UUID automatically.
     #[serde(default)]
@@ -160,6 +165,11 @@ pub struct ExecBgRequest {
     #[serde(default)]
     #[schemars(skip)]
     pub fs_scope: Option<FsScope>,
+    /// Internal owning harness session, stamped (overwritten) by the harness
+    /// call chokepoint; omitted from published schema.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub session_id: Option<String>,
     /// Per-call env values (host only, S210 on sandbox); exec-hijacking keys
     /// (PATH, IFS, HOME, LD_*/DYLD_*, …) reject the whole call S210.
     // Deny-only: see DANGEROUS_ENV_KEYS; values override forwarded ones, and
@@ -223,6 +233,19 @@ pub struct KillResponse {
     pub status: JobStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// Wire request for `shell::kill-session-jobs` (harness-internal).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct KillSessionJobsRequest {
+    /// Harness sessions whose running background jobs are killed.
+    pub session_ids: Vec<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct KillSessionJobsResponse {
+    /// Ids of the jobs this call killed.
+    pub killed: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { ConfigFormProps, ExtensionIii, SelectProps, SettingsFieldProps } from '@iii-dev/console-ui'
+import type { ConfigFormProps, ExtensionIii, SettingsFieldProps } from '@iii-dev/console-ui'
 import { act, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -11,22 +11,6 @@ import { JudgeRoutingForm, listProviders } from './index'
 vi.mock('@iii-dev/console-ui', () => ({
   Button: ({ children, ...props }: ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props}>{children}</button>,
   Chip: ({ tone, children }: { tone?: string; children: ReactNode }) => <span data-chip={tone}>{children}</span>,
-  Select: ({ id, name, value, options, onChange, onClear, allowEmpty, emptyLabel, 'aria-busy': busy }: SelectProps) => (
-    <select
-      id={id}
-      name={name}
-      value={value ?? ''}
-      aria-busy={busy}
-      onChange={(event) => (event.currentTarget.value === '' ? onClear?.() : onChange(event.currentTarget.value))}
-    >
-      {allowEmpty ? <option value="">{emptyLabel}</option> : null}
-      {options?.map((option) => (
-        <option key={option.value} value={option.value} data-description={option.description}>
-          {option.label}
-        </option>
-      ))}
-    </select>
-  ),
   SettingsField: ({ id, field, label, description, error, meta, renderControl }: SettingsFieldProps) => (
     <div data-field={field}>
       <label htmlFor={id}>{label}</label>
@@ -61,19 +45,20 @@ const registry = {
   functions: [
     { function_id: 'judge-typesafe::evaluate', namespace: 'my-project', worker_name: 'judge-typesafe' },
     { function_id: 'judge-typesafe::cancel', namespace: 'my-project', worker_name: 'judge-typesafe' },
+    { function_id: 'judge-typesafe::status', namespace: 'my-project', worker_name: 'judge-typesafe' },
     { function_id: 'judge-local-llm::evaluate', namespace: 'my-project', worker_name: 'judge-local-llm' },
     { function_id: 'judge-laya::configuration-id', namespace: 'my-project', worker_name: 'judge-laya' },
     { function_id: 'judge::evaluate', namespace: 'my-project', worker_name: 'judge' },
     { function_id: 'judgemental::evaluate', namespace: 'my-project', worker_name: 'judgemental' },
   ],
 }
-type Engine = Pick<ExtensionIii, 'trigger'>
+type Engine = Pick<ExtensionIii, 'call'>
 const engine = (reply: unknown = registry) => {
-  const trigger = vi.fn(async (_id: string, _payload?: Record<string, unknown>, _options?: { timeoutMs?: number }) => {
+  const call = vi.fn(async (_id: string, _payload?: Record<string, unknown>, _options?: { timeoutMs?: number }) => {
     if (reply instanceof Error) throw reply
     return reply
   })
-  return { trigger } as unknown as Engine & { trigger: typeof trigger }
+  return { call } as unknown as Engine & { call: typeof call }
 }
 
 let root: Root | undefined
@@ -90,6 +75,14 @@ async function mount(
   )
   return { container, onChange, iii }
 }
+/** The judge rows of the Default judge group, by provider id. */
+const rows = (container: HTMLElement) =>
+  [...container.querySelectorAll<HTMLButtonElement>('[data-judge-choice]')].map((row) => row.dataset.judgeChoice)
+const row = (container: HTMLElement, provider: string) =>
+  container.querySelector<HTMLButtonElement>(`[data-judge-choice="${provider}"]`)!
+const description = (container: HTMLElement, provider: string) =>
+  row(container, provider).querySelector('.judge-ui-form-judge-description')?.textContent
+
 afterEach(async () => {
   if (root) await act(async () => root!.unmount())
   root = undefined
@@ -97,56 +90,47 @@ afterEach(async () => {
 })
 
 describe('listProviders', () => {
-  it('keeps one row per judge-<provider> worker answering evaluate', async () => {
+  it('keeps one row per judge-<provider> worker answering evaluate, noting which answer status', async () => {
     await expect(listProviders(engine())).resolves.toEqual([
-      { provider: 'laya', worker: 'judge-laya', namespace: 'my-project' },
-      { provider: 'local-llm', worker: 'judge-local-llm', namespace: 'my-project' },
-      { provider: 'typesafe', worker: 'judge-typesafe', namespace: 'my-project' },
+      { provider: 'laya', worker: 'judge-laya', namespace: 'my-project', status: false },
+      { provider: 'local-llm', worker: 'judge-local-llm', namespace: 'my-project', status: false },
+      { provider: 'typesafe', worker: 'judge-typesafe', namespace: 'my-project', status: true },
     ])
   })
 })
 
 describe('JudgeRoutingForm', () => {
-  it('offers the registered providers, the built-in default, and marks the selection as registered', async () => {
+  it('offers the registered providers as rows with their names, and marks the selection as registered', async () => {
     const { container, iii } = await mount({ provider: 'typesafe' })
-    expect(iii.trigger).toHaveBeenCalledWith(
-      'engine::functions::list',
-      { include_internal: true },
-      { timeoutMs: 10_000 },
-    )
-    const select = container.querySelector<HTMLSelectElement>('select[name="provider"]')!
-    expect([...select.options].map((option) => option.value)).toEqual(['', 'laya', 'local-llm', 'typesafe'])
-    expect(select.options[0].textContent).toBe('Built-in default (typesafe)')
-    expect(select.options[3].dataset.description).toBe('judge-typesafe · my-project')
-    expect(select.options[1].dataset.description).toBe('judge-laya · my-project')
-    expect(select.value).toBe('typesafe')
-    expect(container.querySelector('[data-chip="success"]')?.textContent).toBe('judge-typesafe · my-project')
+    expect(iii.call).toHaveBeenCalledWith('engine::functions::list', { include_internal: true }, { timeoutMs: 10_000 })
+    expect(rows(container)).toEqual(['laya', 'local-llm', 'typesafe'])
+    expect(row(container, 'typesafe').textContent).toContain('Jev')
+    expect(description(container, 'typesafe')).toBe('judge-typesafe · my-project')
+    expect(description(container, 'laya')).toBe('judge-laya · my-project')
+    expect(row(container, 'typesafe').getAttribute('aria-pressed')).toBe('true')
+    expect(row(container, 'laya').getAttribute('aria-pressed')).toBe('false')
     expect(container.querySelector('[role="alert"]')).toBeNull()
   })
 
-  it('emits the chosen provider, preserves unknown fields, and clears back to the built-in default', async () => {
+  it('emits the chosen provider and preserves unknown fields', async () => {
     const value = Object.freeze({ provider: 'typesafe', future: { keep: true } })
     const { container, onChange } = await mount(value)
-    const select = container.querySelector<HTMLSelectElement>('select[name="provider"]')!
-    await act(async () => {
-      select.value = 'local-llm'
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await act(async () => row(container, 'local-llm').click())
     expect(onChange).toHaveBeenCalledExactlyOnceWith({ ...value, provider: 'local-llm' })
-    onChange.mockClear()
-    await act(async () => {
-      select.value = ''
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+  })
+
+  it('leaves an empty entry empty when the built-in default is picked again', async () => {
+    const { container, onChange } = await mount({ future: { keep: true } })
+    expect(row(container, 'typesafe').getAttribute('aria-pressed')).toBe('true')
+    expect(description(container, 'typesafe')).toBe('Built-in default · judge-typesafe · my-project')
+    await act(async () => row(container, 'typesafe').click())
     expect(onChange).toHaveBeenCalledExactlyOnceWith({ future: { keep: true } })
   })
 
   it('keeps an unregistered stored provider selectable and warns that calls will fail', async () => {
     const { container } = await mount({ provider: 'missing' })
-    const select = container.querySelector<HTMLSelectElement>('select[name="provider"]')!
-    expect(select.value).toBe('missing')
-    expect(select.options[select.selectedIndex].dataset.description).toBe('Not registered on the engine')
-    expect(container.querySelector('[data-chip="warning"]')?.textContent).toBe('judge-missing not registered')
+    expect(row(container, 'missing').getAttribute('aria-pressed')).toBe('true')
+    expect(description(container, 'missing')).toBe('judge-missing is not running')
     const alert = container.querySelector('[role="alert"][data-variant="warn"]')
     expect(alert?.textContent).toContain('judge-missing is not running')
     expect(alert?.textContent).toContain('provider_unavailable')
@@ -154,7 +138,6 @@ describe('JudgeRoutingForm', () => {
 
   it('treats an empty entry as the built-in default and reports it against the registry', async () => {
     const { container } = await mount({}, engine({ functions: [] }))
-    expect(container.querySelector('[data-chip="warning"]')?.textContent).toBe('judge-typesafe not registered')
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('judge-typesafe is not running')
   })
 
@@ -163,9 +146,9 @@ describe('JudgeRoutingForm', () => {
     const { container } = await mount({ provider: 'typesafe' }, iii)
     const alert = container.querySelector('[role="alert"][data-variant="warn"]')!
     expect(alert.textContent).toContain('engine offline')
-    expect(container.querySelector<HTMLSelectElement>('select[name="provider"]')!.value).toBe('typesafe')
+    expect(row(container, 'typesafe').getAttribute('aria-pressed')).toBe('true')
     await act(async () => alert.querySelector('button')!.click())
-    expect(iii.trigger).toHaveBeenCalledTimes(2)
+    expect(iii.call).toHaveBeenCalledTimes(2)
   })
 
   it('shows validation errors on the field and the rest in a panel', async () => {
@@ -182,13 +165,13 @@ describe('JudgeRoutingForm', () => {
     const { container, onChange, iii } = await mount('${JUDGE_CONFIGURATION}')
     expect(container.textContent).toContain('single value')
     expect(onChange).not.toHaveBeenCalled()
-    expect(iii.trigger).toHaveBeenCalledTimes(1)
+    expect(iii.call).toHaveBeenCalledTimes(1)
   })
 
   it('shows a provider known only by its configuration id as registered and toggles preload_all', async () => {
     const value = Object.freeze({ provider: 'laya', future: { keep: true } })
     const { container, onChange } = await mount(value)
-    expect(container.querySelector('[data-chip="success"]')?.textContent).toBe('judge-laya · my-project')
+    expect(row(container, 'laya').getAttribute('aria-pressed')).toBe('true')
     expect(container.querySelector('[role="alert"]')).toBeNull()
     const preload = container.querySelector<HTMLInputElement>('#judge-cfg-preload_all')!
     expect(preload.checked).toBe(false)

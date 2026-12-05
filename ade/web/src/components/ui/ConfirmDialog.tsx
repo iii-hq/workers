@@ -1,102 +1,171 @@
 import * as React from 'react'
-import { Button } from './Button'
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from './Dialog'
+import { Button } from '@/components/shadcn/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogTitle,
+} from '@/components/shadcn/dialog'
 
 // viewport: phone chrome — shared modal margins, stacked actions and touch targets.
 
 export interface ConfirmDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** The question, naming the thing at stake: `Delete index.html?`. */
   title: string
+  /** One or two plain sentences: what happens, and whether it can be undone. */
   description?: React.ReactNode
-  /** Lines listed under the description, e.g. the unsaved items at stake. */
-  details?: readonly string[]
   confirmLabel?: string
   cancelLabel?: string
-  /** `danger` paints the confirm control in `alert` for destructive actions. */
+  /** `danger` paints the confirm control in `destructive` for destructive actions. */
   tone?: 'default' | 'danger'
-  onConfirm: () => void
+  /**
+   * The confirmed action. A promise keeps the dialog open while it runs
+   * (the confirm control shows `busyLabel`, nothing else is clickable) and
+   * closes it once it resolves; a rejection stays open with its message
+   * under the description, and the confirm control tries again.
+   */
+  onConfirm: () => void | Promise<void>
   onCancel?: () => void
+  /** The confirm control's label while an async `onConfirm` runs. */
+  busyLabel?: string
+  /** Why the action failed, from outside the dialog (it opens on the failure,
+ the confirm control then tries again). A rejected `onConfirm` sets its
+ own. While one shows, the controls read `Retry …` and `Close`. */
+  error?: string | null
 }
 
-/** The console's confirmation in place of `window.confirm`; cancel owns initial focus. */
+/**
+ * The console's one confirmation, in place of `window.confirm`: the shadcn
+ * dialog as an alert dialog, with a title, a short description, and the
+ * actions on their own band. Nothing else goes in it. Cancel owns initial
+ * focus; Escape, the close control, Cancel and a click outside all cancel.
+ */
 export function ConfirmDialog({
   open,
   onOpenChange,
   title,
   description,
-  details,
   confirmLabel = 'Continue',
   cancelLabel = 'Cancel',
   tone = 'default',
   onConfirm,
   onCancel,
+  busyLabel,
+  error: outsideError = null,
 }: ConfirmDialogProps) {
   const cancelRef = React.useRef<HTMLButtonElement>(null)
-  const settle = (confirmed: boolean) => {
+  const [busy, setBusy] = React.useState(false)
+  const [ownError, setError] = React.useState<string | null>(null)
+  const error = ownError ?? outsideError
+  const busyRef = React.useRef(false)
+  // Each opening starts clean.
+  React.useEffect(() => {
+    if (!open) return
+    setError(null)
+  }, [open])
+  const cancel = () => {
+    if (busyRef.current) return
     onOpenChange(false)
-    if (confirmed) onConfirm()
-    else onCancel?.()
+    onCancel?.()
+  }
+  const confirm = () => {
+    if (busyRef.current) return
+    const result = onConfirm()
+    if (!(result instanceof Promise)) {
+      onOpenChange(false)
+      return
+    }
+    busyRef.current = true
+    setBusy(true)
+    setError(null)
+    result.then(
+      () => {
+        busyRef.current = false
+        setBusy(false)
+        onOpenChange(false)
+      },
+      (reason: unknown) => {
+        busyRef.current = false
+        setBusy(false)
+        setError(reason instanceof Error ? reason.message : String(reason))
+      },
+    )
   }
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next) settle(false)
+        if (!next) cancel()
       }}
     >
       <DialogContent
         role="alertdialog"
-        className="w-[calc(100%-24px)] max-w-md"
-        onOpenAutoFocus={(event) => {
-          event.preventDefault()
-          cancelRef.current?.focus()
-        }}
+        aria-busy={busy || undefined}
+        className="flex max-h-[85vh] w-[calc(100%-24px)] max-w-[440px] flex-col gap-0 overflow-hidden p-0 font-inter sm:max-w-[440px]"
+        // Cancel takes the first focus: Enter never confirms by accident.
+        initialFocus={() => cancelRef.current}
       >
-        <DialogTitle className="pr-8 text-[14px]">{title}</DialogTitle>
-        {description ? (
-          <DialogDescription className="mt-2 text-[13px] leading-relaxed">
-            {description}
-          </DialogDescription>
+        {/* The text scrolls when it is taller than the dialog (at most 85vh), so
+ the actions below always stay on screen. Its tab stop lets a
+ keyboard scroll it (Safari focuses no scroll container itself). */}
+        <section
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: the scrolling region must be reachable by keyboard
+          tabIndex={0}
+          className="min-h-0 overflow-y-auto overscroll-contain px-6 pt-6 pb-5 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none"
+        >
+          <DialogTitle className="break-words pr-8 text-base leading-6 font-semibold">
+            {title}
+          </DialogTitle>
+          {description ? (
+            <DialogDescription className="mt-1.5 break-words text-sm leading-[22px]">
+              {description}
+            </DialogDescription>
+          ) : null}
+        </section>
+        {/* Why the action failed stays in sight, above the actions, however
+ far the text above is scrolled; on a very short screen it shrinks
+ and scrolls before the actions do. */}
+        {error ? (
+          <p
+            role="alert"
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: the error scrolls when long and must be reachable by keyboard
+            tabIndex={0}
+            className="max-h-[30vh] min-h-0 overflow-y-auto px-6 pb-5 text-sm leading-[22px] break-words text-destructive focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none"
+          >
+            {error}
+          </p>
         ) : null}
-        {details && details.length > 0 ? (
-          <ul className="mt-3 space-y-1 rounded-sm bg-surface px-3 py-2 font-sans text-[12px] text-ink">
-            {details.map((line, index) => (
-              <li
-                // biome-ignore lint/suspicious/noArrayIndexKey: lines are positional and may repeat
-                key={`${index}:${line}`}
-                className="truncate"
-              >
-                {line}
-              </li>
-            ))}
-          </ul>
-        ) : null}
-        <div className="mt-5 flex flex-col-reverse justify-end gap-2 sm:flex-row">
+        {/* The actions sit on their own band, one surface step down. */}
+        <DialogFooter className="m-0 shrink-0 px-6 py-4">
           <Button
             ref={cancelRef}
             type="button"
-            variant="pill"
-            size="sm"
-            className="h-12 sm:h-8"
-            onClick={() => settle(false)}
+            variant="secondary"
+            size="lg"
+            disabled={busy}
+            className="h-11 sm:h-9"
+            onClick={cancel}
           >
-            {cancelLabel}
+            {error ? 'Close' : cancelLabel}
           </Button>
           <Button
             type="button"
-            variant="primary"
-            size="sm"
-            className={
-              tone === 'danger'
-                ? 'h-12 bg-alert text-white hover:bg-alert/90 sm:h-8'
-                : 'h-12 sm:h-8'
-            }
-            onClick={() => settle(true)}
+            variant={tone === 'danger' ? 'destructive' : 'default'}
+            size="lg"
+            disabled={busy}
+            className="h-11 sm:h-9"
+            onClick={confirm}
           >
-            {confirmLabel}
+            {busy && busyLabel
+              ? busyLabel
+              : error
+                ? `Retry ${confirmLabel.charAt(0).toLowerCase()}${confirmLabel.slice(1)}`
+                : confirmLabel}
           </Button>
-        </div>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   )
@@ -105,19 +174,14 @@ export function ConfirmDialog({
 export interface ConfirmOptions
   extends Pick<
     ConfirmDialogProps,
-    | 'title'
-    | 'description'
-    | 'details'
-    | 'confirmLabel'
-    | 'cancelLabel'
-    | 'tone'
+    'title' | 'description' | 'confirmLabel' | 'cancelLabel' | 'tone'
   > {}
 
 /**
  * `window.confirm` shaped around `ConfirmDialog`: render `dialog` once in the
  * component, then `await confirm({ title, … })` where the native box used to
- * be. Escape, the close control and Cancel resolve `false`; a second call
- * while one is open cancels the first; unmounting cancels whatever is open.
+ * be. Escape and Cancel resolve `false`; a second call while one is open
+ * cancels the first; unmounting cancels whatever is open.
  */
 export function useConfirm(): {
   confirm: (options: ConfirmOptions) => Promise<boolean>
@@ -149,7 +213,6 @@ export function useConfirm(): {
       }}
       title={options?.title ?? ''}
       description={options?.description}
-      details={options?.details}
       confirmLabel={options?.confirmLabel}
       cancelLabel={options?.cancelLabel}
       tone={options?.tone}

@@ -8,12 +8,12 @@
 //! saying otherwise would leave a row running forever.
 
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::Runtime;
+use crate::SentinelError;
 use crate::investigation::proxies::EngineWindow;
 use crate::investigation::{Harness, SendOutcome, TurnMetrics, TurnStatus};
-use crate::SentinelError;
 
 pub struct IiiHarness {
     runtime: Runtime,
@@ -27,6 +27,11 @@ impl IiiHarness {
 
 #[async_trait]
 impl Harness for IiiHarness {
+    async fn profile(&self, id: &str) -> Result<Value, SentinelError> {
+        self.runtime
+            .call("directory::agents::get", json!({"id":id}))
+            .await
+    }
     async fn grant_filesystem(&self, session_id: &str, root: &str) {
         if root.is_empty() {
             return;
@@ -107,11 +112,11 @@ impl Harness for IiiHarness {
         }))
     }
 
-    async fn stop(&self, session_id: &str, turn_id: &str) -> Result<(), SentinelError> {
+    async fn stop(&self, session_id: &str) -> Result<(), SentinelError> {
         self.runtime
             .call(
                 "harness::stop",
-                json!({ "session_id": session_id, "turn_id": turn_id }),
+                json!({ "session_id": session_id, "quiet_deadlines": true }),
             )
             .await?;
         Ok(())
@@ -212,9 +217,15 @@ impl EngineWindow for IiiEngineWindow {
         if include_spans {
             let spans = self
                 .runtime
-                .call(
+                .call_patiently(
                     "engine::traces::spans",
-                    json!({ "trace_id": trace_id, "search_all_spans": true, "limit": FLAT_SPANS_MAX }),
+                    // The shape only: events carry the captured payloads.
+                    json!({
+                        "trace_id": trace_id,
+                        "search_all_spans": true,
+                        "include_events": false,
+                        "limit": FLAT_SPANS_MAX,
+                    }),
                 )
                 .await
                 .ok()

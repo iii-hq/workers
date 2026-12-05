@@ -4,10 +4,10 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use iii_sdk::protocol::TriggerRequest;
 use iii_sdk::IIIClient;
+use iii_sdk::protocol::CallRequest;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::error::HarnessError;
 use crate::types::content::ContentBlock;
@@ -21,6 +21,19 @@ pub struct LoadedEntry {
     pub message: Option<AgentMessage>,
     #[serde(default)]
     pub custom: Option<LoadedCustom>,
+}
+
+/// How much of each message [`SessionClient::messages_from`] asks for.
+/// `Usage` keeps the message shapes but not their bulk: assistant content
+/// is only its `function_call` blocks (no arguments), other roles' content
+/// is empty — enough for usage counters — and the `superseded_generation`
+/// custom entries are included (they carry billed usage). A session-manager
+/// that predates the option ignores it and returns full content, which reads
+/// the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Projection {
+    Full,
+    Usage,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -51,6 +64,16 @@ struct LoadedSessionMeta {
     /// carries it from a parent onto the children it creates.
     #[serde(default)]
     kind: Option<String>,
+    /// Source session id when `session::fork` created this one.
+    #[serde(default)]
+    forked_from: Option<String>,
+    /// The harness recorded at creation; absent on older sessions and
+    /// older session-managers (see `harnesses::session_harness`).
+    #[serde(default)]
+    harness: Option<String>,
+    /// Milliseconds since epoch.
+    #[serde(default)]
+    created_at: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -69,6 +92,9 @@ struct EnsureSessionResponse {
 pub struct EnsureSessionOutcome {
     pub created: bool,
     pub metadata: serde_json::Map<String, Value>,
+    /// The harness the session runs in: its recorded `harness`, else
+    /// `metadata.agent`, else `iii`.
+    pub harness: String,
 }
 
 fn parse_ensure_response(
@@ -86,9 +112,14 @@ fn parse_ensure_response(
             parsed.meta.session_id
         )));
     }
+    let harness = crate::functions::harnesses::session_harness(
+        parsed.meta.harness.as_deref(),
+        parsed.meta.metadata.as_ref(),
+    );
     Ok(EnsureSessionOutcome {
         created: parsed.created,
         metadata: parsed.meta.metadata.unwrap_or_default(),
+        harness,
     })
 }
 
@@ -97,6 +128,125 @@ struct ListSessionsResponse {
     sessions: Vec<LoadedSessionMeta>,
     #[serde(default)]
     next_cursor: Option<String>,
+}
+
+/// One session as `session::get` / `session::list` report it: the fields
+/// the projects, descriptions and context pane read.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct SessionSummary {
+    pub session_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub metadata: Option<serde_json::Map<String, Value>>,
+    #[serde(default)]
+    pub message_count: u64,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+impl SessionSummary {
+    /// A top-level metadata string, when set and non-empty.
+    pub fn meta_str(&self, key: &str) -> Option<&str> {
+        self.metadata
+            .as_ref()?
+            .get(key)?
+            .as_str()
+            .filter(|value| !value.is_empty())
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct SummaryPage {
+    sessions: Vec<SessionSummary>,
+    #[serde(default)]
+    next_cursor: Option<String>,
+}
+
+/// A `session::patch-meta` request: `set` replaces each named top-level
+/// metadata key whole, `unset` removes keys, every other key stays.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetaPatch {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub set: serde_json::Map<String, Value>,
+    pub unset: Vec<String>,
+    /// Bump the session's `updated_at` (the default). `false` for writes that
+    /// are not activity and must not re-order lists sorted by it: project
+    /// membership (chat-projects D50). A session-manager without
+    /// `session::patch-meta` gets a `set-meta`, which always bumps it.
+    pub touch: bool,
+}
+
+impl Default for MetaPatch {
+    fn default() -> Self {
+        Self {
+            title: None,
+            description: None,
+            set: serde_json::Map::new(),
+            unset: Vec::new(),
+            touch: true,
+        }
+    }
+}
+
+impl MetaPatch {
+    /// The same patch, keeping the session's `updated_at` (`touch: false`).
+    pub fn quiet(mut self) -> Self {
+        self.touch = false;
+        self
+    }
+
+    /// A patch that writes one key.
+    pub fn set(key: &str, value: Value) -> Self {
+        let mut patch = Self::default();
+        patch.set.insert(key.to_string(), value);
+        patch
+    }
+
+    /// A patch that removes one key.
+    pub fn unset(key: &str) -> Self {
+        Self {
+            unset: vec![key.to_string()],
+            ..Self::default()
+        }
+    }
+
+    fn payload(&self, session_id: &str) -> Value {
+        let mut payload = json!({ "session_id": session_id });
+        if let Some(title) = &self.title {
+            payload["title"] = json!(title);
+        }
+        if let Some(description) = &self.description {
+            payload["description"] = json!(description);
+        }
+        if !self.set.is_empty() {
+            payload["set"] = Value::Object(self.set.clone());
+        }
+        if !self.unset.is_empty() {
+            payload["unset"] = json!(self.unset);
+        }
+        if !self.touch {
+            payload["touch"] = json!(false);
+        }
+        payload
+    }
+
+    /// The metadata map after this patch (the fallback's merge).
+    pub fn apply(&self, metadata: &mut serde_json::Map<String, Value>) {
+        for key in &self.unset {
+            metadata.remove(key);
+        }
+        for (key, value) in &self.set {
+            metadata.insert(key.clone(), value.clone());
+        }
+    }
 }
 
 /// See [`SessionClient::turn_hints`].
@@ -119,7 +269,7 @@ impl SessionClient {
 
     async fn call(&self, function_id: &str, payload: Value) -> Result<Value, HarnessError> {
         self.iii
-            .trigger(TriggerRequest {
+            .call(CallRequest {
                 function_id: function_id.to_string(),
                 payload,
                 action: None,
@@ -156,6 +306,113 @@ impl SessionClient {
         }
     }
 
+    /// Call a `session::*` function and return its raw response.
+    pub(crate) async fn call_raw(
+        &self,
+        function_id: &str,
+        payload: Value,
+    ) -> Result<Value, HarnessError> {
+        self.call(function_id, payload).await
+    }
+
+    /// One session's summary, or `None` when it does not exist.
+    pub async fn summary(&self, session_id: &str) -> Result<Option<SessionSummary>, HarnessError> {
+        let response = self
+            .call("session::get", json!({ "session_id": session_id }))
+            .await?;
+        if response.is_null() {
+            return Ok(None);
+        }
+        let meta = response.get("meta").cloned().unwrap_or(Value::Null);
+        serde_json::from_value(meta).map(Some).map_err(|error| {
+            HarnessError::Dependency(format!(
+                "session::get returned malformed metadata for {session_id}: {error}"
+            ))
+        })
+    }
+
+    /// Every session `session::list` reports for `metadata` (a subset
+    /// filter; `None` lists all), across all pages.
+    pub async fn list_summaries(
+        &self,
+        metadata: Option<Value>,
+    ) -> Result<Vec<SessionSummary>, HarnessError> {
+        const PAGE_LIMIT: u64 = 500;
+        let mut out = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors = BTreeSet::new();
+        loop {
+            let mut payload = json!({ "limit": PAGE_LIMIT, "order": "created_asc" });
+            if let Some(filter) = &metadata {
+                payload["metadata"] = filter.clone();
+            }
+            if let Some(value) = &cursor {
+                payload["cursor"] = json!(value);
+            }
+            let response = self.call("session::list", payload).await?;
+            let page: SummaryPage = serde_json::from_value(response).map_err(|error| {
+                HarnessError::Dependency(format!(
+                    "session::list returned a malformed page: {error}"
+                ))
+            })?;
+            out.extend(page.sessions);
+            match page.next_cursor.filter(|value| !value.is_empty()) {
+                Some(next) => {
+                    if !seen_cursors.insert(next.clone()) {
+                        return Err(HarnessError::Dependency(
+                            "session::list repeated a cursor".into(),
+                        ));
+                    }
+                    cursor = Some(next);
+                }
+                None => break,
+            }
+        }
+        Ok(out)
+    }
+
+    /// Merge `patch` into the session's metadata on the server
+    /// (`session::patch-meta`, D9). A session-manager that predates it gets a
+    /// read-merge-write through `session::set-meta` instead. Returns the
+    /// session's meta after the write.
+    pub async fn patch_meta(
+        &self,
+        session_id: &str,
+        patch: &MetaPatch,
+    ) -> Result<Value, HarnessError> {
+        let request = CallRequest {
+            function_id: "session::patch-meta".to_string(),
+            payload: patch.payload(session_id),
+            action: None,
+            timeout_ms: Some(self.timeout_ms),
+        };
+        match self.iii.call(request).await {
+            Ok(response) => Ok(response.get("meta").cloned().unwrap_or(response)),
+            Err(iii_sdk::errors::Error::Remote { code, .. }) if code == "function_not_found" => {
+                tracing::debug!(
+                    session_id,
+                    "session::patch-meta is not registered; merging through session::set-meta"
+                );
+                let mut metadata = self.metadata_of(session_id).await?.ok_or_else(|| {
+                    HarnessError::Dependency(format!("session {session_id} does not exist"))
+                })?;
+                patch.apply(&mut metadata);
+                let mut payload = json!({ "session_id": session_id, "metadata": metadata });
+                if let Some(title) = &patch.title {
+                    payload["title"] = json!(title);
+                }
+                if let Some(description) = &patch.description {
+                    payload["description"] = json!(description);
+                }
+                let response = self.call("session::set-meta", payload).await?;
+                Ok(response.get("meta").cloned().unwrap_or(response))
+            }
+            Err(error) => Err(HarnessError::Dependency(format!(
+                "session::patch-meta: {error}"
+            ))),
+        }
+    }
+
     /// Whether a durable session metadata record exists.
     pub async fn exists(&self, session_id: &str) -> Result<bool, HarnessError> {
         Ok(self.metadata_of(session_id).await?.is_some())
@@ -172,6 +429,16 @@ impl SessionClient {
             .meta(session_id)
             .await?
             .map(|meta| meta.metadata.unwrap_or_default()))
+    }
+
+    /// When `session::fork` created this session — `Ok(None)` for a session
+    /// it did not create, or one that does not exist.
+    pub async fn forked_at(&self, session_id: &str) -> Result<Option<i64>, HarnessError> {
+        Ok(self
+            .meta(session_id)
+            .await?
+            .filter(|meta| meta.forked_from.is_some())
+            .map(|meta| meta.created_at))
     }
 
     /// The coarse status the store holds (`idle` / `working` / `done` /
@@ -414,19 +681,28 @@ impl SessionClient {
     }
 
     /// Replace a message entry's content (streaming + final write). Returns
-    /// the new revision.
+    /// the new revision. `stop_reason` belongs on the final write of a
+    /// streamed reply only: it records the real one and ends the stream.
+    /// `streaming` marks every other write of a reply, so a regeneration
+    /// over a finished reply reads as streaming again.
+    /// `timestamp` sets the message's own time; only the final write of a
+    /// reply passes it, so the reply ends when it finished, not when its
+    /// placeholder was appended.
     ///
     /// Fires once per stream batch — dozens of calls per turn — so the call
     /// site is tagged `iii.tag.hidden`: its spans (and the session-manager
     /// handler span behind them) stack into the trace UI's internal section,
     /// hidden by default.
+    #[allow(clippy::too_many_arguments)]
     pub async fn update_message(
         &self,
         session_id: &str,
         entry_id: &str,
         content: &[ContentBlock],
         usage: Option<&crate::types::event::Usage>,
-        details: Option<&Value>,
+        stop_reason: Option<crate::types::event::StopReason>,
+        streaming: bool,
+        timestamp: Option<i64>,
         origin: Option<&Value>,
     ) -> Result<u64, HarnessError> {
         let mut payload = json!({
@@ -434,8 +710,14 @@ impl SessionClient {
             "entry_id": entry_id,
             "content": content,
         });
-        if let Some(d) = details {
-            payload["details"] = d.clone();
+        if let Some(t) = timestamp {
+            payload["timestamp"] = json!(t);
+        }
+        if let Some(reason) = stop_reason {
+            payload["stop_reason"] = json!(reason);
+        }
+        if streaming {
+            payload["streaming"] = json!(true);
         }
         if let Some(u) = usage {
             payload["usage"] = serde_json::to_value(u).map_err(|error| {
@@ -451,6 +733,17 @@ impl SessionClient {
         )
         .await?;
         Ok(resp.get("revision").and_then(Value::as_u64).unwrap_or(0))
+    }
+
+    /// An entry's revision (0 when it is gone): every `update_message` moves it.
+    pub async fn revision(&self, session_id: &str, entry_id: &str) -> Result<u64, HarnessError> {
+        let resp = self
+            .call(
+                "session::get-message",
+                json!({ "session_id": session_id, "entry_id": entry_id }),
+            )
+            .await?;
+        Ok(resp["entry"]["revision"].as_u64().unwrap_or(0))
     }
 
     /// Load the **entire** active path, oldest first. `include_custom`
@@ -516,20 +809,26 @@ impl SessionClient {
         &self,
         session_id: &str,
     ) -> Result<Vec<LoadedEntry>, HarnessError> {
-        const PAGE_LIMIT: u64 = 500;
+        self.messages_from(session_id, None, Projection::Full).await
+    }
+
+    /// The active path's messages, every page, all of them or only those
+    /// strictly after `after_entry_id` (an incremental read from a known
+    /// watermark). A watermark no longer on the path — a fork moved the
+    /// leaf — is an error (`session/invalid_cursor`): read it all instead.
+    pub async fn messages_from(
+        &self,
+        session_id: &str,
+        after_entry_id: Option<&str>,
+        projection: Projection,
+    ) -> Result<Vec<LoadedEntry>, HarnessError> {
         let mut out = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen_cursors = BTreeSet::new();
 
         loop {
-            let mut payload = json!({
-                "session_id": session_id,
-                "include_custom": false,
-                "limit": PAGE_LIMIT,
-            });
-            if let Some(value) = &cursor {
-                payload["cursor"] = json!(value);
-            }
+            let payload =
+                messages_page_payload(session_id, after_entry_id, projection, cursor.as_deref());
             let response = self.call("session::messages", payload).await?;
             let messages = response
                 .get("messages")
@@ -636,12 +935,16 @@ impl SessionClient {
 /// options are OMITTED, never sent as null: session-manager's defaults —
 /// notably `kind: "user"` — must stand, and on `ensure` a null would still be
 /// a caller-supplied value the day the contract stops ignoring reuse.
+///
+/// Every session this worker creates runs in its own loop, so each records
+/// `harness: "iii"` (a session-manager before the field ignores it).
 fn init_payload(
     mut payload: Value,
     title: Option<&str>,
     metadata: Option<&Value>,
     kind: Option<&str>,
 ) -> Value {
+    payload["harness"] = json!(crate::functions::harnesses::III);
     if let Some(t) = title {
         payload["title"] = json!(t);
     }
@@ -650,6 +953,37 @@ fn init_payload(
     }
     if let Some(k) = kind {
         payload["kind"] = json!(k);
+    }
+    payload
+}
+
+/// One `session::messages` page request of [`SessionClient::messages_from`].
+fn messages_page_payload(
+    session_id: &str,
+    after_entry_id: Option<&str>,
+    projection: Projection,
+    cursor: Option<&str>,
+) -> Value {
+    let mut payload = json!({
+        "session_id": session_id,
+        // Usage readers also need the superseded_generation entries a
+        // regenerated step keeps (custom entries come back only on request).
+        "include_custom": projection == Projection::Usage,
+        "limit": 500,
+    });
+    // Ignored by session-manager once a cursor is set: the cursor
+    // already carries the position.
+    if let Some(after) = after_entry_id {
+        payload["after_entry_id"] = json!(after);
+    }
+    if projection == Projection::Usage {
+        payload["content"] = json!("usage");
+        // Custom entries keep their full data under the usage projection; a
+        // session-manager that predates this filter returns them all.
+        payload["custom_types"] = json!([crate::turn_loop::SUPERSEDED_GENERATION]);
+    }
+    if let Some(value) = cursor {
+        payload["cursor"] = json!(value);
     }
     payload
 }
@@ -727,9 +1061,36 @@ mod tests {
         assert_eq!(ensure["title"], "child");
         assert_eq!(ensure["metadata"], metadata);
         assert_eq!(ensure["kind"], "e2e");
+        assert_eq!(ensure["harness"], "iii");
 
+        // Every session this worker creates runs in its own loop: the
+        // harness is always named, nothing else is invented.
         let bare = init_payload(json!({}), None, None, None);
-        assert_eq!(bare, json!({}));
+        assert_eq!(bare, json!({ "harness": "iii" }));
+    }
+
+    // Prevents: a send naming `iii` slipping into a session another harness
+    // runs, or a pre-`harness` session-manager's answer failing the send.
+    #[test]
+    fn ensure_response_reads_the_session_harness() {
+        let recorded = parse_ensure_response(
+            "s_1",
+            json!({ "created": true, "meta": { "session_id": "s_1", "harness": "iii" } }),
+        )
+        .unwrap();
+        assert_eq!(recorded.harness, "iii");
+        let agent_child = parse_ensure_response(
+            "s_1",
+            json!({ "created": false, "meta": { "session_id": "s_1", "metadata": { "agent": "claude-code" } } }),
+        )
+        .unwrap();
+        assert_eq!(agent_child.harness, "claude-code");
+        let legacy = parse_ensure_response(
+            "s_1",
+            json!({ "created": false, "meta": { "session_id": "s_1" } }),
+        )
+        .unwrap();
+        assert_eq!(legacy.harness, "iii");
     }
 
     // Prevents: a spawn under a pre-`kind` parent (no field on the stored
@@ -745,6 +1106,26 @@ mod tests {
         let legacy: GetSessionResponse =
             serde_json::from_value(json!({ "meta": { "session_id": "s_1" } })).unwrap();
         assert_eq!(legacy.meta.kind, None);
+    }
+
+    // Prevents: harness::metrics never seeing the superseded_generation
+    // entries a regenerated step keeps — session-manager returns custom
+    // entries only with `include_custom`, and the usage reads go through
+    // this request — so metrics under-report the billed spend.
+    #[test]
+    fn usage_reads_ask_for_custom_entries() {
+        let usage = messages_page_payload("s_1", Some("e_9"), Projection::Usage, None);
+        assert_eq!(usage["include_custom"], true);
+        // Not the compaction summaries and notices the projection exists to skip.
+        assert_eq!(usage["custom_types"], json!(["superseded_generation"]));
+        assert_eq!(usage["content"], "usage");
+        assert_eq!(usage["after_entry_id"], "e_9");
+
+        let full = messages_page_payload("s_1", None, Projection::Full, Some("c_1"));
+        assert_eq!(full["include_custom"], false);
+        assert!(full.get("content").is_none());
+        assert!(full.get("custom_types").is_none());
+        assert_eq!(full["cursor"], "c_1");
     }
 
     #[test]

@@ -13,9 +13,9 @@ use serde_json::json;
 use super::{Announcement, Investigations, Outcome};
 use crate::store::Db;
 use crate::{
-    ids, DiagnosisRecordRequestV1, DiagnosisRecordResponseV1, DiagnosisSourceV1,
-    GroupChangeReasonV1, GroupStateResponseV1, InvestigationChangedEventV1,
-    InvestigationChangedOpV1, SentinelError,
+    DiagnosisRecordRequestV1, DiagnosisRecordResponseV1, DiagnosisSourceV1, GroupChangeReasonV1,
+    GroupStateResponseV1, InvestigationChangedEventV1, InvestigationChangedOpV1, SentinelError,
+    ids,
 };
 
 /// Who is calling, as the runtime reported it.
@@ -55,46 +55,57 @@ impl<D: Db> Investigations<D> {
                     "session {session_id} names no investigation this worker opened"
                 ))
             })?;
-        if investigation.group_id != request.group_id {
+        let members = self.member_ids(&investigation.id).await?;
+        let joint = members.len() > 1;
+        if investigation.group_id != request.group_id && !members.contains(&request.group_id) {
             return Err(SentinelError::NotThisGroup(format!(
                 "this session investigates {}, not {}",
                 investigation.group_id, request.group_id
             )));
         }
 
-        // `first_pass` only while the automatic pass is the turn in progress.
-        // Everything after it is the conversation, whoever asked for it.
-        let source = if investigation.status.is_running()
-            && caller.turn_id.is_some()
-            && caller.turn_id == investigation.first_pass_turn_id
-        {
+        // `first_pass` while the automatic pass runs, on whichever turn its
+        // session continued in. Everything after it is the conversation,
+        // whoever asked for it.
+        let source = if investigation.status.is_running() && caller.turn_id.is_some() {
             DiagnosisSourceV1::FirstPass
         } else {
             DiagnosisSourceV1::Conversation
         };
 
-        let outcome = self
-            .store()
-            .record_diagnosis(
-                &investigation.id,
-                &investigation.group_id,
-                caller.turn_id.as_deref(),
-                source,
-                &request.diagnosis,
-            )
-            .await?;
+        let outcome = if joint {
+            self.store()
+                .record_joint_diagnosis(
+                    &investigation.id,
+                    &request.group_id,
+                    caller.turn_id.as_deref(),
+                    source,
+                    &request.diagnosis,
+                )
+                .await?
+        } else {
+            self.store()
+                .record_diagnosis(
+                    &investigation.id,
+                    &investigation.group_id,
+                    caller.turn_id.as_deref(),
+                    source,
+                    &request.diagnosis,
+                )
+                .await?
+        };
 
         let mut events = vec![Announcement::Investigation(InvestigationChangedEventV1 {
             op: InvestigationChangedOpV1::Recorded,
             investigation_id: investigation.id.clone(),
-            group_id: investigation.group_id.clone(),
+            group_id: request.group_id.clone(),
             session_id: investigation.session_id.clone(),
             status: investigation.status,
             error: None,
         })];
         if outcome.group_moved {
             events.push(Announcement::Group(GroupStateResponseV1 {
-                group_id: investigation.group_id.clone(),
+                group_id: request.group_id.clone(),
                 status: outcome.group_status,
                 reason: Some(GroupChangeReasonV1::Diagnosed),
             }));

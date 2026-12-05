@@ -12,7 +12,7 @@ How pull requests are gated for workers in this monorepo.
 trusted `main` push to the previous revision.
 A directory is a **worker** when it is owned by a `source.path` entry in the
 private `.deploy/workers.yaml` build catalog. Publishable worker directories
-also retain `iii.worker.yaml` as the public `iii worker` contract.
+also retain `iii.worker.yaml` as the public worker contract that Compose reads.
 
 Outputs:
 
@@ -28,7 +28,7 @@ gates still apply only to workers the PR author edited).
 
 **Metadata-only PRs:** if a worker's only changes match
 `.deploy/workers.yaml`, `iii.worker.yaml`, `README.md`, `Cargo.toml`, `Cargo.lock`, `AGENTS*.md`,
-version/tests/README gates downgrade to GitHub notices.
+`screenshots/**`, version/tests/README gates downgrade to GitHub notices.
 
 ## pr-checks (per changed worker)
 
@@ -37,9 +37,12 @@ version/tests/README gates downgrade to GitHub notices.
 1. `README.md` exists and is non-empty
 2. the `.deploy/workers.yaml` entry parses with required private build fields
 3. `iii.worker.yaml` remains valid and agrees with the catalog on identity,
-   package manifest, deploy shape and semver dependencies
+   package manifest, deploy shape and semver dependencies; `iii_engine_version`,
+   when present, is a semver range such as `">=0.26.0"`
 4. Package-manifest version ≥ version on base branch
 5. `tests/` exists and is non-empty
+6. `screenshots/screenshots.yaml`, when present, passes the Registry's limits
+   (see [`../sops/screenshots.md`](../sops/screenshots.md))
 
 Skill documentation is optional and is not part of this validation gate.
 
@@ -51,7 +54,7 @@ Skill documentation is optional and is not part of this validation gate.
 | Node | `biome ci` | `npm test` (if `tests/` exists) |
 | Python | `ruff check`, `ruff format --check` | `pytest` (if `tests/` exists) |
 
-Workers with `web/package.json` (e.g. `console`) pre-build the SPA before cargo
+Workers with `web/package.json` (e.g. `ade`) pre-build the SPA before cargo
 in both `rust` and `interface-smoke` jobs.
 
 ### Rust reproducibility and caches
@@ -62,6 +65,18 @@ in both `rust` and `interface-smoke` jobs.
 - CI compilation and tests use committed lockfiles via `--locked`.
 - Pull requests restore Rust caches but do not save branch-scoped copies. The
   trusted push after merge advances caches for changed Rust workspaces.
+- The `rust` job also wraps rustc in [sccache](https://github.com/mozilla/sccache)
+  on the GitHub Actions cache backend (`SCCACHE_GHA_VERSION` namespace
+  `ci-rust-v1`). One compile cache serves every worker, so a dependency that
+  resolves to the same crate, features and flags compiles once for all of
+  them. Pull requests run it `READ_ONLY`; only the push after merge writes.
+  GitHub scopes cache entries by ref, and release builds use their own S3
+  cache (`_deploy-build.yml`), so pull request code can never place entries a
+  release build reads. `rust-cache` still restores each worker's `target/`;
+  sccache covers the jobs where that restore misses. When sccache cannot
+  start (for example an unavailable cache service) the job compiles without
+  it, and a lookup the cache service rate-limits (HTTP 429) compiles as a
+  miss. Each job prints `sccache --show-stats` at the end.
 - `rust-version` is a package-level MSRV promise, not an alias for the CI
   toolchain. Add or change it only when that package is actually tested on the
   claimed minimum compiler; the repository does not infer an MSRV from the
@@ -69,20 +84,25 @@ in both `rust` and `interface-smoke` jobs.
 
 ## Interface registration checks and release capture (Rust)
 
-**Why it exists:** Registry discovery is generated from the functions and
-trigger types a worker registers. A successful build cannot prove that this
-metadata is present or typed.
+**Why it exists:** Registry discovery is generated from the functions a worker
+registers: their request and response schemas, and for its event sources the
+`args_format` observers pass and the `private` flag. A successful build cannot
+prove that this metadata is present or typed.
 
 **Flow:**
 
 1. `cargo build --locked` (default features — same as release binary)
 2. Install `iii` CLI + start engine
 3. Start worker from `./target/debug/<bin>` (with `--config config.collect.yaml` when shipped)
-4. `collect_worker_interface.py` — 120 s wait, assert non-empty interface
+4. `collect_worker_interface.py` — 120 s wait; reads the worker's functions
+   (`engine::functions::list|info`) and the observers it created
+   (`engine::observers::list`); asserts a non-empty, typed interface and no
+   observer in state `error` (a `pending` observer whose target is not
+   registered is a warning)
 
 **Opt-out:** `registry_interface: false` in `iii.worker.yaml` (for example `lsp`).
 The release compiler records this as `interface_capture: skipped`; only that
-explicit immutable policy permits empty `functions` and `triggers` in Registry.
+explicit immutable policy permits empty `functions` in Registry.
 
 Release prepare repeats registration collection from one immutable prepared
 artifact and binds `deployment-interface.json` to the descriptor and prepared

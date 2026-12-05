@@ -9,15 +9,26 @@ chat/reasoning families ∪ curated capability snapshot →
 `router::models::reconcile`).
 
 `provider::xai::count_tokens` counts a prompt behind `router::count_tokens`:
-xAI owns the vocabulary (`/tokenize-text`), this worker owns the chat
-framing. The whole request is tokenized in one call rather than one per
-message, which costs a separator token per row. xAI documents that this
-tokenizer can disagree with what billing records.
+the request is rendered from this worker's own wire rows and tool array
+(schemas in Python `json.dumps` form), tokenized in one `/tokenize-text`
+call, and xAI's measured overhead is added on top: the server-side preamble
+per model family (~180 tokens on grok-build/4.20/4.3 and the older
+grok-code-fast, grok-3 and grok-4 ids xAI now serves as those, ~1,240 on
+grok-4.7), the tools header, image tokens from each PNG/JPEG's dimensions,
+and the server-tool definitions on the Agent Tools path. The constants are
+calibrated against billed `prompt_tokens`, not published by xAI.
+
+A `response_format` schema, and the `thinking_level` that shifts grok-4.3's
+preamble (6 to 8 tokens shorter with reasoning off or high), count when the
+caller passes them to `provider::xai::count_tokens` directly.
+`router::count_tokens` does not forward either yet (MOT-5568), so counts
+through the router leave the schema out and assume the default effort.
 
 ## Behavior
 
 - **Registration:** self-declares via `router::provider::register` with
-  backoff until acked, and re-declares on the `router::ready` trigger type.
+  backoff until acked, and re-declares on every `router::on-ready` event
+  (it observes that function at boot; the observer outlives router restarts).
   The declaration ships a static curated `models` slice (no cold-catalog
   hole) and `credential_env_var: XAI_API_KEY`.
 - **Identity binding:** the router returns a `registration_token` on first
@@ -59,6 +70,16 @@ tokenizer can disagree with what billing records.
 - **Curated snapshot:** `src/curated.rs` carries windows / output ceilings /
   capability flags / pricing (USD per MTok). Update it against models.dev
   when xAI ships new models — discovery only supplies bare ids.
+
+## Fast mode
+
+`provider_options.xai.speed: "fast"` sends `service_tier: "priority"`
+(priority processing) on Chat Completions; the Agent Tools Responses path,
+like its other per-request controls, runs at standard speed with a warning.
+Every text model offers it and the catalog's fast card is 2x the
+standard one, xAI's flat priority rate. The response's `service_tier` says
+whether priority was granted: `default` adds a warning and keeps standard
+pricing. A 400/403 about the tier is retried once without it; a 429 is not.
 
 ## Tests
 

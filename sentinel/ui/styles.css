@@ -1,3 +1,27 @@
+/* Local profile options stay within the dialog: shared Select has no public
+   content/option styling hook and its portal's intrinsic width can overflow. */
+[data-iii-ui="sentinel"].sentinel-ui-profile-picker { min-width: 0; width: min(100%, 480px); max-width: 100%; }
+[data-iii-ui="sentinel"] .sentinel-ui-profile-trigger { width: 100%; min-height: 48px; max-height: 96px; height: auto; overflow: auto; white-space: normal; overflow-wrap: anywhere; text-align: left; justify-content: flex-start; }
+[data-iii-ui="sentinel"] .sentinel-ui-profile-options { box-sizing: border-box; width: 100%; max-width: min(100%, 480px); max-height: min(240px, 35dvh); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 4px; border-radius: var(--radius-md); background: var(--color-surface); }
+[data-iii-ui="sentinel"] .sentinel-ui-profile-option { display: block; box-sizing: border-box; width: 100%; max-width: 100%; min-height: 48px; max-height: 200px; overflow: auto; white-space: normal; overflow-wrap: anywhere; padding: 12px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--color-ink); font: inherit; text-align: left; cursor: pointer; }
+[data-iii-ui="sentinel"] .sentinel-ui-profile-option:hover { background: var(--color-surface-hover); }
+[data-iii-ui="sentinel"] .sentinel-ui-profile-option[aria-selected="true"] { background: var(--color-surface-selected); }
+[data-iii-ui="sentinel"] .sentinel-ui-profile-option:focus-visible { outline: 2px solid var(--color-rule-focus); outline-offset: -2px; }
+[data-iii-ui="sentinel"] .sentinel-ui-profile-option:disabled { color: var(--color-ink-disabled); cursor: not-allowed; }
+[data-iii-ui="sentinel"] .sentinel-ui-profile-name { display: block; font-weight: 600; overflow-wrap: anywhere; }
+[data-iii-ui="sentinel"] .sentinel-ui-profile-description { display: block; margin-top: 4px; color: var(--color-ink-faint); font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
+
+[data-iii-ui="sentinel"] .sentinel-ui-group-dialog { display: flex; flex-direction: column; gap: 12px; }
+[data-iii-ui="sentinel"] .sentinel-ui-group-review { margin: 0; padding-left: 20px; max-height: 200px; overflow: auto; overflow-wrap: anywhere; }
+[data-iii-ui="sentinel"] .sentinel-ui-group-review li { padding: 4px; }
+[data-iii-ui="sentinel"] .sentinel-ui-group-review span { display: block; color: var(--color-ink-faint); font-size: 12px; }
+[data-iii-ui="sentinel"] .sentinel-ui-group-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+@container (max-width: 480px) {
+  [data-iii-ui="sentinel"] .sentinel-ui-bulk button,
+  [data-iii-ui="sentinel"] .sentinel-ui-dialog-actions button { min-height: 48px; }
+  [data-iii-ui="sentinel"] .sentinel-ui-dialog-actions { flex-wrap: wrap; }
+}
+
 /* sentinel console page. Every selector is scoped to the host wrapper, and
    every colour, radius and duration comes from a token — the page has to sit
    inside the console without announcing that it came from somewhere else. */
@@ -11,16 +35,16 @@
 }
 
 [data-iii-ui="sentinel"] .sentinel-ui-list {
-  gap: 14px;
-  padding: 16px 24px 40px;
+  gap: 12px;
+  padding: 16px 16px 40px;
 }
 
 /* A reading column, not a full-bleed sheet. */
 [data-iii-ui="sentinel"] .sentinel-ui-detail {
-  gap: 18px;
+  gap: 16px;
   width: min(100%, 1080px);
   margin: 0 auto;
-  padding: 22px 24px 56px;
+  padding: 20px 16px 56px;
 }
 
 /* Each section is worth its own height: a flex child shrinks before its
@@ -152,14 +176,23 @@
   margin-left: auto;
 }
 
+/* The selection's actions float at the foot of the scrolling list rather
+   than opening above it: selecting a row never moves the rows. */
 [data-iii-ui="sentinel"] .sentinel-ui-bulk {
+  position: sticky;
+  bottom: 12px;
+  z-index: 2;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  align-self: center;
   gap: 8px;
-  padding: 6px 8px;
+  max-width: 100%;
+  padding: 6px 8px 6px 14px;
+  border: 1px solid var(--color-popover-edge, var(--color-edge));
   border-radius: var(--radius-md);
-  background: var(--color-surface);
+  background: var(--color-popover-surface, var(--color-surface));
+  box-shadow: var(--shadow-lift);
   font-size: 13px;
 }
 
@@ -193,6 +226,26 @@
 
 [data-iii-ui="sentinel"] .sentinel-ui-groups .sentinel-ui-when {
   font-size: 12px;
+}
+
+/* The narrow list's rows are three lines tall: the checkbox and the Open
+   button sit on the first line, with the title, not floating beside the
+   second. */
+[data-iii-ui="sentinel"] .sentinel-ui-list .iii-ui-list-item {
+  align-items: flex-start;
+}
+[data-iii-ui="sentinel"] .sentinel-ui-list .iii-ui-list-item > .iii-ui-list-item__icon {
+  /* The checkbox recipe reserves a touch-height row; the row is the touch
+     target here, so the box sits on the title's 20px line instead. */
+  min-height: 0;
+  margin-top: 2px;
+}
+[data-iii-ui="sentinel"] .sentinel-ui-list .iii-ui-list-item > .iii-ui-list-item__icon .iii-ui-checkbox {
+  min-height: 0;
+  padding: 0;
+}
+[data-iii-ui="sentinel"] .sentinel-ui-list .iii-ui-list-item > .iii-ui-list-item__meta {
+  margin-top: -6px;
 }
 
 /* A regression is the one row that says somebody's fix did not hold; it

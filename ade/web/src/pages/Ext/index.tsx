@@ -6,7 +6,8 @@
  *
  * If the page a user is looking at disappears during a worker reload or
  * disconnect, its pane stays put and renders a lightweight waiting notice.
- * Assets typically return within a second of the tab's `console:assets` sync;
+ * Assets typically return within a second of the tab's
+ * `ade::ui::on-assets-changed` sync;
  * keeping the route stable prevents that transient gap from opening Traces.
  */
 
@@ -77,8 +78,8 @@ export function ExtPage({
         />
         <div className="flex flex-1 items-center justify-center">
           <EmptyState
-            title="Extension page not loaded"
-            description={`No worker has registered a page with id '${pageId}' (yet) — if its worker is starting up, this page appears as soon as its script loads.`}
+            title="Waiting for worker page"
+            description={`This page will open when the worker registers '${pageId}'.`}
           />
         </div>
       </PageShell>

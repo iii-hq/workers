@@ -11,7 +11,10 @@ Implements the provider protocol from `tech-specs/2026-06-agentic/llm-router.md`
 into a router-owned channel), `provider::openai-codex::refresh_models`
 (fetches and reconciles the authenticated Codex model catalog), and
 `provider::openai-codex::count_tokens` (local prompt token estimation with
-the tiktoken tokenizers behind `router::count_tokens`; never runs the model,
+the tiktoken tokenizers behind `router::count_tokens`, over the Responses
+items the stream sends, with each image costed from its dimensions and each
+replayed reasoning item at one token per 16 encrypted bytes, a measured
+overcount of what the backend bills; never runs the model,
 costs nothing, and needs no network).
 
 > ⚠️ **Terms-of-service caveat — local/personal dev only.** This drives a
@@ -42,11 +45,23 @@ provider. Logging out does not sign out the Codex CLI or revoke other clients.
 The provider will not silently reconnect using a local or external credential.
 
 One account is shared by this provider's consumers in each engine namespace.
-Run one provider instance per namespace. Its tokens are kept in the private
-`provider-openai-codex-auth` state scope, separate from router registration.
-The state worker's public API and state-change subscriptions cannot expose that
-scope. Keep the state adapter durable to retain sessions across stack restarts;
-a private namespace provides access separation, not encryption at rest.
+Run one provider instance per namespace. Its complete session is encrypted in
+the [`secrets`](../secrets/README.md) vault as
+`secret://PROVIDER_OPENAI_CODEX_SESSION`, readable only by this provider.
+Preserve the secrets data directory and its master key across stack restarts.
+The provider's separate router registration token continues to use `state`.
+
+Existing managed logins migrate automatically from the private
+`provider-openai-codex-auth` state scope. The provider confirms that it can read
+the encrypted session before clearing the old session to `null` and flushing
+the state adapter. Interrupted migrations resume on the next access. If the
+legacy session changes before cleanup, migration copies the current session
+and retries. Logout and expiry are preserved; a completed vault migration is
+never overwritten by an old state session. Once complete, session access no
+longer consults that state scope. Update the `secrets` and `state` workers with
+the provider, and stop the old provider instance before starting the new one.
+Cleanup removes active session data; existing backups and snapshots follow
+their own retention policy.
 
 Managed credentials renew automatically within 60 seconds of expiry. Refresh
 requests are serialized and token rotations are persisted atomically. A
@@ -59,7 +74,12 @@ can still use `auth::get_token` from an external credential vault, then a
 read-only `${CODEX_HOME:-$HOME/.codex}/auth.json` fallback. The vault remains
 responsible for its own refresh. The provider never imports or writes the CLI
 file, and never refreshes the CLI's tokens. The file fallback needs host access
-and does not support an OS keyring-only login.
+and does not support an OS keyring-only login. Once Codex rejects a vault or CLI
+token, requests fail with `auth_expired` and `auth::status` reports `expired`
+until that token is replaced. Signing in with ChatGPT in the provider form works
+in every case. `codex login` rewrites only the CLI file, so it helps only when
+the vault holds no Codex credential; replace a rejected vault credential in the
+vault.
 
 ### Authentication functions
 
@@ -76,9 +96,11 @@ with a direct engine connection or host filesystem access.
 | `login::cancel` | `{login_id}` | `{ok: true}`; idempotent, keeps the active account |
 | `auth::status` | `{}` | `status`: `signed_out`, `authenticated`, or `expired`; `source`, `account_id`, pending `login` |
 | `auth::logout` | `{}` | `{ok: true}` after disconnect is persisted |
+| `auth::token` | `{rejected_token?}` | `{access_token}` (null when signed out). Only `judge-openai` in this namespace may call it, others get `provider/forbidden`; never returns the refresh or id token |
 
 Unknown or pre-restart login IDs return `canceled`. Storage failures return an
-error instead of a success acknowledgment. Tokens stay entirely in the backend.
+error instead of a success acknowledgment. Apart from `auth::token`, tokens stay
+entirely in the backend.
 
 API-key credentials are rejected — they belong on `provider-openai` under
 provider id `openai`.
@@ -86,7 +108,8 @@ provider id `openai`.
 ## Behavior
 
 - **Registration:** self-declares via `router::provider::register` with backoff,
-  and re-declares on the `router::ready` trigger. It advertises dynamic model
+  and re-declares on every `router::on-ready` event (it observes that function
+  at boot). It advertises dynamic model
   listing and `credential_env_var: None`; identity binds via the
   `registration_token` persisted in state (scope `provider-openai-codex`).
 - **Models:** fetches the account-scoped Codex catalog from authenticated
@@ -104,7 +127,19 @@ provider id `openai`.
   backend itself accepts input up to ~922K on current models, so the ceiling
   is the larger limit that is still safe to advertise.
 - **Request:** Responses API — `input` items, `stream: true`, `store: false`,
-  optional `tools` and `reasoning: { effort }`. Headers: `Authorization: Bearer`,
+  `include: ["reasoning.encrypted_content"]`, optional `tools` and
+  `reasoning: { effort }`. Each assistant message item
+  carries a `phase`, derived from the stored reply: `commentary` when the reply
+  has a function call. Without a call, the last text is `final_answer` and any
+  earlier text is a separate `commentary` item. Each reasoning item is kept in
+  its thinking block's signature (with the server item id, which is stored but
+  not sent) and replayed, without an id and only for the same model:
+  reasoning that opens a reply goes first, ahead of that reply's text; later
+  reasoning goes right before the reply's next function call. Reasoning with
+  nothing emitted after it, or followed only by text after the reply's first
+  text, is dropped.
+  Tool result images go inside `function_call_output.output` as
+  `input_text` + `input_image` parts. Headers: `Authorization: Bearer`,
   `chatgpt-account-id`, Codex compatibility `version`,
   `openai-beta: responses=experimental`,
   `originator: codex_cli_rs`.
@@ -129,7 +164,9 @@ provider id `openai`.
   `usage.cache_read` for the real signal; the shared body key stays in case the
   backend's routing changes.
 - **SSE:** `response.output_text.delta` → text, `response.reasoning_*` →
-  thinking, `response.function_call_arguments.delta` → tool calls,
+  thinking (one thinking block per reasoning item, signed when its
+  `output_item.done` carries `encrypted_content`),
+  `response.function_call_arguments.delta` → tool calls,
   `response.completed` → usage + terminal. Unknown event types are ignored
   (forward-compat).
 - **Liveness / errors:** `ping` at least every 30s of silence; 401/403 →
@@ -138,6 +175,15 @@ provider id `openai`.
   provider attempts one managed-token refresh and retry on HTTP 401 before
   streaming starts; it never replays content already delivered. The router
   owns other retry policy.
+
+## Fast mode
+
+The Codex `/models` catalog lists each model's `service_tiers`; a model with
+a `priority` tier gets a `fast` speed in the router catalog, with the
+catalog's own description. `provider_options.openai-codex.speed: "fast"` then
+sends `service_tier: "priority"` (what the Codex CLI's Fast sends). Models
+without the tier never get the field. A 400/403 about the tier is retried
+once at standard; a 429 is not (the plan's limits are shared).
 
 ## Image generation
 
@@ -217,7 +263,7 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 | `not configured: sign in with ChatGPT …` | no active session | select **Sign in with ChatGPT** in the provider form |
 | `device_login_disabled` | device-code sign-in is disabled | enable it in ChatGPT security settings or ask your workspace administrator |
 | `storage_unavailable` | state worker is down or lacks private namespace support | start/update the state worker and retry; credentials are not replaced by a fallback |
-| `auth_expired` | token was revoked or the CLI fallback expired | sign in again in the provider form |
+| `auth_expired` | token was revoked, or Codex rejected or expired the vault/CLI fallback | sign in again in the provider form; for a CLI fallback with no vault credential, `codex login` also works |
 | `requires a ChatGPT OAuth login … API keys belong on provider-openai` | credential is an API key | this provider is OAuth-only; use `provider-openai` for keys |
 | `missing ChatGPT account id` | token lacks the account claim | sign in again with a ChatGPT account |
 | backend `Unsupported parameter` / shape errors | Codex backend contract drifted | update this worker's request/SSE mapping against the current backend |

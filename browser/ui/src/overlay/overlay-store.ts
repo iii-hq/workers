@@ -54,6 +54,20 @@ export function openBrowserPane(host: Host, sessionId: string): void {
   host.panels?.open({ pageId: 'browser', context: { sessionId } })
 }
 
+/**
+ * The browser page in a workspace tab of its own, showing this session. The
+ * tab is the console's (`ade::workspace::open`, `new-tab`); the context
+ * goes through the page registry once the tab is up, which is a round trip
+ * away, so the page reads the front session meanwhile.
+ */
+export function openBrowserWindow(host: Host, sessionId: string): void {
+  hideBrowserOverlay(sessionId)
+  void host.iii
+    .call('ade::workspace::open', { screen: 'ext:browser', placement: 'new-tab' })
+    .then(() => host.panels?.open({ pageId: 'browser', context: { sessionId } }))
+    .catch(() => host.panels?.open({ pageId: 'browser', context: { sessionId } }))
+}
+
 /** Test seam. */
 export function resetBrowserOverlayStore(): void {
   order = []

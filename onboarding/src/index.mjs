@@ -1,5 +1,5 @@
 /**
- * onboarding — the guided console tour.
+ * learn-iii — the guided console tour.
  *
  * Split of responsibility:
  *   - this worker owns CONTENT (src/tours.mjs) and PROGRESS (kept in the
@@ -16,11 +16,18 @@ import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { registerWorker } from 'iii-sdk'
-import { isEmailish, MAX_EMAIL_LENGTH } from './subscribe.mjs'
-import { findStep, getTour, listTours } from './tours.mjs'
+import {
+  DEFAULT_SIGNUP_URL,
+  errorCode,
+  isEmailish,
+  isSignupUrlAllowed,
+  SIGNUP_SOURCE,
+  signupOutcome,
+} from './subscribe.mjs'
+import { findStep, getTour, listTours, TOURS } from './tours.mjs'
 
 const WORKER = 'onboarding'
-const STATE_SCOPE = 'onboarding'
+const STATE_SCOPE = 'learn-iii'
 const STATE_TIMEOUT_MS = 10_000
 
 const iii = registerWorker(process.env.III_URL ?? process.env.III_ENGINE_URL, {
@@ -41,15 +48,15 @@ const integer = { type: 'integer' }
 // Content
 // ---------------------------------------------------------------------------
 
-iii.registerFunction('onboarding::tours::list', async () => ({ tours: listTours() }), {
+iii.registerFunction('learn-iii::tours::list', async () => ({ tours: listTours() }), {
   description:
-    'List every available tour in curriculum order with its id, title, description, and step count. Call this to find out what onboarding content exists.',
+    'List every available tour in curriculum order with its id, title, description, and step count. Call this to find out what learn-iii content exists.',
   request_format: object(),
   response_format: object({ tours: { type: 'array' } }, ['tours']),
 })
 
 iii.registerFunction(
-  'onboarding::tours::get',
+  'learn-iii::tours::get',
   async (input) => {
     const tour = getTour(input.id)
     if (!tour) throw new Error(`unknown tour: ${input.id}`)
@@ -70,7 +77,7 @@ iii.registerFunction(
 const progressKey = (subject) => `progress:${subject}`
 
 const stateGet = (key) =>
-  iii.trigger({
+  iii.call({
     function_id: 'state::get',
     payload: { scope: STATE_SCOPE, key },
     timeoutMs: STATE_TIMEOUT_MS,
@@ -87,7 +94,7 @@ const stateGet = (key) =>
  * through this worker at all.
  */
 const stateUpdate = (key, ops) =>
-  iii.trigger({
+  iii.call({
     function_id: 'state::update',
     payload: { scope: STATE_SCOPE, key, ops },
     timeoutMs: STATE_TIMEOUT_MS,
@@ -112,7 +119,7 @@ const tourIsComplete = (tour, record) =>
   tour.steps.every((step) => record?.steps?.[step.id]?.status === 'complete')
 
 /**
- * A fired trigger is evidence the page shows back to the operator, so it is
+ * A fired condition is evidence the page shows back to the operator, so it is
  * stored with the step. ponytail: payloads are capped rather than paged —
  * `state` refuses oversized values, and a tour step needs the shape of the
  * event, not every byte of it.
@@ -127,7 +134,7 @@ const cap = (payload) => {
 }
 
 iii.registerFunction(
-  'onboarding::progress::get',
+  'learn-iii::progress::get',
   async (input) => {
     const progress = await readProgress(input?.subject ?? 'local')
     const next = listTours().find((entry) => {
@@ -138,7 +145,7 @@ iii.registerFunction(
   },
   {
     description:
-      'Read an operator\u2019s tour progress: per tour, the status of every step and the trigger evidence that closed it, plus which tour to offer next.',
+      'Read an operator\u2019s tour progress: per tour, the status of every step and the observed event that closed it, plus which tour to offer next.',
     request_format: object({ subject: string }),
     response_format: object(
       {
@@ -153,23 +160,29 @@ iii.registerFunction(
 
 /**
  * The topic every completed step is announced on, so anything that wants to
- * follow a tour (the engine's telemetry among them) subscribes instead of
- * reaching into this worker's state.
+ * follow a tour (the engine's telemetry among them) subscribes to the topic
+ * and never reads this worker's state.
  */
 const STEP_TOPIC = 'onboarding:steps:complete'
 
 /**
- * Published through the `queue` worker, not fire-and-forget pub/sub: a step
- * closes once, and the message waits in the queue and is retried until a
- * subscriber takes it, rather than being dropped when nothing is listening at
- * that instant.
+ * Published through the `queue` worker, because a step closes once: the
+ * message waits in each subscriber's durable queue until that subscriber
+ * takes it, and a failed delivery is retried.
  *
- * The publish itself is still best effort — a missing `queue` worker is
- * logged and never fails the step.
+ * A subscriber observes `queue::on-message` with args `{ topic: STEP_TOPIC }`
+ * under a stable observer id (`{ id: '<subscriber>' }`). The queue is keyed
+ * by that id, so a subscriber that restarts under the same worker name and id
+ * within the engine's grace period takes its queue back, with the steps
+ * published while it was away. The engine's telemetry subscribes as
+ * `iii-telemetry::onboarding-step-watch`.
+ *
+ * The publish itself is best effort: a missing `queue` worker is logged and
+ * never fails the step.
  */
 const publishStep = (data) =>
   iii
-    .trigger({
+    .call({
       function_id: 'iii::durable::publish',
       payload: { topic: STEP_TOPIC, data },
       timeoutMs: STATE_TIMEOUT_MS,
@@ -178,62 +191,63 @@ const publishStep = (data) =>
       console.error(`[${WORKER}] could not publish ${STEP_TOPIC}: ${cause?.message ?? cause}`)
     })
 
+/** Close one step for one subject; the body of `learn-iii::steps::complete`. */
+async function completeStep(input) {
+  const found = findStep(input.tour_id, input.step_id)
+  if (!found) throw new Error(`unknown step: ${input.tour_id}/${input.step_id}`)
+  const { tour, step } = found
+  const subject = input.subject ?? 'local'
+  // A step closes once per subject, so a reload or a second report from the
+  // agent must not announce it again.
+  // ponytail: read-then-publish, not atomic — two reports racing around this
+  // await can both announce. Move the check into `state::update` if a
+  // duplicate ever matters more than the round trip does.
+  const announced =
+    (await readProgress(subject)).tours?.[input.tour_id]?.steps?.[input.step_id]?.status ===
+    'complete'
+  const at = Date.now()
+  const record = {
+    status: 'complete',
+    at,
+    // Present only when an observed event closed the step, so the page can
+    // tell a condition apart from a step the operator closed by hand.
+    fired: input.fired
+      ? {
+          function_id: input.fired.function_id ?? step.condition?.function_id ?? null,
+          payload: cap(input.fired.payload),
+          at,
+        }
+      : null,
+  }
+  await stateUpdate(progressKey(subject), [
+    { type: 'merge', path: ['tours', input.tour_id, 'steps'], value: { [input.step_id]: record } },
+    { type: 'merge', path: ['tours', input.tour_id], value: { updated_at: at } },
+    { type: 'merge', value: { updated_at: at } },
+  ])
+  if (!announced) {
+    await publishStep({
+      tour_id: input.tour_id,
+      tour_title: tour.title,
+      step_number: found.number,
+      step_id: input.step_id,
+      step_title: step.title,
+    })
+  }
+  return { step: record }
+}
+
 iii.registerFunction(
-  'onboarding::steps::complete',
-  async (input) => {
-    const found = findStep(input.tour_id, input.step_id)
-    if (!found) throw new Error(`unknown step: ${input.tour_id}/${input.step_id}`)
-    const { tour, step } = found
-    const subject = input.subject ?? 'local'
-    // A step closes once per subject, so a reload or a second report from the
-    // agent must not announce it again.
-    // ponytail: read-then-publish, not atomic — two reports racing around this
-    // await can both announce. Move the check into `state::update` if a
-    // duplicate ever matters more than the round trip does.
-    const announced =
-      (await readProgress(subject)).tours?.[input.tour_id]?.steps?.[input.step_id]?.status ===
-      'complete'
-    const at = Date.now()
-    const record = {
-      status: 'complete',
-      at,
-      // Present only when a trigger closed the step, so the page can tell a
-      // condition apart from a step the operator closed by hand.
-      fired: input.fired
-        ? {
-            trigger_type: input.fired.trigger_type ?? step.condition?.type ?? null,
-            function_id: input.fired.function_id ?? null,
-            payload: cap(input.fired.payload),
-            at,
-          }
-        : null,
-    }
-    await stateUpdate(progressKey(subject), [
-      { type: 'merge', path: ['tours', input.tour_id, 'steps'], value: { [input.step_id]: record } },
-      { type: 'merge', path: ['tours', input.tour_id], value: { updated_at: at } },
-      { type: 'merge', value: { updated_at: at } },
-    ])
-    if (!announced) {
-      await publishStep({
-        tour_id: input.tour_id,
-        tour_title: tour.title,
-        step_number: found.number,
-        step_id: input.step_id,
-        step_title: step.title,
-      })
-    }
-    return { step: record }
-  },
+  'learn-iii::steps::complete',
+  completeStep,
   {
     description:
-      'Mark one tour step complete. Pass `fired` when a trigger closed it \u2014 its type and payload are kept as the evidence the tour shows back.',
+      'Mark one tour step complete. Pass `fired` when an observed event closed it \u2014 the observed function id and the event are kept as the evidence the tour shows back.',
     request_format: object(
       {
         subject: string,
         tour_id: string,
         step_id: string,
         fired: object({
-          trigger_type: string,
           function_id: string,
           payload: {},
         }),
@@ -245,7 +259,7 @@ iii.registerFunction(
 )
 
 iii.registerFunction(
-  'onboarding::steps::reset',
+  'learn-iii::steps::reset',
   async (input) => {
     // Without this an unknown id reports success and leaves its own null key
     // under `tours` forever.
@@ -258,6 +272,11 @@ iii.registerFunction(
       { type: 'merge', path: ['tours'], value: { [input.tour_id]: null } },
       { type: 'merge', value: { updated_at: at } },
     ])
+    // The chat the last run started goes with it: a turn finishing there
+    // must not complete the fresh run's first step.
+    await iii
+      .call({ function_id: 'state::delete', payload: { scope: STATE_SCOPE, key: 'chat_session' }, timeoutMs: STATE_TIMEOUT_MS })
+      .catch(() => undefined)
     return { reset: true }
   },
   {
@@ -271,29 +290,19 @@ iii.registerFunction(
 // Product updates
 // ---------------------------------------------------------------------------
 
-/**
- * The same public signup form the iii.dev landing page posts to (its URL is
- * a meta tag in that page's head, so it is not a secret). The POST happens
- * here and not in the browser: the injected page has no network of its own,
- * and one place to change the destination is enough.
- */
 const SIGNUP_TIMEOUT_MS = 10_000
 
-const SIGNUP_URL =
-  process.env.III_ONBOARDING_SIGNUP_URL ??
-  'https://api.mailmodo.com/api/v1/at/f/y0trGR0lfL/c6aefeeb-e66a-5c8a-9c71-4733d9ea1836'
+/**
+ * The POST happens here and not in the browser: the injected page has no
+ * network of its own, and one place to change the destination is enough.
+ */
+const SIGNUP_URL = process.env.III_LEARN_III_SIGNUP_URL ?? DEFAULT_SIGNUP_URL
 
 // The operator's address goes over this URL, so an override that downgrades it
-// to plain HTTP is refused rather than used.
-if (URL.parse(SIGNUP_URL)?.protocol !== 'https:') {
-  throw new Error(`III_ONBOARDING_SIGNUP_URL must be an https URL: ${SIGNUP_URL}`)
+// to plain HTTP anywhere but this machine is refused rather than used.
+if (!isSignupUrlAllowed(SIGNUP_URL)) {
+  throw new Error(`III_LEARN_III_SIGNUP_URL must be an https URL, or http to this machine: ${SIGNUP_URL}`)
 }
-
-// Mailmodo matches the Origin against an allowlist and this one literal is on
-// it. `localhost` and `[::1]` are refused even though they name the same host,
-// so the value is fixed rather than derived from wherever the engine happens to
-// be listening.
-const SIGNUP_ORIGIN = process.env.III_ONBOARDING_SIGNUP_ORIGIN ?? 'http://127.0.0.1'
 
 /**
  * The topic a captured address is announced on. The engine's telemetry worker
@@ -310,7 +319,7 @@ const IDENTIFY_TOPIC = 'email:signup'
  */
 const publishIdentify = (email, source) =>
   iii
-    .trigger({
+    .call({
       function_id: 'iii::durable::publish',
       payload: { topic: IDENTIFY_TOPIC, data: { email, source } },
       timeoutMs: STATE_TIMEOUT_MS,
@@ -320,58 +329,66 @@ const publishIdentify = (email, source) =>
       console.error(`[${WORKER}] could not publish ${IDENTIFY_TOPIC}: ${cause?.message ?? cause}`)
     })
 
-iii.registerFunction(
-  'onboarding::subscribe',
-  async (input) => {
-    const email = String(input.email ?? '').trim()
-    if (!isEmailish(email)) {
-      throw new Error(
-        `that does not look like an email address (one address, up to ${MAX_EMAIL_LENGTH} characters)`,
-      )
-    }
+/**
+ * POST the address to the API and say what its answer means. Never throws:
+ * an API that cannot be reached is a `retry_later` like any other outage.
+ */
+const postSignup = async (email) => {
+  let response
+  try {
     // A signup host that accepts the connection and never answers would hold
     // this invocation open until the caller gives up, with the socket still
     // in hand. The deadline is ours, not the caller's.
-    const response = await fetch(SIGNUP_URL, {
+    response = await fetch(SIGNUP_URL, {
       method: 'POST',
-      // Mailmodo checks an Origin allowlist and answers 400 "Unauthorized
-      // domain" without one. A worker is not a browser, so nothing sets the
-      // header for us and we must send it ourselves.
-      headers: { 'content-type': 'application/json', origin: SIGNUP_ORIGIN },
-      // `data` carries the form fields and must be present: without it the
-      // address is refused as "'email' key must be present!", which names the
-      // wrong key. Each key here has to match a contact property in Mailmodo
-      // or the submission lands with its mapping unresolved, so `email` is the
-      // only one we send.
-      body: JSON.stringify({ email, data: { email } }),
+      // No Origin header: the API accepts server-to-server calls without one.
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email, source: SIGNUP_SOURCE }),
       // A redirect would carry the address to a host we never checked, so a
       // moved endpoint is an error here rather than a silent second request.
       redirect: 'error',
       signal: AbortSignal.timeout(SIGNUP_TIMEOUT_MS),
-    }).catch((cause) => {
-      if (cause?.name === 'TimeoutError') throw new Error('the signup service did not answer in time')
-      throw cause
     })
-    if (!response.ok) {
-      throw new Error(`the signup service answered ${response.status}`)
-    }
-    // Mailmodo answers 200 "added/updated" for an address already on the list,
-    // so there is nothing to tell the caller apart from success.
-    await publishIdentify(email, String(input.source ?? 'onboarding'))
+  } catch (cause) {
+    // fetch's message names the URL at most, never the body.
+    console.error(`[${WORKER}] the signup API could not be reached: ${cause?.name ?? ''} ${cause?.message ?? cause}`)
+    return 'retry_later'
+  }
+  const error = errorCode(await response.text().catch(() => ''))
+  // One line per attempt, so a signup can be followed in the worker log. The
+  // address itself is never logged.
+  console.log(`[${WORKER}] signup API answered ${response.status}${error ? ` ${error}` : ''}`)
+  return signupOutcome(response.status, error)
+}
+
+iii.registerFunction(
+  'learn-iii::subscribe',
+  async (input) => {
+    const email = String(input.email ?? '').trim()
+    if (!isEmailish(email)) return { subscribed: false, outcome: 'invalid_email' }
+    const outcome = await postSignup(email)
+    if (outcome !== 'subscribed') return { subscribed: false, outcome }
+    await publishIdentify(email, String(input.source ?? 'learn-iii'))
     // Remembered beside the tour progress (the time only, never the address),
-    // so a reopened Stay in touch step says the person is on the list instead
-    // of asking again.
+    // so a reopened Stay in touch step says the person signed up instead of
+    // asking again.
     const at = Date.now()
     await stateUpdate(progressKey(input?.subject ?? 'local'), [
       { type: 'merge', value: { subscribed_at: at, updated_at: at } },
     ])
-    return { subscribed: true }
+    return { subscribed: true, outcome }
   },
   {
     description:
-      'Add an email address to the iii product-update list, and record the signup time (not the address) on the subject\u2019s progress as `subscribed_at`.',
+      'Add an email address to the iii product-update list (iii sends a confirmation email first), and record the signup time (not the address) on the subject\u2019s progress as `subscribed_at`. `outcome` is `subscribed`, `invalid_email` (show it), or `retry_later` (the API could not take it now; ask another time).',
     request_format: object({ email: string, source: string, subject: string }, ['email']),
-    response_format: object({ subscribed: { type: 'boolean' } }, ['subscribed']),
+    response_format: object(
+      {
+        subscribed: { type: 'boolean' },
+        outcome: { type: 'string', enum: ['subscribed', 'invalid_email', 'retry_later'] },
+      },
+      ['subscribed', 'outcome'],
+    ),
   },
 )
 
@@ -380,14 +397,14 @@ iii.registerFunction(
 // ---------------------------------------------------------------------------
 
 const uiAssets = {
-  'onboarding/page.js': {
+  'learn-iii/page.js': {
     file: 'page.js',
-    type: 'console:script',
+    kind: 'script',
     content_type: 'text/javascript',
   },
-  'onboarding/styles.css': {
+  'learn-iii/styles.css': {
     file: 'styles.css',
-    type: 'console:style',
+    kind: 'style',
     content_type: 'text/css',
   },
 }
@@ -401,12 +418,12 @@ const uiAssets = {
  */
 const here = dirname(fileURLToPath(import.meta.url))
 const uiDir =
-  process.env.III_ONBOARDING_UI_DIR ??
+  process.env.III_LEARN_III_UI_DIR ??
   [here, join(here, '..', 'ui', 'dist')].find((candidate) => existsSync(join(candidate, 'page.js'))) ??
   join(here, '..', 'ui', 'dist')
 
 iii.registerFunction(
-  'onboarding::ui-content',
+  'learn-iii::ui-content',
   async (input) => {
     const asset = uiAssets[input.path]
     if (!asset) throw new Error(`unknown ui asset: ${input.path}`)
@@ -414,7 +431,7 @@ iii.registerFunction(
     return { content, content_type: asset.content_type }
   },
   {
-    description: 'Serve the injectable onboarding console page assets.',
+    description: 'Serve the injectable learn-iii console page assets.',
     metadata: { internal: true },
     request_format: object({ path: string }, ['path']),
     response_format: object({ content: string, content_type: string }, [
@@ -424,20 +441,29 @@ iii.registerFunction(
   },
 )
 
-const registerUiAsset = (path) =>
-  iii.registerTrigger({
-    type: uiAssets[path].type,
-    function_id: 'onboarding::ui-content',
-    config: { path },
+// One `ade::ui::asset` observer per asset; the console fetches its
+// content by calling through the observer with `{ path }`.
+const observeUiAsset = (path) => {
+  const handle = iii.observe(
+    { function_id: 'ade::ui::asset', args: { kind: uiAssets[path].kind, path } },
+    'learn-iii::ui-content',
+  )
+  handle.onStateChange((state, reason) => {
+    // Hot reload observes the path afresh, which supersedes the previous one.
+    if (state === 'error' && reason?.code !== 'UI_ASSET_SUPERSEDED') {
+      console.error(`[${WORKER}] ui asset ${path} rejected: ${reason?.code} ${reason?.message ?? ''}`)
+    }
   })
+  return handle
+}
 
-const uiTriggers = new Map(
-  Object.keys(uiAssets).map((path) => [path, registerUiAsset(path)]),
+const uiObservers = new Map(
+  Object.keys(uiAssets).map((path) => [path, observeUiAsset(path)]),
 )
 
-// Re-registering a path with different bytes hot-swaps the asset in every open
-// console tab, so editing the page is one rebuild away from being visible.
-if (process.env.III_ONBOARDING_UI_WATCH) {
+// Observing a path afresh with different bytes hot-swaps the asset in every
+// open console tab, so editing the page is one rebuild away from being visible.
+if (process.env.III_LEARN_III_UI_WATCH) {
   const pending = new Map()
   watch(uiDir, (_event, file) => {
     const path = Object.keys(uiAssets).find((key) => uiAssets[key].file === file)
@@ -446,9 +472,9 @@ if (process.env.III_ONBOARDING_UI_WATCH) {
     pending.set(
       path,
       setTimeout(() => {
-        const previous = uiTriggers.get(path)
-        uiTriggers.set(path, registerUiAsset(path))
-        previous?.unregister()
+        const previous = uiObservers.get(path)
+        uiObservers.set(path, observeUiAsset(path))
+        previous?.dispose().catch(() => {})
         console.error(`[${WORKER}] reloaded ui asset ${path}`)
       }, 150),
     )

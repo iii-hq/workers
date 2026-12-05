@@ -312,6 +312,13 @@ pub struct SkillsConfig {
     #[serde(default = "default_registry_url")]
     pub registry_url: String,
 
+    /// Base URL of the registry's web app, used for the "open in registry"
+    /// links of kits and workers. Unset: derived from `registry_url` by
+    /// dropping a leading `api.` host label (`https://api.workers.iii.dev` →
+    /// `https://workers.iii.dev`).
+    #[serde(default)]
+    pub registry_web_url: Option<String>,
+
     /// Timeout for a single download operation (HTTP request OR `git clone`)
     /// in milliseconds. Also used as the request timeout for
     /// `directory::registry::*` HTTP calls.
@@ -333,10 +340,10 @@ pub struct SkillsConfig {
     #[serde(default = "default_filter_unregistered")]
     pub filter_unregistered: bool,
 
-    /// When `true` (default), the worker subscribes to `worker` trigger
-    /// events and runs a boot-time reconcile to auto-download skills
-    /// for installed workers that are missing from the global skills
-    /// folder.
+    /// When `true` (default), the worker runs a boot-time reconcile to
+    /// auto-download skills for `compose::status` workers that are missing
+    /// from the global skills folder, and runs it again whenever a worker
+    /// connects (it observes `engine::on-workers-changed`).
     #[serde(default = "default_auto_download")]
     pub auto_download: bool,
 
@@ -371,6 +378,8 @@ pub struct SkillsConfig {
     /// judge for 30 s). Hybrid fuses BM25 with the local MiniLM model and
     /// needs the bundle at `function_search_model_path` (downloaded on first
     /// run by default), serving BM25 until it is ready. Lexical is BM25 only.
+    /// In every mode, a bundle already on disk loads on the first
+    /// `router::embed` call that reaches `provider::minilm::embed`.
     /// Mode changes apply without restart.
     #[serde(default)]
     pub function_search_mode: FunctionSearchMode,
@@ -398,7 +407,7 @@ pub struct SkillsConfig {
     pub function_search_judge_min_relevance: f64,
 
     /// Minimum judge relevance for the side lanes (installed skills and
-    /// registered triggers), finite and between 0 and 1 inclusive. Those
+    /// observers), finite and between 0 and 1 inclusive. Those
     /// documents score lower than functions for the same capability, so the
     /// default sits below `function_search_judge_min_relevance`. Hot-reloadable.
     #[serde(
@@ -419,7 +428,7 @@ pub struct SkillsConfig {
 
     /// With `choice`, the best document of each capability is always kept and
     /// every other one needs at least this probability. Finite, between 0 and
-    /// 1. Applies to functions, skills and triggers. Hot-reloadable.
+    /// 1. Applies to functions, skills and observers. Hot-reloadable.
     #[serde(
         default = "default_function_search_judge_choice_min_probability",
         deserialize_with = "deserialize_judge_choice_min_probability"
@@ -429,8 +438,9 @@ pub struct SkillsConfig {
 
     /// Local semantic model directory: the pinned MiniLM bundle (embedding
     /// files at the root, reranker files under `reranker/`). Defaults to `~/.cache/iii/all-MiniLM-L6-v2-<revision>`;
-    /// `null` disables the local Hybrid lane, including the judge's Hybrid fallback.
-    /// Changing it requires a restart.
+    /// `null` disables the local Hybrid lane, including the judge's Hybrid fallback,
+    /// and `provider::minilm::embed` (`router::embed`'s local fallback), which
+    /// loads the bundle on first use in every mode. Changing it requires a restart.
     #[serde(
         default = "default_function_search_model_path",
         deserialize_with = "deserialize_model_path"
@@ -469,6 +479,7 @@ impl Default for SkillsConfig {
             agents_skills_folder: default_agents_skills_folder(),
             global_agents_skills_folder: default_global_agents_skills_folder(),
             registry_url: default_registry_url(),
+            registry_web_url: None,
             download_timeout_ms: default_download_timeout_ms(),
             registry_cache_ttl_ms: default_registry_cache_ttl_ms(),
             filter_unregistered: default_filter_unregistered(),
@@ -563,7 +574,7 @@ impl SkillsConfig {
     /// `skills_folder` / `local_skills_folder` / `agents_folder` /
     /// `agents_skills_folder`, `function_search_model_path` and `function_search_model_download` are baked into
     /// running tasks (and the fs-watch root set), and `auto_download` wires
-    /// the `worker`-trigger subscription + boot reconcile at startup — none
+    /// the worker-connection observer + boot reconcile at startup — none
     /// can be re-wired safely in place.
     pub fn topology(&self) -> Topology {
         Topology {
@@ -599,7 +610,7 @@ impl SkillsConfig {
     /// `configuration::register`; the configuration worker env-expands
     /// `${VAR}` on read, so no local expansion is done here.
     pub fn from_yaml(yaml: &str) -> Result<Self, String> {
-        serde_yaml::from_str(yaml).map_err(|e| format!("yaml parse: {e}"))
+        serde_yaml_ng::from_str(yaml).map_err(|e| format!("yaml parse: {e}"))
     }
 
     /// Read and parse a YAML seed file from disk.
@@ -638,7 +649,7 @@ pub struct Topology {
 
 pub fn load_config(path: &str) -> Result<SkillsConfig> {
     let contents = std::fs::read_to_string(path)?;
-    let cfg: SkillsConfig = serde_yaml::from_str(&contents)?;
+    let cfg: SkillsConfig = serde_yaml_ng::from_str(&contents)?;
     Ok(cfg)
 }
 
@@ -702,7 +713,7 @@ mod tests {
             });
             for cfg in [
                 SkillsConfig::from_json(&value).unwrap(),
-                SkillsConfig::from_yaml(&serde_yaml::to_string(&value).unwrap()).unwrap(),
+                SkillsConfig::from_yaml(&serde_yaml_ng::to_string(&value).unwrap()).unwrap(),
             ] {
                 let serialized = cfg.to_json();
                 assert_eq!(serialized["function_search_judge_timeout_ms"], timeout);
@@ -742,13 +753,13 @@ mod tests {
             for invalid in invalid.as_array().unwrap() {
                 // Validate even when Judge is not the selected mode.
                 let value = serde_json::json!({ field: invalid });
-                let yaml = serde_yaml::to_string(&value).unwrap();
+                let yaml = serde_yaml_ng::to_string(&value).unwrap();
                 assert!(
                     serde_json::from_value::<SkillsConfig>(value.clone()).is_err(),
                     "accepted JSON {value}"
                 );
                 assert!(
-                    serde_yaml::from_str::<SkillsConfig>(&yaml).is_err(),
+                    serde_yaml_ng::from_str::<SkillsConfig>(&yaml).is_err(),
                     "accepted YAML {yaml}"
                 );
                 assert!(SkillsConfig::from_json(&value).is_err());
@@ -757,9 +768,11 @@ mod tests {
         }
         for invalid in [".nan", ".inf", "-.inf"] {
             let yaml = format!("function_search_judge_min_relevance: {invalid}\n");
-            assert!(SkillsConfig::from_yaml(&yaml)
-                .unwrap_err()
-                .contains("function_search_judge_min_relevance"));
+            assert!(
+                SkillsConfig::from_yaml(&yaml)
+                    .unwrap_err()
+                    .contains("function_search_judge_min_relevance")
+            );
         }
     }
 
@@ -879,7 +892,7 @@ mod tests {
 
     #[test]
     fn defaults_from_empty_yaml() {
-        let cfg: SkillsConfig = serde_yaml::from_str("{}").unwrap();
+        let cfg: SkillsConfig = serde_yaml_ng::from_str("{}").unwrap();
         assert_eq!(cfg.function_search_mode, FunctionSearchMode::Judge);
         assert_eq!(
             cfg.function_search_model_path.as_deref(),
@@ -915,7 +928,7 @@ mod tests {
 
     #[test]
     fn impl_default_matches_yaml_defaults() {
-        let from_empty: SkillsConfig = serde_yaml::from_str("{}").unwrap();
+        let from_empty: SkillsConfig = serde_yaml_ng::from_str("{}").unwrap();
         let from_default = SkillsConfig::default();
         assert_eq!(from_empty.skills_folder, from_default.skills_folder);
         assert_eq!(
@@ -956,7 +969,7 @@ registry_cache_ttl_ms: 5000
 filter_unregistered: false
 auto_download: false
 ";
-        let cfg: SkillsConfig = serde_yaml::from_str(yaml).unwrap();
+        let cfg: SkillsConfig = serde_yaml_ng::from_str(yaml).unwrap();
         assert_eq!(cfg.skills_folder, "./my-skills");
         assert_eq!(cfg.local_skills_folder, "./local-skills");
         assert_eq!(cfg.agents_folder, "./profiles");

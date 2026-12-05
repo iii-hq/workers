@@ -1,6 +1,6 @@
 use std::io::Read as _;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use harness::config::WorkerConfig;
@@ -12,10 +12,10 @@ use harness::functions::send::{self, MessageInput, SendRequest};
 use harness::hooks::HookRegistry;
 use harness::skills;
 use harness::types::message::AgentMessage;
-use iii_sdk::protocol::TriggerRequest;
+use iii_sdk::protocol::CallRequest;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{register_worker, InitOptions, RegisterFunction};
-use serde_json::{json, Value};
+use iii_sdk::{InitOptions, RegisterFunction, register_worker};
+use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
 struct Engine {
@@ -71,6 +71,8 @@ async fn isolated_engine() -> Option<Engine> {
         .arg("--config")
         .arg(&config)
         .current_dir(dir.path())
+        // The engine writes an `iii ps` marker under $HOME/.iii/run.
+        .env("HOME", dir.path())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -80,7 +82,7 @@ async fn isolated_engine() -> Option<Engine> {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         if probe
-            .trigger(TriggerRequest {
+            .call(CallRequest {
                 function_id: "engine::workers::list".into(),
                 payload: json!({}),
                 action: None,
@@ -202,6 +204,7 @@ async fn imported_session_start_requires_explicit_runtime_options() {
             idempotency_key: None,
             session: None,
             options: None,
+            harness: None,
         },
     )
     .await
@@ -236,6 +239,7 @@ async fn imported_session_start_requires_explicit_runtime_options() {
                 metadata: Some(json!({ "fs_scope": { "root": "/workspace" } })),
                 ..Default::default()
             }),
+            harness: None,
         },
     )
     .await
@@ -253,14 +257,17 @@ async fn imported_session_start_requires_explicit_runtime_options() {
             idempotency_key: None,
             session: None,
             options: None,
+            harness: None,
         },
     )
     .await
     .expect_err("an imported session needs an explicit filesystem root");
     assert_eq!(missing_root.code(), "harness/invalid_request");
-    assert!(missing_root
-        .to_string()
-        .contains("options.metadata.fs_scope.root"));
+    assert!(
+        missing_root
+            .to_string()
+            .contains("options.metadata.fs_scope.root")
+    );
     assert_eq!(ensures.load(Ordering::SeqCst), 0);
 
     for (session_id, options) in [
@@ -284,6 +291,7 @@ async fn imported_session_start_requires_explicit_runtime_options() {
                 idempotency_key: None,
                 session: None,
                 options,
+                harness: None,
             },
         )
         .await

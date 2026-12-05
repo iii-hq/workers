@@ -5,18 +5,34 @@ use crate::types::credential::Credential;
 use crate::types::model::Model;
 use crate::types::router::{CredentialSource, ProviderResolveResponse};
 use iii_sdk::errors::Error;
-use iii_sdk::protocol::TriggerRequest;
-use iii_sdk::IIIClient;
-use serde_json::{json, Value};
+use iii_sdk::{CallRequest, Capture, IIIClient, ObserverHandle, Source};
+use serde_json::{Value, json};
+
+/// The router's ready event: `RouterReadyEvent {}`, once per router start.
+const ON_READY_FN: &str = "router::on-ready";
 
 pub async fn call(iii: &IIIClient, function_id: &str, payload: Value) -> Result<Value, Error> {
-    iii.trigger(TriggerRequest {
+    iii.call(CallRequest {
         function_id: function_id.into(),
         payload,
         action: None,
         timeout_ms: Some(15_000),
     })
     .await
+}
+
+/// Observes `router::on-ready` with `target` (`provider::<id>::on_router_ready`),
+/// capturing the event (its output), so the provider re-declares and refreshes its
+/// catalog whenever the router starts. The observer stays `pending` while
+/// llm-router is down; the router sends it the ready event once it is ready,
+/// whenever the observer is added. Dropping the handle keeps the observer.
+pub fn observe_router_ready(iii: &IIIClient, target: &str) -> ObserverHandle {
+    iii.observe(router_ready_source(), target)
+}
+
+/// Every `router::on-ready` call; the target ignores the event.
+fn router_ready_source() -> Source {
+    Source::function(ON_READY_FN).capture([Capture::Output])
 }
 
 /// `router::provider::resolve` — credential + effective settings.
@@ -115,6 +131,47 @@ pub fn apply_credential_env_fallback(
 ) -> ProviderResolveResponse {
     let key = credential_env_var.and_then(|name| std::env::var(name).ok());
     with_api_key_fallback(resp, key)
+}
+
+#[cfg(test)]
+mod observe_tests {
+    use super::{ON_READY_FN, observe_router_ready, router_ready_source};
+    use crate::types::router::RouterReadyEvent;
+    use iii_sdk::{Capture, IIIClient, ObserverState, Source};
+    use serde_json::json;
+
+    /// `provider::<id>::on_router_ready` ignores the event: the Observed
+    /// envelope is accepted (the router's direct `{}` nudge still is), and
+    /// the observer captures the output instead of setting `deliver`.
+    #[test]
+    fn router_ready_arrives_as_an_observed_envelope() {
+        let envelope = json!({
+            "observer_id": "obs-1",
+            "activation_id": "act-1",
+            "function_id": ON_READY_FN,
+            "invocation_id": "inv-1",
+            "status": "success",
+            "started_at_ms": 1,
+            "duration_ms": 0.5,
+            "output": {},
+        });
+        serde_json::from_value::<RouterReadyEvent>(envelope).expect("envelope accepted");
+        serde_json::from_value::<RouterReadyEvent>(json!({})).expect("direct nudge accepted");
+        assert_eq!(
+            router_ready_source(),
+            Source::function(ON_READY_FN).capture([Capture::Output])
+        );
+    }
+
+    /// `observe` returns at once: without a router (here, without an engine)
+    /// the observer waits `pending`.
+    #[tokio::test]
+    async fn router_ready_observer_waits_pending_for_the_router() {
+        let iii = IIIClient::new("ws://127.0.0.1:1");
+        let handle = observe_router_ready(&iii, "provider::test::on_router_ready");
+        assert_eq!(handle.state(), ObserverState::Pending);
+        assert!(!handle.id().is_empty());
+    }
 }
 
 #[cfg(test)]

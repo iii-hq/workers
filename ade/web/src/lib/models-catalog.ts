@@ -1,6 +1,11 @@
 import { makeCatalogModelKey } from '@/lib/catalog-model-key'
 import { getIiiClient } from '@/lib/iii-client'
-import type { ModelOption, ReasoningEffortOption } from '@/types/chat'
+import { subscribeObserved } from '@/lib/observe-events'
+import type {
+  ModelOption,
+  ReasoningEffortOption,
+  SpeedOption,
+} from '@/types/chat'
 
 /** Wire shape returned by `router::models::list` over the iii bus. */
 export interface CatalogModelRow {
@@ -13,6 +18,27 @@ export interface CatalogModelRow {
   supports_vision?: boolean
   reasoning_efforts?: ReasoningEffortOption[]
   supports_thinking_off?: boolean
+  speeds?: SpeedOption[]
+}
+
+/** `speeds` rows other than `standard` (always implied), deduplicated. */
+export function parseSpeeds(value: unknown): SpeedOption[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const seen = new Set<string>()
+  const speeds: SpeedOption[] = []
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object') continue
+    const row = raw as Record<string, unknown>
+    const speed = typeof row.speed === 'string' ? row.speed.trim() : ''
+    if (!speed || speed === 'standard' || seen.has(speed)) continue
+    seen.add(speed)
+    const description =
+      typeof row.description === 'string' && row.description.trim()
+        ? row.description.trim()
+        : undefined
+    speeds.push({ speed, description })
+  }
+  return speeds.length > 0 ? speeds : undefined
 }
 
 function parseReasoningEfforts(
@@ -38,11 +64,19 @@ function parseReasoningEfforts(
 
 export async function fetchModelsCatalog(): Promise<CatalogModelRow[]> {
   const client = await getIiiClient()
-  const res = await client.trigger<{ models?: unknown }>(
+  const res = await client.call<{ models?: unknown }>(
     'router::models::list',
     {},
   )
-  const rows = res?.models
+  return parseModelRows(res?.models)
+}
+
+/**
+ * The `models` rows of a `router::models::list` (or
+ * `harness::harnesses::models`) reply. A row without an id or a provider is
+ * left out.
+ */
+export function parseModelRows(rows: unknown): CatalogModelRow[] {
   if (!Array.isArray(rows)) return []
   const out: CatalogModelRow[] = []
   for (const raw of rows) {
@@ -65,6 +99,7 @@ export async function fetchModelsCatalog(): Promise<CatalogModelRow[]> {
         ? o.supports_thinking_off
         : undefined
     const reasoning_efforts = parseReasoningEfforts(o.reasoning_efforts)
+    const speeds = parseSpeeds(o.speeds)
     if (!id || !provider) continue
     out.push({
       id,
@@ -75,6 +110,7 @@ export async function fetchModelsCatalog(): Promise<CatalogModelRow[]> {
       supports_vision,
       supports_thinking_off,
       reasoning_efforts,
+      speeds,
     })
   }
   return out
@@ -91,11 +127,36 @@ export function catalogKeysInRouterOrder(
   return rows.map((row) => makeCatalogModelKey(row.provider, row.id))
 }
 
+const MODEL_VERSION = /\d+(?:\.\d+)*/
+
+/**
+ * Picker order: families (the name before its first version number)
+ * alphabetically, newest version first inside a family, so `Gemini 4 Neon`
+ * leads `Gemini 3.8 Flash` and `GPT-6.1` leads `GPT-6`. A name with no
+ * version (`Gemini Flash Latest`) is its own family and sorts after the
+ * versioned ones sharing its first words.
+ */
+export function compareModelNames(a: string, b: string): number {
+  const va = MODEL_VERSION.exec(a)
+  const vb = MODEL_VERSION.exec(b)
+  const family = (name: string, v: RegExpExecArray | null) =>
+    (v ? name.slice(0, v.index) : name).toLowerCase()
+  const byFamily = family(a, va).localeCompare(family(b, vb))
+  if (byFamily !== 0 || !va || !vb) return byFamily || a.localeCompare(b)
+  const pa = va[0].split('.').map(Number)
+  const pb = vb[0].split('.').map(Number)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const newerFirst = (pb[i] ?? 0) - (pa[i] ?? 0)
+    if (newerFirst !== 0) return newerFirst
+  }
+  return a.localeCompare(b)
+}
+
 export function catalogRowsToModelOptions(
   rows: CatalogModelRow[],
 ): ModelOption[] {
   const sorted = [...rows].sort((a, b) =>
-    a.display_name.localeCompare(b.display_name),
+    compareModelNames(a.display_name, b.display_name),
   )
   return sorted.map((m) => ({
     id: makeCatalogModelKey(m.provider, m.id),
@@ -109,6 +170,7 @@ export function catalogRowsToModelOptions(
     // Tri-state too: Off is offered, disabled, or hidden on true/unknown/false.
     supportsThinkingOff: m.supports_thinking_off,
     reasoningEfforts: m.reasoning_efforts,
+    speeds: m.speeds,
   }))
 }
 
@@ -124,41 +186,41 @@ export async function refreshProviderModels(
   const client = await getIiiClient()
   await Promise.allSettled(
     providers.map((p) =>
-      client
-        .trigger(`provider::${p}::refresh_models`, {})
-        .catch(() => undefined),
+      client.call(`provider::${p}::refresh_models`, {}).catch(() => undefined),
     ),
   )
 }
 
+/** Explicit retry keeps transport failures observable; diagnostics come from the router. */
+export async function retryXaiModels(): Promise<void> {
+  const client = await getIiiClient()
+  await client.call('provider::xai::refresh_models', {})
+}
+
 /** iii:: prefix → engine-internal → delivery spans stay out of the Traces view. */
 const MODELS_CHANGED_FN = 'iii::console::models_changed'
-/** llm-router custom trigger type (worker-owned fan-out, not pubsub). */
-const MODELS_CHANGED_TRIGGER = 'router::models::changed'
+/** llm-router's catalog event function (called on every reconcile). */
+const ON_MODELS_CHANGED_FN = 'router::models::on-changed'
 const PROVIDERS_CHANGED_FN = 'iii::console::providers_changed'
-/** Fired on provider availability flips (worker registered / dispatch found it gone). */
-const PROVIDERS_CHANGED_TRIGGER = 'router::provider::changed'
+/** Called on provider availability flips (worker registered / dispatch found it gone). */
+const ON_PROVIDER_CHANGED_FN = 'router::provider::on-changed'
 
-async function subscribeRouterTrigger(
+async function observeRouter(
   fnId: string,
-  triggerType: string,
+  functionId: string,
   onChange: (payload: unknown) => void,
 ): Promise<() => void> {
   const client = await getIiiClient()
   let offHandler: (() => void) | undefined
-  let offTrigger: (() => void) | undefined
+  let offObserver: (() => void) | undefined
   try {
-    // `on()` registers `<fn>::<browserId>`; the trigger targets the same id.
+    // `on()` registers `<fn>::<browserId>`; the observer targets the same id.
     offHandler = client.on(fnId, (payload) => {
       onChange(payload)
     })
-    offTrigger = client.registerTrigger({
-      type: triggerType,
-      function_id: `${fnId}::${client.browserId}`,
-      config: {},
-    })
+    offObserver = client.observe(functionId, `${fnId}::${client.browserId}`)
   } catch {
-    offTrigger?.()
+    offObserver?.()
     offHandler?.()
     return () => {}
   }
@@ -168,7 +230,7 @@ async function subscribeRouterTrigger(
     disposed = true
     offHandler?.()
     try {
-      offTrigger?.()
+      offObserver?.()
     } catch {
       // SDK already disposed; nothing to do.
     }
@@ -176,19 +238,19 @@ async function subscribeRouterTrigger(
 }
 
 /**
- * Subscribe to the llm-router `router::models::changed` trigger so the picker
- * re-pulls the catalog when a provider reconciles — credential added/removed,
+ * Observe llm-router's `router::models::on-changed` so the picker re-pulls
+ * the catalog when a provider reconciles — credential added/removed,
  * `refresh_models`, or a provider worker added/removed.
  *
- * Registers a browser-local handler plus the router-owned trigger type
- * (`llm-router/README.md` § Events). Returns a disposer; on failure (e.g.
- * llm-router absent) the binding is dropped silently and callers rely on
+ * Registers a browser-local handler and observes the router's function with
+ * it (`llm-router/README.md` § Events). Returns a disposer. While
+ * llm-router is absent the observer stays pending, and callers rely on
  * manual refresh / config-save hooks.
  */
 export async function subscribeModelChanges(
   onChange: () => void,
 ): Promise<() => void> {
-  return subscribeRouterTrigger(MODELS_CHANGED_FN, MODELS_CHANGED_TRIGGER, () =>
+  return observeRouter(MODELS_CHANGED_FN, ON_MODELS_CHANGED_FN, () =>
     onChange(),
   )
 }
@@ -199,17 +261,17 @@ export interface ProviderChangedEvent {
 }
 
 /**
- * Subscribe to `router::provider::changed` — availability flips (a provider
+ * Observe `router::provider::on-changed` — availability flips (a provider
  * worker (re)registered, or a dispatch discovered it gone). Model catalogs
- * survive a provider going down, so this trigger updates the existing
+ * survive a provider going down, so this event updates the existing
  * provider snapshot and greys/un-greys the group without another list request.
  */
 export async function subscribeProviderChanges(
   onChange: (event: ProviderChangedEvent) => void,
 ): Promise<() => void> {
-  return subscribeRouterTrigger(
+  return observeRouter(
     PROVIDERS_CHANGED_FN,
-    PROVIDERS_CHANGED_TRIGGER,
+    ON_PROVIDER_CHANGED_FN,
     (payload) => {
       if (!payload || typeof payload !== 'object') return
       const row = payload as Record<string, unknown>
@@ -217,6 +279,62 @@ export async function subscribeProviderChanges(
       onChange({ provider: row.provider, op: row.op })
     },
   )
+}
+
+/** A harness's model list: the picker's groups and their models (chat harnesses D15). */
+export const HARNESS_MODELS_FN = 'harness::harnesses::models'
+/** Says when a harness's model list changed; filtered on `input.harness`. */
+export const HARNESS_MODELS_CHANGED_FN = 'harness::harnesses::on-models-changed'
+
+export interface HarnessModelList {
+  providers: ProviderListEntry[]
+  rows: CatalogModelRow[]
+}
+
+/**
+ * A harness's model list, in `llm-router`'s shape: iii's is the router's,
+ * row for row, so the picker reads it as it read the router. The provider
+ * rows are remembered for iii (the turn-failure card's provider text).
+ */
+export async function fetchHarnessModels(
+  harness: string,
+): Promise<HarnessModelList> {
+  const client = await getIiiClient()
+  const res = await client.call<{ providers?: unknown; models?: unknown }>(
+    HARNESS_MODELS_FN,
+    { harness },
+  )
+  const providers = parseProviderList(res?.providers)
+  if (harness === 'iii') rememberProviderList(providers)
+  return { providers, rows: parseModelRows(res?.models) }
+}
+
+/**
+ * Observe `harness::harnesses::on-models-changed` for one harness: iii's
+ * forwards llm-router's model and provider changes. Returns a disposer; a
+ * client that cannot observe gets a no-op one (the picker's refresh button
+ * and the config-save hook still re-read).
+ */
+export async function subscribeHarnessModelChanges(
+  harness: string,
+  onChange: (provider: string | undefined) => void,
+): Promise<() => void> {
+  try {
+    return await subscribeObserved<unknown>(
+      HARNESS_MODELS_CHANGED_FN,
+      { filters: { 'input.harness': { $eq: harness } } },
+      (payload) => {
+        const provider =
+          payload && typeof payload === 'object'
+            ? (payload as Record<string, unknown>).provider
+            : undefined
+        onChange(typeof provider === 'string' ? provider : undefined)
+      },
+      { handler: 'iii::console::harness_models_changed' },
+    )
+  } catch {
+    return () => {}
+  }
 }
 
 /**
@@ -236,7 +354,7 @@ export function preferredStartingModel(
 ): string | null {
   const ranked = [...providers].sort((a, b) => a.id.localeCompare(b.id))
   for (const p of ranked) {
-    if (!p.default_model || !p.available) continue
+    if (!p.default_model || !p.available || discoveryBlocksModels(p)) continue
     if (p.configured === false && p.credential_env_var !== undefined) continue
     const key = makeCatalogModelKey(p.id, p.default_model)
     if (catalogKeys.has(key)) return key
@@ -244,8 +362,78 @@ export function preferredStartingModel(
   return null
 }
 
+export type DiscoveryOutcome =
+  | 'success'
+  | 'empty'
+  | 'not_configured'
+  | 'billing'
+  | 'authentication'
+  | 'permission'
+  | 'rate_limit'
+  | 'unavailable'
+  | 'invalid_response'
+export interface DiscoveryStatus {
+  outcome: DiscoveryOutcome
+  http_status?: number
+  code?: string
+  stale: boolean
+  checked_at_ms: number
+}
+const DISCOVERY_OUTCOMES = new Set([
+  'success',
+  'empty',
+  'not_configured',
+  'billing',
+  'authentication',
+  'permission',
+  'rate_limit',
+  'unavailable',
+  'invalid_response',
+])
+const DISCOVERY_CODES = new Set([
+  'permission-denied',
+  'invalid-api-key',
+  'insufficient-credits',
+  'spending-limit-exceeded',
+  'rate-limit-exceeded',
+])
+function parseDiscovery(value: unknown): DiscoveryStatus | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const row = value as Record<string, unknown>
+  if (typeof row.outcome !== 'string' || !DISCOVERY_OUTCOMES.has(row.outcome))
+    return undefined
+  return {
+    outcome: row.outcome as DiscoveryOutcome,
+    http_status:
+      typeof row.http_status === 'number' &&
+      Number.isInteger(row.http_status) &&
+      row.http_status >= 100 &&
+      row.http_status <= 599
+        ? row.http_status
+        : undefined,
+    code:
+      typeof row.code === 'string' && DISCOVERY_CODES.has(row.code)
+        ? row.code
+        : undefined,
+    stale: row.stale === true,
+    checked_at_ms:
+      typeof row.checked_at_ms === 'number' ? row.checked_at_ms : 0,
+  }
+}
+export function discoveryBlocksModels(
+  provider: ProviderListEntry | undefined,
+): boolean {
+  return (
+    provider?.id === 'xai' &&
+    ['billing', 'authentication', 'permission', 'not_configured'].includes(
+      provider.discovery?.outcome ?? '',
+    )
+  )
+}
+
 /** A provider declared to the router, from `router::provider::list`. */
 export interface ProviderListEntry {
+  discovery?: DiscoveryStatus
   id: string
   display_name: string
   supports_model_listing: boolean
@@ -318,7 +506,7 @@ const CREDENTIAL_SOURCES = new Set(['config', 'env', 'secret', 'none'])
  */
 export async function fetchProviderList(): Promise<ProviderListEntry[]> {
   const client = await getIiiClient()
-  const res = await client.trigger<{ providers?: unknown }>(
+  const res = await client.call<{ providers?: unknown }>(
     'router::provider::list',
     {},
   )
@@ -338,6 +526,7 @@ export function parseProviderList(rows: unknown): ProviderListEntry[] {
     if (!id) continue
     out.push({
       id,
+      discovery: parseDiscovery(o.discovery),
       display_name: typeof o.display_name === 'string' ? o.display_name : id,
       supports_model_listing: o.supports_model_listing === true,
       credential_env_var:

@@ -1,18 +1,19 @@
 /**
  * Entry for the voice worker's injected console UI — compiled by esbuild
- * (react and @iii-dev/console-ui external) into dist/page.js, served over
- * the `console:script` trigger; styles.css ships as its own `console:style`
- * asset. `setup(host)` creates one shared dictation controller and
+ * (react and @iii-dev/console-ui external) into dist/page.js, served as a
+ * `script` asset (a `ade::ui::asset` observer); styles.css ships as its
+ * own `style` asset. `setup(host)` creates one shared dictation controller and
  * registers the voice page, its palette commands, the mic (in the composer
  * toolbar when the console has that slot, otherwise as a chat-header chip),
- * the live-transcript row above the composer, and the read-aloud turn
- * summary.
+ * the live-transcript row above the composer (only where the mic is a
+ * chip), and the read-aloud turn summary.
  */
 
 import type { Host } from '@iii-dev/console-ui'
 import { createVoiceSessionChip } from './src/chip'
 import { createVoiceComposerAction } from './src/composer'
 import { createVoiceConfigForm } from './src/configuration'
+import { installDictationKeys } from './src/keys'
 import { createDictationController } from './src/lib/dictation'
 import type { ComposerCapableChat } from './src/lib/types'
 import { createVoiceLiveSummary } from './src/live'
@@ -21,6 +22,8 @@ import { createVoiceTurnSummary } from './src/turn-summary'
 
 export default function setup(host: Host) {
   const controller = createDictationController(host)
+  // Hold fn or right Option anywhere, chat or IDE, and the text lands where you type.
+  const keys = installDictationKeys(host, controller)
   const chat = host.chat as (Host['chat'] & ComposerCapableChat) | undefined
 
   host.pages.register({
@@ -51,12 +54,16 @@ export default function setup(host: Host) {
   ])
 
   if (typeof chat?.registerComposerAction === 'function') {
-    chat.registerComposerAction(createVoiceComposerAction(host, controller))
+    // The mic shows the live words beside itself; nothing stacks above the editor.
+    chat.registerComposerAction(createVoiceComposerAction(host, controller, keys))
   } else {
     chat?.registerSessionChip(createVoiceSessionChip(host, controller))
+    chat?.registerTurnSummary?.(createVoiceLiveSummary(host, controller))
   }
-  chat?.registerTurnSummary?.(createVoiceLiveSummary(host, controller))
   chat?.registerTurnSummary?.(createVoiceTurnSummary(host))
 
-  return () => { void controller.cancel() }
+  return () => {
+    keys.dispose()
+    void controller.cancel()
+  }
 }

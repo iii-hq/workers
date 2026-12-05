@@ -56,8 +56,8 @@ def test_rust_frontends_are_explicit_workspace_locked_builds():
         for worker in document["workers"].values()
         for frontend in worker["artifact"].get("frontends", [])
     ]
-    assert sum(bool(worker["artifact"].get("frontends")) for worker in document["workers"].values()) == 52
-    assert len(frontends) == 56
+    assert sum(bool(worker["artifact"].get("frontends")) for worker in document["workers"].values()) == 46
+    assert len(frontends) == 50
     for frontend in frontends:
         assert set(frontend) == {
             "workspace_root", "source_path", "runtime", "package_manager", "lockfile",
@@ -73,29 +73,55 @@ def test_rust_frontends_are_explicit_workspace_locked_builds():
 
 
 def test_rust_release_declares_every_frontend_its_build_compiles():
-    # PR CI finds ui/ and web/ bundles on disk and installs pnpm for them; the
-    # release build installs pnpm only for declared frontends. An undeclared
-    # bundle passes every PR and then panics in build.rs at release time.
-    def build_crates(crate: Path, seen: set[Path]) -> set[Path]:
-        if crate not in seen:
-            seen.add(crate)
-            manifest = tomllib.loads((crate / "Cargo.toml").read_text(encoding="utf-8"))
+    # Release builds reuse only declared frontend outputs with SKIP_UI_BUILD.
+    # A build.rs that returns early without CARGO_FEATURE_CONSOLE_UI compiles
+    # its bundle only when the release graph turns `console-ui` on, so a path
+    # dependency taken with `default-features = false` needs no frontend.
+    def build_crates(crate: Path, requested: set[str], enabled: dict[Path, set[str]]) -> dict[Path, set[str]]:
+        manifest = tomllib.loads((crate / "Cargo.toml").read_text(encoding="utf-8"))
+        features = manifest.get("features", {})
+        first_visit = crate not in enabled
+        active = enabled.setdefault(crate, set())
+        pending, added = list(requested), False
+        while pending:
+            feature = pending.pop()
+            if feature not in active:
+                active.add(feature)
+                added = True
+                pending += [item for item in features.get(feature, []) if "/" not in item and ":" not in item]
+        if first_visit or added:
+            forwarded: dict[str, set[str]] = {}
+            for feature in active:
+                for item in features.get(feature, []):
+                    if "/" in item:
+                        dependency, dependency_feature = item.split("/", 1)
+                        forwarded.setdefault(dependency.removesuffix("?"), set()).add(dependency_feature)
             for table in [manifest, *manifest.get("target", {}).values()]:
                 for section in ("dependencies", "build-dependencies"):
-                    for dependency in table.get(section, {}).values():
+                    for name, dependency in table.get(section, {}).items():
                         if isinstance(dependency, dict) and "path" in dependency:
-                            build_crates((crate / dependency["path"]).resolve(), seen)
-        return seen
+                            wanted = set(dependency.get("features", [])) | forwarded.get(name, set())
+                            if dependency.get("default-features", True):
+                                wanted.add("default")
+                            build_crates((crate / dependency["path"]).resolve(), wanted, enabled)
+        return enabled
+
+    def compiles_bundles(crate: Path, active: set[str]) -> bool:
+        build_script = crate / "build.rs"
+        gated = build_script.is_file() and "CARGO_FEATURE_CONSOLE_UI" in build_script.read_text(encoding="utf-8")
+        return not gated or "console-ui" in active
 
     document = yaml.safe_load(CATALOG.read_text(encoding="utf-8"))
     for slug, worker in document["workers"].items():
         artifact = worker["artifact"]
         if artifact["kind"] != "rust-binary":
             continue
+        root_features = {"default", *artifact.get("features", [])}
         compiled = {
             (crate / bundle).relative_to(ROOT).as_posix()
-            for crate in build_crates((ROOT / worker["source"]["path"]).resolve(), set())
-            for bundle in ("ui", "web")
+            for crate, active in build_crates((ROOT / worker["source"]["path"]).resolve(), root_features, {}).items()
+            if compiles_bundles(crate, active)
+            for bundle in ("ui", "web", "native-ui")
             if (crate / bundle / "package.json").is_file()
         }
         declared = {frontend["source_path"] for frontend in artifact.get("frontends", [])}
@@ -129,17 +155,43 @@ def test_release_toolchains_and_bundle_locks_are_explicit():
 
 
 def test_claude_code_release_builds_its_ui_from_the_root_workspace():
-    # A private claude-code workspace re-lists ../packages/console-ui, whose
-    # `catalog:` specifiers only the root workspace defines, and the frozen
-    # install then rejects the lockfile. The ui lives in the root workspace.
+    # A private claude-code workspace that re-lists ../packages/console-ui, whose
+    # `catalog:` specifiers only the root workspace defines, makes the frozen
+    # install reject the lockfile. The ui lives in the root workspace; the
+    # worker's own pnpm-workspace.yaml is config only (pnpm >=11 reads its
+    # allowBuilds there, never from package.json) and lists no packages.
     document = yaml.safe_load(CATALOG.read_text(encoding="utf-8"))
     artifact = document["workers"]["claude-code"]["artifact"]
     root_workspace = yaml.safe_load((ROOT / "pnpm-workspace.yaml").read_text(encoding="utf-8"))
+    own_workspace = yaml.safe_load((ROOT / "claude-code" / "pnpm-workspace.yaml").read_text(encoding="utf-8"))
 
     assert artifact["workspace_root"] == "claude-code"
-    assert artifact["install_command"] == ["pnpm", "install", "--ignore-workspace", "--frozen-lockfile"]
-    assert not (ROOT / "claude-code" / "pnpm-workspace.yaml").exists()
+    assert artifact["install_command"] == ["pnpm", "install", "--frozen-lockfile"]
+    assert "packages" not in own_workspace
+    assert own_workspace["allowBuilds"] == {"esbuild": True}
     assert "claude-code/ui" in root_workspace["packages"]
+
+
+def test_control_plane_release_builds_its_ui_from_the_root_workspace():
+    document = yaml.safe_load(CATALOG.read_text(encoding="utf-8"))
+    artifact = document["workers"]["control-plane"]["artifact"]
+    workspace = yaml.safe_load((ROOT / "control-plane/pnpm-workspace.yaml").read_text(encoding="utf-8"))
+    worker_lock = yaml.safe_load((ROOT / "control-plane/pnpm-lock.yaml").read_text(encoding="utf-8"))
+    root_workspace = yaml.safe_load((ROOT / "pnpm-workspace.yaml").read_text(encoding="utf-8"))
+    root_lock = yaml.safe_load((ROOT / "pnpm-lock.yaml").read_text(encoding="utf-8"))
+    ui = root_lock["importers"]["control-plane/ui"]
+
+    assert "packages" not in workspace
+    assert workspace["allowBuilds"] == {"esbuild": True}
+    assert set(worker_lock["importers"]) == {"."}
+    assert "control-plane/ui" in root_workspace["packages"]
+    assert ui["dependencies"]["@iii-dev/console-ui"] == {
+        "specifier": "workspace:*", "version": "link:../../packages/console-ui",
+    }
+    assert artifact["workspace_root"] == "control-plane"
+    assert artifact["install_command"] == ["pnpm", "install", "--frozen-lockfile"]
+    assert artifact["build_command"] == ["pnpm", "run", "build:bundle"]
+    assert {"dist/bundle/page.js", "dist/bundle/styles.css"} <= set(artifact["include"])
 
 
 def test_worker_bundle_start_commands_target_packaged_entrypoints():
@@ -152,6 +204,7 @@ def test_worker_bundle_start_commands_target_packaged_entrypoints():
         "opengantry",
         "openwiki",
         "pi",
+        "control-plane",
         "vscode",
     ):
         worker = document["workers"][worker_id]
@@ -184,7 +237,7 @@ def test_every_rust_worker_ships_windows_or_justifies_its_absence():
     The deployment cutover dropped all three msvc triples from the catalog
     without anyone declaring it, and the loss only surfaced when `latest`
     stayed pinned to a pre-cutover version. A worker now either builds the
-    full Windows matrix or says in writing why it cannot.
+    full Windows matrix or has an audited reason for each omission.
     """
     document = yaml.safe_load(CATALOG.read_text(encoding="utf-8"))
     windows = set(deployment_targets.WINDOWS_TARGETS)
@@ -196,27 +249,29 @@ def test_every_rust_worker_ships_windows_or_justifies_its_absence():
         declared = windows.intersection(artifact["targets"])
         exception = artifact.get("windows_exception")
         if declared:
-            assert declared == windows, f"{slug}: partial Windows matrix {sorted(declared)}"
+            # Voice's pinned transcribe.cpp runtimes ship Windows x64, not ARM64.
+            expected = windows - {"aarch64-pc-windows-msvc"} if slug == "voice" else windows
+            assert declared == expected, f"{slug}: unexpected Windows matrix {sorted(declared)}"
             assert not exception, f"{slug}: declares Windows targets and an exception"
         else:
             assert isinstance(exception, str) and exception.strip(), f"{slug}: silent Windows omission"
             without_windows.add(slug)
-    # Audited against the Registry: every other worker published msvc binaries
-    # before the cutover. New Unix-only workers must declare a reviewed exception.
+    # Workers outside this reviewed exception list must ship both Windows targets.
     assert without_windows == {
         "acp",
         "code-runner",
-        "context-manager",
         "lsp",
-        "quick-tunnel",  # New Unix-only worker; child lifecycle is not supported on Windows.
+        "tunnel",  # New Unix-only worker; child lifecycle is not supported on Windows.
         "sandbox-code-runner",
-        "ide",
+        "sandbox-libkrun",  # microVMs need KVM or Hypervisor.framework; neither exists on Windows.
         "ios-simulator",  # Drives Xcode's iOS Simulators; macOS only.
+        "tmux",  # Drives the host's tmux server; tmux has no Windows build.
+        "provider-antigravity",  # Drives the Antigravity CLI (agy), which ships for macOS and Linux only.
+        "system",  # Reads Linux's /proc and /sys or macOS's IOKit; no Windows reader.
         # New workers, never published for Windows: llama.cpp from source.
         "judge-semif",
         "judge-decider",
         "judge-laya",
         "judge-clef",
-        "voice",
         "workflow",
     }

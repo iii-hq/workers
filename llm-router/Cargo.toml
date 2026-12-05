@@ -4,8 +4,8 @@
 # this lineage starts above them so Create Tag never collides.
 [package]
 name = "llm-router"
-version = "1.4.34"
-edition = "2021"
+version = "1.6.2"
+edition = "2024"
 publish = false
 license = "Apache-2.0"
 description = "One front door + provider protocol in front of every LLM provider."
@@ -18,13 +18,13 @@ path = "src/main.rs"
 path = "src/lib.rs"
 
 [dependencies]
-iii-sdk = "=0.22.1-alpha.25"
+iii-sdk = "=0.27.0"
 iii-console-ui = { path = "../crates/console-ui", optional = true }
 # Re-exports the same `opentelemetry` the SDK uses, so we can carry the active
 # OTel context across `tokio::spawn` boundaries (shared `Context` global).
 # 0.21.5 adds the live span-start push, so `router::chat` renders in the
 # console while it streams instead of on close.
-iii-helpers = "=0.22.1-alpha.25"
+iii-helpers = "=0.27.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Must stay on the same schemars major as iii-sdk so the derived
@@ -61,3 +61,11 @@ tokio = { version = "1", features = ["test-util"] }
 # drop the Node toolchain from their build graph.
 default = ["console-ui"]
 console-ui = ["dep:iii-console-ui"]
+
+# Release profile for published binaries: thin LTO with one codegen unit runs
+# faster than Cargo's default, and strip drops the symbol table for a smaller
+# download at no runtime cost.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

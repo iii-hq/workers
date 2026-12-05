@@ -37,6 +37,24 @@ pub struct WorkerConfig {
     #[serde(default = "default_max_supersedes_per_run")]
     pub max_supersedes_per_run: usize,
 
+    /// Hard cap on `router::complete` calls in one pass, the judge, the
+    /// semantic, the promote and the verify tiers together, across every bank (safety
+    /// valve; the rest waits for the next pass and the report says so).
+    /// 0 = no model calls.
+    #[serde(default = "default_max_llm_calls_per_run")]
+    pub max_llm_calls_per_run: usize,
+
+    /// Merge entity-handle aliases after the deterministic pass: memories
+    /// tagged with a spelling variant of a handle (`build cache` beside
+    /// `build-cache`) are retagged in place through `memory::update`. A near
+    /// spelling (`dentista` beside `dentist`) merges only after a
+    /// `router::complete` judge confirms it, one call per bank per pass (a
+    /// reply cut short or unparseable halves the batch, a call per half) and
+    /// only for pairs with no recorded verdict. `user` is never touched. On
+    /// by default; off = no alias merges and no alias model calls.
+    #[serde(default = "default_true")]
+    pub alias_merge_enabled: bool,
+
     /// Run the LLM-assisted tier after the deterministic pass: an
     /// `router::complete` judge confirms reorder merges and promotes
     /// standing instructions into the bank's `learned` rule. Off by
@@ -44,8 +62,11 @@ pub struct WorkerConfig {
     #[serde(default)]
     pub llm_assist_enabled: bool,
 
-    /// Model for the judge call. Empty picks the first model in the
-    /// router catalog.
+    /// Model for the judge, alias, semantic, promote and verify tiers, as `provider::id`.
+    /// Empty is automatic: the default model of the first usable provider
+    /// by id, else the first listed chat model of a usable provider. A
+    /// usable provider is available and signed in, or owns its sign-in. The
+    /// pick is kept for 60 s and logged when it changes.
     #[serde(default)]
     pub llm_model: String,
 
@@ -53,6 +74,71 @@ pub struct WorkerConfig {
     /// candidates for the judge. 0 disables promotion.
     #[serde(default = "default_promote_threshold")]
     pub promote_corroboration_threshold: u32,
+
+    /// Run the semantic consolidation tier after the other tiers: memories
+    /// written since the last pass are compared with their nearest
+    /// neighbours (raw BM25 and raw cosine, interleaved) and a
+    /// `router::complete` judge merges paraphrases and supersedes outdated
+    /// states, each with a reason. On by default; costs one LLM call per
+    /// batch of new memories, and stops with a note (never an error) when
+    /// no router or embeddings are available. Off = no semantic model calls
+    /// (the alias judge stops only with `alias_merge_enabled` off or
+    /// `max_llm_calls_per_run` at 0).
+    #[serde(default = "default_true")]
+    pub semantic_enabled: bool,
+
+    /// New memories judged per LLM call by the semantic tier.
+    #[serde(default = "default_semantic_batch")]
+    pub semantic_batch: usize,
+
+    /// Neighbours fetched per arm (lexical and semantic) for each new
+    /// memory; interleaved, so up to twice this many candidates, plus up
+    /// to this many more naming the same ticket key.
+    #[serde(default = "default_semantic_candidates")]
+    pub semantic_candidates: usize,
+
+    /// Cap on new memories the semantic tier judges per bank per pass; the
+    /// rest waits for the next pass (a bank cursor tracks progress).
+    #[serde(default = "default_semantic_max_per_run")]
+    pub semantic_max_per_run: usize,
+
+    /// Run the promote tier after the semantic tier: a `router::complete`
+    /// judge sorts each live, unpinned line that names a ticket key into
+    /// status (left alone; memory stops giving it to turns after 7 days) or
+    /// durable (a decision, pitfall, how-to or fact that outlives the
+    /// ticket). A durable line is rewritten through `memory::correct`
+    /// without the key, the key kept as an entity, only when the rewrite
+    /// drops nothing but the keys and the connector words next to them. Off
+    /// by default; costs one LLM call per 10 new lines that name a key.
+    #[serde(default)]
+    pub promote_decisions_enabled: bool,
+
+    /// Run the verify tier last: a `router::complete` judge checks each
+    /// note against the transcript it came from (read through memory), and
+    /// a note the transcript contradicts is replaced through
+    /// `memory::correct`, the old one kept as history. Corrections, agent
+    /// saves and inferred notes go first. Off by default; costs one LLM
+    /// call per checked note.
+    #[serde(default)]
+    pub verify_enabled: bool,
+
+    /// Cap on notes the verify tier checks per bank per pass; the rest
+    /// waits for the next pass (a bank cursor tracks progress).
+    #[serde(default = "default_verify_max_per_run")]
+    pub verify_max_per_run: usize,
+}
+
+fn default_verify_max_per_run() -> usize {
+    20
+}
+fn default_semantic_batch() -> usize {
+    8
+}
+fn default_semantic_candidates() -> usize {
+    4
+}
+fn default_semantic_max_per_run() -> usize {
+    48
 }
 
 fn default_true() -> bool {
@@ -62,6 +148,9 @@ fn default_interval_hours() -> u64 {
     24
 }
 fn default_max_supersedes_per_run() -> usize {
+    200
+}
+fn default_max_llm_calls_per_run() -> usize {
     200
 }
 fn default_promote_threshold() -> u32 {
@@ -79,7 +168,7 @@ impl WorkerConfig {
     /// seed file is the only path that needs expansion).
     pub fn from_yaml(yaml: &str) -> Result<Self, String> {
         let expanded = expand_env(yaml);
-        serde_yaml::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))
+        serde_yaml_ng::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))
     }
 
     pub fn from_file(path: &str) -> Result<Self, String> {
@@ -155,6 +244,13 @@ mod tests {
         assert!(cfg.enabled);
         assert_eq!(cfg.interval_hours, 24);
         assert!(!cfg.dry_run);
+        assert_eq!(cfg.max_llm_calls_per_run, 200);
+        // The semantic tier is on by default (fail-soft without a router).
+        assert!(cfg.semantic_enabled);
+        assert!(!cfg.verify_enabled);
+        assert!(!cfg.promote_decisions_enabled);
+        assert!(cfg.alias_merge_enabled);
+        assert_eq!(cfg.verify_max_per_run, 20);
     }
 
     #[test]

@@ -23,7 +23,7 @@ function conversation(
 }
 
 /* Mirrors the shapes the tree renders: profile-tinted roots, a root with
-   agent- and trigger-spawned children, live/error status, a plain chat, and
+   agent- and observer-spawned children, live/error status, a plain chat, and
    a title long enough to truncate against the caret. */
 const CONVERSATIONS: Conversation[] = [
   conversation({
@@ -65,6 +65,9 @@ const CONVERSATIONS: Conversation[] = [
     workingDir: '/home/me/workers/ade',
     title: 'Console UX revamp',
     updatedAt: NOW - 5 * HOUR,
+    // The agent asked a question (`harness::ask`) and waits on the answer.
+    status: 'done',
+    statusReason: 'awaiting answer',
     agentProfile: {
       id: 'p-design',
       name: 'Design',
@@ -94,7 +97,7 @@ const CONVERSATIONS: Conversation[] = [
     parentId: 'documents',
     createdAt: NOW - 6 * HOUR,
     updatedAt: NOW - 6 * HOUR,
-    spawnedBy: 'trigger',
+    spawnedBy: 'observer',
   }),
   conversation({
     id: 'documents-roadmap',

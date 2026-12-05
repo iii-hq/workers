@@ -1,6 +1,6 @@
 //! `GET /ui-files/:worker/*path` — documents and assets a worker serves for
 //! its own iframes (the stories worker's built story pages and their
-//! chunks). The console pulls the bytes through `<worker>::ui-file { path }`
+//! chunks). The ADE worker pulls the bytes through `<worker>::ui-file { path }`
 //! → `{ content_base64 | content, content_type, cache? }` and answers with
 //! them. The route exists so an injected page can embed a worker-served
 //! document without the worker opening a port: every request goes over the
@@ -8,17 +8,17 @@
 
 use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
-use iii_sdk::protocol::TriggerRequest;
-use serde_json::{json, Value};
+use iii_sdk::CallRequest;
+use serde_json::{Value, json};
 
 use crate::server::AppState;
 
 const FETCH_TIMEOUT_MS: u64 = 15_000;
 /// Story bundles include the project's React and CSS; 32 MiB leaves room
-/// for an unminified chunk graph while bounding console memory.
+/// for an unminified chunk graph while bounding ADE worker memory.
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 
 pub fn valid_worker(name: &str) -> bool {
@@ -66,7 +66,7 @@ pub async fn ui_file_handler(
     }
     let function_id = format!("{worker}::ui-file");
     let response = match iii
-        .trigger(TriggerRequest {
+        .call(CallRequest {
             function_id: function_id.clone(),
             payload: json!({ "path": path }),
             action: None,
@@ -101,7 +101,7 @@ pub async fn ui_file_handler(
         .header(header::CONTENT_TYPE, content_type)
         .header(header::CACHE_CONTROL, cache)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-        // The console's defaults deny framing everywhere; these documents
+        // The ADE worker's defaults deny framing everywhere; these documents
         // exist to be framed by the console's own injected pages.
         .header(header::X_FRAME_OPTIONS, "SAMEORIGIN")
         .header(
@@ -162,5 +162,39 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// `/ui-files/{worker}/{*path}` builds and routes under axum 0.8: both
+    /// captures reach the handler, whose validation answers 400 (the router
+    /// fallback would answer 404). Rejected before any engine call.
+    #[tokio::test]
+    async fn route_captures_worker_and_wildcard_path() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+        let iii = std::sync::Arc::new(iii_sdk::register_worker(
+            "ws://127.0.0.1:1",
+            iii_sdk::InitOptions::default(),
+        ));
+        let state = AppState::new(
+            std::sync::Arc::new("ws://127.0.0.1:1".to_string()),
+            None,
+            None,
+            Some(iii),
+        );
+        for uri in [
+            "/ui-files/Stories/ws/x.html",
+            "/ui-files/stories/ws/../x.html",
+        ] {
+            let response = crate::server::router(state.clone())
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(&body[..], b"bad worker or path", "{uri}");
+        }
     }
 }

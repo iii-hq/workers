@@ -11,9 +11,9 @@
 //! anything that does not parse as a read — the console's own check is a
 //! convenience, this one is the authority.
 
-use super::query::{self, err_to_str, QueryReq};
-use super::tx_sql_guard;
 use super::AppState;
+use super::query::{self, QueryReq, err_to_str};
+use super::tx_sql_guard;
 use crate::config::DriverKind;
 use crate::error::DbError;
 use crate::pool::Pool;
@@ -203,6 +203,8 @@ pub async fn handle(state: &AppState, req: ExplainReq) -> Result<ExplainResp, St
             params: req.params,
             timeout_ms: req.timeout_ms,
             record_history: false,
+            max_rows: None,
+            query_only: false,
         },
     )
     .await?;

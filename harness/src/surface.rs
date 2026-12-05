@@ -2,30 +2,38 @@
 //! function's id and schemars-derived request/response schemas. Golden-tested
 //! in `tests/schemas.rs`; keep in lockstep with `functions::register_all`.
 //!
-//! Internal trigger-bound handlers (`harness::sweep-pending`,
-//! `harness::on-config-change`) are intentionally excluded — they are not part
-//! of the agent-facing surface.
+//! Internal observer targets (`harness::sweep-pending`,
+//! `harness::on-config-change`, `harness::observer::deliver`) are
+//! intentionally excluded — they are not part of the agent-facing surface.
 
 use crate::ask::{AskRequest, AskResponse};
+use crate::compaction::Outcome as CompactOutcome;
 use crate::functions::{
+    ASK_ID, COMPACT_ID, CONTEXT_POLICY_ID, FUNCTION_CALL_ID, FUNCTION_RESOLVE_ID, METRICS_ID,
+    SEND_ID, SESSION_TREE_ID, SPAWN_ID, STATUS_ID, STOP_ID, SYSTEM_PROMPT_ID, TURN_ID,
+};
+use crate::functions::{budget, chat_settings, folders, harnesses, projects};
+use crate::functions::{
+    compact::CompactRequest,
     context_policy::{ContextPolicyRequest, ContextPolicyResponse},
+    function_call::{FunctionCallRequest, FunctionCallResponse},
     function_resolve::{FunctionResolveRequest, FunctionResolveResponse},
-    function_trigger::{FunctionTriggerRequest, FunctionTriggerResponse},
+    link_card::{LinkCardRequest, LinkCardResponse},
     metrics::{SessionMetricsRequestV1, SessionMetricsResponseV1},
+    observe::{
+        OBSERVE_ID, ObserveRequest, ObserveResponse, UNOBSERVE_ID, UnobserveRequest,
+        UnobserveResponse,
+    },
+    observers_list::{
+        OBSERVERS_DISPOSE_ID, OBSERVERS_LIST_ID, ObserversDisposeRequest, ObserversDisposeResponse,
+        ObserversListRequest, ObserversListResponse,
+    },
     send::{SendRequest, SendResponse},
     session_tree::{SessionTreeRequestV1, SessionTreeResponseV1},
     spawn::{SpawnRequest, SpawnResponse},
     status::{StatusReport, StatusRequest},
     stop::{StopRequest, StopResponse},
     system_prompt::{SystemPromptPreview, SystemPromptRequest},
-    triggers_list::{
-        TriggersListRequest, TriggersListResponse, TriggersUnregisterRequest,
-        TriggersUnregisterResponse, TRIGGERS_LIST_ID, TRIGGERS_UNREGISTER_ID,
-    },
-};
-use crate::functions::{
-    ASK_ID, CONTEXT_POLICY_ID, FUNCTION_RESOLVE_ID, FUNCTION_TRIGGER_ID, METRICS_ID, SEND_ID,
-    SESSION_TREE_ID, SPAWN_ID, STATUS_ID, STOP_ID, SYSTEM_PROMPT_ID, TURN_ID,
 };
 use crate::turn_loop::{TurnStepPayload, TurnStepResult};
 
@@ -66,10 +74,23 @@ pub fn schema_value<T: schemars::JsonSchema>() -> serde_json::Value {
 pub fn catalog() -> Vec<FunctionSpec> {
     vec![
         spec::<SendRequest, SendResponse>(SEND_ID),
+        spec::<CompactRequest, CompactOutcome>(COMPACT_ID),
         spec::<SpawnRequest, SpawnResponse>(SPAWN_ID),
         spec::<AskRequest, AskResponse>(ASK_ID),
+        spec::<crate::ask_store::AnswerRequest, crate::ask_store::Entry>(
+            crate::ask_store::ANSWER_ID,
+        ),
+        spec::<crate::ask_store::WithdrawRequest, crate::ask_store::Entry>(
+            crate::ask_store::WITHDRAW_ID,
+        ),
+        spec::<crate::ask_store::ListRequest, crate::ask_store::ListResponse>(
+            crate::ask_store::LIST_ID,
+        ),
+        spec::<LinkCardRequest, LinkCardResponse>(crate::functions::link_card::ID),
+        spec::<ObserveRequest, ObserveResponse>(OBSERVE_ID),
+        spec::<UnobserveRequest, UnobserveResponse>(UNOBSERVE_ID),
         spec::<TurnStepPayload, TurnStepResult>(TURN_ID),
-        spec::<FunctionTriggerRequest, FunctionTriggerResponse>(FUNCTION_TRIGGER_ID),
+        spec::<FunctionCallRequest, FunctionCallResponse>(FUNCTION_CALL_ID),
         spec::<FunctionResolveRequest, FunctionResolveResponse>(FUNCTION_RESOLVE_ID),
         spec::<StopRequest, StopResponse>(STOP_ID),
         spec::<
@@ -85,7 +106,73 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<SystemPromptRequest, SystemPromptPreview>(SYSTEM_PROMPT_ID),
         spec::<SessionTreeRequestV1, SessionTreeResponseV1>(SESSION_TREE_ID),
         spec::<SessionMetricsRequestV1, SessionMetricsResponseV1>(METRICS_ID),
-        spec::<TriggersListRequest, TriggersListResponse>(TRIGGERS_LIST_ID),
-        spec::<TriggersUnregisterRequest, TriggersUnregisterResponse>(TRIGGERS_UNREGISTER_ID),
+        spec::<ObserversListRequest, ObserversListResponse>(OBSERVERS_LIST_ID),
+        spec::<ObserversDisposeRequest, ObserversDisposeResponse>(OBSERVERS_DISPOSE_ID),
+        // chat-projects phase 1
+        spec::<crate::description::SetDescriptionRequest, crate::description::SetDescriptionResponse>(
+            crate::description::SET_DESCRIPTION_ID,
+        ),
+        spec::<crate::agent_extend::ExtendRequest, crate::agent_extend::ExtendResponse>(
+            crate::agent_extend::EXTEND_ID,
+        ),
+        spec::<folders::FoldersListRequest, folders::FoldersListResponse>(folders::LIST_ID),
+        spec::<folders::FolderUpsertRequest, folders::FolderUpsertResponse>(folders::UPSERT_ID),
+        spec::<folders::FolderDeleteRequest, folders::FolderDeleteResponse>(folders::DELETE_ID),
+        spec::<projects::ProjectsListRequest, projects::ProjectsListResponse>(projects::LIST_ID),
+        spec::<projects::ProjectCreateRequest, projects::ProjectWriteResponse>(projects::CREATE_ID),
+        spec::<projects::ProjectUpdateRequest, projects::ProjectWriteResponse>(projects::UPDATE_ID),
+        spec::<projects::ProjectDeleteRequest, projects::ProjectDeleteResponse>(
+            projects::DELETE_ID,
+        ),
+        spec::<projects::ProjectAssignRequest, projects::ProjectAssignResponse>(
+            projects::ASSIGN_ID,
+        ),
+        spec::<folders::FolderUpsertRequest, folders::FolderUpsertResponse>(projects::UPSERT_ID),
+        spec::<crate::context_items::ContextItemsRequest, crate::context_items::ContextItemsResponse>(
+            crate::context_items::CONTEXT_ITEMS_ID,
+        ),
+        spec::<chat_settings::ChatSettingsGetRequest, chat_settings::ChatSettings>(
+            chat_settings::GET_ID,
+        ),
+        spec::<chat_settings::ChatSettingsSetRequest, chat_settings::ChatSettingsSetResponse>(
+            chat_settings::SET_ID,
+        ),
+        // chat-projects phase 2
+        spec::<crate::side_chat::SideChatOpenRequest, crate::side_chat::SideChatOpenResponse>(
+            crate::side_chat::OPEN_ID,
+        ),
+        spec::<crate::side_chat::SideChatRequest, crate::side_chat::SideChatCloseResponse>(
+            crate::side_chat::CLOSE_ID,
+        ),
+        spec::<crate::side_chat::SideChatRequest, crate::side_chat::SideChatKeepResponse>(
+            crate::side_chat::KEEP_ID,
+        ),
+        spec::<crate::side_chat::SideChatRequest, crate::side_chat::SideChatSummarizeResponse>(
+            crate::side_chat::SUMMARIZE_ID,
+        ),
+        // chat-projects phase 4
+        spec::<crate::accounts::RetryRequest, crate::accounts::RetryResponse>(
+            crate::accounts::RETRY_ID,
+        ),
+        spec::<crate::accounts::AccountSplitRequest, Vec<crate::accounts::AccountSplit>>(
+            crate::accounts::ACCOUNT_SPLIT_ID,
+        ),
+        // chat-projects phase 3
+        spec::<crate::autocompact::ModelsRequest, Vec<crate::autocompact::AutocompactModel>>(
+            crate::autocompact::MODELS_ID,
+        ),
+        spec::<crate::autocompact::LogRequest, Vec<crate::autocompact::LogEntry>>(
+            crate::autocompact::LOG_ID,
+        ),
+        // MOT-6023
+        spec::<budget::BudgetLedgerRequest, Option<budget::BudgetReport>>(budget::GET_ID),
+        spec::<budget::BudgetLedgerRequest, budget::DeleteAck>(budget::DELETE_ID),
+        // chat harnesses
+        spec::<harnesses::HarnessesListRequest, harnesses::HarnessesListResponse>(
+            harnesses::LIST_ID,
+        ),
+        spec::<harnesses::HarnessModelsRequest, harnesses::HarnessModelsResponse>(
+            harnesses::MODELS_ID,
+        ),
     ]
 }

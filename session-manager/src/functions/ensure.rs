@@ -17,6 +17,11 @@ pub struct EnsureRequest {
     pub description: Option<String>,
     /// Kind applied only when the session is created. Defaults to `user`.
     pub kind: Option<SessionKind>,
+    /// Harness applied only when the session is created (`iii`, or the
+    /// agent worker that runs it, such as `claude-code`); a worker-style
+    /// name. Omit to leave it unrecorded, which reads as `metadata.agent`,
+    /// then `iii`.
+    pub harness: Option<String>,
     /// Metadata applied only when the session is created.
     pub metadata: Option<JsonMap>,
 }
@@ -25,7 +30,7 @@ pub struct EnsureRequest {
 pub struct EnsureResponse {
     pub session_id: String,
     pub meta: SessionMeta,
-    /// True when this call created the session (and fired `session::created`).
+    /// True when this call created the session (and called `session::on-created`).
     pub created: bool,
 }
 

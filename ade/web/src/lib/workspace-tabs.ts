@@ -4,7 +4,7 @@
  * `workers`, …), a worker-injected page (`ext:<page-id>`), or the chat
  * view (`chat`).
  *
- * Tabs are server-persisted by the console worker in
+ * Tabs are server-persisted by the ADE worker in
  * `<data_dir>/workspace.json` (`lib/workspace-layout.ts`) as one flat
  * document — `tabs` plus the active pointer `activeTabId` and its
  * provenance — following the same read-modify-write convention as the
@@ -24,8 +24,8 @@ import { moveItem } from '@/lib/reorder'
 export type TabScreen = string
 
 /**
- * The persisted layout document, as stored and served by the console worker
- * (`console::workspace::get` / `set`). Parsers below read `tabs`,
+ * The persisted layout document, as stored and served by the ADE worker
+ * (`ade::workspace::get` / `set`). Parsers below read `tabs`,
  * `activeTabId`, `activatedAt` and `activatedBy` out of it; writers keep
  * every other key untouched.
  */
@@ -186,6 +186,64 @@ export function withColumnAdded(
 /** Which side of the anchor column a new column lands on. */
 export type OpenDirection = 'left' | 'right'
 
+/**
+ * Split one pane: a new column right beside it on `side`, empty or showing
+ * `screen`. The new column takes half of that pane's width, so every other
+ * pane keeps its own. A screen headed for a side whose neighbour is an empty
+ * column fills that column instead. A screen the tab already shows, a pane
+ * that is not there, or a full tab leaves the tab as it is.
+ */
+export function withPaneSplit(
+  tab: WorkspaceTab,
+  paneId: string,
+  side: OpenDirection,
+  screen: TabScreen | null = null,
+  makePaneId: () => string = newPaneId,
+): WorkspaceTab {
+  const columns = tabColumns(tab)
+  const paneIds = tabPaneIds(tab)
+  const index = paneIds.indexOf(paneId)
+  if (index < 0) return tab
+  const screens: (TabScreen | null)[] = Array.from(
+    { length: columns },
+    (_, i) => tab.screens[i] ?? null,
+  )
+  if (screen !== null) {
+    if (screens.includes(screen)) return tab
+    const neighbour = side === 'right' ? index + 1 : index - 1
+    if (neighbour >= 0 && neighbour < columns && screens[neighbour] === null) {
+      screens[neighbour] = screen
+      return { ...tab, columns, screens }
+    }
+  }
+  if (columns >= MAX_COLUMNS) return tab
+  const sizes = tabSizes(tab)
+  const half = sizes[index] / 2
+  sizes[index] = half
+  const insertAt = side === 'right' ? index + 1 : index
+  screens.splice(insertAt, 0, screen)
+  paneIds.splice(insertAt, 0, makePaneId())
+  sizes.splice(insertAt, 0, half)
+  return { ...tab, columns: columns + 1, screens, paneIds, sizes }
+}
+
+/**
+ * Every column but one gone: the pane `paneId` fills the tab on its own.
+ * A tab that is already one column, or has no such pane, stays as it is.
+ */
+export function withOnlyPane(tab: WorkspaceTab, paneId: string): WorkspaceTab {
+  const paneIds = tabPaneIds(tab)
+  const index = paneIds.indexOf(paneId)
+  if (index < 0 || paneIds.length <= 1) return tab
+  return {
+    ...tab,
+    columns: 1,
+    screens: [tab.screens[index] ?? null],
+    paneIds: [paneId],
+    sizes: [1],
+  }
+}
+
 /** Where an opened screen lands, and the widths of the tab it lands in. */
 export interface ScreenPlacement {
   /** Screen the new column goes beside; defaults to chat. */
@@ -193,6 +251,128 @@ export interface ScreenPlacement {
   direction?: OpenDirection
   /** One positive number per column of the tab after placement. */
   sizes?: readonly number[]
+  /**
+   * A screen this one takes the place of, in the tab on screen: the caller's own earlier screen (a worker page's
+   * side chat swapping one conversation for the next). Absent there, the screen is placed as usual.
+   */
+  replaces?: TabScreen
+  /**
+   * The column directly on `direction`'s side of `relativeTo` takes the screen when it shows a session chat
+   * (`chat:<id>`): a page's side chat is the chat beside it, wherever the layout came from (another browser, a
+   * reload). The workspace's own chat column (`chat`) is never taken.
+   */
+  reuseBeside?: boolean
+  /** The screen is an unsent chat draft (`chat:<id>`): kept with the layout so a reload or another browser opens it. */
+  draft?: ChatDraftSeed
+}
+
+/** What an unsent chat draft opened in a column starts with. */
+export interface ChatDraftSeed {
+  title?: string
+  text: string
+}
+
+const CHAT_DRAFTS_KEY = 'chatDrafts'
+
+/** The draft seeds the layout keeps, by session id (malformed entries dropped). */
+export function parseChatDrafts(
+  layout: WorkspaceLayoutDocument,
+): Record<string, ChatDraftSeed> {
+  const raw = layout[CHAT_DRAFTS_KEY]
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const drafts: Record<string, ChatDraftSeed> = {}
+  for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!value || typeof value !== 'object') continue
+    const { title, text } = value as { title?: unknown; text?: unknown }
+    if (typeof text !== 'string') continue
+    drafts[id] = typeof title === 'string' ? { title, text } : { text }
+  }
+  return drafts
+}
+
+/** Only the seeds a tab still shows: a draft's column closed or swapped takes its seed with it. */
+export function liveChatDrafts(
+  drafts: Record<string, ChatDraftSeed>,
+  tabs: readonly WorkspaceTab[],
+): Record<string, ChatDraftSeed> {
+  const shown = new Set(
+    tabs
+      .flatMap((tab) => tab.screens)
+      .map((screen) => (screen ? sessionIdForChatScreen(screen) : null)),
+  )
+  return Object.fromEntries(
+    Object.entries(drafts).filter(([id]) => shown.has(id)),
+  )
+}
+
+export function withChatDrafts(
+  layout: WorkspaceLayoutDocument,
+  drafts: Record<string, ChatDraftSeed>,
+): WorkspaceLayoutDocument {
+  return withLayout(layout, { [CHAT_DRAFTS_KEY]: drafts })
+}
+
+/**
+ * The tab after a placement that swaps a column (`reuseBeside` / `replaces`), and the pane that swap replaces;
+ * `null` when the placement swaps nothing in `tab` (it opens a column instead).
+ */
+export function swappedPlacement(
+  tab: WorkspaceTab,
+  screen: TabScreen,
+  placement: ScreenPlacement,
+  makePaneId: () => string = newPaneId,
+): { tab: WorkspaceTab; replacedPaneId: string } | null {
+  const swap = (from: TabScreen | null, next: WorkspaceTab | null) => {
+    if (!from || !next) return null
+    const at = tab.screens.indexOf(from)
+    const replacedPaneId = tabPaneIds(tab)[at]
+    return replacedPaneId ? { tab: next, replacedPaneId } : null
+  }
+  if (placement.reuseBeside && placement.relativeTo) {
+    const direction = placement.direction ?? 'right'
+    const at = tab.screens.indexOf(placement.relativeTo)
+    const beside =
+      at < 0
+        ? null
+        : (tab.screens[direction === 'right' ? at + 1 : at - 1] ?? null)
+    const swapped = swap(
+      beside,
+      withAdjacentChatSwapped(
+        tab,
+        placement.relativeTo,
+        direction,
+        screen,
+        makePaneId,
+      ),
+    )
+    if (swapped) return swapped
+  }
+  if (placement.replaces) {
+    const swapped = swap(
+      placement.replaces,
+      withScreenSwapped(tab, placement.replaces, screen, makePaneId),
+    )
+    if (swapped) return swapped
+  }
+  return null
+}
+
+/**
+ * Put `screen` in the column directly on `direction`'s side of `anchor` when that column shows a session chat.
+ * `null` when there is no such column (or the tab already shows `screen`).
+ */
+export function withAdjacentChatSwapped(
+  tab: WorkspaceTab,
+  anchor: TabScreen,
+  direction: OpenDirection,
+  screen: TabScreen,
+  makePaneId: () => string = newPaneId,
+): WorkspaceTab | null {
+  const at = tab.screens.indexOf(anchor)
+  if (at < 0) return null
+  const beside = tab.screens[direction === 'right' ? at + 1 : at - 1]
+  if (!beside || sessionIdForChatScreen(beside) === null) return null
+  return withScreenSwapped(tab, beside, screen, makePaneId)
 }
 
 /**
@@ -264,6 +444,29 @@ export function withScreenOpenedBeside(
   const sizes = tabSizes(tab).map((size) => size * (1 - newFraction))
   sizes.splice(insertAt, 0, newFraction)
   return { ...tab, columns: columns + 1, screens, paneIds, sizes }
+}
+
+/**
+ * Put `screen` in the column showing `from` (a fresh pane there, so the new screen mounts clean). `null` when the
+ * tab does not show `from`, or already shows `screen` (reused as it is).
+ */
+export function withScreenSwapped(
+  tab: WorkspaceTab,
+  from: TabScreen,
+  screen: TabScreen,
+  makePaneId: () => string = newPaneId,
+): WorkspaceTab | null {
+  const columns = tabColumns(tab)
+  const screens: (TabScreen | null)[] = Array.from(
+    { length: columns },
+    (_, i) => tab.screens[i] ?? null,
+  )
+  const at = screens.indexOf(from)
+  if (at < 0 || screens.includes(screen)) return null
+  screens[at] = screen
+  const paneIds = tabPaneIds(tab)
+  paneIds[at] = makePaneId()
+  return { ...tab, columns, screens, paneIds }
 }
 
 /**
@@ -353,13 +556,21 @@ export const EXT_SCREEN_PREFIX = 'ext:'
  * through this map.
  */
 const MIGRATED_SCREENS: Record<string, string> = {
+  tower: 'control-plane',
+  'ext:tower': 'control-plane',
   worktrees: 'worktree',
   memory: 'memory',
   browser: 'browser',
   github: 'github',
   // The ide worker's page was `shell` until its UI/configuration rename.
   'ext:shell': 'ide',
+  // The catalog's Observers page was `triggers` before 0.26.
+  'ext:triggers': 'observers',
 }
+
+/** A column of its own for the IDE's side chat, saved by an unreleased
+    build; read back as the chat (`parseWorkspaceTabs`). */
+const RETIRED_SIDE_CHAT_SCREEN = 'side-chat'
 
 /** Configuration is deliberately NOT here: console settings open as an
     overlay page, never as a workspace-tab screen. Per-worker pages
@@ -496,11 +707,18 @@ export function parseWorkspaceTabs(
       return t
     const tab = t as WorkspaceTab
     const { paneIds, ...tabWithoutPaneIds } = tab
+    const showsChat = tab.screens.some(
+      (s) => typeof s === 'string' && isChatScreen(s),
+    )
     return {
       ...tabWithoutPaneIds,
       ...(isUsablePaneIdList(tab, paneIds) ? { paneIds } : {}),
       screens: tab.screens.map((s) => {
         if (s === 'configuration') return null
+        // The IDE's separate side chat became the chat itself: its column
+        // shows the chat, or the attach affordance when the tab has one.
+        if (s === RETIRED_SIDE_CHAT_SCREEN)
+          return showsChat ? null : CHAT_SCREEN
         if (typeof s === 'string' && s in MIGRATED_SCREENS)
           return screenForExtPage(MIGRATED_SCREENS[s])
         return s
@@ -610,6 +828,8 @@ export function isUnfollowedFunctionActivation(
 export interface WorkspaceState {
   tabs: WorkspaceTab[]
   activeTabId: string
+  /** Unsent chat drafts shown in a column, by session id (see `ScreenPlacement.draft`). */
+  chatDrafts?: Record<string, ChatDraftSeed>
 }
 
 /** Closing the active tab lands on its right neighbour, else the left; the last tab never closes. */
@@ -639,7 +859,7 @@ export function adjacentTabId(
 }
 
 /** Where the tabs in hand come from: `pending` until the first server
-    answer, `server` while the console worker's layout store is readable,
+    answer, `server` while the ADE worker's layout store is readable,
     `local` when it is not (the localStorage copy). */
 export type WorkspaceLayoutSource = 'pending' | 'server' | 'local'
 
@@ -685,7 +905,7 @@ export interface OpenWorkspaceScreenResult {
  * A named anchor (anything but the generic chat) is looked for in every tab,
  * the active one first, so the screen lands beside the one its caller can
  * see; the generic chat anchor stays on the active tab. Mirrors
- * `open_screen` in the console worker (shared fixtures).
+ * `open_screen` in the ADE worker (shared fixtures).
  */
 export function withWorkspaceScreenOpened(
   tabs: WorkspaceTab[],
@@ -704,7 +924,16 @@ export function withWorkspaceScreenOpened(
     return { tabs, activeTabId: active.id }
   }
 
-  const existing = tabs.find((tab) => tab.screens.includes(screen))
+  // The chat asked for beside a screen in this workspace (the IDE's ⌘L)
+  // joins it here: jumping to another tab's chat would leave the screen
+  // that asked for it behind.
+  const besideHere =
+    screen === CHAT_SCREEN &&
+    anchor !== CHAT_SCREEN &&
+    active?.screens.includes(anchor) === true
+  const existing = besideHere
+    ? undefined
+    : tabs.find((tab) => tab.screens.includes(screen))
   if (existing) return { tabs, activeTabId: existing.id }
 
   const holdsAnchor = (tab: WorkspaceTab) =>

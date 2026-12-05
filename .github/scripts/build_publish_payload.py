@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+from __future__ import annotations
+
 import argparse
 import json
 import pathlib
@@ -7,6 +9,7 @@ from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import _lib  # noqa: E402
+import worker_screenshots  # noqa: E402
 
 def normalize_dependencies(raw_deps: Any) -> list[dict[str, Any]]:
     if raw_deps in (None, ""):
@@ -86,23 +89,37 @@ def _string_or_empty(value: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _args_format_or_none(value: Any) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return value
+    raise ValueError("function args_format must be an object or null")
+
+
+def _observe_fields(function: dict[str, Any]) -> dict[str, Any]:
+    """What a function row says about observing the function.
+
+    `args_format` is the JSON Schema of observers' `args` (`None` when the
+    function takes no args), `private` is true when only the hosting worker
+    calls it, and `observable` is false when nobody may observe it. The engine
+    leaves the defaults out of its rows (`private: false`, `observable: true`),
+    and the Registry row states all three."""
+    return {
+        "args_format": _args_format_or_none(function.get("args_format")),
+        "private": function.get("private") is True,
+        "observable": function.get("observable") is not False,
+    }
+
+
 def _normalize_registry_function(function: dict[str, Any]) -> dict[str, Any]:
     return {
         "name": function.get("name"),
         "description": _string_or_empty(function.get("description")),
         "request_schema": _schema_or_empty(function.get("request_schema")),
         "response_schema": _schema_or_empty(function.get("response_schema")),
+        **_observe_fields(function),
         "metadata": _metadata_or_empty(function.get("metadata")),
-    }
-
-
-def _normalize_registry_trigger(trigger: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "name": trigger.get("name"),
-        "description": _string_or_empty(trigger.get("description")),
-        "invocation_schema": _schema_or_empty(trigger.get("invocation_schema")),
-        "return_schema": _schema_or_empty(trigger.get("return_schema")),
-        "metadata": _metadata_or_empty(trigger.get("metadata")),
     }
 
 
@@ -138,7 +155,6 @@ ENGINE_BUILTIN_WORKERS = frozenset(
         "iii-state",
         "iii-stream",
         "iii-worker-manager",
-        "iii-worker-ops",
     }
 )
 
@@ -203,30 +219,11 @@ def _match_worker(workers: list[dict[str, Any]], worker_name: str) -> dict[str, 
     )
 
 
-def _normalize_registry_trigger_type(trigger_type: dict[str, Any]) -> dict[str, Any]:
-    # `engine::triggers::info` exposes the typed schemas under
-    # `configuration_schema` (the binding config, registered via the SDK's
-    # `.trigger_request_format::<T>()`) and `request_schema` (the delivered-event
-    # payload, registered via `.call_request_format::<T>()`). `engine::triggers::list`
-    # rows carry neither — they must be enriched from `::info` first (see
-    # collect_worker_interface.enrich_trigger_types_with_schemas) or these
-    # collapse to the empty `{}` that renders as 'unknown' in the registry.
-    return {
-        "name": _string_or_empty(trigger_type.get("id")),
-        "description": _string_or_empty(trigger_type.get("description")),
-        "invocation_schema": _schema_or_empty(trigger_type.get("configuration_schema")),
-        "return_schema": _schema_or_empty(trigger_type.get("request_schema")),
-        "metadata": {},
-    }
-
-
 def normalize_worker_interface(
     *,
     worker_name: str,
     workers_json: dict[str, Any],
     functions_json: dict[str, Any],
-    trigger_types_json: dict[str, Any] | None = None,
-    baseline_trigger_types_json: dict[str, Any] | None = None,
     baseline_workers_json: dict[str, Any] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     workers = _extract_array(workers_json, "workers")
@@ -260,27 +257,39 @@ def normalize_worker_interface(
                 "description": _string_or_empty(details.get("description")),
                 "request_schema": _schema_or_empty(details.get("request_schema")),
                 "response_schema": _schema_or_empty(details.get("response_schema")),
+                **_observe_fields(details),
                 "metadata": _metadata_or_empty(metadata),
             }
         )
 
-    baseline_ids = {
-        tt["id"]
-        for tt in _extract_array(baseline_trigger_types_json or {}, "triggers")
-        if isinstance(tt.get("id"), str)
-    }
+    return {"functions": functions}
 
-    triggers = []
-    if trigger_types_json:
-        for trigger_type in _extract_array(trigger_types_json, "triggers"):
-            tt_id = trigger_type.get("id")
-            if not isinstance(tt_id, str) or tt_id.startswith("engine::"):
-                continue
-            if tt_id in baseline_ids:
-                continue
-            triggers.append(_normalize_registry_trigger_type(trigger_type))
 
-    return {"functions": functions, "triggers": triggers}
+def publish_screenshots(screenshots: Any, *, deploy: str, worker_name: str) -> list[dict[str, Any]]:
+    """`POST /publish`'s `screenshots` from the build manifest's (or the descriptor's).
+
+    Each image by the asset name it is registered under on the version's
+    release, in display order, with its platform and caption. A worker the
+    registry gives no release (an image) or no page (a hidden one) can only
+    clear them with `[]`.
+    """
+    if not isinstance(screenshots, list):
+        raise ValueError("screenshots must be an array")
+    if screenshots and deploy == "image":
+        raise ValueError("an image version has no release to host screenshots on; only [] clears them")
+    if screenshots and worker_name in worker_screenshots.HIDDEN_WORKERS:
+        raise ValueError(f"the registry hides {worker_name}: its screenshots could never be read back; only []")
+    listed: list[dict[str, Any]] = []
+    for entry in screenshots:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        platform = entry.get("platform") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or not isinstance(platform, str):
+            raise ValueError("every screenshot needs a name and a platform")
+        shot: dict[str, Any] = {"asset": name, "platform": platform}
+        if "caption" in entry:
+            shot["caption"] = entry["caption"]
+        listed.append(shot)
+    return listed
 
 
 def build_payload(
@@ -292,41 +301,52 @@ def build_payload(
     interface_capture: str,
     artifacts: dict[str, Any],
     readme: str | None = None,
+    screenshots: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Merge the immutable compiler projection with current Registry fields."""
+    """Merge the immutable compiler projection with current Registry fields.
+
+    `screenshots` is the build manifest's: given (`[]` included), the payload
+    lists them; None leaves the field out, and the version inherits the
+    previous version's.
+    """
     required = {
         "worker_name", "type", "description", "license", "tags",
         "dependencies", "config", "experimental", "readme",
     }
-    if not isinstance(registry_projection, dict) or set(registry_projection) != required:
+    optional = {"iii_engine_version", "skills"}
+    if not isinstance(registry_projection, dict) or not (
+        required <= set(registry_projection) <= required | optional
+    ):
         raise ValueError("registry_projection differs from the current Registry metadata contract")
     config = registry_projection["config"]
     if config is not None and not isinstance(config, dict):
         raise ValueError("registry_projection.config must be an object or null")
     if interface_capture not in {"required", "skipped"}:
         raise ValueError("interface_capture must be required or skipped")
-    if not isinstance(interface, dict) or set(interface) != {"functions", "triggers"}:
-        raise ValueError("interface must contain only functions and triggers")
-    for field in ("functions", "triggers"):
-        if not isinstance(interface[field], list) or any(not isinstance(row, dict) for row in interface[field]):
-            raise ValueError(f"interface {field} must be an array of objects")
-    interface_empty = not interface["functions"] and not interface["triggers"]
+    if not isinstance(interface, dict) or set(interface) != {"functions"}:
+        raise ValueError("interface must contain only functions")
+    if not isinstance(interface["functions"], list) or any(
+        not isinstance(row, dict) for row in interface["functions"]
+    ):
+        raise ValueError("interface functions must be an array of objects")
+    interface_empty = not interface["functions"]
     if interface_capture == "required" and interface_empty:
-        raise ValueError("required interface capture must contain a function or trigger")
+        raise ValueError("required interface capture must contain a function")
     if interface_capture == "skipped" and not interface_empty:
         raise ValueError("skipped interface capture must publish an empty interface")
     _lib.validate_deployment_target_version(published_version)
     deploy = registry_projection["type"]
     kind = artifacts.get("kind")
     expected_kind = {
-        "binary": "rust-binary",
+        "binary": {"rust-binary", "go-binary"},
         "bundle": {"javascript-bundle", "python-bundle"},
         "image": "oci-image",
     }.get(deploy)
     if (kind not in expected_kind) if isinstance(expected_kind, set) else (kind != expected_kind):
         raise ValueError("prepared artifacts differ from the public deploy type")
     payload: dict[str, Any] = {
-        **registry_projection,
+        # Release Control strips skills; the Registry publish schema has no such field.
+        **{k: v for k, v in registry_projection.items() if k != "skills"},
         # The Registry nullable-config rollout requires an explicit key while
         # treating an empty public default as absent.
         "config": config or None,
@@ -335,10 +355,6 @@ def build_payload(
         "functions": [
             _normalize_registry_function(function)
             for function in interface.get("functions") or []
-        ],
-        "triggers": [
-            _normalize_registry_trigger(trigger)
-            for trigger in interface.get("triggers") or []
         ],
     }
     if deploy == "binary":
@@ -359,6 +375,10 @@ def build_payload(
         payload["image_tag"] = image_tag
     if readme is not None and readme != payload["readme"]:
         raise ValueError("external readme differs from the compiled Registry projection")
+    if screenshots is not None:
+        payload["screenshots"] = publish_screenshots(
+            screenshots, deploy=deploy, worker_name=str(registry_projection["worker_name"])
+        )
     return payload
 
 
@@ -386,6 +406,8 @@ def main() -> int:
         interface_capture=descriptor["interface_capture"],
         artifacts=artifacts,
         readme=readme,
+        # Present exactly when the worker has a list; the manifest's is the same.
+        screenshots=descriptor.get("screenshots"),
     )
     pathlib.Path(args.out).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({k: v for k, v in payload.items() if k != "readme"}, indent=2))

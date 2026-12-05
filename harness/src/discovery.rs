@@ -1,13 +1,14 @@
 //! Reactive function-registry cache. Native exposure needs the set of callable
 //! functions to build the model's tools; instead of re-listing the registry on
 //! every turn, the harness keeps a cached snapshot and lets the engine push
-//! changes. `engine::functions-available` fires when functions are
-//! registered/unregistered, and the handler re-fetches the authoritative
-//! `engine::functions::list` and swaps the snapshot. This mirrors the
-//! `configuration` hot-reload pattern (a shared cell + a targeted refresh).
+//! changes. The engine calls `engine::on-functions-changed` when functions
+//! are registered/unregistered, the harness observes it, and the handler
+//! re-fetches the authoritative `engine::functions::list` and swaps the
+//! snapshot. This mirrors the `configuration` hot-reload pattern (a shared
+//! cell + a targeted refresh).
 //!
 //! Re-fetching `engine::functions::list` on each change — rather than trusting
-//! the trigger's payload snapshot — keeps the cache identical to what the
+//! the event's payload snapshot — keeps the cache identical to what the
 //! per-turn list returned (same internal-hiding filter), so the loop's read is
 //! an exact drop-in. `list` carries no parameter schemas, so each descriptor is
 //! then hydrated from `engine::functions::info` for native exposure.
@@ -16,7 +17,7 @@
 //! presence only, no schemas, outside the fingerprint. An authorized internal
 //! function the public inventory hides (`engine::functions::info`) then
 //! resolves as present instead of removed, while the per-console ephemeral
-//! internals (`console::*-watch::r<n>::…`) never become tools or bump the
+//! internals (`ade::*-watch::r<n>::…`) never become tools or bump the
 //! generation. Presence never grants permission.
 //!
 //! The snapshot also carries a `generation` counter: [`apply`] bumps it only
@@ -24,43 +25,36 @@
 //! notice a mid-conversation registry change and tell the model its cached
 //! contracts may be stale.
 //!
-//! The trigger only fires ON CHANGE and has no catch-up snapshot, so the
+//! The event comes only ON CHANGE and has no catch-up snapshot, so the
 //! snapshot is seeded once at boot; after that two event sources keep it
 //! live, and no timer reloads anything:
 //!
-//! - `engine::functions-available` runs the internal handler. What fires it
-//!   depends on the engine. Released engines up to v0.24.5-rc.2 poll every
-//!   5 s and hash only the sorted function-ID set: they fire on adds and
-//!   removes, but never when an existing id is re-registered with a new
-//!   schema or description. Engines with registry-driven notification
-//!   (iii-hq/iii#2283) fire on every registration, overwrites included, and
-//!   on every removal, folding a burst into one event ~100 ms later. The
-//!   payload carries no schemas either way, so the handler re-reads the
-//!   registry and picks its hydration from what moved (`change_hydration`).
-//! - Every worker announce (`engine::workers-available` →
+//! - `engine::on-functions-changed` runs the internal handler on every
+//!   registration, overwrites included, and on every removal, folding a
+//!   burst into one event ~100 ms later. The payload carries no schemas, so
+//!   the handler re-reads the registry and picks its hydration from what
+//!   moved (`change_hydration`).
+//! - Every worker announce (`engine::on-workers-changed` →
 //!   [`crate::engine_events`]) runs [`refresh`], which re-reads every schema
-//!   rather than carrying the cached ones forward. On an id-set-only engine
-//!   this is the only path that sees a restarted worker's new contracts under
-//!   unchanged ids, so it stays even though newer engines report them too.
+//!   rather than carrying the cached ones forward, so a restarted worker's
+//!   new contracts under unchanged ids are read even when its change event
+//!   folded into the same burst as an id add or remove.
 //!
-//! Still invisible: on an id-set-only engine, a live worker re-registering an
-//! existing id with a new schema without reconnecting (no event at all); on a
-//! newer engine, such an overwrite folded into the same burst as an id add or
-//! remove (the event reads as an id change), until the next announce or
-//! overwrite of that id.
+//! Still invisible until the next announce or overwrite of that id: an
+//! overwrite folded into the same burst as an id add or remove (the event
+//! reads as an id change).
 //!
 //! [`build_tools`](crate::turn_loop) reads the snapshot under
 //! [`Deps::functions`](crate::deps::Deps::functions).
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
-use iii_sdk::protocol::RegisterTriggerInput;
-use iii_sdk::{IIIClient, RegisterFunction};
-use serde_json::{json, Value};
+use iii_sdk::{Capture, IIIClient, RegisterFunction, Source};
+use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
 use crate::clients::{EngineClient, FunctionDescriptor};
@@ -86,7 +80,7 @@ impl FunctionsSnapshot {
         let mut digests: Vec<u32> = self
             .functions
             .iter()
-            .filter(|f| policy.allows(&f.function_id))
+            .filter(|f| policy.allows_in(&f.namespace, &f.function_id))
             .map(|f| fingerprint_of(std::iter::once(f)) as u32)
             .collect();
         digests.sort_unstable();
@@ -95,14 +89,25 @@ impl FunctionsSnapshot {
     }
 }
 
+/// `function_id` is certainly not registered: the snapshot has been seeded
+/// (generation > 0) and lists it neither as callable nor as internal.
+pub fn known_absent(snapshot: &FunctionsSnapshot, function_id: &str) -> bool {
+    snapshot.generation > 0
+        && !snapshot.internal_ids.contains(function_id)
+        && !snapshot
+            .functions
+            .iter()
+            .any(|f| f.function_id == function_id)
+}
+
 /// Hot-swappable function-registry snapshot shared with the turn loop.
 pub type FunctionsCell = Arc<RwLock<Arc<FunctionsSnapshot>>>;
 
 const FUNCTIONS_FN_ID: &str = "harness::on-functions-change";
-const FUNCTIONS_TRIGGER_TYPE: &str = "engine::functions-available";
+const ON_FUNCTIONS_CHANGED_FN: &str = "engine::on-functions-changed";
 
 /// An empty registry snapshot (generation 0) — seeded at boot, then kept live
-/// by the trigger. The boot seed bumps it to 1 on the first non-empty apply.
+/// by the `engine::on-functions-changed` observer. The boot seed bumps it to 1 on the first non-empty apply.
 pub fn new_cell() -> FunctionsCell {
     Arc::new(RwLock::new(Arc::new(snapshot_of(Vec::new()))))
 }
@@ -117,14 +122,15 @@ pub fn snapshot_of(functions: Vec<FunctionDescriptor>) -> FunctionsSnapshot {
     }
 }
 
-/// Content fingerprint over the sorted (id, description, serialized schema)
-/// tuples — stable across reloads of an unchanged registry, so a re-apply of
-/// the same set is a no-op.
+/// Content fingerprint over the sorted (namespace, id, description,
+/// serialized schema) tuples — stable across reloads of an unchanged
+/// registry, so a re-apply of the same set is a no-op.
 fn fingerprint_of<'a>(functions: impl IntoIterator<Item = &'a FunctionDescriptor>) -> u64 {
-    let mut tuples: Vec<(&str, &str, String)> = functions
+    let mut tuples: Vec<(&str, &str, &str, String)> = functions
         .into_iter()
         .map(|f| {
             (
+                f.namespace.as_str(),
                 f.function_id.as_str(),
                 f.description.as_deref().unwrap_or(""),
                 f.parameters
@@ -196,15 +202,21 @@ pub async fn apply_with_internal(
     });
 }
 
-/// The already-hydrated `id -> parameters` map from the current snapshot,
-/// used to carry schemas forward across a reload without re-fetching.
-async fn prev_params(cell: &FunctionsCell) -> HashMap<String, Value> {
+/// The already-hydrated `(namespace, id) -> parameters` map from the current
+/// snapshot, used to carry schemas forward across a reload without re-fetching.
+async fn prev_params(cell: &FunctionsCell) -> HashMap<(String, String), Value> {
     cell.read()
         .await
         .functions
         .iter()
-        .filter_map(|d| d.parameters.clone().map(|p| (d.function_id.clone(), p)))
+        .filter_map(|d| d.parameters.clone().map(|p| (key_of(d), p)))
         .collect()
+}
+
+/// A function's identity in the registry: the same id in two namespaces is
+/// two functions.
+fn key_of(d: &FunctionDescriptor) -> (String, String) {
+    (d.namespace.clone(), d.function_id.clone())
 }
 
 /// Which schemas a reload re-reads from `engine::functions::info`.
@@ -220,7 +232,7 @@ enum Hydration {
     All,
 }
 
-/// The hydration for a `functions-available` event, from what the fresh
+/// The hydration for an `engine::on-functions-changed` event, from what the fresh
 /// registry read moved relative to the cached snapshot. The payload carries
 /// no schemas, so it cannot say which contract changed. When neither the
 /// public nor the full id set moved, the event can only be an overwrite of an
@@ -239,8 +251,8 @@ fn change_hydration(
     let Some(ids) = internal_ids.filter(|ids| !ids.is_empty()) else {
         return Hydration::Missing;
     };
-    let public = |fs: &[FunctionDescriptor]| -> BTreeSet<String> {
-        fs.iter().map(|d| d.function_id.clone()).collect()
+    let public = |fs: &[FunctionDescriptor]| -> BTreeSet<(String, String)> {
+        fs.iter().map(key_of).collect()
     };
     if *ids == cached.internal_ids && public(functions) == public(&cached.functions) {
         Hydration::All
@@ -249,27 +261,29 @@ fn change_hydration(
     }
 }
 
-/// Carry a prior `parameters` forward for any id still `None`; report the ids
-/// that need an `engine::functions::info` fan-out. Every descriptor is retained
-/// in the output — a still-`None` one is flagged for fetch, never dropped.
+/// Carry a prior `parameters` forward for any `(namespace, id)` still `None`;
+/// report the pairs that need an `engine::functions::info` fan-out. Every
+/// descriptor is retained in the output — a still-`None` one is flagged for
+/// fetch, never dropped.
 fn plan_hydration(
     functions: Vec<FunctionDescriptor>,
-    prev: &HashMap<String, Value>,
+    prev: &HashMap<(String, String), Value>,
     mode: Hydration,
-) -> (Vec<FunctionDescriptor>, Vec<String>) {
+) -> (Vec<FunctionDescriptor>, Vec<(String, String)>) {
     let mut needs_fetch = Vec::new();
     let carried = functions
         .into_iter()
         .map(|mut d| {
             if d.parameters.is_none() {
-                match prev.get(&d.function_id) {
+                let key = key_of(&d);
+                match prev.get(&key) {
                     Some(p) => {
                         d.parameters = Some(p.clone());
                         if mode == Hydration::All {
-                            needs_fetch.push(d.function_id.clone());
+                            needs_fetch.push(key);
                         }
                     }
-                    None => needs_fetch.push(d.function_id.clone()),
+                    None => needs_fetch.push(key),
                 }
             }
             d
@@ -283,9 +297,9 @@ const INFO_BATCH_MAX: usize = 32;
 
 /// Fill each descriptor's `parameters`, carrying already-hydrated schemas
 /// forward and fetching only new/unresolved ids — one `engine::functions::info`
-/// `function_ids` batch per 32 ids, with a per-id fallback for engines that
-/// predate batch support. A per-id failure keeps the descriptor with
-/// `parameters: None`.
+/// `function_ids` batch per namespace and 32 ids, with a per-id fallback for
+/// engines that predate batch support. A per-id failure keeps the descriptor
+/// with `parameters: None`.
 // ponytail: engine include_schemas-on-list would replace this with the one list call reload already makes
 async fn hydrate(
     engine: &EngineClient,
@@ -300,27 +314,34 @@ async fn hydrate(
     }
     // A fetched schema-less descriptor is an answer too (its schema went
     // away); only a failed read keeps what the descriptor already carries.
-    let mut fetched: HashMap<String, Option<Value>> = HashMap::new();
+    let mut by_namespace: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (ns, id) in needs_fetch {
+        by_namespace.entry(ns).or_default().push(id);
+    }
+    let mut fetched: HashMap<(String, String), Option<Value>> = HashMap::new();
     let mut batch_supported = true;
-    for chunk in needs_fetch.chunks(INFO_BATCH_MAX) {
-        if batch_supported {
-            match engine.functions_info_batch(chunk).await {
-                Some(descriptors) => {
-                    for d in descriptors {
-                        fetched.insert(d.function_id, d.parameters);
+    for (ns, ids) in &by_namespace {
+        for chunk in ids.chunks(INFO_BATCH_MAX) {
+            if batch_supported {
+                match engine.functions_info_batch(ns, chunk).await {
+                    Some(descriptors) => {
+                        // Keyed by the namespace asked, whatever the row says.
+                        for d in descriptors {
+                            fetched.insert((ns.clone(), d.function_id), d.parameters);
+                        }
+                        continue;
                     }
-                    continue;
+                    // Old engine (single-id only): fall through to per-id calls
+                    // for this and every later chunk.
+                    None => batch_supported = false,
                 }
-                // Old engine (single-id only): fall through to per-id calls
-                // for this and every later chunk.
-                None => batch_supported = false,
             }
-        }
-        for id in chunk {
-            if let Some(d) = engine.functions_info(id).await {
-                fetched.insert(id.clone(), d.parameters);
+            for id in chunk {
+                if let Some(d) = engine.functions_info(ns, id).await {
+                    fetched.insert((ns.clone(), id.clone()), d.parameters);
+                }
+                // failure: keep the carried value below (never dropped).
             }
-            // failure: keep the carried value below (never dropped).
         }
     }
     apply_fetched(&mut carried, &fetched);
@@ -328,17 +349,21 @@ async fn hydrate(
 }
 
 /// Overlay what `engine::functions::info` answered onto the carried
-/// descriptors; an id it did not answer for keeps its carried schema.
-fn apply_fetched(carried: &mut [FunctionDescriptor], fetched: &HashMap<String, Option<Value>>) {
+/// descriptors; a `(namespace, id)` it did not answer for keeps its carried
+/// schema.
+fn apply_fetched(
+    carried: &mut [FunctionDescriptor],
+    fetched: &HashMap<(String, String), Option<Value>>,
+) {
     for d in carried.iter_mut() {
-        if let Some(p) = fetched.get(&d.function_id) {
+        if let Some(p) = fetched.get(&key_of(d)) {
             d.parameters = p.clone();
         }
     }
 }
 
 /// Fetch the authoritative registry, hydrate schemas, and swap the snapshot;
-/// returns the count. `mode: None` is a `functions-available` event: the
+/// returns the count. `mode: None` is an `engine::on-functions-changed` event: the
 /// hydration is picked by [`change_hydration`] from what the read moved.
 async fn reload(
     iii: &Arc<IIIClient>,
@@ -347,8 +372,13 @@ async fn reload(
     mode: Option<Hydration>,
 ) -> usize {
     let engine = EngineClient::new(iii.clone(), timeout_ms);
-    let (functions, internal_ids) =
-        tokio::join!(engine.functions_list(), engine.internal_function_ids());
+    let (functions, internal_ids, adapter) = tokio::join!(
+        engine.functions_list(),
+        engine.internal_function_ids(),
+        engine.sandbox_router_adapter()
+    );
+    // Before the swap, so no snapshot offers a new adapter's ids before its denies apply.
+    crate::policy::learn_sandbox_adapter(adapter);
     let mode = match mode {
         Some(mode) => mode,
         None => {
@@ -370,14 +400,18 @@ pub async fn refresh(iii: &Arc<IIIClient>, cell: &FunctionsCell, timeout_ms: u64
     reload(iii, cell, timeout_ms, Some(Hydration::All)).await
 }
 
-/// Seed the snapshot from the registry. The trigger fires only on change, so
+/// Seed the snapshot from the registry. The change event comes only on change, so
 /// without this the cache would stay empty until the first change. The
 /// unhydrated list is applied first for a fast boot (`build_tools` tolerates
 /// `None` schemas), then hydrated and re-applied.
 pub async fn seed(iii: &Arc<IIIClient>, cell: &FunctionsCell, timeout_ms: u64) {
     let engine = EngineClient::new(iii.clone(), timeout_ms);
-    let (functions, internal_ids) =
-        tokio::join!(engine.functions_list(), engine.internal_function_ids());
+    let (functions, internal_ids, adapter) = tokio::join!(
+        engine.functions_list(),
+        engine.internal_function_ids(),
+        engine.sandbox_router_adapter()
+    );
+    crate::policy::learn_sandbox_adapter(adapter);
     apply_with_internal(cell, functions.clone(), internal_ids).await;
     let hydrated = hydrate(&engine, cell, functions, Hydration::Missing).await;
     let count = hydrated.len();
@@ -400,12 +434,12 @@ pub struct OnFunctionsChangeResponse {
     pub ok: bool,
 }
 
-/// Register the internal change handler and bind the
-/// `engine::functions-available` trigger. Best-effort: a failed bind warns (the
-/// seeded snapshot still serves, refreshed on worker announces) rather than
-/// bricking boot. The handler is tagged `internal` so it stays off the public
-/// catalog (and out of the very cache it maintains).
-pub fn register_functions_trigger(iii: &Arc<IIIClient>, cell: FunctionsCell, timeout_ms: u64) {
+/// Register the internal change handler and observe
+/// `engine::on-functions-changed` with it. The seeded snapshot serves until
+/// the first change, and worker announces refresh it as well. The handler is
+/// tagged `internal` so it stays off the public catalog (and out of the very
+/// cache it maintains).
+pub fn observe_function_changes(iii: &Arc<IIIClient>, cell: FunctionsCell, timeout_ms: u64) {
     let engine = iii.clone();
     iii.register_function(
         FUNCTIONS_FN_ID,
@@ -420,40 +454,59 @@ pub fn register_functions_trigger(iii: &Arc<IIIClient>, cell: FunctionsCell, tim
         })
         .description(
             "Internal: refresh the cached function-registry snapshot when functions are \
-             registered, re-registered or unregistered (driven by the \
-             engine::functions-available trigger).",
+             registered, re-registered or unregistered (an observer of \
+             engine::on-functions-changed).",
         )
         .metadata(json!({ "internal": true })),
     );
 
-    match iii.register_trigger(RegisterTriggerInput::new(
-        FUNCTIONS_TRIGGER_TYPE.to_string(),
-        FUNCTIONS_FN_ID.to_string(),
-        json!({}),
-    )) {
-        Ok(_) => tracing::info!(
-            trigger_type = FUNCTIONS_TRIGGER_TYPE,
-            function_id = FUNCTIONS_FN_ID,
-            "function-registry change trigger bound"
-        ),
-        Err(e) => tracing::warn!(
-            trigger_type = FUNCTIONS_TRIGGER_TYPE,
-            error = %e,
-            "binding engine::functions-available failed; cache refreshes only on worker announces"
-        ),
-    }
+    let iii = iii.clone();
+    let _observer = crate::observers::keep(move || {
+        iii.observe(
+            Source::function(ON_FUNCTIONS_CHANGED_FN).capture([Capture::Output]),
+            FUNCTIONS_FN_ID,
+        )
+    });
+    tracing::info!(
+        source = ON_FUNCTIONS_CHANGED_FN,
+        function_id = FUNCTIONS_FN_ID,
+        "observing function-registry changes"
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn desc(id: &str, parameters: Option<Value>) -> FunctionDescriptor {
+    fn desc_in(ns: &str, id: &str, parameters: Option<Value>) -> FunctionDescriptor {
         FunctionDescriptor {
             function_id: id.into(),
+            namespace: ns.into(),
             description: None,
             parameters,
         }
+    }
+
+    fn desc(id: &str, parameters: Option<Value>) -> FunctionDescriptor {
+        desc_in("default", id, parameters)
+    }
+
+    #[tokio::test]
+    async fn known_absent_only_once_seeded_and_missing() {
+        let cell = new_cell();
+        // Unseeded: unknown, so callers still call.
+        let unseeded = cell.read().await.clone();
+        assert!(!known_absent(&unseeded, "approval::evaluate"));
+        apply(&cell, vec![desc("state::get", None)]).await;
+        let snapshot = cell.read().await.clone();
+        assert!(known_absent(&snapshot, "approval::evaluate"));
+        assert!(!known_absent(&snapshot, "state::get"));
+        let mut with_internal = snapshot_of(vec![desc("state::get", None)]);
+        with_internal.generation = 1;
+        with_internal
+            .internal_ids
+            .insert("approval::evaluate".into());
+        assert!(!known_absent(&with_internal, "approval::evaluate"));
     }
 
     #[tokio::test]
@@ -491,7 +544,7 @@ mod tests {
         apply_with_internal(&cell, fns.clone(), Some(ids(&[]))).await;
         assert!(Arc::ptr_eq(&snap, &*cell.read().await));
         // Internal churn alone (a console watch) never moves the generation.
-        let churned = ids(&["console::watch::r1"]);
+        let churned = ids(&["ade::watch::r1"]);
         apply_with_internal(&cell, fns.clone(), Some(churned.clone())).await;
         assert_eq!(cell.read().await.generation, 1);
         assert_eq!(cell.read().await.internal_ids, churned);
@@ -553,37 +606,53 @@ mod tests {
     /// only the id set never reports. The cached schema stays as the fallback.
     #[test]
     fn an_announce_refetches_every_schema_and_keeps_the_cache_as_fallback() {
-        let prev: HashMap<String, Value> = [("a::b".to_string(), json!({ "type": "object" }))]
-            .into_iter()
-            .collect();
+        let prev: HashMap<(String, String), Value> = [(
+            ("default".to_string(), "a::b".to_string()),
+            json!({ "type": "object" }),
+        )]
+        .into_iter()
+        .collect();
         let (mut carried, needs_fetch) = plan_hydration(
             vec![desc("a::b", None), desc("c::d", None)],
             &prev,
             Hydration::All,
         );
-        assert_eq!(needs_fetch, vec!["a::b".to_string(), "c::d".to_string()]);
+        assert_eq!(
+            needs_fetch,
+            vec![
+                ("default".to_string(), "a::b".to_string()),
+                ("default".to_string(), "c::d".to_string())
+            ]
+        );
         // Only c::d answered: a::b keeps its cached schema, never `None`.
-        let fetched: HashMap<String, Option<Value>> =
-            [("c::d".to_string(), Some(json!({ "type": "string" })))]
-                .into_iter()
-                .collect();
+        let fetched: HashMap<(String, String), Option<Value>> = [(
+            ("default".to_string(), "c::d".to_string()),
+            Some(json!({ "type": "string" })),
+        )]
+        .into_iter()
+        .collect();
         apply_fetched(&mut carried, &fetched);
         assert_eq!(carried[0].parameters, Some(json!({ "type": "object" })));
         assert_eq!(carried[1].parameters, Some(json!({ "type": "string" })));
         // An answered changed schema replaces the cached one.
-        let changed: HashMap<String, Option<Value>> =
-            [("a::b".to_string(), Some(json!({ "type": "array" })))]
-                .into_iter()
-                .collect();
+        let changed: HashMap<(String, String), Option<Value>> = [(
+            ("default".to_string(), "a::b".to_string()),
+            Some(json!({ "type": "array" })),
+        )]
+        .into_iter()
+        .collect();
         apply_fetched(&mut carried, &changed);
         assert_eq!(carried[0].parameters, Some(json!({ "type": "array" })));
     }
 
     #[test]
     fn plan_hydration_carries_forward_and_retains_unresolved() {
-        let prev: HashMap<String, Value> = [("a::b".to_string(), json!({ "type": "object" }))]
-            .into_iter()
-            .collect();
+        let prev: HashMap<(String, String), Value> = [(
+            ("default".to_string(), "a::b".to_string()),
+            json!({ "type": "object" }),
+        )]
+        .into_iter()
+        .collect();
         let (carried, needs_fetch) = plan_hydration(
             vec![desc("a::b", None), desc("c::d", None)],
             &prev,
@@ -597,7 +666,10 @@ mod tests {
         // functions_info leaves it exactly here — the descriptor is never dropped).
         let c = carried.iter().find(|d| d.function_id == "c::d").unwrap();
         assert_eq!(c.parameters, None);
-        assert_eq!(needs_fetch, vec!["c::d".to_string()]);
+        assert_eq!(
+            needs_fetch,
+            vec![("default".to_string(), "c::d".to_string())]
+        );
     }
 
     #[test]
@@ -614,7 +686,7 @@ mod tests {
             Hydration::All
         );
         // Internal churn (a console watch) is an id change: cheap path.
-        let churned = ids(&["a::b", "engine::functions::info", "console::watch::r1"]);
+        let churned = ids(&["a::b", "engine::functions::info", "ade::watch::r1"]);
         assert_eq!(
             change_hydration(&cached, &listed, Some(&churned)),
             Hydration::Missing
@@ -630,6 +702,45 @@ mod tests {
         assert_eq!(
             change_hydration(&cached, &listed, Some(&BTreeSet::new())),
             Hydration::Missing
+        );
+        assert_eq!(
+            change_hydration(&cached, &[desc_in("laptop", "a::b", None)], Some(&same)),
+            Hydration::Missing
+        );
+    }
+
+    #[test]
+    fn the_same_id_in_two_namespaces_hydrates_and_fingerprints_apart() {
+        let prev: HashMap<(String, String), Value> = [(
+            ("hub".into(), "shell::exec".into()),
+            json!({ "type": "object" }),
+        )]
+        .into_iter()
+        .collect();
+        let (mut carried, needs_fetch) = plan_hydration(
+            vec![
+                desc_in("hub", "shell::exec", None),
+                desc_in("laptop", "shell::exec", None),
+            ],
+            &prev,
+            Hydration::Missing,
+        );
+        assert_eq!(
+            needs_fetch,
+            vec![("laptop".to_string(), "shell::exec".to_string())]
+        );
+        let fetched: HashMap<(String, String), Option<Value>> = [(
+            ("laptop".into(), "shell::exec".into()),
+            Some(json!({ "type": "string" })),
+        )]
+        .into_iter()
+        .collect();
+        apply_fetched(&mut carried, &fetched);
+        assert_eq!(carried[0].parameters, Some(json!({ "type": "object" })));
+        assert_eq!(carried[1].parameters, Some(json!({ "type": "string" })));
+        assert_ne!(
+            fingerprint_of(&[desc_in("hub", "a::b", None)]),
+            fingerprint_of(&[desc_in("laptop", "a::b", None)])
         );
     }
 }

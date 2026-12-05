@@ -188,6 +188,15 @@ test('ide declares commit-message controls: a model with its thinking level, and
   }
 })
 
+test('harness declares the co-author switch, on by default like the Rust default', async () => {
+  const manifest = await loadManifest()
+  const harness = manifest.workerConfigurationSpecs.get('harness')
+  const field = harness.sections.flatMap((section) => section.fields).find((f) => f.path.join('.') === 'co_author')
+  assert.equal(field?.kind, 'switch')
+  assert.equal(field.defaultValue, true)
+  assert.ok(harness.expectedFields.includes('co_author'))
+})
+
 test('a model field declares its thinking sibling as a second leaf, and only when it has one', async () => {
   const manifest = await loadManifest()
   const helpers = await loadSpecHelpers()
@@ -197,6 +206,146 @@ test('a model field declares its thinking sibling as a second leaf, and only whe
     ['a.b.effort', 'a.b.model'],
   )
   assert.deepEqual(manifest.declaredFields(specOf(helpers.model('model', 'Model'))), ['model'])
+})
+
+async function loadModule(entry) {
+  const result = await esbuild.build({
+    entryPoints: [entry],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    write: false,
+    logLevel: 'silent',
+  })
+  const source = result.outputFiles[0].text
+  return import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+}
+
+test('iii-sandbox custom images become choices that show the OCI ref; presets are not desktops', async () => {
+  const { sandboxCatalogChoices } = await loadModule('src/configuration-forms/specs/sandbox-catalog.ts')
+  assert.deepEqual(
+    sandboxCatalogChoices({
+      images: [
+        { kind: 'preset', name: 'python', oci_ref: 'docker.io/iiidev/python:latest' },
+        { kind: 'custom', name: ' desktop ', oci_ref: 'ghcr.io/trycua/linux:24.04-slim' },
+        { kind: 'custom', name: 'bare' },
+        { name: '   ' },
+        null,
+      ],
+    }),
+    [
+      { value: 'desktop', label: 'desktop — ghcr.io/trycua/linux:24.04-slim' },
+      { value: 'bare', label: 'bare' },
+    ],
+  )
+  for (const unreadable of [undefined, null, {}, { images: 'nope' }, 'nope']) {
+    assert.deepEqual(sandboxCatalogChoices(unreadable), [])
+  }
+})
+
+test('remote choices follow the static ones and never hide the stored value', async () => {
+  const { mergeChoices } = await loadModule('src/configuration-forms/remote-choices.ts')
+  const fixed = [{ value: 'a', label: 'A' }]
+  const remote = [
+    { value: 'a', label: 'A again' },
+    { value: 'b', label: 'B' },
+  ]
+  assert.deepEqual(mergeChoices(fixed, remote, 'b'), [
+    { value: 'a', label: 'A' },
+    { value: 'b', label: 'B' },
+  ])
+  // The catalog is down or dropped it: the configured value stays selectable.
+  assert.deepEqual(mergeChoices(fixed, [], 'gone'), [
+    { value: 'a', label: 'A' },
+    { value: 'gone', label: 'gone', description: 'Not listed by the running worker' },
+  ])
+  assert.deepEqual(mergeChoices([], [], ''), [])
+  assert.deepEqual(mergeChoices([], [], undefined), [])
+})
+
+test('computer picks its sandbox image from the live catalog and sizes the VM', async () => {
+  const manifest = await loadManifest()
+  const fields = manifest.workerConfigurationSpecs.get('computer').sections.flatMap((section) => section.fields)
+  const byPath = (path) => fields.find((field) => field.path.join('.') === path)
+  const image = byPath('sandbox_image')
+  assert.equal(image.kind, 'select')
+  assert.equal(image.optional, true)
+  assert.equal(image.optionsFrom.functionId, 'sandbox::catalog::list')
+  assert.deepEqual(image.optionsFrom.choices({ images: [{ name: 'desktop', oci_ref: 'r' }] })[0].value, 'desktop')
+  assert.equal(byPath('sandbox_memory_mb').kind, 'number')
+  assert.equal(byPath('sandbox_cpus').kind, 'number')
+})
+
+test('computer picks its judge provider from the judges registered next to the hub in its namespace', async () => {
+  const manifest = await loadManifest()
+  const fields = manifest.workerConfigurationSpecs.get('computer').sections.flatMap((section) => section.fields)
+  const judge = fields.find((field) => field.path.join('.') === 'judge_provider')
+  assert.equal(judge.kind, 'judge-provider')
+  assert.equal(judge.optional, true)
+  assert.equal(judge.owner, 'computer::run')
+
+  const { judgeCatalog, statusProblem, judgeOptions, judgeSetup, operationNote } = await loadModule(
+    'src/configuration-forms/judge-providers.ts',
+  )
+  const row = (function_id, namespace = 'proj') => ({ function_id, namespace, metadata: { internal: true } })
+  const listed = {
+    functions: [
+      row('computer::run'),
+      row('judge::evaluate'),
+      row('judge-typesafe::evaluate'),
+      row('judge-typesafe::status'),
+      row('judge-clef::evaluate'),
+      row('judge-clef::models::list'),
+      // A provider that only registered its status is not one yet; another project's is not ours.
+      row('judge-openai::status'),
+      row('judge-decider::evaluate', 'other'),
+      row('judge::evaluate', 'other'),
+      { function_id: 7 },
+      null,
+    ],
+  }
+  assert.deepEqual(judgeCatalog(listed, 'computer::run'), {
+    namespace: 'proj',
+    hub: true,
+    providers: [
+      { key: 'clef', hosted: false },
+      { key: 'typesafe', hosted: true },
+    ],
+  })
+  // Without the owner registered, the hub's namespace stands in; without either, nothing is usable.
+  assert.equal(judgeCatalog({ functions: [row('judge::evaluate', 'x')] }, 'computer::run').namespace, 'x')
+  for (const unreadable of [undefined, null, {}, { functions: 'nope' }]) {
+    assert.deepEqual(judgeCatalog(unreadable, 'computer::run'), { namespace: '', hub: false, providers: [] })
+  }
+
+  assert.equal(statusProblem({ configured: true }), null)
+  assert.equal(statusProblem({}), null)
+  assert.equal(statusProblem({ configured: false, reason: ' TYPESAFE_API_KEY is not set ' }), 'TYPESAFE_API_KEY is not set')
+  assert.equal(statusProblem({ configured: false }), 'No usable API key')
+
+  const providers = [
+    { key: 'clef', hosted: false, problem: null },
+    { key: 'typesafe', hosted: true, problem: 'TYPESAFE_API_KEY is not set' },
+  ]
+  assert.deepEqual(judgeOptions(providers, 'semif'), [
+    { value: 'clef', label: 'clef', description: 'Local model, loads on first use', disabled: false },
+    { value: 'typesafe', label: 'typesafe', description: 'TYPESAFE_API_KEY is not set', disabled: true },
+    { value: 'semif', label: 'semif', description: 'judge-semif is not installed' },
+  ])
+  assert.equal(judgeOptions(providers, 'clef').length, 2)
+
+  const compose = { projects: [{ namespace: 'proj', containers: [{ container: 'judge', state: 'stopped' }] }] }
+  const usable = judgeCatalog(listed, 'computer::run')
+  assert.equal(judgeSetup(usable, compose), null, 'a registered hub and provider need nothing')
+  assert.deepEqual(judgeSetup({ ...usable, hub: false }, compose), { start: ['judge'], add: [] })
+  assert.deepEqual(judgeSetup({ ...usable, hub: false }, null), { start: [], add: ['judge'] })
+  assert.deepEqual(judgeSetup({ ...usable, providers: [] }, compose), { start: [], add: ['judge-typesafe'] })
+
+  assert.equal(
+    operationNote({ phase: 'installing', completed: 1, total: 3, last_event: { container: 'judge', detail: 'downloading' } }),
+    'installing · judge · downloading · 1 of 3',
+  )
+  assert.equal(operationNote({}), null)
 })
 
 test('router catalog rows become picker options the way the agent editor maps them', async () => {
@@ -261,6 +410,165 @@ test('the stored model stays selectable when the catalog does not list it', asyn
   assert.deepEqual(catalog.withStoredModel([], 'openai::gone'), [
     { id: 'openai::gone', label: 'openai::gone', supportsThinking: true },
   ])
+})
+
+// The automatic model rule. memory/tests/fixtures/automatic-model-cases.json is
+// the one case table; `automatic_model` in memory/src/extract.rs and
+// memory-consolidate/src/llm.rs runs it too. Change the rule there first.
+test('the automatic model follows the shared case table', async () => {
+  const catalog = await loadModelCatalog()
+  const cases = JSON.parse(
+    await readFile(new URL('../../memory/tests/fixtures/automatic-model-cases.json', import.meta.url), 'utf8'),
+  )
+  assert.ok(cases.length > 0)
+  for (const c of cases) {
+    const pick = catalog.automaticModel(
+      catalog.providerRowsFromList({ providers: c.providers }),
+      catalog.modelOptionsFromCatalog({ models: c.models }),
+    )
+    // The Rust twins name each skip; this copy only needs to know nothing is usable.
+    assert.deepEqual(pick, c.expect.error ? null : { id: c.expect.model, reason: c.expect.reason }, c.name)
+  }
+})
+
+test('an unreadable provider list has no rows', async () => {
+  const catalog = await loadModelCatalog()
+  for (const unreadable of [undefined, null, {}, { providers: 'nope' }, { providers: [null, { id: ' ' }] }]) {
+    assert.deepEqual(catalog.providerRowsFromList(unreadable), [])
+  }
+})
+
+test('a model field shows each catalog state', async () => {
+  const catalog = await loadModelCatalog()
+  const providers = catalog.providerRowsFromList({
+    providers: [{ id: 'anthropic', available: true, configured: true, credential_env_var: null, default_model: 'sonnet' }],
+  })
+  const options = [
+    { id: 'anthropic::sonnet', label: 'Claude Sonnet' },
+    { id: 'anthropic::opus', label: 'Claude Opus' },
+  ]
+  const settled = { options, providers, loading: false, failed: false, automatic: true }
+  const state = (overrides) => catalog.modelFieldState({ ...settled, stored: null, ...overrides })
+
+  // Loading: no pick yet; the stored model stays selectable.
+  const loading = { options: [], providers: [], loading: true }
+  assert.deepEqual(state(loading), {
+    value: null,
+    options: [],
+    automaticLabel: 'Automatic',
+    notice: 'none',
+    meta: undefined,
+  })
+  assert.deepEqual(state({ ...loading, stored: 'openai::gpt' }).options, [
+    { id: 'openai::gpt', label: 'openai::gpt', supportsThinking: true },
+  ])
+  assert.equal(state({ ...loading, stored: 'openai::gpt' }).meta, undefined)
+
+  // Unset, resolved: the row and the trigger name the model.
+  assert.equal(state({}).automaticLabel, 'Automatic · Claude Sonnet')
+  assert.equal(state({}).notice, 'none')
+
+  // Unset, nothing usable: a warning, but only where unset means automatic.
+  const nothing = state({ providers: [] })
+  assert.equal(nothing.automaticLabel, catalog.NO_USABLE_MODEL_LABEL)
+  assert.equal(nothing.notice, 'no-usable-model')
+  assert.equal(state({ providers: [], automatic: false }).notice, 'none')
+  assert.equal(state({ providers: [], stored: 'anthropic::opus' }).notice, 'none')
+
+  // Pinned and listed.
+  assert.deepEqual(state({ stored: 'anthropic::opus' }), {
+    value: 'anthropic::opus',
+    options,
+    automaticLabel: 'Automatic · Claude Sonnet',
+    notice: 'none',
+    meta: undefined,
+  })
+
+  // A bare id with one owner reads as that option; with two it stays bare and says why.
+  assert.equal(state({ stored: 'opus' }).value, 'anthropic::opus')
+  assert.equal(state({ stored: 'opus' }).meta, undefined)
+  const twoOwners = [...options, { id: 'bedrock::opus', label: 'Opus' }]
+  assert.equal(state({ options: twoOwners, stored: 'opus' }).value, 'opus')
+  assert.equal(state({ options: twoOwners, stored: 'opus' }).meta, 'Listed by more than one provider')
+
+  // Pinned but not listed: kept and selected.
+  const gone = state({ stored: 'openai::gone' })
+  assert.equal(gone.value, 'openai::gone')
+  assert.equal(gone.options.at(-1).id, 'openai::gone')
+  assert.equal(gone.meta, 'Not in the router catalog')
+
+  // Router unreachable: nothing is known, so nothing is called missing.
+  const down = state({ options: [], providers: [], failed: true, stored: 'openai::gone' })
+  assert.equal(down.notice, 'unreachable')
+  assert.equal(down.automaticLabel, 'Automatic')
+  assert.equal(down.meta, undefined)
+  assert.equal(down.value, 'openai::gone')
+  // A retry keeps the notice, and the focused Retry button in it, until the router answers.
+  assert.equal(state({ options: [], providers: [], failed: true, loading: true }).notice, 'unreachable')
+})
+
+test('memory and memory-consolidate model fields are automatic pickers', async () => {
+  const manifest = await loadManifest()
+  const fieldOf = (id, path) =>
+    manifest.workerConfigurationSpecs
+      .get(id)
+      .sections.flatMap((section) => section.fields)
+      .find((field) => field.path.join('.') === path)
+  for (const [id, path] of [
+    ['memory', 'extraction_model'],
+    ['memory-consolidate', 'llm_model'],
+  ]) {
+    const field = fieldOf(id, path)
+    assert.equal(field.kind, 'model', `${id}.${path}`)
+    assert.equal(field.automatic, true, `${id}.${path}`)
+    assert.equal(field.thinkingKey, undefined, `${id}.${path} declares one leaf`)
+    assert.match(field.description, /Automatic uses the default model of the first usable provider\./)
+  }
+  assert.doesNotMatch(JSON.stringify(manifest.workerConfigurationManifest), /first router model/)
+})
+
+test('memory-consolidate groups schedule, scope and model', async () => {
+  const manifest = await loadManifest()
+  const spec = manifest.workerConfigurationSpecs.get('memory-consolidate')
+  assert.deepEqual(
+    spec.sections.map((section) => [section.title, section.fields.map((field) => field.path.join('.'))]),
+    [
+      ['Schedule', ['enabled', 'interval_hours', 'dry_run']],
+      ['Scope and limits', ['banks', 'max_supersedes_per_run', 'max_llm_calls_per_run']],
+      [
+        'Model assistance',
+        [
+          'llm_model',
+          'llm_assist_enabled',
+          'promote_corroboration_threshold',
+          'semantic_enabled',
+          'promote_decisions_enabled',
+          'verify_enabled',
+          'alias_merge_enabled',
+        ],
+      ],
+    ],
+  )
+  const fields = spec.sections.flatMap((section) => section.fields)
+  const byPath = (path) => fields.find((field) => field.path.join('.') === path)
+  assert.equal(byPath('max_llm_calls_per_run').min, 0)
+  // Rust defaults: the semantic tier and alias merge are on, the promote and verify tiers are off.
+  assert.equal(byPath('semantic_enabled').defaultValue, true)
+  assert.equal(byPath('alias_merge_enabled').defaultValue, true)
+  assert.equal(byPath('promote_decisions_enabled').defaultValue, undefined)
+  assert.equal(byPath('verify_enabled').defaultValue, undefined)
+})
+
+test('banks says what an empty list means', async () => {
+  const manifest = await loadManifest()
+  const banks = manifest.workerConfigurationSpecs
+    .get('memory-consolidate')
+    .sections.flatMap((section) => section.fields)
+    .find((field) => field.path.join('.') === 'banks')
+  assert.equal(banks.kind, 'string-list')
+  assert.equal(banks.emptyLabel, 'Every bank')
+  assert.equal(banks.addLabel, 'Add bank')
+  assert.equal(banks.description, 'Only these banks are consolidated.')
 })
 
 test('queue declares explicit controls for every known adapter', async () => {

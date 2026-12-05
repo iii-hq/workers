@@ -161,14 +161,14 @@ impl TxRegistry {
     /// transaction whose deadline has passed, and removes the entry. The
     /// returned `JoinHandle` is owned by `main.rs` for the lifetime of the
     /// worker process; it loops forever until the runtime is dropped.
-    /// `row_changes` is the `database::row-changed` buffer, when one exists.
+    /// `row_changes` is the `database::on-row-changed` buffer, when one exists.
     /// A transaction the watcher rolls back must have its staged changes
     /// dropped with it: those rows never existed, and leaving the buffer
     /// behind both leaks and risks announcing them later.
     pub fn spawn_timeout_watcher(
         &self,
         log: Logger,
-        row_changes: Option<std::sync::Arc<crate::triggers::RowChangeBus>>,
+        row_changes: Option<std::sync::Arc<crate::row_changes::RowChangeBus>>,
     ) -> tokio::task::JoinHandle<()> {
         let me = self.clone();
         tokio::spawn(async move {
@@ -187,7 +187,7 @@ impl TxRegistry {
     async fn run_one_sweep(
         &self,
         log: &Logger,
-        row_changes: Option<&crate::triggers::RowChangeBus>,
+        row_changes: Option<&crate::row_changes::RowChangeBus>,
     ) {
         let now = Utc::now();
         // Take all expired entries in a single write-lock to keep the
@@ -421,7 +421,7 @@ mod tests {
             .await;
         tokio::time::sleep(Duration::from_millis(20)).await;
         let lock = reg.lock(&h.id).await.unwrap();
-        let bus = Arc::new(crate::triggers::RowChangeBus::new(
+        let bus = Arc::new(crate::row_changes::RowChangeBus::new(
             Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9")),
             100,
         ));

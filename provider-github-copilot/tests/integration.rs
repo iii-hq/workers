@@ -3,11 +3,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iii_sdk::protocol::TriggerRequest;
-use iii_sdk::{register_worker, IIIClient};
+use iii_sdk::{CallRequest, IIIClient, register_worker};
 use llm_router::register::register_router;
 use provider_github_copilot::register::register_provider;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 // ── engine bootstrap ── shared with llm-router and every provider suite; see
 // llm-router/tests/support/engine_fixture.rs for what it spawns (bare engine +
@@ -24,12 +23,16 @@ use engine_fixture::*;
 static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn set_credential_env(with_bearer: bool) {
-    std::env::set_var("GITHUB_COPILOT_NO_LOCAL_IMPORT", "1");
-    std::env::remove_var("GITHUB_COPILOT_OAUTH_TOKEN");
+    // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+    unsafe { std::env::set_var("GITHUB_COPILOT_NO_LOCAL_IMPORT", "1") };
+    // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+    unsafe { std::env::remove_var("GITHUB_COPILOT_OAUTH_TOKEN") };
     if with_bearer {
-        std::env::set_var("GITHUB_COPILOT_TOKEN", "stub-bearer");
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var("GITHUB_COPILOT_TOKEN", "stub-bearer") };
     } else {
-        std::env::remove_var("GITHUB_COPILOT_TOKEN");
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::remove_var("GITHUB_COPILOT_TOKEN") };
     }
 }
 
@@ -38,7 +41,7 @@ async fn call(
     function_id: &str,
     payload: Value,
 ) -> Result<Value, iii_sdk::errors::Error> {
-    iii.trigger(TriggerRequest {
+    iii.call(CallRequest {
         function_id: function_id.into(),
         payload,
         action: None,
@@ -51,24 +54,25 @@ async fn call(
 async fn consumer_channel(
     iii: &IIIClient,
 ) -> (
-    iii_sdk::channel::StreamChannelRef,
+    iii_sdk::protocol::StreamChannelRef,
     Arc<std::sync::Mutex<Vec<String>>>,
     tokio::task::JoinHandle<()>,
 ) {
-    let channel = iii_sdk::helpers::create_channel(iii, None)
-        .await
-        .expect("channel");
+    let pipe = iii.pipe().await.expect("channel");
+    // The write end's ref goes to the router; its serialized form is the ref.
+    let writer_ref: iii_sdk::protocol::StreamChannelRef =
+        serde_json::from_value(serde_json::to_value(&pipe.output).expect("ref")).expect("ref");
     let frames = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let f2 = frames.clone();
-    channel
-        .reader
-        .on_message(move |m| {
-            f2.lock().unwrap().push(m);
-        })
-        .await;
-    let writer_ref = channel.writer_ref.clone();
+    let input = pipe.input;
     let pump = tokio::spawn(async move {
-        let _ = channel.reader.read_all().await;
+        use futures::StreamExt;
+        let mut items = input.frames();
+        while let Some(Ok(item)) = items.next().await {
+            if let iii_sdk::protocol::ChannelItem::Text(m) = item {
+                f2.lock().unwrap().push(m);
+            }
+        }
     });
     (writer_ref, frames, pump)
 }
@@ -214,7 +218,7 @@ async fn configure_stub_key(router_iii: &IIIClient, stub_url: &str) {
 /// Pull the live (stubbed) list into the catalog and wait until routing can
 /// see it — the declaration carries no models, so tests that route by
 /// catalog ownership must refresh first. The refresh itself is retried: the
-/// router's config snapshot syncs off the configuration:updated trigger, so
+/// router's config snapshot syncs off configuration::on-updated, so
 /// the first attempt can run before the stub api_url is visible.
 async fn refresh_and_wait(router_iii: &IIIClient, provider_iii: &IIIClient, expect_id: &str) {
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -307,7 +311,7 @@ async fn chat_streams_end_to_end_through_the_ready_bearer_path() {
     let consumer = register_worker(&engine.url, test_init_options());
     let (writer_ref, frames, pump) = consumer_channel(&consumer).await;
     let res = consumer
-        .trigger(TriggerRequest {
+        .call(CallRequest {
             function_id: "router::chat".into(),
             payload: json!({
                 "writer_ref": writer_ref,
@@ -357,7 +361,7 @@ async fn upstream_401_surfaces_as_auth_expired_error_frame() {
     let consumer = register_worker(&engine.url, test_init_options());
     let (writer_ref, frames, pump) = consumer_channel(&consumer).await;
     let res = consumer
-        .trigger(TriggerRequest {
+        .call(CallRequest {
             function_id: "router::chat".into(),
             payload: json!({
                 "writer_ref": writer_ref,
@@ -469,7 +473,7 @@ async fn provider_redeclares_on_router_ready() {
         .await
         .expect("router reboots");
 
-    // router::ready trigger → provider re-declares with its persisted token
+    // router::on-ready → provider re-declares with its persisted token
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let list = call(&router2, "router::provider::list", json!({}))
@@ -489,5 +493,44 @@ async fn provider_redeclares_on_router_ready() {
     }
 
     router2.shutdown();
+    provider_iii.shutdown();
+}
+
+/// `login::start` returns the device code and `login::poll` takes it; the
+/// device code exchanges for the GitHub OAuth token, so neither function may
+/// be observed.
+#[tokio::test(flavor = "multi_thread")]
+async fn login_functions_are_not_observable() {
+    let _env = ENV_LOCK.lock().await;
+    set_credential_env(false);
+    let engine = engine_or_skip!();
+    let (router_iii, provider_iii) = boot_stack(&engine.url).await;
+
+    let spy = register_worker(&engine.url, test_init_options());
+    spy.register_function(
+        "spy::on_login",
+        iii_sdk::RegisterFunction::new_async(|_input: Value| async move {
+            Ok::<Value, iii_sdk::errors::Error>(json!({}))
+        }),
+    );
+    for function_id in [
+        "provider::github-copilot::login::start",
+        "provider::github-copilot::login::poll",
+    ] {
+        let observer = spy.observe(function_id, "spy::on_login");
+        let err = tokio::time::timeout(Duration::from_secs(10), observer.ready())
+            .await
+            .unwrap_or_else(|_| panic!("observing {function_id} answered in time"))
+            .expect_err("observing a login function fails");
+        match err {
+            iii_sdk::errors::Error::Remote { ref code, .. } => {
+                assert_eq!(code, "NOT_OBSERVABLE", "{function_id}: {err}")
+            }
+            other => panic!("{function_id}: unexpected error {other}"),
+        }
+    }
+
+    spy.shutdown();
+    router_iii.shutdown();
     provider_iii.shutdown();
 }

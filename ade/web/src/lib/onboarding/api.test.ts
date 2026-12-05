@@ -3,40 +3,42 @@ import {
   checkProviderKey,
   composeEventProgress,
   judgeFunctionsSignature,
+  projectFileFor,
   runStep,
+  SignInRequiredError,
   type StepProgress,
 } from './api'
 import type { PlanStep } from './plan'
 
-const trigger = vi.fn()
+const call = vi.fn()
 
-/** A fake engine: browser-local handlers plus the trigger bindings on them. */
-interface Binding {
-  type: string
+/** A fake engine: browser-local handlers plus the observers that target them. */
+interface Observer {
   function_id: string
-  config: Record<string, unknown>
+  target: string
+  filters?: Record<string, Record<string, unknown>>
   active: boolean
 }
 const handlers = new Map<string, (payload: unknown) => void>()
-const bindings: Binding[] = []
-/** Subscriptions and calls in the order they happened. */
+const observers: Observer[] = []
+/** Observers and calls in the order they happened. */
 const order: string[] = []
 const connected = new Set<string>()
 
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
-    trigger,
+    call,
     browserId: 'tab',
     on: (id: string, handler: (payload: unknown) => void) => {
       handlers.set(`${id}::tab`, handler)
       return () => handlers.delete(`${id}::tab`)
     },
-    registerTrigger: (input: Omit<Binding, 'active'>) => {
-      const binding = { ...input, active: true }
-      bindings.push(binding)
-      order.push(`subscribe ${input.type}`)
+    observe: (source: Omit<Observer, 'target' | 'active'>, target: string) => {
+      const observer = { ...source, target, active: true }
+      observers.push(observer)
+      order.push(`observe ${source.function_id}`)
       return () => {
-        binding.active = false
+        observer.active = false
       }
     },
   }),
@@ -49,28 +51,45 @@ vi.mock('@/pages/Workers/api/workers', () => ({
   },
 }))
 
-/** Deliver one event to every live binding of `type`. */
-function emit(type: string, payload: unknown) {
-  for (const binding of bindings) {
-    if (binding.active && binding.type === type) {
-      handlers.get(binding.function_id)?.(payload)
+/** The `$eq` / `$in` filters on `input.<field>` the onboarding observers use. */
+function matches(observer: Observer, payload: unknown): boolean {
+  const input = (payload ?? {}) as Record<string, unknown>
+  return Object.entries(observer.filters ?? {}).every(([path, op]) => {
+    const value = input[path.replace(/^input\./, '')]
+    if ('$eq' in op) return value === op.$eq
+    if ('$in' in op) return (op.$in as unknown[]).includes(value)
+    return false
+  })
+}
+
+/** Deliver one call of `functionId` to every active observer it matches. */
+function emit(functionId: string, payload: unknown) {
+  for (const observer of observers) {
+    if (
+      observer.active &&
+      observer.function_id === functionId &&
+      matches(observer, payload)
+    ) {
+      handlers.get(observer.target)?.(payload)
     }
   }
 }
 
-const live = (type: string) =>
-  bindings.filter((binding) => binding.active && binding.type === type)
+const live = (functionId: string) =>
+  observers.filter(
+    (observer) => observer.active && observer.function_id === functionId,
+  )
 
 const calls = (fn: string) =>
-  trigger.mock.calls.filter(([name]) => name === fn).length
+  call.mock.calls.filter(([name]) => name === fn).length
 
 /** Let the awaited calls behind an event settle. */
 const settle = () => vi.advanceTimersByTimeAsync(0)
 
 function resetBus() {
-  trigger.mockReset()
+  call.mockReset()
   handlers.clear()
-  bindings.length = 0
+  observers.length = 0
   order.length = 0
   connected.clear()
 }
@@ -102,8 +121,8 @@ function storeStep(
 
 describe('runStep store-secret', () => {
   beforeEach(() => {
-    trigger.mockReset()
-    trigger.mockImplementation(async (fn: string) =>
+    call.mockReset()
+    call.mockImplementation(async (fn: string) =>
       fn === 'secrets::get' ? null : META,
     )
   })
@@ -111,7 +130,7 @@ describe('runStep store-secret', () => {
   it('shares a variable as it is, without claiming it was stored', async () => {
     const result = await runStep(storeStep({ mode: 'env' }), context)
     expect(result.note).toBeUndefined()
-    expect(trigger).toHaveBeenCalledWith(
+    expect(call).toHaveBeenCalledWith(
       'secrets::access',
       { name: 'DEEPSEEK_API_KEY', consumers: ['llm-router'], store: 'env' },
       expect.anything(),
@@ -155,7 +174,7 @@ describe('runStep add-workers', () => {
   }
   const operationId = () =>
     (
-      trigger.mock.calls.find(([fn]) => fn === 'compose::add')?.[1] as {
+      call.mock.calls.find(([fn]) => fn === 'compose::add')?.[1] as {
         operation_id: string
       }
     )?.operation_id
@@ -166,7 +185,7 @@ describe('runStep add-workers', () => {
     snapshot = { status: 'running', phase: 'accepted', completed: 0, total: 1 }
     acceptedId = undefined
     report = vi.fn<(progress: StepProgress) => void>()
-    trigger.mockImplementation(
+    call.mockImplementation(
       async (fn: string, payload: Record<string, unknown>) => {
         order.push(fn)
         if (fn === 'compose::add') {
@@ -191,22 +210,21 @@ describe('runStep add-workers', () => {
   const start = (signal = { cancelled: false }) =>
     runStep(addStep, { consoleConfig: null, report, signal })
 
-  it('binds compose-operation before compose::add and follows its events', async () => {
+  it('observes the operation progress before compose::add and follows its events', async () => {
     const done = start()
     await settle()
     const id = operationId()
     expect(id).toMatch(/^ade-setup:/)
-    expect(order.indexOf('subscribe compose-operation')).toBeLessThan(
-      order.indexOf('compose::add'),
-    )
-    expect(live('compose-operation')[0].config).toEqual({
-      operation_id: id,
-      terminal_only: false,
+    expect(
+      order.indexOf('observe compose::on-operation-progress'),
+    ).toBeLessThan(order.indexOf('compose::add'))
+    expect(live('compose::on-operation-progress')[0].filters).toEqual({
+      'input.operation_id': { $eq: id },
     })
-    // One read covers the instant before the binding was live.
+    // One read covers the instant before the observer was active.
     expect(calls('compose::operation')).toBe(1)
 
-    emit('compose-operation', {
+    emit('compose::on-operation-progress', {
       operation_id: id,
       phase: 'starting',
       container: 'judge',
@@ -230,7 +248,7 @@ describe('runStep add-workers', () => {
       total: 1,
     }
     connected.add('judge')
-    emit('compose-operation', {
+    emit('compose::on-operation-progress', {
       operation_id: id,
       phase: 'complete',
       detail: 'all requested workers are ready',
@@ -241,7 +259,7 @@ describe('runStep add-workers', () => {
     await expect(done).resolves.toEqual({ note: 'judge running' })
     // The terminal event carries no status: exactly one read for it.
     expect(calls('compose::operation')).toBe(2)
-    expect(bindings.every((binding) => !binding.active)).toBe(true)
+    expect(observers.every((observer) => !observer.active)).toBe(true)
     expect(handlers.size).toBe(0)
   })
 
@@ -255,7 +273,7 @@ describe('runStep add-workers', () => {
       total: 1,
       last_event: { detail: 'one or more workers failed' },
     }
-    emit('compose-operation', {
+    emit('compose::on-operation-progress', {
       operation_id: operationId(),
       phase: 'complete',
       detail: 'one or more workers failed',
@@ -269,7 +287,7 @@ describe('runStep add-workers', () => {
     await settle()
     snapshot = new Error('compose::operation unavailable')
     connected.add('judge')
-    emit('compose-operation', {
+    emit('compose::on-operation-progress', {
       operation_id: operationId(),
       phase: 'complete',
       detail: 'all requested workers are ready',
@@ -278,15 +296,15 @@ describe('runStep add-workers', () => {
     await expect(done).resolves.toEqual({ note: 'judge running' })
   })
 
-  it('catches up when the operation finished before the binding was live', async () => {
+  it('catches up when the operation finished before the observer was active', async () => {
     snapshot = {
       status: 'succeeded',
       phase: 'complete',
       completed: 1,
       total: 1,
     }
-    const compose = trigger.getMockImplementation()
-    trigger.mockImplementation(
+    const compose = call.getMockImplementation()
+    call.mockImplementation(
       async (fn: string, payload: Record<string, unknown>) => {
         // The worker is up by the time compose answers.
         if (fn === 'compose::add') connected.add('judge')
@@ -301,21 +319,23 @@ describe('runStep add-workers', () => {
     acceptedId = 'compose:theirs'
     const done = start()
     await settle()
-    expect(live('compose-operation').map((b) => b.config.operation_id)).toEqual(
-      [operationId(), 'compose:theirs'],
-    )
-    expect(trigger).toHaveBeenCalledWith(
+    expect(
+      live('compose::on-operation-progress').map(
+        (o) => o.filters?.['input.operation_id'].$eq,
+      ),
+    ).toEqual([operationId(), 'compose:theirs'])
+    expect(call).toHaveBeenCalledWith(
       'compose::operation',
       { operation_id: 'compose:theirs' },
       expect.anything(),
     )
-    emit('compose-operation', {
+    emit('compose::on-operation-progress', {
       operation_id: operationId(),
       phase: 'ignored',
       detail: 'not this one',
       terminal: false,
     })
-    emit('compose-operation', {
+    emit('compose::on-operation-progress', {
       operation_id: 'compose:theirs',
       phase: 'starting',
       detail: 'judge',
@@ -333,7 +353,7 @@ describe('runStep add-workers', () => {
       total: 1,
     }
     connected.add('judge')
-    emit('compose-operation', {
+    emit('compose::on-operation-progress', {
       operation_id: 'compose:theirs',
       phase: 'complete',
       detail: 'all requested workers are ready',
@@ -351,7 +371,7 @@ describe('runStep add-workers', () => {
     await vi.advanceTimersByTimeAsync(120_000)
     expect(calls('compose::operation')).toBe(2)
 
-    emit('compose-operation', {
+    emit('compose::on-operation-progress', {
       operation_id: operationId(),
       phase: 'starting',
       detail: 'still going',
@@ -369,7 +389,7 @@ describe('runStep add-workers', () => {
       total: 1,
     }
     connected.add('judge')
-    emit('compose-operation', {
+    emit('compose::on-operation-progress', {
       operation_id: operationId(),
       phase: 'complete',
       detail: 'all requested workers are ready',
@@ -378,14 +398,14 @@ describe('runStep add-workers', () => {
     await expect(done).resolves.toEqual({ note: 'judge running' })
   })
 
-  it('waits for the worker to connect on engine::workers-available', async () => {
+  it('waits for the worker to connect on engine::on-workers-changed', async () => {
     acceptedId = null // compose finished in-line, no operation to follow
     const done = start()
     await settle()
     expect(report).toHaveBeenLastCalledWith({
-      note: 'waiting for judge to connect',
+      note: 'Waiting for judge to connect',
     })
-    expect(live('engine::workers-available')).toHaveLength(1)
+    expect(live('engine::on-workers-changed')).toHaveLength(1)
     const lists = order.filter((entry) => entry === 'engine::workers::list')
     // Nothing more is asked while nothing happens.
     await vi.advanceTimersByTimeAsync(20_000)
@@ -393,12 +413,12 @@ describe('runStep add-workers', () => {
       lists,
     )
     connected.add('judge')
-    emit('engine::workers-available', {
+    emit('engine::on-workers-changed', {
       event: 'worker_connected',
       worker_id: 'w1',
     })
     await expect(done).resolves.toEqual({ note: 'judge running' })
-    expect(live('engine::workers-available')).toHaveLength(0)
+    expect(live('engine::on-workers-changed')).toHaveLength(0)
   })
 
   it('gives up when the worker never connects', async () => {
@@ -416,7 +436,7 @@ describe('runStep add-workers', () => {
     const failed = expect(done).rejects.toThrow('cancelled')
     signal.cancelled = true
     await failed
-    expect(live('compose-operation')).toHaveLength(0)
+    expect(live('compose::on-operation-progress')).toHaveLength(0)
     // The token is a plain object again.
     expect(Object.getOwnPropertyDescriptor(signal, 'cancelled')).toMatchObject({
       value: true,
@@ -451,7 +471,7 @@ describe('runStep set-config', () => {
     vi.useFakeTimers()
     resetBus()
     entries = []
-    trigger.mockImplementation(async (fn: string) => {
+    call.mockImplementation(async (fn: string) => {
       order.push(fn)
       if (fn === 'configuration::list') return { configurations: entries }
       if (fn === 'configuration::get') return { value: {} }
@@ -471,26 +491,31 @@ describe('runStep set-config', () => {
     owner: 'Laya',
   }
 
-  it('writes straight away when the entry exists, without subscribing', async () => {
+  it('writes straight away when the entry exists, without observing', async () => {
     entries = [{ id: 'judge' }]
     // The entry id is the engine's business, not a line in setup's log.
     await expect(runStep(step, context)).resolves.toEqual({})
-    expect(bindings).toHaveLength(0)
+    expect(observers).toHaveLength(0)
   })
 
-  it('waits for the entry on configuration events, bound without an id', async () => {
+  it('waits for the entry on configuration events, observed without an id', async () => {
     const done = runStep(step, context)
     await settle()
-    const [binding] = live('configuration')
-    // No configuration_id: a per-id binding would start the entry's TTL.
-    expect(binding.config).toEqual({
-      event_types: ['configuration:registered', 'configuration:updated'],
+    const [observer] = live('configuration::on-updated')
+    // No id filter: the family's entry id is what the wait is looking for.
+    expect(observer.filters).toEqual({
+      'input.event_type': {
+        $in: ['configuration:registered', 'configuration:updated'],
+      },
     })
     expect(calls('configuration::list')).toBe(2)
     entries = [{ id: 'judge' }]
-    emit('configuration', { event_type: 'registered', id: 'judge' })
+    emit('configuration::on-updated', {
+      event_type: 'configuration:registered',
+      id: 'judge',
+    })
     await expect(done).resolves.toEqual({})
-    expect(trigger).toHaveBeenCalledWith('configuration::set', {
+    expect(call).toHaveBeenCalledWith('configuration::set', {
       id: 'judge',
       value: { provider: 'laya' },
     })
@@ -512,6 +537,8 @@ describe('runStep wait-models', () => {
   let models: number
   let refreshCount: number
   let configured: boolean
+  /** What Codex's `refresh_models` rejects with, when set. */
+  let codexRefusal: { code: string; message: string } | null = null
 
   beforeEach(() => {
     vi.useFakeTimers()
@@ -519,17 +546,31 @@ describe('runStep wait-models', () => {
     models = 0
     refreshCount = 0
     configured = true
-    trigger.mockImplementation(async (fn: string) => {
+    call.mockImplementation(async (fn: string) => {
       order.push(fn)
       if (fn === 'router::models::list') {
         return { models: Array.from({ length: models }, () => ({})) }
       }
       if (fn === 'router::provider::list') {
         return {
-          providers: [{ id: 'deepseek', configured, available: true }],
+          providers: [
+            {
+              id: 'deepseek',
+              configured,
+              available: true,
+              credential_env_var: 'DEEPSEEK_API_KEY',
+            },
+            // Signs in by itself: the router never holds a key for it.
+            { id: 'openai-codex', configured: false, available: true },
+          ],
         }
       }
       if (fn === 'provider::deepseek::refresh_models') {
+        models = refreshCount
+        return { count: refreshCount }
+      }
+      if (fn === 'provider::openai-codex::refresh_models') {
+        if (codexRefusal) throw codexRefusal
         models = refreshCount
         return { count: refreshCount }
       }
@@ -539,6 +580,7 @@ describe('runStep wait-models', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    codexRefusal = null
   })
 
   const step: PlanStep = {
@@ -546,6 +588,46 @@ describe('runStep wait-models', () => {
     providerId: 'deepseek',
     title: 'DeepSeek',
   }
+  const codex: PlanStep = {
+    kind: 'wait-models',
+    providerId: 'openai-codex',
+    title: 'Codex',
+  }
+
+  it('asks a provider that signs in by itself without waiting for a key', async () => {
+    refreshCount = 3
+    await expect(runStep(codex, context)).resolves.toEqual({ note: '3 models' })
+  })
+
+  it('fails at once when that provider needs a sign-in', async () => {
+    codexRefusal = {
+      code: 'provider/auth_expired',
+      message:
+        'Codex rejected the current session. Sign in with ChatGPT again.',
+    }
+    const error = await runStep(codex, context).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(SignInRequiredError)
+    expect(error).toMatchObject({
+      providerId: 'openai-codex',
+      message:
+        'Codex rejected the current session. Sign in with ChatGPT again.',
+    })
+    expect(calls('provider::openai-codex::refresh_models')).toBe(1)
+  })
+
+  it('reports any other refusal by its own message after a second ask', async () => {
+    codexRefusal = {
+      code: 'provider/models_fetch_failed',
+      message: 'connection reset',
+    }
+    const done = runStep(codex, context).catch((e: unknown) => e)
+    await settle()
+    expect(calls('provider::openai-codex::refresh_models')).toBe(1)
+    emit('router::provider::on-changed', { provider: 'openai-codex' })
+    const error = await done
+    expect(error).not.toBeInstanceOf(SignInRequiredError)
+    expect(error).toMatchObject({ message: 'connection reset' })
+  })
 
   it('counts the models a refresh with the new key brings in', async () => {
     refreshCount = 4
@@ -560,10 +642,10 @@ describe('runStep wait-models', () => {
     await settle()
     expect(calls('provider::deepseek::refresh_models')).toBe(1)
     // Someone else's catalog changing is not a reason to ask again.
-    emit('router::models::changed', { provider: 'openai', count: 9 })
+    emit('router::models::on-changed', { provider: 'openai', count: 9 })
     await settle()
     expect(calls('provider::deepseek::refresh_models')).toBe(1)
-    emit('router::models::changed', { provider: 'deepseek', count: 0 })
+    emit('router::models::on-changed', { provider: 'deepseek', count: 0 })
     await failed
     expect(calls('provider::deepseek::refresh_models')).toBe(2)
   })
@@ -575,7 +657,10 @@ describe('runStep wait-models', () => {
     expect(calls('provider::deepseek::refresh_models')).toBe(0)
     configured = true
     refreshCount = 2
-    emit('router::provider::changed', { provider: 'deepseek', op: 'register' })
+    emit('router::provider::on-changed', {
+      provider: 'deepseek',
+      op: 'register',
+    })
     await expect(done).resolves.toEqual({ note: '2 models' })
   })
 })
@@ -586,7 +671,7 @@ describe('runStep check-judge', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     resetBus()
-    trigger.mockImplementation(async (fn: string) => {
+    call.mockImplementation(async (fn: string) => {
       order.push(fn)
       if (fn === 'judge::models::list') {
         if (answer instanceof Error) throw answer
@@ -600,7 +685,12 @@ describe('runStep check-judge', () => {
     vi.useRealTimers()
   })
 
-  const step: PlanStep = { kind: 'check-judge', title: 'Laya', hosted: false }
+  const step: PlanStep = {
+    kind: 'check-judge',
+    title: 'Laya',
+    hosted: false,
+    provider: 'laya',
+  }
   const functions = (...ids: string[]) => ({
     event: 'functions_changed',
     functions: ids.map((function_id) => ({ function_id })),
@@ -612,21 +702,22 @@ describe('runStep check-judge', () => {
     await settle()
     expect(calls('judge::models::list')).toBe(1)
     // The long wait lets a local provider finish loading inside the call.
-    expect(trigger).toHaveBeenCalledWith(
+    // It asks the chosen provider by name, not whatever the hub defaults to.
+    expect(call).toHaveBeenCalledWith(
       'judge::models::list',
-      { timeout_ms: 300_000 },
+      { provider: 'laya', timeout_ms: 300_000 },
       { timeoutMs: 310_000 },
     )
-    emit('engine::functions-available', functions('judge::evaluate', 'x::y'))
+    emit('engine::on-functions-changed', functions('judge::evaluate', 'x::y'))
     await settle()
     expect(calls('judge::models::list')).toBe(2)
     // The same judge functions again (another worker changed): no new ask.
-    emit('engine::functions-available', functions('judge::evaluate', 'z::w'))
+    emit('engine::on-functions-changed', functions('judge::evaluate', 'z::w'))
     await settle()
     expect(calls('judge::models::list')).toBe(2)
     answer = { models: [{ name: 'laya' }] }
     emit(
-      'engine::functions-available',
+      'engine::on-functions-changed',
       functions('judge::evaluate', 'judge-laya::models::list'),
     )
     await expect(done).resolves.toEqual({ note: 'answering' })
@@ -634,10 +725,13 @@ describe('runStep check-judge', () => {
 
   it('falls back to the default wait when the provider refuses the long one', async () => {
     answer = { status: 'error', code: 'invalid_request' }
-    trigger.mockImplementation(
+    call.mockImplementation(
       async (fn: string, payload: Record<string, unknown>) => {
         if (fn !== 'judge::models::list') return null
-        return 'timeout_ms' in payload ? answer : { models: [] }
+        // Only the provider's own long wait is refused.
+        return 'provider' in payload && 'timeout_ms' in payload
+          ? answer
+          : { models: [] }
       },
     )
     await expect(runStep(step, context)).resolves.toEqual({ note: 'answering' })
@@ -646,8 +740,76 @@ describe('runStep check-judge', () => {
   it('fails at once on a rejected hosted key', async () => {
     answer = { status: 'error', http_status: 401 }
     await expect(
-      runStep({ kind: 'check-judge', title: 'Jev', hosted: true }, context),
+      runStep(
+        {
+          kind: 'check-judge',
+          title: 'Jev',
+          hosted: true,
+          provider: 'typesafe',
+        },
+        context,
+      ),
     ).rejects.toThrow('Jev rejected this key')
+  })
+
+  it('writes the default again when the hub still answers with its old one', async () => {
+    // The hub booted on typesafe and missed the clef setting written while it
+    // was still starting: its default answer is typesafe's missing key.
+    let stale = true
+    const sets: unknown[] = []
+    call.mockImplementation(
+      async (fn: string, payload: Record<string, unknown>) => {
+        if (fn === 'judge::models::list') {
+          if (payload.provider === 'clef')
+            return { models: [{ name: 'clef-flash' }] }
+          return stale
+            ? { status: 'error', code: 'missing_key' }
+            : { models: [{ name: 'clef-flash' }] }
+        }
+        if (fn === 'configuration::list') {
+          return {
+            configurations: [
+              { id: 'default-judge', metadata: { ui_form: 'judge' } },
+            ],
+          }
+        }
+        if (fn === 'configuration::get') return { value: { provider: 'clef' } }
+        if (fn === 'configuration::set') {
+          sets.push(payload)
+          stale = false
+          return {}
+        }
+        return null
+      },
+    )
+    const done = runStep(
+      { kind: 'check-judge', title: 'Clef', hosted: false, provider: 'clef' },
+      context,
+    )
+    await vi.advanceTimersByTimeAsync(5_000)
+    await expect(done).resolves.toEqual({ note: 'answering' })
+    expect(sets).toEqual([{ id: 'default-judge', value: { provider: 'clef' } }])
+  })
+
+  it('fails on a bus error instead of rewriting the default blindly', async () => {
+    // Laya answers by name; the hub's default read then fails at the bus
+    // level (a timeout, not a provider answer): that says nothing about the
+    // default, so it is an error, not four rewrites and wrong advice.
+    const sets: unknown[] = []
+    call.mockImplementation(
+      async (fn: string, payload: Record<string, unknown>) => {
+        if (fn === 'judge::models::list') {
+          if (payload.provider === 'laya') return { models: [{ name: 'laya' }] }
+          throw new Error('call timed out')
+        }
+        if (fn === 'configuration::set') sets.push(payload)
+        return null
+      },
+    )
+    const done = runStep(step, context)
+    await vi.advanceTimersByTimeAsync(5_000)
+    await expect(done).rejects.toThrow(/Laya answers, but Judge did not/)
+    expect(sets).toEqual([])
   })
 
   it('reads the judge functions out of a registry event', () => {
@@ -667,7 +829,7 @@ describe('checkProviderKey', () => {
     vi.useFakeTimers()
     resetBus()
     configured = false
-    trigger.mockImplementation(async (fn: string) => {
+    call.mockImplementation(async (fn: string) => {
       if (fn === 'router::provider::list') {
         return { providers: [{ id: 'deepseek', configured, available: true }] }
       }
@@ -686,7 +848,7 @@ describe('checkProviderKey', () => {
     await settle()
     expect(calls('router::provider::list')).toBe(2)
     configured = true
-    emit('router::models::changed', { provider: 'deepseek', count: 2 })
+    emit('router::models::on-changed', { provider: 'deepseek', count: 2 })
     await expect(done).resolves.toEqual({ configured: true, models: 2 })
   })
 
@@ -699,5 +861,222 @@ describe('checkProviderKey', () => {
       error: undefined,
     })
     expect(calls('router::provider::list')).toBe(3)
+  })
+})
+
+describe('runStep add-workers: the compose file', () => {
+  const FILE = '/repo/harness/worker-compose.yaml'
+  const addStep: PlanStep = {
+    kind: 'add-workers',
+    workers: ['provider-claude-code'],
+    why: { 'provider-claude-code': 'Claude Code' },
+  }
+  const answer = (listing: () => unknown) => async (fn: string) => {
+    if (fn === 'compose::list') return listing()
+    if (fn === 'compose::add') {
+      // The worker is up by the time compose answers, with no operation to follow.
+      connected.add('provider-claude-code')
+      return {}
+    }
+    return null
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    resetBus()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('names the file the daemon loaded, not whatever is in its working directory', async () => {
+    call.mockImplementation(
+      answer(() => ({ projects: [{ file: FILE, namespace: 'my-project' }] })),
+    )
+    await expect(runStep(addStep, context)).resolves.toEqual({
+      note: 'provider-claude-code running',
+    })
+    expect(call).toHaveBeenCalledWith(
+      'compose::add',
+      expect.objectContaining({
+        file: FILE,
+        workers: ['provider-claude-code'],
+      }),
+      expect.anything(),
+    )
+  })
+
+  it('lets compose keep its default when the daemon cannot say', async () => {
+    call.mockImplementation(
+      answer(() => {
+        throw new Error('function_not_found')
+      }),
+    )
+    await expect(runStep(addStep, context)).resolves.toEqual({
+      note: 'provider-claude-code running',
+    })
+    const payload = call.mock.calls.find(([fn]) => fn === 'compose::add')?.[1]
+    expect(payload).toMatchObject({ workers: ['provider-claude-code'] })
+    expect(payload).not.toHaveProperty('file')
+  })
+})
+
+describe('projectFileFor', () => {
+  const list = {
+    projects: [
+      {
+        file: '/work/other/worker-compose.yaml',
+        containers: [{ container: 'todo' }],
+      },
+      {
+        file: '/work/harness/worker-compose.yaml',
+        containers: [{ container: 'llm-router' }, { container: 'onboarding' }],
+      },
+    ],
+  }
+
+  it('picks the loaded project that runs the worker, not the first one', () => {
+    expect(projectFileFor(list, ['onboarding'])).toBe(
+      '/work/harness/worker-compose.yaml',
+    )
+    expect(projectFileFor(list, ['llm-router'])).toBe(
+      '/work/harness/worker-compose.yaml',
+    )
+  })
+
+  it('falls back to the first project with a file, then to none', () => {
+    expect(projectFileFor(list, ['nowhere'])).toBe(
+      '/work/other/worker-compose.yaml',
+    )
+    expect(projectFileFor({ projects: [{ containers: [] }] }, ['x'])).toBe(
+      undefined,
+    )
+    expect(projectFileFor(null, ['x'])).toBe(undefined)
+  })
+})
+
+describe('runStep waits for the functions a step calls', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    resetBus()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('observes the registry, waits for compose::add, then adds', async () => {
+    // The project just started: the Compose daemon has not registered yet.
+    const registry = new Set<string>(['compose::operation'])
+    const notes: string[] = []
+    call.mockImplementation(
+      async (fn: string, payload: Record<string, unknown>) => {
+        order.push(fn)
+        if (fn === 'engine::functions::list') {
+          const prefix = String(payload.prefix ?? '')
+          return {
+            functions: [...registry]
+              .filter((id) => id.startsWith(prefix))
+              .map((function_id) => ({ function_id })),
+          }
+        }
+        if (fn === 'compose::add') {
+          connected.add('secrets')
+          return { operation_id: 'op-1' }
+        }
+        if (fn === 'compose::operation') return { status: 'succeeded' }
+        return null
+      },
+    )
+    const done = runStep(
+      { kind: 'add-workers', workers: ['secrets'], why: {} },
+      {
+        ...context,
+        report: (progress) => void notes.push(progress.note ?? ''),
+      },
+    )
+    await settle()
+    expect(calls('compose::add')).toBe(0)
+    expect(notes).toContain(
+      'Waiting for the Compose daemon to register compose::add',
+    )
+    expect(live('engine::on-functions-changed')).toHaveLength(1)
+    registry.add('compose::add')
+    emit('engine::on-functions-changed', { event: 'functions_changed' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(done).resolves.toEqual({ note: 'secrets running' })
+    expect(order.indexOf('compose::add')).toBeGreaterThan(
+      order.lastIndexOf('engine::functions::list'),
+    )
+  })
+})
+
+describe('runStep remove-workers', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    resetBus()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('lets the judge hub start without a strategy before removing it', async () => {
+    // The template's hub waits for Jev (`start_after`): compose refuses to
+    // remove judge-typesafe while the file still names it. The reference
+    // goes first, through this ADE's compose edit, then the removal.
+    connected.add('judge')
+    connected.add('judge-typesafe')
+    const edits: unknown[] = []
+    call.mockImplementation(
+      async (fn: string, payload: Record<string, unknown>) => {
+        order.push(fn)
+        if (fn === 'ade::compose::container') {
+          return { name: 'judge', start_after: ['judge-typesafe'] }
+        }
+        if (fn === 'ade::compose::edit') {
+          edits.push(payload)
+          return { operation_id: 'op-edit', status: 'accepted' }
+        }
+        if (fn === 'compose::operation') return { status: 'succeeded' }
+        if (fn === 'compose::remove') {
+          connected.delete('judge-typesafe')
+          return {}
+        }
+        return null
+      },
+    )
+    const done = runStep(
+      { kind: 'remove-workers', workers: ['judge-typesafe'] },
+      context,
+    )
+    await vi.advanceTimersByTimeAsync(5_000)
+    await expect(done).resolves.toEqual({ note: 'judge-typesafe removed' })
+    expect(edits).toEqual([{ container: 'judge', start_after: [] }])
+    expect(order.indexOf('ade::compose::edit')).toBeLessThan(
+      order.indexOf('compose::remove'),
+    )
+  })
+
+  it('removes straight away when nothing waits on the worker', async () => {
+    connected.add('judge')
+    connected.add('judge-laya')
+    call.mockImplementation(async (fn: string) => {
+      order.push(fn)
+      if (fn === 'ade::compose::container') {
+        return { name: 'judge', start_after: ['judge-typesafe'] }
+      }
+      if (fn === 'compose::remove') {
+        connected.delete('judge-laya')
+        return {}
+      }
+      return null
+    })
+    const done = runStep(
+      { kind: 'remove-workers', workers: ['judge-laya'] },
+      context,
+    )
+    await vi.advanceTimersByTimeAsync(5_000)
+    await expect(done).resolves.toEqual({ note: 'judge-laya removed' })
+    expect(calls('ade::compose::edit')).toBe(0)
   })
 })

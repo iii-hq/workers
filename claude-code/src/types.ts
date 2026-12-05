@@ -1,6 +1,6 @@
 /**
  * Wire types for the AgentEvent subset this worker emits on the
- * `claude::agent-event` trigger type. Mirrors harness/src/types/* in iii-hq/workers so
+ * `claude::on-agent-event` function. Mirrors harness/src/types/* in iii-hq/workers so
  * the console and acp worker render Claude Code turns like any other agent worker.
  */
 
@@ -92,4 +92,8 @@ export type SessionRecord = {
   total_cost_usd: number;
   usage: Usage | null;
   updated_at_ms: number;
+  /** How the last turn ended (`interrupted` after claude::stop). */
+  stop_reason?: string;
+  /** The turn this record last started: what a restart settles it as. */
+  turn_id?: string;
 };

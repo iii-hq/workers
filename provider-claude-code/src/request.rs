@@ -10,14 +10,15 @@
 use crate::config::ClaudeCodeConfig;
 use crate::thinking::ThinkingConfig;
 use crate::wire::cache::{
-    apply_messages_cache_anchor, apply_tools_cache_control, build_system_blocks, build_system_field,
+    apply_messages_cache_anchor, apply_tools_cache_control, build_system_blocks,
+    build_system_field, messages_ttl,
 };
 use crate::wire::messages::to_wire_messages;
 use crate::wire::tools::functions_to_wire;
 use llm_router::types::messages::AgentMessage;
 use llm_router::types::model::AgentFunction;
 use llm_router::types::router::PromptSection;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// Beta flag required for subscription OAuth tokens on api.anthropic.com.
@@ -36,10 +37,15 @@ pub struct BodyArgs {
     pub thinking: Option<ThinkingConfig>,
     /// `output_config.effort` for the adaptive-thinking generation.
     pub effort: Option<&'static str>,
+    /// Top-level `speed` (`"fast"`); `None` sends nothing (standard).
+    pub speed: Option<String>,
     pub cache_enabled: bool,
     /// TTL for the shared-prefix markers on the sectioned path (`None` = the
     /// 5-minute default); see `wire::cache::cache_ttl`.
     pub cache_ttl: Option<&'static str>,
+    /// Opt-in TTL for the per-turn messages anchor, applied only on top of a
+    /// 1-hour prefix; see `wire::cache::messages_cache_ttl`.
+    pub messages_cache_ttl: Option<&'static str>,
 }
 
 /// No `temperature`: the API default applies (required when thinking is on).
@@ -68,7 +74,6 @@ pub fn build_body(args: &BodyArgs, warnings: &mut Vec<String>) -> Value {
                 .to_string(),
         );
     }
-    apply_messages_cache_anchor(&mut wire_messages, args.cache_enabled);
     let mut wire_tools = functions_to_wire(&args.tools);
     // The long TTL only makes sense when there is a shared prefix to keep warm.
     let sectioned = args
@@ -76,6 +81,11 @@ pub fn build_body(args: &BodyArgs, warnings: &mut Vec<String>) -> Value {
         .as_deref()
         .is_some_and(|s| !s.is_empty());
     let ttl = if sectioned { args.cache_ttl } else { None };
+    apply_messages_cache_anchor(
+        &mut wire_messages,
+        args.cache_enabled,
+        messages_ttl(ttl, args.messages_cache_ttl),
+    );
     apply_tools_cache_control(&mut wire_tools, args.cache_enabled, ttl);
 
     let mut body = json!({
@@ -98,6 +108,9 @@ pub fn build_body(args: &BodyArgs, warnings: &mut Vec<String>) -> Value {
     if let Some(effort) = args.effort {
         body["output_config"] = json!({ "effort": effort });
     }
+    if let Some(speed) = &args.speed {
+        body["speed"] = json!(speed);
+    }
     body
 }
 
@@ -108,6 +121,43 @@ pub fn auth_header(credential_value: &str) -> (&'static str, String) {
 
 /// Request headers: OAuth Bearer, the Anthropic API version, the OAuth beta
 /// flag (required for subscription tokens), and content-type.
+/// Fast mode on a research-preview model adds its beta to the OAuth one.
+pub fn add_fast_mode_beta(headers: &mut [(&'static str, String)], body: &Value) {
+    if body.get("speed").is_none() {
+        return;
+    }
+    let Some(beta) = body
+        .get("model")
+        .and_then(Value::as_str)
+        .and_then(crate::curated::fast_mode_beta)
+    else {
+        return;
+    };
+    for (_, value) in headers.iter_mut().filter(|(n, _)| *n == "anthropic-beta") {
+        value.push(',');
+        value.push_str(beta);
+    }
+}
+
+/// The headers without the fast-mode preview beta (a standard retry).
+pub fn without_fast_mode_beta(headers: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
+    headers
+        .iter()
+        .map(|(name, value)| {
+            let value = if *name == "anthropic-beta" {
+                value
+                    .split(',')
+                    .filter(|beta| *beta != crate::curated::FAST_MODE_PREVIEW_BETA)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            } else {
+                value.clone()
+            };
+            (*name, value)
+        })
+        .collect()
+}
+
 pub fn build_headers(cfg: &ClaudeCodeConfig) -> Vec<(&'static str, String)> {
     vec![
         auth_header(&cfg.credential_value),
@@ -137,8 +187,10 @@ mod tests {
             tools: vec![],
             thinking: None,
             effort: None,
+            speed: None,
             cache_enabled: false,
             cache_ttl: None,
+            messages_cache_ttl: None,
         }
     }
 
@@ -220,6 +272,39 @@ mod tests {
     }
 
     #[test]
+    fn a_preview_model_adds_the_fast_beta_to_the_oauth_one() {
+        let beta_after = |model: &str, speed: Option<&str>| {
+            let mut a = args();
+            a.model = model.into();
+            a.speed = speed.map(String::from);
+            let body = build_body(&a, &mut vec![]);
+            let mut headers = vec![("anthropic-beta", OAUTH_BETA.to_string())];
+            add_fast_mode_beta(&mut headers, &body);
+            headers[0].1.clone()
+        };
+        assert_eq!(
+            beta_after("claude-opus-5", Some("fast")),
+            "oauth-2025-04-20,fast-mode-2026-02-01"
+        );
+        assert_eq!(beta_after("claude-opus-5", None), OAUTH_BETA);
+        assert_eq!(beta_after("claude-opus-5-5", Some("fast")), OAUTH_BETA);
+        let both = vec![(
+            "anthropic-beta",
+            format!("{OAUTH_BETA},fast-mode-2026-02-01"),
+        )];
+        assert_eq!(without_fast_mode_beta(&both)[0].1, OAUTH_BETA);
+    }
+
+    #[test]
+    fn speed_is_a_top_level_field_only_when_asked_for() {
+        let mut w = vec![];
+        assert!(build_body(&args(), &mut w).get("speed").is_none());
+        let mut a = args();
+        a.speed = Some("fast".into());
+        assert_eq!(build_body(&a, &mut w)["speed"], "fast");
+    }
+
+    #[test]
     fn adaptive_thinking_and_effort_serialize_into_body() {
         let mut a = args();
         a.thinking = Some(crate::thinking::ADAPTIVE);
@@ -229,6 +314,58 @@ mod tests {
         assert_eq!(body["thinking"]["display"], "summarized");
         assert!(body["thinking"].get("budget_tokens").is_none());
         assert_eq!(body["output_config"]["effort"], "xhigh");
+    }
+
+    #[test]
+    fn the_messages_anchor_ttl_follows_the_prefix() {
+        let mut a = args();
+        a.cache_enabled = true;
+        a.cache_ttl = Some("1h");
+        a.messages_cache_ttl = Some("1h");
+        a.messages.push(assistant_msg(vec![ContentBlock::Text {
+            text: "done".into(),
+        }]));
+        a.messages.push(AgentMessage::User(UserMessage {
+            role: UserRoleTag::User,
+            content: vec![ContentBlock::Text {
+                text: "next".into(),
+            }],
+            timestamp: 3,
+        }));
+        a.system_sections = Some(vec![PromptSection {
+            text: "s".repeat(crate::wire::cache::CACHE_MIN_CHARS),
+            cache_boundary: true,
+        }]);
+        let anchor = |body: &serde_json::Value| {
+            body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
+                .find_map(|b| b.get("cache_control").cloned())
+                .expect("a messages anchor")
+        };
+        // a sectioned 1-hour prefix: the messages anchor takes the 1-hour TTL
+        assert_eq!(anchor(&build_body(&a, &mut Vec::new()))["ttl"], "1h");
+        // a flat prompt's system marker is 5 minutes, so the anchor stays at 5 minutes
+        a.system_sections = None;
+        a.system_prompt = "p".repeat(crate::wire::cache::CACHE_MIN_CHARS);
+        assert!(
+            anchor(&build_body(&a, &mut Vec::new()))
+                .get("ttl")
+                .is_none()
+        );
+        // a 5-minute prefix (PROVIDER_*_CACHE_TTL=5m) keeps it at 5 minutes too
+        a.system_sections = Some(vec![PromptSection {
+            text: "s".repeat(crate::wire::cache::CACHE_MIN_CHARS),
+            cache_boundary: true,
+        }]);
+        a.cache_ttl = None;
+        assert!(
+            anchor(&build_body(&a, &mut Vec::new()))
+                .get("ttl")
+                .is_none()
+        );
     }
 
     fn assistant_msg(content: Vec<ContentBlock>) -> AgentMessage {
@@ -241,6 +378,7 @@ mod tests {
             native_stop_reason: None,
             error_message: None,
             error_kind: None,
+            error_details: None,
             warnings: None,
             usage: None,
             model: "m".into(),

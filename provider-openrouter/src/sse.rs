@@ -12,8 +12,9 @@
 //! provider-supplied value.
 use crate::errors::classify;
 use crate::wire::names::decode_tool_name;
-use crate::{now_ms, PROVIDER_ID};
-use llm_router::provider_scaffold::sse_transport::{arguments_incomplete, StreamEndView};
+use crate::{PROVIDER_ID, now_ms};
+use llm_router::chat::speed::FastRequest;
+use llm_router::provider_scaffold::sse_transport::{StreamEndView, arguments_incomplete};
 use llm_router::types::content::ContentBlock;
 use llm_router::types::events::{AssistantMessageEvent, ErrorKind, StopReason, Usage};
 use llm_router::types::messages::{AssistantMessage, AssistantRoleTag};
@@ -49,9 +50,19 @@ pub struct PartialState {
     error_message: Option<String>,
     warnings: Vec<String>,
     terminated: bool,
+    /// Set when the request asked for a priority endpoint; the chunk's
+    /// `service_tier` says whether one served it (OpenRouter falls back to a
+    /// standard endpoint silently). Cost needs no card: `usage.cost` is the
+    /// bill of the endpoint that actually served.
+    fast: Option<FastRequest>,
 }
 
 impl PartialState {
+    pub fn with_fast(mut self, fast: Option<FastRequest>) -> Self {
+        self.fast = fast;
+        self
+    }
+
     pub fn new(warnings: Vec<String>) -> Self {
         PartialState {
             thinking: String::new(),
@@ -65,6 +76,7 @@ impl PartialState {
             error_message: None,
             warnings,
             terminated: false,
+            fast: None,
         }
     }
 
@@ -99,6 +111,7 @@ pub fn empty_assistant(model: &str) -> AssistantMessage {
         native_stop_reason: None,
         error_message: None,
         error_kind: None,
+        error_details: None,
         warnings: None,
         usage: None,
         model: model.to_string(),
@@ -154,6 +167,7 @@ pub fn build_partial(state: &PartialState, model: &str) -> AssistantMessage {
         native_stop_reason: state.native_stop_reason.clone(),
         error_message: state.error_message.clone(),
         error_kind: None,
+        error_details: None,
         warnings: if state.warnings.is_empty() {
             None
         } else {
@@ -234,14 +248,7 @@ pub fn merge_usage(raw: &Value, into: &mut Usage) {
 
 /// Build a terminal error frame outside the SSE flow (fetch/HTTP failures).
 pub fn synthetic_error_event(message: &str, model: &str, kind: ErrorKind) -> AssistantMessageEvent {
-    let mut error = empty_assistant(model);
-    error.content = vec![ContentBlock::Text {
-        text: message.to_string(),
-    }];
-    error.stop_reason = StopReason::Error;
-    error.error_message = Some(message.to_string());
-    error.error_kind = Some(kind);
-    AssistantMessageEvent::Error { error }
+    AssistantMessageEvent::error(empty_assistant(model), kind, message)
 }
 
 /// Close the currently open block, emitting the matching end event.
@@ -298,6 +305,13 @@ pub fn handle_chunk(
         return events;
     }
 
+    if let (Some(fast), Some(tier)) = (
+        state.fast.as_mut(),
+        chunk.get("service_tier").and_then(Value::as_str),
+    ) && let Some(warning) = fast.note_tier(tier)
+    {
+        state.warnings.push(warning);
+    }
     if let Some(usage) = chunk.get("usage").filter(|u| u.is_object()) {
         merge_usage(usage, &mut state.usage);
         state.usage_seen = true;
@@ -312,37 +326,37 @@ pub fn handle_chunk(
     };
 
     if let Some(delta) = choice.get("delta") {
-        if let Some(reasoning) = delta_reasoning(delta) {
-            if !reasoning.is_empty() {
-                if state.open_block != Some(OpenBlock::Thinking) {
-                    close_open_block(state, model, &mut events);
-                    state.open_block = Some(OpenBlock::Thinking);
-                    events.push(AssistantMessageEvent::ThinkingStart {
-                        partial: build_partial(state, model),
-                    });
-                }
-                state.thinking.push_str(reasoning);
-                events.push(AssistantMessageEvent::ThinkingDelta {
-                    partial: None,
-                    delta: reasoning.to_string(),
+        if let Some(reasoning) = delta_reasoning(delta)
+            && !reasoning.is_empty()
+        {
+            if state.open_block != Some(OpenBlock::Thinking) {
+                close_open_block(state, model, &mut events);
+                state.open_block = Some(OpenBlock::Thinking);
+                events.push(AssistantMessageEvent::ThinkingStart {
+                    partial: build_partial(state, model),
                 });
             }
+            state.thinking.push_str(reasoning);
+            events.push(AssistantMessageEvent::ThinkingDelta {
+                partial: None,
+                delta: reasoning.to_string(),
+            });
         }
-        if let Some(text) = delta.get("content").and_then(Value::as_str) {
-            if !text.is_empty() {
-                if state.open_block != Some(OpenBlock::Text) {
-                    close_open_block(state, model, &mut events);
-                    state.open_block = Some(OpenBlock::Text);
-                    events.push(AssistantMessageEvent::TextStart {
-                        partial: build_partial(state, model),
-                    });
-                }
-                state.text.push_str(text);
-                events.push(AssistantMessageEvent::TextDelta {
-                    partial: None,
-                    delta: text.to_string(),
+        if let Some(text) = delta.get("content").and_then(Value::as_str)
+            && !text.is_empty()
+        {
+            if state.open_block != Some(OpenBlock::Text) {
+                close_open_block(state, model, &mut events);
+                state.open_block = Some(OpenBlock::Text);
+                events.push(AssistantMessageEvent::TextStart {
+                    partial: build_partial(state, model),
                 });
             }
+            state.text.push_str(text);
+            events.push(AssistantMessageEvent::TextDelta {
+                partial: None,
+                delta: text.to_string(),
+            });
         }
         if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
             for tc in tool_calls {
@@ -363,26 +377,26 @@ pub fn handle_chunk(
                     });
                 }
                 let entry = &mut state.function_calls[index];
-                if let Some(id) = tc.get("id").and_then(Value::as_str) {
-                    if !id.is_empty() {
-                        entry.id = id.to_string();
-                    }
+                if let Some(id) = tc.get("id").and_then(Value::as_str)
+                    && !id.is_empty()
+                {
+                    entry.id = id.to_string();
                 }
-                if let Some(name) = tc.pointer("/function/name").and_then(Value::as_str) {
-                    if !name.is_empty() {
-                        entry.function_id = decode_tool_name(name);
-                    }
+                if let Some(name) = tc.pointer("/function/name").and_then(Value::as_str)
+                    && !name.is_empty()
+                {
+                    entry.function_id = decode_tool_name(name);
                 }
-                if let Some(args) = tc.pointer("/function/arguments").and_then(Value::as_str) {
-                    if !args.is_empty() {
-                        state.function_calls[index].args_json.push_str(args);
-                        events.push(AssistantMessageEvent::FunctioncallDelta {
-                            partial: None,
-                            delta: args.to_string(),
-                            id: state.function_calls[index].id.clone(),
-                            arguments_preview: None,
-                        });
-                    }
+                if let Some(args) = tc.pointer("/function/arguments").and_then(Value::as_str)
+                    && !args.is_empty()
+                {
+                    state.function_calls[index].args_json.push_str(args);
+                    events.push(AssistantMessageEvent::FunctioncallDelta {
+                        partial: None,
+                        delta: args.to_string(),
+                        id: state.function_calls[index].id.clone(),
+                        arguments_preview: None,
+                    });
                 }
             }
         }
@@ -405,6 +419,22 @@ pub fn handle_chunk(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_standard_endpoint_serving_a_fast_request_warns_once() {
+        let mut state = PartialState::new(vec![]).with_fast(Some(FastRequest::new(None)));
+        let chunk = serde_json::json!({ "service_tier": "default", "choices": [] });
+        handle_chunk(&chunk, &mut state, "m");
+        handle_chunk(&chunk, &mut state, "m");
+        assert_eq!(state.warnings.len(), 1);
+        let mut served = PartialState::new(vec![]).with_fast(Some(FastRequest::new(None)));
+        handle_chunk(
+            &serde_json::json!({ "service_tier": "priority", "choices": [] }),
+            &mut served,
+            "m",
+        );
+        assert!(served.warnings.is_empty());
+    }
     use serde_json::json;
 
     fn run(chunks: &[Value]) -> (PartialState, Vec<AssistantMessageEvent>) {

@@ -2,7 +2,7 @@
 #[path = "../../judge-typesafe/tests/support/fake_engine.rs"]
 mod fake_engine;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     io::{BufRead, BufReader},
@@ -73,8 +73,11 @@ async fn check_boot(shutdown_signal: Option<&str>) {
         replies
     })
     .await;
+    // The worker writes an `iii ps` marker under $HOME/.iii/run.
+    let home = tempfile::tempdir().unwrap();
     let mut worker = Worker(
         Command::new(env!("CARGO_BIN_EXE_judge"))
+            .env("HOME", home.path())
             .env("III_URL", &engine.url)
             .env("III_CONFIG_NAME", "judge-boot-test")
             .env("JUDGE_PROVIDER", "local-llm")
@@ -193,33 +196,49 @@ async fn check_boot(shutdown_signal: Option<&str>) {
                     }
                     functions.insert(id.to_owned());
                 }
-                "registertrigger" if value["trigger_type"] == "configuration" => {
-                    assert_eq!(value["function_id"], "judge::on-config-change");
+                "observe" if value["source"]["function_id"] == "configuration::on-updated" => {
+                    assert_eq!(value["target"]["function_id"], "judge::on-config-change");
                     assert_eq!(
-                        value["config"],
+                        value["source"]["filters"],
                         json!({
-                            "configuration_id": "judge-boot-test",
-                            "event_types": ["configuration:updated"]
+                            "input.id": { "$eq": "judge-boot-test" },
+                            "input.event_type": { "$eq": "configuration:updated" }
                         })
                     );
+                    assert_eq!(value["source"]["capture"], json!(["output"]));
+                    assert!(value["source"].get("deliver").is_none());
                     reload = true;
                 }
-                "registertrigger" if value["trigger_type"] == "harness::hook::pre-generate" => {
+                "observe" if value["source"]["function_id"] == "harness::hook::on-pre-generate" => {
                     // Mentions must never block a turn: the hook fails open.
-                    assert_eq!(value["function_id"], "judge::mentions::pre-generate");
-                    assert_eq!(value["config"]["on_error"], "fail_open");
+                    assert_eq!(
+                        value["target"]["function_id"],
+                        "judge::mentions::pre-generate"
+                    );
+                    assert_eq!(value["source"]["args"]["on_error"], "fail_open");
+                    // Only what the hook reads, not the whole prompt.
+                    assert_eq!(
+                        value["source"]["args"]["input"],
+                        json!(["generate.messages", "generate.tools[].name"])
+                    );
                     mention_hook = true;
                 }
-                "registertrigger" if value["trigger_type"] == "console:script" => {
+                "observe"
+                    if value["source"]["function_id"] == "ade::ui::asset"
+                        && value["source"]["args"]["kind"] == "script" =>
+                {
                     assert!(console_ui_enabled);
-                    assert_eq!(value["function_id"], "judge::ui-content");
-                    assert_eq!(value["config"]["path"], "judge/page.js");
+                    assert_eq!(value["target"]["function_id"], "judge::ui-content");
+                    assert_eq!(value["source"]["args"]["path"], "judge/page.js");
                     script = true;
                 }
-                "registertrigger" if value["trigger_type"] == "console:style" => {
+                "observe"
+                    if value["source"]["function_id"] == "ade::ui::asset"
+                        && value["source"]["args"]["kind"] == "style" =>
+                {
                     assert!(console_ui_enabled);
-                    assert_eq!(value["function_id"], "judge::ui-content");
-                    assert_eq!(value["config"]["path"], "judge/styles.css");
+                    assert_eq!(value["target"]["function_id"], "judge::ui-content");
+                    assert_eq!(value["source"]["args"]["path"], "judge/styles.css");
                     style = true;
                 }
                 "invocationresult" if value["function_id"] == "judge::evaluate" => {
@@ -251,11 +270,13 @@ async fn check_boot(shutdown_signal: Option<&str>) {
         })
         .await
         .expect("worker reports readiness");
-        assert!(Command::new("kill")
-            .args([signal, &worker.0.id().to_string()])
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            Command::new("kill")
+                .args([signal, &worker.0.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
         // Exit status alone does not prove the SDK's background thread finished.
         // This record comes from its final telemetry shutdown, after flushing.
         let flushed = timeout(Duration::from_secs(20), async {

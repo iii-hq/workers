@@ -1,5 +1,14 @@
 # context-manager
 
+> **Status (2026-10-29):** a design record written for iii 0.25 and earlier,
+> when an event was a trigger type that consumers bound with `registerTrigger`
+> and functions were invoked with `trigger`. iii 0.26 removes triggers: an
+> event is a private function its worker calls when the event happens, a
+> consumer observes it with `iii.observe`, and functions are invoked with
+> `iii.call`. The function each trigger type became is listed in
+> [`2026-10-observe-v2/functions.md`](../2026-10-observe-v2/functions.md).
+> This document is kept as written.
+
 Worker prefix: `context::*`
 
 ## Definition
@@ -83,9 +92,14 @@ Whatever capping, pruning, or compaction does, the returned context must still b
   [README § Messages](README.md#messages-the-many-message-types)).
 - **Image normalization is model-facing only.** Before token accounting,
   `context::assemble` normalizes images in its cloned model-facing view. A known
-  text-only model receives placeholders. For a known vision model, tool images
-  age after the next assistant response and user images age when a later user
-  turn begins after a response. Unknown capability keeps images. Live images
+  text-only model receives placeholders. For a known vision model, seen tool
+  images stay until 16 are live, then the 8 oldest become a marker in one
+  request, and again every 8 (a smaller window below about 262k usable tokens;
+  below about 33k every seen tool image is replaced). User images share that
+  window; one counts once a later user turn has followed a reply to it (window 0
+  still drops it after one turn), and its marker points at the message's
+  `<attachment>` note or asks the user to resend it. Up to 15 live images (about
+  15 x 4,096 heuristic tokens) can stay at the 262k+ tier. Unknown capability keeps images. Live images
   cost a fixed 4,096-token heuristic budget; base64 bytes are never counted as
   text. The caller's transcript is unchanged.
 
@@ -169,7 +183,8 @@ type AssembleRequest = {
     allow_prune?: boolean;         // default true
     max_result_tokens?: number;    // per-call cap override; null = config default (20000), 0 disables the cap pass
     protected_functions?: string[];    // function_ids exempt from the normal prune pass
-    thinking_level?: ThinkingLevel;    // reserve the model's thinking budget for this tier
+    thinking_level?: ThinkingLevel;    // reserve the model's thinking budget for this tier; also sent to the provider count
+    response_format?: unknown;         // the turn's router::chat format, for the provider count
     lease_key?: string;            // compaction mutual-exclusion key (e.g. a session id); default: hash of the message set
     previous_summary?: string;     // persisted summary from a prior compaction (see "The compaction round trip")
   };

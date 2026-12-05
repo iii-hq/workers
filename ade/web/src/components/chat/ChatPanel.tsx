@@ -1,28 +1,59 @@
-import { Download, Plus } from 'lucide-react'
+import { PanelLeft, PanelRight, SquarePen } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  NewChatDialog,
+  type NewChatDraft,
+} from '@/components/chat/NewChatDialog'
+import { OpenFolderPicker } from '@/components/chat/OpenFolderPicker'
+import { ProjectDialogHost } from '@/components/projects/ProjectDialogHost'
+import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import { Button } from '@/components/ui/Button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from '@/components/ui/Dialog'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { PageHeader, PageSidebar } from '@/components/ui/PageChrome'
 import { StatusPanel } from '@/components/ui/StatusPanel'
+import { useChatProjects } from '@/hooks/use-chat-projects'
+import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import { onChatShownRequest } from '@/lib/chat-requests'
+import { closeSideChat } from '@/lib/backend/side-chats'
+import {
+  endSideChat,
+  isSideChat,
+  markDisplayed,
+  SIDE_CHAT_QUESTION_KEY,
+  shownInAnyTab,
+  sideChatOf,
+  sideChatsLeftByClosedTabs,
+  sideChatsMadeHere,
+} from '@/lib/chat-aside'
+import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { useChatDraftSeed } from '@/lib/chat-draft-seeds'
+import {
+  claimChatPaneLead,
+  isChatPaneLead,
+  loadPaneChat,
+  mountChatPane,
+  pendingShownChat,
+  savePaneChat,
+} from '@/lib/chat-pane-selection'
+import { onChatDialogRequest, onChatShownRequest } from '@/lib/chat-requests'
+import { sendDraftWhenReady } from '@/lib/composer-insert'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
+import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { useNewChatMode } from '@/lib/new-chat-mode'
 import {
   getRemovalPreview,
   type RemovalPreview,
 } from '@/lib/sessions/removal-preview'
+import { cn } from '@/lib/utils'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
 import { ChatView } from './ChatView'
+import { ClaudeAccountsDialogHost } from './ClaudeAccountsDialog'
 import { ConversationLoadNotice } from './ConversationLoadNotice'
+import { ConversationSkeleton } from './ConversationSkeleton'
 import { ImportConversationsDialog } from './ImportConversationsDialog'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -35,6 +66,13 @@ interface ChatPanelProps {
   density?: ChatPanelDensity
   /** Session pinned to this workspace pane; leaves the global chat untouched. */
   conversationId?: string
+  /**
+   * The hosting workspace pane (`chatPaneKey(tab, pane)`): an unpinned pane
+   * keeps its own chat under it instead of mirroring the one picked last
+   * anywhere (`lib/chat-pane-selection`). Absent, the panel shows the
+   * active chat.
+   */
+  paneKey?: string
   /** Outer edge occupied by this pane in a split workspace. */
   panelSide?: PanelSide
   /** Close the hosting pane — the header's standard ✕ when present. */
@@ -51,6 +89,14 @@ interface ChatPanelProps {
  * stays aligned with Tailwind's `sm` breakpoint.
  */
 const NARROW_BELOW = 560
+/**
+ * A side chat untouched this long ends (see the effect below)… On an engine
+ * with side chats that only ever ends an empty one: `close` keeps a side
+ * chat with messages (chat-projects §2.4).
+ */
+const SIDE_CHAT_IDLE_MS = 2 * 60 * 60 * 1000
+/** …checked this often while the ADE stays open. */
+const SIDE_CHAT_SWEEP_MS = 5 * 60 * 1000
 const MOBILE_VIEWPORT_QUERY = '(max-width: 639px)'
 
 /**
@@ -65,6 +111,7 @@ const MOBILE_VIEWPORT_QUERY = '(max-width: 639px)'
 export function ChatPanel({
   density = 'route',
   conversationId,
+  paneKey,
   panelSide = 'left',
   onRequestClose,
   commands,
@@ -77,10 +124,16 @@ export function ChatPanel({
     createNew,
     select,
     rename,
+    saveDetails,
+    moveToProject,
     remove,
     setModel,
     setThinkingLevel,
+    setSpeed,
     setWorkingDir,
+    setSystemPrompt,
+    setAgentProfile,
+    setDraftAttachments,
     appendMessage,
     updateMessage,
     compactConversation,
@@ -93,20 +146,214 @@ export function ChatPanel({
     conversationLoadErrors,
     retryConversations,
     missingConversationIds,
+    restoreDraft,
   } = useConversationsCtx()
   const [importOpen, setImportOpen] = useState(false)
   const pinned = conversationId !== undefined
+  // Chat projects (chat-projects §1.3): only on an engine that has them.
+  const realBackend = backend.id === 'real'
+  const chatProjects = useChatProjects(realBackend)
+  const chatCaps = useChatCapabilities(realBackend)
+  const chatSettings = useChatSettings(realBackend)
+  const agentSwitch = chatCaps.setDescription && chatSettings.agentWrites
+  // An unpinned workspace pane keeps its own chat: picking another chat in
+  // another tab or pane leaves this one where it was. Its first chat is one
+  // an outside request opened it for, else the one it showed last, else the
+  // active chat.
+  const ownKey = pinned ? undefined : paneKey
+  const [ownId, setOwnId] = useState<string | null>(() =>
+    ownKey === undefined
+      ? null
+      : (pendingShownChat() ?? loadPaneChat(ownKey) ?? activeId),
+  )
+  const ownConversation =
+    ownKey !== undefined && ownId
+      ? conversations.find((conversation) => conversation.id === ownId)
+      : undefined
   const displayedConversation = pinned
     ? (conversations.find(
         (conversation) => conversation.id === conversationId,
       ) ?? null)
-    : active
-  const displayedId = pinned ? conversationId : activeId
+    : (ownConversation ?? active)
+  const displayedId = pinned
+    ? conversationId
+    : (displayedConversation?.id ?? activeId)
 
   useEffect(() => {
     if (!displayedId) return
     return watchConversation(displayedId)
   }, [displayedId, watchConversation])
+  // A pinned column showing an unsent draft (a worker page's side chat) that this browser doesn't have — it was
+  // opened in another browser, or before a reload — is brought back from the seed the layout keeps for it.
+  const pinnedMissing =
+    pinned &&
+    conversationId !== undefined &&
+    !displayedConversation &&
+    missingConversationIds.has(conversationId)
+  const draftSeed = useChatDraftSeed(pinnedMissing ? conversationId : undefined)
+  useEffect(() => {
+    if (pinnedMissing && conversationId !== undefined && draftSeed)
+      restoreDraft(conversationId, draftSeed)
+  }, [pinnedMissing, conversationId, draftSeed, restoreDraft])
+  // A remembered chat outside the loaded list resolves through a watch, the
+  // way a pinned pane's does.
+  const unresolvedOwnId =
+    ownKey !== undefined && !ownConversation ? ownId : null
+  useEffect(() => {
+    if (!unresolvedOwnId) return
+    return watchConversation(unresolvedOwnId)
+  }, [unresolvedOwnId, watchConversation])
+
+  // A remembered chat that no longer exists (an unsent draft from before a
+  // reload, a deleted chat, another stack's chat) is let go: the pane falls
+  // back to the active chat instead of holding an id nothing will show.
+  const ownGone =
+    ownKey !== undefined &&
+    ownId !== null &&
+    !ownConversation &&
+    missingConversationIds.has(ownId)
+  useEffect(() => {
+    if (ownGone) setOwnId(null)
+  }, [ownGone])
+
+  useEffect(() => {
+    if (ownKey !== undefined && ownId) savePaneChat(ownKey, ownId)
+  }, [ownKey, ownId])
+  // The lead pane (the one used last) follows the active chat; on mount, a
+  // pane that takes the lead (a workspace tab switched to) hands its own
+  // chat back to the store instead, so the active chat is the one in front
+  // of the person.
+  const conversationsRef = useRef(conversations)
+  conversationsRef.current = conversations
+  const ownIdRef = useRef(ownId)
+  ownIdRef.current = ownId
+  const handedBackRef = useRef(false)
+  useEffect(() => (ownKey ? mountChatPane(ownKey) : undefined), [ownKey])
+  useEffect(() => {
+    if (ownKey === undefined || !isChatPaneLead(ownKey)) return
+    const own = ownIdRef.current
+    if (!handedBackRef.current) {
+      // Only a chat the store knows is handed back: `select` holds an
+      // unknown id until it loads, and one that never will (gone since)
+      // would leave the pane on "No chat selected". While the remembered
+      // chat is still resolving the pane waits, showing the active chat.
+      if (own && own !== activeId) {
+        if (conversations.some((c) => c.id === own)) {
+          handedBackRef.current = true
+          select(own)
+          return
+        }
+        if (!missingConversationIds.has(own)) return
+      }
+      handedBackRef.current = true
+    }
+    if (activeId && activeId !== own) setOwnId(activeId)
+  }, [ownKey, activeId, select, conversations, missingConversationIds])
+  // Pressing or focusing the pane makes it the lead and its chat active.
+  const claimLead = useCallback(() => {
+    if (ownKey === undefined || isChatPaneLead(ownKey)) return
+    claimChatPaneLead(ownKey)
+    handedBackRef.current = true
+    const own = ownIdRef.current
+    if (own && conversationsRef.current.some((c) => c.id === own)) select(own)
+  }, [ownKey, select])
+  /** Show `id` in this pane (and make it the active chat). */
+  const showInPane = useCallback(
+    (id: string) => {
+      if (ownKey !== undefined) {
+        claimChatPaneLead(ownKey)
+        handedBackRef.current = true
+        setOwnId(id)
+      }
+    },
+    [ownKey],
+  )
+
+  // With the engine's side chats, every ending below goes through
+  // `harness::side-chat::close`, which deletes a side chat only when nothing
+  // was sent in it; one with messages stays until it is deleted or kept.
+  const engineSideChats = chatCaps.sideChats
+  const endWith = useCallback(
+    (id: string): Promise<void> =>
+      engineSideChats ? closeSideChat(id).then(() => undefined) : remove(id),
+    [engineSideChats, remove],
+  )
+  // Side chats end, besides Discard: two hours untouched, with their main
+  // chat (deleted here, in another tab or elsewhere: the list marks it
+  // missing), and when every ADE tab of this browser is closed. Leaving a
+  // conversation keeps them. One whose conversation a panel of this tab
+  // shows is never idle.
+  useEffect(
+    () => (displayedId ? markDisplayed(displayedId) : undefined),
+    [displayedId],
+  )
+  // The server's list, not the local draft the list boots with — and, on a
+  // real engine, its catalogue: whether an ending deletes or asks `close`.
+  const listed =
+    !conversationsLoading &&
+    !conversationsError &&
+    (!realBackend || chatCaps.loaded)
+  useEffect(() => {
+    if (!listed) return
+    // Never one still working, nor one any tab of the browser shows.
+    const sweep = async () => {
+      const cutoff = Date.now() - SIDE_CHAT_IDLE_MS
+      const idle = conversationsRef.current.filter(
+        (conversation) =>
+          sideChatOf(conversation) !== null &&
+          !(SIDE_CHAT_QUESTION_KEY in (conversation.sessionMetadata ?? {})) &&
+          conversation.updatedAt < cutoff &&
+          conversation.status !== 'working',
+      )
+      if (idle.length === 0) return
+      const shown = await shownInAnyTab()
+      for (const conversation of idle) {
+        const main = sideChatOf(conversation)
+        if (main !== null && !shown.has(main) && !shown.has(conversation.id)) {
+          endSideChat(conversation.id, endWith)
+        }
+      }
+    }
+    // A microtask: a pane mounted in the same commit has marked what it
+    // shows by then.
+    queueMicrotask(() => void sweep())
+    const timer = window.setInterval(() => void sweep(), SIDE_CHAT_SWEEP_MS)
+    return () => window.clearInterval(timer)
+  }, [listed, endWith])
+  const [leftByClosedTabs, setLeftByClosedTabs] = useState<readonly string[]>(
+    [],
+  )
+  useEffect(() => {
+    void sideChatsLeftByClosedTabs().then(setLeftByClosedTabs)
+  }, [])
+  useEffect(() => {
+    if (!listed) return
+    for (const id of leftByClosedTabs) {
+      const conversation = conversations.find((c) => c.id === id)
+      if (!conversation) continue
+      if (
+        isSideChat(conversation) &&
+        !(SIDE_CHAT_QUESTION_KEY in (conversation.sessionMetadata ?? {}))
+      )
+        endSideChat(id, endWith)
+      // Kept in another browser: not a side chat any more.
+      else sideChatsMadeHere.delete(id)
+    }
+  }, [listed, leftByClosedTabs, conversations, endWith])
+  useEffect(() => {
+    // The engine deletes a conversation's side chats with its tree.
+    if (!listed || engineSideChats || !missingConversationIds?.size) return
+    for (const conversation of conversations) {
+      const main = sideChatOf(conversation)
+      if (
+        main !== null &&
+        missingConversationIds.has(main) &&
+        !(SIDE_CHAT_QUESTION_KEY in (conversation.sessionMetadata ?? {}))
+      ) {
+        endSideChat(conversation.id, remove)
+      }
+    }
+  }, [listed, conversations, missingConversationIds, remove, engineSideChats])
 
   const [rootRef, containerNarrow] = useContainerNarrow(NARROW_BELOW)
   const surfaceRef = useRef<HTMLDivElement | null>(null)
@@ -129,7 +376,6 @@ export function ChatPanel({
   const [removalPending, setRemovalPending] = useState(false)
   const [removalError, setRemovalError] = useState<string | null>(null)
   const removalWaitRef = useRef<AbortController | null>(null)
-  const cancelRemovalRef = useRef<HTMLButtonElement | null>(null)
 
   useEffect(
     () => () => {
@@ -159,11 +405,29 @@ export function ChatPanel({
 
   const handleSelect = useCallback(
     (id: string) => {
+      showInPane(id)
       select(id)
       setNarrowView('chat')
     },
-    [select],
+    [select, showInPane],
   )
+
+  // New chat opens what the person chose in Settings: a blank chat (the
+  // welcome screen and its composer) or the quick dialog (project, first
+  // message, model), where the chat is born with its first message on the
+  // way rather than as an empty draft.
+  const newChatMode = useNewChatMode()
+  const [newChatOpen, setNewChatOpen] = useState(false)
+  const openNewChat = useCallback(() => {
+    if (newChatMode === 'dialog') {
+      setNewChatOpen(true)
+      return
+    }
+    showInPane(createNew())
+    setNarrowView('chat')
+  }, [newChatMode, createNew, showInPane])
+  const openNewChatRef = useRef(openNewChat)
+  openNewChatRef.current = openNewChat
 
   // The sidebar's verbs, beside the chat's own: both live in the same pane.
   useEffect(() => {
@@ -172,34 +436,73 @@ export function ChatPanel({
       {
         id: 'new-chat',
         title: 'New chat',
-        detail: 'Start a conversation',
+        detail: 'Start a chat',
         keywords: ['conversation', 'session', 'create'],
-        run: () => {
-          createNew()
-          setNarrowView('chat')
-        },
-      },
-      {
-        id: 'search-chats',
-        title: 'Search conversations',
-        detail: 'Put the caret in the sidebar search',
-        keywords: ['find', 'sessions', 'filter'],
-        run: () => {
-          setNarrowView('list')
-          window.requestAnimationFrame(() => {
-            surfaceRef.current
-              ?.querySelector<HTMLElement>('[data-conversation-search]')
-              ?.focus()
-          })
-        },
+        run: () => openNewChatRef.current(),
       },
     ])
-  }, [commands, createNew, pinned])
+  }, [commands, pinned])
 
-  const handleCreate = useCallback(() => {
-    createNew()
-    setNarrowView('chat')
-  }, [createNew])
+  // `send: false` is the dialog's "open as a full chat": the same choices,
+  // left in a blank chat's composer for the person to finish.
+  const handleNewChat = useCallback(
+    (draft: NewChatDraft, { send = true }: { send?: boolean } = {}) => {
+      const id = createNew({ text: draft.text })
+      showInPane(id)
+      setSystemPrompt(id, draft.systemPrompt)
+      // The profile first: it sets its own model and effort, and the
+      // dialog's pickers (which may have overridden them) apply after.
+      if (draft.agentProfile) setAgentProfile(id, draft.agentProfile)
+      if (draft.model) setModel(id, draft.model)
+      setThinkingLevel(id, draft.thinkingLevel)
+      if (draft.workingDir) setWorkingDir(id, draft.workingDir)
+      // The chips ride in the chat's draft, so the composer opens holding
+      // them and a decided send carries them with the text.
+      if (draft.attachments.length > 0) {
+        setDraftAttachments(id, draft.attachments)
+      }
+      if (send) sendDraftWhenReady(id, draft.text)
+      setNarrowView('chat')
+    },
+    [
+      createNew,
+      showInPane,
+      setSystemPrompt,
+      setAgentProfile,
+      setModel,
+      setThinkingLevel,
+      setWorkingDir,
+      setDraftAttachments,
+    ],
+  )
+
+  // Add folder: a new chat scoped to the folder just added, so the first
+  // message lands where the user pointed.
+  const [addProjectOpen, setAddProjectOpen] = useState(false)
+  const handleProjectAdded = useCallback(
+    (path: string) => {
+      const id = createNew()
+      showInPane(id)
+      setWorkingDir(id, path)
+      setNarrowView('chat')
+    },
+    [createNew, setWorkingDir, showInPane],
+  )
+
+  // The shortcuts reach the pane through the request bus (App dispatches
+  // them); a pinned pane leaves the global chat's dialogs alone, and of two
+  // unpinned ones only the lead (the one used last) answers.
+  useEffect(
+    () =>
+      pinned
+        ? undefined
+        : onChatDialogRequest((dialog) => {
+            if (ownKey !== undefined && !isChatPaneLead(ownKey)) return
+            if (dialog === 'new-chat') openNewChatRef.current()
+            else setAddProjectOpen(true)
+          }),
+    [pinned, ownKey],
+  )
 
   const handleBack = useCallback(() => {
     setNarrowView('list')
@@ -236,7 +539,7 @@ export function ChatPanel({
       if (removalWaitRef.current || previewWaitRef.current) return
       const conversation = conversations.find((item) => item.id === id)
       if (!conversation) {
-        // Already gone (e.g. session::deleted): drop only this id's stale
+        // Already gone (e.g. session::on-deleted): drop only this id's stale
         // preview error so its alert and Try again cannot stick around.
         setPreviewError((current) => (current?.id === id ? null : current))
         return
@@ -272,9 +575,28 @@ export function ChatPanel({
     setRemovalError(null)
   }, [])
 
+  // The dialog stays open (busy) until the deletion is confirmed, and says
+  // why when it isn't; its confirm control then tries again.
   const confirmRemoval = useCallback(async () => {
-    if (pendingRemoval) await performRemoval(pendingRemoval)
-  }, [pendingRemoval, performRemoval])
+    const target = pendingRemoval
+    if (!target || removalWaitRef.current) return
+    const wait = new AbortController()
+    removalWaitRef.current = wait
+    setRemovalPending(true)
+    setRemovalError(null)
+    try {
+      await remove(target.id, { signal: wait.signal })
+    } catch (error) {
+      if (!wait.signal.aborted) {
+        throw new Error(`The deletion wasn't confirmed: ${errText(error)}`)
+      }
+    } finally {
+      if (removalWaitRef.current === wait) {
+        removalWaitRef.current = null
+        setRemovalPending(false)
+      }
+    }
+  }, [pendingRemoval, remove])
 
   const removalAction = pendingRemoval?.hasRunningWork
     ? 'Stop and delete'
@@ -298,12 +620,39 @@ export function ChatPanel({
         surfaceRef.current = node
         rootRef(node)
       }}
-      className="chat-surface flex-1 flex flex-col min-h-0 min-w-0"
+      className={cn(
+        'chat-surface flex min-h-0 min-w-0 flex-1 flex-col font-inter',
+        NEUTRAL_SURFACE,
+      )}
+      onPointerDownCapture={claimLead}
+      onFocusCapture={claimLead}
     >
       <ImportConversationsDialog
         open={importOpen}
         onOpenChange={setImportOpen}
         onImported={handleSelect}
+      />
+      <OpenFolderPicker
+        open={addProjectOpen}
+        onOpenChange={setAddProjectOpen}
+        onAdded={handleProjectAdded}
+      />
+      {chatProjects.available ? (
+        <ProjectDialogHost
+          projects={chatProjects.projects}
+          conversations={conversations}
+        />
+      ) : null}
+      {/* Claude Code accounts (chat-projects §4.3.1): the picker's "Open in
+          Settings", the account chip and the limit card's Other…. */}
+      <ClaudeAccountsDialogHost />
+      <NewChatDialog
+        open={newChatOpen}
+        onOpenChange={setNewChatOpen}
+        modelOptions={modelOptions}
+        catalogLoading={catalogLoading}
+        onCreate={handleNewChat}
+        onOpenFull={(draft) => handleNewChat(draft, { send: false })}
       />
       <ConversationLoadNotice
         loading={conversationsLoading && connectionState === 'connected'}
@@ -318,9 +667,15 @@ export function ChatPanel({
       >
         {showList ? (
           <PageSidebar
-            // onboarding-conversations: tour anchor (workers/onboarding). Do not remove.
-            className="onboarding-conversations"
-            label="Conversations"
+            // learn-iii-conversations: tour anchor (workers/learn-iii). Do not remove.
+            className={cn(
+              'learn-iii-conversations bg-card',
+              /* An edge where the list meets the chat: neutral-200 in
+ light, neutral-900 in dark. */
+              'border-border',
+              panelSide === 'right' ? 'border-l' : 'border-r',
+            )}
+            label="Chats"
             side={panelSide}
             storageKey="console:chat:conversations"
             defaultWidth={220}
@@ -329,45 +684,51 @@ export function ChatPanel({
             collapsible
             resizable
             narrow={narrow}
-            header={
-              <>
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="md"
-                  className="h-12 flex-1 justify-center px-3 font-sans text-base normal-case sm:h-9 sm:justify-start sm:text-sm"
-                  onClick={handleCreate}
-                >
-                  <Plus className="size-4 shrink-0" aria-hidden />
-                  New chat
-                </Button>
-                <IconButton
-                  label="Import conversations"
-                  className="max-sm:size-12"
-                  onClick={() => setImportOpen(true)}
-                >
-                  <Download aria-hidden />
-                </IconButton>
-              </>
+            /* The toggle leads the top row from the outer edge; New chat,
+ search and import are navigation rows inside the sidebar. */
+            togglePlacement="outer"
+            /* The shadcn sidebar trigger: one panel glyph for both states,
+ on the edge the pane hugs, at the nav rows' 16px stroke. */
+            toggleIcons={
+              panelSide === 'right'
+                ? { expanded: PanelRight, collapsed: PanelRight }
+                : { expanded: PanelLeft, collapsed: PanelLeft }
             }
+            header={<span className="sr-only">Chats</span>}
             collapsedActions={
               <IconButton
                 label="New chat"
                 tooltipSide={panelSide === 'left' ? 'right' : 'left'}
-                onClick={handleCreate}
+                onClick={openNewChat}
                 className="size-7"
               >
-                <Plus aria-hidden />
+                <SquarePen aria-hidden />
               </IconButton>
             }
           >
             <ConversationSidebar
               conversations={conversations}
-              activeId={activeId}
+              activeId={displayedId ?? null}
               narrow={narrow}
+              onCreate={openNewChat}
+              onAddProject={() => setAddProjectOpen(true)}
+              onCreateInProject={handleProjectAdded}
+              onImport={() => setImportOpen(true)}
               onSelect={handleSelect}
               onRename={rename}
               onRemove={requestRemoval}
+              chatProjects={
+                chatProjects.available && chatProjects.loaded
+                  ? chatProjects.projects
+                  : undefined
+              }
+              onSaveDetails={saveDetails}
+              onMoveToProject={moveToProject}
+              agentSwitch={agentSwitch}
+              onNewProject={() => requestProjectDialog({ mode: 'new' })}
+              onEditProject={(projectId) =>
+                requestProjectDialog({ mode: 'edit', projectId })
+              }
             />
           </PageSidebar>
         ) : null}
@@ -380,50 +741,68 @@ export function ChatPanel({
             modelOptions={modelOptions}
             catalogLoading={catalogLoading}
             density={density}
-            panelTitle={pinned ? displayedConversation.title : undefined}
+            // The header is the chat's title: no tab row. Chats switch from
+            // the sidebar or the palette (⌘K), so the title gets the room.
+            panelTitle={displayedConversation.title || 'New chat'}
             onRequestClose={onRequestClose}
             commands={commands}
             onBack={narrow && !pinned ? handleBack : undefined}
             onUpdateModel={setModel}
             onUpdateThinkingLevel={setThinkingLevel}
+            onUpdateSpeed={setSpeed}
             onUpdateWorkingDir={setWorkingDir}
             onAppendMessage={appendMessage}
             onPatchMessage={updateMessage}
             onCompactConversation={compactConversation}
+            asideSide={panelSide === 'right' ? 'left' : 'right'}
           />
         ) : !narrow || pinned ? (
           <section className="flex-1 flex flex-col min-w-0 min-h-0">
             <PageHeader title="Chat" onClose={onRequestClose} />
-            <div className="flex-1 flex items-center justify-center">
-              <div className="font-sans text-base text-ink-faint">
-                {pinned
-                  ? connectionState === 'connected'
-                    ? conversationId &&
-                      missingConversationIds.has(conversationId)
-                      ? 'Conversation not found.'
-                      : 'Loading conversation…'
-                    : 'Waiting for the session connection…'
-                  : 'No conversation selected.'}
+            {pinned &&
+            connectionState === 'connected' &&
+            !(conversationId && missingConversationIds.has(conversationId)) ? (
+              <div
+                aria-live="polite"
+                className="min-h-0 flex-1 overflow-hidden"
+              >
+                <ConversationSkeleton />
               </div>
-            </div>
+            ) : (
+              <div className="flex-1 flex flex-col items-center justify-center gap-4">
+                <div className="font-sans text-base text-ink-faint">
+                  {pinned
+                    ? connectionState === 'connected'
+                      ? 'Chat not found.'
+                      : 'Waiting for the session connection…'
+                    : 'No chat selected.'}
+                </div>
+                {pinned ? null : (
+                  <Button variant="primary" onClick={openNewChat}>
+                    New chat
+                  </Button>
+                )}
+              </div>
+            )}
           </section>
         ) : null}
       </div>
       {checkingRemoval || (removalPending && !pendingRemoval) ? (
         <StatusPanel
           role="status"
-          headline={checkingRemoval ? 'Checking conversation…' : 'Deleting…'}
+          headline={checkingRemoval ? 'Checking chat…' : 'Deleting…'}
         />
       ) : null}
       {previewError ? (
         <StatusPanel
           variant="alert"
           role="alert"
-          headline="Could not check this conversation."
+          headline="Could not check this chat."
           detail={previewError.message}
           action={
             <Button
-              variant="ghost"
+              variant="secondary"
+              size="sm"
               onClick={() => void requestRemoval(previewError.id)}
             >
               Try again
@@ -431,89 +810,34 @@ export function ChatPanel({
           }
         />
       ) : null}
-      <Dialog
+      <ConfirmDialog
         open={pendingRemoval !== null}
-        onOpenChange={(open) => !open && cancelRemoval()}
-      >
-        <DialogContent
-          data-chat-delete-dialog=""
-          aria-busy={removalPending}
-          onOpenAutoFocus={(event) => {
-            event.preventDefault()
-            cancelRemovalRef.current?.focus()
-          }}
-          onEscapeKeyDown={(event) => {
-            if (removalPending) event.preventDefault()
-          }}
-          onInteractOutside={(event) => {
-            if (removalPending) event.preventDefault()
-          }}
-        >
-          <DialogTitle className="pr-8">
-            {removalAction} conversation?
-          </DialogTitle>
-          <DialogDescription className="mt-2 break-words leading-relaxed">
-            <span className="font-medium text-ink">
-              “{pendingRemoval?.title}”
-            </span>
-            {pendingRemoval?.hasChildren
-              ? ' and its subagent conversations will be permanently deleted.'
-              : ' will be permanently deleted.'}{' '}
-            This cannot be undone.
-            {pendingRemoval?.hasRunningWork || pendingRemoval?.parentId ? (
-              <span className="mt-2 block">
-                {pendingRemoval.hasRunningWork
-                  ? 'Running work will be stopped first. '
-                  : null}
-                {pendingRemoval.parentId
-                  ? 'The parent will be notified, not stopped or deleted.'
-                  : null}
-              </span>
-            ) : null}
-          </DialogDescription>
-          {removalPending ? (
-            <StatusPanel
-              className="mt-3"
-              role="status"
-              headline={removalProgress}
-              detail="Waiting for confirmation. Closing the panel won't cancel deletion."
-            />
-          ) : null}
-          {removalError ? (
-            <StatusPanel
-              className="mt-3"
-              variant="alert"
-              role="alert"
-              headline="Deletion could not be confirmed."
-              data-chat-delete-error=""
-              detail={removalError}
-            />
-          ) : null}
-          <div data-chat-delete-actions="">
-            <Button
-              ref={cancelRemovalRef}
-              type="button"
-              variant="ghost"
-              disabled={removalPending}
-              onClick={cancelRemoval}
-            >
-              {removalError ? 'Close' : 'Cancel'}
-            </Button>
-            <Button
-              type="button"
-              variant="primary"
-              disabled={removalPending}
-              onClick={() => void confirmRemoval()}
-            >
-              {removalPending
-                ? removalProgress
-                : removalError
-                  ? `Retry ${removalAction.toLowerCase()}`
-                  : removalAction}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+        onOpenChange={(open) => {
+          if (!open) cancelRemoval()
+        }}
+        title={`${removalAction} chat?`}
+        description={
+          pendingRemoval ? (
+            <>
+              {pendingRemoval.hasChildren
+                ? 'This chat and its subagent chats will be permanently deleted.'
+                : 'This chat will be permanently deleted.'}{' '}
+              {pendingRemoval.hasRunningWork
+                ? 'Running work will be stopped first. '
+                : null}
+              {pendingRemoval.parentId
+                ? 'The parent will be notified, not stopped or deleted. '
+                : null}
+              This cannot be undone.
+            </>
+          ) : null
+        }
+        confirmLabel={removalAction}
+        busyLabel={removalProgress}
+        error={removalError}
+        tone="danger"
+        onConfirm={confirmRemoval}
+      />
     </div>
   )
 }

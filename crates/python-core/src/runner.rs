@@ -20,7 +20,7 @@ use wasmtime::{Engine, InstancePre, Linker, ResourceLimiter, Store, Trap};
 use wasmtime_wasi::cli::{IsTerminal, StdinStream, StdoutStream};
 use wasmtime_wasi::p1::{self, WasiP1Ctx};
 use wasmtime_wasi::p2::{InputStream, OutputStream, Pollable, StreamResult};
-use wasmtime_wasi::{DirPerms, FilePerms, I32Exit, WasiCtxBuilder};
+use wasmtime_wasi::{FsPerms, I32Exit, WasiCtxBuilder};
 
 use crate::artifact::{self, EPOCH_TICK_MS};
 use crate::config::{MAX_LOG_BYTES, MAX_PAYLOAD_BYTES, MAX_RESULT_BYTES};
@@ -293,7 +293,7 @@ impl AsyncWrite for CappedPipe {
 /// as *absent* rather than truncated: a truncated prefix could still parse
 /// into a plausible-looking envelope.
 ///
-/// `/out` has `DirPerms::MUTATE`, which is all `path_symlink` is gated on
+/// `/out` has `FsPerms::ReadWrite`, which is all `path_symlink` is gated on
 /// (`wasmtime-wasi/src/filesystem.rs`), and cap-primitives rejects only
 /// *rooted* symlink targets — so `os.symlink("../../../../etc/passwd",
 /// "/out/result.json")` is a link the guest can create. `File::open` is the
@@ -378,10 +378,10 @@ async fn disk_watchdog(out_dir: PathBuf, work_dir: Option<PathBuf>) -> &'static 
         if dir_over_budget(&out_dir, MAX_OUT_DIR_BYTES, MAX_OUT_DIR_ENTRIES) {
             return "/out";
         }
-        if let Some(w) = &work_dir {
-            if dir_over_budget(w, MAX_WORK_DIR_BYTES, MAX_WORK_DIR_ENTRIES) {
-                return "/work";
-            }
+        if let Some(w) = &work_dir
+            && dir_over_budget(w, MAX_WORK_DIR_BYTES, MAX_WORK_DIR_ENTRIES)
+        {
+            return "/work";
         }
     }
 }
@@ -408,7 +408,7 @@ pub const MAX_FUNCTION_ID_BYTES: usize = 512;
 ///
 /// One method, deliberately. This crate is bus-free and must stay so; the
 /// hosting worker implements this against its own connection, exactly as
-/// node-core's `Engine` trait works. Registration, triggers and shutdown are
+/// node-core's `Engine` trait works. Registration, observers and shutdown are
 /// NOT here — see the README for why.
 pub trait GuestBridge: Send + Sync + 'static {
     fn call(
@@ -552,7 +552,7 @@ impl FramingSink {
     /// The tail exists so a marker split across two writes is still found, but
     /// it also means the LAST bytes a guest writes are held back waiting for a
     /// write that never comes. Without this, a `print` after the guest's final
-    /// `iii.trigger` vanishes — which is exactly what
+    /// `iii.call` vanishes — which is exactly what
     /// `tenant_output_and_request_frames_do_not_contaminate_each_other`
     /// caught.
     ///
@@ -713,7 +713,7 @@ async fn answer_guest_call(
             return reply(
                 false,
                 serde_json::json!(format!("malformed iii request: {e}")),
-            )
+            );
         }
     };
     if call.function_id.len() > MAX_FUNCTION_ID_BYTES {
@@ -726,7 +726,7 @@ async fn answer_guest_call(
         );
     }
     // Clamped to what is LEFT of this run's budget, not just to a ceiling.
-    // Unclamped, an `iii.trigger(timeout=30000)` inside a 5s run would blow
+    // Unclamped, an `iii.call(timeout_ms=30000)` inside a 5s run would blow
     // the run's own deadline every time and the tenant would never see the
     // bus error it could have handled. The margin is what leaves room for
     // that error to surface as a Python exception.
@@ -789,9 +789,9 @@ impl Runner {
         let mut builder = WasiCtxBuilder::new();
         builder
             .args(&["python", "-I", "-B", "/run/main.py", "/run", "/out"])
-            .preopened_dir(&self.stdlib_root, "/", DirPerms::READ, FilePerms::READ)?
-            .preopened_dir(&p.run_dir, "/run", DirPerms::READ, FilePerms::READ)?
-            .preopened_dir(&p.out_dir, "/out", DirPerms::all(), FilePerms::all())?
+            .preopened_dir(&self.stdlib_root, "/", FsPerms::ReadOnly)?
+            .preopened_dir(&p.run_dir, "/run", FsPerms::ReadOnly)?
+            .preopened_dir(&p.out_dir, "/out", FsPerms::ReadWrite)?
             .stderr(p.stderr.clone());
         match &p.framing {
             // With a bridge, stdout is scanned for request frames and the
@@ -808,7 +808,7 @@ impl Runner {
         // it is the guest's own directory, addressed by absolute path, and the
         // wrapper has no business in it. That keeps `wrapper.py` unchanged.
         if let Some(w) = &p.work_dir {
-            builder.preopened_dir(w, "/work", DirPerms::all(), FilePerms::all())?;
+            builder.preopened_dir(w, "/work", FsPerms::ReadWrite)?;
         }
         let wasi = builder.build_p1();
 
@@ -893,9 +893,11 @@ impl Runner {
         let ticker_engine = engine.clone();
         std::thread::Builder::new()
             .name("python-engine-epoch".into())
-            .spawn(move || loop {
-                std::thread::sleep(Duration::from_millis(EPOCH_TICK_MS));
-                ticker_engine.increment_epoch();
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_millis(EPOCH_TICK_MS));
+                    ticker_engine.increment_epoch();
+                }
             })
             .context("spawning epoch ticker")?;
 
@@ -1411,7 +1413,7 @@ impl Runner {
                                 });
                             }
                         } else {
-                            // An `iii.trigger`. Awaiting it inline stops
+                            // An `iii.call`. Awaiting it inline stops
                             // polling `call`, which is exactly right: the
                             // guest is blocked on `fd_read` for this answer
                             // and has nothing to make progress on.

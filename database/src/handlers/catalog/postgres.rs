@@ -12,8 +12,8 @@
 //! Arrays are unnested into scalar rows and regrouped in Rust.
 
 use super::{
-    bool_at, fold_index_rows, i64_at, run, str_at, ColumnDesc, ForeignKeyRef, IndexDesc,
-    TableFilter, TableKey, TableKind, TableRef,
+    ColumnDesc, ForeignKeyRef, IndexDesc, TableFilter, TableKey, TableKind, TableRef, bool_at,
+    fold_index_rows, i64_at, run, str_at,
 };
 use crate::handlers::AppState;
 use serde_json::Value;
@@ -50,7 +50,9 @@ pub async fn list_tables(
     timeout_ms: u64,
 ) -> Result<Vec<TableRef>, String> {
     let sql = format!(
-        "SELECT n.nspname AS table_schema, c.relname AS table_name, c.relkind AS kind \
+        "SELECT n.nspname AS table_schema, c.relname AS table_name, c.relkind AS kind, \
+                CASE WHEN c.relkind IN ('r', 'p', 'm') AND c.reltuples >= 0 \
+                     THEN c.reltuples::bigint END AS row_count_estimate \
          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
          WHERE c.relkind IN ('r', 'p', 'v', 'm') AND {SKIP_SCHEMAS} \
          ORDER BY n.nspname, c.relname"
@@ -67,6 +69,7 @@ pub async fn list_tables(
                     Some("v") | Some("m") => TableKind::View,
                     _ => TableKind::Table,
                 },
+                row_count_estimate: i64_at(r, "row_count_estimate"),
             })
         })
         .collect())
@@ -85,7 +88,10 @@ pub async fn columns(
                 format_type(a.atttypid, a.atttypmod) AS column_type, \
                 NOT a.attnotnull AS is_nullable, \
                 pg_get_expr(d.adbin, d.adrelid) AS default_value, \
-                a.attnum AS position \
+                a.attnum AS position, \
+                (a.attidentity IN ('a', 'd') \
+                 OR COALESCE(pg_get_expr(d.adbin, d.adrelid), '') LIKE 'nextval(%') AS auto_increment, \
+                (a.attgenerated = 's') AS is_generated \
          FROM pg_attribute a \
          JOIN pg_class c ON c.oid = a.attrelid \
          JOIN pg_namespace n ON n.oid = c.relnamespace \
@@ -109,6 +115,8 @@ pub async fn columns(
             primary_key: false,
             position: i64_at(r, "position").unwrap_or(0) as i32,
             foreign_key: None,
+            auto_increment: bool_at(r, "auto_increment"),
+            generated: bool_at(r, "is_generated"),
         });
     }
 
@@ -138,10 +146,10 @@ async fn mark_primary_keys(
         let (Some(key), Some(col)) = (key_of(&r), str_at(&r, "column_name")) else {
             continue;
         };
-        if let Some(cols) = columns.get_mut(&key) {
-            if let Some(c) = cols.iter_mut().find(|c| c.name == col) {
-                c.primary_key = true;
-            }
+        if let Some(cols) = columns.get_mut(&key)
+            && let Some(c) = cols.iter_mut().find(|c| c.name == col)
+        {
+            c.primary_key = true;
         }
     }
     Ok(())
@@ -182,14 +190,14 @@ async fn merge_foreign_keys(
         ) else {
             continue;
         };
-        if let Some(cols) = columns.get_mut(&key) {
-            if let Some(c) = cols.iter_mut().find(|c| c.name == src) {
-                c.foreign_key = Some(ForeignKeyRef {
-                    schema: str_at(&r, "ref_schema"),
-                    table: ref_table,
-                    column: ref_column,
-                });
-            }
+        if let Some(cols) = columns.get_mut(&key)
+            && let Some(c) = cols.iter_mut().find(|c| c.name == src)
+        {
+            c.foreign_key = Some(ForeignKeyRef {
+                schema: str_at(&r, "ref_schema"),
+                table: ref_table,
+                column: ref_column,
+            });
         }
     }
     Ok(())
@@ -240,10 +248,10 @@ pub async fn row_estimates(
     );
     let mut out = HashMap::new();
     for r in run(state, db, sql, params, timeout_ms).await? {
-        if let (Some(key), Some(est)) = (key_of(&r), i64_at(&r, "estimate")) {
-            if est >= 0 {
-                out.insert(key, est);
-            }
+        if let (Some(key), Some(est)) = (key_of(&r), i64_at(&r, "estimate"))
+            && est >= 0
+        {
+            out.insert(key, est);
         }
     }
     Ok(out)

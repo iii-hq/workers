@@ -1,11 +1,12 @@
 {
-  "description": "Revise a memory's text, entities, or pin flag in place (same id, bumped revision; the prior revision stays in the on-disk log).",
+  "description": "Revise a memory's text, entities, or pin flag in place (same id, bumped revision; the prior revision stays in the on-disk log). A retired memory is refused with `memory_retired`, naming the memory that replaced it. From a turn: only a note saved from a turn, in the turn's own bank, never a pinned one, never the pin flag.",
   "function_id": "memory::update",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "bank": {
         "default": null,
+        "description": "Bank; omitted: the calling session's bank, else the configured default.",
         "type": [
           "string",
           "null"
@@ -21,6 +22,10 @@
           "null"
         ]
       },
+      "expected_memory": {
+        "default": null,
+        "description": "Optional snapshot of the memory as the caller read it (a full record or a revision-bound projection): the write is refused when the memory changed since."
+      },
       "id": {
         "type": "string"
       },
@@ -28,6 +33,14 @@
         "default": null,
         "type": [
           "boolean",
+          "null"
+        ]
+      },
+      "reason": {
+        "default": null,
+        "description": "Why, carried on the `memory::on-item-changed` event this call emits (not persisted on the record). Secrets redacted, trimmed, capped at 500 chars.",
+        "type": [
+          "string",
           "null"
         ]
       },
@@ -77,7 +90,7 @@
             "type": "string"
           },
           {
-            "description": "Saved explicitly by an agent or a human (highest trust).",
+            "description": "Saved explicitly through `memory::save`: by a human (console, REST, CLI), or by an agent from a turn: then `source.turn_id` is set and it is that agent's note, not a fact the user stated.",
             "enum": [
               "stated"
             ],
@@ -147,6 +160,15 @@
               }
             ]
           },
+          "stated_at": {
+            "description": "When the fact was last STATED (said, re-observed, text edited): an extracted memory takes its message's time, not the pass's. Unlike `updated_at`, pin/tag/entity edits never bump it, so recency, the shown date and \"which statement is current\" go by it. Legacy records load as None.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "superseded_by": {
             "description": "Memory id that replaced this one, when superseded by content.",
             "type": [
@@ -189,13 +211,35 @@
               "null"
             ]
           },
+          "correction_reason": {
+            "description": "Set on a record written by `memory::correct`: why the old text was replaced, quoting the source conversation.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "entry_id": {
+            "description": "The last entry of the run the memory was extracted from.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "first_entry_id": {
+            "description": "The first entry of that run: with `entry_id` it bounds the span of transcript the memory came from. Absent on records written before spans were kept.",
             "type": [
               "string",
               "null"
             ]
           },
           "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "turn_id": {
+            "description": "The turn an explicit save was called from (`memory::save` inside a turn).",
             "type": [
               "string",
               "null"

@@ -2,9 +2,9 @@
 
 [package]
 name = "iii-kanban"
-version = "0.1.19"
+version = "0.2.9"
 edition = "2024"
-description = "Kanban worker for iii — file-backed tickets, comments and agent assignment, the kanban:change / kanban:comment trigger types, and an injectable console board"
+description = "Kanban worker for iii — file-backed tickets, comments and agent assignment, the kanban::on-change / kanban::on-comment event functions, and an injectable console board"
 license = "Apache-2.0"
 repository = "https://github.com/iii-hq/workers"
 publish = false
@@ -18,20 +18,21 @@ name = "kanban"
 path = "src/main.rs"
 
 [dependencies]
-iii-sdk = "=0.23.0"
+iii-sdk = "=0.27.0"
 # Configuration-worker client (seeding, NOT_FOUND-aware reads, serialized
 # reload) and the injectable console UI helper — both path-linked, never
 # published.
 iii-config-client = { path = "../crates/config-client" }
 iii-console-ui = { path = "../crates/console-ui" }
 iii-worker-paths = { path = "../crates/worker-paths" }
+# The native app for the iii app (src/native_ui.rs): descriptor, bundle, hot reload.
+iii-native-ui = { path = "../crates/native-ui" }
 # Chat mention provider descriptor + search/get wire types (`@kanban(id=…)`).
 mention-contract = { path = "../crates/mention-contract" }
-async-trait = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yaml = "0.9"
+serde_yaml_ng = "0.10"
 schemars = "0.8"
 anyhow = "1"
 tracing = "0.1"
@@ -44,3 +45,11 @@ indexmap = { version = "2", features = ["serde"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+# Release profile for published binaries: thin LTO with one codegen unit runs
+# faster than Cargo's default, and strip drops the symbol table for a smaller
+# download at no runtime cost.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

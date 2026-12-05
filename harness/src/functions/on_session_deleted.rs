@@ -1,13 +1,14 @@
 //! `harness::on-session-deleted` — drop a deleted session's ephemeral
-//! subscriptions. Bound to session-manager's `session::deleted` trigger.
+//! subscriptions. An observer of session-manager's `session::on-deleted`.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::observed::{Delivered, delivered_event};
 
-/// `session::deleted` payload (only the field we read).
+/// `session::on-deleted` event (only the field we read).
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct SessionDeletedEvent {
     pub session_id: String,
@@ -17,6 +18,21 @@ pub struct SessionDeletedEvent {
 pub struct SessionDeletedAck {
     pub ok: bool,
     pub removed: u64,
+}
+
+/// The observer target: the deletion event the observer delivered. A
+/// delivery without one is acknowledged with nothing removed.
+pub async fn handle_delivered(
+    deps: &Deps,
+    delivered: Delivered<SessionDeletedEvent>,
+) -> Result<SessionDeletedAck, HarnessError> {
+    match delivered_event(delivered) {
+        Some(event) => handle(deps, event).await,
+        None => Ok(SessionDeletedAck {
+            ok: true,
+            removed: 0,
+        }),
+    }
 }
 
 pub async fn handle(
@@ -33,24 +49,71 @@ pub async fn handle(
         tracing::info!(
             session_id = %event.session_id,
             removed = swept,
-            "session deleted: trigger bindings dropped"
+            "session deleted: observer bindings dropped"
         );
     }
+    let (d, id) = (deps.clone(), event.session_id.clone());
+    tokio::spawn(async move { crate::child_report::child_gone(&d, &id).await });
 
     let cfg = deps.cfg().await;
     crate::filesystem_grants::purge(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
     crate::budget::purge(deps, &event.session_id, cfg.session_timeout_ms).await?;
     crate::context_snapshot::delete(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
+    // Best-effort: a back-off or a log line left behind is harmless (nothing
+    // reads a deleted conversation's back-off, and the log ring rotates the
+    // line out), so a state error here must not skip the purges after it.
+    if let Err(error) = crate::autocompact::forget_session(deps, &event.session_id).await {
+        tracing::warn!(
+            session_id = %event.session_id,
+            %error,
+            "session deleted: autocompact back-off and log not cleared"
+        );
+    }
+    crate::ask_settlement::purge(deps, &event.session_id, cfg.session_timeout_ms).await?;
+    crate::side_chat::delete_lock(deps, &event.session_id).await?;
     crate::usage_report::delete(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
+    crate::hooks::recall::purge(deps, &event.session_id).await;
     // Last, so a failed purge above keeps the record for the handler's retry.
     // Under the step guards, as delete-session-tree's erase: a running step
     // writes back the record it holds when it ends, so delete after that write
     // rather than have it re-create the record.
     let _activity = deps.turn_activity.guard(&event.session_id).await;
     let _lock = deps.locks.guard(&event.session_id).await;
+    let _topology = deps.topology.lock().await;
+    for row in
+        crate::state::list_queued(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?
+    {
+        crate::state::delete_queued(
+            &deps.iii,
+            &event.session_id,
+            &row.id,
+            cfg.session_timeout_ms,
+        )
+        .await?;
+    }
+    crate::ask_store::purge(deps, &event.session_id).await?;
     crate::state::delete_turn(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
     Ok(SessionDeletedAck {
         ok: true,
         removed: swept,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The target is called with the `Observed` envelope: the deleted
+    /// session is its `output`.
+    #[test]
+    fn the_deleted_session_is_read_from_the_envelope() {
+        let envelope = crate::observed::envelope(
+            "session::on-deleted",
+            serde_json::json!({ "session_id": "s-1", "deleted_at": 5 }),
+        );
+        let delivered: Delivered<SessionDeletedEvent> =
+            serde_json::from_value(envelope).expect("the envelope parses");
+        let event = delivered_event(delivered).expect("the envelope carries the event");
+        assert_eq!(event.session_id, "s-1");
+    }
 }

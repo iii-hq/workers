@@ -1,6 +1,7 @@
+import type { SnapshotAutocompact } from '@/lib/autocompact'
 import type { ModelId } from '@/types/chat'
 import type { HarnessFileBlock, HarnessImageBlock } from './harness-send'
-import type { SessionTriggerInfo } from './triggers'
+import type { SessionObserverInfo } from './observers'
 
 /**
  * The streaming contract every ChatBackend honors. The order is:
@@ -22,22 +23,25 @@ export type StreamEvent =
   | {
       kind: 'fcall-start'
       functionId: string
+      /** Engine namespace of a held call; echoed back when resolving it. */
+      namespace?: string
       input: unknown
       pendingApproval?: boolean
       /** iii function_call_id — needed to resolve approval. */
-      functionTriggerId?: string
+      functionCallId?: string
       /** iii session_id owning this call — needed to resolve approval. */
       sessionId?: string
       /**
        * Present when the pending approval is a filesystem-access request
        * (`PendingApprovalRecord.kind === 'filesystem_access'`) rather than a
-       * plain function-trigger approval. Drives `FilesystemAccessPrompt` instead of
+       * plain function-call approval. Drives `FilesystemAccessPrompt` instead of
        * the standard approve/deny/always row.
        */
       filesystemAccess?: {
         requestedRoot: string
         attemptedPath?: string
         errorCode?: string
+        onceOnly?: boolean
       }
     }
   | {
@@ -50,7 +54,7 @@ export type StreamEvent =
        * order, so the consumer MUST match the end to its card by this id, not
        * by "the most recently started call".
        */
-      functionTriggerId?: string
+      functionCallId?: string
     }
   | {
       /**
@@ -60,7 +64,7 @@ export type StreamEvent =
        * `fcall-end`; both patching to non-pending is idempotent.
        */
       kind: 'fcall-approval-cleared'
-      functionTriggerId: string
+      functionCallId: string
       /**
        * True when the approval was allowed: the released call is now
        * executing, so the card flips to the running state until its result
@@ -110,7 +114,7 @@ export type StreamEvent =
        * `accepted` = harness::send seeded a turn (step-0 sits on the durable
        * queue); `merged` = folded into an in-flight turn; `queued` = parked
        * in the server-side queue (the queued strip owns that surface);
-       * `started` = harness::turn-started fired, the loop is running.
+       * `started` = harness::on-turn-started was called, the loop is running.
        */
       kind: 'turn-status'
       phase: 'accepted' | 'merged' | 'queued' | 'started'
@@ -125,6 +129,13 @@ export interface ChatStreamOptions {
    * values also travel through namespaced provider options.
    */
   thinkingLevel?: import('@/types/chat').ThinkingLevel
+  /**
+   * Inference speed for the turn (`standard` | `fast`). Set only for a model
+   * that advertises speed tiers — then always, so Standard resets a prior
+   * Fast — and sent as `provider_options.<provider>.speed`; the provider maps
+   * it onto its own priority route. Absent keeps the request unchanged.
+   */
+  speed?: import('@/types/chat').SpeedLevel
   /**
    * Per-session filesystem scope root. The real backend forwards it as
    * `harness::send` `options.metadata.fs_scope.root`.
@@ -144,6 +155,11 @@ export interface ChatStreamOptions {
    * `systemPrompt`/`skills`: the profile supplies both.
    */
   agent?: string
+  /**
+   * The conversation's harness, forwarded as `harness::send`'s `harness`
+   * (chat harnesses M2). Absent on an engine without the catalogue.
+   */
+  harness?: string
   /** First-send skill curation. Undefined/empty means all skills. */
   skills?: string[]
   /**
@@ -176,7 +192,7 @@ export interface ChatStreamOptions {
    * Per-send message id (`msg-<uuid>`). The harness derives the user
    * message's session-manager entry id from it (`<message_id>-user-0`), so
    * the console's optimistic user message reconciles in place when the
-   * `session::message-added` snapshot arrives. The real backend mints one
+   * `session::on-message-added` snapshot arrives. The real backend mints one
    * when omitted.
    */
   messageId?: string
@@ -186,16 +202,17 @@ export interface ChatStreamOptions {
    * groups every turn under one session in the traces UI.
    *
    * The real backend uses it as the `session_id` in `harness::send` and as
-   * the config filter on its scoped `harness::turn-completed` / `approval::*`
-   * trigger subscriptions; the mock backend ignores it. When omitted, the
+   * the `input.session_id` filter on its scoped
+   * `harness::on-turn-completed` / `approval::on-*` observers; the mock
+   * backend ignores it. When omitted, the
    * real backend falls back to a fresh `console-<uuid>` (one session per
    * send) so callers that haven't been updated yet still work.
    */
   sessionId?: string
   /**
    * Whether the optional standalone `approval-gate` worker is connected. When
-   * `false`, the real backend skips the `approval::pending-*` trigger
-   * subscriptions and the `approval::list-pending` catch-up read — those
+   * `false`, the real backend skips the `approval::on-pending-*` observers
+   * and the `approval::list-pending` catch-up read — those
    * functions don't exist without the gate. Defaults to `true` so callers that
    * haven't been updated keep the approval surface.
    */
@@ -217,6 +234,13 @@ export interface ChatStreamOptions {
    * delivering the same pending card while that watcher is active.
    */
   approvalEventsExternallyManaged?: boolean
+  /**
+   * A side chat on an engine with side chats (chat-projects §2.2): the send
+   * names no model, provider, effort, functions, skills, prompt, agent or
+   * folder. The harness runs it on the side chat's lock, and refuses a
+   * different value with `side_chat_locked`.
+   */
+  sideChatLocked?: boolean
 }
 
 /** Events that an approval watcher can deliver outside a running turn. */
@@ -244,6 +268,11 @@ export type CompactResult =
       summaryText: string
       /** Exact session-manager entry id of the persisted compaction marker. */
       compactionEntryId: string
+      /**
+       * Every transcript row this compaction wrote (the start notice and the
+       * marker); defaults to the marker alone.
+       */
+      ownEntryIds?: string[]
     }
   | { status: 'busy' }
   | { status: 'overflow'; message: string }
@@ -260,7 +289,18 @@ export interface QueuedMessagePreview {
   id: string
   text: string
   queuedAt: number
+  /**
+   * Who parked the row: `direct` is a person's message (this tab or another);
+   * anything else is the harness talking to the agent (an observer or system
+   * `notification`, a sub-agent's `invoked-agent` task). Absent when the
+   * harness predates the field, which the strip treats as a person's message.
+   */
+  channel?: QueuedMessageChannel
+  /** The row's origin as queued; `{notification: true}` marks a notification. */
+  origin?: unknown
 }
+
+export type QueuedMessageChannel = 'direct' | 'invoked-agent' | 'notification'
 
 /**
  * The harness's own context accounting for a session's last generate step
@@ -272,6 +312,12 @@ export interface ContextUsageReport {
   total: number
   usable: number
   free: number
+  /**
+   * The snapshot's auto-compact (chat-projects phase 3, contract C): the
+   * size, the effective threshold and the rule as the last turn resolved
+   * them. Absent from an older harness.
+   */
+  autocompact?: SnapshotAutocompact | null
 }
 
 export interface ChatBackend {
@@ -297,12 +343,17 @@ export interface ChatBackend {
    */
   resolveApproval?(
     sessionId: string,
-    functionTriggerId: string,
+    functionCallId: string,
     decision: 'allow' | 'deny',
     /**
-     * Filesystem access duration. Sent only for filesystem_access resolutions.
+     * Filesystem access duration: sent only for filesystem_access
+     * resolutions. Namespace: the held call's, which the gate requires to
+     * allow a call held in another namespace.
      */
-    opts?: { accessDuration?: 'once' | 'session' | 'always' },
+    opts?: {
+      accessDuration?: 'once' | 'session' | 'always'
+      namespace?: string
+    },
   ): Promise<void>
   /**
    * Send a message into a session whose turn is already streaming, WITHOUT
@@ -319,7 +370,7 @@ export interface ChatBackend {
   /**
    * The session's server-side message queue (`harness::status` → `queued`):
    * everything parked while the current step streams — including messages
-   * from other tabs and subagent/subscription notifications, not just this
+   * from other tabs and subagent/observer notifications, not just this
    * tab's sends. Empty when idle.
    */
   listQueued?(sessionId: string): Promise<QueuedMessagePreview[]>
@@ -334,9 +385,10 @@ export interface ChatBackend {
    * Remove a still-parked message from the server-side queue by its entry id
    * (`harness::unqueue`). Lets the composer pull a queued message back for
    * editing without the old version also draining into the transcript. A row
-   * that already drained is a harmless no-op.
+   * that already drained is a harmless no-op, and resolves `false` (the
+   * message went to the agent).
    */
-  removeQueued?(sessionId: string, entryId: string): Promise<void>
+  removeQueued?(sessionId: string, entryId: string): Promise<boolean>
   /**
    * Edit a still-parked queued message in place (`harness::edit_queued`),
    * preserving its delivery position — unlike remove + re-queue, which moves
@@ -354,42 +406,57 @@ export interface ChatBackend {
     },
   ): Promise<void>
   /**
-   * Subscribe to `harness::message-queued` for a session: fires when any
+   * Observe `harness::on-message-queued` for a session: called when any
    * client's message parks in the server-side queue mid-stream — the signal
    * to refetch `listQueued`. Returns an unsubscribe.
    */
   onQueuedMessage?(sessionId: string, onEvent: () => void): () => void
   /**
-   * The session's registered trigger subscriptions — the harness's durable
-   * binding rows (`harness::triggers::list`), source-generic: raw trigger
-   * type + config, delivery = notify-this-chat or call-a-function.
-   * Rejects when the snapshot is unavailable; `[]` is a successful empty
-   * snapshot.
-   */
-  listTriggers?(sessionId: string): Promise<SessionTriggerInfo[]>
-  /**
-   * Subscribe to `harness::triggers-changed` for a session: fires when the
-   * binding set or a fire count changes (registration, unregistration from
-   * any tab, a fire, expiry, GC) — the signal to refetch `listTriggers`.
+   * Observe a session's context snapshot while a turn runs: each step's
+   * `autocompact`, the value the turn froze (chat-projects §3.2.3). The
+   * meter, its label and the header chip read it until the turn ends.
    * Returns an unsubscribe.
    */
-  onTriggersChanged?(sessionId: string, onEvent: () => void): () => void
+  onTurnAutocompact?(
+    sessionId: string,
+    onValue: (value: SnapshotAutocompact) => void,
+  ): () => void
   /**
-   * Tear one subscription down via `harness::triggers::unregister` (engine
-   * trigger AND durable record; a raw engine unregister would orphan the
-   * record and strand the owner's armed wake).
+   * What the harness knows about the session's question cards
+   * (`harness::ask`), by question id: `true` while one still waits on the
+   * person, `false` once settled. Read from `harness::ask::list` (open or
+   * expired entries wait) and `harness::ask::settlements` (a card answered
+   * or dismissed through the chat). A card in neither is not in the map.
+   * Rejects when neither can be read.
    */
-  unregisterTrigger?(subscriptionId: string, sessionId: string): Promise<void>
+  askStates?(sessionId: string): Promise<ReadonlyMap<string, boolean>>
   /**
-   * Whether a state key currently exists (`state::get` non-null). Lets the
-   * triggers strip mark a `state` binding whose watched key was never
-   * written — the "armed on something nothing produces" stall. `null` =
-   * unknown (call failed).
+   * Observe `harness::on-ask` / `harness::on-ask-settled` and
+   * `harness::ask::settle` for a session: the signal to refetch `askStates`. Also fires on every reconnect, since
+   * events rung during an outage are gone. Returns an unsubscribe.
    */
-  stateKeyExists?(
-    scope: string | undefined,
-    key: string,
-  ): Promise<boolean | null>
+  onAskChanged?(sessionId: string, onEvent: () => void): () => void
+  /**
+   * The observers the session created — the harness's durable rows
+   * (`harness::observers::list`), source-generic: the observed function
+   * with its raw args and filters, delivery = notify-this-chat or
+   * call-a-function. Rejects when the snapshot is unavailable; `[]` is a
+   * successful empty snapshot.
+   */
+  listObservers?(sessionId: string): Promise<SessionObserverInfo[]>
+  /**
+   * Observe `harness::on-observers-changed` for a session: called when the
+   * observer set or a fire count changes (an observe, a dispose from any
+   * tab, a fire, expiry, GC) — the signal to refetch `listObservers`.
+   * Returns an unsubscribe.
+   */
+  onObserversChanged?(sessionId: string, onEvent: () => void): () => void
+  /**
+   * Remove one observer via `harness::observers::dispose` (the engine
+   * observer AND the durable record; an engine-only dispose would orphan
+   * the record and strand the owner's armed wake).
+   */
+  disposeObserver?(observerId: string, sessionId: string): Promise<void>
   /**
    * Server-side cancel of the session's in-flight turn (`harness::stop`).
    * The client-side AbortSignal only stops rendering; without this the
@@ -403,11 +470,11 @@ export interface ChatBackend {
     thinkingLevel?: string,
   ): Promise<{ needsCompaction: boolean; tokens: number; usable: number }>
   /**
-   * Powers `/compact`. Compacts the session-manager transcript (the single
-   * source of truth) directly. `contextWindow` skips the server's
-   * `models::get` lookup when known. `instructions` is the free text typed
-   * after the command: one-shot guidance for the summariser on what to keep,
-   * drop, or emphasise — it steers this compaction only.
+   * Compacts the conversation and resolves with the outcome (the model switch
+   * waits on it). Server-backed sessions compact on the harness; a local
+   * backend compacts its own transcript and uses `contextWindow` as the
+   * budget. `instructions` is one-shot guidance for the summariser on what to
+   * keep, drop, or emphasise.
    */
   compactSession?(
     sessionId: string,
@@ -415,4 +482,16 @@ export interface ChatBackend {
     contextWindow?: number,
     instructions?: string,
   ): Promise<CompactResult>
+  /**
+   * `/compact` typed in the chat, for a server-backed session: the text goes
+   * through `harness::send`, which runs it as a compaction instead of a turn
+   * and reports start and outcome to every client watching the session.
+   * Resolves once accepted; `messageId` is the send's idempotency key.
+   */
+  sendCompactCommand?(
+    sessionId: string,
+    model: ModelId,
+    text: string,
+    messageId: string,
+  ): Promise<void>
 }

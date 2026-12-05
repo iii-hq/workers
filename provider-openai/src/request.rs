@@ -6,7 +6,7 @@ use crate::wire::tools::{functions_to_responses_wire, functions_to_wire};
 use llm_router::types::messages::AgentMessage;
 use llm_router::types::model::AgentFunction;
 use llm_router::types::router::{PromptSection, ResponseFormat};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub struct BodyArgs {
     pub model: String,
@@ -29,7 +29,14 @@ pub struct BodyArgs {
     /// instead of 5-10 minutes; no extra write charge on these models). `None`
     /// omits the field. See [`supports_extended_cache_retention`].
     pub cache_retention: Option<&'static str>,
+    /// `service_tier` to send (`"priority"` for fast mode); `None` omits it
+    /// and the project's default tier applies, as before.
+    pub service_tier: Option<&'static str>,
 }
+
+/// The wire tier for fast mode. `"fast"` is the newer alias, but only GPT-6
+/// echoes it; `"priority"` is accepted by every model that prices fast mode.
+pub const PRIORITY_TIER: &str = "priority";
 
 const CACHE_RETENTION_ENV: &str = "PROVIDER_OPENAI_CACHE_RETENTION";
 
@@ -47,6 +54,14 @@ pub fn cache_retention() -> Option<&'static str> {
 /// their dated snapshots), official endpoint only. GPT-5.6 and later replace it
 /// with `prompt_cache_options.ttl`, whose single value (30m) is already the
 /// default, so nothing is sent there.
+/// The endpoint is OpenAI's own API (not a compatible gateway).
+pub fn is_official_endpoint(api_url: &str) -> bool {
+    reqwest::Url::parse(api_url)
+        .ok()
+        .and_then(|url| url.host_str().map(|h| h == "api.openai.com"))
+        .unwrap_or(false)
+}
+
 pub fn supports_extended_cache_retention(model: &str, api_url: &str) -> bool {
     const EXTENDED: &[&str] = &[
         "gpt-5.5",
@@ -62,10 +77,7 @@ pub fn supports_extended_cache_retention(model: &str, api_url: &str) -> bool {
         "gpt-5-codex",
         "gpt-4.1",
     ];
-    let official = reqwest::Url::parse(api_url)
-        .ok()
-        .and_then(|url| url.host_str().map(|h| h == "api.openai.com"))
-        .unwrap_or(false);
+    let official = is_official_endpoint(api_url);
     // strip a dated snapshot suffix like `-2026-03-05`
     let base = match model.len().checked_sub(11) {
         Some(cut)
@@ -158,6 +170,9 @@ fn build_chat_body(args: &BodyArgs) -> Value {
     if let Some(retention) = args.cache_retention {
         body["prompt_cache_retention"] = json!(retention);
     }
+    if let Some(tier) = args.service_tier {
+        body["service_tier"] = json!(tier);
+    }
     body
 }
 
@@ -206,6 +221,9 @@ fn build_responses_body(args: &BodyArgs) -> Value {
     if let Some(retention) = args.cache_retention {
         body["prompt_cache_retention"] = json!(retention);
     }
+    if let Some(tier) = args.service_tier {
+        body["service_tier"] = json!(tier);
+    }
     body
 }
 
@@ -244,6 +262,7 @@ mod tests {
             reasoning_effort: None,
             response_format: None,
             prompt_cache_key: None,
+            service_tier: None,
             system_sections: None,
             explicit_cache_breakpoints: false,
             cache_retention: None,
@@ -277,9 +296,11 @@ mod tests {
             "explicit"
         );
         assert_eq!(input[1]["role"], "developer");
-        assert!(input[1]["content"][0]
-            .get("prompt_cache_breakpoint")
-            .is_none());
+        assert!(
+            input[1]["content"][0]
+                .get("prompt_cache_breakpoint")
+                .is_none()
+        );
         assert_eq!(input[2]["role"], "user");
         // implicit caching stays on: no mode override on the request
         assert!(body.get("prompt_cache_options").is_none());
@@ -292,9 +313,11 @@ mod tests {
         let flat = build_body(&a, ApiMode::Responses);
         assert_eq!(flat["input"][0]["role"], "system");
         assert_eq!(flat["input"][0]["content"][0]["text"], "be brief");
-        assert!(flat["input"][0]["content"][0]
-            .get("prompt_cache_breakpoint")
-            .is_none());
+        assert!(
+            flat["input"][0]["content"][0]
+                .get("prompt_cache_breakpoint")
+                .is_none()
+        );
     }
 
     #[test]
@@ -348,7 +371,7 @@ mod tests {
         let mut a = args();
         a.reasoning_effort = Some("high");
         a.tools = vec![AgentFunction {
-            name: "agent::trigger".into(),
+            name: "agent::call".into(),
             description: "d".into(),
             parameters: serde_json::json!({ "type": "object" }),
             label: None,
@@ -356,7 +379,7 @@ mod tests {
         }];
         let body = build_body(&a, ApiMode::ChatCompletions);
         assert_eq!(body["reasoning_effort"], "high");
-        assert_eq!(body["tools"][0]["function"]["name"], "agent__trigger");
+        assert_eq!(body["tools"][0]["function"]["name"], "agent__call");
     }
 
     #[test]
@@ -392,7 +415,7 @@ mod tests {
         let mut a = args();
         a.reasoning_effort = Some("high");
         a.tools = vec![AgentFunction {
-            name: "agent::trigger".into(),
+            name: "agent::call".into(),
             description: "d".into(),
             parameters: json!({ "type": "object" }),
             label: None,
@@ -407,7 +430,7 @@ mod tests {
         assert_eq!(body["max_output_tokens"], 4096);
         assert_eq!(body["store"], false);
         assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
-        assert_eq!(body["tools"][0]["name"], "agent__trigger");
+        assert_eq!(body["tools"][0]["name"], "agent__call");
         assert!(body["tools"][0].get("function").is_none());
         assert_eq!(body["reasoning"]["effort"], "high");
         assert_eq!(body["text"]["format"]["type"], "json_schema");
@@ -469,9 +492,33 @@ mod tests {
             "24h"
         );
         a.cache_retention = None;
-        assert!(build_body(&a, ApiMode::Responses)
-            .get("prompt_cache_retention")
-            .is_none());
+        assert!(
+            build_body(&a, ApiMode::Responses)
+                .get("prompt_cache_retention")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn both_api_modes_send_service_tier_only_for_fast() {
+        let a = args();
+        for mode in [ApiMode::Responses, ApiMode::ChatCompletions] {
+            assert!(build_body(&a, mode).get("service_tier").is_none());
+        }
+        let mut a = args();
+        a.service_tier = Some(PRIORITY_TIER);
+        for mode in [ApiMode::Responses, ApiMode::ChatCompletions] {
+            assert_eq!(build_body(&a, mode)["service_tier"], "priority");
+        }
+    }
+
+    #[test]
+    fn only_api_openai_com_is_official() {
+        assert!(is_official_endpoint("https://api.openai.com/v1/responses"));
+        assert!(!is_official_endpoint(
+            "https://my-gateway.example.com/v1/responses"
+        ));
+        assert!(!is_official_endpoint("not a url"));
     }
 
     #[test]

@@ -1,13 +1,14 @@
 use std::time::Duration;
 
-use iii_sdk::protocol::TriggerRequest;
-use iii_sdk::{IIIClient, TriggerAction};
-use serde_json::{json, Value};
+use iii_sdk::{CallAction, CallRequest, IIIClient};
+use serde_json::{Value, json};
 
 use crate::contract::StepRequestV1;
 use crate::error::EvalError;
 
 pub const RUN_QUEUE: &str = "eval-run";
+/// Steps processed at once; waiting for a model holds no slot.
+pub const RUN_CONCURRENCY: u32 = 8;
 const DEFINE_TIMEOUT_MS: u64 = 5_000;
 const DEFINE_ATTEMPTS: u32 = 20;
 const DEFINE_RETRY_BACKOFF_MS: u64 = 250;
@@ -17,7 +18,7 @@ pub async fn ensure_run_queue(iii: &IIIClient) -> Result<(), EvalError> {
     let mut last_error = String::new();
     for attempt in 1..=DEFINE_ATTEMPTS {
         match iii
-            .trigger(TriggerRequest {
+            .call(CallRequest {
                 function_id: "queue::define".into(),
                 payload: payload.clone(),
                 action: None,
@@ -48,10 +49,10 @@ pub async fn enqueue_step(
         evaluation_id: evaluation_id.into(),
         step,
     })?;
-    iii.trigger(TriggerRequest {
+    iii.call(CallRequest {
         function_id: "eval::step".into(),
         payload,
-        action: Some(TriggerAction::Enqueue {
+        action: Some(CallAction::Enqueue {
             queue: RUN_QUEUE.into(),
         }),
         timeout_ms: None,
@@ -67,7 +68,7 @@ fn run_queue_definition() -> Value {
         "config": {
             "type": "fifo",
             "message_group_field": "evaluation_id",
-            "concurrency": 4,
+            "concurrency": RUN_CONCURRENCY,
             "max_retries": 3,
             "backoff_ms": 1_000
         }

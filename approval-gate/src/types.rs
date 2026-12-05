@@ -14,14 +14,13 @@ pub type JsonMap = serde_json::Map<String, Value>;
 pub const DENIAL_SCHEMA_VERSION: u32 = 1;
 
 /// Subset-equality metadata match: every key in `want` must equal the
-/// stored value (the tenancy filter convention shared with
-/// session-manager's trigger configs).
+/// stored value (the tenancy filter `approval::list-pending` applies).
 pub fn metadata_matches(want: &JsonMap, have: Option<&JsonMap>) -> bool {
     want.iter()
         .all(|(key, value)| have.and_then(|m| m.get(key)) == Some(value))
 }
 
-/// Acknowledgement returned by the internal trigger-bound handlers
+/// Acknowledgement returned by the internal observer targets
 /// (`on-config-change`, `on-session-deleted`, `on-turn-completed`) whose result
 /// is not consumed by callers — kept typed so the response schema is concrete
 /// rather than the permissive `AnyValue` ("unknown") schema a `Value` return
@@ -70,6 +69,10 @@ pub enum GrantedBy {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AlwaysAllowEntry {
+    /// Engine namespace the grant covers. Absent on grants stored before
+    /// namespaces: those cover only the call's implicit namespace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
     pub function_id: String,
     /// ms epoch
     pub granted_at: i64,
@@ -165,7 +168,7 @@ pub struct AccessRequest {
 // Pending inbox
 // ---------------------------------------------------------------------------
 
-/// The inbox payload — shared by both triggers, `list_pending`, and
+/// The inbox payload — shared by both event functions, `list_pending`, and
 /// `get_pending`. Self-describing (all ids inside the value) and
 /// notification-safe (arguments pass through redaction).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -174,6 +177,12 @@ pub struct PendingApprovalRecord {
     pub turn_id: String,
     pub function_call_id: String,
     pub function_id: String,
+    /// Engine namespace the held call targets. Absent from an older harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    /// Where a call to `function_id` without `namespace` runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub implicit_namespace: Option<String>,
     /// Redacted — safe to forward to notification channels.
     #[serde(default)]
     pub arguments_excerpt: Value,
@@ -186,7 +195,8 @@ pub struct PendingApprovalRecord {
     pub session_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_description: Option<String>,
-    /// Tenancy + routing (trigger config filter target).
+    /// Tenancy + routing (what observers filter on as
+    /// `input.session_metadata.<key>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_metadata: Option<JsonMap>,
 
@@ -195,7 +205,7 @@ pub struct PendingApprovalRecord {
     pub depth: i64,
 
     /// First text block of the assistant message that contained this
-    /// function_call. Best-effort; not derivable from `pre_trigger`
+    /// function_call. Best-effort; not derivable from the `pre_call`
     /// `HookInput` in v1, so always omitted today.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_excerpt: Option<String>,
@@ -207,6 +217,31 @@ pub struct PendingApprovalRecord {
     pub access_request: Option<AccessRequest>,
 }
 
+/// Event of `approval::on-pending-created` — the inbox record just written,
+/// with `status: "pending"`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PendingCreatedEvent {
+    #[serde(flatten)]
+    pub record: PendingApprovalRecord,
+    pub status: PendingStatus,
+}
+
+impl PendingCreatedEvent {
+    pub fn pending(record: PendingApprovalRecord) -> Self {
+        Self {
+            record,
+            status: PendingStatus::Pending,
+        }
+    }
+}
+
+/// A record in the inbox is pending until it is resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PendingStatus {
+    Pending,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ResolvedOutcome {
@@ -215,8 +250,8 @@ pub enum ResolvedOutcome {
     Aborted,
 }
 
-/// Payload of `approval::pending-resolved` — a pending call left the
-/// inbox. Emitted exactly once per record (gated on the record delete).
+/// Event of `approval::on-pending-resolved` — a pending call left the
+/// inbox. Called exactly once per record (gated on the record delete).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PendingResolvedEvent {
     pub session_id: String,
@@ -244,14 +279,20 @@ pub struct PendingResolvedEvent {
 pub struct HookCall {
     pub id: String,
     pub function_id: String,
+    /// Resolved target namespace. Absent from an older harness.
+    #[serde(default)]
+    pub namespace: Option<String>,
+    /// Where a call to `function_id` without `namespace` runs.
+    #[serde(default)]
+    pub implicit_namespace: Option<String>,
     #[serde(default)]
     pub arguments: Value,
 }
 
 /// `result.details.error` on a dispatch failure. New harness versions fill
 /// `code`; older/plain remote errors can arrive without one, so consumers may
-/// recover it from the `filesystem_access_request` tail (contracts.md § post_trigger hook can
-/// now HOLD).
+/// recover it from the `filesystem_access_request` tail (contracts.md, the
+/// post-call hook's HOLD).
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct HookResultError {
     #[serde(default)]
@@ -265,7 +306,7 @@ pub struct HookResultDetails {
     pub error: Option<HookResultError>,
 }
 
-/// `post_trigger` payload: the function_result the harness is about to
+/// `post_call` payload: the function_result the harness is about to
 /// deliver to the model.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct HookResult {
@@ -296,10 +337,10 @@ pub struct HookInput {
     /// user-picked session workspace, absolute + canonical).
     #[serde(default)]
     pub metadata: Option<JsonMap>,
-    /// pre_trigger payload.
+    /// pre_call payload.
     #[serde(default)]
     pub call: Option<HookCall>,
-    /// post_trigger payload: the function_result about to be delivered.
+    /// post_call payload: the function_result about to be delivered.
     #[serde(default)]
     pub result: Option<HookResult>,
 }
@@ -345,6 +386,7 @@ pub enum ResolveDecision {
 /// How far an `allow` on a `filesystem_access` pending record should apply.
 /// Ignored (logged) when the target record's `kind` is not
 /// `"filesystem_access"`. Defaults to `once` when omitted.
+/// For a call held in another namespace, `session` and `always` act as `once`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AccessDuration {
@@ -369,6 +411,10 @@ pub struct ResolveRequest {
     /// and `decision: "allow"`. Defaults to `once`.
     #[serde(default)]
     pub access_duration: Option<AccessDuration>,
+    /// The namespace the surface showed for this call. Required to allow a
+    /// call held in another namespace.
+    #[serde(default)]
+    pub namespace: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -427,12 +473,18 @@ pub struct SetModeRequest {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct AlwaysAllowMutationRequest {
     pub session_id: String,
+    /// Namespace the entry covers; absent = the implicit namespace.
+    #[serde(default)]
+    pub namespace: Option<String>,
     pub function_id: String,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ApproveAlwaysRequest {
     pub session_id: String,
+    /// Namespace the grant covers; absent = the implicit namespace.
+    #[serde(default)]
+    pub namespace: Option<String>,
     pub function_id: String,
 }
 
@@ -453,6 +505,13 @@ pub struct EvaluateRequest {
     pub session_id: String,
     /// The function id to evaluate.
     pub function_id: String,
+    /// Resolved target namespace of the call. Absent from an older harness: a
+    /// namespaced grant or allow rule then does not match.
+    #[serde(default)]
+    pub namespace: Option<String>,
+    /// Where a call to `function_id` without `namespace` runs.
+    #[serde(default)]
+    pub implicit_namespace: Option<String>,
     /// Call arguments, for deployments whose rules carry argument
     /// constraints. Defaults to `{}`.
     #[serde(default)]
@@ -467,7 +526,7 @@ pub enum EvaluateVerdict {
     Allow,
     /// Refused outright.
     Deny,
-    /// Would hold for human approval — which a trigger-fired call, running
+    /// Would hold for human approval — which an observer's target, running
     /// outside any turn, has no way to obtain.
     NeedsApproval,
 }
@@ -539,15 +598,24 @@ mod tests {
     #[test]
     fn hook_input_tolerates_unknown_and_missing_optional_fields() {
         let input: HookInput = serde_json::from_value(json!({
-            "point": "pre_trigger",
+            "point": "pre_call",
             "session_id": "s_1",
             "turn_id": "t_1",
             "step": 3,
             "depth": 1,
             "unknown_future_field": { "x": 1 },
-            "call": { "id": "c_1", "function_id": "shell::run", "arguments": { "cmd": "ls" } }
+            "call": {
+                "id": "c_1",
+                "function_id": "shell::run",
+                "namespace": "laptop",
+                "implicit_namespace": "default",
+                "arguments": { "cmd": "ls" }
+            }
         }))
         .unwrap();
+        let call = input.call.as_ref().unwrap();
+        assert_eq!(call.namespace.as_deref(), Some("laptop"));
+        assert_eq!(call.implicit_namespace.as_deref(), Some("default"));
         assert_eq!(input.call.unwrap().function_id, "shell::run");
 
         let bare: HookInput = serde_json::from_value(json!({
@@ -603,6 +671,8 @@ mod tests {
             turn_id: "t_1".into(),
             function_call_id: "c_1".into(),
             function_id: "shell::run".into(),
+            namespace: None,
+            implicit_namespace: None,
             arguments_excerpt: json!({ "cmd": "ls" }),
             pending_at: 100,
             session_title: None,
@@ -639,6 +709,8 @@ mod tests {
             turn_id: "t_1".into(),
             function_call_id: "c_1".into(),
             function_id: "shell::fs::read".into(),
+            namespace: None,
+            implicit_namespace: None,
             arguments_excerpt: json!({ "path": "/a/b/x" }),
             pending_at: 100,
             session_title: None,

@@ -1,5 +1,5 @@
 import { formatRelative } from '@iii-dev/console-ui/format'
-import { CircleAlert, KeyRound, LoaderCircle } from 'lucide-react'
+import { CircleAlert, ExternalLink, KeyRound, LoaderCircle } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Chip } from '@/components/ui/Chip'
@@ -19,8 +19,10 @@ import {
   keyInputReady,
   keyReference,
   keyStore,
+  preferredSource,
   SECRETS_WORKER,
   type SecretMeta,
+  secretRef,
   secretRefName,
   storeKey,
 } from '@/lib/secrets'
@@ -216,6 +218,8 @@ export function SecretKeyField({
     }
   }
 
+  // With no key yet there is nothing to report on: the empty field says it.
+  const hasKey = Boolean(value?.trim()) || Boolean(referenced)
   const tone = status?.checking
     ? 'neutral'
     : status?.error
@@ -232,15 +236,16 @@ export function SecretKeyField({
         : status
           ? 'Not connected'
           : null
+  const shownChip = hasKey || status?.checking ? chip : null
   const locked = disabled || busy !== null
 
   const actions = (
-    <span className="flex shrink-0 items-center gap-1">
-      <Button variant="ghost" size="sm" onClick={choose} disabled={locked}>
+    <span className="flex shrink-0 items-center gap-2">
+      <Button variant="secondary" size="sm" onClick={choose} disabled={locked}>
         Replace
       </Button>
       <Button
-        variant="ghost"
+        variant="destructive"
         size="sm"
         onClick={() => void remove()}
         disabled={locked}
@@ -256,7 +261,7 @@ export function SecretKeyField({
   } else if (!secretsUp) {
     body = (
       <div className="flex flex-col gap-2">
-        <p className="font-sans text-[13px] leading-relaxed text-ink-faint">
+        <p className="text-[15px] leading-relaxed text-ink-faint">
           The <span className="font-mono">secrets</span> worker, which keeps API
           keys for llm-router, is not running.
         </p>
@@ -274,12 +279,12 @@ export function SecretKeyField({
               ? 'Starting the secrets worker…'
               : 'Start the secrets worker'}
           </Button>
-          <span className="font-mono text-[11px] text-ink-ghost">
+          <span className="font-mono text-meta text-ink-ghost">
             compose::add {SECRETS_WORKER}
           </span>
         </div>
         {note ? (
-          <p role="status" className="font-sans text-[12px] text-ink-faint">
+          <p role="status" className="text-body text-ink-faint">
             {note}
           </p>
         ) : null}
@@ -287,14 +292,79 @@ export function SecretKeyField({
     )
   } else if (editing || (!value?.trim() && !referenced)) {
     const pending = input ?? defaultKeyInput(detection)
-    body = (
+    // Nothing to choose between (no key found on this machine, one store):
+    // the field is the paste box with Save beside it, and one line under.
+    const simple =
+      stores.length === 1 &&
+      !detection?.stored &&
+      !preferredSource(detection) &&
+      pending.mode === 'paste'
+    const inUseFromEnv =
+      !value?.trim() && status?.source === 'env' ? (
+        <p className="text-body leading-relaxed text-ink-faint">
+          In use now: <span className="font-mono">{name}</span> from the
+          worker's environment. Choose where to keep it to manage it here.
+        </p>
+      ) : null
+    body = simple ? (
       <div className="flex flex-col gap-2">
-        {!value?.trim() && status?.source === 'env' ? (
-          <p className="font-sans text-[12px] text-ink-faint">
-            In use now: <span className="font-mono">{name}</span> from the
-            worker's environment. Choose where to keep it to manage it here.
-          </p>
-        ) : null}
+        {inUseFromEnv}
+        <div className="flex items-start gap-2">
+          <KeyChoice
+            name={name}
+            detection={detection}
+            value={pending}
+            onChange={setInput}
+            disabled={locked}
+            stores={stores}
+            envFile={envFile}
+            className="min-w-0 flex-1"
+          />
+          {editing && (value?.trim() || referenced) ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setEditing(false)}
+              disabled={locked}
+              className="h-9 shrink-0"
+            >
+              Cancel
+            </Button>
+          ) : null}
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => void store(pending)}
+            disabled={locked || !keyInputReady(pending)}
+            className="h-9 shrink-0"
+          >
+            {busy === 'store' ? 'Saving…' : 'Save key'}
+          </Button>
+        </div>
+        <p className="text-xs leading-4 text-ink-faint">
+          {keysUrl ? (
+            <>
+              <a
+                href={keysUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-sm text-ink hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              >
+                Create an API key
+                <ExternalLink className="size-4" aria-hidden />
+              </a>
+              <span aria-hidden className="mx-1.5">
+                ·
+              </span>
+            </>
+          ) : null}
+          Encrypted on this machine; configuration only gets{' '}
+          <span className="font-mono text-ink">{secretRef(name)}</span>.
+        </p>
+      </div>
+    ) : (
+      <div className="flex flex-col gap-2">
+        {inUseFromEnv}
         <KeyChoice
           name={name}
           detection={detection}
@@ -309,7 +379,7 @@ export function SecretKeyField({
         <div className="flex items-center justify-end gap-1">
           {editing && (value?.trim() || referenced) ? (
             <Button
-              variant="ghost"
+              variant="secondary"
               size="sm"
               onClick={() => setEditing(false)}
               disabled={locked}
@@ -318,7 +388,7 @@ export function SecretKeyField({
             </Button>
           ) : null}
           <Button
-            variant="pill"
+            variant="primary"
             size="sm"
             onClick={() => void store(pending)}
             disabled={locked || !keyInputReady(pending)}
@@ -336,12 +406,12 @@ export function SecretKeyField({
     )
   } else if (refName) {
     body = (
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="flex min-w-0 flex-col">
-          <span className="truncate font-mono text-[12px] text-ink">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span data-keep-mono className="truncate font-mono text-sm text-ink">
             {value?.trim()}
           </span>
-          <span className="font-sans text-[12px] text-ink-faint">
+          <span className="text-body text-ink-faint">
             {meta === undefined
               ? 'Reading the secrets store…'
               : meta
@@ -360,12 +430,12 @@ export function SecretKeyField({
     )
   } else if (envName) {
     body = (
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="flex min-w-0 flex-col">
-          <span className="truncate font-mono text-[12px] text-ink">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span data-keep-mono className="truncate font-mono text-sm text-ink">
             {value?.trim()}
           </span>
-          <span className="font-sans text-[12px] text-ink-faint">
+          <span className="text-body text-ink-faint">
             {meta === undefined
               ? 'Reading the secrets worker…'
               : meta === null
@@ -381,8 +451,8 @@ export function SecretKeyField({
   } else {
     // A plain-text key or an engine variable: what it is, and the move.
     body = (
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="min-w-0 font-sans text-[12px] text-ink-faint">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+        <span className="min-w-0 text-body leading-relaxed text-ink-faint">
           {literal ? (
             <>
               Saved as plain text in configuration, which is meant to be
@@ -419,28 +489,26 @@ export function SecretKeyField({
     <section
       aria-label={label}
       className={cn(
-        'flex flex-col gap-2.5 rounded-md bg-surface p-3',
+        'flex flex-col gap-3 rounded-xl bg-surface p-4 font-inter text-sm text-ink ring-1 ring-inset ring-edge',
         className,
       )}
     >
-      <header className="flex items-center justify-between gap-2">
-        <span className="flex min-w-0 items-center gap-2">
+      <header className="flex items-center justify-between gap-3">
+        <span className="flex min-w-0 items-center gap-2.5">
           <KeyRound className="size-4 shrink-0 text-ink-faint" aria-hidden />
-          <span className="font-sans text-[13px] font-medium text-ink">
-            {label}
-          </span>
+          <span className="text-sm font-medium text-ink">{label}</span>
         </span>
-        {chip ? <Chip tone={tone}>{chip}</Chip> : null}
+        {shownChip ? <Chip tone={tone}>{shownChip}</Chip> : null}
       </header>
       {body}
-      {status?.error && !status.checking ? (
-        <p className="flex items-start gap-1.5 font-sans text-[12px] text-warn-strong">
-          <CircleAlert className="mt-px size-4 shrink-0" aria-hidden />
+      {status?.error && !status.checking && hasKey ? (
+        <p className="flex items-start gap-2 text-body leading-relaxed text-warn-strong">
+          <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
           <span>{status.error}</span>
         </p>
       ) : null}
       {error ? (
-        <p role="alert" className="font-sans text-[12px] text-alert-strong">
+        <p role="alert" className="text-body leading-relaxed text-alert-strong">
           {error}
         </p>
       ) : null}

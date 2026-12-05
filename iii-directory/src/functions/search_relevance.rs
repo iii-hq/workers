@@ -1,8 +1,19 @@
 //! Deterministic relevance tests for `reflex::discover` over a frozen
-//! snapshot of the live catalog (512 functions with their real
+//! snapshot of the live catalog (509 functions with their real
 //! descriptions and request schemas, captured 2026-08-28 via
 //! `engine::functions::info`; descriptions refreshed 2026-09-03 from the
-//! repo-wide description lint, MOT-4680). bm25 — the shipped
+//! repo-wide description lint, MOT-4680; the approval, compose, context,
+//! browser::act, database::history, directory, fp, gantry, publish, state,
+//! workflow and worktree entries re-captured 2026-10-29 from the observe v2
+//! registrations; gantry's type-registration hook and the retired
+//! `eval::start` have no current registration and left the snapshot; on
+//! 2026-10-30 every description the observe v2 port changed was re-read
+//! from its registration (the agent `run` / `start` functions of claude,
+//! codex, cursor, devin, grok, hermes, opencode and pi, a2ui::binding::set,
+//! browser::cookies::list / set, shell::exec_bg and
+//! directory::system-prompts::delete), and `cron::on-config-change`, which
+//! the port retired, left the snapshot; shell::exec got `follow_worktree`
+//! on 2026-11-24). bm25 — the shipped
 //! default — is purely lexical, so no engine, no model, and no judge are
 //! involved: expectations pin exact function sets and run in
 //! milliseconds. If a rank change breaks one of these, either the scorer
@@ -17,7 +28,7 @@ use tokio::sync::RwLock;
 use crate::config::SkillsConfig;
 use crate::functions::registry::RegistryCache;
 use crate::functions::search::{
-    search_functions, Deps, SearchFunctionsRequest, SearchFunctionsResponse,
+    Deps, SearchFunctionsRequest, SearchFunctionsResponse, search_functions,
 };
 use crate::functions::search_index::ToolSchema;
 
@@ -34,9 +45,10 @@ fn fixture_catalog() -> Vec<ToolSchema> {
                 .unwrap_or_default()
                 .to_string(),
             parameters: entry["parameters"].clone(),
+            namespaces: Vec::new(),
         })
         .collect();
-    assert_eq!(catalog.len(), 512, "fixture catalog count changed");
+    assert_eq!(catalog.len(), 509, "fixture catalog count changed");
     catalog
 }
 
@@ -54,7 +66,7 @@ fn system_prompt_write_catalog_keeps_full_discovery_guidance() {
         ),
         (
             "directory::system-prompts::delete",
-            "Permanently delete one EXISTING filesystem-backed system prompt by name. Resolves against the same merged scan as directory::system-prompts::list, removes only that prompt's markdown file, and fans out directory::system-prompts::on-change with { op: \"delete\" }.",
+            "Permanently delete one EXISTING filesystem-backed system prompt by name. Resolves against the same merged scan as directory::system-prompts::list, removes only that prompt's markdown file, and calls directory::system-prompts::on-change with { op: \"delete\" }.",
         ),
     ] {
         let description = catalog
@@ -88,6 +100,7 @@ async fn ask_capabilities(deps: &Deps, capabilities: &[&str]) -> SearchFunctions
     search_functions(
         deps,
         SearchFunctionsRequest {
+            namespace: None,
             capabilities: capabilities.iter().map(|value| (*value).into()).collect(),
         },
     )
@@ -103,7 +116,7 @@ fn workers(response: &SearchFunctionsResponse) -> Vec<&str> {
     response
         .workers
         .iter()
-        .map(|worker| worker.namespace.as_str())
+        .map(|worker| worker.worker.as_str())
         .collect()
 }
 
@@ -216,15 +229,21 @@ async fn gibberish_query_returns_refine_guidance() {
         response.guidance
     );
     assert!(response.guidance.contains("next decision point"));
-    assert!(response
-        .guidance
-        .contains("all unmet external capabilities"));
-    assert!(response
-        .guidance
-        .contains("Do not search for intrinsic reasoning, summarization, planning, or formatting"));
-    assert!(response
-        .guidance
-        .contains("do not repeat needs already represented"));
+    assert!(
+        response
+            .guidance
+            .contains("all unmet external capabilities")
+    );
+    assert!(
+        response.guidance.contains(
+            "Do not search for intrinsic reasoning, summarization, planning, or formatting"
+        )
+    );
+    assert!(
+        response
+            .guidance
+            .contains("do not repeat needs already represented")
+    );
 }
 
 #[tokio::test]
@@ -328,9 +347,11 @@ async fn repeat_query_in_one_session_omits_delivered_contracts() {
         "all-repeat query must re-send full contracts: {:?}",
         function_ids(&third)
     );
-    assert!(!third
-        .guidance
-        .contains("Already provided earlier in this session"));
+    assert!(
+        !third
+            .guidance
+            .contains("Already provided earlier in this session")
+    );
 }
 
 #[tokio::test]
@@ -341,19 +362,23 @@ async fn guidance_hands_selected_candidates_to_batched_function_info() {
     assert!(response.guidance.contains("engine::functions::info"));
     assert!(response.guidance.contains("function_ids"));
     assert!(response.guidance.contains("smallest candidate set"));
-    assert!(response
-        .guidance
-        .contains("all unmet external capabilities"));
+    assert!(
+        response
+            .guidance
+            .contains("all unmet external capabilities")
+    );
     assert!(!response.guidance.contains("listed request fields"));
-    assert!(response
-        .guidance
-        .contains("directory::search_functions again"));
+    assert!(
+        response
+            .guidance
+            .contains("directory::search_functions again")
+    );
 }
 
 #[tokio::test]
 #[ignore = "exploratory dump for precision tuning"]
 async fn dump_probe_queries() {
-    use crate::functions::search_index::{canonical_tools, Bm25Index};
+    use crate::functions::search_index::{Bm25Index, canonical_tools};
     let corpus = canonical_tools(&fixture_catalog());
     let index = Bm25Index::build(&corpus);
     for query in [

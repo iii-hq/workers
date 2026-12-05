@@ -10,9 +10,9 @@ use context_manager::config::WorkerConfig;
 use context_manager::core::estimate::{Estimator, HeuristicEstimator};
 use context_manager::core::summary::{render_user_prompt, strip_media};
 use context_manager::functions::{assemble, compact};
-use context_manager::ports::{lease_cell, Deps, SummarizeError, SummarizeRequest, Summarizer};
+use context_manager::ports::{Deps, SummarizeError, SummarizeRequest, Summarizer, lease_cell};
 use context_manager::types::{AgentMessage, ContentBlock};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
 struct CapacityLimitedSummarizer {
@@ -140,10 +140,7 @@ async fn switching_to_a_smaller_model_compacts_in_bounded_calls_and_keeps_the_ta
         .cloned()
         .map(|m| serde_json::from_value(m).unwrap())
         .collect();
-    let rendered = render_user_prompt(&strip_media(
-        &head,
-        WorkerConfig::default().max_output_chars,
-    ));
+    let rendered = render_user_prompt(&strip_media(&head));
     assert_eq!(
         calls
             .iter()
@@ -173,9 +170,11 @@ async fn explicit_compaction_uses_the_same_bounded_path_and_preserves_steering()
     let calls = summarizer.calls.lock().unwrap();
     assert!(calls.len() > 1);
     assert!(calls[0].system_prompt.contains("PRIOR ANCHOR"));
-    assert!(calls
-        .iter()
-        .all(|r| r.system_prompt.contains("Keep exact paths")));
+    assert!(
+        calls
+            .iter()
+            .all(|r| r.system_prompt.contains("Keep exact paths"))
+    );
     assert!(leases.keys().is_empty());
 }
 
@@ -224,7 +223,7 @@ async fn a_summary_that_cannot_fit_as_an_anchor_fails_without_dropping_the_ancho
     )
     .await
     .unwrap();
-    assert!(matches!(result, compact::CompactResponse::Overflow));
+    assert!(matches!(result, compact::CompactResponse::Overflow { .. }));
     assert!(summarizer.calls.lock().unwrap().is_empty());
     assert!(leases.keys().is_empty());
 }
@@ -269,7 +268,7 @@ async fn excessive_chunk_counts_fail_closed_and_release_the_lease() {
         "messages":messages,"model":{"id":"tiny","limits":{"context_window":2000,"max_output_tokens":800}},
         "options":{"tail_turns":1}
     })).unwrap()).await.unwrap();
-    assert!(matches!(result, compact::CompactResponse::Overflow));
+    assert!(matches!(result, compact::CompactResponse::Overflow { .. }));
     assert_eq!(summarizer.calls.lock().unwrap().len(), 0);
     assert!(leases.keys().is_empty());
 }
@@ -312,9 +311,11 @@ async fn a_long_initial_anchor_can_shrink_without_preflight_false_positive() {
         panic!("long initial anchor should remain viable");
     };
     assert!(summary.len() < 100);
-    assert!(summarizer.calls.lock().unwrap()[0]
-        .system_prompt
-        .contains("prior anchor"));
+    assert!(
+        summarizer.calls.lock().unwrap()[0]
+            .system_prompt
+            .contains("prior anchor")
+    );
     assert!(leases.keys().is_empty());
 }
 
@@ -332,7 +333,7 @@ async fn anchor_growth_reaches_the_runtime_chunk_guard_without_partial_summary()
     )
     .await
     .unwrap();
-    assert!(matches!(result, compact::CompactResponse::Overflow));
+    assert!(matches!(result, compact::CompactResponse::Overflow { .. }));
     assert_eq!(summarizer.calls.lock().unwrap().len(), 32);
     assert!(leases.keys().is_empty());
 }
@@ -363,7 +364,7 @@ async fn deadline_returns_overflow_and_releases_the_lease() {
     )
     .await
     .unwrap();
-    assert!(matches!(result, compact::CompactResponse::Overflow));
+    assert!(matches!(result, compact::CompactResponse::Overflow { .. }));
     assert!(leases.keys().is_empty());
 }
 

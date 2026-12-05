@@ -37,13 +37,14 @@ the existing `internal: true` convention (`engine::functions::list` returns
 it back), so it needs no SDK or engine changes and works from every SDK
 language.
 
-**Who consumes it.** The console's traces page
-(`workers/ade/web/src/lib/trace-hidden-functions.ts`) fetches
+**Who consumes it.** The traces page (`@iii-dev/traces-ui`,
+`workers/packages/traces-ui/src/api/hidden-functions.ts`) fetches
 `engine::functions::list { include_internal: true }`, collects the ids whose
 `metadata.trace_hidden === true`, and merges them into the span filter as
-defaults. A user unhiding a group persists that override in the `console`
-configuration entry (`traces.spanFilters.shownGroups`), so the default never
-fights an explicit choice. Other trace UIs can adopt the same rule.
+defaults. A user unhiding a group persists that override in the host's
+settings (`traces.spanFilters.shownGroups`; the ADE keeps them in its
+`console` configuration entry), so the default never fights an explicit
+choice. Other trace UIs can adopt the same rule.
 
 ## 2. Tagging a function (Rust SDK)
 
@@ -107,7 +108,7 @@ a baggage scope carrying `iii.tag.hidden = <family>`:
 ```rust
 iii_helpers::observability::run_with_baggage(
     &[("iii.tag.hidden", "harness state")],
-    iii.trigger(TriggerRequest { function_id: "state::get".into(), /* … */ }),
+    iii.call(CallRequest::new("state::get", json!({ /* … */ }))),
 )
 .await
 ```
@@ -153,7 +154,7 @@ Three deliberate boundaries:
   itself: a traced delivery of the devtools span feeds re-enters the feed
   it delivers and loops endlessly. For the same reason the engine's
   `iii:devtools:*` stream fan-out runs without spans or trace context
-  (`stream.rs::invoke_triggers`), and the live-feed subscriber drops any
+  (`stream.rs::emit_changed`), and the live-feed subscriber drops any
   observability-attributed span as a belt.
 - **Hidden only when configured.** Built-in spans inside a trace are shown
   by default; hide a family from the funnel (persisted), tag its
@@ -178,7 +179,7 @@ keeps the engine's own machinery spans out of the console streams is
       ([`timeline-span-tags.md`](../../ade/docs/timeline-span-tags.md))
       so the hide re-roots it instead of swallowing it.
 - [ ] Verify the registration: restart the worker, then
-      `iii trigger engine::functions::list --json '{"include_internal": true}'`
+      `iii call engine::functions::list --json '{"include_internal": true}'`
       and check the function's `metadata.trace_hidden`.
 - [ ] Verify the console: open Traces — the group starts hidden (funnel
       badge counts it); toggling it back on works and survives a reload.

@@ -7,7 +7,7 @@
  * tab, drives the page directly, and pins elements for the chat.
  *
  * Tabs are the worker's: `browser::sessions::list` is the strip, re-read on
- * every lifecycle trigger (opened, closed, slept, woke, navigated). A tab
+ * every lifecycle event (opened, closed, slept, woke, navigated). A tab
  * the worker put to sleep is still listed; selecting it starts its
  * screencast, which wakes it. The selected tab is page-local state kept per
  * workspace tab, so a reload lands where it left off.
@@ -214,6 +214,14 @@ export function BrowserPage({
           run: () => sessionActionsRef.current?.toggleDevtools(),
         },
         {
+          id: 'downloads',
+          title: 'Show downloads',
+          detail: 'Files this tab downloaded: send them to the chat or save them',
+          keywords: ['download', 'file', 'files', 'saved'],
+          enabled: () => selected !== null && sessionActionsRef.current !== null,
+          run: () => sessionActionsRef.current?.showDownloads(),
+        },
+        {
           id: 'annotate',
           title: 'Annotate the view',
           detail: 'Freeze the live view and pin elements with notes',
@@ -392,6 +400,18 @@ export function BrowserPage({
 
   const banner = error ?? startError
 
+  // Tabs with a load this pane started in flight: the strip's spinners.
+  const [loadingIds, setLoadingIds] = useState<ReadonlySet<string>>(() => new Set())
+  const onLoadingChange = useCallback((sessionId: string, isLoading: boolean) => {
+    setLoadingIds((current) => {
+      if (current.has(sessionId) === isLoading) return current
+      const next = new Set(current)
+      if (isLoading) next.add(sessionId)
+      else next.delete(sessionId)
+      return next
+    })
+  }, [])
+
   return (
     <PageShell className="br-ui-shell">
       <PageHeader
@@ -425,6 +445,7 @@ export function BrowserPage({
           tabs={tabs}
           selectedId={selectedId}
           starting={starting}
+          loadingIds={loadingIds}
           onSelect={setSelectedId}
           onClose={closeTab}
           onNew={() => void handleNewTab(false)}
@@ -443,6 +464,7 @@ export function BrowserPage({
             actionsRef={sessionActionsRef}
             onSessionsRefresh={refresh}
             onNewTab={(incognito) => void handleNewTab(incognito)}
+            onLoadingChange={onLoadingChange}
           />
         ) : (
           <section className="br-ui-stage" aria-label="browser workspace">

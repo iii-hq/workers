@@ -265,18 +265,13 @@ export class CursorWorker {
       response_format: jsonSchema(RunResponseSchema),
     };
     this.iii.registerFunction('cursor::run', runHandler, runRegistration);
-    this.iii.registerFunction('run::start_and_wait', runHandler, {
-      ...runRegistration,
-      description:
-        'Standard agent alias for cursor::run. Configure ACP with --brain-fn cursor::run when more than one agent worker is installed.',
-    });
 
     this.iii.registerFunction(
       'cursor::start',
       async (payload: unknown) => this.start(RunPayloadSchema.parse(payload ?? {})),
       {
         description:
-          'Start a Cursor agent turn and return immediately. Bind cursor::agent-event with { session_id } for progress frames.',
+          'Start a Cursor agent turn and return immediately. Observe cursor::on-agent-event with args { session_id } for progress frames.',
         request_format: jsonSchema(RunPayloadSchema),
         response_format: jsonSchema(StartResponseSchema),
       },

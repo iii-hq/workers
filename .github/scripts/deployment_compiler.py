@@ -18,13 +18,15 @@ from pathlib import Path
 from typing import Any
 
 import build_skills_payload
+import deployment_targets
+import worker_screenshots
 
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 WORKER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
-ARTIFACT_KINDS = {"rust-binary", "javascript-bundle", "python-bundle", "oci-image"}
+ARTIFACT_KINDS = {"rust-binary", "go-binary", "javascript-bundle", "python-bundle", "oci-image"}
 DEPLOY_KIND = {
-    "binary": "rust-binary",
+    "binary": {"rust-binary", "go-binary"},
     "bundle": {"javascript-bundle", "python-bundle"},
     "image": "oci-image",
 }
@@ -131,6 +133,11 @@ def compiler_digest(script: Path, schema: Path) -> str:
     # The skills collector shapes registry_projection.skills, so it is part of the compiler identity.
     digest.update(b"\0skills-payload-builder\0")
     digest.update(Path(build_skills_payload.__file__).read_bytes())
+    digest.update(b"\0deployment-target-policy\0")
+    digest.update(Path(deployment_targets.__file__).read_bytes())
+    # The screenshot collector shapes the descriptor's top-level screenshots.
+    digest.update(b"\0screenshot-policy\0")
+    digest.update(Path(worker_screenshots.__file__).read_bytes())
     return digest.hexdigest()
 
 
@@ -221,7 +228,7 @@ def normalize_runtime(
     if capture_config.exists():
         if not capture_config.is_file() or capture_config.is_symlink():
             fail(f"{worker}/config.collect.yaml must be a regular file")
-        if kind != "rust-binary":
+        if kind not in {"rust-binary", "go-binary"}:
             fail(f"{worker}/config.collect.yaml is only supported for binary workers")
         result["interface_config"] = {
             "path": "config.collect.yaml",
@@ -229,7 +236,7 @@ def normalize_runtime(
         }
     else:
         result["interface_config"] = None
-    if kind == "rust-binary":
+    if kind in {"rust-binary", "go-binary"}:
         result["exec"] = [str(manifest.get("bin") or worker)]
     elif kind in {"javascript-bundle", "python-bundle"}:
         start = scripts.get("start")
@@ -259,7 +266,11 @@ def validate_artifact(
     if kind not in ARTIFACT_KINDS:
         fail(f"workers.{worker}.artifact.kind is unsupported")
     allowed_fields = {
-        "rust-binary": {"kind", "toolchain", "binary", "targets", "windows_exception", "frontends", "companions"},
+        "rust-binary": {
+            "kind", "toolchain", "binary", "targets", "windows_exception", "frontends", "companions",
+            "features", "prebuild", "macos_entitlements",
+        },
+        "go-binary": {"kind", "toolchain", "binary", "targets", "windows_exception", "tags"},
         "javascript-bundle": {
             "kind", "workspace_root", "runtime", "package_manager", "lockfile",
             "install_command", "build_command", "include",
@@ -278,7 +289,7 @@ def validate_artifact(
     matches = kind in expected if isinstance(expected, set) else kind == expected
     if not matches:
         fail(f"{worker}: iii.worker.yaml deploy={deploy!r} conflicts with artifact.kind={kind!r}")
-    if kind == "rust-binary":
+    if kind in {"rust-binary", "go-binary"}:
         binary = artifact.get("binary")
         if not isinstance(binary, str) or not binary:
             fail(f"workers.{worker}.artifact.binary is required")
@@ -291,6 +302,22 @@ def validate_artifact(
             fail(f"workers.{worker}.artifact.targets must be a non-empty string array")
         if len(set(targets)) != len(targets):
             fail(f"workers.{worker}.artifact.targets contains duplicate targets")
+        if kind == "go-binary":
+            for target in targets:
+                deployment_targets.go_target_env(target)
+            if manifest.get("language") != "go":
+                fail(f"{worker}: go-binary requires public language: go")
+            if manifest.get("manifest") != "package.json":
+                fail(f"{worker}: Go release version must come from package.json, not go.mod")
+            if not (worker_dir / "go.mod").is_file():
+                fail(f"{worker}: go-binary requires go.mod")
+            tags = artifact.get("tags")
+            if "tags" in artifact and (
+                not isinstance(tags, list)
+                or not tags
+                or any(not isinstance(tag, str) or not re.fullmatch(r"[A-Za-z0-9_.]+", tag) for tag in tags)
+            ):
+                fail(f"workers.{worker}.artifact.tags must be a non-empty array of Go build tag names")
         # Every deployment builds the same matrix, so what is tested on `next`
         # is exactly what finalization promotes to `latest`. Windows is part of
         # that matrix; a worker that cannot ship it says so explicitly, because
@@ -310,8 +337,10 @@ def validate_artifact(
         toolchain = artifact.get("toolchain")
         if not isinstance(toolchain, dict) or set(toolchain) != {"name", "version"}:
             fail(f"workers.{worker}.artifact.toolchain must contain only name and version")
-        if toolchain.get("name") != "rust" or not isinstance(toolchain.get("version"), str):
-            fail(f"workers.{worker}.artifact.toolchain must pin a Rust version")
+        language = "go" if kind == "go-binary" else "rust"
+        label = "Go" if language == "go" else "Rust"
+        if toolchain.get("name") != language or not isinstance(toolchain.get("version"), str) or not toolchain["version"]:
+            fail(f"workers.{worker}.artifact.toolchain must pin a {label} version")
         # Files the binary loads at runtime from its own directory (shared
         # libraries, plugin modules): glob patterns over the release directory.
         companions = artifact.get("companions")
@@ -328,6 +357,29 @@ def validate_artifact(
             )
         ):
             fail(f"workers.{worker}.artifact.companions must be file-name glob patterns")
+        # Build extras for binaries that embed guest artifacts and run under
+        # Hypervisor.framework: cargo features, a prebuild step run from the
+        # worker dir with BUILD_TARGET set, and the macOS signing entitlements.
+        features = artifact.get("features")
+        if features is not None and (
+            not isinstance(features, list)
+            or not features
+            or any(not isinstance(feature, str) or not re.fullmatch(r"[a-z0-9_-]+", feature) for feature in features)
+        ):
+            fail(f"workers.{worker}.artifact.features must be a non-empty array of cargo feature names")
+        prebuild = artifact.get("prebuild")
+        if prebuild is not None:
+            if not isinstance(prebuild, list) or not prebuild or any(
+                not isinstance(part, str) or not part for part in prebuild
+            ):
+                fail(f"workers.{worker}.artifact.prebuild must be a non-empty argv")
+            if not safe_relative(worker_dir, prebuild[0], f"workers.{worker}.artifact.prebuild[0]").is_file():
+                fail(f"workers.{worker}.artifact.prebuild[0] does not identify a file: {prebuild[0]}")
+        entitlements = artifact.get("macos_entitlements")
+        if entitlements is not None and not safe_relative(
+            worker_dir, entitlements, f"workers.{worker}.artifact.macos_entitlements"
+        ).is_file():
+            fail(f"workers.{worker}.artifact.macos_entitlements does not identify a file: {entitlements}")
         frontends = artifact.get("frontends", [])
         if not isinstance(frontends, list):
             fail(f"workers.{worker}.artifact.frontends must be an array")
@@ -419,7 +471,7 @@ def validate_artifact(
 
 def build_units(worker: str, artifact: dict[str, Any]) -> list[dict[str, Any]]:
     kind = str(artifact["kind"])
-    if kind == "rust-binary":
+    if kind in {"rust-binary", "go-binary"}:
         return [
             {"id": f"{worker}-{target}", "kind": kind, "target": target}
             for target in artifact["targets"]
@@ -469,6 +521,10 @@ def compile_worker(root: Path, worker: str, value: Any, source_sha: str, compile
             if not isinstance(manifest.get(field), str) or not manifest[field].strip():
                 fail(f"{public_path}: {field} is required for Registry publication")
     artifact = validate_artifact(root, worker, worker_dir, value["artifact"], manifest)
+    # `<worker>/screenshots/screenshots.yaml`, read and checked against the
+    # Registry's limits. None (no list) lets the version inherit the previous
+    # version's; [] clears them.
+    screenshots = worker_screenshots.collect(worker_dir, root=root, kind=str(artifact["kind"]), worker=worker)
     package_manifest_version = read_version(package_manifest)
     try:
         skills = build_skills_payload.collect_skills(worker_dir)
@@ -490,6 +546,8 @@ def compile_worker(root: Path, worker: str, value: Any, source_sha: str, compile
         # `SKILL.md`, `skills/<rel>.md` and `agents/<id>.md`, keyed exactly as that endpoint expects.
         "skills": skills,
     }
+    if "iii_engine_version" in manifest:
+        projection["iii_engine_version"] = manifest["iii_engine_version"]
     descriptor: dict[str, Any] = {
         "contract": "deployment-descriptor",
         "worker": worker,
@@ -502,13 +560,18 @@ def compile_worker(root: Path, worker: str, value: Any, source_sha: str, compile
         "source": source,
         "artifact": artifact,
         "runtime": normalize_runtime(worker, worker_dir, manifest, str(artifact["kind"])),
-        # The public flag controls whether Registry functions and trigger types
-        # are collected. No worker function or product behavior is exercised.
+        # The public flag controls whether Registry functions are collected.
+        # No worker function or product behavior is exercised.
         "interface_capture": "required" if registry_interface else "skipped",
         "publish": publish,
         "build_units": build_units(worker, artifact),
         "registry_projection": projection,
     }
+    if screenshots is not None:
+        # Top level, never in registry_projection: Release Control spreads the
+        # projection into POST /publish, and the list names release assets it
+        # registers first. Present only when the worker has a list.
+        descriptor["screenshots"] = screenshots
     descriptor["descriptor_sha256"] = json_sha256(descriptor)
     return descriptor
 

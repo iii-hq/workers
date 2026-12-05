@@ -11,14 +11,18 @@ chat/reasoning families ∪ curated capability snapshot →
 embeddings behind `router::embed`; the endpoint derives from the configured
 `api_url`, so OpenAI-compatible local servers — llama.cpp `--embeddings`,
 Ollama, vLLM, LM Studio — and gateways work through the same surface), and
-`provider::openai::count_tokens` (local prompt token estimation with the
-tiktoken tokenizers behind `router::count_tokens`; never runs the model,
-costs nothing, and needs no network).
+`provider::openai::count_tokens` (prompt token counting behind
+`router::count_tokens`: on the Responses API through OpenAI's own
+`POST …/responses/input_tokens` metering route with the body the stream
+sends, estimator `metered`; on Chat Completions endpoints, or when that route
+fails, a local tiktoken estimate, estimator `tiktoken`. Never runs the model
+and costs nothing).
 
 ## Behavior
 
 - **Registration:** self-declares via `router::provider::register` with
-  backoff until acked, and re-declares on the `router::ready` trigger type.
+  backoff until acked, and re-declares on every `router::on-ready` event
+  (it observes that function at boot; the observer outlives router restarts).
   The model slice is populated from live discovery and the declaration carries
   `credential_env_var: OPENAI_API_KEY`.
 - **Transport:** the default `https://api.openai.com/v1/responses` endpoint
@@ -83,10 +87,23 @@ costs nothing, and needs no network).
   [official model specifications](https://developers.openai.com/api/docs/models)
   when OpenAI ships new models — discovery only supplies bare ids.
   GPT-5.4 / Pro, GPT-5.5 / Pro, GPT-5.6 / Sol / Terra / Luna,
-  GPT-6 Astra / Sol / Luna and GPT-6.1 Sol have 1,050,000-token context windows.
+  GPT-6 Astra / Sol / Luna, GPT-6.1 Sol and GPT-6.2 Sol have 1,050,000-token
+  context windows.
   GPT-5.3 Codex and GPT-5.4 Mini / Nano have 400,000-token context windows.
   All of these models have 128,000-token output ceilings. Context-tiered
   pricing is intentionally omitted from the flat-rate catalog fields.
+
+## Fast mode
+
+`provider_options.openai.speed: "fast"` sends `service_tier: "priority"`
+(OpenAI's priority processing, renamed Fast mode) on both API modes, for the
+models OpenAI's fast pricing table lists (`src/curated.rs`), on
+api.openai.com only — a compatible gateway's rows advertise no tiers. The
+response's `service_tier` decides the bill: `priority` prices the usage on
+the fast card where the standard card is flat; `default` (OpenAI downgraded
+the request during a traffic ramp) keeps standard pricing and adds a
+warning. A 400/403 about the tier is retried once without it. A 429 is not:
+fast and standard traffic share one rate limit.
 
 ## Image generation
 

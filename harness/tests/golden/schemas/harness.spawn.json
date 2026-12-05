@@ -6,7 +6,7 @@
       "ExposeMode": {
         "description": "How allowed functions reach the model (harness.md § Exposure modes).",
         "enum": [
-          "agent_trigger",
+          "agent_call",
           "native"
         ],
         "type": "string"
@@ -34,7 +34,7 @@
                 "$ref": "#/definitions/ExposeMode"
               }
             ],
-            "default": "agent_trigger"
+            "default": "agent_call"
           }
         },
         "type": "object"
@@ -76,7 +76,7 @@
       "SpawnOptions": {
         "properties": {
           "filesystem_root": {
-            "description": "Absolute filesystem root for the child turn; omit to inherit the parent's.",
+            "description": "Absolute filesystem root for the child turn; omit to inherit the parent's (a reused child keeps its own).",
             "type": [
               "string",
               "null"
@@ -130,7 +130,7 @@
             ]
           },
           "orchestrator": {
-            "description": "Let the child spawn, send, and register triggers (still capped by the parent's policy); default false makes it a leaf.",
+            "description": "Let the child spawn, send, and remove observers (still capped by the parent's policy); default false makes it a leaf.",
             "type": [
               "boolean",
               "null"
@@ -222,8 +222,7 @@
             ]
           },
           "name": {
-            "description": "Short functional name such as `Frontend`, 1-48 characters after trimming.",
-            "maxLength": 48,
+            "description": "Short functional name such as `Frontend`; trimmed, and cut to its first 48 characters when longer.",
             "minLength": 1,
             "type": "string"
           }
@@ -344,7 +343,7 @@
         ]
       },
       "session_id": {
-        "description": "Session id to spawn into, created if absent; an existing id may be reused only inside the caller's own tree.",
+        "description": "Session id to spawn into, created if absent; an in-turn spawn may reuse an existing id only for a child the caller spawned, never the caller's own session.",
         "type": [
           "string",
           "null"

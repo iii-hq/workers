@@ -4,10 +4,10 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use iii_sdk::errors::Error;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
-use ide::fs::sandbox::{SandboxFsBackend, TriggerFwd};
+use ide::fs::sandbox::{CallFwd, SandboxFsBackend};
 use ide::fs::{
     ChmodArgs, FsBackend, GrepArgs, LsArgs, MkdirArgs, MvArgs, ReadArgs, RmArgs, SedArgs, StatArgs,
     WriteArgs,
@@ -43,8 +43,8 @@ impl StubFwd {
 }
 
 #[async_trait]
-impl TriggerFwd for StubFwd {
-    async fn trigger(&self, fid: &str, payload: Value) -> Result<Value, Error> {
+impl CallFwd for StubFwd {
+    async fn call(&self, fid: &str, payload: Value) -> Result<Value, Error> {
         self.captured.lock().unwrap().push((fid.into(), payload));
         match self.next.lock().unwrap().take() {
             Some(Response::Ok(v)) => Ok(v),
@@ -239,10 +239,10 @@ async fn write_forwards_content_ref_verbatim() {
     let stub = StubFwd::new(Response::Ok(json!({
         "bytes_written": 42, "path": "/sb/x",
     })));
-    let content_ref = iii_sdk::channels::StreamChannelRef {
+    let content_ref = iii_sdk::protocol::StreamChannelRef {
         channel_id: "c-input".into(),
         access_key: "k-input".into(),
-        direction: iii_sdk::channels::ChannelDirection::Read,
+        direction: iii_sdk::protocol::ChannelDirection::Read,
     };
     let resp = backend(stub.clone())
         .write(WriteArgs {

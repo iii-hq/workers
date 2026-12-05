@@ -2,8 +2,8 @@ use once_cell::sync::Lazy;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::process::Child;
 use tokio::sync::Mutex;
@@ -47,6 +47,12 @@ pub struct JobHandle {
     /// directly (that risked SIGKILLing a reused pid after `wait()` reaped the
     /// child); see [`kill_signal_for`] and the drain task.
     pub host_pid: Option<u32>,
+    /// Harness session that started the job, stamped by the harness on
+    /// `shell::exec_bg`. `harness::stop` reaps a stopped tree's jobs by it
+    /// (`shell::kill-session-jobs`); `None` (console, other workers) never
+    /// matches. Internal only: not on `JobRecord`, so `shell::list` stays
+    /// caller-neutral.
+    pub owner_session_id: Option<String>,
 }
 
 pub struct Jobs {
@@ -129,7 +135,7 @@ pub fn running_gauge_value() -> usize {
 /// of these into its detached finalize task; when that task ends (for any
 /// reason) the `Drop` fires and the gauge returns to its true value. This keeps
 /// the gauge correct without instrumenting every scattered status-flip site
-/// (the host wait arms, the sandbox trigger arms, shell::kill, the shutdown
+/// (the host wait arms, the sandbox call arms, shell::kill, the shutdown
 /// sweep) — the single task that owns the job's lifetime owns the decrement.
 #[derive(Debug)]
 pub struct RunningJobGuard {
@@ -274,10 +280,10 @@ pub async fn remove_old(retention_secs: u64) {
         if !h.finalized {
             continue;
         }
-        if let Some(fin) = h.record.finished_at_ms {
-            if now.saturating_sub(fin) > threshold_ms {
-                to_remove.push((id, handle.clone()));
-            }
+        if let Some(fin) = h.record.finished_at_ms
+            && now.saturating_sub(fin) > threshold_ms
+        {
+            to_remove.push((id, handle.clone()));
         }
     }
     if !to_remove.is_empty() {
@@ -304,6 +310,22 @@ pub async fn list_all() -> Vec<JobRecord> {
     out
 }
 
+/// Ids of the running jobs owned by any of `session_ids`.
+pub async fn running_owned_by(session_ids: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (id, handle) in snapshot().await {
+        let h = handle.lock().await;
+        if h.record.status == JobStatus::Running
+            && h.owner_session_id
+                .as_ref()
+                .is_some_and(|owner| session_ids.contains(owner))
+        {
+            out.push(id);
+        }
+    }
+    out
+}
+
 /// Best-effort terminate every still-running host-backed job. Called on shutdown
 /// so the worker does not leave orphaned OS processes behind.
 ///
@@ -325,12 +347,10 @@ pub async fn kill_running_host_jobs() -> usize {
         let h = handle.lock().await;
         let is_running_host = h.record.status == JobStatus::Running && h.host_pid.is_some();
         drop(h);
-        if is_running_host {
-            if let Some(notify) = kill_signal_for(id) {
-                notify.notify_one();
-                requested.push(id.clone());
-                tracing::info!(job_id = %id, "requested shutdown kill of running host job");
-            }
+        if is_running_host && let Some(notify) = kill_signal_for(id) {
+            notify.notify_one();
+            requested.push(id.clone());
+            tracing::info!(job_id = %id, "requested shutdown kill of running host job");
         }
     }
     if requested.is_empty() {
@@ -341,10 +361,10 @@ pub async fn kill_running_host_jobs() -> usize {
     loop {
         let mut still_running = 0usize;
         for id in &requested {
-            if let Some(h) = get(id).await {
-                if h.lock().await.record.status == JobStatus::Running {
-                    still_running += 1;
-                }
+            if let Some(h) = get(id).await
+                && h.lock().await.record.status == JobStatus::Running
+            {
+                still_running += 1;
             }
         }
         if still_running == 0 || std::time::Instant::now() >= deadline {
@@ -459,6 +479,7 @@ mod tests {
             },
             child: None,
             host_pid: None,
+            owner_session_id: None,
         }
     }
 
@@ -501,6 +522,7 @@ mod tests {
             },
             child: None,
             host_pid: None,
+            owner_session_id: None,
         };
         try_reserve_and_insert(handle, usize::MAX)
             .await

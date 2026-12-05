@@ -1,0 +1,386 @@
+/* The conversation list on the sidebar's own rhythm rather than the tree
+   recipe's: 36px rows, a 10px inset on both edges, rounded-sm and 14px
+   titles — the same box as the New chat / Add project / Search rows above,
+   so a selected chat and a hovered nav row paint one identical wash. These
+   live here, not as Tailwind utilities on the container, because
+   `.iii-ui-tree*` in ui-recipes.css is unlayered and beats any utility. */
+
+/* Doubled with the recipe's class so the overrides outrank `.iii-ui-tree`
+   whichever stylesheet loads first. */
+.iii-ui-tree.conversation-tree {
+  --iii-ui-tree-inset: 12px;
+  --iii-ui-tree-trailing: 12px;
+}
+
+.iii-ui-tree.conversation-tree:not([data-narrow]) {
+  --iii-ui-tree-row: 2.25rem;
+}
+
+.conversation-tree .iii-ui-tree-item {
+  border-radius: var(--radius-sm);
+  font-family: var(--font-inter);
+  font-size: 0.875rem;
+  /* 2px between rows: a selected row and a hovered neighbour stay two shapes. */
+  margin-block: 1px;
+}
+
+.conversation-tree .iii-ui-tree-item__meta {
+  font-size: 0.75rem;
+}
+
+/* One wash for the sidebar, from the palette: hover is the `accent` tint
+   (the nav rows use the same, ConversationSidebar's NAV_ROW) and the open
+   chat is the `secondary` step, so it still reads as selected under the
+   pointer; the selected rule comes last so a hovered open chat keeps it. */
+.conversation-tree .iii-ui-tree-item:hover {
+  background: var(--accent);
+}
+
+.conversation-tree .iii-ui-tree-item[aria-current="page"] {
+  background: var(--secondary);
+}
+
+/* ── row menu and pin ─────────────────────────────────────────────── */
+
+/* While a row's menu is open the pointer is on the popover, not the row:
+   keep the cluster in flow and the row washed so the trigger does not
+   vanish from under its own menu. */
+.conversation-tree .iii-ui-tree-item[data-menu-open] {
+  background: var(--accent);
+}
+
+.conversation-tree .iii-ui-tree-item[data-menu-open] .iii-ui-tree-item__action {
+  opacity: 1;
+}
+
+/* the working / error dot ahead of the title */
+.conversation-tree .conversation-row__status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 8px;
+  margin-right: 6px;
+}
+
+/* An inactive sub-agent reads quieter than the live ones above it, until it
+   is pointed at or open. */
+.conversation-tree .iii-ui-tree-item[data-inactive]:not(
+    :hover,
+    [aria-current="page"]
+  )
+  .iii-ui-tree-item__label {
+  color: var(--color-ink-ghost);
+}
+
+/* "Show N inactive": a quiet row at the sub-agents' indent. */
+.conversation-tree .conversation-inactive-toggle {
+  width: 100%;
+  color: var(--color-ink-ghost);
+}
+
+.conversation-tree .conversation-inactive-toggle:hover {
+  color: var(--color-ink);
+}
+
+/* The chevron follows the row's ink and turns down once expanded. */
+.conversation-tree .conversation-inactive-toggle .iii-ui-tree-item__icon {
+  color: inherit;
+}
+
+.conversation-tree .conversation-inactive-toggle .iii-ui-tree-item__icon > svg {
+  transition: transform 150ms ease;
+}
+
+.conversation-tree
+  .conversation-inactive-toggle[aria-expanded="true"]
+  .iii-ui-tree-item__icon
+  > svg {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .conversation-tree
+    .conversation-inactive-toggle
+    .iii-ui-tree-item__icon
+    > svg {
+    transition: none;
+  }
+}
+
+/* ── the trailing edge ────────────────────────────────────────────── */
+
+/* Kind tag, pin, then one cell at the far right that the time and the ⋯
+   share: the ⋯ takes the time's place on hover, so the pin beside it never
+   moves and a click aimed at the pin lands on it. */
+.conversation-tree .conversation-row__trailing {
+  display: inline-flex;
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding-left: 0.875rem;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+/* Where actions are always on show (touch, the narrow drill-in) the time
+   and the ⋯ sit side by side. */
+.conversation-tree .conversation-row__slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.conversation-tree .conversation-row__slot > .iii-ui-tree-item__meta {
+  transition: opacity var(--motion-duration-control) var(--motion-ease-standard);
+}
+
+/* A pinned chat's pin is on show at rest, in the quiet metadata tone. */
+.conversation-tree .conversation-row__pin[data-pinned-mark] {
+  opacity: 1;
+}
+
+.conversation-tree .conversation-row__pinned {
+  color: var(--color-ink-ghost);
+}
+
+@media (hover: hover) {
+  .iii-ui-tree.conversation-tree:not([data-narrow]) .conversation-row__slot {
+    display: inline-grid;
+    justify-items: end;
+  }
+
+  .iii-ui-tree.conversation-tree:not([data-narrow])
+    .conversation-row__slot
+    > * {
+    grid-area: 1 / 1;
+  }
+
+  .iii-ui-tree.conversation-tree:not([data-narrow])
+    .iii-ui-tree-item:is(:hover, :focus-within, [data-menu-open])
+    .conversation-row__slot
+    > .iii-ui-tree-item__meta {
+    opacity: 0;
+  }
+
+  /* An unpinned chat's pin shortcut costs the title no width at rest. */
+  .iii-ui-tree.conversation-tree:not([data-narrow]) .iii-ui-tree-item:not(
+      :hover,
+      :focus-within,
+      [data-menu-open]
+    )
+    .conversation-row__pin:not([data-pinned-mark]) {
+    display: none;
+  }
+}
+
+/* ── rearranging pinned chats ─────────────────────────────────────── */
+
+.conversation-tree .iii-ui-tree-item[draggable="true"] {
+  cursor: grab;
+}
+
+.conversation-tree .iii-ui-tree-item[data-dragging] {
+  opacity: 0.5;
+}
+
+/* Where the dragged chat would land: a 2px line on that edge of the row. */
+.conversation-tree .iii-ui-tree-item[data-drop="before"] {
+  box-shadow: inset 0 2px 0 var(--color-ink-faint);
+}
+
+.conversation-tree .iii-ui-tree-item[data-drop="after"] {
+  box-shadow: inset 0 -2px 0 var(--color-ink-faint);
+}
+
+/* The open menu's rows: 14px Inter with an icon column, on the popover
+   canon; the destructive row keeps its own tone. */
+[data-row-menu] [data-slot="dropdown-menu-item"] svg {
+  color: var(--color-ink-faint);
+}
+
+[data-row-menu]
+  [data-slot="dropdown-menu-item"][data-variant="destructive"]
+  svg {
+  color: inherit;
+}
+
+/* A row with a second line (the description or the status) stands taller. */
+.iii-ui-tree-item[data-two-line] {
+  --iii-ui-tree-row: 3.25rem;
+}
+
+/* ── project sections ─────────────────────────────────────────────── */
+
+/* A project's chats sit one tree step under its name: the header's 10px
+   label inset plus the recipe's 14px indent, the same step a sub-agent
+   takes under its chat. The wash still spans the full row. */
+.conversation-tree .conversation-project-rows {
+  --iii-ui-tree-inset: calc(10px + var(--iii-ui-tree-indent));
+}
+
+/* Each row is its own child of the list, so the window can drop it. Rows
+   stand 2px apart (the row rule's margin), so a selected row and the hovered
+   one under it read as two washes, not one blob. */
+.conversation-tree .conversation-project-rows[data-stacked] {
+  margin-top: 1px;
+}
+
+/* A header heading the whole list has nothing above it to stand off from. The
+   list's first child is only ever its first item, or a spacer with no child. */
+.conversation-tree > :first-child > .conversation-group-header,
+.conversation-tree > :first-child > .conversation-project-header {
+  margin-top: 0;
+}
+
+.conversation-project-header:hover {
+  background: var(--accent);
+}
+
+/* The plus shows with the pointer on the project; touch keeps it visible. */
+@media (hover: hover) and (pointer: fine) {
+  .conversation-project-header [data-project-new] {
+    opacity: 0;
+  }
+
+  .conversation-project-header:hover [data-project-new],
+  .conversation-project-header:focus-within [data-project-new] {
+    opacity: 1;
+  }
+}
+
+/* A chat project's ⋯ shows with the pointer on it, like the plus; touch and
+   an open menu keep it visible. */
+@media (hover: hover) and (pointer: fine) {
+  .conversation-project-header [data-project-menu]:not([data-menu-open]) {
+    opacity: 0;
+  }
+
+  .conversation-project-header:hover [data-project-menu],
+  .conversation-project-header:focus-within [data-project-menu] {
+    opacity: 1;
+  }
+}
+
+/* ── the second line (chat-projects §1.3.1) ──────────────────────────────── */
+
+/* The title and, under it, the status line, the description or the folder:
+   one column that takes the label's place and its truncation. */
+.conversation-tree .conversation-row__text {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+}
+
+.conversation-tree .conversation-row__line2 {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: var(--color-ink-ghost);
+}
+
+.conversation-tree .conversation-row__line2-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A chat that needs the reader says so in the readable tone. */
+.conversation-tree .conversation-row__line2[data-kind="status"] {
+  color: var(--color-ink-faint);
+}
+
+.conversation-tree .conversation-row__line2[data-kind="folder"],
+.conversation-tree .conversation-row__folder {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+}
+
+.conversation-tree .conversation-row__folder {
+  margin-left: auto;
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+.conversation-tree .conversation-row__line2-text + .conversation-row__folder {
+  margin-left: auto;
+}
+
+/* "N more", "Show less" and "No conversations yet" under a chat project. */
+.conversation-tree .conversation-project-more {
+  width: 100%;
+  color: var(--color-ink-ghost);
+}
+
+.conversation-tree .conversation-project-more:hover {
+  color: var(--color-ink);
+}
+
+.conversation-tree .conversation-project-empty {
+  color: var(--color-ink-ghost);
+  cursor: default;
+}
+
+.conversation-tree .conversation-project-empty:hover {
+  background: transparent;
+}
+
+/* ── scroll edges ─────────────────────────────────────────────────── */
+
+/* The list fades out under the heading and above the help / settings row
+   only while there is more to scroll that way, so the last row never runs
+   flush into the icons. Scroll-driven: a list that fits, or a browser
+   without scroll timelines, draws no fade at all. */
+@property --conversation-fade-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --conversation-fade-bottom {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes conversation-scroll-edges {
+  0% {
+    --conversation-fade-top: 0px;
+    --conversation-fade-bottom: 24px;
+  }
+  4% {
+    --conversation-fade-top: 16px;
+  }
+  96% {
+    --conversation-fade-bottom: 24px;
+  }
+  100% {
+    --conversation-fade-top: 16px;
+    --conversation-fade-bottom: 0px;
+  }
+}
+
+@supports (animation-timeline: scroll()) {
+  .conversation-list-scroll {
+    mask-image: linear-gradient(
+      to bottom,
+      transparent,
+      black var(--conversation-fade-top),
+      black calc(100% - var(--conversation-fade-bottom)),
+      transparent
+    );
+    animation: conversation-scroll-edges linear both;
+    animation-timeline: scroll(self);
+  }
+}

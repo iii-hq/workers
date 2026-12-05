@@ -1,4 +1,4 @@
-import { Folder, X } from 'lucide-react'
+import { FolderOpen, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useEffect, useState } from 'react'
 import {
@@ -7,6 +7,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/Dialog'
+import { Hint } from '@/components/ui/Hint'
 import { hashForWorkersConfiguration } from '@/hooks/use-hash-route'
 import { getShellHostRoots } from '@/lib/backend/shell-roots'
 
@@ -62,7 +63,7 @@ export function FilesystemAccessDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg">
-        <DialogTitle className="text-[14px]">Filesystem access</DialogTitle>
+        <DialogTitle className="text-sm">Filesystem access</DialogTitle>
         <DialogDescription className="mt-1">
           {workspaceScoped
             ? 'folders the agent can read and write in this conversation.'
@@ -70,7 +71,7 @@ export function FilesystemAccessDialog({
         </DialogDescription>
 
         {!workspaceScoped ? (
-          <p className="mt-3 font-mono text-[11px] leading-5 text-ink-faint">
+          <p className="mt-3 font-mono text-meta leading-5 text-ink-faint">
             filesystem approvals are off. access uses the IDE defaults shown
             below.
           </p>
@@ -80,7 +81,7 @@ export function FilesystemAccessDialog({
           <FolderGroup title="workspace">
             {workingDir ? (
               <div className="flex items-start gap-2 px-2 py-1.5">
-                <Folder
+                <FolderOpen
                   size={16}
                   className="mt-0.5 shrink-0 text-ink-faint"
                   aria-hidden
@@ -88,12 +89,12 @@ export function FilesystemAccessDialog({
                 <div className="min-w-0 flex-1">
                   <span
                     dir="rtl"
-                    className="block truncate text-left font-mono text-[12px] text-ink"
+                    className="block truncate text-left font-mono text-xs text-ink"
                     title={workingDir}
                   >
                     {workingDir}
                   </span>
-                  <span className="block font-mono text-[11px] text-ink-ghost">
+                  <span className="block font-mono text-meta text-ink-ghost">
                     {workspaceScoped
                       ? 'Workspace boundary; change it with the directory picker'
                       : 'Command starting folder, not an access boundary'}
@@ -101,7 +102,7 @@ export function FilesystemAccessDialog({
                 </div>
               </div>
             ) : (
-              <div className="px-2 py-1.5 font-mono text-[11px] text-ink-ghost">
+              <div className="px-2 py-1.5 font-mono text-meta text-ink-ghost">
                 No working directory set.
               </div>
             )}
@@ -110,13 +111,13 @@ export function FilesystemAccessDialog({
           {workspaceScoped && grantsSupported ? (
             <FolderGroup title="allowed this session">
               {sessionBusy ? (
-                <p className="px-2 pb-1.5 font-mono text-[11px] text-ink-faint">
+                <p className="px-2 pb-1.5 font-mono text-meta text-ink-faint">
                   the agent is running — revoking a folder it's using will make
                   it ask again.
                 </p>
               ) : null}
               {grants.length === 0 ? (
-                <div className="px-2 py-1.5 font-mono text-[11px] text-ink-ghost">
+                <div className="px-2 py-1.5 font-mono text-meta text-ink-ghost">
                   Nothing granted beyond the workspace.
                 </div>
               ) : (
@@ -126,27 +127,28 @@ export function FilesystemAccessDialog({
                       key={dir}
                       className="group flex items-center gap-2 px-2 py-1.5 hover:bg-panel"
                     >
-                      <Folder
+                      <FolderOpen
                         size={16}
                         className="shrink-0 text-ink-faint"
                         aria-hidden
                       />
                       <span
                         dir="rtl"
-                        className="min-w-0 flex-1 truncate text-left font-mono text-[12px] text-ink"
+                        className="min-w-0 flex-1 truncate text-left font-mono text-xs text-ink"
                         title={dir}
                       >
                         {dir}
                       </span>
-                      <button
-                        type="button"
-                        aria-label={`revoke access to ${dir}`}
-                        title="revoke this session's access"
-                        onClick={() => void onRevoke(dir)}
-                        className="shrink-0 p-1 text-ink-ghost opacity-0 transition-opacity hover:text-ink group-hover:opacity-100"
-                      >
-                        <X size={16} aria-hidden />
-                      </button>
+                      <Hint label="Revoke this session's access">
+                        <button
+                          type="button"
+                          aria-label={`revoke access to ${dir}`}
+                          onClick={() => void onRevoke(dir)}
+                          className="shrink-0 p-1 text-ink-ghost opacity-0 transition-opacity hover:text-ink group-hover:opacity-100"
+                        >
+                          <X size={16} aria-hidden />
+                        </button>
+                      </Hint>
                     </div>
                   ))}
                 </div>
@@ -156,11 +158,11 @@ export function FilesystemAccessDialog({
 
           <FolderGroup title="always allowed (all sessions)">
             {shellRoots === null ? (
-              <div className="px-2 py-1.5 font-mono text-[11px] text-ink-ghost">
+              <div className="px-2 py-1.5 font-mono text-meta text-ink-ghost">
                 Loading…
               </div>
             ) : shellRoots.length === 0 ? (
-              <div className="px-2 py-1.5 font-mono text-[11px] text-ink-ghost">
+              <div className="px-2 py-1.5 font-mono text-meta text-ink-ghost">
                 No permanent roots configured.
               </div>
             ) : (
@@ -170,14 +172,14 @@ export function FilesystemAccessDialog({
                     key={dir}
                     className="flex items-center gap-2 px-2 py-1.5"
                   >
-                    <Folder
+                    <FolderOpen
                       size={16}
                       className="shrink-0 text-ink-faint"
                       aria-hidden
                     />
                     <span
                       dir="rtl"
-                      className="min-w-0 flex-1 truncate text-left font-mono text-[12px] text-ink"
+                      className="min-w-0 flex-1 truncate text-left font-mono text-xs text-ink"
                       title={dir}
                     >
                       {dir}
@@ -189,7 +191,7 @@ export function FilesystemAccessDialog({
             <a
               href={SHELL_HOST_ROOTS_HASH}
               onClick={() => onOpenChange(false)}
-              className="mt-1 inline-block px-2 font-mono text-[11px] text-accent hover:underline"
+              className="mt-1 inline-block px-2 font-mono text-meta text-accent hover:underline"
             >
               Edit in IDE configuration →
             </a>
@@ -210,7 +212,7 @@ function FolderGroup({
   return (
     <section>
       <h3 className="mb-1 iii-ui-eyebrow">{title}</h3>
-      <div className="border border-rule-2 bg-bg">{children}</div>
+      <div className="border border-border bg-bg">{children}</div>
     </section>
   )
 }

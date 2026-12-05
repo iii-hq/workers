@@ -1,7 +1,7 @@
 //! The `devin::run` turn: spawn the local Devin CLI (the SWE-1.6 coding agent)
 //! in non-interactive mode (`devin [extra args] --print -- "<prompt>"`), deliver
-//! its stdout verbatim on `devin::raw-event`, deliver the terminal AgentEvent
-//! frames on `devin::agent-event` so consumers (acp) render the turn like any
+//! its stdout verbatim on `devin::on-raw-event`, deliver the terminal AgentEvent
+//! frames on `devin::on-agent-event` so consumers (acp) render the turn like any
 //! other agent worker, and record the Devin session id it prints. The turn is also written
 //! to `session-manager` (see `session_link`) so it is listed and replayable in
 //! the console like a harness session.
@@ -16,23 +16,23 @@ use std::sync::Arc;
 
 use iii_sdk::IIIClient;
 use once_cell::sync::Lazy;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use crate::agent_feed::{emit_agent_event, emit_raw_event};
 use crate::config::Config;
-use crate::functions::types::{extract_prompt, RunRequest};
+use crate::functions::types::{RunRequest, extract_prompt};
 use crate::iii_prompt::III_CONTEXT_PROMPT;
 use crate::session_link::{self, TurnLink};
 use crate::state::{load_session, save_session};
-use crate::wire::{assistant_message, now_ms, ContentBlock, SessionRecord, Status};
+use crate::wire::{ContentBlock, SessionRecord, Status, assistant_message, now_ms};
 
 /// A minimal cancellation token (avoids pulling tokio-util just for this).
 mod cancel {
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[derive(Clone, Default)]
     pub struct CancellationToken(Arc<AtomicBool>);
@@ -113,13 +113,13 @@ pub fn compose_prompt(prompt: &str, want_ctx: bool, is_first_turn: bool) -> Stri
 fn parse_session_ref(text: &str) -> (Option<String>, Option<String>) {
     for line in text.lines().rev() {
         let t = line.trim();
-        if t.starts_with('{') {
-            if let Ok(v) = serde_json::from_str::<Value>(t) {
-                let id = v.get("id").and_then(Value::as_str).map(String::from);
-                let url = v.get("url").and_then(Value::as_str).map(String::from);
-                if id.is_some() || url.is_some() {
-                    return (id, url);
-                }
+        if t.starts_with('{')
+            && let Ok(v) = serde_json::from_str::<Value>(t)
+        {
+            let id = v.get("id").and_then(Value::as_str).map(String::from);
+            let url = v.get("url").and_then(Value::as_str).map(String::from);
+            if id.is_some() || url.is_some() {
+                return (id, url);
             }
         }
     }
@@ -240,12 +240,13 @@ pub async fn run(iii: IIIClient, cfg: Arc<Config>, req: RunRequest) -> Value {
 
     release(&session_id).await;
 
-    if outcome.is_error && outcome.result_text.is_empty() {
-        if let Ok(tail) = stderr_tail.await {
-            let tail = tail.trim();
-            if !tail.is_empty() {
-                outcome.result_text = tail.chars().take(2000).collect();
-            }
+    if outcome.is_error
+        && outcome.result_text.is_empty()
+        && let Ok(tail) = stderr_tail.await
+    {
+        let tail = tail.trim();
+        if !tail.is_empty() {
+            outcome.result_text = tail.chars().take(2000).collect();
         }
     }
 
@@ -272,7 +273,7 @@ pub async fn run(iii: IIIClient, cfg: Arc<Config>, req: RunRequest) -> Value {
     }
 
     for frame in terminal_frames(&outcome.result_text, &record.model, &outcome.stop_reason) {
-        emit_agent_event(&iii, &session_id, frame).await;
+        emit_agent_event(&iii, &session_id, || frame).await;
     }
 
     json!({
@@ -286,12 +287,12 @@ pub async fn run(iii: IIIClient, cfg: Arc<Config>, req: RunRequest) -> Value {
     })
 }
 
-/// The `devin::raw-event` frame for one CLI stdout line.
+/// The `devin::on-raw-event` frame for one CLI stdout line.
 pub fn stdout_frame(line: &str) -> Value {
     json!({ "type": "stdout", "line": line })
 }
 
-/// The terminal `devin::agent-event` frames of a turn, in order: `turn_end`
+/// The terminal `devin::on-agent-event` frames of a turn, in order: `turn_end`
 /// with the final assistant message, then `agent_end`.
 pub fn terminal_frames(result_text: &str, model: &str, stop_reason: &str) -> [Value; 2] {
     let final_msg = assistant_message(
@@ -356,8 +357,9 @@ async fn stream_turn(
                 break;
             }
         };
-        // Mirror the raw line verbatim onto the raw feed.
-        emit_raw_event(iii, session_id, stdout_frame(&line)).await;
+        // Mirror the raw line verbatim onto the raw feed; the frame is built
+        // only when the session is observed.
+        emit_raw_event(iii, session_id, || stdout_frame(&line)).await;
         // Accumulate into the turn result.
         if !outcome.result_text.is_empty() {
             outcome.result_text.push('\n');

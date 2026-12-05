@@ -1,29 +1,40 @@
-import type { FunctionTriggerMessage } from '@iii-dev/console-ui'
-import { describe, expect, it } from 'vitest'
+import type { FunctionCallMessage } from '@iii-dev/console-ui'
+import { describe, expect, it, vi } from 'vitest'
 import {
   askCardState,
+  type AskEntry,
+  mayDismiss,
+  readAskEntry,
+  recommendedSelection,
+  structuredAnswers,
   type AskQuestionView,
   type AskView,
+  DISMISS_TEXT,
   formatAnswer,
-  isOpen,
-  mergeTurnRead,
+  movedOn,
   parseAsk,
-  turnIdOf,
+  sendLanded,
+  settlementsOf,
+  SKIPPED_ANSWER,
+  splitQuestion,
+  type TurnPosition,
+  turnPositionOf,
+  watchAskSession,
 } from './ask'
 
 /**
  * The row the console hands a renderer: the host contract plus the extra
- * fields ade/web's entry-mapper sets on it (`functionTriggerId`,
+ * fields ade/web's entry-mapper sets on it (`functionCallId`,
  * `sessionId`, `resultEntryId`, `unloaded`).
  */
-type ConsoleRow = FunctionTriggerMessage & {
-  functionTriggerId?: string
+type ConsoleRow = FunctionCallMessage & {
+  functionCallId?: string
   sessionId?: string
   resultEntryId?: string
   unloaded?: boolean
 }
 
-/** The model's arguments (the `payload` inside agent_trigger). */
+/** The model's arguments (the `payload` inside agent_call). */
 const REQUEST = {
   questions: [
     {
@@ -64,20 +75,20 @@ function okOutput(details: unknown): unknown {
   return { content: [{ type: 'text', text: AWAITING_TEXT }], details }
 }
 
-/** A settled row for an agent_trigger-wrapped call: `unwrapFunctionTrigger`
+/** A settled row for an agent_call-wrapped call: `unwrapFunctionCall`
  *  lifts `function`/`payload`/`description`; the result pairing sets
  *  `output`, `running: false`, `pendingApproval: false`, `resultEntryId`. */
 function wrappedRow(output: unknown): ConsoleRow {
   return {
     id: 'e_asst_3:1',
-    role: 'function-trigger',
+    role: 'function-call',
     functionId: 'harness::ask',
     description: 'Ask which approach to take',
     input: REQUEST,
     output,
     running: false,
     pendingApproval: false,
-    functionTriggerId: 'call_ask_1',
+    functionCallId: 'call_ask_1',
     sessionId: 'sess_1',
     resultEntryId: 'e_res_4',
     createdAt: 1_790_000_000_000,
@@ -108,20 +119,20 @@ const VIEW: AskView = {
 }
 
 describe('parseAsk', () => {
-  it('builds the view from an accepted ask wrapped in agent_trigger', () => {
+  it('builds the view from an accepted ask wrapped in agent_call', () => {
     expect(parseAsk(wrappedRow(okOutput(DETAILS)))).toStrictEqual(VIEW)
   })
 
   it('builds the view from a native call (input is the raw arguments)', () => {
     const row: ConsoleRow = {
       id: 'e_asst_3:0',
-      role: 'function-trigger',
+      role: 'function-call',
       functionId: 'harness::ask',
       input: REQUEST,
       output: okOutput(DETAILS),
       running: false,
       pendingApproval: false,
-      functionTriggerId: 'call_ask_1',
+      functionCallId: 'call_ask_1',
       createdAt: 1_790_000_000_000,
     }
     expect(parseAsk(row)).toStrictEqual(VIEW)
@@ -290,101 +301,398 @@ describe('formatAnswer', () => {
     expect(formatAnswer(viewOf(CHANNELS), [{ picked: ['Fax'] }])).toBeNull()
     expect(formatAnswer(viewOf(CHANNELS), [{ picked: ['Fax', 'Slack'] }])).toBe('Channels: Slack')
   })
+
+  it('sends a skipped question as its header with the skipped marker', () => {
+    expect(formatAnswer(viewOf(APPROACH), [{ picked: [], skipped: true }])).toBe(
+      `Approach: ${SKIPPED_ANSWER}`,
+    )
+  })
+
+  it('a skip wins over whatever the question still holds', () => {
+    expect(
+      formatAnswer(viewOf(CHANNELS), [{ picked: ['Slack'], other: 'Email', skipped: true }]),
+    ).toBe('Channels: (skipped)')
+  })
+
+  it('a card with every question skipped still sends', () => {
+    expect(
+      formatAnswer(viewOf(APPROACH, CHANNELS), [
+        { picked: [], skipped: true },
+        { picked: [], skipped: true },
+      ]),
+    ).toBe('Approach: (skipped)\nChannels: (skipped)')
+  })
+
+  it('an unskipped question still blocks the send', () => {
+    expect(
+      formatAnswer(viewOf(APPROACH, CHANNELS), [{ picked: [], skipped: true }, { picked: [] }]),
+    ).toBeNull()
+  })
 })
 
-describe('isOpen', () => {
-  const view = viewOf(APPROACH)
-
-  it('is open while the current turn is the one that asked', () => {
-    expect(isOpen(view, 'turn_7')).toBe(true)
+describe('splitQuestion', () => {
+  it('ends the heading at the first question mark that more text follows', () => {
+    expect(splitQuestion('Build this? You get: all 22 items. Left out: tests?')).toEqual({
+      lead: 'Build this?',
+      detail: 'You get: all 22 items. Left out: tests?',
+    })
   })
 
-  it('is closed once the session moved to another turn', () => {
-    expect(isOpen(view, 'turn_8')).toBe(false)
+  it('keeps a lone question whole', () => {
+    expect(splitQuestion('  How should builds run?  ')).toEqual({ lead: 'How should builds run?', detail: '' })
   })
 
-  it('is closed when the session has no turn record (expired or none)', () => {
-    expect(isOpen(view, null)).toBe(false)
+  it('keeps a short statement whole', () => {
+    expect(splitQuestion('Pick a runner. Both work.')).toEqual({ lead: 'Pick a runner. Both work.', detail: '' })
   })
 
-  it('is open when the current turn is unknown (not read yet, or the read failed)', () => {
-    expect(isOpen(view, undefined)).toBe(true)
+  it('splits a long statement at its first sentence end', () => {
+    const rest =
+      'The second sentence carries the context: which files change, which tickets run first, and what is left out of the plan for the time being.'
+    expect(splitQuestion(`Choose how the work lands. ${rest}`)).toEqual({ lead: 'Choose how the work lands.', detail: rest })
   })
 })
 
-describe('askCardState', () => {
-  // viewOf() asks in turn_7.
-  const view = viewOf(APPROACH)
-
-  it('is open before any send while the asking turn is current or unknown', () => {
-    expect(askCardState(view, 'turn_7', 'idle')).toBe('open')
-    expect(askCardState(view, undefined, 'idle')).toBe('open')
+describe('DISMISS_TEXT', () => {
+  it('is a notice, not an answer line: no header prefix', () => {
+    expect(DISMISS_TEXT.startsWith('I dismissed')).toBe(true)
+    expect(DISMISS_TEXT).not.toContain('Approach:')
   })
+})
 
-  it('is sending after Send while the turn has not advanced, not answered', () => {
-    expect(askCardState(view, 'turn_7', 'sending')).toBe('sending')
-    // A failed status read proves nothing: keep waiting.
-    expect(askCardState(view, undefined, 'sending')).toBe('sending')
-  })
-
-  it('is answered once the turn advances, whatever the send phase', () => {
-    for (const phase of ['idle', 'sending', 'unconfirmed', 'failed'] as const) {
-      expect(askCardState(view, 'turn_8', phase)).toBe('answered')
+describe('settlementsOf', () => {
+  it('maps each settled question to its outcome', () => {
+    const reply = {
+      settlements: [
+        { question_id: 'call_ask_1', outcome: 'answered', settled_at: 10 },
+        { question_id: 'call_ask_2', outcome: 'dismissed', settled_at: 11 },
+      ],
     }
+    const settled = settlementsOf(reply)
+    expect(settled?.get('call_ask_1')).toBe('answered')
+    expect(settled?.get('call_ask_2')).toBe('dismissed')
+    expect(settled?.get('call_ask_3')).toBeUndefined()
   })
 
-  it('is answered when the turn record is gone', () => {
-    expect(askCardState(view, null, 'sending')).toBe('answered')
+  it('an empty list is known: nothing settled', () => {
+    expect(settlementsOf({ settlements: [] })?.size).toBe(0)
   })
 
-  it('is not sent when the reads ran out with the turn unchanged', () => {
-    expect(askCardState(view, 'turn_7', 'unconfirmed')).toBe('not-sent')
-    expect(askCardState(view, undefined, 'unconfirmed')).toBe('not-sent')
+  it('skips rows it cannot read and keeps the rest', () => {
+    const reply = {
+      settlements: [
+        { question_id: 'call_ask_1', outcome: 'replied', settled_at: 10 },
+        { outcome: 'answered', settled_at: 11 },
+        'call_ask_3',
+        { question_id: 'call_ask_4', outcome: 'answered', settled_at: 12 },
+      ],
+    }
+    const settled = settlementsOf(reply)
+    expect(settled?.size).toBe(1)
+    expect(settled?.get('call_ask_4')).toBe('answered')
   })
 
-  it('is failed when compose threw', () => {
-    expect(askCardState(view, 'turn_7', 'failed')).toBe('failed')
+  it('an unreadable reply is unknown, not "nothing settled"', () => {
+    expect(settlementsOf(null)).toBeUndefined()
+    expect(settlementsOf(undefined)).toBeUndefined()
+    expect(settlementsOf({})).toBeUndefined()
+    expect(settlementsOf({ settlements: 'none' })).toBeUndefined()
+    expect(settlementsOf([])).toBeUndefined()
   })
 })
 
-describe('mergeTurnRead', () => {
-  it('takes each read while the asking turn is current or unknown', () => {
-    expect(mergeTurnRead('turn_7', undefined, 'turn_7')).toBe('turn_7')
-    expect(mergeTurnRead('turn_7', 'turn_7', undefined)).toBeUndefined()
-    expect(mergeTurnRead('turn_7', 'turn_7', 'turn_8')).toBe('turn_8')
-    expect(mergeTurnRead('turn_7', undefined, null)).toBeNull()
+describe('turnPositionOf', () => {
+  it('reads the turn, step and queued texts of a verbose harness::status report', () => {
+    const report = {
+      session_id: 'sess_1',
+      turn_id: 'turn_7',
+      status: 'running',
+      step: 3,
+      turn_count: 1,
+      queued: [
+        {
+          id: 'q_1',
+          entry_id: 'e_q_1',
+          message: {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'Approach: End the turn' },
+              { type: 'image', data: '...' },
+            ],
+          },
+          queued_at: 1,
+        },
+        { id: 'q_2', entry_id: 'e_q_2', message: { role: 'user', content: [] }, queued_at: 2 },
+      ],
+    }
+    expect(turnPositionOf(report)).toStrictEqual({
+      turnId: 'turn_7',
+      step: 3,
+      queuedTexts: ['Approach: End the turn', ''],
+    })
   })
 
-  it('keeps a turn that moved past the asking one: a later read cannot reopen it', () => {
-    expect(mergeTurnRead('turn_7', 'turn_8', undefined)).toBe('turn_8')
-    expect(mergeTurnRead('turn_7', 'turn_8', 'turn_7')).toBe('turn_8')
-    expect(mergeTurnRead('turn_7', null, undefined)).toBeNull()
-  })
-})
-
-describe('turnIdOf', () => {
-  it('reads the turn id of a lean harness::status report', () => {
+  it('a lean report without a queue reads as an empty queue', () => {
     const report = { session_id: 'sess_1', turn_id: 'turn_7', status: 'completed', step: 2, turn_count: 1 }
-    expect(turnIdOf(report)).toBe('turn_7')
+    expect(turnPositionOf(report)).toStrictEqual({ turnId: 'turn_7', step: 2, queuedTexts: [] })
   })
 
   it('a null report means the session has no turn record', () => {
     // status.rs `handle`: `Ok(None)` when `get_turn` finds no record.
-    expect(turnIdOf(null)).toBeNull()
+    expect(turnPositionOf(null)).toBeNull()
   })
 
   it('a report without a usable turn_id is unknown, not "no record"', () => {
-    // A report exists only when a record does, and `handle` always fills
-    // `turn_id` then; a report we cannot read proves nothing either way.
-    expect(turnIdOf({ session_id: 'sess_1' })).toBeUndefined()
-    expect(turnIdOf({ session_id: 'sess_1', turn_id: null })).toBeUndefined()
-    expect(turnIdOf({ session_id: 'sess_1', turn_id: '  ' })).toBeUndefined()
+    expect(turnPositionOf({ session_id: 'sess_1' })).toBeUndefined()
+    expect(turnPositionOf({ session_id: 'sess_1', turn_id: null })).toBeUndefined()
+    expect(turnPositionOf({ session_id: 'sess_1', turn_id: '  ' })).toBeUndefined()
   })
 
   it('any other value is unknown', () => {
-    expect(turnIdOf(undefined)).toBeUndefined()
-    expect(turnIdOf('turn_7')).toBeUndefined()
-    expect(turnIdOf(['turn_7'])).toBeUndefined()
-    expect(turnIdOf(42)).toBeUndefined()
+    expect(turnPositionOf(undefined)).toBeUndefined()
+    expect(turnPositionOf('turn_7')).toBeUndefined()
+    expect(turnPositionOf(['turn_7'])).toBeUndefined()
+    expect(turnPositionOf(42)).toBeUndefined()
+  })
+})
+
+describe('movedOn', () => {
+  // viewOf() asks in turn_7.
+  const view = viewOf(APPROACH)
+  const at = (turnId: string): TurnPosition => ({ turnId, step: 1, queuedTexts: [] })
+
+  it('is false while the asking turn is current or the read is unknown', () => {
+    expect(movedOn(view, at('turn_7'))).toBe(false)
+    expect(movedOn(view, undefined)).toBe(false)
+  })
+
+  it('is true once the session is on another turn or has no record', () => {
+    expect(movedOn(view, at('turn_8'))).toBe(true)
+    expect(movedOn(view, null)).toBe(true)
+  })
+})
+
+describe('sendLanded', () => {
+  const TEXT = 'Approach: End the turn'
+  const at = (turnId: string, step: number, queuedTexts: string[] = []): TurnPosition => ({
+    turnId,
+    step,
+    queuedTexts,
+  })
+
+  it('landed when the text is parked in the queue (sent mid-stream)', () => {
+    expect(sendLanded(at('turn_7', 2), at('turn_7', 2, ['other', TEXT]), TEXT)).toBe(true)
+    // Even without a position before the send.
+    expect(sendLanded(undefined, at('turn_7', 2, [TEXT]), TEXT)).toBe(true)
+  })
+
+  it('landed when the session moved to another turn', () => {
+    expect(sendLanded(at('turn_7', 2), at('turn_8', 0), TEXT)).toBe(true)
+  })
+
+  it('landed when the same turn stepped on (the queue drained into it)', () => {
+    expect(sendLanded(at('turn_7', 2), at('turn_7', 3), TEXT)).toBe(true)
+  })
+
+  it('landed when a session without a record now has one', () => {
+    expect(sendLanded(null, at('turn_1', 0), TEXT)).toBe(true)
+  })
+
+  it('did not land while nothing changed', () => {
+    expect(sendLanded(at('turn_7', 2), at('turn_7', 2), TEXT)).toBe(false)
+    expect(sendLanded(at('turn_7', 2), at('turn_7', 2, ['something else']), TEXT)).toBe(false)
+  })
+
+  it('proves nothing on an unknown read after, or no position before and no queue match', () => {
+    expect(sendLanded(at('turn_7', 2), undefined, TEXT)).toBe(false)
+    expect(sendLanded(at('turn_7', 2), null, TEXT)).toBe(false)
+    expect(sendLanded(undefined, at('turn_8', 0), TEXT)).toBe(false)
+  })
+})
+
+describe('askCardState', () => {
+  it('is open before any send while nothing is settled', () => {
+    expect(askCardState(undefined, 'idle')).toBe('open')
+  })
+
+  it('is sending after Send until the send lands', () => {
+    expect(askCardState(undefined, 'sending')).toBe('sending')
+  })
+
+  it('is answered or dismissed once settled, whatever the send phase', () => {
+    for (const phase of ['idle', 'sending', 'unconfirmed', 'failed'] as const) {
+      expect(askCardState('answered', phase)).toBe('answered')
+      expect(askCardState('dismissed', phase)).toBe('dismissed')
+    }
+  })
+
+  it('is not sent when the reads ran out with nothing landed', () => {
+    expect(askCardState(undefined, 'unconfirmed')).toBe('not-sent')
+  })
+
+  it('is failed when compose threw', () => {
+    expect(askCardState(undefined, 'failed')).toBe('failed')
+  })
+})
+
+/** A stand-in for `host.iii`: handlers by full id, observers as registered. */
+function fakeIii() {
+  const handlers = new Map<string, (payload: unknown) => void>()
+  const observers: { source: { function_id: string; filters?: Record<string, unknown> }; target: string }[] = []
+  const iii = {
+    browserId: 'console-tab',
+    on(functionId: string, handler: (payload: unknown) => void) {
+      handlers.set(`${functionId}::console-tab`, handler)
+      return () => handlers.delete(`${functionId}::console-tab`)
+    },
+    observe(source: { function_id: string; filters?: Record<string, unknown> }, target: string) {
+      const row = { source, target }
+      observers.push(row)
+      return () => observers.splice(observers.indexOf(row), 1)
+    },
+  }
+  /** What the engine does when `function_id` runs: fire every observer of it. */
+  const fire = (function_id: string, event: unknown) => {
+    for (const { source, target } of observers) {
+      if (source.function_id === function_id) handlers.get(target)?.(event)
+    }
+  }
+  return { iii, handlers, observers, fire }
+}
+
+describe('watchAskSession', () => {
+  it('hears a settlement written for its session from anywhere (another tab answered)', () => {
+    const { iii, observers, fire } = fakeIii()
+    const onChange = vi.fn()
+    watchAskSession(iii, 's1', 'q1-a', onChange)
+
+    expect(observers.some((o) => o.source.function_id === 'state::on-changed')).toBe(false)
+    const settlement = observers.find((o) => o.source.function_id === 'harness::ask::settle')
+    expect(settlement?.source.filters).toEqual({
+      'input.session_id': { $eq: 's1' },
+    })
+    fire('harness::ask::settle', { session_id: 's1', question_id: 'q1', outcome: 'answered' })
+    expect(onChange).toHaveBeenCalledWith('settlements')
+  })
+
+  it('hears its session\'s turns start and end (the chat moved on)', () => {
+    const { iii, observers, fire } = fakeIii()
+    const onChange = vi.fn()
+    watchAskSession(iii, 's1', 'q1-a', onChange)
+
+    for (const fn of ['harness::on-turn-started', 'harness::on-turn-completed']) {
+      expect(observers.find((o) => o.source.function_id === fn)?.source.filters).toEqual({
+        'input.session_id': { $eq: 's1' },
+      })
+    }
+    fire('harness::on-turn-started', { session_id: 's1', turn_id: 't2' })
+    fire('harness::on-turn-completed', { session_id: 's1', turn_id: 't2' })
+    expect(onChange.mock.calls).toEqual([['turn'], ['turn']])
+  })
+
+  it('ignores another session\'s events', () => {
+    const { iii, fire } = fakeIii()
+    const onChange = vi.fn()
+    watchAskSession(iii, 's1', 'q1-a', onChange)
+    fire('harness::ask::settle', { session_id: 's2', question_id: 'q2', outcome: 'answered' })
+    fire('harness::on-turn-started', { session_id: 's2', turn_id: 't9' })
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('two mounts of one card keep separate handlers, and each disposes only its own', () => {
+    const { iii, handlers, observers, fire } = fakeIii()
+    const first = vi.fn()
+    const second = vi.fn()
+    const offFirst = watchAskSession(iii, 's1', 'q1-a', first)
+    watchAskSession(iii, 's1', 'q1-b', second)
+    offFirst()
+
+    fire('harness::on-turn-started', { session_id: 's1', turn_id: 't2' })
+    expect(first).not.toHaveBeenCalled()
+    expect(second).toHaveBeenCalledWith('turn')
+    // The observers address the handlers by their per-tab id.
+    for (const { target } of observers) expect(handlers.has(target)).toBe(true)
+  })
+})
+
+describe('durable asks', () => {
+  const entry: AskEntry = { session_id: 'sess_1', question_id: 'call_ask_1', state: 'open' }
+
+  it('reads recommended and about from accepted output, and preselects only recommendations', () => {
+    const about = { class: 'security', why: 'Protect credentials', ticket: 'KAN-1', blocks: ['KAN-2'] }
+    const parsed = parseAsk(
+      wrappedRow(
+        okOutput({
+          ...DETAILS,
+          about,
+          questions: [
+            {
+              ...REQUEST.questions[0],
+              options: [{ label: 'Isolate', recommended: true }, { label: 'Share' }],
+            },
+          ],
+        }),
+      ),
+    )!
+    expect(parsed.about).toEqual(about)
+    expect(recommendedSelection(parsed.questions[0])).toEqual({ picked: ['Isolate'] })
+    expect(recommendedSelection(APPROACH)).toEqual({ picked: [] })
+  })
+
+  it('preserves structured choices, free text and skips in question order', () => {
+    expect(
+      structuredAnswers(viewOf(APPROACH, CHANNELS), [
+        { picked: ['Pause the turn'], other: ' Later ' },
+        { picked: ['Slack', 'Console'], other: ' Email ' },
+      ]),
+    ).toEqual([
+      { header: 'Approach', other: 'Later' },
+      { header: 'Channels', choices: ['Console', 'Slack'], other: 'Email' },
+    ])
+    expect(structuredAnswers(viewOf(APPROACH), [{ picked: [], skipped: true }])).toEqual([
+      { header: 'Approach', skipped: true },
+    ])
+    expect(structuredAnswers(viewOf(APPROACH), [{ picked: [] }])).toBeNull()
+  })
+
+  it('offers dismissal only for scope, routine and run health', () => {
+    expect(mayDismiss(VIEW)).toBe(true)
+    for (const kind of ['scope', 'routine', 'run_health', 'security', 'publish', 'external_cost', 'data']) {
+      expect(mayDismiss({ ...VIEW, about: { class: kind } })).toBe(['scope', 'routine', 'run_health'].includes(kind))
+    }
+  })
+
+  it('uses durable outcomes instead of a legacy settlement or local failure', () => {
+    expect(askCardState('answered', 'idle', entry)).toBe('open')
+    expect(askCardState('answered', 'idle', { ...entry, state: 'expired' })).toBe('open')
+    expect(askCardState(undefined, 'failed', { ...entry, state: 'answering' })).toBe('sending')
+    expect(askCardState(undefined, 'failed', { ...entry, state: 'withdrawn' })).toBe('withdrawn')
+    expect(askCardState(undefined, 'sending', { ...entry, state: 'answered' })).toBe('answered')
+  })
+
+  it('looks beyond the first page before deciding an ask is absent', async () => {
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce({ entries: [], cursor: 'next' })
+      .mockResolvedValueOnce({ entries: [entry] })
+    expect(await readAskEntry({ call }, 'sess_1', 'call_ask_1')).toEqual(entry)
+    expect(call.mock.calls[1][1]).toEqual({ session_id: 'sess_1', limit: 200, cursor: 'next' })
+  })
+
+  it('allows the legacy path only after a successful complete empty read', async () => {
+    expect(await readAskEntry({ call: vi.fn().mockResolvedValue({ entries: [] }) }, 's', 'q')).toBeNull()
+    await expect(readAskEntry({ call: vi.fn().mockRejectedValue(new Error('offline')) }, 's', 'q')).rejects.toThrow(
+      'offline',
+    )
+    await expect(readAskEntry({ call: vi.fn().mockResolvedValue({}) }, 's', 'q')).rejects.toThrow('Could not read')
+  })
+
+  it('hears durable settles in another tab and ignores other sessions', () => {
+    const { iii, fire } = fakeIii()
+    const onChange = vi.fn()
+    watchAskSession(iii, 'sess_1', 'durable', onChange)
+    fire('harness::on-ask-settled', { ...entry, state: 'withdrawn' })
+    fire('harness::on-ask-settled', { ...entry, session_id: 'other' })
+    expect(onChange.mock.calls).toEqual([['ask']])
   })
 })

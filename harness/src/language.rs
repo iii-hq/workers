@@ -2,11 +2,11 @@
 //! `TurnOptions::response_language`).
 //!
 //! Left to pick the language of user-facing text itself, a model guesses: one
-//! labelled every `agent_trigger` call of an English session in Spanish,
+//! labelled every `agent_call` call of an English session in Spanish,
 //! inferred from the username in the working directory. So the harness
 //! detects the language once — from the user's first message with enough
 //! prose — pins it for the session, and names it to the model in the runtime
-//! context ([`runtime_line`]) and the `agent_trigger` schema
+//! context ([`runtime_line`]) and the `agent_call` schema
 //! ([`description_field_text`]). A later explicit "answer in Portuguese" is
 //! the prompt's rule to honor; nothing here re-detects.
 
@@ -104,14 +104,14 @@ pub fn metadata_value(language: &ResponseLanguage) -> Value {
 pub fn runtime_line(language: &ResponseLanguage) -> String {
     format!(
         "Response language: {} (from the user's first message). Write every user-facing text in \
-         it — progress messages, every agent_trigger `description`, harness::ask questions and \
+         it — progress messages, every agent_call `description`, harness::ask questions and \
          the final answer — unless the user explicitly asks for another language. Never infer it \
          from names, paths or the locale.",
         language.name
     )
 }
 
-/// The `agent_trigger` `description` field's schema text for `language`.
+/// The `agent_call` `description` field's schema text for `language`.
 pub fn description_field_text(language: Option<&ResponseLanguage>) -> String {
     let language = match language {
         Some(language) => format!("written in {}", language.name),
@@ -126,8 +126,8 @@ pub fn description_field_text(language: Option<&ResponseLanguage>) -> String {
 }
 
 /// `text` without what is not the user's own prose: fenced code blocks,
-/// blockquotes, inline code, mentions, quotes, URLs and path- or
-/// identifier-like tokens.
+/// attached skill bodies, blockquotes, inline code, mentions, quotes, URLs
+/// and path- or identifier-like tokens.
 fn prose(text: &str) -> String {
     let mut kept = Vec::new();
     let mut fence: Option<&str> = None;
@@ -141,6 +141,13 @@ fn prose(text: &str) -> String {
         }
         if let Some(open) = ["```", "~~~"].into_iter().find(|f| trimmed.starts_with(f)) {
             fence = Some(open);
+            continue;
+        }
+        // A skill body the client attached is not the user's prose: skip it
+        // like a fence that closes on `</skill>`.
+        // shortcut: only the `<skill id="…">` envelope; add `<attached-file …>` here if an attachment ever pins the wrong language.
+        if trimmed.starts_with("<skill id=\"") {
+            fence = Some("</skill>");
             continue;
         }
         if !trimmed.starts_with('>') {
@@ -282,6 +289,38 @@ mod tests {
     }
 
     #[test]
+    fn an_attached_skill_body_is_not_the_users_prose() {
+        // The console sends the prompt and each `/skill:<id>` body as separate
+        // text blocks of one user message.
+        let prompt =
+            "Crie um aplicativo para controlar minhas tarefas diárias, com um campo de notas.";
+        let body = "This skill is already loaded. Follow it directly; do not search for or \
+                    reload it.\n\nDesign every screen with a clear point of view and finish the \
+                    job without shortcuts.";
+        let skill = format!("<skill id=\"impeccable\">\n{body}\n</skill>");
+        // The body alone would pin English: only the envelope excludes it.
+        assert_eq!(name(body), Some("English".into()));
+        let message: AgentMessage = serde_json::from_value(json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": format!("{prompt} Usar /skill:impeccable") },
+                { "type": "text", "text": skill }
+            ],
+            "timestamp": 1
+        }))
+        .unwrap();
+        assert_eq!(detect(&message).map(|l| l.name), Some("Portuguese".into()));
+        // Prose after `</skill>` counts again.
+        assert_eq!(
+            name(&format!("{skill}\n{prompt}")),
+            Some("Portuguese".into())
+        );
+        // Only a skill invocation: nothing of the user's to detect.
+        assert_eq!(name(&format!("/skill:impeccable\n{skill}")), None);
+        assert_eq!(name(&skill), None);
+    }
+
+    #[test]
     fn non_user_messages_are_never_detected() {
         let custom: AgentMessage = serde_json::from_value(json!({
             "role": "custom",
@@ -328,7 +367,7 @@ mod tests {
         };
         let line = runtime_line(&english);
         assert!(line.starts_with("Response language: English (from the user's first message)."));
-        assert!(line.contains("every agent_trigger `description`"));
+        assert!(line.contains("every agent_call `description`"));
         assert!(line.contains("unless the user explicitly asks for another language"));
         assert!(line.ends_with("Never infer it from names, paths or the locale."));
 

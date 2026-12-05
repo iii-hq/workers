@@ -1,9 +1,9 @@
-import * as PopoverPrimitive from '@radix-ui/react-popover'
 import {
   AlertCircle,
   Check,
+  ChevronDown,
   CornerDownLeft,
-  Folder,
+  FolderOpen,
   GitBranch,
   Pencil,
   Plus,
@@ -20,16 +20,17 @@ import {
   useRef,
   useState,
 } from 'react'
+import { Popover, PopoverContent } from '@/components/shadcn/popover'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
-import { Dialog, DialogContent, DialogTitle } from '@/components/ui/Dialog'
+import { Hint } from '@/components/ui/Hint'
 import { StatusDot } from '@/components/ui/StatusDot'
-import { DESKTOP_POINTER_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import {
-  deleteHarnessProject,
-  type HarnessProject,
-  listHarnessProjects,
-  upsertHarnessProject,
-} from '@/lib/backend/projects'
+  deleteSavedFolder,
+  listSavedFolders,
+  type SavedFolder,
+  upsertSavedFolder,
+} from '@/lib/backend/folders'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 import {
@@ -48,6 +49,7 @@ import {
   worktreeIndicators,
 } from '@/lib/worktrees'
 import { basename, FolderBrowser, isAbsPath, parentOf } from './FolderBrowser'
+import { OpenFolderPicker } from './OpenFolderPicker'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -57,7 +59,7 @@ import { basename, FolderBrowser, isAbsPath, parentOf } from './FolderBrowser'
  * Per-session working-directory picker, project-switcher style.
  *
  * Opens to your harness projects (most-recent first) — pick one in a click,
- * or "Add project" to browse for a new directory (`FolderBrowser`: a dialog
+ * or "Add folder" to browse for a new directory (`FolderBrowser`: a dialog
  * with parent columns on desktop, the same sheet on phones). The search box
  * filters projects live; pasting an absolute path selects it. Every
  * selection — pasted, remembered, or browsed — is
@@ -98,8 +100,12 @@ interface DirectoryPickerProps {
   /** Show the worktrees tab next to directory browsing. */
   worktrees?: WorktreePickerOptions
   className?: string
-  /** Compact text-only trigger used when the picker is part of a sentence. */
-  triggerAppearance?: 'default' | 'inline'
+  /**
+   * `inline` is the text-only trigger used when the picker is part of a
+   * sentence; `chip` is a small dropdown button (folder, name, caret) for a
+   * dialog corner, with a tooltip naming the full path.
+   */
+  triggerAppearance?: 'default' | 'inline' | 'chip'
   /** Trigger copy while no directory has been resolved yet. */
   emptyLabel?: string
   /** Render only the picker content inside an existing sheet page. */
@@ -111,9 +117,9 @@ interface DirectoryPickerProps {
 }
 
 function withProject(
-  projects: HarnessProject[],
-  project: HarnessProject,
-): HarnessProject[] {
+  projects: SavedFolder[],
+  project: SavedFolder,
+): SavedFolder[] {
   return [
     project,
     ...projects.filter((item) => item.path !== project.path),
@@ -135,10 +141,10 @@ function ProjectRow({
   onSaveRename,
   onForget,
 }: {
-  project: HarnessProject
+  project: SavedFolder
   selected: boolean
   /** Faint trailing text: "default" for the pinned row, the parent folder
-      when two projects share a name. */
+ when two projects share a name. */
   hint?: string
   disabled: boolean
   renaming: boolean
@@ -159,7 +165,7 @@ function ProjectRow({
           onSaveRename()
         }}
       >
-        <Folder className="size-4 shrink-0 text-ink-faint" aria-hidden />
+        <FolderOpen className="size-4 shrink-0 text-ink-faint" aria-hidden />
         <input
           // biome-ignore lint/a11y/noAutofocus: rename starts from an explicit pointer/keyboard action
           autoFocus
@@ -167,13 +173,13 @@ function ProjectRow({
           aria-label={`name for ${project.path}`}
           value={draftName}
           onChange={(event) => onDraftNameChange(event.target.value)}
-          className="min-w-0 flex-1 rounded-sm bg-panel-raised px-2 py-1.5 font-sans text-base text-ink outline-none focus-visible:ring-2 focus-visible:ring-rule-focus md:py-1 md:text-[12px]"
+          className="min-w-0 flex-1 rounded-sm bg-panel-raised px-2 py-1.5 font-inter text-base text-ink outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:py-1 md:text-sm"
         />
         <button
           type="submit"
           disabled={disabled}
           aria-label={`save name for ${project.path}`}
-          className="relative flex size-10 shrink-0 items-center justify-center rounded-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus disabled:opacity-50 md:size-7"
+          className="relative flex size-10 shrink-0 items-center justify-center rounded-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 md:size-7"
         >
           <Save className="size-4 shrink-0" aria-hidden />
           <span
@@ -185,7 +191,7 @@ function ProjectRow({
           type="button"
           onClick={onCancelRename}
           aria-label="cancel rename"
-          className="relative flex size-10 shrink-0 items-center justify-center rounded-sm text-ink-ghost hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus md:size-7"
+          className="relative flex size-10 shrink-0 items-center justify-center rounded-sm text-ink-ghost hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:size-7"
         >
           <X className="size-4 shrink-0" aria-hidden />
           <span
@@ -209,31 +215,31 @@ function ProjectRow({
         disabled={disabled}
         onClick={onSelect}
         aria-current={selected ? 'true' : undefined}
-        className="flex min-h-14 min-w-0 flex-1 items-center gap-3 rounded-md px-3 py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus disabled:opacity-50 md:min-h-8 md:gap-2 md:px-2 md:py-1"
+        className="flex min-h-14 min-w-0 flex-1 items-center gap-3 rounded-md px-3 py-2.5 text-left focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 md:min-h-8 md:gap-2 md:px-2 md:py-1"
         title={project.path}
       >
-        <Folder
+        <FolderOpen
           className={cn(
             'size-4 shrink-0',
             selected ? 'text-ink' : 'text-ink-faint',
           )}
           aria-hidden
         />
-        <span className="flex min-w-0 flex-1 items-baseline gap-2 font-sans text-base md:text-[12px]">
+        <span className="flex min-w-0 flex-1 items-baseline gap-2 font-inter text-base md:text-sm">
           <span className="min-w-0 truncate font-medium text-ink">
             {project.name}
           </span>
           {hint ? (
-            <span className="min-w-0 truncate text-ink-ghost">{hint}</span>
+            <span className="min-w-0 truncate text-ink-faint">{hint}</span>
           ) : null}
         </span>
       </button>
       <button
         type="button"
         aria-label={`rename ${project.name}`}
-        title="rename project"
+        title="rename folder"
         onClick={onBeginRename}
-        className="relative flex size-12 shrink-0 items-center justify-center rounded-sm text-ink-ghost hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus md:size-7 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
+        className="relative flex size-12 shrink-0 items-center justify-center rounded-sm text-ink-ghost hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:size-7 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
       >
         <span
           className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
@@ -245,9 +251,9 @@ function ProjectRow({
         <button
           type="button"
           aria-label={`forget ${project.name}`}
-          title="forget this project"
+          title="forget this folder"
           onClick={onForget}
-          className="relative flex size-12 shrink-0 items-center justify-center rounded-sm text-ink-ghost hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus md:size-7 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
+          className="relative flex size-12 shrink-0 items-center justify-center rounded-sm text-ink-ghost hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:size-7 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
         >
           <span
             className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
@@ -283,7 +289,7 @@ export function DirectoryPicker({
   worktrees,
   className,
   triggerAppearance = 'default',
-  emptyLabel = 'Choose project',
+  emptyLabel = 'Choose folder',
   presentation = 'trigger',
   onSelect,
   popoverAlign = 'end',
@@ -293,12 +299,12 @@ export function DirectoryPicker({
   const [view, setView] = useState<'projects' | 'browse' | 'worktrees'>(
     'projects',
   )
-  const [projects, setProjects] = useState<HarnessProject[]>([])
+  const [projects, setProjects] = useState<SavedFolder[]>([])
   const [projectsLoading, setProjectsLoading] = useState(true)
   const [query, setQuery] = useState('')
   const [renamingPath, setRenamingPath] = useState<string | null>(null)
   const [projectName, setProjectName] = useState('')
-  // desktop "Add project" dialog (phones browse inside the sheet instead)
+  // desktop "Add folder" dialog (phones browse inside the sheet instead)
   const [browseOpen, setBrowseOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [validating, setValidating] = useState<string | null>(null)
@@ -308,15 +314,14 @@ export function DirectoryPicker({
   const [wtError, setWtError] = useState<string | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const mobileSheet = useMediaQuery('(max-width: 767px)')
-  const pointerFine = useMediaQuery(DESKTOP_POINTER_QUERY)
   const browseInDialog = !embedded && !mobileSheet
 
   const refreshProjects = useCallback(async () => {
     setProjectsLoading(true)
     try {
-      setProjects(await listHarnessProjects())
+      setProjects(await listSavedFolders())
     } catch (err) {
-      setError(`can't load projects — ${errMsg(err)}`)
+      setError(`can't load folders — ${errMsg(err)}`)
     } finally {
       setProjectsLoading(false)
     }
@@ -385,12 +390,12 @@ export function DirectoryPicker({
       const res = await validateWorkspaceDir(dir)
       if (res.ok) {
         try {
-          const project = await upsertHarnessProject(res.path)
+          const project = await upsertSavedFolder(res.path)
           setProjects((current) => withProject(current, project))
           setValidating(null)
           select(res.path)
         } catch (err) {
-          setError(`can't save this project — ${errMsg(err)}`)
+          setError(`can't save this folder — ${errMsg(err)}`)
           setValidating(null)
         }
         return
@@ -405,18 +410,18 @@ export function DirectoryPicker({
     setValidating(dir)
     setError(null)
     try {
-      await deleteHarnessProject(dir)
+      await deleteSavedFolder(dir)
       setProjects((current) =>
         current.filter((project) => project.path !== dir),
       )
     } catch (err) {
-      setError(`can't remove this project — ${errMsg(err)}`)
+      setError(`can't remove this folder — ${errMsg(err)}`)
     } finally {
       setValidating(null)
     }
   }, [])
 
-  const beginRename = useCallback((project: HarnessProject) => {
+  const beginRename = useCallback((project: SavedFolder) => {
     setRenamingPath(project.path)
     setProjectName(project.name)
     setError(null)
@@ -427,11 +432,11 @@ export function DirectoryPicker({
     setValidating(renamingPath)
     setError(null)
     try {
-      const project = await upsertHarnessProject(renamingPath, projectName)
+      const project = await upsertSavedFolder(renamingPath, projectName)
       setProjects((current) => withProject(current, project))
       setRenamingPath(null)
     } catch (err) {
-      setError(`can't rename this project — ${errMsg(err)}`)
+      setError(`can't rename this folder — ${errMsg(err)}`)
     } finally {
       setValidating(null)
     }
@@ -490,7 +495,7 @@ export function DirectoryPicker({
         .map(([name]) => name),
     )
   }, [projects])
-  const hintFor = (project: HarnessProject): string | undefined =>
+  const hintFor = (project: SavedFolder): string | undefined =>
     ambiguousNames.has(project.name)
       ? `…/${basename(parentOf(project.path))}`
       : undefined
@@ -524,7 +529,7 @@ export function DirectoryPicker({
     : emptyLabel
 
   const validationError = error ? (
-    <div className="mb-2 flex items-start gap-2 rounded-md bg-warn-muted px-3 py-2 font-sans text-base text-warn md:text-[11px]">
+    <div className="mb-2 flex items-start gap-2 rounded-md bg-warn-muted px-3 py-2 font-inter text-base text-warn md:text-xs">
       <AlertCircle className="size-4 shrink-0" aria-hidden />
       <span className="min-w-0 [overflow-wrap:anywhere]">{error}</span>
     </div>
@@ -534,12 +539,12 @@ export function DirectoryPicker({
     return (
       <span
         className={cn(
-          'inline-flex items-center gap-1 px-2 py-1 font-sans text-[11px] text-ink-faint',
+          'inline-flex items-center gap-1 px-2 py-1 font-inter text-xs text-ink-faint',
           className,
         )}
         title={value ?? 'no working directory'}
       >
-        <Folder size={16} aria-hidden />
+        <FolderOpen size={16} aria-hidden />
         <span className="max-w-[160px] truncate">{label}</span>
       </span>
     )
@@ -555,37 +560,68 @@ export function DirectoryPicker({
       )}
     >
       {!embedded ? (
-        <button
-          ref={triggerRef}
-          type="button"
-          disabled={disabled}
-          aria-label={
-            triggerAppearance === 'inline'
-              ? `select project folder, current folder: ${label}`
-              : 'working directory'
-          }
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          title={value ?? 'choose a working directory'}
-          onClick={() => (open ? setOpen(false) : openPanel())}
-          className={cn(
-            triggerAppearance === 'inline'
-              ? 'relative inline-flex min-w-0 h-6.5 items-baseline border-dashed border-b border-ink-faint/50 px-0.5 font-sans font-medium text-ink hover:border-ink hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus disabled:opacity-50'
-              : 'inline-flex h-12 min-w-0 items-center gap-2 rounded-sm border border-transparent bg-transparent px-3 font-sans text-base text-ink-faint hover:bg-surface-hover hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus disabled:opacity-50 sm:h-9 sm:text-[13px]',
-            externalError ? 'text-warn' : value ? 'text-ink' : 'text-ink-faint',
-          )}
+        <Hint
+          label={value ? `Folder · ${value}` : 'Choose a folder'}
+          side="bottom"
+          align="start"
+          disabled={triggerAppearance !== 'chip'}
         >
-          {triggerAppearance === 'default' ? (
-            <Folder aria-hidden className="size-4 shrink-0" />
-          ) : null}
-          <span className="min-w-0 max-w-[18rem] truncate">{label}</span>
-          {triggerAppearance === 'inline' ? (
-            <span
-              className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-              aria-hidden="true"
-            />
-          ) : null}
-        </button>
+          <button
+            ref={triggerRef}
+            type="button"
+            disabled={disabled}
+            aria-label={
+              triggerAppearance === 'default'
+                ? 'working directory'
+                : `select folder, current folder: ${label}`
+            }
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            title={
+              triggerAppearance === 'chip'
+                ? undefined
+                : (value ?? 'choose a working directory')
+            }
+            onClick={() => (open ? setOpen(false) : openPanel())}
+            className={cn(
+              triggerAppearance === 'inline'
+                ? 'relative inline-flex min-w-0 h-6.5 items-baseline border-dashed border-b border-ink-faint/50 px-0.5 font-inter font-medium text-ink hover:border-input hover:text-ink focus:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50'
+                : triggerAppearance === 'chip'
+                  ? // A ghost dropdown button: the folder and name read as the
+                    // dialog's scope, the caret says it is a choice.
+                    'group/chip inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2 font-inter text-sm font-medium transition-colors duration-[var(--motion-duration-control)] hover:bg-muted hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-muted aria-expanded:text-foreground disabled:opacity-50'
+                  : 'inline-flex h-12 min-w-0 items-center gap-2 rounded-sm border border-transparent bg-transparent px-3 font-inter text-base text-ink-faint hover:bg-surface-hover hover:text-ink focus:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 sm:h-9 sm:text-sm',
+              externalError
+                ? 'text-warn'
+                : value
+                  ? 'text-ink'
+                  : 'text-ink-faint',
+            )}
+          >
+            {triggerAppearance !== 'inline' ? (
+              <FolderOpen
+                aria-hidden
+                className={cn(
+                  'size-4 shrink-0',
+                  triggerAppearance === 'chip' && 'text-muted-foreground',
+                )}
+              />
+            ) : null}
+            <span className="min-w-0 max-w-[18rem] truncate">{label}</span>
+            {triggerAppearance === 'chip' ? (
+              <ChevronDown
+                aria-hidden
+                className="size-4 shrink-0 text-muted-foreground transition-transform duration-[var(--motion-duration-control)] group-aria-expanded/chip:rotate-180"
+              />
+            ) : null}
+            {triggerAppearance === 'inline' ? (
+              <span
+                className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
+                aria-hidden="true"
+              />
+            ) : null}
+          </button>
+        </Hint>
       ) : null}
 
       <DirectoryPickerSurface
@@ -601,7 +637,7 @@ export function DirectoryPicker({
         {worktrees?.enabled ? (
           <div
             role="tablist"
-            className="mx-4 mb-3 flex shrink-0 gap-1 rounded-md bg-surface p-1 font-sans text-base md:mx-0 md:mb-1 md:p-0.5 md:text-[11px]"
+            className="mx-4 mb-3 flex shrink-0 gap-1 rounded-md bg-surface p-1 font-inter text-base md:mx-0 md:mb-1 md:p-0.5 md:text-xs"
           >
             <button
               type="button"
@@ -614,7 +650,7 @@ export function DirectoryPicker({
                 setError(null)
               }}
               className={cn(
-                'min-h-12 flex-1 rounded-sm px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus md:min-h-7 md:py-1',
+                'min-h-12 flex-1 rounded-sm px-3 py-2 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:min-h-7 md:py-1',
                 view !== 'worktrees'
                   ? 'bg-panel-raised text-ink ring-1 ring-edge'
                   : 'text-ink-faint hover:bg-surface-hover hover:text-ink',
@@ -628,7 +664,7 @@ export function DirectoryPicker({
               aria-selected={view === 'worktrees'}
               onClick={() => void enterWorktrees()}
               className={cn(
-                'min-h-12 flex-1 rounded-sm px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus md:min-h-7 md:py-1',
+                'min-h-12 flex-1 rounded-sm px-3 py-2 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:min-h-7 md:py-1',
                 view === 'worktrees'
                   ? 'bg-panel-raised text-ink ring-1 ring-edge'
                   : 'text-ink-faint hover:bg-surface-hover hover:text-ink',
@@ -640,10 +676,10 @@ export function DirectoryPicker({
         ) : null}
 
         {/* search — a boxed field on the mobile sheet, a bare line with a
-            magnifier on desktop where the popover itself is the box;
-            FolderBrowser brings its own */}
+ magnifier on desktop where the popover itself is the box;
+ FolderBrowser brings its own */}
         {view === 'browse' ? null : (
-          <div className="mx-4 mb-3 flex min-h-12 shrink-0 items-center gap-2 rounded-md bg-surface px-3 py-2 focus-within:ring-2 focus-within:ring-rule-focus md:mx-0 md:mb-1 md:min-h-8 md:rounded-none md:border-b md:border-rule-2 md:bg-transparent md:px-2 md:py-1 md:focus-within:ring-0">
+          <div className="mx-4 mb-3 flex min-h-12 shrink-0 items-center gap-2 rounded-md bg-surface px-3 py-2 focus-within:ring-3 focus-within:ring-ring/50 md:mx-0 md:mb-1 md:min-h-8 md:rounded-none md:border-b md:border-border md:bg-transparent md:px-2 md:py-1 md:focus-within:ring-0">
             <Search className="size-4 shrink-0 text-ink-ghost" aria-hidden />
             <input
               // biome-ignore lint/a11y/noAutofocus: desktop popovers keep keyboard-first filtering; mobile avoids opening the keyboard on entry
@@ -653,12 +689,12 @@ export function DirectoryPicker({
               onKeyDown={onSearchKey}
               placeholder={
                 view === 'projects'
-                  ? 'Search projects or paste a path…'
+                  ? 'Search folders or paste a path…'
                   : 'Filter worktrees…'
               }
-              aria-label="search projects and directories"
+              aria-label="search folders and directories"
               name="directory-search"
-              className="min-w-0 flex-1 bg-transparent text-base text-ink placeholder:text-ink-ghost focus:outline-none md:text-[12px]"
+              className="min-w-0 flex-1 bg-transparent text-base text-ink placeholder:text-ink-ghost focus:outline-none md:text-sm"
             />
           </div>
         )}
@@ -673,11 +709,11 @@ export function DirectoryPicker({
           >
             {validationError}
             {wtLoading ? (
-              <div className="rounded-md bg-surface px-3 py-4 font-sans text-base text-ink-faint md:text-[11px]">
+              <div className="rounded-md bg-surface px-3 py-4 font-inter text-base text-ink-faint md:text-xs">
                 Loading worktrees…
               </div>
             ) : wtError ? (
-              <div className="flex items-start gap-2 rounded-md bg-warn-muted px-3 py-3 font-sans text-base text-warn md:text-[11px]">
+              <div className="flex items-start gap-2 rounded-md bg-warn-muted px-3 py-3 font-inter text-base text-warn md:text-xs">
                 <AlertCircle className="size-4 shrink-0" aria-hidden />
                 <span className="min-w-0 [overflow-wrap:anywhere]">
                   {wtError}
@@ -702,15 +738,15 @@ export function DirectoryPicker({
                           ? `${wt.path} — land in progress; not retargetable`
                           : `${wt.path} — claim and use this worktree`
                     }
-                    className="flex min-h-14 w-full items-center gap-3 rounded-md px-3 py-2.5 text-left hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus disabled:opacity-50 md:min-h-9 md:gap-2 md:py-1.5"
+                    className="flex min-h-14 w-full items-center gap-3 rounded-md px-3 py-2.5 text-left hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 md:min-h-9 md:gap-2 md:py-1.5"
                   >
                     <GitBranch
                       className="size-4 shrink-0 text-ink-faint"
                       aria-hidden
                     />
-                    <span className="flex min-w-0 flex-1 items-center gap-1.5 font-sans text-base md:text-[12px]">
+                    <span className="flex min-w-0 flex-1 items-center gap-1.5 font-inter text-base md:text-sm">
                       <span className="truncate text-ink">{wt.branch}</span>
-                      <span className="shrink-0 rounded-sm bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink-ghost tabular-nums">
+                      <span className="shrink-0 rounded-sm bg-surface px-1.5 py-0.5 font-mono text-xs text-ink-faint tabular-nums">
                         {shortWorktreeId(wt.worktree_id)}
                       </span>
                       {dirty ? (
@@ -723,17 +759,17 @@ export function DirectoryPicker({
                       ) : null}
                       {ahead > 0 ? (
                         <span
-                          className="shrink-0 text-[11px] text-ink-faint tabular-nums"
+                          className="shrink-0 text-xs text-ink-faint tabular-nums"
                           title={`${ahead} commit(s) ahead of base`}
                         >
                           +{ahead}
                         </span>
                       ) : null}
                     </span>
-                    <span className="flex shrink-0 items-center gap-1.5 font-sans text-sm md:text-[11px]">
+                    <span className="flex shrink-0 items-center gap-1.5 font-inter text-sm md:text-xs">
                       {wt.session_id ? (
                         <span
-                          className="max-w-[80px] truncate text-ink-ghost"
+                          className="max-w-[80px] truncate text-ink-faint"
                           title={`claimed by ${wt.session_id}`}
                         >
                           {wt.session_id}
@@ -758,7 +794,7 @@ export function DirectoryPicker({
                 )
               })
             ) : (
-              <div className="rounded-md bg-surface px-3 py-4 font-sans text-base text-ink-faint md:text-[11px]">
+              <div className="rounded-md bg-surface px-3 py-4 font-inter text-base text-ink-faint md:text-xs">
                 {q
                   ? 'No matching worktrees.'
                   : 'No managed worktrees yet. Create one with worktree::create.'}
@@ -778,7 +814,7 @@ export function DirectoryPicker({
                 type="button"
                 disabled={validating !== null}
                 onClick={() => void validateAndSelect(query)}
-                className="flex min-h-14 w-full items-center gap-3 rounded-md bg-surface-selected px-3 py-2.5 text-left font-sans text-base text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus disabled:opacity-50 md:min-h-9 md:gap-2 md:py-1.5 md:text-[12px]"
+                className="flex min-h-14 w-full items-center gap-3 rounded-md bg-surface-selected px-3 py-2.5 text-left font-inter text-base text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 md:min-h-9 md:gap-2 md:py-1.5 md:text-sm"
               >
                 <CornerDownLeft className="size-4 shrink-0" aria-hidden />
                 <span className="truncate font-mono">Use {query.trim()}</span>
@@ -786,8 +822,8 @@ export function DirectoryPicker({
             ) : null}
 
             {projectsLoading ? (
-              <div className="rounded-md bg-surface px-3 py-4 font-sans text-base text-ink-faint md:text-[11px]">
-                Loading projects…
+              <div className="rounded-md bg-surface px-3 py-4 font-inter text-base text-ink-faint md:text-xs">
+                Loading folders…
               </div>
             ) : null}
 
@@ -846,24 +882,13 @@ export function DirectoryPicker({
             filteredProjects.length === 0 &&
             !showDefaultRow &&
             !isAbsPath(query) ? (
-              <div className="rounded-md bg-surface px-3 py-4 font-sans text-base text-ink-faint md:text-[11px]">
+              <div className="rounded-md bg-surface px-3 py-4 font-inter text-base text-ink-faint md:text-xs">
                 {projects.length === 0
-                  ? 'No projects yet.'
-                  : 'No matching projects.'}{' '}
+                  ? 'No folders yet.'
+                  : 'No matching folders.'}{' '}
                 Add one to get started.
               </div>
             ) : null}
-
-            <div className="mt-1 border-t border-rule-2 pt-1">
-              <button
-                type="button"
-                onClick={addProject}
-                className="flex min-h-14 w-full items-center gap-3 rounded-md px-3 py-2.5 text-left font-sans text-base font-medium text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus md:min-h-8 md:gap-2 md:px-2 md:py-1 md:text-[12px]"
-              >
-                <Plus className="size-4 shrink-0 text-ink-faint" aria-hidden />
-                Add project
-              </button>
-            </div>
           </div>
         ) : (
           <FolderBrowser
@@ -880,33 +905,34 @@ export function DirectoryPicker({
             }}
           />
         )}
+        {/* Add folder stays under the list, never scrolling away with it. */}
+        {view === 'projects' && (
+          <div className="mx-4 mt-1 shrink-0 border-t border-border pt-1 md:mx-0">
+            <button
+              type="button"
+              onClick={addProject}
+              className="flex min-h-14 w-full items-center gap-3 rounded-md px-3 py-2.5 text-left font-inter text-base font-medium text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:min-h-8 md:gap-2 md:px-2 md:py-1 md:text-sm"
+            >
+              <Plus className="size-4 shrink-0 text-ink-faint" aria-hidden />
+              Add folder
+            </button>
+          </div>
+        )}
       </DirectoryPickerSurface>
 
       {browseInDialog ? (
-        <Dialog open={browseOpen} onOpenChange={setBrowseOpen}>
-          <DialogContent
-            aria-describedby={undefined}
-            className="flex h-[min(40rem,85vh)] w-[min(60rem,calc(100vw-2rem))] max-w-none flex-col overflow-hidden p-0"
-            onOpenAutoFocus={(event) => {
-              // No keyboard to type with: don't raise the on-screen one.
-              if (!pointerFine) event.preventDefault()
-            }}
-            onCloseAutoFocus={(event) => {
-              // "Add project" lived in the popover, which is gone.
-              event.preventDefault()
-              triggerRef.current?.focus()
-            }}
-          >
-            <DialogTitle className="px-4 pt-4 pb-3">Add project</DialogTitle>
-            <FolderBrowser
-              wide
-              keyboard={pointerFine}
-              busy={validating !== null}
-              error={error}
-              onUse={(dir) => void validateAndSelect(dir)}
-            />
-          </DialogContent>
-        </Dialog>
+        <OpenFolderPicker
+          open={browseOpen}
+          onOpenChange={(next) => {
+            setBrowseOpen(next)
+            // "Add folder" lived in the popover, which is gone.
+            if (!next) triggerRef.current?.focus()
+          }}
+          onAdded={(path) => {
+            void refreshProjects()
+            select(path)
+          }}
+        />
       ) : null}
     </div>
   )
@@ -937,7 +963,7 @@ function DirectoryPickerSurface({
       // biome-ignore lint/a11y/useSemanticElements: this flex surface owns scroll layout and cannot use fieldset's rendering semantics
       <div
         role="group"
-        aria-label="select working directory"
+        aria-label="Choose a folder"
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-transparent"
       >
         {children}
@@ -949,8 +975,8 @@ function DirectoryPickerSurface({
     return (
       <BottomSheet open={open} onOpenChange={onOpenChange}>
         <BottomSheetContent
-          heading="Projects"
-          closeLabel="Close project picker"
+          heading="Choose a folder"
+          closeLabel="Close folder picker"
           className="h-[min(36rem,calc(100dvh-1.5rem))]"
         >
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -962,26 +988,25 @@ function DirectoryPickerSurface({
   }
 
   return (
-    <PopoverPrimitive.Root open={open} onOpenChange={onOpenChange}>
-      <PopoverPrimitive.Anchor
-        virtualRef={triggerRef as RefObject<HTMLButtonElement>}
-      />
-      <PopoverPrimitive.Portal>
-        <PortalScope>
-          <PopoverPrimitive.Content
-            side="top"
-            align={alignToInlineTrigger ? 'center' : align}
-            sideOffset={8}
-            collisionPadding={12}
-            sticky="always"
-            role="dialog"
-            aria-label="select working directory"
-            className="iii-ui-motion-dropdown z-50 max-h-[var(--radix-popover-content-available-height)] w-[min(320px,calc(100vw-24px))] overflow-y-auto overscroll-contain rounded-lg border border-edge bg-panel-raised p-1 shadow-floating"
-          >
-            {children}
-          </PopoverPrimitive.Content>
-        </PortalScope>
-      </PopoverPrimitive.Portal>
-    </PopoverPrimitive.Root>
+    <Popover open={open} onOpenChange={(next) => onOpenChange(next)}>
+      <PopoverContent
+        anchor={triggerRef}
+        side="top"
+        align={alignToInlineTrigger ? 'center' : align}
+        sideOffset={8}
+        collisionPadding={12}
+        sticky
+        role="dialog"
+        aria-label="Choose a folder"
+        className="iii-ui-motion-dropdown max-h-(--available-height) w-[min(320px,calc(100vw-24px))] gap-0 overflow-y-auto overscroll-contain p-1"
+      >
+        {/* The picker's title (D27): the saved folders follow, then Add
+ folder to browse for a new one. */}
+        <div className="px-2 pt-1.5 pb-1 font-inter text-xs font-medium text-ink-faint">
+          Choose a folder
+        </div>
+        <PortalScope>{children}</PortalScope>
+      </PopoverContent>
+    </Popover>
   )
 }

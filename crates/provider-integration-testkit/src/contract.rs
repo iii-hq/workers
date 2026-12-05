@@ -3,16 +3,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, Context};
+use anyhow::{Context, bail};
 use axum::http::StatusCode;
 use iii_sdk::errors::Error as IiiError;
-use iii_sdk::{register_worker, IIIClient, RegisterFunction};
+use iii_sdk::{IIIClient, RegisterFunction, register_worker};
 use llm_router::register::register_router;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::case::{CredentialMode, ProtocolFamily, ProviderCase};
 use crate::protocol::{auth_response, happy_sse, quota_response, truncated_sse};
-use crate::runtime::{call, provider_init_options, test_init_options, Engine};
+use crate::runtime::{Engine, call, provider_init_options, test_init_options};
 use crate::stub::{CapturedRequest, StubResponse, StubUpstream};
 
 const API_KEY: &str = "provider-contract-api-key";
@@ -189,20 +189,22 @@ pub(crate) async fn chat(
     request_id: &str,
 ) -> anyhow::Result<ChatResult> {
     let consumer = register_worker(engine_url, test_init_options());
-    let channel = iii_sdk::helpers::create_channel(&consumer, None).await?;
+    let pipe = consumer.pipe().await?;
     let frames = Arc::new(Mutex::new(Vec::<Value>::new()));
     let captured = frames.clone();
-    channel
-        .reader
-        .on_message(move |message| {
-            if let Ok(frame) = serde_json::from_str(&message) {
+    // The router writes to the pipe's write end; the payload carries its ref.
+    let writer_ref = serde_json::to_value(&pipe.output)?;
+    let input = pipe.input;
+    let pump = tokio::spawn(async move {
+        use tokio_stream::StreamExt;
+        let mut items = input.frames();
+        while let Some(Ok(item)) = items.next().await {
+            if let iii_sdk::protocol::ChannelItem::Text(message) = item
+                && let Ok(frame) = serde_json::from_str(&message)
+            {
                 captured.lock().expect("frames lock").push(frame);
             }
-        })
-        .await;
-    let writer_ref = channel.writer_ref.clone();
-    let pump = tokio::spawn(async move {
-        let _ = channel.reader.read_all().await;
+        }
     });
     let response = call(
         &consumer,
@@ -243,15 +245,6 @@ pub(crate) async fn chat(
 pub(crate) async fn run_contract(case: ProviderCase) -> anyhow::Result<()> {
     eprintln!("provider contract: {} ({})", case.id, case.family.id());
     let engine = Engine::start().await?;
-    let isolated_home = tempfile::tempdir()?;
-    std::env::set_var("HOME", isolated_home.path());
-    std::env::set_var("CODEX_HOME", isolated_home.path().join("codex"));
-    std::env::set_var("CLAUDE_CONFIG_DIR", isolated_home.path().join("claude"));
-    std::env::set_var("PROVIDER_READ_TIMEOUT_SECS", "5");
-    if case.id == "command-code" {
-        std::env::set_var("CMD_ZDR", "0");
-    }
-
     let stub = StubUpstream::start(case).await?;
     stub.respond([StubResponse::sse(happy_sse(case.family))]);
     let router = register_worker(&engine.url, test_init_options());
@@ -320,12 +313,11 @@ pub(crate) async fn run_contract(case: ProviderCase) -> anyhow::Result<()> {
     stub.clear_requests();
     stub.respond([quota_response(case)]);
     let quota = chat(&engine.url, case, case.model, "contract-quota").await?;
+    let error = assert_terminal_error(&quota, "permanent", false)?;
     anyhow::ensure!(
-        quota.response["ok"] == false,
-        "quota response: {}",
-        quota.response
+        error["content"] == json!([]),
+        "startup diagnostics leaked into assistant output: {error}"
     );
-    assert_error_kind(&quota.frames, "permanent")?;
     anyhow::ensure!(stub.post_requests().len() == 1, "quota request was retried");
 
     // A pre-content transient failure is retried once by the router.
@@ -348,30 +340,50 @@ pub(crate) async fn run_contract(case: ProviderCase) -> anyhow::Result<()> {
         "transient retry count mismatch"
     );
 
+    // The provider accepted the request but the body broke before any model output.
+    stub.clear_requests();
+    stub.respond([StubResponse::interrupted_sse(": keepalive\n\n")]);
+    let empty = chat(&engine.url, case, case.model, "contract-interrupted-start").await?;
+    let error = assert_terminal_error(&empty, "transient", true)?;
+    anyhow::ensure!(
+        error["content"] == json!([])
+            && error["error_message"]
+                .as_str()
+                .is_some_and(|s| s.contains("stream read failed")),
+        "unexpected error before the first token: {error}"
+    );
+    anyhow::ensure!(
+        stub.post_requests().len() == 1,
+        "accepted stream was retried by the router"
+    );
+
     // A cut inside function-call arguments: one transient error, no retry
     // after forwarded content, and the next call succeeds without a restart.
     stub.clear_requests();
     stub.respond([StubResponse::sse(truncated_sse(case.family))]);
     let truncated = chat(&engine.url, case, case.model, "contract-truncated").await?;
-    anyhow::ensure!(
-        truncated.response["ok"] == false,
-        "truncated response: {}",
-        truncated.response
-    );
-    assert_error_kind(&truncated.frames, "transient")?;
-    assert_truncated_partial(&truncated.frames)?;
-    anyhow::ensure!(
-        truncated
-            .frames
-            .iter()
-            .filter(|frame| is_terminal(frame))
-            .count()
-            == 1,
-        "truncated stream must end in exactly one terminal frame"
-    );
+    let truncated_error = assert_terminal_error(&truncated, "transient", true)?;
+    assert_truncated_partial(truncated_error)?;
     anyhow::ensure!(
         stub.post_requests().len() == 1,
         "truncated stream was retried after content reached the caller"
+    );
+    // A short HTTP body hits the transport read-error path, independently
+    // of how the SSE decoder handles clean EOF. Both must retain the same blocks.
+    stub.clear_requests();
+    stub.respond([StubResponse::interrupted_sse(truncated_sse(case.family))]);
+    let interrupted = chat(&engine.url, case, case.model, "contract-read-error").await?;
+    let error = assert_terminal_error(&interrupted, "transient", true)?;
+    anyhow::ensure!(
+        error["error_message"]
+            .as_str()
+            .is_some_and(|s| s.contains("stream read failed"))
+            && error["content"] == truncated_error["content"],
+        "read failure lost or changed the partial response: {error}"
+    );
+    anyhow::ensure!(
+        stub.post_requests().len() == 1,
+        "partial stream was retried by the router"
     );
     stub.clear_requests();
     stub.respond([StubResponse::sse(happy_sse(case.family))]);
@@ -421,12 +433,7 @@ pub(crate) async fn run_contract(case: ProviderCase) -> anyhow::Result<()> {
     stub.clear_requests();
     stub.respond([auth_response(case.family)]);
     let auth = chat(&engine.url, case, case.model, "contract-auth").await?;
-    anyhow::ensure!(
-        auth.response["ok"] == false,
-        "auth response: {}",
-        auth.response
-    );
-    assert_error_kind(&auth.frames, "auth_expired")?;
+    assert_terminal_error(&auth, "auth_expired", false)?;
     anyhow::ensure!(stub.post_requests().len() == 1, "auth request was retried");
 
     write_contract_result(case)?;
@@ -458,7 +465,9 @@ fn write_contract_result(case: ProviderCase) -> anyhow::Result<()> {
             "model-change",
             "quota-no-retry",
             "transient-retry",
+            "interruption-before-first-token",
             "truncated-stream-no-retry",
+            "interrupted-http-body",
             "abort",
             "auth-no-retry"
         ]
@@ -481,23 +490,20 @@ fn is_terminal(frame: &Value) -> bool {
     matches!(frame["type"].as_str(), Some("done") | Some("error"))
 }
 
-fn assert_truncated_partial(frames: &[Value]) -> anyhow::Result<()> {
-    let last = frames
-        .last()
-        .context("truncated stream emitted no frames")?;
-    let message = last["error"]["error_message"].as_str().unwrap_or_default();
+fn assert_truncated_partial(error: &Value) -> anyhow::Result<()> {
+    let message = error["error_message"].as_str().unwrap_or_default();
     anyhow::ensure!(
         message.contains("stream truncated") && message.contains("phase=sse-decode"),
-        "truncation error must name the decode phase: {last}"
+        "truncation error must name the decode phase: {error}"
     );
-    let content = last["error"]["content"]
+    let content = error["content"]
         .as_array()
         .context("truncated error carries no content")?;
     anyhow::ensure!(
         content
             .iter()
             .any(|block| block["type"] == "text" && block["text"] == "partial contract"),
-        "truncated error must keep the streamed text: {last}"
+        "truncated error must keep the streamed text: {error}"
     );
     let function_calls: Vec<_> = content
         .iter()
@@ -505,7 +511,7 @@ fn assert_truncated_partial(frames: &[Value]) -> anyhow::Result<()> {
         .collect();
     anyhow::ensure!(
         !function_calls.is_empty(),
-        "truncated error must keep the unfinished function call: {last}"
+        "truncated error must keep the unfinished function call: {error}"
     );
     for block in function_calls {
         let arguments = &block["arguments"];
@@ -517,14 +523,35 @@ fn assert_truncated_partial(frames: &[Value]) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn assert_error_kind(frames: &[Value], expected: &str) -> anyhow::Result<()> {
-    let last = frames.last().context("error stream emitted no frames")?;
-    anyhow::ensure!(last["type"] == "error", "terminal frame: {last}");
+fn assert_terminal_error<'a>(
+    chat: &'a ChatResult,
+    kind: &str,
+    retryable: bool,
+) -> anyhow::Result<&'a Value> {
+    let response = &chat.response;
     anyhow::ensure!(
-        last["error"]["error_kind"] == expected,
-        "error kind mismatch: {last}"
+        response["ok"] == false
+            && response["error"]["kind"] == kind
+            && response["error"]["retryable"] == retryable,
+        "unexpected router error: {response}"
     );
-    Ok(())
+    let last = chat
+        .frames
+        .last()
+        .context("error stream emitted no frames")?;
+    anyhow::ensure!(
+        last["type"] == "error"
+            && last["error"]["error_kind"] == kind
+            && chat
+                .frames
+                .iter()
+                .filter(|frame| is_terminal(frame))
+                .count()
+                == 1,
+        "expected one terminal {kind} error, got {:?}",
+        chat.frames
+    );
+    Ok(&last["error"])
 }
 
 fn assert_request(
@@ -578,5 +605,112 @@ fn assert_request(
             .is_some_and(|tools| !tools.is_empty()),
         "tool schema missing: {body}"
     );
+    Ok(())
+}
+
+/// First-boot registration of provider-claude-code against a fresh engine,
+/// where no registration token exists yet. Two concurrent first declares (as
+/// boot and `router::on-ready` issue them) must both be accepted. Then, in
+/// each boot order, the provider must register, persist its token, be
+/// accepted again with that token, and serve the stub's catalog.
+///
+/// `router::provider::register` does not accept observers, so the boot
+/// orders cannot count refused declares; the concurrent declares are the
+/// zero-refusal proof.
+#[cfg(all(test, feature = "provider-claude-code"))]
+pub(crate) async fn claude_code_first_boot_registration() -> anyhow::Result<()> {
+    use provider_claude_code::register::{DeclareLock, declare_once};
+
+    let case = crate::case::enabled_cases()
+        .into_iter()
+        .find(|case| case.id == provider_claude_code::PROVIDER_ID)
+        .context("claude-code case")?;
+    {
+        let engine = Engine::start().await?;
+        let router = register_worker(&engine.url, test_init_options());
+        register_router(router.clone())
+            .await
+            .context("register router")?;
+        let provider = register_worker(&engine.url, provider_init_options(case.id));
+        // One provider's lock, as register_provider shares it between its
+        // boot declare and its `router::on-ready` declare.
+        let lock = DeclareLock::default();
+        let (first, second) = tokio::join!(
+            declare_once(&provider, &lock),
+            declare_once(&provider, &lock)
+        );
+        first.context("first of two concurrent first declares")?;
+        second.context("second of two concurrent first declares")?;
+        wait_for_registration_token(&provider, case.id).await?;
+        provider.shutdown();
+        router.shutdown();
+    }
+
+    for provider_first in [true, false] {
+        let order = if provider_first {
+            "provider before router"
+        } else {
+            "provider after router"
+        };
+        let engine = Engine::start().await?;
+        eprintln!("first-boot registration: {order} on {}", engine.url);
+        let stub = StubUpstream::start(case).await?;
+
+        let router = register_worker(&engine.url, test_init_options());
+        let provider = register_worker(&engine.url, provider_init_options(case.id));
+        if provider_first {
+            (case.register)(provider.clone()).await?;
+        }
+        register_router(router.clone())
+            .await
+            .context("register router")?;
+        configure(&router, case, &stub.endpoint(case.generation_path)).await?;
+        if !provider_first {
+            (case.register)(provider.clone()).await?;
+        }
+        wait_for_provider(&router, case.id)
+            .await
+            .with_context(|| format!("{order}: provider listed"))?;
+        wait_for_registration_token(&provider, case.id).await?;
+        declare_once(&provider, &DeclareLock::default())
+            .await
+            .with_context(|| format!("{order}: declare with the persisted token"))?;
+
+        // Registration needs no credential. Until the synthetic vault exists
+        // a refresh finds none and lists nothing, without any HTTP; then the
+        // ordinary refresh serves the stub's catalog.
+        let vault = register_fake_vault(&engine.url, case.credential).await;
+        call(
+            &router,
+            &format!("provider::{}::refresh_models", case.id),
+            json!({}),
+        )
+        .await
+        .with_context(|| format!("{order}: refresh_models"))?;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let list = call(
+                &router,
+                "router::models::list",
+                json!({ "provider": case.id }),
+            )
+            .await?;
+            if list["models"]
+                .as_array()
+                .is_some_and(|models| models.iter().any(|model| model["id"] == case.model))
+            {
+                break;
+            }
+            if Instant::now() >= deadline {
+                bail!("{order}: catalog not served: {list}");
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        provider.shutdown();
+        router.shutdown();
+        if let Some(vault) = vault {
+            vault.shutdown();
+        }
+    }
     Ok(())
 }

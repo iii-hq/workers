@@ -1,30 +1,31 @@
 //! Sub-agent spawning (harness.md § Sub-agents). A child is an ordinary
 //! harness run in a child session, seeded through the same CAS as
-//! `harness::send`. Spawning is fire-and-forget: the caller gets the child's
-//! ids immediately and never its result — delegation flows one way, downward,
-//! and outcomes come back only through the state the child writes and the
-//! `harness::turn-completed` event its finalize emits. The `ParentLink` is
-//! kept for event filters and console nesting, not for result delivery.
+//! `harness::send`. A spawn returns the child's ids at once. An in-turn spawn
+//! first arms a harness-owned once wake for the parent (`child_report`), so
+//! the child's end wakes the parent with its final reply, or only with a
+//! failure when the parent armed its own wake in that turn. The `ParentLink`
+//! serves event filters, console nesting and the stop cascade.
 
 use std::collections::BTreeMap;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use crate::call::ResultData;
+use crate::child_report::{Armed, Mode, Report};
 use crate::clients::SessionClient;
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::send::{self as send, normalize_message, TurnLineage};
+use crate::functions::send::{self as send, TurnLineage, normalize_message};
 use crate::functions::spawn::{SpawnRequest, SubagentDisplay};
 use crate::ids;
 use crate::policy;
 use crate::prompt;
-use crate::trigger::ResultData;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
 use crate::types::turn::{
-    fs_scope_metadata, ExposeMode, FunctionPolicy, ParentLink, TurnOptions, TurnRecord,
+    ExposeMode, FunctionPolicy, ParentLink, TurnOptions, TurnRecord, fs_scope_metadata,
 };
 
 /// The ids of a freshly-seeded child turn.
@@ -32,8 +33,9 @@ pub struct ChildIds {
     pub session_id: String,
     pub turn_id: String,
     /// The named session already existed — its transcript and parent linkage
-    /// were retained (in-turn reuse is confined to the caller's own tree).
+    /// were retained (in-turn reuse is confined to a child the caller spawned).
     pub reused: bool,
+    pub report: Report,
 }
 
 /// Guarded spawn from a live turn (the dispatch path AND the approval-release
@@ -151,15 +153,45 @@ pub fn spawned_result(child: &ChildIds) -> ResultData {
     } else {
         ""
     };
-    let text = format!("{ids}{reuse_note}");
+    let (wait, report) = match child.report {
+        Report::On(Mode::All) => (
+            "\nWhen it ends, its final reply wakes you as `[notification] child <name> finished: …` \
+             (a failed or max_turns end as `[notification] child ended: …`). End your turn once \
+             every child is spawned; do not poll, and do not state its result before that \
+             notification. `harness::status` gives child health; its transcript is partial \
+             while status is running.",
+            "all",
+        ),
+        Report::On(Mode::Failures) => (
+            "\nThe wake you armed carries its result; only a failed or max_turns end also wakes \
+             you, as `[notification] child ended: …`. End your turn once every child is spawned. \
+             `harness::status` gives child health; its transcript is partial while status is \
+             running.",
+            "failures",
+        ),
+        Report::Capacity => (
+            "\nNo report will come: this session already holds 64 observers. To wait for its \
+             result, arm a wake on the destination its task writes and read it once, or \
+             unobserve one you no longer need. `harness::status` gives child health; its \
+             transcript is partial while status is running.",
+            "capacity",
+        ),
+        Report::Off => (
+            "\nTo wait for its result: arm a wake on the destination its task \
+             writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
+             arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` gives \
+             child health; its transcript is partial while status is running.",
+            "off",
+        ),
+    };
     ResultData {
-        content: vec![ContentBlock::text(text)],
+        content: vec![ContentBlock::text(format!("{ids}{reuse_note}{wait}"))],
         is_error: false,
         details: json!({
             "child_session_id": child.session_id,
             "child_turn_id": child.turn_id,
-            "fire_and_forget": true,
             "reused": child.reused,
+            "report": report,
         }),
     }
 }
@@ -182,8 +214,8 @@ pub async fn spawn_child(
 /// options, else the read-only baseline. Then the capability wall: unless the
 /// spawn opted into `orchestrator: true`, the child's deny globs gain
 /// [`policy::CONTROL_PLANE_DENY`] — a leaf performs its assignment and updates
-/// the shared medium; it cannot spawn, message sessions, or touch trigger
-/// registrations, whatever its prompt says. Denies union through subsetting,
+/// the shared medium; it cannot spawn, message sessions, or remove
+/// observers, whatever its prompt says. Denies union through subsetting,
 /// so a leaf's own children stay leaves. Any real whitelist then keeps the
 /// contract-discovery pair ([`policy::CHILD_DISCOVERY_ALLOW`]) and the skills
 /// fetch ([`policy::CHILD_SKILLS_ALLOW`]): the sub-agent contract makes a
@@ -201,11 +233,9 @@ fn child_functions(
         Some(p) => policy::subset_policy(p.options.functions.as_ref(), requested),
         None => requested.cloned().or_else(|| cfg.default_functions.clone()),
     };
-    if !orchestrator {
-        if let Some(p) = functions.as_mut() {
-            p.deny
-                .extend(policy::CONTROL_PLANE_DENY.iter().map(|s| s.to_string()));
-        }
+    if !orchestrator && let Some(p) = functions.as_mut() {
+        p.deny
+            .extend(policy::CONTROL_PLANE_DENY.iter().map(|s| s.to_string()));
     }
     let mut dispatch_only = Vec::new();
     if let Some(p) = functions.as_mut() {
@@ -257,7 +287,7 @@ fn child_contract_ids(
     task: &str,
     profile_preloaded: Option<&BTreeMap<String, Option<String>>>,
 ) -> Vec<String> {
-    let Some(p) = policy.filter(|p| p.expose == ExposeMode::AgentTrigger && !p.allow.is_empty())
+    let Some(p) = policy.filter(|p| p.expose == ExposeMode::AgentCall && !p.allow.is_empty())
     else {
         return Vec::new();
     };
@@ -314,8 +344,10 @@ fn task_function_ids(task: &str) -> Vec<String> {
 /// Only ids the public registry lists, or the intercepted session controls,
 /// are resolved — an internal-only id (a config-change handler, a console
 /// watch), a Rust path, a harness-native id or a typo is dropped without a
-/// lookup, never seeded as "pre-verified". Best effort: nothing resolvable
-/// seeds nothing.
+/// lookup, never seeded as "pre-verified". An id listed in another namespace
+/// too is dropped as well: the seeded block names no namespace, so it must be
+/// the only copy, the one a bare call reaches. Best effort: nothing
+/// resolvable seeds nothing.
 async fn seed_contracts(
     deps: &Deps,
     ids: Vec<String>,
@@ -328,9 +360,16 @@ async fn seed_contracts(
     let listed: Vec<String> = ids
         .into_iter()
         .filter(|id| {
+            let implicit = crate::clients::engine::resolve_namespace(id, None);
+            let holders: Vec<&str> = snapshot
+                .functions
+                .iter()
+                .filter(|d| d.function_id == *id)
+                .map(|d| d.namespace.as_str())
+                .collect();
             policy.allows(id)
-                && (crate::functions::subscribe::control_contract(id).is_some()
-                    || snapshot.functions.iter().any(|d| d.function_id == *id))
+                && (crate::functions::observe::control_contract(id).is_some()
+                    || holders == [implicit.as_str()])
         })
         .collect();
     if listed.is_empty() {
@@ -378,11 +417,14 @@ fn child_agent_id<'a>(
 /// spawn, while the tree does most of the work. `SpawnOptions` carries no
 /// provider options of its own, so the parent's are the only ones a child can
 /// have. An explicit child effort removes inherited native reasoning overrides
-/// while keeping unrelated provider options. A profile's own effort is applied
-/// after this, and still wins.
+/// while keeping unrelated provider options. An explicit spawn level beats the
+/// child's profile; otherwise the profile's effort beats the inherited parent
+/// effort.
 fn child_reasoning(
     requested: Option<ThinkingLevel>,
     parent_record: Option<&TurnRecord>,
+    agent: Option<&crate::agents::ResolvedAgent>,
+    provider: Option<&str>,
 ) -> (Option<ThinkingLevel>, Option<BTreeMap<String, Value>>) {
     let mut provider_options = parent_record.and_then(|p| p.options.provider_options.clone());
     if let (Some(_), Some(options)) = (requested, provider_options.as_mut()) {
@@ -393,10 +435,12 @@ fn child_reasoning(
             options.remove("reasoning_effort");
         }
     }
-    (
-        requested.or_else(|| parent_record.and_then(|p| p.options.thinking_level)),
-        provider_options,
-    )
+    let mut thinking_level =
+        requested.or_else(|| parent_record.and_then(|p| p.options.thinking_level));
+    if let Some(agent) = agent.filter(|_| requested.is_none()) {
+        agent.apply_reasoning(provider, &mut thinking_level, &mut provider_options);
+    }
+    (thinking_level, provider_options)
 }
 
 /// Seed a child session + turn and enqueue its first step. When
@@ -443,7 +487,7 @@ async fn seed_child(
         .unwrap_or(false);
 
     let ChildFunctions {
-        policy: functions,
+        policy: mut functions,
         dispatch_only,
     } = child_functions(
         cfg,
@@ -452,12 +496,13 @@ async fn seed_child(
         orchestrator,
     );
 
-    let preload_policy = crate::policy::CompiledPolicy::from(functions.as_ref());
     // Resolve the agent profile (if any) before anything else fallible — an
-    // unknown id must not leave a session behind.
+    // unknown id must not leave a session behind. It clamps `functions` to the
+    // profile's `functions_policy` AFTER the discovery grants were unioned in,
+    // so those survive only where the profile allows them.
     let agent = match agent_id {
         Some(id) => Some(
-            crate::agents::resolve(deps, cfg, id, &preload_policy)
+            crate::agents::resolve(deps, cfg, id, &mut functions)
                 .await
                 .map_err(|error| {
                     if inherited {
@@ -475,6 +520,7 @@ async fn seed_child(
         ),
         None => None,
     };
+    let preload_policy = crate::policy::CompiledPolicy::from(functions.as_ref());
     let display = normalize_display(merged_display(req.display.as_ref(), agent.as_ref()).as_ref())?;
 
     let agent_route = agent
@@ -552,17 +598,12 @@ async fn seed_child(
             .extend(seeded_digests);
     }
     let (entry_id, origin) = (Some(ids::spawn_entry_id()), Some(json!({ "spawn": true })));
-    let (mut thinking_level, mut provider_options) = child_reasoning(
+    let (thinking_level, provider_options) = child_reasoning(
         req.options.as_ref().and_then(|o| o.thinking_level),
         parent_record,
+        agent.as_ref(),
+        provider.as_deref(),
     );
-    if let Some(agent) = agent.as_ref() {
-        agent.apply_reasoning(
-            provider.as_deref(),
-            &mut thinking_level,
-            &mut provider_options,
-        );
-    }
     let explicit_root = req
         .options
         .as_ref()
@@ -586,6 +627,7 @@ async fn seed_child(
         }
         _ => None,
     };
+    let child_scope = child_filesystem_scope(explicit_root, parent_record, confine_to.as_deref())?;
     let mut options = TurnOptions {
         model,
         provider,
@@ -615,6 +657,7 @@ async fn seed_child(
         max_cost_usd: parent_record.and_then(|p| p.options.max_cost_usd),
         budget_root_session_id: parent_record
             .and_then(|p| p.options.budget_root_session_id.clone()),
+        budget_ledger: parent_record.and_then(|p| p.options.budget_ledger.clone()),
         thinking_level,
         provider_options,
         output: req
@@ -623,16 +666,20 @@ async fn seed_child(
             .and_then(|o| o.output.clone())
             .unwrap_or_default(),
         functions,
-        metadata: child_filesystem_scope(explicit_root, parent_record, confine_to.as_deref())?,
+        metadata: child_scope.clone(),
         // The child's own resolved identity: the profile the spawn named, or
         // the parent's when it named none.
         agent: agent.as_ref().map(|a| a.identity.clone()),
         preloaded_contracts,
         seeded_contracts,
+        agent_extensions: Vec::new(),
         // A child writes its progress labels for the same user, in the
         // language the root session pinned. A parentless spawn has none to
         // copy; a reused child session keeps its own (`send::seed_new`).
         response_language: parent_record.and_then(|p| p.options.response_language.clone()),
+        // Composer args are the person's picks for their own chat: never
+        // inherited, so a child's runtime context has no Composer line.
+        composer_args: None,
         max_validation_retries: req
             .options
             .as_ref()
@@ -640,6 +687,32 @@ async fn seed_child(
             .unwrap_or(cfg.max_validation_retries),
         max_transient_resumes: cfg.max_transient_resumes,
     };
+    // A child continuing the parent's profile takes the profiles the parent
+    // added to it too (`harness::agent::extend`), resolved for the child like
+    // its own profile: under its policy, after its own contracts.
+    let parent_extensions = parent_record
+        .filter(|_| inherited)
+        .map(|p| p.options.agent_extensions.as_slice())
+        .unwrap_or_default();
+    for id in parent_extensions {
+        let extension = crate::agents::resolve_extension(
+            deps,
+            cfg,
+            id,
+            &preload_policy,
+            options.preloaded_contracts.as_ref(),
+            agent.as_ref().is_none_or(|profile| profile.skills_index),
+        )
+        .await
+        .map_err(|error| {
+            HarnessError::InvalidRequest(format!(
+                "sub-agent inherits the profile `{id}` its parent turn added, which no longer \
+                 resolves: {error}. Name `agent` explicitly, or give the child its own \
+                 `options.system_prompt`."
+            ))
+        })?;
+        crate::agent_extend::apply(&mut options, &extension);
+    }
     // Child session, with sub-agent linkage and optional display identity
     // merged into SessionMeta.metadata. The display name is also the title on
     // creation; `session::ensure` deliberately keeps an existing session's
@@ -648,17 +721,33 @@ async fn seed_child(
     // parentless spawn has no parent turn, but a caller-supplied
     // `parent_session_id` still writes a display-only link so the console
     // nests the child (no policy inheritance, no parent-call resolution).
-    // `spawned_by` is always "agent": every spawn is a direct call now —
-    // trigger delivery never creates an agent.
-    let linkage = send::session_metadata_with_agent(
-        child_session_metadata(
-            parent,
-            req.parent_session_id.as_deref(),
-            depth,
-            display.as_ref(),
-            crate::judge::current_provider().as_deref(),
+    // `spawned_by` is always "agent": every spawn is a direct call — an
+    // observer delivery never creates an agent.
+    // A sub-agent belongs to its parent's project (chat-projects D8): the
+    // parent's `project_id` (or `"none"`) is copied into the child's metadata.
+    let parent_project = match parent
+        .map(|p| p.session_id.as_str())
+        .or(req.parent_session_id.as_deref())
+    {
+        Some(parent_id) => crate::functions::projects::session_project(&session, parent_id).await,
+        None => None,
+    };
+    // The child's folder is mirrored into the session metadata too: the turn
+    // record alone runs the child in it, but clients (the ADE composer's
+    // project chip) read the session's `fs_scope.root`.
+    let linkage = session_metadata_with_scope(
+        send::session_metadata_with_agent(
+            child_session_metadata(
+                parent,
+                req.parent_session_id.as_deref(),
+                depth,
+                display.as_ref(),
+                crate::judge::current_provider().as_deref(),
+                parent_project.as_deref(),
+            ),
+            agent.as_ref(),
         ),
-        agent.as_ref(),
+        child_scope.as_ref(),
     );
     let topology = deps.topology.lock().await;
     if let Some(parent_id) = parent
@@ -708,8 +797,8 @@ async fn seed_child(
                 // Reuse is legitimate for a parentless caller (a fork, or
                 // delivering a reaction into an existing chat). From a live
                 // turn it is almost always a cross-run id collision — models
-                // re-invent the same "random" ids — so it is confined to the
-                // caller's own tree and reported back either way (`reused`).
+                // re-invent the same "random" ids — so it is confined to a
+                // child the caller spawned and reported back either way (`reused`).
                 if let Some(p) = parent {
                     validate_turn_reuse(
                         &p.session_id,
@@ -742,6 +831,11 @@ async fn seed_child(
     } else {
         None
     };
+    // A re-tasked child keeps its own working directory (it may have moved
+    // into a worktree it created): `send` inherits it from the child's turn.
+    if keeps_own_root(explicit_root, previous_child.as_ref()) {
+        options.metadata = None;
+    }
     // A sub-agent of a live turn keeps the folders its parent was granted, or
     // it could not reach them under a `workspace` boundary.
     if let Some(from) = grants_source(parent, previous_child.as_ref()) {
@@ -749,7 +843,8 @@ async fn seed_child(
             .await?;
     }
     // A profile's skills are PRELOADED into its prompt (agents.rs), never a
-    // filter: only an explicit `options.skills` narrows the child's index.
+    // filter: only an explicit `options.skills` narrows the child's index, and
+    // a profile with `skills_index: false` drops it.
     let requested_skills = req
         .options
         .as_ref()
@@ -765,6 +860,7 @@ async fn seed_child(
         &mut options,
         child_skill_previous(reused, previous_child.as_ref()),
         requested_skills,
+        agent.as_ref().is_none_or(|profile| profile.skills_index),
     )
     .await?;
 
@@ -791,29 +887,90 @@ async fn seed_child(
     // opening task. Seeding by hand here is what let a spawn into an ALREADY
     // RUNNING session overwrite that session's turn record; the merge path
     // steers it instead.
-    let (outcome, _) = send::deliver(
+    let armed = match (parent, parent_record) {
+        (Some(link), Some(record)) => {
+            let _topology = deps.topology.lock().await;
+            crate::functions::delete_session_tree::ensure_live(deps, &link.session_id).await?;
+            Some(
+                crate::child_report::arm(
+                    deps,
+                    link,
+                    record,
+                    &child_session_id,
+                    title.unwrap_or(&child_session_id),
+                )
+                .await?,
+            )
+        }
+        // A direct spawn has no turn to park.
+        _ => None,
+    };
+    let report = armed.as_ref().map_or(Report::Off, Armed::report);
+    let delivered = send::deliver(
         deps,
         cfg,
         &child_session_id,
         options,
         send::Delivery {
+            channel: send::DeliveryChannel::InvokedAgent,
+            continuation_entry_id: None,
             message: &task,
             entry_id: entry_id.as_deref(),
             origin: origin.as_ref(),
             lineage: &lineage,
-            caller_holds_session_lock: caller_holds_child_session_lock(
-                parent_record,
-                &child_session_id,
-            ),
+            caller_holds_session_lock: false,
             skills_explicit: requested_skills.is_some(),
+            inherits_prompt: false,
+            budget_ledger: None,
         },
     )
-    .await?;
+    .await;
+    let (outcome, _) = match delivered {
+        Ok(delivered) => delivered,
+        Err(e) => {
+            if let Some(Armed::Created(b)) = &armed {
+                crate::child_report::disarm(deps, b).await;
+            }
+            return Err(e);
+        }
+    };
+
+    // A reused session's project follows the root only once a turn really
+    // runs there: after every fallible step above, and only for a freshly
+    // seeded turn (a merge, queue or duplicate leaves the running turn in its
+    // old root). Re-read under the topology lock, like `send`'s mirrors, so
+    // a concurrent metadata write is not lost. The turn record already holds
+    // the root; a failed display write is logged and the spawn stands.
+    if reused && !outcome.merged && !outcome.queued && !outcome.deduplicated {
+        let _topology = deps.topology.lock().await;
+        let stored = match session.metadata_of(&child_session_id).await {
+            Ok(stored) => stored,
+            Err(error) => {
+                tracing::warn!(
+                    child_session_id = %child_session_id,
+                    error = %error,
+                    "could not read the reused session's metadata to store the spawn's filesystem root"
+                );
+                None
+            }
+        };
+        if let Some(merged) =
+            stored.and_then(|stored| rescoped_session_metadata(stored, child_scope.as_ref()))
+            && let Err(error) = session.set_metadata(&child_session_id, merged).await
+        {
+            tracing::warn!(
+                child_session_id = %child_session_id,
+                error = %error,
+                "could not store the spawn's filesystem root in the reused session's metadata"
+            );
+        }
+    }
 
     Ok(ChildIds {
         session_id: outcome.session_id,
         turn_id: outcome.turn_id,
         reused,
+        report,
     })
 }
 
@@ -823,15 +980,8 @@ fn child_skill_previous(reused: bool, previous_child: Option<&TurnRecord>) -> Op
         .flatten()
 }
 
-fn caller_holds_child_session_lock(
-    parent_record: Option<&TurnRecord>,
-    child_session_id: &str,
-) -> bool {
-    parent_record.is_some_and(|parent| parent.session_id == child_session_id)
-}
-
 /// Display defaults from the agent profile: no explicit display → the
-/// profile's name (truncated to the 48-char cap), icon, and color; an explicit
+/// profile's name (cut to the 48-char cap by `normalize_display`), icon, and color; an explicit
 /// display keeps its fields and borrows profile appearance where fields are
 /// absent. Without a profile the request passes through untouched.
 fn merged_display(
@@ -848,7 +998,7 @@ fn merged_display(
             ..d.clone()
         }),
         None => Some(SubagentDisplay {
-            name: agent.name.chars().take(48).collect(),
+            name: agent.name.clone(),
             icon: agent.icon,
             color: agent.color,
         }),
@@ -867,16 +1017,47 @@ fn normalize_display(
             "spawn display.name must not be empty".into(),
         ));
     }
-    if name.chars().count() > 48 {
-        return Err(HarnessError::InvalidRequest(
-            "spawn display.name must be at most 48 characters".into(),
-        ));
-    }
+    // Display-only, like the colour: a long name is cut, not refused. A
+    // refused spawn cost live orchestrators a step per lead whose
+    // `<KEY> · <title>` ran past the cap.
+    let name: String = name.chars().take(48).collect();
     Ok(Some(SubagentDisplay {
-        name: name.to_string(),
+        name: name.trim_end().to_string(),
         icon: display.icon,
         color: display.color,
     }))
+}
+
+/// Merge the child's `fs_scope` into its session metadata (see the linkage
+/// in `seed_child`). No scope leaves the metadata as it is.
+fn session_metadata_with_scope(metadata: Option<Value>, scope: Option<&Value>) -> Option<Value> {
+    let Some(scope) = scope.and_then(Value::as_object) else {
+        return metadata;
+    };
+    let mut object = metadata
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    object.extend(scope.clone());
+    Some(Value::Object(object))
+}
+
+/// A reused child session's metadata with its `fs_scope` moved to the root
+/// this spawn runs it in, or `None` when it already matches (or the spawn has
+/// no root): `session::ensure` never rewrites a reused session's metadata.
+fn rescoped_session_metadata(
+    stored: serde_json::Map<String, Value>,
+    scope: Option<&Value>,
+) -> Option<serde_json::Map<String, Value>> {
+    let scope = scope?.as_object()?;
+    if scope
+        .iter()
+        .all(|(key, value)| stored.get(key) == Some(value))
+    {
+        return None;
+    }
+    let mut merged = stored;
+    merged.extend(scope.clone());
+    Some(merged)
 }
 
 /// `judge_provider` is the spawning turn's (its baggage): a sub-agent keeps
@@ -887,8 +1068,15 @@ fn child_session_metadata(
     depth: u32,
     display: Option<&SubagentDisplay>,
     judge_provider: Option<&str>,
+    project_id: Option<&str>,
 ) -> Option<Value> {
     let mut metadata = serde_json::Map::new();
+    if let Some(project_id) = project_id.filter(|id| !id.is_empty()) {
+        metadata.insert(
+            crate::projects::METADATA_KEY.into(),
+            Value::String(project_id.into()),
+        );
+    }
     if let Some(provider) = judge_provider {
         metadata.insert("judge_provider".into(), Value::String(provider.into()));
     }
@@ -1002,7 +1190,8 @@ fn child_filesystem_scope(
             return Err(HarnessError::InvalidRequest(format!(
                 "spawn filesystem_root {root:?} is outside this session's folder and grants \
                  ({}); under the `workspace` filesystem boundary a child is rooted inside them — \
-                 pick a folder there, or omit filesystem_root to inherit the parent's root",
+                 pick a folder there, or omit filesystem_root (a new child inherits the \
+                 parent's root, a reused child keeps its own)",
                 allowed.join(", ")
             )));
         }
@@ -1044,11 +1233,19 @@ fn grants_source<'a>(
         .map(|p| p.session_id.as_str())
 }
 
+/// Whether a spawn leaves the child's root to the child: it named none, and
+/// the child already ran a scoped turn. The child's metadata holds only
+/// `fs_scope`, so dropping it is what keeps the root.
+fn keeps_own_root(explicit_root: Option<&str>, previous_child: Option<&TurnRecord>) -> bool {
+    explicit_root.is_none()
+        && previous_child.is_some_and(|child| child.options.filesystem_root().is_some())
+}
+
 /// Reuse guard for an in-turn spawn that named an EXISTING session. Reuse is
-/// confined to the caller's own tree — itself (the merge path) or a child it
-/// spawned (re-task/retry). Anything else is a cross-owner collision:
-/// agent-invented ids repeat across runs (the same prompt re-invents the same
-/// "random" suffix), and silent reuse appends the new task to the old
+/// confined to a child the caller spawned (re-task/retry); the caller's own
+/// session is refused, since a task merged there creates no child. Anything
+/// else is a cross-owner collision: agent-invented ids repeat across runs
+/// (the same prompt re-invents the same "random" suffix), and silent reuse appends the new task to the old
 /// transcript and leaves the console nesting under the original parent.
 /// Parentless (direct) spawns are not guarded — forks and reaction delivery
 /// legitimately target foreign sessions, and there is no caller to check.
@@ -1057,7 +1254,14 @@ fn validate_turn_reuse(
     target_session_id: &str,
     existing_parent: Option<&str>,
 ) -> Result<(), HarnessError> {
-    if target_session_id == caller_session_id || existing_parent == Some(caller_session_id) {
+    if target_session_id == caller_session_id {
+        return Err(HarnessError::InvalidRequest(format!(
+            "spawn `session_id` `{target_session_id}` is your own session: no child was \
+             created. A spawn needs a NEW id for the child (a readable slug plus a random \
+             suffix); or omit `session_id`."
+        )));
+    }
+    if existing_parent == Some(caller_session_id) {
         return Ok(());
     }
     let owner = match existing_parent {
@@ -1066,7 +1270,7 @@ fn validate_turn_reuse(
     };
     Err(HarnessError::InvalidRequest(format!(
         "spawn session_id `{target_session_id}` already exists and {owner}: an in-turn spawn \
-         may reuse only its own session (`{caller_session_id}`) or a child it spawned itself. \
+         may reuse only a child it spawned itself. \
          Reuse keeps the existing transcript and parent, so a colliding id hijacks another \
          run's session — pick a fresh id, or omit session_id and the harness will generate one"
     )))
@@ -1091,12 +1295,18 @@ mod tests {
         TurnRecord {
             turn_id: "t_parent".into(),
             session_id: "s_parent".into(),
+            recall_context: None,
+            recall_sent: false,
             status: TurnStatus::AwaitingFunctions,
             step: 1,
             turn_count: 1,
             depth: 0,
             message_preview: None,
             abort: false,
+            exchange_finished: false,
+            continues: false,
+            owes_completion: false,
+            took_wakes: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,
             options: TurnOptions {
@@ -1110,6 +1320,7 @@ mod tests {
                 max_total_tokens: None,
                 max_cost_usd: None,
                 budget_root_session_id: None,
+                budget_ledger: None,
                 thinking_level: None,
                 provider_options: None,
                 output: OutputContract::Text,
@@ -1120,8 +1331,10 @@ mod tests {
                 max_transient_resumes: 1,
                 preloaded_contracts: None,
                 seeded_contracts: None,
+                agent_extensions: Vec::new(),
                 system_prompt_ref: None,
                 response_language: None,
+                composer_args: None,
             },
             calls: Default::default(),
             parent: None,
@@ -1132,14 +1345,23 @@ mod tests {
             skill_ack: None,
             skills_started: false,
             context_snapshot: None,
+            pre_generate_hook_tokens: None,
             result: None,
             result_error: None,
             stop_reason: None,
+            failure: None,
+            account: None,
+            autocompact: None,
+            compacting: None,
+            compaction_stopped: false,
             dispatch_only_functions: Vec::new(),
+            native_names: Default::default(),
             validation_retries: 0,
             transient_resumes: 0,
+            transient_resumes_total: 0,
             ask_step: None,
             ask_seen_step: None,
+            kept_reply: None,
             created_at: 1,
             updated_at: 1,
         }
@@ -1152,6 +1374,7 @@ mod tests {
             name: Some("Linkly".into()),
             icon: None,
             color: None,
+            functions_policy: None,
         });
         record
     }
@@ -1200,7 +1423,7 @@ mod tests {
             json!({ "thinking": "disabled" }),
         )]));
 
-        let (level, options) = child_reasoning(None, Some(&parent));
+        let (level, options) = child_reasoning(None, Some(&parent), None, None);
         assert_eq!(
             level,
             Some(ThinkingLevel::Low),
@@ -1212,17 +1435,17 @@ mod tests {
         );
 
         assert_eq!(
-            child_reasoning(Some(ThinkingLevel::Xhigh), Some(&parent)).0,
+            child_reasoning(Some(ThinkingLevel::Xhigh), Some(&parent), None, None).0,
             Some(ThinkingLevel::Xhigh),
             "an explicit spawn effort wins over the parent's"
         );
         assert_eq!(
-            child_reasoning(None, Some(&parent_record(None))),
+            child_reasoning(None, Some(&parent_record(None)), None, None),
             (None, None),
             "a parent that set nothing passes nothing down"
         );
         assert_eq!(
-            child_reasoning(None, None),
+            child_reasoning(None, None, None, None),
             (None, None),
             "a parentless spawn has nothing to inherit from"
         );
@@ -1241,7 +1464,7 @@ mod tests {
         });
         parent.options.provider_options = Some(serde_json::from_value(inherited.clone()).unwrap());
 
-        let (level, options) = child_reasoning(None, Some(&parent));
+        let (level, options) = child_reasoning(None, Some(&parent), None, None);
         assert_eq!(level, Some(ThinkingLevel::High));
         assert_eq!(serde_json::to_value(options).unwrap(), inherited);
 
@@ -1253,7 +1476,7 @@ mod tests {
             ThinkingLevel::High,
             ThinkingLevel::Xhigh,
         ] {
-            let (level, options) = child_reasoning(Some(requested), Some(&parent));
+            let (level, options) = child_reasoning(Some(requested), Some(&parent), None, None);
             assert_eq!(level, Some(requested));
             assert_eq!(
                 serde_json::to_value(options).unwrap(),
@@ -1275,15 +1498,50 @@ mod tests {
     }
 
     #[test]
-    fn only_an_in_turn_self_session_spawn_inherits_the_callers_lock() {
-        let parent = parent_record(None);
+    fn an_explicit_spawn_level_beats_the_profile_and_the_profile_beats_the_parent() {
+        let mut parent = parent_record(None);
+        parent.options.thinking_level = Some(ThinkingLevel::High);
+        parent.options.provider_options = Some(BTreeMap::from([(
+            "openai-codex".to_string(),
+            json!({ "reasoning_effort": "ultra" }),
+        )]));
+        let mut profile = resolved_agent("Coder", None);
+        profile.reasoning_effort = Some("high".into());
+        let codex = Some("openai-codex");
 
-        assert!(caller_holds_child_session_lock(
+        let (level, options) = child_reasoning(
+            Some(ThinkingLevel::Low),
             Some(&parent),
-            &parent.session_id
-        ));
-        assert!(!caller_holds_child_session_lock(Some(&parent), "s_child"));
-        assert!(!caller_holds_child_session_lock(None, &parent.session_id));
+            Some(&profile),
+            codex,
+        );
+        assert_eq!(level, Some(ThinkingLevel::Low), "the spawn's level wins");
+        assert_eq!(
+            options.unwrap()["openai-codex"],
+            json!({}),
+            "neither the parent's nor the profile's native effort rides along"
+        );
+
+        parent.options.thinking_level = Some(ThinkingLevel::Low);
+        parent.options.provider_options = None;
+        let (level, options) = child_reasoning(None, Some(&parent), Some(&profile), codex);
+        assert_eq!(
+            level,
+            Some(ThinkingLevel::High),
+            "the profile beats the parent"
+        );
+        assert_eq!(
+            options.unwrap()["openai-codex"],
+            json!({ "reasoning_effort": "high" })
+        );
+
+        profile.reasoning_effort = Some("ultra".into());
+        let (level, options) = child_reasoning(None, Some(&parent), Some(&profile), codex);
+        assert_eq!(level, None, "a native-only effort has no harness level");
+        assert_eq!(
+            options.unwrap()["openai-codex"],
+            json!({ "reasoning_effort": "ultra" })
+        );
     }
 
     fn spawn_request(model: Option<&str>, provider: Option<&str>) -> SpawnRequest {
@@ -1317,10 +1575,20 @@ mod tests {
         assert_eq!(normalized.color, Some(SubagentColor::Blue));
 
         assert!(normalize_display(Some(&display(" \n\t "))).is_err());
-        assert!(normalize_display(Some(&display(&"é".repeat(48)))).is_ok());
-        let error = normalize_display(Some(&display(&"é".repeat(49)))).unwrap_err();
-        assert_eq!(error.code(), "harness/invalid_request");
-        assert!(error.to_string().contains("at most 48 characters"));
+        let exact = normalize_display(Some(&display(&"é".repeat(48))))
+            .unwrap()
+            .unwrap();
+        assert_eq!(exact.name, "é".repeat(48));
+        // Display-only: a long name is cut to 48 characters, never refused.
+        let long = normalize_display(Some(&display(&"é".repeat(49))))
+            .unwrap()
+            .unwrap();
+        assert_eq!(long.name, "é".repeat(48));
+        assert_eq!(long.icon, Some(SubagentIcon::Code));
+        // A cut that ends on a space leaves no trailing whitespace.
+        let spaced = format!("{} tail", "a".repeat(47));
+        let cut = normalize_display(Some(&display(&spaced))).unwrap().unwrap();
+        assert_eq!(cut.name, "a".repeat(47));
     }
 
     #[test]
@@ -1331,7 +1599,14 @@ mod tests {
             function_call_id: "call_spawn".into(),
         };
         assert_eq!(
-            child_session_metadata(Some(&parent), None, 1, Some(&display("Frontend")), None),
+            child_session_metadata(
+                Some(&parent),
+                None,
+                1,
+                Some(&display("Frontend")),
+                None,
+                None
+            ),
             Some(json!({
                 "parent_session_id": "s_parent",
                 "parent_turn_id": "t_parent",
@@ -1347,10 +1622,30 @@ mod tests {
         );
     }
 
+    /// A sub-agent joins its parent's project, or stays out with it
+    /// (chat-projects D8: the child metadata copies `project_id`).
+    #[test]
+    fn a_subagent_copies_its_parents_project() {
+        let parent = ParentLink {
+            session_id: "s_parent".into(),
+            turn_id: "t_parent".into(),
+            function_call_id: "call_spawn".into(),
+        };
+        let metadata =
+            child_session_metadata(Some(&parent), None, 1, None, None, Some("prj_01ABC")).unwrap();
+        assert_eq!(metadata["project_id"], "prj_01ABC");
+        assert_eq!(metadata["parent_session_id"], "s_parent");
+        let kept_out =
+            child_session_metadata(Some(&parent), None, 1, None, None, Some("none")).unwrap();
+        assert_eq!(kept_out["project_id"], "none");
+        let no_project = child_session_metadata(Some(&parent), None, 1, None, None, None).unwrap();
+        assert!(no_project.get("project_id").is_none());
+    }
+
     #[test]
     fn parentless_display_still_creates_session_metadata() {
         assert_eq!(
-            child_session_metadata(None, None, 0, Some(&display("Explorer")), None),
+            child_session_metadata(None, None, 0, Some(&display("Explorer")), None, None),
             Some(json!({
                 "subagent_display": {
                     "name": "Explorer",
@@ -1359,9 +1654,12 @@ mod tests {
                 }
             }))
         );
-        assert_eq!(child_session_metadata(None, None, 0, None, None), None);
         assert_eq!(
-            child_session_metadata(None, None, 0, None, Some("semif")),
+            child_session_metadata(None, None, 0, None, None, None),
+            None
+        );
+        assert_eq!(
+            child_session_metadata(None, None, 0, None, Some("semif"), None),
             Some(json!({ "judge_provider": "semif" }))
         );
     }
@@ -1436,6 +1734,55 @@ mod tests {
         assert_eq!(
             inherit_filesystem_scope(Some(&parent)),
             Some(json!({ "fs_scope": { "root": "/work/project" } }))
+        );
+    }
+
+    #[test]
+    fn child_session_metadata_carries_the_child_project() {
+        // The ADE reads a session's project from its own metadata, not from
+        // the turn record: without this every sub-agent showed "Choose project".
+        let scope = fs_scope_metadata("/work/project");
+        let linkage = json!({ "parent_session_id": "s_parent", "depth": 1 });
+        assert_eq!(
+            session_metadata_with_scope(Some(linkage), Some(&scope)),
+            Some(json!({
+                "parent_session_id": "s_parent",
+                "depth": 1,
+                "fs_scope": { "root": "/work/project" },
+            }))
+        );
+        assert_eq!(
+            session_metadata_with_scope(None, Some(&scope)),
+            Some(json!({ "fs_scope": { "root": "/work/project" } }))
+        );
+        assert_eq!(session_metadata_with_scope(None, None), None);
+    }
+
+    #[test]
+    fn reused_child_session_follows_the_spawn_root() {
+        let stored = |root: &str| {
+            json!({ "parent_session_id": "s_parent", "fs_scope": { "root": root } })
+                .as_object()
+                .cloned()
+                .unwrap()
+        };
+        let scope = fs_scope_metadata("/work/wt_2");
+        assert_eq!(
+            rescoped_session_metadata(stored("/work/wt_1"), Some(&scope)),
+            Some(stored("/work/wt_2"))
+        );
+        assert_eq!(
+            rescoped_session_metadata(stored("/work/wt_2"), Some(&scope)),
+            None
+        );
+        assert_eq!(rescoped_session_metadata(stored("/work/wt_1"), None), None);
+        let unscoped = json!({ "parent_session_id": "s_parent" })
+            .as_object()
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            rescoped_session_metadata(unscoped, Some(&scope)),
+            Some(stored("/work/wt_2"))
         );
     }
 
@@ -1568,6 +1915,16 @@ mod tests {
         assert_eq!(grants_source(None, None), None);
     }
 
+    #[test]
+    fn a_retasked_child_keeps_its_own_root_unless_the_spawn_names_one() {
+        let moved = parent_record(Some(json!({ "fs_scope": { "root": "/repo.feat" } })));
+        assert!(keeps_own_root(None, Some(&moved)));
+        assert!(!keeps_own_root(Some("/elsewhere"), Some(&moved)));
+        // A first spawn, or a child that never ran scoped, takes the parent's.
+        assert!(!keeps_own_root(None, None));
+        assert!(!keeps_own_root(None, Some(&parent_record(None))));
+    }
+
     fn broad_policy() -> FunctionPolicy {
         FunctionPolicy {
             allow: vec!["*".into()],
@@ -1618,16 +1975,16 @@ mod tests {
         for id in [
             "harness::spawn",
             "harness::send",
-            "engine::unregister_trigger",
-            "engine::registered-triggers::list",
+            "harness::unobserve",
+            "engine::observers::list",
         ] {
             assert!(!compiled.allows(id), "{id} must be denied to a leaf child");
         }
-        // A leaf keeps registration so it can park on its own work instead of
-        // polling for it; `functions::subscribe` refuses the control-plane
-        // shapes of it. See MOT-4766.
+        // A leaf keeps `harness::observe` so it can park on its own work
+        // instead of polling for it; `functions::observe` refuses the
+        // control-plane shapes of it. See MOT-4766.
         assert!(
-            compiled.allows("engine::register_trigger"),
+            compiled.allows("harness::observe"),
             "a leaf must be able to arm its own wake"
         );
     }
@@ -1640,7 +1997,7 @@ mod tests {
         let orch = child_functions(&cfg, Some(&parent), None, true).policy;
         let compiled = policy::CompiledPolicy::from(orch.as_ref());
         assert!(compiled.allows("harness::spawn"));
-        assert!(compiled.allows("engine::register_trigger"));
+        assert!(compiled.allows("harness::observe"));
 
         // A narrow parent grants nothing extra, orchestrator or not.
         parent.options.functions = Some(FunctionPolicy {
@@ -1708,7 +2065,7 @@ mod tests {
         assert!(compiled.allows("directory::skills::get"));
         // The union grants the metadata plane only — the leaf wall and the
         // whitelist still hold.
-        assert!(!compiled.allows("engine::register_trigger"));
+        assert!(!compiled.allows("harness::observe"));
         assert!(!compiled.allows("database::execute"));
     }
 
@@ -1733,7 +2090,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_short_explicit_agent_trigger_allow_list_is_seeded_whole() {
+    fn only_a_short_explicit_agent_call_allow_list_is_seeded_whole() {
         let policy = |allow: Vec<String>, expose: ExposeMode| FunctionPolicy {
             allow,
             deny: vec![],
@@ -1743,10 +2100,10 @@ mod tests {
             .map(|i| format!("w::f{i}"))
             .collect();
         for p in [
-            policy(vec!["state::*".into()], ExposeMode::AgentTrigger),
-            policy(vec!["*".into()], ExposeMode::AgentTrigger),
-            policy(many, ExposeMode::AgentTrigger),
-            policy(vec![], ExposeMode::AgentTrigger),
+            policy(vec!["state::*".into()], ExposeMode::AgentCall),
+            policy(vec!["*".into()], ExposeMode::AgentCall),
+            policy(many, ExposeMode::AgentCall),
+            policy(vec![], ExposeMode::AgentCall),
             policy(vec!["state::set".into()], ExposeMode::Native),
         ] {
             assert!(
@@ -1790,7 +2147,7 @@ mod tests {
         let policy = FunctionPolicy {
             allow: [allow.clone(), vec!["x::*".into()]].concat(),
             deny: vec![],
-            expose: ExposeMode::AgentTrigger,
+            expose: ExposeMode::AgentCall,
         };
         // The glob disqualifies the allow-list; task ids fill up to the cap.
         let task = allow.join(" ");
@@ -1901,60 +2258,177 @@ mod tests {
         );
     }
 
+    /// The `seed_child` order: `child_functions` unions the discovery grants,
+    /// THEN `agents::resolve` clamps to the profile's `functions_policy`, so a
+    /// grant survives only where the profile allows it. Holds for a parentless
+    /// spawn and for an in-turn child that inherits a clamped parent's profile.
     #[test]
-    fn spawned_result_is_compact_for_fresh_and_reused_children() {
-        let fresh = spawned_result(&ChildIds {
+    fn a_profile_policy_clamps_the_child_after_the_discovery_grants() {
+        let cfg = WorkerConfig::default();
+        let ceiling = |allow: &[&str]| FunctionPolicy {
+            allow: allow.iter().map(|s| s.to_string()).collect(),
+            deny: vec!["shell::*".into()],
+            expose: Default::default(),
+        };
+        let spawn = |parent: Option<&TurnRecord>,
+                     requested: Option<&FunctionPolicy>,
+                     profile: &FunctionPolicy| {
+            let mut child = child_functions(&cfg, parent, requested, false);
+            policy::clamp_to(&mut child.policy, profile);
+            child
+        };
+        let narrow = FunctionPolicy {
+            allow: vec!["state::get".into(), "state::set".into()],
+            deny: vec![],
+            expose: Default::default(),
+        };
+
+        let child = spawn(None, Some(&narrow), &ceiling(&["state::get"]));
+        assert_eq!(child.policy.as_ref().unwrap().allow, vec!["state::get"]);
+        let compiled = policy::CompiledPolicy::from(child.policy.as_ref());
+        for id in [
+            "state::set",
+            "engine::functions::list",
+            "directory::skills::get",
+            "shell::exec",
+            "harness::spawn",
+        ] {
+            assert!(!compiled.allows(id), "{id} must be clamped away");
+        }
+        // The dropped grants stay in `dispatch_only`, which only filters the
+        // native toolset: nothing is seeded or granted from them.
+        assert!(
+            child
+                .dispatch_only
+                .contains(&"engine::functions::list".to_string())
+        );
+        assert_eq!(
+            child_contract_ids(child.policy.as_ref(), &child.dispatch_only, "", None),
+            vec!["state::get"]
+        );
+
+        // A profile that allows discovery keeps that grant, and only that one.
+        let child = spawn(
+            None,
+            Some(&narrow),
+            &ceiling(&["state::get", "engine::functions::*"]),
+        );
+        let compiled = policy::CompiledPolicy::from(child.policy.as_ref());
+        assert!(compiled.allows("engine::functions::list"));
+        assert!(compiled.allows("engine::functions::info"));
+        assert!(!compiled.allows("directory::skills::get"));
+
+        // An in-turn child of a clamped parent inherits the profile and is
+        // clamped again: the grants unioned onto the parent's list drop out.
+        let mut parent = parent_record(None);
+        parent.options.functions =
+            spawn(None, Some(&broad_policy()), &ceiling(&["state::get"])).policy;
+        let child = spawn(Some(&parent), None, &ceiling(&["state::get"]));
+        assert_eq!(child.policy.as_ref().unwrap().allow, vec!["state::get"]);
+        let compiled = policy::CompiledPolicy::from(child.policy.as_ref());
+        assert!(compiled.allows("state::get"));
+        assert!(!compiled.allows("state::set"));
+        assert!(!compiled.allows("engine::functions::list"));
+    }
+
+    fn ids(reused: bool, report: Report) -> ChildIds {
+        ChildIds {
             session_id: "s_child".into(),
             turn_id: "t_child".into(),
-            reused: false,
-        });
+            reused,
+            report,
+        }
+    }
+
+    #[test]
+    fn spawned_result_is_compact_for_fresh_and_reused_children() {
+        const WAIT: &str = "\nWhen it ends, its final reply wakes you as `[notification] child <name> \
+             finished: …` (a failed or max_turns end as `[notification] child ended: …`). End your \
+             turn once every child is spawned; do not poll, and do not state its result before \
+             that notification. `harness::status` gives child health; its transcript is partial \
+             while status is running.";
+        let fresh = spawned_result(&ids(false, Report::On(Mode::All)));
         assert_eq!(
             fresh.content,
-            vec![ContentBlock::text(
-                r#"{"child_session_id":"s_child","child_turn_id":"t_child"}"#,
-            )]
+            vec![ContentBlock::text(format!(
+                r#"{{"child_session_id":"s_child","child_turn_id":"t_child"}}{WAIT}"#,
+            ))]
         );
         assert_eq!(
             fresh.details,
             json!({
                 "child_session_id": "s_child",
                 "child_turn_id": "t_child",
-                "fire_and_forget": true,
                 "reused": false,
+                "report": "all",
             })
         );
 
-        let reused = spawned_result(&ChildIds {
-            session_id: "s_child".into(),
-            turn_id: "t_child".into(),
-            reused: true,
-        });
+        let reused = spawned_result(&ids(true, Report::On(Mode::All)));
         assert_eq!(
             reused.content,
-            vec![ContentBlock::text(
-                "{\"child_session_id\":\"s_child\",\"child_turn_id\":\"t_child\"}\nreused: \
+            vec![ContentBlock::text(format!(
+                "{{\"child_session_id\":\"s_child\",\"child_turn_id\":\"t_child\"}}\nreused: \
                  the named session already existed (inside your own tree) — its prior transcript is \
-                 retained and this task was appended to it.",
-            )]
+                 retained and this task was appended to it.{WAIT}",
+            ))]
         );
         assert_eq!(
             reused.details,
             json!({
                 "child_session_id": "s_child",
                 "child_turn_id": "t_child",
-                "fire_and_forget": true,
                 "reused": true,
+                "report": "all",
             })
+        );
+    }
+
+    #[test]
+    fn spawned_result_tail_follows_the_report() {
+        const IDS: &str = r#"{"child_session_id":"s_child","child_turn_id":"t_child"}"#;
+        const FAILURES: &str = "\nThe wake you armed carries its result; only a failed or \
+             max_turns end also wakes you, as `[notification] child ended: …`. End your turn once \
+             every child is spawned. `harness::status` gives child health; its transcript is \
+             partial while status is running.";
+        const CAPACITY: &str = "\nNo report will come: this session already holds 64 \
+             observers. To wait for its result, arm a wake on the destination its task writes and \
+             read it once, or unobserve one you no longer need. `harness::status` gives child \
+             health; its transcript is partial while status is running.";
+        const OFF: &str = "\nTo wait for its result: arm a wake on the destination its task \
+             writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
+             arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` \
+             gives child health; its transcript is partial while status is running.";
+        for (report, tail, key) in [
+            (Report::On(Mode::Failures), FAILURES, "failures"),
+            (Report::Capacity, CAPACITY, "capacity"),
+            (Report::Off, OFF, "off"),
+        ] {
+            let result = spawned_result(&ids(false, report));
+            assert_eq!(
+                result.content,
+                vec![ContentBlock::text(format!("{IDS}{tail}"))]
+            );
+            assert_eq!(result.details["report"], key);
+        }
+        assert_eq!(
+            spawned_result(&ids(false, Report::On(Mode::All))).details["report"],
+            "all"
         );
     }
 
     /// Prevents: the courier-k3m7 mis-nesting — an in-turn spawn naming an id
     /// that an EARLIER run created must fail loudly (naming the owner and the
-    /// remedy), never silently hijack that run's session. Reuse inside the
-    /// caller's own tree stays legal for retry/re-task flows.
+    /// remedy), never silently hijack that run's session. Reuse of the
+    /// caller's own child stays legal for retry/re-task flows; the caller's
+    /// own session is refused, as merging there creates no child.
     #[test]
     fn turn_reuse_is_confined_to_the_callers_tree() {
-        assert!(validate_turn_reuse("s_parent", "s_parent", None).is_ok());
+        let err = validate_turn_reuse("s_parent", "s_parent", None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`s_parent` is your own session"), "{err}");
+        assert!(err.contains("NEW id"), "{err}");
         assert!(validate_turn_reuse("s_parent", "courier-1", Some("s_parent")).is_ok());
 
         let err = validate_turn_reuse("s_parent", "courier-1", Some("console-old"))
@@ -1962,7 +2436,6 @@ mod tests {
             .to_string();
         assert!(err.contains("courier-1"), "{err}");
         assert!(err.contains("console-old"), "{err}");
-        assert!(err.contains("s_parent"), "{err}");
         assert!(err.contains("omit session_id"), "{err}");
 
         // An existing ROOT session (no linkage) is someone's chat, not a
@@ -1976,20 +2449,12 @@ mod tests {
 
     #[test]
     fn spawned_result_reports_reuse() {
-        let fresh = spawned_result(&ChildIds {
-            session_id: "s".into(),
-            turn_id: "t".into(),
-            reused: false,
-        });
+        let fresh = spawned_result(&ids(false, Report::Off));
         assert_eq!(fresh.details["reused"], false);
         let text = serde_json::to_string(&fresh.content).unwrap();
         assert!(!text.contains("already existed"), "{text}");
 
-        let reused = spawned_result(&ChildIds {
-            session_id: "s".into(),
-            turn_id: "t".into(),
-            reused: true,
-        });
+        let reused = spawned_result(&ids(true, Report::Off));
         assert_eq!(reused.details["reused"], true);
         let text = serde_json::to_string(&reused.content).unwrap();
         assert!(text.contains("already existed"), "{text}");
@@ -2003,9 +2468,11 @@ mod tests {
         let error = enforce_fanout(8, 8, false).unwrap_err();
         assert!(error.is_error);
         assert_eq!(error.details["error"], "harness/spawn_fanout_exceeded");
-        assert!(error.details["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("8 child sessions created this turn")));
+        assert!(
+            error.details["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("8 child sessions created this turn"))
+        );
     }
 
     fn resolved_agent(name: &str, icon: Option<SubagentIcon>) -> crate::agents::ResolvedAgent {
@@ -2015,12 +2482,14 @@ mod tests {
                 name: Some(name.to_string()),
                 icon: None,
                 color: None,
+                functions_policy: None,
             },
             prompt: format!("You are {name}. Work."),
             skills: Vec::new(),
             functions: Vec::new(),
             model: None,
             reasoning_effort: None,
+            skills_index: true,
             name: name.to_string(),
             contract_digests: Default::default(),
             icon,
@@ -2070,52 +2539,43 @@ mod tests {
         assert_eq!(merged_display(Some(&explicit), None), Some(explicit));
         // Long profile names are truncated to the display cap, not rejected.
         let long = resolved_agent(&"x".repeat(60), None);
-        let display = merged_display(None, Some(&long)).unwrap();
+        let display = normalize_display(merged_display(None, Some(&long)).as_ref())
+            .unwrap()
+            .unwrap();
         assert_eq!(display.name.chars().count(), 48);
-        assert!(normalize_display(Some(&display)).is_ok());
     }
 
     #[tokio::test]
     async fn final_leaf_policy_filters_profile_and_seed_without_granting_controls() {
-        let deps = crate::functions::subscribe::tests::disconnected_deps();
+        let deps = crate::functions::observe::tests::disconnected_deps();
         let cfg = WorkerConfig::default();
         let requested = FunctionPolicy {
-            allow: vec![
-                "engine::register_trigger".into(),
-                "engine::unregister_trigger".into(),
-            ],
+            allow: vec!["harness::observe".into(), "harness::unobserve".into()],
             ..Default::default()
         };
         for orchestrator in [false, true] {
             let child = child_functions(&cfg, None, Some(&requested), orchestrator);
             let policy = crate::policy::CompiledPolicy::from(child.policy.as_ref());
-            let ids = vec![
-                "engine::register_trigger".into(),
-                "engine::unregister_trigger".into(),
-            ];
+            let ids = vec!["harness::observe".into(), "harness::unobserve".into()];
             let (profile, unavailable, _) =
                 crate::agents::preload_contracts(&deps, &ids, &policy).await;
             assert_eq!(profile.len(), if orchestrator { 2 } else { 1 });
             assert_eq!(unavailable.is_empty(), orchestrator);
             let (seed, digests) = seed_contracts(&deps, ids, &policy).await;
             let seed = seed.unwrap();
-            assert!(seed.contains("### `engine::register_trigger`"));
-            assert_eq!(
-                seed.contains("### `engine::unregister_trigger`"),
-                orchestrator
-            );
-            assert_eq!(
-                digests.contains_key("engine::unregister_trigger"),
-                orchestrator
-            );
+            assert!(seed.contains("### `harness::observe`"));
+            assert_eq!(seed.contains("### `harness::unobserve`"), orchestrator);
+            assert_eq!(digests.contains_key("harness::unobserve"), orchestrator);
             assert!(policy.allows("engine::functions::info"));
-            assert!(child
-                .dispatch_only
-                .contains(&"engine::functions::info".into()));
+            assert!(
+                child
+                    .dispatch_only
+                    .contains(&"engine::functions::info".into())
+            );
         }
         let denied = crate::policy::CompiledPolicy::from(None);
         assert_eq!(
-            seed_contracts(&deps, vec!["engine::register_trigger".into()], &denied).await,
+            seed_contracts(&deps, vec!["harness::observe".into()], &denied).await,
             (None, BTreeMap::new())
         );
         // A task-named id only the internal inventory knows is never seeded,
@@ -2138,5 +2598,45 @@ mod tests {
         .await
         .expect("an internal-only id is dropped without a lookup");
         assert_eq!(seeded, (None, BTreeMap::new()));
+    }
+
+    fn d(ns: &str, id: &str) -> crate::clients::FunctionDescriptor {
+        crate::clients::FunctionDescriptor {
+            function_id: id.into(),
+            namespace: ns.into(),
+            description: Some("d".into()),
+            parameters: Some(json!({ "type": "object" })),
+        }
+    }
+
+    #[tokio::test]
+    async fn seeding_skips_ids_held_in_several_namespaces() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        let own = crate::clients::engine::own_namespace();
+        crate::discovery::apply(
+            &deps.functions,
+            vec![
+                d(&own, "shell::exec"),
+                d("zz-a", "shell::exec"),
+                d(&own, "state::get"),
+                d("zz-a", "fs::read"),
+            ],
+        )
+        .await;
+        let all = crate::policy::CompiledPolicy::from(Some(&FunctionPolicy {
+            allow: vec!["*".into()],
+            ..Default::default()
+        }));
+        let ids = vec!["shell::exec".into(), "state::get".into(), "fs::read".into()];
+        let (seed, digests) = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            seed_contracts(&deps, ids, &all),
+        )
+        .await
+        .expect("no engine lookup");
+        let seed = seed.unwrap();
+        assert!(seed.contains("### `state::get`"));
+        assert!(!seed.contains("### `shell::exec`") && !seed.contains("### `fs::read`"));
+        assert_eq!(digests.keys().collect::<Vec<_>>(), vec!["state::get"]);
     }
 }

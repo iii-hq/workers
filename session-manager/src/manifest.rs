@@ -18,7 +18,7 @@ pub fn build_manifest() -> ModuleManifest {
         name: env!("CARGO_PKG_NAME").to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         description:
-            "Durable, reactive, branching store of typed conversation entries with six emitted trigger types."
+            "Durable, reactive, branching store of typed conversation entries with six observable session event functions."
                 .to_string(),
         default_config: WorkerConfig::default().to_json(),
         supported_targets: vec![env!("TARGET").to_string()],
@@ -35,9 +35,11 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["name"], env!("CARGO_PKG_NAME"));
         assert_eq!(parsed["version"], env!("CARGO_PKG_VERSION"));
-        assert!(parsed["description"]
-            .as_str()
-            .is_some_and(|d| !d.is_empty()));
+        assert!(
+            parsed["description"]
+                .as_str()
+                .is_some_and(|d| !d.is_empty())
+        );
         assert!(parsed["default_config"].is_object());
         assert!(!parsed["supported_targets"].as_array().unwrap().is_empty());
     }

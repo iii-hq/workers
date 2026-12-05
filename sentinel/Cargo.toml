@@ -2,8 +2,8 @@
 
 [package]
 name = "sentinel"
-version = "0.1.0"
-edition = "2021"
+version = "0.2.8"
+edition = "2024"
 publish = false
 
 [[bin]]
@@ -21,8 +21,9 @@ clap = { version = "4", features = ["derive", "env"] }
 cron = "0.12"
 iii-config-client = { path = "../crates/config-client" }
 iii-console-ui = { path = "../crates/console-ui" }
-iii-helpers = "=0.23.0"
-iii-sdk = "=0.23.0"
+iii-helpers = "=0.27.0"
+iii-sdk = "=0.27.0"
+libc = "0.2"
 regex = "1"
 schemars = "0.8"
 serde = { version = "1", features = ["derive"] }
@@ -44,12 +45,20 @@ uuid = { version = "1", features = ["v7"] }
 [dev-dependencies]
 # The same driver the `database` worker runs SQLite on, so the store's
 # statements are tested against the engine they will actually meet.
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 # The same statements against Postgres, when `SENTINEL_TEST_POSTGRES_URL`
 # names one (see tests/support/postgres.rs).
 tokio-postgres = "0.7"
 bytes = "1"
-serde_yaml = "0.9"
+serde_yaml_ng = "0.10"
 # `test-util` lets a boot test run its retry backoff instantly instead of
 # sleeping through it.
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
+
+# Release profile for published binaries: thin LTO with one codegen unit runs
+# faster than Cargo's default, and strip drops the symbol table for a smaller
+# download at no runtime cost.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

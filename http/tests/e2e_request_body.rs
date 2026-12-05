@@ -20,12 +20,10 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{engine, worker};
-use iii_sdk::channel::ChannelReader;
+use common::{backend, engine, worker};
 use iii_sdk::errors::Error;
-use iii_sdk::protocol::RegisterTriggerInput;
 use iii_sdk::{IIIClient, RegisterFunction};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use serial_test::serial;
 
 use iii_http::types::HttpRequest;
@@ -39,48 +37,42 @@ const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// Register a function that reads the full request body off its
 /// `request_body` channel (rather than the buffered `body` field) and echoes
 /// it back so the test can assert the streamed bytes match exactly what was
-/// sent. Bound to an `http` trigger for `api_path` + `http_method`.
+/// sent. Serves `api_path` + `http_method`.
 async fn register_request_body_echo_backend(
     iii: &Arc<IIIClient>,
     api_path: &str,
     http_method: &str,
 ) {
     let function_id = format!("test.request_body_echo {http_method} {api_path}");
-    let ws_url = engine::ws_url();
 
     iii.register_function(
         function_id.clone(),
-        RegisterFunction::new_async(move |req: HttpRequest| {
-            let ws_url = ws_url.clone();
-            async move {
-                let reader = ChannelReader::new(&ws_url, &req.request_body);
-                let bytes = tokio::time::timeout(READ_TIMEOUT, reader.read_all())
-                    .await
-                    .map_err(|_| Error::Remote {
-                        code: "REQUEST_BODY_READ_TIMEOUT".to_string(),
-                        message: "timed out reading request_body channel".to_string(),
-                        stacktrace: None,
-                    })?
-                    .map_err(|e| Error::Remote {
-                        code: "REQUEST_BODY_READ_ERROR".to_string(),
-                        message: e.to_string(),
-                        stacktrace: None,
-                    })?;
-                let received = String::from_utf8_lossy(&bytes).into_owned();
-                Ok::<Value, Error>(json!({
-                    "status_code": 200,
-                    "body": { "received": received, "len": bytes.len() },
-                }))
-            }
+        RegisterFunction::new_async(move |req: HttpRequest| async move {
+            let bytes = tokio::time::timeout(READ_TIMEOUT, req.request_body.read_all())
+                .await
+                .map_err(|_| Error::Remote {
+                    code: "REQUEST_BODY_READ_TIMEOUT".to_string(),
+                    message: "timed out reading request_body stream".to_string(),
+                    stacktrace: None,
+                })?
+                .map_err(|e| Error::Remote {
+                    code: "REQUEST_BODY_READ_ERROR".to_string(),
+                    message: e.to_string(),
+                    stacktrace: None,
+                })?;
+            let received = String::from_utf8_lossy(&bytes).into_owned();
+            Ok::<Value, Error>(json!({
+                "status_code": 200,
+                "body": { "received": received, "len": bytes.len() },
+            }))
         }),
     );
 
-    iii.register_trigger(RegisterTriggerInput::new(
-        iii_http::TRIGGER_TYPE.to_string(),
-        function_id,
-        json!({ "api_path": api_path, "http_method": http_method }),
-    ))
-    .expect("register http trigger for request-body echo backend");
+    backend::serve_route(
+        iii,
+        &function_id,
+        json!({ "method": http_method, "path": api_path }),
+    );
 }
 
 #[tokio::test]

@@ -1,23 +1,23 @@
 /**
- * What one worker brought to the bus: the functions it registered and the
- * trigger types it publishes.
+ * What one worker brought to the bus: the functions it registered, marked
+ * when they are private or take observer args, and how many observers it
+ * created.
  *
  * Rendered inline under an expanded row on the Workers table, so "what can
  * this worker actually do" is answered where the operator already is instead
- * of on another page. One `engine::workers::info` call carries both lists,
- * and it only runs when a row is actually opened.
+ * of on another page. One `engine::workers::info` call carries both, and it
+ * only runs when a row is actually opened.
  *
- * Registered triggers deliberately do NOT appear here. They are live
- * bindings of a type to a function, they belong to the triggers view, and
- * showing them per worker invited the question of whose they are — the
- * registering worker's or the target's. Deeper reads stay on the dedicated
- * pages: schemas, invoke and call history on the `functions` page, registered
- * triggers and their fire paths on the `triggers` page.
+ * The observers themselves stay on the `observers` page: each one ties an
+ * observed function to a target, and listing them per worker invited the
+ * question of whose they are — the observing worker's or the observed
+ * function's. Deeper reads stay on the dedicated pages: schemas, invoke and
+ * call history on the `functions` page, observers and their fire paths on
+ * the `observers` page.
  */
 
 import { useQuery } from '@tanstack/react-query'
-import { AlertCircle, ChevronRight } from 'lucide-react'
-import { Eyebrow } from '@/components/ui/Eyebrow'
+import { AlertCircle, FunctionSquare, Zap } from 'lucide-react'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { fetchEngineWorkerInfo } from '../api/workers'
 
@@ -37,94 +37,136 @@ export function WorkerSurface({ name }: WorkerSurfaceProps) {
 
   if (query.isLoading) {
     return (
-      <div className="space-y-2 py-3">
-        <Skeleton className="h-4 w-48" />
-        <Skeleton className="h-4 w-72" />
-        <Skeleton className="h-4 w-64" />
+      <div className="flex flex-col gap-2 py-3">
+        <Skeleton className="h-10 w-full rounded-lg" />
+        <Skeleton className="h-10 w-full rounded-lg" />
+        <Skeleton className="h-10 w-2/3 rounded-lg" />
       </div>
     )
   }
 
   if (query.isError || !query.data) {
     return (
-      <div className="flex items-center gap-2 py-3 font-mono text-[12px] text-alert">
-        <AlertCircle className="size-4 shrink-0" aria-hidden />
-        engine::workers::info returned nothing for {name} — the worker may have
-        disconnected.
+      <div className="flex items-start gap-3 rounded-xl border border-alert/25 bg-alert-muted px-4 py-3.5 font-inter text-body leading-5 text-alert-strong">
+        <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden />
+        <span>
+          <span className="wk-machine">engine::workers::info</span> returned
+          nothing for {name}. The worker may have disconnected.
+        </span>
       </div>
     )
   }
 
-  const { functions, trigger_types: triggerTypes } = query.data
+  const { functions } = query.data
+  const observers = query.data.observers ?? []
 
   return (
-    <div className="grid gap-x-8 gap-y-6 py-3 @3xl:grid-cols-2">
-      <Section title="functions" count={functions.length}>
-        {functions.length === 0 ? (
-          <Empty>This worker registered no functions.</Empty>
-        ) : (
-          functions.map((fn) => (
-            <div key={fn.function_id} className="space-y-0.5">
-              <div className="font-mono text-[12.5px] text-ink break-words">
-                {fn.function_id}
-              </div>
-              {fn.description ? (
-                <p className="font-mono text-[11.5px] leading-relaxed text-ink-faint">
-                  {fn.description}
-                </p>
-              ) : null}
-            </div>
-          ))
-        )}
+    <div className="grid gap-4 py-1 @3xl:grid-cols-2">
+      <Section
+        title="Functions"
+        icon={<FunctionSquare className="size-4" aria-hidden />}
+        count={functions.length}
+        empty="This worker registered no functions."
+      >
+        {functions.map((fn) => (
+          <Row
+            key={fn.function_id}
+            id={fn.function_id}
+            facts={facts(fn)}
+            description={fn.description}
+          />
+        ))}
       </Section>
-
-      <Section title="trigger types" count={triggerTypes.length}>
-        {triggerTypes.length === 0 ? (
-          <Empty>This worker publishes no trigger types.</Empty>
-        ) : (
-          triggerTypes.map((type) => (
-            <div key={type.id} className="space-y-0.5">
-              <div className="font-mono text-[12.5px] text-ink break-words">
-                {type.id}
-              </div>
-              {type.description ? (
-                <p className="font-mono text-[11.5px] leading-relaxed text-ink-faint">
-                  {type.description}
-                </p>
-              ) : null}
-            </div>
-          ))
-        )}
+      <Section
+        title="Observers created"
+        icon={<Zap className="size-4" aria-hidden />}
+        count={observers.length}
+        empty="This worker observes no functions."
+      >
+        {observers.map((id) => (
+          <Row key={id} id={id} />
+        ))}
       </Section>
     </div>
   )
 }
 
+/** The short facts a function row carries: private, takes args, observed. */
+function facts(fn: {
+  private?: boolean
+  args_format?: unknown
+  observable?: boolean
+  observer_count?: number
+}): string[] {
+  const out: string[] = []
+  if (fn.private) out.push('private')
+  if (fn.args_format !== undefined && fn.args_format !== null)
+    out.push('takes args')
+  if (fn.observable === false) out.push('not observable')
+  if (fn.observer_count)
+    out.push(
+      `${fn.observer_count} ${fn.observer_count === 1 ? 'observer' : 'observers'}`,
+    )
+  return out
+}
+
 function Section({
   title,
+  icon,
   count,
+  empty,
   children,
 }: {
   title: string
+  icon: React.ReactNode
   count: number
+  empty: string
   children: React.ReactNode
 }) {
   return (
-    <section className="min-w-0 space-y-2">
-      <Eyebrow as="h3" className="flex items-center gap-2">
-        <ChevronRight className="size-4" aria-hidden />
+    <section className="wk-card min-w-0 overflow-hidden rounded-xl border border-border font-inter">
+      <h3 className="flex items-center gap-2 border-b border-border px-4 py-3 text-body font-medium leading-5 text-foreground">
+        <span className="text-muted-foreground">{icon}</span>
         {title}
-        <span className="tabular-nums text-ink-ghost">{count}</span>
-      </Eyebrow>
-      <div className="space-y-2">{children}</div>
+        <span className="ml-auto rounded-lg border border-border px-2 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
+          {count}
+        </span>
+      </h3>
+      {count === 0 ? (
+        <p className="px-4 py-4 text-body leading-5 text-muted-foreground">
+          {empty}
+        </p>
+      ) : (
+        <div className="flex flex-col divide-y divide-border">{children}</div>
+      )}
     </section>
   )
 }
 
-function Empty({ children }: { children: React.ReactNode }) {
+function Row({
+  id,
+  facts = [],
+  description,
+}: {
+  id: string
+  facts?: readonly string[]
+  description?: string | null
+}) {
   return (
-    <p className="font-mono text-[11.5px] leading-relaxed text-ink-ghost">
-      {children}
-    </p>
+    <div className="flex flex-col gap-1 px-4 py-3">
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <span className="wk-machine break-words text-foreground">{id}</span>
+        {facts.map((fact) => (
+          <span key={fact} className="text-xs text-muted-foreground">
+            {fact}
+          </span>
+        ))}
+      </div>
+      {description ? (
+        <p className="text-body leading-5 text-muted-foreground">
+          {description}
+        </p>
+      ) : null}
+    </div>
   )
 }

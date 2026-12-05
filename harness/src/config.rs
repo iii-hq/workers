@@ -55,9 +55,10 @@ pub struct WorkerConfig {
     #[serde(default = "default_max_validation_retries")]
     pub max_validation_retries: u32,
 
-    /// Mid-stream transient provider/router failures to resume from the
-    /// preserved transcript before the turn is marked failed. Transport
-    /// retries remain owned by llm-router.
+    /// Retryable provider/router failures in a row to recover from the
+    /// preserved transcript before the turn is marked failed; a successful
+    /// generation resets the count. Transport retries remain owned by
+    /// llm-router.
     #[serde(default = "default_max_transient_resumes")]
     pub max_transient_resumes: u32,
 
@@ -75,6 +76,14 @@ pub struct WorkerConfig {
     /// sends the flat string only.
     #[serde(default = "default_prompt_cache_sections")]
     pub prompt_cache_sections: bool,
+
+    /// Tell every agent to end its git commit messages with a
+    /// `Co-authored-by: iii harness (<model>) <noreply@iii.dev>` trailer
+    /// naming the turn's model (MOT-5364). A session-context instruction, so
+    /// best-effort: it reaches every path the agent commits through, but
+    /// nothing rewrites a commit that omits it. `false` drops the line.
+    #[serde(default = "default_co_author")]
+    pub co_author: bool,
 
     /// Repair malformed function-call arguments against the target's request
     /// schema before dispatch (MOT-4847). `coerce` parses values the model
@@ -101,7 +110,7 @@ pub struct WorkerConfig {
     #[serde(default = "default_router_timeout_ms")]
     pub router_timeout_ms: u64,
 
-    /// RPC timeout for `engine::*` and generic `iii.trigger` dispatch.
+    /// RPC timeout for `engine::*` and generic `iii.call` dispatch.
     /// Milliseconds.
     #[serde(default = "default_dispatch_timeout_ms")]
     pub dispatch_timeout_ms: u64,
@@ -111,8 +120,18 @@ pub struct WorkerConfig {
     #[serde(default = "default_stream_coalesce_ms")]
     pub stream_coalesce_ms: u64,
 
+    /// How many `harness-turn` steps the queue runs at once, across all
+    /// sessions; one session's steps stay in order whatever the value. A step
+    /// holds its slot for its whole model call, so past this many concurrent
+    /// sessions steps wait in the queue. llm-router admits 64 provider calls
+    /// at once, so a value above 64 only moves the wait there. Applies at the
+    /// next harness start: redefining the queue live would abort the steps
+    /// in flight.
+    #[serde(default = "default_turn_queue_concurrency")]
+    pub turn_queue_concurrency: u32,
+
     /// Cron expression (6-field) for the pending-call expiry sweep. The one
-    /// structural field: a change re-binds the cron trigger live.
+    /// structural field: a change replaces the `cron::on-tick` observer live.
     #[serde(default = "default_sweep_expression")]
     pub sweep_expression: String,
 
@@ -125,6 +144,11 @@ pub struct WorkerConfig {
     /// restore deny-all.
     #[serde(default = "default_functions")]
     pub default_functions: Option<FunctionPolicy>,
+
+    /// Exact function ids allowed as a ceiling on every send to a session
+    /// marked with `metadata.side_chat_question`. Client policies can narrow it.
+    #[serde(default = "default_side_chat_functions")]
+    pub side_chat_functions: Vec<String>,
 
     /// Working-directory root stamped onto the FIRST turn of a session whose
     /// send carries no `metadata.fs_scope.root`. Absent/null → the project
@@ -147,13 +171,92 @@ pub struct WorkerConfig {
     #[serde(default)]
     pub filesystem_boundary: crate::filesystem_scope::BoundaryMode,
 
-    /// JSON file used for the operator's durable project catalog. Resolved
-    /// like every other worker path: absolute and `~/` paths are kept, relative
-    /// paths resolve under `III_COMPOSE_DIR` (or the process cwd outside
-    /// Compose). Changes take effect on the next project operation without
-    /// restarting the worker.
+    /// JSON file of the chat projects (`harness::projects`): named, coloured
+    /// groups of folders. Resolved like every other worker path: absolute and
+    /// `~/` paths are kept, relative paths resolve under `III_COMPOSE_DIR` (or
+    /// the process cwd outside Compose). Until chat projects, this file held
+    /// the saved-folder catalogue; at start the harness moves such a file to
+    /// `folders_file_path` once. Changes take effect on the next project
+    /// operation without restarting the worker.
     #[serde(default = "default_projects_file_path")]
     pub projects_file_path: String,
+
+    /// JSON file of the saved-folder catalogue (`harness::folders`): the
+    /// folders the IDE, the Chat and the console's folder pickers list.
+    /// Resolved like `projects_file_path`; changes take effect on the next
+    /// folder operation.
+    #[serde(default = "default_folders_file_path")]
+    pub folders_file_path: String,
+
+    /// Conversation descriptions written by agents (`harness::set-description`).
+    /// Read and written by devices through `harness::chat-settings::get|set`.
+    #[serde(default)]
+    pub descriptions: DescriptionsConfig,
+
+    /// The global autocompact setting (chat-projects phase 3): a conversation
+    /// compacts by itself at the end of a turn once its context passes
+    /// `tokens`, or at the model's own limit when that comes first. Projects
+    /// and conversations override it. Read and written by devices through
+    /// `harness::chat-settings::get|set`. Left out of the stored entry while
+    /// it is the default, so a harness older than 1.13 still boots on it.
+    #[serde(default, skip_serializing_if = "AutocompactConfig::is_default")]
+    pub autocompact: AutocompactConfig,
+}
+
+/// [`WorkerConfig::autocompact`]'s mode.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AutocompactMode {
+    /// Compact only at the model's own limit, as before autocompact.
+    #[default]
+    Off,
+    /// Compact at `tokens` (or the model's limit, when smaller).
+    Tokens,
+}
+
+/// [`WorkerConfig::autocompact`]. `tokens` and `instructions` are kept while
+/// the mode is `off`, so turning it back on restores them.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutocompactConfig {
+    #[serde(default)]
+    pub mode: AutocompactMode,
+    /// The threshold in tokens, 20,000 to 2,000,000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    /// What the summary keeps, up to 1,000 characters: sent with every
+    /// automatic compaction, as the text after `/compact` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+}
+
+impl AutocompactConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// [`WorkerConfig::descriptions`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DescriptionsConfig {
+    /// Agents keep each conversation's one-line description up to date with
+    /// `harness::set-description`, inside the turn they are running. Off
+    /// leaves the tool out of every turn's tools.
+    #[serde(default = "default_agent_writes")]
+    pub agent_writes: bool,
+}
+
+impl Default for DescriptionsConfig {
+    fn default() -> Self {
+        Self {
+            agent_writes: default_agent_writes(),
+        }
+    }
+}
+
+fn default_agent_writes() -> bool {
+    true
 }
 
 impl WorkerConfig {
@@ -162,7 +265,7 @@ impl WorkerConfig {
     /// `configuration::get` are already env-expanded), then deserializing.
     pub fn from_yaml(yaml: &str) -> Result<Self, String> {
         let expanded = expand_env(yaml);
-        serde_yaml::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))
+        serde_yaml_ng::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))
     }
 
     pub fn from_file(path: &str) -> Result<Self, String> {
@@ -200,8 +303,8 @@ impl WorkerConfig {
         schema
     }
 
-    /// The structural signature: the one field consumed by a live trigger
-    /// binding rather than per call. A change to it re-binds the cron sweep.
+    /// The structural signature: the one field consumed by a live observer
+    /// rather than per call. A change to it replaces the cron sweep observer.
     pub fn boot_signature(&self) -> BootSignature {
         BootSignature {
             sweep_expression: self.sweep_expression.clone(),
@@ -285,11 +388,7 @@ fn default_max_validation_retries() -> u32 {
     2
 }
 fn default_max_transient_resumes() -> u32 {
-    // Provider overloads (Anthropic 529s) cluster in bursts, and only
-    // mid-stream errors burn this budget (pre-stream errors are retried
-    // with backoff inside llm-router). A budget of 1 killed a turn that
-    // was one generation step from done when a second overload landed
-    // (observed live 2026-07-21, session dcmcp-scan-p6w4-c-aq).
+    // Provider overloads can span several generations of the same turn.
     3
 }
 /// Default for [`WorkerConfig::max_result_bytes`]: 256 KiB, the same ceiling
@@ -298,7 +397,15 @@ fn default_max_transient_resumes() -> u32 {
 fn default_max_result_bytes() -> usize {
     262_144
 }
+/// Default for [`WorkerConfig::turn_queue_concurrency`]: llm-router's
+/// provider-call ceiling. At 10, 32 concurrent sessions waited ~14 s per turn.
+fn default_turn_queue_concurrency() -> u32 {
+    64
+}
 fn default_prompt_cache_sections() -> bool {
+    true
+}
+fn default_co_author() -> bool {
     true
 }
 fn default_idem_ttl_secs() -> u64 {
@@ -311,9 +418,10 @@ fn default_context_timeout_ms() -> u64 {
     320_000
 }
 fn default_router_timeout_ms() -> u64 {
-    // ≥ llm-router's 600s stream budget plus its ack margin: the held-open
-    // router::chat trigger must outlive the longest single provider stream.
-    620_000
+    // llm-router's 1500s stream budget plus its ack margin: the held-open
+    // router::chat call must outlive the longest single provider stream,
+    // and stay under the harness-turn queue's 1800s job timeout.
+    1_520_000
 }
 fn default_dispatch_timeout_ms() -> u64 {
     300_000
@@ -326,8 +434,11 @@ fn default_sweep_expression() -> String {
     // daily at midnight.
     "0 0 0 * * *".to_string()
 }
-fn default_projects_file_path() -> String {
+pub(crate) fn default_projects_file_path() -> String {
     iii_worker_paths::default_path("data/harness-projects.json")
+}
+pub(crate) fn default_folders_file_path() -> String {
+    iii_worker_paths::default_path("data/harness-folders.json")
 }
 fn default_functions() -> Option<FunctionPolicy> {
     // Default policy for PARENTLESS spawns that carry no inherited policy
@@ -339,6 +450,20 @@ fn default_functions() -> Option<FunctionPolicy> {
         deny: vec![],
         expose: Default::default(),
     })
+}
+fn default_side_chat_functions() -> Vec<String> {
+    [
+        "session::get",
+        "session::messages-tail",
+        "harness::status",
+        "kanban::ticket::get",
+        "kanban::ticket::list",
+        "kanban::question::list",
+        "coder::read-file",
+        "memory::recall",
+    ]
+    .map(str::to_owned)
+    .to_vec()
 }
 fn expand_env(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -376,6 +501,7 @@ impl Default for WorkerConfig {
             max_transient_resumes: default_max_transient_resumes(),
             max_result_bytes: default_max_result_bytes(),
             prompt_cache_sections: default_prompt_cache_sections(),
+            co_author: default_co_author(),
             call_reconciliation: CallReconciliation::default(),
             idem_ttl_secs: default_idem_ttl_secs(),
             session_timeout_ms: default_session_timeout_ms(),
@@ -383,11 +509,16 @@ impl Default for WorkerConfig {
             router_timeout_ms: default_router_timeout_ms(),
             dispatch_timeout_ms: default_dispatch_timeout_ms(),
             stream_coalesce_ms: default_stream_coalesce_ms(),
+            turn_queue_concurrency: default_turn_queue_concurrency(),
             sweep_expression: default_sweep_expression(),
             default_functions: default_functions(),
+            side_chat_functions: default_side_chat_functions(),
             default_filesystem_root: None,
             filesystem_boundary: Default::default(),
             projects_file_path: default_projects_file_path(),
+            folders_file_path: default_folders_file_path(),
+            descriptions: DescriptionsConfig::default(),
+            autocompact: AutocompactConfig::default(),
         }
     }
 }
@@ -441,8 +572,34 @@ mod tests {
         assert_eq!(cfg.max_transient_resumes, 3);
         assert_eq!(cfg.max_result_bytes, 262_144);
         assert!(cfg.prompt_cache_sections);
+        assert!(cfg.co_author);
         assert_eq!(cfg.sweep_expression, "0 0 0 * * *");
         assert_eq!(cfg.projects_file_path, "data/harness-projects.json");
+        assert_eq!(cfg.folders_file_path, "data/harness-folders.json");
+        assert!(cfg.descriptions.agent_writes);
+        assert_eq!(cfg.autocompact.mode, AutocompactMode::Off);
+    }
+
+    /// The default stays out of the stored entry: a harness older than 1.13
+    /// (`deny_unknown_fields`) still boots on a configuration nobody changed.
+    #[test]
+    fn the_default_autocompact_is_not_stored() {
+        let json = WorkerConfig::default().to_json();
+        assert!(json.get("autocompact").is_none(), "{json}");
+        let set = WorkerConfig::from_json(&serde_json::json!({
+            "autocompact": { "mode": "tokens", "tokens": 160_000, "instructions": "Keep the PR numbers." }
+        }))
+        .unwrap();
+        assert_eq!(set.autocompact.mode, AutocompactMode::Tokens);
+        assert_eq!(set.autocompact.tokens, Some(160_000));
+        assert_eq!(
+            set.to_json()["autocompact"],
+            serde_json::json!({ "mode": "tokens", "tokens": 160_000, "instructions": "Keep the PR numbers." })
+        );
+        assert!(
+            WorkerConfig::from_json(&serde_json::json!({ "autocompact": { "mode": "sometimes" } }))
+                .is_err()
+        );
     }
 
     #[test]
@@ -455,6 +612,28 @@ mod tests {
         let cfg =
             WorkerConfig::from_json(&serde_json::json!({ "default_functions": null })).unwrap();
         assert!(cfg.default_functions.is_none());
+    }
+
+    #[test]
+    fn side_chat_functions_defaults_and_override_are_in_the_schema() {
+        let cfg = WorkerConfig::from_json(&serde_json::json!({})).unwrap();
+        assert_eq!(
+            cfg.side_chat_functions,
+            [
+                "session::get",
+                "session::messages-tail",
+                "harness::status",
+                "kanban::ticket::get",
+                "kanban::ticket::list",
+                "kanban::question::list",
+                "coder::read-file",
+                "memory::recall",
+            ]
+        );
+        let schema = WorkerConfig::json_schema();
+        assert_eq!(schema["properties"]["side_chat_functions"]["type"], "array");
+        let cfg = WorkerConfig::from_json(&serde_json::json!({"side_chat_functions":[]})).unwrap();
+        assert!(cfg.side_chat_functions.is_empty());
     }
 
     #[test]
@@ -519,10 +698,12 @@ mod tests {
     #[test]
     fn json_schema_has_properties_and_example() {
         let schema = WorkerConfig::json_schema();
-        assert!(schema
-            .get("properties")
-            .and_then(|p| p.as_object())
-            .is_some());
+        assert!(
+            schema
+                .get("properties")
+                .and_then(|p| p.as_object())
+                .is_some()
+        );
         assert_eq!(
             schema.get("example"),
             Some(&WorkerConfig::default().to_json())
@@ -531,9 +712,29 @@ mod tests {
 
     #[test]
     fn from_yaml_expands_env_var() {
-        std::env::set_var("HARNESS_TEST_CRON", "0 0 * * * *");
+        const CHILD: &str = "III_EDITION_2024_ENV_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let module = module_path!().split_once("::").unwrap().1;
+            let test_name = format!("{module}::from_yaml_expands_env_var");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &test_name, "--nocapture"])
+                .env(CHILD, "1")
+                .env("HARNESS_TEST_CRON", "0 0 * * * *")
+                .output()
+                .expect("start isolated test process");
+            assert!(
+                output.status.success(),
+                "isolated environment test failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "isolated test was not executed: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
         let cfg = WorkerConfig::from_yaml("sweep_expression: \"${HARNESS_TEST_CRON}\"\n").unwrap();
         assert_eq!(cfg.sweep_expression, "0 0 * * * *");
-        std::env::remove_var("HARNESS_TEST_CRON");
     }
 }

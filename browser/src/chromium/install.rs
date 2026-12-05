@@ -1,6 +1,6 @@
 //! `browser::chromium::install`: download Chrome for Testing into the
-//! install dir in the background, reporting progress as
-//! `browser::chromium-install-progress` events.
+//! install dir in the background, reporting progress as calls of
+//! `browser::on-chromium-install-progress`.
 //!
 //! Steps: read the Chrome for Testing "last known good" manifest, take the
 //! Stable channel's `chrome` build for this platform, stream the zip to a
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{cft_executable, is_executable, read_current, write_current, CurrentInstall};
+use super::{CurrentInstall, cft_executable, is_executable, read_current, write_current};
 use crate::events::{Emitter, EventKind};
 use crate::session::now_ms;
 
@@ -29,9 +29,7 @@ use crate::session::now_ms;
 pub const MANIFEST_URL: &str = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json";
 /// Points the installer at a mirror of [`MANIFEST_URL`].
 pub const MANIFEST_URL_ENV: &str = "III_BROWSER_CFT_MANIFEST_URL";
-const LOCK_FILE: &str = ".install.lock";
-/// A lock older than this is a leftover from a crashed install.
-const STALE_LOCK: Duration = Duration::from_secs(2 * 60 * 60);
+pub(crate) const LOCK_FILE: &str = ".install.lock";
 /// No bytes for this long and the download is declared stalled.
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -65,7 +63,7 @@ impl Phase {
     }
 }
 
-/// `browser::chromium-install-progress` — one install job moved: a new
+/// `browser::on-chromium-install-progress` — one install job moved: a new
 /// phase, or about 1 % more bytes (at most every 250 ms). Also the `job`
 /// field of `browser::chromium::status`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -185,8 +183,7 @@ impl Reporter {
         self.store();
         self.last_emit = Some(Instant::now());
         self.last_emit_bytes = self.state.bytes_done;
-        // Not a session event: empty session id, so only unfiltered
-        // bindings receive it.
+        // Not a session event: it belongs to no tab.
         self.emitter
             .emit(EventKind::ChromiumInstallProgress, "", &self.state)
             .await;
@@ -419,7 +416,7 @@ pub fn pick_download(manifest: &str, platform: &str) -> Result<Pick, String> {
 // client does not apply.
 // ---------------------------------------------------------------------------
 
-fn http_client() -> Result<reqwest::Client, String> {
+pub(crate) fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent(concat!("iii-browser-worker/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(30))
@@ -477,7 +474,7 @@ async fn download(
                 return Err(format!(
                     "download stalled: no data for {} s",
                     CHUNK_TIMEOUT.as_secs()
-                ))
+                ));
             }
             Ok(Err(e)) => return Err(format!("download interrupted: {e}")),
             Ok(Ok(None)) => break,
@@ -492,10 +489,10 @@ async fn download(
     file.flush()
         .await
         .map_err(|e| format!("cannot write {}: {e}", partial.display()))?;
-    if let Some(total) = total {
-        if done != total {
-            return Err(format!("download incomplete: got {done} of {total} bytes"));
-        }
+    if let Some(total) = total
+        && done != total
+    {
+        return Err(format!("download incomplete: got {done} of {total} bytes"));
     }
     Ok(())
 }
@@ -564,7 +561,7 @@ pub fn extract_zip(
             .map_err(|e| format!("cannot read the zip: {e}"))?;
         let rel = entry
             .enclosed_name()
-            .ok_or_else(|| format!("refusing an unsafe path in the zip: {}", entry.name()))?;
+            .ok_or_else(|| format!("refusing an unsafe path in the zip: entry {i}"))?;
         let out = dest.join(&rel);
         if entry.is_dir() {
             std::fs::create_dir_all(&out)
@@ -660,7 +657,7 @@ async fn verify(exe: &Path, root: &Path) -> Result<String, Failure> {
                 "the new Chromium did not answer `--version` within {} s",
                 VERIFY_TIMEOUT.as_secs()
             )
-            .into())
+            .into());
         }
         Ok(Err(e)) => return Err(format!("the new Chromium does not start: {e}").into()),
         Ok(Ok(output)) => output,
@@ -760,88 +757,50 @@ pub fn dependency_hint(libraries: &[String], deb_deps: Option<&str>) -> Option<S
 // Cross-process lock
 // ---------------------------------------------------------------------------
 
-/// `<install dir>/.install.lock`, holding the installing worker's pid. A
-/// lock whose pid is gone (or that is hours old) is a crash leftover and is
-/// taken over.
-struct InstallLock(PathBuf);
+/// An OS lock (`flock` / `LockFileEx`) on `<install dir>/.install.lock`,
+/// whose file also names the holder's pid for the error message. The kernel
+/// drops the lock when its holder exits or crashes, so there is no stale
+/// lock to reclaim, and the file itself is never removed (removing it would
+/// let two workers lock two different files of the same name).
+pub(crate) struct InstallLock(#[allow(dead_code)] std::fs::File);
 
 impl InstallLock {
-    fn acquire(dir: &Path) -> Result<Self, String> {
+    /// The lock, or an error naming the worker that holds it.
+    pub(crate) fn acquire(dir: &Path) -> Result<Self, String> {
+        Self::try_acquire(dir)?.ok_or_else(|| {
+            let holder = std::fs::read_to_string(dir.join(LOCK_FILE)).unwrap_or_default();
+            format!(
+                "another browser worker (pid {}) is installing into {} right now; wait for it \
+                 to finish",
+                holder.trim(),
+                dir.display()
+            )
+        })
+    }
+
+    /// The lock, `None` while another process holds it, or an error when
+    /// the lock file cannot be opened.
+    pub(crate) fn try_acquire(dir: &Path) -> Result<Option<Self>, String> {
         use std::io::Write;
         let path = dir.join(LOCK_FILE);
-        for _ in 0..2 {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(mut file) => {
-                    let _ = writeln!(file, "{}", std::process::id());
-                    return Ok(Self(path));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if lock_is_stale(&path) {
-                        let _ = std::fs::remove_file(&path);
-                        continue;
-                    }
-                    let holder = std::fs::read_to_string(&path).unwrap_or_default();
-                    return Err(format!(
-                        "another browser worker (pid {}) is installing Chromium into {} right \
-                         now; wait for it to finish",
-                        holder.trim(),
-                        dir.display()
-                    ));
-                }
-                Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(format!("cannot lock {}: {e}", path.display()));
             }
         }
-        Err(format!("cannot take the install lock {}", path.display()))
+        let _ = file.set_len(0);
+        let _ = writeln!(file, "{}", std::process::id());
+        Ok(Some(Self(file)))
     }
-}
-
-impl Drop for InstallLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-fn lock_is_stale(path: &Path) -> bool {
-    let old = std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.elapsed().ok())
-        .is_some_and(|age| age > STALE_LOCK);
-    if old {
-        return true;
-    }
-    let Some(pid) = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| raw.trim().parse::<u32>().ok())
-    else {
-        // Unreadable or empty: a writer died between create and write.
-        return true;
-    };
-    // This process never holds the file across jobs (the in-process job
-    // slot serializes), so our own pid in it is a leftover.
-    if pid == std::process::id() {
-        return true;
-    }
-    !pid_alive(pid)
-}
-
-#[cfg(unix)]
-fn pid_alive(pid: u32) -> bool {
-    let Ok(pid) = i32::try_from(pid) else {
-        return false;
-    };
-    // SAFETY: signal 0 only checks whether the process exists.
-    let rc = unsafe { libc::kill(pid, 0) };
-    rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-}
-
-#[cfg(not(unix))]
-fn pid_alive(_pid: u32) -> bool {
-    true
 }
 
 #[cfg(test)]
@@ -893,9 +852,10 @@ mod tests {
         );
         for platform in ["linux-arm64", "mac-arm64", "mac-x64", "win64"] {
             let pick = pick_download(FIXTURE, platform).unwrap();
-            assert!(pick
-                .url
-                .contains(&format!("/{platform}/chrome-{platform}.zip")));
+            assert!(
+                pick.url
+                    .contains(&format!("/{platform}/chrome-{platform}.zip"))
+            );
         }
         let missing = pick_download(FIXTURE, "freebsd64").unwrap_err();
         assert!(missing.contains("freebsd64"), "{missing}");
@@ -904,17 +864,23 @@ mod tests {
     #[test]
     fn manifest_problems_are_reported_not_panicked() {
         assert!(pick_download("not json", "linux64").is_err());
-        assert!(pick_download(r#"{"channels":{}}"#, "linux64")
-            .unwrap_err()
-            .contains("Stable"));
+        assert!(
+            pick_download(r#"{"channels":{}}"#, "linux64")
+                .unwrap_err()
+                .contains("Stable")
+        );
         let odd_version = r#"{"channels":{"Stable":{"version":"../../x","downloads":{"chrome":[{"platform":"linux64","url":"https://x/y.zip"}]}}}}"#;
-        assert!(pick_download(odd_version, "linux64")
-            .unwrap_err()
-            .contains("odd version"));
+        assert!(
+            pick_download(odd_version, "linux64")
+                .unwrap_err()
+                .contains("odd version")
+        );
         let http = r#"{"channels":{"Stable":{"version":"1.2.3","downloads":{"chrome":[{"platform":"linux64","url":"http://x/y.zip"}]}}}}"#;
-        assert!(pick_download(http, "linux64")
-            .unwrap_err()
-            .contains("non-https"));
+        assert!(
+            pick_download(http, "linux64")
+                .unwrap_err()
+                .contains("non-https")
+        );
     }
 
     #[test]
@@ -972,9 +938,11 @@ mod tests {
             hint.contains("sudo apt-get install -y libasound2"),
             "{hint}"
         );
-        assert!(dependency_hint(&libs, None)
-            .unwrap()
-            .contains("install-deps"));
+        assert!(
+            dependency_hint(&libs, None)
+                .unwrap()
+                .contains("install-deps")
+        );
         assert_eq!(dependency_hint(&[], Some(deb)), None);
     }
 
@@ -1047,26 +1015,23 @@ mod tests {
     }
 
     #[test]
-    fn install_lock_is_exclusive_and_reclaims_leftovers() {
+    fn install_lock_is_exclusive_and_released_on_drop() {
         let dir = tmp_dir("lock");
+        // A leftover from a crashed worker (or the older pid-file lock) is
+        // just a file: nothing holds it, so it is taken at once.
+        std::fs::write(dir.join(LOCK_FILE), "12345\n").unwrap();
         let first = InstallLock::acquire(&dir).unwrap();
-        // Our own pid in the file is a leftover by definition, so simulate
-        // another live holder: pid 1 always exists on Unix.
-        std::fs::write(dir.join(LOCK_FILE), "1\n").unwrap();
-        #[cfg(unix)]
-        assert!(InstallLock::acquire(&dir)
-            .err()
-            .unwrap()
-            .contains("another browser worker"));
+        let pid = std::fs::read_to_string(dir.join(LOCK_FILE)).unwrap();
+        assert_eq!(pid.trim(), std::process::id().to_string());
+        // A second open file is a second holder, even in this process.
+        assert!(InstallLock::try_acquire(&dir).unwrap().is_none());
+        assert!(
+            InstallLock::acquire(&dir)
+                .err()
+                .unwrap()
+                .contains("another browser worker")
+        );
         drop(first);
-        assert!(!dir.join(LOCK_FILE).exists());
-        // A dead pid (and an empty file) is reclaimed.
-        #[cfg(unix)]
-        {
-            std::fs::write(dir.join(LOCK_FILE), format!("{}\n", u32::MAX - 1)).unwrap();
-            drop(InstallLock::acquire(&dir).unwrap());
-        }
-        std::fs::write(dir.join(LOCK_FILE), "").unwrap();
         drop(InstallLock::acquire(&dir).unwrap());
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -1,9 +1,10 @@
 //! The coarse `session::status` (`working` / `done` / `error` / `idle`) is a
 //! projection of the durable turn record, never a second source of truth.
 //! The loop writes the live phases itself (`working` + "preparing context",
-//! "waiting for <model>", "stopping"); everything terminal is derived here,
-//! and every path that observes a terminal or missing record re-derives it:
-//! the finalizers, `harness::stop`, `harness::status`, and a boot sweep.
+//! "waiting for <model>", "running tools", "waiting for pending calls",
+//! "queueing next step", "stopping"); everything terminal is derived here, and
+//! every path that observes a terminal or missing record re-derives it: the
+//! finalizers, `harness::stop`, `harness::status`, and a boot sweep.
 //!
 //! WHY: the two stores never reconciled. A finalizer wrote the terminal
 //! record, then fired `session::set-status` once, fire-and-forget; when the
@@ -23,13 +24,21 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::turn::{TurnRecord, TurnStatus};
 
+/// The `done` reason of a turn that ended on an accepted `harness::ask`: the
+/// session waits on the user's answer, and the console marks it so in the
+/// sidebar and the tab row.
+pub const AWAITING_ANSWER_REASON: &str = "awaiting answer";
+
 /// The session status a turn status projects to, or `None` while the turn is
-/// live (the loop owns those phases).
+/// live (the loop owns those phases). `ended_on_ask` is a completed turn whose
+/// last step showed a `harness::ask` card.
 pub fn projection_for(
     status: TurnStatus,
     result_error: Option<&str>,
+    ended_on_ask: bool,
 ) -> Option<(&'static str, Option<&str>)> {
     match status {
+        TurnStatus::Completed if ended_on_ask => Some(("done", Some(AWAITING_ANSWER_REASON))),
         TurnStatus::Completed => Some(("done", None)),
         TurnStatus::Cancelled => Some(("done", Some("stopped"))),
         TurnStatus::Failed => Some(("error", result_error)),
@@ -38,7 +47,25 @@ pub fn projection_for(
 }
 
 pub fn projection(record: &TurnRecord) -> Option<(&'static str, Option<&str>)> {
-    projection_for(record.status, record.result_error.as_deref())
+    // The ask step is the last step only when the turn ended on its card; a
+    // turn that went on (steering, parked calls) stepped past it.
+    let ended_on_ask = record.ask_step == Some(record.step);
+    projection_for(record.status, record.result_error.as_deref(), ended_on_ask)
+}
+
+/// The live phase of a parked turn. Sub-agent chips classify on the word "waiting".
+pub const PARKED_PHASE: &str = "waiting for pending calls";
+
+/// Write a live phase from a record read under the session lock. A persisted
+/// abort keeps its "stopping" ack until the turn ends.
+pub async fn write_phase(deps: &Deps, record: &TurnRecord, reason: &str) {
+    if !record.abort {
+        let _ = deps
+            .session()
+            .await
+            .set_status(&record.session_id, "working", Some(reason))
+            .await;
+    }
 }
 
 const WRITE_ATTEMPTS: u32 = 2;
@@ -90,10 +117,32 @@ async fn repair_locked(deps: &Deps, session_id: &str) -> Result<bool, HarnessErr
         // left alone; a queue-aware check is the upgrade path.
         Some(_) => Ok(false),
         None => {
+            // No harness turn is expected for a session another agent worker
+            // runs (a claude-code sub-agent streams its own transcript and
+            // owns its own status): leave it alone. Writing `idle` there flips
+            // a live `working` under the console while the agent keeps
+            // writing. An unreadable session errors here rather than guessing.
+            if session
+                .metadata_of(session_id)
+                .await?
+                .is_some_and(|metadata| run_by_another_agent(&metadata))
+            {
+                return Ok(false);
+            }
             write(&session, session_id, "idle", None).await;
             Ok(true)
         }
     }
+}
+
+/// Whether a session's status belongs to another agent worker. Agent workers
+/// that run their own turns (claude-code, pi, ...) stamp `metadata.agent` on
+/// the sessions they create; the harness never sets it on its own.
+pub fn run_by_another_agent(metadata: &serde_json::Map<String, serde_json::Value>) -> bool {
+    metadata
+        .get("agent")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|agent| !agent.trim().is_empty())
 }
 
 /// [`repair`] guarded by the store: only a session still marked `working` is
@@ -101,6 +150,11 @@ async fn repair_locked(deps: &Deps, session_id: &str) -> Result<bool, HarnessErr
 /// Status and record are read under the same lock, so a turn that starts in
 /// between is seen as live and left alone.
 pub async fn reconcile(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
+    // A compaction marks the session `working` with no live turn behind it;
+    // it restores the projection itself when it ends.
+    if deps.compactions.is_running(session_id) {
+        return Ok(false);
+    }
     let _guard = deps.locks.guard(session_id).await;
     let session = deps.session().await;
     if session.status(session_id).await?.as_deref() != Some("working") {
@@ -132,11 +186,16 @@ pub fn spawn_project(deps: &Deps, record: TurnRecord) {
                 return;
             }
         };
-        if let Some(current) = current {
-            if current.turn_id == record.turn_id && current.status.is_terminal() {
-                let session = deps.session().await;
-                project(&session, &current).await;
-            }
+        // A running compaction owns the status until it restores it.
+        if deps.compactions.is_running(&record.session_id) {
+            return;
+        }
+        if let Some(current) = current
+            && current.turn_id == record.turn_id
+            && current.status.is_terminal()
+        {
+            let session = deps.session().await;
+            project(&session, &current).await;
         }
     });
 }
@@ -199,20 +258,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_named_agent_marks_a_session_as_run_elsewhere() {
+        let of = |value: serde_json::Value| value.as_object().unwrap().clone();
+        assert!(run_by_another_agent(&of(
+            serde_json::json!({ "agent": "claude-code", "parent_session_id": "p" })
+        )));
+        assert!(!run_by_another_agent(&of(serde_json::json!({}))));
+        assert!(!run_by_another_agent(&of(
+            serde_json::json!({ "surface": "console", "spawned_by": "agent" })
+        )));
+        // The harness's own sessions carry `agent_profile`, not `agent`.
+        assert!(!run_by_another_agent(&of(
+            serde_json::json!({ "agent_profile": { "id": "default" } })
+        )));
+        assert!(!run_by_another_agent(&of(
+            serde_json::json!({ "agent": "" })
+        )));
+        assert!(!run_by_another_agent(&of(
+            serde_json::json!({ "agent": null })
+        )));
+    }
+
+    #[test]
     fn terminal_statuses_project_and_live_ones_do_not() {
         assert_eq!(
-            projection_for(TurnStatus::Completed, Some("ignored")),
+            projection_for(TurnStatus::Completed, Some("ignored"), false),
             Some(("done", None))
         );
         assert_eq!(
-            projection_for(TurnStatus::Cancelled, None),
+            projection_for(TurnStatus::Cancelled, None, false),
             Some(("done", Some("stopped")))
         );
         assert_eq!(
-            projection_for(TurnStatus::Failed, Some("boom")),
+            projection_for(TurnStatus::Failed, Some("boom"), false),
             Some(("error", Some("boom")))
         );
-        assert_eq!(projection_for(TurnStatus::Running, None), None);
-        assert_eq!(projection_for(TurnStatus::AwaitingFunctions, None), None);
+        assert_eq!(projection_for(TurnStatus::Running, None, false), None);
+        assert_eq!(
+            projection_for(TurnStatus::AwaitingFunctions, None, false),
+            None
+        );
+    }
+
+    #[test]
+    fn a_turn_that_ended_on_an_ask_projects_awaiting_answer() {
+        let mut record = crate::types::turn::tests::record();
+        record.status = TurnStatus::Completed;
+        assert_eq!(projection(&record), Some(("done", None)));
+
+        record.ask_step = Some(record.step);
+        assert_eq!(
+            projection(&record),
+            Some(("done", Some(AWAITING_ANSWER_REASON)))
+        );
+
+        // A stop or a failure outranks the open question.
+        record.status = TurnStatus::Cancelled;
+        assert_eq!(projection(&record), Some(("done", Some("stopped"))));
+        record.status = TurnStatus::Failed;
+        assert_eq!(projection(&record), Some(("error", None)));
+
+        // A turn that stepped past its ask (steering) ended on an answer.
+        record.status = TurnStatus::Completed;
+        record.step += 1;
+        assert_eq!(projection(&record), Some(("done", None)));
     }
 }

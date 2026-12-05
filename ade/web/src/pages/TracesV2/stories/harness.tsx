@@ -4,36 +4,43 @@
  * Two concerns live here:
  *
  * 1. A FAKE iii-client, installed through the real `__setIiiClientDepsForTests`
- *    seam in `@/lib/iii-client`. The seam lets us swap the `registerWorker`
- *    dependency for one that returns a fake `ISdk`; `getIiiClient()` then hands
- *    every fetch (`engine::traces::list`, `engine::logs::list`, …) a canned
- *    response built from the fixtures — no WebSocket, no engine. Stream
- *    subscriptions (`registerFunction` / `registerTrigger`) are accepted and
- *    ignored, so the live-append effects simply never fire (static playground).
+ *  seam in `@/lib/iii-client`. The seam lets us swap the `registerWorker`
+ *  dependency for one that returns a fake `ISdk`; `getIiiClient()` then hands
+ *  every fetch (`engine::traces::list`, `engine::logs::list`, …) a canned
+ *  response built from the fixtures — no WebSocket, no engine. Handlers and
+ *  observers (`registerFunction` / `observe`) are accepted and ignored, so
+ *  the live-append effects simply never fire (static playground).
  *
  * 2. `LabFrame` — a bounded, themed container. Several trace components
  *    (WaterfallChart's react-virtual list, the timeline lanes) render
- *    NOTHING at zero height, so every story that mounts one must give it a
- *    real height. Use `LabFrame` (or `fullscreen` + `h-screen`) to guarantee it.
+ *  NOTHING at zero height, so every story that mounts one must give it a
+ *  real height. Use `LabFrame` (or `fullscreen` + `h-screen`) to guarantee it.
  */
 
-import type { Decorator } from '@storybook/react-vite'
-import type { ISdk } from 'iii-browser-sdk'
-import { type ReactNode, useEffect, useState } from 'react'
-import {
-  __resetIiiClientForTests,
-  __setIiiClientDepsForTests,
-} from '@/lib/iii-client'
-import type { SpanTreeNode, StoredSpan, TraceSummary } from '../api/traces'
+import { createEngineTraceSource, TracesProvider } from '@iii-dev/traces-ui'
+import type {
+  SpanTreeNode,
+  StoredSpan,
+  TraceSummary,
+} from '@iii-dev/traces-ui/src/api/traces'
 import {
   ALL_SPANS,
   LIST_SPANS,
   OTEL_LOGS_FIXTURE,
   T0,
   TRACE_GROUPS_FIXTURE,
-} from '../fixtures/traces-fixtures'
+} from '@iii-dev/traces-ui/src/fixtures/traces-fixtures'
+import type { Decorator } from '@storybook/react-vite'
+import type { ISdk } from 'iii-browser-sdk'
+import { type ReactNode, useEffect, useState } from 'react'
+import { useFunctionCallRenderers } from '@/components/function-call/renderer-registry'
+import {
+  __resetIiiClientForTests,
+  __setIiiClientDepsForTests,
+  getIiiClient,
+} from '@/lib/iii-client'
 
-type TriggerArgs = { function_id: string; payload?: Record<string, unknown> }
+type CallArgs = { function_id: string; payload?: Record<string, unknown> }
 
 /** Nest a flat span list into the `{ roots }` tree shape `engine::traces::tree` returns. */
 function buildTraceTree(traceId: string): SpanTreeNode[] {
@@ -85,11 +92,8 @@ function toSummary(root: StoredSpan): TraceSummary {
   }
 }
 
-/** Route a bus trigger to a canned, fixture-backed response. */
-async function fakeTrigger({
-  function_id,
-  payload,
-}: TriggerArgs): Promise<unknown> {
+/** Route a bus call to a canned, fixture-backed response. */
+async function fakeCall({ function_id, payload }: CallArgs): Promise<unknown> {
   const p = payload ?? {}
   switch (function_id) {
     case 'engine::traces::list': {
@@ -160,13 +164,14 @@ async function fakeTrigger({
 }
 
 const noopRef = { unregister() {} }
+const noopObserver = { dispose: async () => {} }
 
 /** A minimal `ISdk` that satisfies everything `wrapSdk` in iii-client.ts touches. */
 function makeFakeSdk(): ISdk {
   const fake = {
-    trigger: (args: TriggerArgs) => fakeTrigger(args),
+    call: (args: CallArgs) => fakeCall(args),
     registerFunction: () => noopRef,
-    registerTrigger: () => noopRef,
+    observe: () => noopObserver,
     // Never emit a state so the reseed-on-connect effect stays quiet.
     addConnectionStateListener: () => () => {},
     shutdown: async () => {},
@@ -184,11 +189,14 @@ export function resetFakeIiiClient(): void {
   __resetIiiClientForTests()
 }
 
+const fakeSource = createEngineTraceSource(getIiiClient)
+
 /**
  * Decorator: install the fake client before the story's components mount, and
- * restore it on unmount. The `useState` lazy initializer runs synchronously
- * during this wrapper's render — i.e. before the wrapped `<Story/>` renders and
- * calls `getIiiClient()`.
+ * restore it on unmount, with a trace source over it for components that read
+ * one. The `useState` lazy initializer runs synchronously during this
+ * wrapper's render — i.e. before the wrapped `<Story/>` renders and calls
+ * `getIiiClient()`.
  */
 export const withFakeIiiClient: Decorator = (Story) => {
   useState(() => {
@@ -196,7 +204,12 @@ export const withFakeIiiClient: Decorator = (Story) => {
     return null
   })
   useEffect(() => resetFakeIiiClient, [])
-  return <Story />
+  const renderers = useFunctionCallRenderers()
+  return (
+    <TracesProvider source={fakeSource} functionCallRenderers={renderers}>
+      <Story />
+    </TracesProvider>
+  )
 }
 
 /**
@@ -212,7 +225,7 @@ export function LabFrame({
 }) {
   return (
     <div
-      className={`flex flex-col overflow-hidden border border-rule bg-bg ${className}`}
+      className={`flex flex-col overflow-hidden border border-border bg-bg ${className}`}
     >
       {children}
     </div>

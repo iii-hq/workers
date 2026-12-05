@@ -3,11 +3,13 @@
 //! schemas.
 //!
 //! Golden-tested in `tests/schemas.rs`; keep in lockstep with the boot
-//! registration in `main.rs`: `store_protocol::register_store_protocol`, then
-//! `functions::register_all`, then the two `configuration::register_*`
-//! handlers. Schema generation MUST mirror iii-sdk's internal `json_schema_for`
-//! (`SchemaSettings::draft07()` on the handler's request/response types) so a
-//! catalog snapshot pins exactly what registration emits.
+//! registration in `main.rs`: `events::register_event_functions`, then
+//! `store_protocol::register_store_protocol`, then `functions::register_all`,
+//! then the two `configuration::register_*` handlers. Schema generation MUST
+//! mirror iii-sdk's internal `json_schema_for` (`SchemaSettings::draft07()` on
+//! the handler's request/response types) so a catalog snapshot pins exactly
+//! what registration emits. An event function's handler returns the event it
+//! is called with, so its request and response schemas are the same.
 //!
 //! Descriptions are intentionally not snapshotted here (they live inline at
 //! each registration site); the goldens pin the request/response schemas — the
@@ -17,11 +19,15 @@
 use crate::configuration::{
     ConfigStatusRequest, OnConfigChangeEvent, OnConfigChangeResponse, ReloadStatus,
 };
+use crate::events::{
+    self, EventEnvelope, MessageAddedEvent, MessageUpdatedEvent, MetaUpdatedEvent,
+    SessionCreatedEvent, SessionDeletedEvent, StatusChangedEvent, WithSessionMetadata,
+};
 use crate::functions::{
-    append, append_many, create, delete, delete_attachment, ensure, fork, get, get_attachment,
-    get_message, list, list_attachments, mention, messages, messages_range, messages_tail,
-    put_attachment, set_active_leaf, set_draft, set_meta, set_status, store_protocol,
-    update_message,
+    append, append_many, attachment_mention, create, delete, delete_attachment, ensure, fork, get,
+    get_attachment, get_message, list, list_attachments, mention, messages, messages_range,
+    messages_tail, patch_meta, put_attachment, read_attachment, search, set_active_leaf, set_draft,
+    set_meta, set_status, store_protocol, update_message,
 };
 use crate::types::{SessionEntry, SessionMeta};
 use mention_contract::{
@@ -54,11 +60,25 @@ where
     }
 }
 
+/// An event function: called with and returning the event plus the session's
+/// metadata.
+fn event_spec<E: schemars::JsonSchema>(function_id: &'static str) -> FunctionSpec {
+    spec::<WithSessionMetadata<E>, WithSessionMetadata<E>>(function_id)
+}
+
 /// The full wire-surface catalog, in registration order. Golden-tested in
 /// `tests/schemas.rs`; keep in lockstep with the boot sequence in `main.rs`.
 pub fn catalog() -> Vec<FunctionSpec> {
     use store_protocol as sp;
     vec![
+        // 0. event functions and the bridge feed (register_event_functions order)
+        event_spec::<SessionCreatedEvent>(events::ON_CREATED_FN),
+        event_spec::<MessageAddedEvent>(events::ON_MESSAGE_ADDED_FN),
+        event_spec::<MessageUpdatedEvent>(events::ON_MESSAGE_UPDATED_FN),
+        event_spec::<StatusChangedEvent>(events::ON_STATUS_CHANGED_FN),
+        event_spec::<MetaUpdatedEvent>(events::ON_META_UPDATED_FN),
+        event_spec::<SessionDeletedEvent>(events::ON_DELETED_FN),
+        spec::<EventEnvelope, EventEnvelope>(events::STORE_ON_EVENTS_FN),
         // 1. internal store protocol (register_store_protocol order)
         spec::<sp::SessionIdRequest, Option<SessionMeta>>(sp::GET_META),
         spec::<sp::PutMetaRequest, sp::OkResponse>(sp::PUT_META),
@@ -84,6 +104,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<get::GetRequest, Option<get::GetResponse>>("session::get"),
         spec::<list::ListRequest, list::ListResponse>("session::list"),
         spec::<set_meta::SetMetaRequest, set_meta::SetMetaResponse>("session::set-meta"),
+        spec::<patch_meta::PatchMetaRequest, patch_meta::PatchMetaResponse>("session::patch-meta"),
         spec::<set_draft::SetDraftRequest, set_draft::SetDraftResponse>("session::set-draft"),
         spec::<set_status::SetStatusRequest, set_status::SetStatusResponse>("session::set-status"),
         spec::<delete::DeleteRequest, delete::DeleteResponse>("session::delete"),
@@ -121,9 +142,16 @@ pub fn catalog() -> Vec<FunctionSpec> {
             delete_attachment::DeleteAttachmentRequest,
             delete_attachment::DeleteAttachmentResponse,
         >("session::delete-attachment"),
+        spec::<
+            read_attachment::ReadAttachmentRequest,
+            Option<read_attachment::ReadAttachmentResponse>,
+        >(read_attachment::FUNCTION_ID),
+        spec::<search::SearchRequest, search::SearchResponse>(search::FUNCTION_ID),
         spec::<MentionSearchRequest, MentionSearchResponse>(mention::SEARCH_FN),
         spec::<MentionGetRequest, Option<MentionView>>(mention::GET_FN),
-        // 3. configuration handlers (register_config_trigger, then register_config_status)
+        spec::<MentionSearchRequest, MentionSearchResponse>(attachment_mention::SEARCH_FN),
+        spec::<MentionGetRequest, Option<MentionView>>(attachment_mention::GET_FN),
+        // 3. configuration handlers (register_config_observer, then register_config_status)
         spec::<OnConfigChangeEvent, OnConfigChangeResponse>("session::on-config-change"),
         spec::<ConfigStatusRequest, ReloadStatus>("session::config-status"),
     ]

@@ -1,7 +1,7 @@
 //! UI-001 — Playwright sends a Console turn and validates the rendered result.
 
-use super::dsl::{Generation, Message, Model, Request, Response, Scenario, Send, Tool};
 use super::ScenarioDriver;
+use super::dsl::{Generation, Message, Model, Request, Response, Scenario, Send, Tool};
 use crate::fixtures::ScenarioFixture;
 
 pub(super) fn scenario() -> ScenarioFixture {
@@ -26,9 +26,9 @@ pub(super) fn scenario() -> ScenarioFixture {
             .expect(
                 Request::new()
                     .turn_request()
-                    .system_prompt_regex("agent_trigger")
+                    .system_prompt_regex("agent_call")
                     .messages_exact([Message::user(MESSAGE)])
-                    .tools_subset([Tool::named("agent_trigger")]),
+                    .tools_subset([Tool::named("agent_call")]),
             )
             .respond(Response::streamed_text(
                 TEXT,

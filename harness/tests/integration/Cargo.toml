@@ -1,7 +1,7 @@
 [package]
 name = "harness-integration"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 publish = false
 
 [[bin]]
@@ -16,11 +16,11 @@ path = "src/lib.rs"
 # The subject's own response-language detector: the expected system prompt
 # names the language the harness pins from the scenario's message.
 harness = { path = "../.." }
-iii-sdk = "0.23"
+iii-sdk = "=0.27.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yaml = "0.9"
+serde_yaml_ng = "0.10"
 anyhow = "1"
 thiserror = "2"
 tracing = "0.1"

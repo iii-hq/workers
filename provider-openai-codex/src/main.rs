@@ -1,14 +1,14 @@
 //! `provider-openai-codex` binary entry.
 //!
 //! `api_url` and `max_tokens` settings arrive from the router. The provider
-//! manages its OAuth session in private state.
+//! manages its OAuth session in the encrypted secrets vault.
 //! `--config` is still accepted per the binary-worker CLI contract (the
 //! engine passes it when an operator sets a config block); keys found there
 //! are warned about instead of silently dropped.
 
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{register_worker, InitOptions};
+use iii_sdk::{InitOptions, register_worker};
 use provider_openai_codex::register::register_provider;
 
 #[derive(Parser, Debug)]
@@ -59,14 +59,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    if let Ok(contents) = std::fs::read_to_string(&cli.config) {
-        if has_config_keys(&contents) {
-            tracing::warn!(
-                path = %cli.config,
-                "provider-openai-codex takes no file-based config; credentials come from the \
-                 provider session (sign in with ChatGPT in the console) — ignoring this file's keys"
-            );
-        }
+    if let Ok(contents) = std::fs::read_to_string(&cli.config)
+        && has_config_keys(&contents)
+    {
+        tracing::warn!(
+            path = %cli.config,
+            "provider-openai-codex takes no file-based config; credentials come from the \
+             provider session (sign in with ChatGPT in the console) — ignoring this file's keys"
+        );
     }
 
     let iii = register_worker(

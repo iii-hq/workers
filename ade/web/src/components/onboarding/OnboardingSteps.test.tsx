@@ -2,9 +2,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { ToolScan } from '@/lib/onboarding/plan'
 import type { ExamplePrompt } from '@/lib/onboarding/prompts'
-import { JudgeStep } from './JudgeStep'
+import { ExampleList, ExploreStep } from './ExploreStep'
 import { ModelsStep } from './ModelsStep'
-import { ReadyStep } from './ReadyStep'
 import {
   type ActivityEntry,
   type MachineSnapshot,
@@ -50,13 +49,15 @@ function controller(
       toolsError: null,
       providers: [],
       providersError: null,
+      judgeProvider: null,
+      judgeKeyless: new Set<string>(),
       detections: null,
       envFile: '.env',
       installed,
-      judgeProvider: null,
       consoleConfig: null,
       browser: null,
       browserError: null,
+      waitingFor: [],
       ...snapshot,
     },
     scanning: false,
@@ -64,54 +65,118 @@ function controller(
     activity,
     running: null,
     run: async () => true,
-    judgeInstalled: installed.has('judge'),
+    signInNeeded: new Set(),
+    skipStep: () => undefined,
     checkChromium: async () => null,
-    installChromium: async () => ({ ok: true }),
+    installChromium: async () => ({ ok: true as const }),
+    judgeInstalled: installed.has('judge'),
     chromiumProgress: null,
   }
 }
 
 const noop = () => undefined
 
+/** The harness template's four, as `ade::onboarding::prompts` serves them. */
+const PROMPTS: ExamplePrompt[] = [
+  'Build a link shortener',
+  'Build an expense tracker',
+  'Create a test reviewer agent',
+  'Explain this project',
+].map((title, index) => ({
+  title,
+  description: `${title}, described`,
+  agent: index === 3 ? 'default' : 'ade-worker-builder',
+  prompt: `${title}.`,
+  models: [{ provider: 'claude-code', model: 'claude-sonnet-5-5' }],
+}))
+
 describe('ModelsStep', () => {
-  it('reports each coding agent without its sign-in file or CLI details', () => {
+  it('shows real marks for every built-in provider before workers are installed', () => {
     const html = renderToStaticMarkup(
       <ModelsStep
-        onboarding={controller({ installed: new Set(['llm-router']) })}
+        onboarding={controller({ tools: [] })}
         onBack={noop}
         onNext={noop}
       />,
     )
-    expect(html).toContain('Recommended for this machine')
-    expect(html).not.toContain('Sign-in at')
-    expect(html).not.toContain('~/.claude/.credentials.json')
-    expect(html).not.toContain('~/.local/bin/claude')
-    expect(html).not.toContain('2.1.288')
-    // Installed but not signed in: beside the recommendations, saying why.
-    expect(html).toContain('Not signed in')
-    expect(html).toContain('not a ChatGPT account')
+    // Nine catalog providers plus GitHub Copilot, which signs in from here.
+    expect(html.match(/data-provider-icon="mark"/g)).toHaveLength(10)
+    expect(html).not.toContain('data-provider-icon="initial"')
   })
 
-  it('recommends the signed-in agent, says which worker it adds, and shows the plan before anything runs', () => {
+  it('reports each coding agent with where its sign-in lives, never what is in it', () => {
     const html = renderToStaticMarkup(
       <ModelsStep
         onboarding={controller({ installed: new Set(['llm-router']) })}
-        position={{ index: 1, total: 2 }}
         onBack={noop}
         onNext={noop}
       />,
     )
-    expect(html).toContain('Step 1 of 2')
-    expect(html).toContain('uses your Claude Pro or Max plan, no API key')
-    expect(html).toContain('Adds a new worker: ')
-    expect(html).toContain('What happens when you continue')
+    expect(html).toContain('Subscriptions')
+    expect(html).toContain('Sign-in at')
+    expect(html).toContain('~/.claude/.credentials.json')
+    // Installed but not signed in: in its place, saying why. Optional: the
+    // commands wait until it is ticked (see ModelsStep.interaction.test).
+    expect(html).toContain('Not signed in')
+    expect(html).toContain('not a ChatGPT account')
+    expect(html).toContain('aria-label="Connect Codex"')
+    expect(html).not.toContain('codex login')
+  })
+
+  it('keeps a missing coding agent and the GitHub sign-in folded until ticked', () => {
+    const html = renderToStaticMarkup(
+      <ModelsStep
+        onboarding={controller({ tools: [] })}
+        onBack={noop}
+        onNext={noop}
+      />,
+    )
+    expect(html).toContain('Not installed')
+    expect(html).toContain('aria-label="Connect Claude Code"')
+    expect(html).not.toContain('npm install -g @anthropic-ai/claude-code')
+    expect(html).toContain('aria-label="Connect GitHub Copilot"')
+    expect(html).not.toContain('GitHub Copilot sign-in')
+  })
+
+  it('keeps a connected provider in its place, checked, with its models', () => {
+    const html = renderToStaticMarkup(
+      <ModelsStep
+        onboarding={controller({
+          installed: new Set(['llm-router', 'provider-claude-code']),
+          providers: [
+            {
+              id: 'claude-code',
+              title: 'Claude Code',
+              configured: false,
+              available: true,
+              modelCount: 11,
+            },
+          ],
+        })}
+        onBack={noop}
+        onNext={noop}
+      />,
+    )
+    expect(html).toContain('11 models')
+    expect(html).not.toContain('>Connected<')
+    // Nothing left to change: straight on.
+    expect(html).toContain('Continue')
+  })
+
+  it('recommends the signed-in agent and shows the plan before anything runs', () => {
+    const html = renderToStaticMarkup(
+      <ModelsStep
+        onboarding={controller({ installed: new Set(['llm-router']) })}
+        onBack={noop}
+        onNext={noop}
+      />,
+    )
+    expect(html).toContain('Connect a model')
+    expect(html).toContain('Uses your Claude Pro or Max plan.')
+    expect(html).toContain('Engine log')
+    expect(html).toContain('2 queued')
     expect(html).toContain('Add the provider-claude-code worker')
-    expect(html).toContain('Check that Claude Code models are ready')
-    expect(html).toContain('iii is composable')
-    // No function ids or versions.
-    expect(html).not.toContain('router::models::list')
-    expect(html).not.toContain('compose::add')
-    expect(html).not.toMatch(/provider-claude-code@/)
+    expect(html).toContain('router::models::list provider=claude-code')
   })
 
   it('holds the choices behind a skeleton until the machine is scanned', () => {
@@ -123,7 +188,7 @@ describe('ModelsStep', () => {
       />,
     )
     expect(html).toContain('Looking at this machine')
-    expect(html).not.toContain('Recommended for this machine')
+    expect(html).not.toContain('Subscriptions')
     expect(html).not.toContain('Add secrets worker and check for keys')
   })
 
@@ -134,7 +199,7 @@ describe('ModelsStep', () => {
     expect(html).not.toContain('Keys you already have')
     expect(html).not.toContain('Add secrets worker')
     // Nothing was looked for, so nothing is claimed about keys either.
-    expect(html).not.toContain('No provider keys')
+    expect(html).not.toContain('none found')
   })
 
   it('says so when the secrets worker found no provider key', () => {
@@ -148,7 +213,7 @@ describe('ModelsStep', () => {
         onNext={noop}
       />,
     )
-    expect(html).toContain('No provider keys in your shell profile')
+    expect(html).toContain('none found in your shell profile or .env')
     expect(html).not.toContain('Add secrets worker and check for keys')
   })
 
@@ -177,161 +242,160 @@ describe('ModelsStep', () => {
         onNext={noop}
       />,
     )
+    expect(html).toContain('Key found')
     expect(html).toContain('Use the key from this project&#x27;s .env')
     expect(html).toContain('sk-ant…9f2c')
     expect(html).toContain(
       'Stored encrypted on this machine. It never lands in a file you commit.',
     )
-    expect(html).toContain('Store your Anthropic key encrypted on this machine')
-    expect(html).toContain('Connect Anthropic with that key')
     expect(html).not.toContain('secret://')
-    expect(html).not.toContain('llm-router')
-    // llm-router reads env:// too, so the key may stay a variable instead.
-    expect(html).toContain('role="radiogroup"')
+    // llm-router reads env:// too, so the key may stay a variable instead
+    // (a shadcn toggle group, one pressed item).
+    expect(html).toContain('data-variant="radio"')
+    expect(html).toContain('aria-pressed="true"')
     expect(html).toContain('Encrypted')
     expect(html).toContain('Environment variable')
   })
 })
 
-const CONNECTED: MachineSnapshot['providers'] = [
-  {
-    id: 'claude-code',
-    title: 'Claude Code',
-    configured: false,
-    ownsAuthentication: true,
-    available: true,
-    modelCount: 11,
-  },
-  {
-    id: 'anthropic',
-    title: 'Anthropic',
-    configured: true,
-    available: true,
-    modelCount: 9,
-    credentialRef: 'secret://ANTHROPIC_API_KEY',
-  },
-]
+function examples(prompts: readonly ExamplePrompt[] | null) {
+  return renderToStaticMarkup(
+    <ExampleList prompts={prompts} picked={null} onPick={noop} />,
+  )
+}
 
-const PROMPTS: ExamplePrompt[] = [
-  {
-    title: 'Build a TODO app',
-    description: 'A todo list with notes',
-    agent: 'ade-worker-builder',
-    prompt: 'Build a TODO app.',
-    models: [{ provider: 'claude-code', model: 'claude-sonnet-5-5' }],
-  },
-  {
-    title: 'Explain this project',
-    agent: 'default',
-    prompt: 'Explain this project.',
-    models: [],
-  },
-]
-
-function ready(
-  snapshot: Partial<MachineSnapshot>,
-  activity: ActivityEntry[] = [],
-  prompts: ExamplePrompt[] | null = PROMPTS,
+function explore(
+  connected: boolean,
+  prompts: readonly ExamplePrompt[] | null = PROMPTS,
 ) {
   return renderToStaticMarkup(
-    <ReadyStep
-      onboarding={controller(snapshot, activity)}
-      judge={null}
+    <ExploreStep
+      connected={connected}
       prompts={prompts}
-      agentNames={new Map([['ade-worker-builder', 'Onboarding']])}
       onPrompt={noop}
+      tour={{ kind: 'idle' }}
+      onTour={noop}
+      onOwn={noop}
       onFinish={noop}
+      onBack={noop}
     />,
   )
 }
 
-describe('ReadyStep', () => {
-  it('sums up what is connected and every worker setup added, saying iii is composable', () => {
-    const html = ready({ providers: CONNECTED }, [
-      {
-        id: 1,
-        group: 'models',
-        title: 'Add 2 workers: secrets and provider-claude-code',
-        status: 'done',
-        workers: ['secrets', 'provider-claude-code'],
-      },
-    ])
-    expect(html).toContain('Your harness is ready')
-    expect(html).toContain('Claude Code connected')
-    expect(html).toContain('Workers added to your project (2)')
-    expect(html).toContain('iii is composable: each worker adds new behavior')
-    expect(html).toContain('worker-compose.yaml')
-    expect(html).toContain('provider-claude-code')
+describe('ExploreStep', () => {
+  it('offers the examples, the tour and exploring alone as one pick', () => {
+    const html = explore(true)
+    expect(html).toContain('Explore iii')
+    expect(html).toContain('Build an example project')
+    expect(html).toContain('Take the learn-iii tour')
+    expect(html).toContain('Explore on my own')
+    // A single-choice group with Explore on my own ticked; the footer's
+    // button says what it does, and nothing is disabled.
+    expect(html.match(/role="radio"/g)).toHaveLength(3)
+    expect(html.match(/aria-checked="false"/g)).toHaveLength(2)
+    expect(html.match(/aria-checked="true"/g)).toHaveLength(1)
+    expect(html).toMatch(/<footer[\s\S]*Explore on my own[\s\S]*<\/footer>/)
+    expect(html).not.toContain('Finish')
+    expect(html).not.toContain('disabled=""')
+    // Without a model exploring alone is the only pick, and it is ticked.
+    const offline = explore(false)
+    expect(offline.match(/aria-checked="true"/g)).toHaveLength(1)
+    expect(offline).toMatch(/<footer[\s\S]*Explore on my own[\s\S]*<\/footer>/)
   })
 
-  it('never shows key references', () => {
-    const html = ready({
-      providers: [
-        ...(CONNECTED ?? []),
-        {
-          id: 'openai',
-          title: 'OpenAI',
-          configured: true,
-          available: true,
-          modelCount: 4,
-          credentialRef: 'env://OPENAI_API_KEY',
-        },
-      ],
-    })
-    expect(html).toContain('OpenAI connected')
-    expect(html).toContain('4 models')
-    expect(html).not.toContain('secret://')
-    expect(html).not.toContain('env://')
+  // QA 2026-11-16 F6: the picks drew round radio dots while Models and
+  // Judge use checkboxes. Every choice list is a checkbox (single choice
+  // ticks one).
+  it('names a template kit that failed to install and offers a retry', () => {
+    const html = renderToStaticMarkup(
+      <ExploreStep
+        connected
+        prompts={PROMPTS}
+        onPrompt={noop}
+        tour={{ kind: 'idle' }}
+        onTour={noop}
+        onOwn={noop}
+        onFinish={noop}
+        onBack={noop}
+        failedKits={[
+          { kit: 'iii/deepwork', state: 'failed', message: 'registry offline' },
+        ]}
+      />,
+    )
+    expect(html).toContain(
+      'The iii/deepwork kit could not be installed: registry offline',
+    )
+    expect(html).toContain('Try again')
   })
 
-  it('offers the example prompts and Finish, not the tour', () => {
-    const html = ready({ providers: CONNECTED })
-    expect(html).toContain('Try an example')
-    expect(html).toContain('aria-label="Start a chat: Build a TODO app"')
-    expect(html).toContain('A todo list with notes')
-    // Each card names the agent profile it runs with, as the gallery does.
-    expect(html).toContain('Onboarding')
-    expect(html).toContain('Default')
-    expect(html).not.toContain('ade-worker-builder')
-    expect(html).toContain('Finish')
-    expect(html).not.toContain('Start the tour')
-    expect(html).not.toContain('guided tour')
+  it('draws each pick as a checkbox, never a radio dot', () => {
+    const html = explore(true)
+    expect(html.match(/data-pick-mark="checkbox"/g)).toHaveLength(3)
+    expect(html).not.toMatch(/data-pick-mark="[^"]*"[^>]*rounded-full/)
   })
 
-  it('holds the cards behind a skeleton while the prompts are read', () => {
-    const html = ready({ providers: CONNECTED }, [], null)
-    expect(html).toContain('Loading example prompts')
-    expect(html).not.toContain('Build a TODO app')
+  // QA 2026-11-16 F17: choosing the tour added registry workers while the
+  // wizard said only "Preparing the tour…".
+  it('says which worker it adds while the tour gets ready', () => {
+    const html = renderToStaticMarkup(
+      <ExploreStep
+        connected
+        prompts={PROMPTS}
+        onPrompt={noop}
+        tour={{
+          kind: 'preparing',
+          adding: 'onboarding',
+          note: 'Adding to worker-compose.yaml',
+        }}
+        onTour={noop}
+        onOwn={noop}
+        onFinish={noop}
+        onBack={noop}
+      />,
+    )
+    expect(html).toContain('role="status"')
+    expect(html).toContain('Adding the onboarding worker from the registry')
+    expect(html).toContain('Adding to worker-compose.yaml')
+    expect(html).toContain('Preparing the tour')
   })
 
-  it('shows no examples section when the project declares none', () => {
-    const html = ready({ providers: CONNECTED }, [], [])
-    expect(html).not.toContain('Try an example')
-    expect(html).toContain('Finish')
+  it('needs a model for the examples and the tour, not for exploring alone', () => {
+    const html = explore(false)
+    expect(html).toContain('Connect a model first.')
+    expect(html.match(/disabled=""/g)).toHaveLength(2)
   })
 
-  it('offers no prompts without a model to answer them', () => {
-    const html = ready({ providers: [] })
-    expect(html).not.toContain('Try an example')
-    expect(html).toContain('Finish')
+  it('shows why the tour could not start', () => {
+    const html = renderToStaticMarkup(
+      <ExploreStep
+        connected
+        prompts={PROMPTS}
+        onPrompt={noop}
+        tour={{ kind: 'failed', error: 'compose is not running' }}
+        onTour={noop}
+        onOwn={noop}
+        onFinish={noop}
+        onBack={noop}
+      />,
+    )
+    expect(html).toContain('The tour could not start: compose is not running')
   })
 })
 
-describe('JudgeStep', () => {
-  it('says which workers each choice adds, in plain words', () => {
-    const html = renderToStaticMarkup(
-      <JudgeStep
-        onboarding={controller({ installed: new Set(['secrets']) })}
-        onBack={noop}
-        onNext={noop}
-      />,
-    )
-    expect(html).toContain('Adds new workers: ')
-    expect(html).toContain('judge-typesafe')
-    expect(html).toContain('Have Judge answer with Jev by TypeSafe')
-    expect(html).not.toContain('judge::models::list')
-    expect(html).not.toContain('secret://')
-    expect(html).not.toContain('GGUF')
+describe('ExampleList', () => {
+  it('offers the four example prompts to pick from, each with its agent', () => {
+    const html = examples(PROMPTS)
+    expect(html.match(/role="radio"/g)).toHaveLength(4)
+    expect(html).toContain('Build a link shortener')
+    expect(html).toContain('Build an expense tracker')
+    expect(html).toContain('Create a test reviewer agent')
+    expect(html).toContain('Explain this project')
+    // The message itself waits for the click; the card never shows it.
+    expect(html).not.toContain('link-shortener')
+  })
+
+  it('shows placeholders while the prompts are read', () => {
+    expect(examples(null)).toContain('Loading example prompts')
   })
 })
 
@@ -361,5 +425,143 @@ describe('withWorkerPresence', () => {
     // Unknown worker name: the router's word stands.
     expect(cursor.modelCount).toBe(2)
     expect(withWorkerPresence(providers, null)[0].modelCount).toBe(11)
+  })
+})
+
+describe('JudgeStep', () => {
+  it('says what Judge does and what to do, with nothing ticked until a key is here', async () => {
+    const { JudgeStep } = await import('./JudgeStep')
+    const html = renderToStaticMarkup(
+      <JudgeStep onboarding={controller({})} onBack={noop} onNext={noop} />,
+    )
+    expect(html).toContain('What Judge does')
+    expect(html).toContain('Function search')
+    expect(html).toContain('Chooses what to click on a page')
+    expect(html).toContain('Choose who answers')
+    expect(html).toContain('the first answers by default')
+    expect(html).toContain('Recommended')
+    // No TypeSafe key on this machine: the recommended judge is not ticked
+    // (ticked, it only blocked Apply until the person found the box), and
+    // the one button is Skip.
+    expect(html).not.toMatch(
+      /aria-label="Answer with Jev by TypeSafe"[^>]*checked=""/,
+    )
+    expect(html).toMatch(/<button[^>]*>[^<]*Skip/)
+    expect(html).not.toContain('Set up Judge')
+  })
+
+  it('ticks the recommended judge when its key is already on this machine', async () => {
+    const { JudgeStep } = await import('./JudgeStep')
+    const html = renderToStaticMarkup(
+      <JudgeStep
+        onboarding={controller({
+          detections: [
+            {
+              name: 'TYPESAFE_API_KEY',
+              stored: false,
+              sources: [
+                {
+                  kind: 'login_shell',
+                  location: '~/.zshrc',
+                  hint: 'ts-…1234',
+                  matches_stored: false,
+                },
+              ],
+            },
+          ],
+        })}
+        onBack={noop}
+        onNext={noop}
+      />,
+    )
+    expect(html).toMatch(
+      /aria-label="Answer with Jev by TypeSafe"[^>]*checked=""/,
+    )
+    expect(html).toContain('Set up Judge')
+  })
+
+  it('shows running strategies as running and offers to apply changes', async () => {
+    const { JudgeStep } = await import('./JudgeStep')
+    const html = renderToStaticMarkup(
+      <JudgeStep
+        onboarding={controller({
+          installed: new Set(['judge', 'judge-typesafe']),
+          judgeProvider: 'typesafe',
+        })}
+        onBack={noop}
+        onNext={noop}
+      />,
+    )
+    expect(html).toContain('Running')
+    expect(html).not.toContain('Recommended')
+    expect(html).toContain('tick to add, untick to remove')
+    expect(html).toContain('Continue')
+  })
+
+  it('offers a key when Jev runs without one, and lets setup go on without it', async () => {
+    const { JudgeStep } = await import('./JudgeStep')
+    const html = renderToStaticMarkup(
+      <JudgeStep
+        onboarding={controller({
+          installed: new Set(['judge', 'judge-typesafe', 'secrets']),
+          judgeProvider: 'typesafe',
+          judgeKeyless: new Set(['typesafe']),
+        })}
+        onBack={noop}
+        onNext={noop}
+      />,
+    )
+    expect(html).toContain('No key yet')
+    expect(html).toContain('TYPESAFE_API_KEY')
+    // The template ships Jev with the hub: a person with no TypeSafe key
+    // must still get past this step (it was a dead end: Apply disabled, no
+    // Skip). Nothing changed and nothing answers yet, so Skip moves on.
+    expect(html).not.toContain('Apply changes')
+    expect(html).toMatch(/<button[^>]*>[^<]*Skip/)
+    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>[^<]*Skip/)
+  })
+
+  it('makes a judge that answers the default over a keyless one', async () => {
+    const { JudgeStep } = await import('./JudgeStep')
+    // The hub still points at Jev (no key); Laya runs too. Laya answers by
+    // default, and the plan says so — otherwise the check asks Jev and fails
+    // with "no key to use".
+    const html = renderToStaticMarkup(
+      <JudgeStep
+        onboarding={controller({
+          installed: new Set(['judge', 'judge-typesafe', 'judge-laya']),
+          judgeProvider: 'typesafe',
+          judgeKeyless: new Set(['typesafe']),
+        })}
+        onBack={noop}
+        onNext={noop}
+      />,
+    )
+    expect(html).toContain('Have Judge answer with Laya')
+    expect(html).toContain('Check that Laya answers')
+    expect(html).not.toContain('Check that Jev by TypeSafe answers')
+  })
+
+  it('tags the step Optional once and marks each judge row for the hint to scroll to', async () => {
+    const { JudgeStep } = await import('./JudgeStep')
+    const html = renderToStaticMarkup(
+      <JudgeStep onboarding={controller({})} onBack={noop} onNext={noop} />,
+    )
+    expect(html).toContain('data-setup-target="judge-typesafe"')
+    // "Optional" once: the badge, not the eyebrow too.
+    expect(html.match(/Optional/g)?.length).toBe(1)
+  })
+
+  it('waits on the scan: nothing applies while a worker has not registered yet', async () => {
+    const { JudgeStep } = await import('./JudgeStep')
+    const html = renderToStaticMarkup(
+      <JudgeStep
+        onboarding={controller({ waitingFor: ['router::models::list'] })}
+        onBack={noop}
+        onNext={noop}
+      />,
+    )
+    expect(html).toContain('Waiting for llm-router to start')
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>[^<]*Skip/)
   })
 })

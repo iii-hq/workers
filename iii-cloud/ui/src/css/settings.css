@@ -1,0 +1,418 @@
+/* Secrets and variables (the secrets page), and ConfigImport's dialog. Every rule starts with [data-iii-ui='iii-cloud']. */
+[data-iii-ui='iii-cloud'] .iii-cloud-set {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  width: 100%;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-skel {
+  display: block;
+  height: 120px;
+}
+/* Loading: four quiet rows stand in for the list. */
+[data-iii-ui='iii-cloud'] .iii-cloud-set-skels {
+  display: flex;
+  flex-direction: column;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-srow {
+  display: grid;
+  grid-template-columns: 280px 96px minmax(0, 1fr) 180px;
+  align-items: center;
+  gap: 16px;
+  height: 48px;
+  padding: 0 20px;
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-srow > * {
+  height: 12px;
+  border-radius: var(--radius-full);
+}
+/* The head: the two secondary actions. */
+[data-iii-ui='iii-cloud'] .iii-cloud-set-head {
+  gap: 8px;
+}
+/* Find a name, and the counts of the three groups. */
+[data-iii-ui='iii-cloud'] .iii-cloud-set-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-search {
+  width: 280px;
+  max-width: 100%;
+}
+/* Needs a value: the one card with an ink outline, and the one primary of the screen. */
+[data-iii-ui='iii-cloud'] .iii-cloud-set .iii-cloud-set-needs.iii-cloud-panel {
+  border-color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set .iii-cloud-table td .iii-cloud-mono,
+[data-iii-ui='iii-cloud'] .iii-cloud-set-row .iii-cloud-mono {
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-bar .iii-cloud-desc,
+[data-iii-ui='iii-cloud'] .iii-cloud-set-row .iii-cloud-desc {
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-row {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  min-height: 52px;
+  padding: 8px 20px;
+  border-top: 1px solid var(--color-edge);
+  font-size: 13px;
+}
+/* Optional, not set: three names a line, each with its Set. */
+[data-iii-ui='iii-cloud'] .iii-cloud-set-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 8px 0 20px;
+  border-top: 1px solid var(--color-edge);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-cell:not(:nth-child(3n + 1)) {
+  border-left: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-cell > :first-child {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A row opened in place: Secret | Variable, the field, Save and Cancel, Delete at the end. */
+[data-iii-ui='iii-cloud'] .iii-cloud-set-form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px 20px;
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-form > .iii-cloud-secret {
+  align-self: stretch;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-del {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-table .iii-cloud-set-form {
+  padding: 16px 0;
+  border-top: 0;
+}
+/* Nothing needs a value: one quiet row. */
+[data-iii-ui='iii-cloud'] .iii-cloud-set-quiet {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 0 20px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-xl);
+  background: var(--color-panel);
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-quiet > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--color-ok);
+}
+/* iii cloud didn't answer: the names the file reads, with no state. */
+[data-iii-ui='iii-cloud'] .iii-cloud-set-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+/* What iii cloud sets itself: one line. */
+[data-iii-ui='iii-cloud'] .iii-cloud-set-iii {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-iii > svg {
+  flex: none;
+  margin-top: 2px;
+  width: 16px;
+  height: 16px;
+}
+/* A phone: a 44 px row for each name, it opens its own form; the primary is the width of the card. */
+[data-iii-ui='iii-cloud'] .iii-cloud-set-prow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 0;
+  border-top: 1px solid var(--color-edge);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-prow:disabled {
+  cursor: default;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-prow > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-ptext {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-pact {
+  padding: 12px 16px 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-pact > button {
+  width: 100%;
+  min-height: 44px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set[data-narrow] .iii-cloud-set-head {
+  width: 100%;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set[data-narrow] .iii-cloud-set-head > button {
+  flex: 1;
+  min-height: 44px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set[data-narrow] .iii-cloud-set-search {
+  width: 100%;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set[data-narrow] .iii-cloud-set-form {
+  padding: 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set-note {
+  max-width: 720px;
+  line-height: 1.6;
+}
+/* ConfigImport's dialog (the check opens it): which compose file, and what is copied. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cf {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cf-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cf-foot > p {
+  flex: 1 1 240px;
+}
+/* O2/O4: the workers' config, per worker: file → worker, its fields, what is left out. */
+[data-iii-ui='iii-cloud'] .iii-cloud-ci-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ci-list > li {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ci-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ci-fields {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  font-family: var(--font-code);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ci-out,
+[data-iii-ui='iii-cloud'] .iii-cloud-ci-skipped {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ci-skipped {
+  padding: 0;
+  list-style: none;
+}
+
+/* Configuration history (Config1, Phone-Config): a row per version, its diff under it. */
+[data-iii-ui='iii-cloud'] .iii-cloud-hist {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-vrow {
+  display: grid;
+  grid-template-columns: 56px 84px 56px 96px 112px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 14px;
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-vrow.iii-cloud-vhead {
+  min-height: 32px;
+  border-top: 0;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] [data-open] > .iii-cloud-vrow,
+[data-iii-ui='iii-cloud'] [data-open] > .iii-cloud-vdiff {
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-num {
+  font-weight: 600;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-groups,
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-end {
+  justify-content: flex-end;
+  gap: 8px;
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-ext {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-ext svg {
+  width: 12px;
+  height: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-foot {
+  padding: 10px 14px;
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-vdiff {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 14px 14px 82px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dtab {
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-md);
+  background: var(--color-panel-raised);
+  overflow: hidden;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dwk {
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--color-surface);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dline {
+  display: grid;
+  grid-template-columns: 160px auto 20px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  padding: 8px 12px;
+  border-top: 1px solid var(--color-edge);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dval {
+  width: fit-content;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+  overflow-wrap: anywhere;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dval[data-side='before'] {
+  background: var(--color-surface);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dval[data-side='after'] {
+  background: var(--color-ok-muted);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-dval[data-unset] {
+  font-family: inherit;
+}
+/* Phone: a card per version, the diff inside it, the key above its change. */
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-card .iii-cloud-vdiff {
+  padding: 0;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-card .iii-cloud-dline {
+  grid-template-columns: auto 16px minmax(0, 1fr);
+  padding: 10px 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-card .iii-cloud-dline > :first-child {
+  grid-column: 1 / -1;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-hist-card .iii-cloud-hist-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-vrow > .iii-cloud-linkbtn {
+  justify-self: start;
+}
+/* A phone: the quiet row is one column, its description under the title. */
+[data-iii-ui='iii-cloud'] .iii-cloud-set[data-narrow] .iii-cloud-set-quiet {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 2px 10px;
+  padding: 12px 16px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-set[data-narrow] .iii-cloud-set-quiet > :nth-child(n + 2) {
+  grid-column: 2;
+}

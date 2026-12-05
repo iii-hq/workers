@@ -6,41 +6,31 @@
 import {
   File,
   FileText,
-  Folder,
+  FolderOpen,
   Link as LinkIcon,
   TriangleAlert,
 } from 'lucide-react'
 import { Eyebrow } from '@/components/ui/Eyebrow'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/Tooltip'
+import { Hint } from '@/components/ui/Hint'
 import type { EntryKind } from './parsers'
 
 /** "Visible but locked" marker for non_accessible entries (C211 on use). */
 export function LockedBadge() {
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Eyebrow className="inline-flex items-center gap-1 text-warn cursor-help">
-          <TriangleAlert aria-hidden className="size-4" />
-          locked
-        </Eyebrow>
-      </TooltipTrigger>
-      <TooltipContent>
-        matches non_accessible_globs — listed, but coder::* ops on it return
-        C211
-      </TooltipContent>
-    </Tooltip>
+    <Hint label="matches non_accessible_globs — listed, but coder::* ops on it return C211">
+      <Eyebrow className="inline-flex items-center gap-1 text-warn cursor-help">
+        <TriangleAlert aria-hidden className="size-4" />
+        locked
+      </Eyebrow>
+    </Hint>
   )
 }
 
 /** Mirror FsLsView's icon picks: symlink → link, dir → folder, known
-    text/code extensions → FileText, everything else (incl. "other") → File. */
+ text/code extensions → FileText, everything else (incl. "other") → File. */
 export function iconForEntry(kind: EntryKind, name: string) {
   if (kind === 'symlink') return LinkIcon
-  if (kind === 'dir') return Folder
+  if (kind === 'dir') return FolderOpen
   const lower = name.toLowerCase()
   if (/\.(md|txt|json|yml|yaml|toml|csv|log)$/.test(lower)) return FileText
   if (/\.(js|jsx|ts|tsx|py|rs|go|rb|sh|bash)$/.test(lower)) return FileText

@@ -1,7 +1,7 @@
 /* The Stash tab: the repository's stashes newest first, the files the
    selected one records (each opens its diff against the stash's base), and
    Apply / Pop / Unstash… / Drop, all also on a stash's right-click menu
-   with Clear and Show diff. "Stash changes…" sets the working tree aside,
+   with Clear and Show diff. "Stash changes" sets the working tree aside,
    optionally with unversioned files. */
 
 import type { Host } from '@iii-dev/console-ui'
@@ -169,7 +169,7 @@ export function StashView({
   return (
     <div className="shui-stash">
       <div className="shui-commit-toolbar" role="toolbar" aria-label="Stashes">
-        <IconButton label="Stash changes…" disabled={busy || root === null} onClick={() => setStashOpen(true)}>
+        <IconButton label="Stash changes" disabled={busy || root === null} onClick={() => setStashOpen(true)}>
           <Archive aria-hidden />
         </IconButton>
         <IconButton
@@ -220,7 +220,7 @@ export function StashView({
             compact
             title="No stashes"
             description="Stash changes to set work aside without committing it."
-            action={{ label: 'Stash changes…', onClick: () => setStashOpen(true) }}
+            action={{ label: 'Stash changes', onClick: () => setStashOpen(true) }}
           />
         ) : (
           <ul className="shui-log-rows" aria-label="Stashes">
@@ -320,9 +320,9 @@ export function StashView({
       <TextDialog
         open={stashOpen}
         title="Stash changes"
-        description="Sets the working tree's changes aside and cleans it."
+        description="Sets your uncommitted changes aside and leaves a clean working tree."
         label="Message"
-        placeholder="What these changes are"
+        placeholder="WIP: login form"
         allowEmpty
         confirmLabel="Stash"
         onCancel={() => setStashOpen(false)}
@@ -343,9 +343,9 @@ export function StashView({
       <TextDialog
         open={unstashFor !== null}
         title={unstashFor ? `Unstash ${unstashFor.ref}` : 'Unstash'}
-        description="With a branch name, a new branch is checked out where the stash was made and the stash is popped there; the boxes below then do not apply."
-        label="As new branch"
-        placeholder="Leave empty to unstash here"
+        description="Leave the branch empty to apply the stash here. With a name, a new branch starts where the stash was made and the stash is applied there, and the options below don't apply."
+        label="New branch (optional)"
+        placeholder="feat/login-form"
         allowEmpty
         confirmLabel="Unstash"
         onCancel={() => setUnstashFor(null)}
@@ -381,8 +381,8 @@ export function StashView({
         open={clearOpen}
         onOpenChange={(open) => (open ? undefined : setClearOpen(false))}
         title="Clear all stashes?"
-        description={`Every stash (${stashes.length}) is deleted. This can't be undone.`}
-        confirmLabel="Clear"
+        description={`All ${stashes.length} stashes are deleted. This can't be undone.`}
+        confirmLabel="Clear stashes"
         tone="danger"
         onCancel={() => setClearOpen(false)}
         onConfirm={() => {
@@ -398,9 +398,8 @@ export function StashView({
         open={dropFor !== null}
         onOpenChange={(open) => (open ? undefined : setDropFor(null))}
         title={dropFor ? `Drop ${dropFor.ref}?` : 'Drop stash?'}
-        description="The stashed changes are deleted. This can't be undone."
-        details={dropFor ? [dropFor.message] : undefined}
-        confirmLabel="Drop"
+        description={`${dropFor ? `“${dropFor.message}”. ` : ''}The stashed changes are deleted. This can't be undone.`}
+        confirmLabel="Drop stash"
         tone="danger"
         onCancel={() => setDropFor(null)}
         onConfirm={() => {

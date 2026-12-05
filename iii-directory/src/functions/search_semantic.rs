@@ -4,6 +4,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use sha2::{Digest, Sha256};
 
@@ -14,7 +15,7 @@ use fastembed::{
     UserDefinedRerankingModel,
 };
 
-use super::search_index::{canonical_tools, searchable_text, tool_fingerprint, ToolSchema};
+use super::search_index::{ToolSchema, canonical_tools, searchable_text, tool_fingerprint};
 
 pub(crate) const MINILM_REPOSITORY: &str = "sentence-transformers/all-MiniLM-L6-v2";
 pub(crate) const MINILM_REVISION: &str = "c9745ed1d9f207416be6d2e6f8de32d1f16199bf";
@@ -27,6 +28,16 @@ const MINILM_MODEL_SIZE: u64 = 90_405_214;
 const MINILM_TOKENIZER_SIZE: u64 = 466_247;
 const MINILM_INTRA_THREADS: usize = 2;
 const MINILM_MAX_LENGTH: usize = 512;
+/// Texts encoded per hold of the model lock, so a query waiting on a
+/// catalog rebuild or an embed batch waits for one chunk, not the whole
+/// call. Catalog documents and queries are short (~220 ms per 32);
+/// `router::embed` callers send memories of up to ~2000 B, so the embed
+/// surface takes 8 (~370 ms), well inside memory's 2 s recall budget.
+const ENCODE_CHUNK: usize = 32;
+const EMBED_CHUNK: usize = 8;
+/// How long a load failure other than a verification mismatch stands
+/// before the next call retries it (each retry re-hashes 90 MB).
+const LOAD_RETRY: Duration = Duration::from_secs(30);
 
 pub(crate) const RERANKER_REPOSITORY: &str = "cross-encoder/ms-marco-MiniLM-L6-v2";
 pub(crate) const RERANKER_REVISION: &str = "233902d25c440f23af6f7d6e94d2946bac0bee0a";
@@ -85,27 +96,24 @@ const RERANKER_FILES: [(&str, u64, &str); 5] = [
 #[error("semantic search unavailable: {0}")]
 pub(crate) struct SemanticUnavailable(String);
 
+/// FIFO-fair, so a caller looping over chunks cannot barge ahead of a
+/// waiting query. Locked with `blocking_lock`: every encode runs on a
+/// blocking thread.
 #[cfg(minilm)]
-struct LoadedModel(Mutex<TextEmbedding>);
+struct LoadedModel(tokio::sync::Mutex<TextEmbedding>);
 #[cfg(not(minilm))]
 struct LoadedModel;
 
 impl LoadedModel {
+    /// One vector per text, in order, `chunk` texts per model lock (and
+    /// per ONNX batch).
     #[cfg(minilm)]
-    fn encode(
-        &self,
-        texts: &[String],
-        batch_size: Option<usize>,
-    ) -> Result<Vec<Vec<f32>>, SemanticUnavailable> {
-        if texts.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut model = self
-            .0
-            .lock()
-            .map_err(|_| unavailable("MiniLM model lock poisoned"))?;
-        let mut vectors = catch_encoding(|| model.embed(texts, batch_size))?
-            .map_err(|error| unavailable(format!("MiniLM embedding failed: {error}")))?;
+    fn encode(&self, texts: &[String], chunk: usize) -> Result<Vec<Vec<f32>>, SemanticUnavailable> {
+        let mut vectors = encode_chunked(texts, chunk, |batch| {
+            let mut model = self.0.blocking_lock();
+            catch_encoding(|| model.embed(batch, Some(chunk)))?
+                .map_err(|error| unavailable(format!("MiniLM embedding failed: {error}")))
+        })?;
         for vector in &mut vectors {
             normalize_minilm_embedding(vector)?;
         }
@@ -116,10 +124,23 @@ impl LoadedModel {
     fn encode(
         &self,
         _texts: &[String],
-        _batch_size: Option<usize>,
+        _chunk: usize,
     ) -> Result<Vec<Vec<f32>>, SemanticUnavailable> {
         Err(unavailable("MiniLM is not compiled for this target"))
     }
+}
+
+/// `encode` over `texts` `chunk` at a time, the results concatenated in order.
+fn encode_chunked(
+    texts: &[String],
+    chunk: usize,
+    mut encode: impl FnMut(&[String]) -> Result<Vec<Vec<f32>>, SemanticUnavailable>,
+) -> Result<Vec<Vec<f32>>, SemanticUnavailable> {
+    let mut vectors = Vec::with_capacity(texts.len());
+    for batch in texts.chunks(chunk) {
+        vectors.extend(encode(batch)?);
+    }
+    Ok(vectors)
 }
 
 #[derive(Clone, Default)]
@@ -130,6 +151,9 @@ pub struct SemanticSearch {
 #[derive(Default)]
 struct Inner {
     disabled: AtomicBool,
+    /// [`download_until_ready`] has not succeeded yet: a missing bundle is
+    /// still coming, not unprovisioned.
+    downloading: AtomicBool,
     model_dir: Option<PathBuf>,
     model: RwLock<Option<Arc<LoadedModel>>>,
     #[cfg(minilm)]
@@ -137,7 +161,24 @@ struct Inner {
     active: RwLock<Option<Arc<DenseIndex>>>,
     desired_catalog: Mutex<Option<String>>,
     rebuild: tokio::sync::Mutex<()>,
+    /// One model load at a time (a catalog rebuild and the embed surface).
+    load: tokio::sync::Mutex<()>,
+    /// The last failed load, the bundle's [`bundle_stamp`] it saw and when
+    /// it may be retried: the failure stands, without re-hashing 90 MB per
+    /// call, until a file's length or mtime changes (someone re-provisioned
+    /// the bundle) or, for anything but a verification mismatch (I/O, ORT
+    /// init, a failed task, all of which may clear), [`LOAD_RETRY`] passes.
+    failed_load: Mutex<Option<(BundleStamp, Option<Instant>, String)>>,
+    /// Vectors of ad-hoc documents by their searchable text
+    /// ([`SemanticSearch::rank_documents`]). The observer and skill lanes
+    /// rank the same documents on every search.
+    /// ponytail: cleared whole past [`DOCUMENT_CACHE_MAX`]; an LRU if the
+    /// corpus outgrows it.
+    document_vectors: Mutex<HashMap<String, Vec<f32>>>,
 }
+
+/// Ad-hoc document vectors kept between searches (384 floats each).
+const DOCUMENT_CACHE_MAX: usize = 4_096;
 
 struct DenseIndex {
     catalog_fingerprint: String,
@@ -202,28 +243,14 @@ impl SemanticSearch {
             if !is_desired(&inner, &fingerprint) {
                 return;
             }
-            let Some(model_dir) = inner.model_dir.clone() else {
+            if inner.model_dir.is_none() {
                 return;
-            };
-            let loaded_model = { inner.model.read().expect("semantic model").clone() };
-            let model = match loaded_model {
-                Some(model) => model,
-                None => {
-                    let loaded =
-                        tokio::task::spawn_blocking(move || load_verified_minilm(&model_dir)).await;
-                    let model = match loaded {
-                        Ok(Ok(model)) => Arc::new(model),
-                        Ok(Err(error)) => {
-                            tracing::warn!(%error, "semantic model unavailable");
-                            return;
-                        }
-                        Err(error) => {
-                            tracing::warn!(%error, "semantic model load task failed");
-                            return;
-                        }
-                    };
-                    *inner.model.write().expect("semantic model") = Some(model.clone());
-                    model
+            }
+            let model = match ensure_model(&inner).await {
+                Ok(model) => model,
+                Err(error) => {
+                    tracing::warn!(%error, "semantic model unavailable");
+                    return;
                 }
             };
             if !is_desired(&inner, &fingerprint) {
@@ -235,7 +262,7 @@ impl SemanticSearch {
             let searchable_texts = documents.clone();
             let encode_model = model.clone();
             let encoded =
-                tokio::task::spawn_blocking(move || encode_model.encode(&documents, Some(32)))
+                tokio::task::spawn_blocking(move || encode_model.encode(&documents, ENCODE_CHUNK))
                     .await;
             let vectors = match encoded {
                 Ok(Ok(vectors))
@@ -274,30 +301,30 @@ impl SemanticSearch {
                 // fused BM25+dense order (see production_minilm_assemble), so a
                 // missing or broken `reranker/` bundle must not hold back the
                 // dense index.
-                if reranker.is_none() && is_desired(&inner, &fingerprint) {
-                    if let Some(reranker_root) =
+                if reranker.is_none()
+                    && is_desired(&inner, &fingerprint)
+                    && let Some(reranker_root) =
                         inner.model_dir.clone().map(|path| path.join("reranker"))
+                {
+                    match tokio::task::spawn_blocking(move || {
+                        load_verified_reranker(&reranker_root)
+                    })
+                    .await
                     {
-                        match tokio::task::spawn_blocking(move || {
-                            load_verified_reranker(&reranker_root)
-                        })
-                        .await
-                        {
-                            Ok(Ok(loaded)) => match inner.reranker.write() {
-                                Ok(mut slot) => *slot = Some(Arc::new(Mutex::new(loaded))),
-                                Err(_) => tracing::warn!(
-                                    "semantic reranker lock poisoned; hybrid search runs without the cross-encoder"
-                                ),
-                            },
-                            Ok(Err(error)) => tracing::warn!(
-                                %error,
-                                "semantic reranker unavailable; hybrid search runs without the cross-encoder"
+                        Ok(Ok(loaded)) => match inner.reranker.write() {
+                            Ok(mut slot) => *slot = Some(Arc::new(Mutex::new(loaded))),
+                            Err(_) => tracing::warn!(
+                                "semantic reranker lock poisoned; hybrid search runs without the cross-encoder"
                             ),
-                            Err(error) => tracing::warn!(
-                                %error,
-                                "semantic reranker load task failed; hybrid search runs without the cross-encoder"
-                            ),
-                        }
+                        },
+                        Ok(Err(error)) => tracing::warn!(
+                            %error,
+                            "semantic reranker unavailable; hybrid search runs without the cross-encoder"
+                        ),
+                        Err(error) => tracing::warn!(
+                            %error,
+                            "semantic reranker load task failed; hybrid search runs without the cross-encoder"
+                        ),
                     }
                 }
             }
@@ -305,9 +332,57 @@ impl SemanticSearch {
         });
     }
 
+    /// Embed `texts` with the pinned MiniLM: one L2-normalized
+    /// [`MINILM_DIMENSIONS`]-dim vector per text, in order. Loads the model
+    /// on first use whatever the search mode: `disabled` gates catalog
+    /// rebuilds only. Backs `provider::minilm::embed`.
+    pub(crate) async fn embed(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>, EmbedError> {
+        if !cfg!(minilm) {
+            return Err(EmbedError::Unconfigured(
+                "MiniLM is not compiled for this target".into(),
+            ));
+        }
+        let Some(dir) = self.inner.model_dir.as_deref() else {
+            return Err(EmbedError::Unconfigured(
+                "function_search_model_path is null".into(),
+            ));
+        };
+        let loaded = self.inner.model.read().expect("semantic model").is_some();
+        if !loaded && !minilm_artifact_contract_matches(dir) {
+            // Transient, so the router returns it instead of moving callers
+            // to another embedder's vector space.
+            if self.inner.downloading.load(Ordering::Acquire) {
+                return Err(EmbedError::Failed(format!(
+                    "the MiniLM bundle at {} is still downloading",
+                    dir.display()
+                )));
+            }
+            return Err(EmbedError::Unconfigured(format!(
+                "the MiniLM bundle at {} is not provisioned",
+                dir.display()
+            )));
+        }
+        // A bundle that fails to load reads as not provisioned: one that
+        // fails verification stays so until someone re-provisions it, any
+        // other failure for up to `LOAD_RETRY`.
+        let model = ensure_model(&self.inner)
+            .await
+            .map_err(|error| EmbedError::Unconfigured(error.to_string()))?;
+        let count = texts.len();
+        let vectors = tokio::task::spawn_blocking(move || model.encode(&texts, EMBED_CHUNK))
+            .await
+            .map_err(|error| EmbedError::Failed(format!("embed task failed: {error}")))?
+            .map_err(|error| EmbedError::Failed(error.to_string()))?;
+        validate_vectors(&vectors, count, MINILM_DIMENSIONS)
+            .map_err(|error| EmbedError::Failed(error.to_string()))?;
+        Ok(vectors)
+    }
+
+    /// Cosine of every query against the `held` copies (one per id) only.
     pub(crate) async fn rank(
         &self,
         catalog_fingerprint: &str,
+        held: &[ToolSchema],
         queries: &[String],
         minimum_cosine: f32,
     ) -> Result<Vec<Vec<(String, f64)>>, SemanticUnavailable> {
@@ -332,18 +407,30 @@ impl SemanticSearch {
             .ok_or_else(|| unavailable("model absent"))?;
         let queries = queries.to_vec();
         let query_count = queries.len();
-        let encoded = tokio::task::spawn_blocking(move || model.encode(&queries, None))
+        let encoded = tokio::task::spawn_blocking(move || model.encode(&queries, ENCODE_CHUNK))
             .await
             .map_err(|error| unavailable(format!("query task failed: {error}")))??;
         validate_vectors(&encoded, query_count, MINILM_DIMENSIONS)?;
+        if index.function_ids.len() != index.vectors.len() {
+            return Err(unavailable("index stale or incomplete"));
+        }
+        let rows = held_rows(&index, held);
+        let ids: Vec<&str> = rows
+            .iter()
+            .map(|row| index.function_ids[*row].as_str())
+            .collect();
+        let vectors: Vec<&[f32]> = rows
+            .iter()
+            .map(|row| index.vectors[*row].as_slice())
+            .collect();
         encoded
             .iter()
             .map(|query| {
                 rank_vectors(
                     &index.catalog_fingerprint,
                     catalog_fingerprint,
-                    &index.function_ids,
-                    &index.vectors,
+                    &ids,
+                    &vectors,
                     query,
                     minimum_cosine,
                 )
@@ -374,18 +461,51 @@ impl SemanticSearch {
         let corpus = canonical_tools(documents);
         let ids: Vec<String> = corpus.iter().map(|tool| tool.name.clone()).collect();
         let texts: Vec<String> = corpus.iter().map(searchable_text).collect();
+        // Encoding every observer document again took ~1.5 s per search, even
+        // for an exact function id; only texts not seen before are encoded.
+        let cached: Vec<Option<Vec<f32>>> = {
+            let cache = self
+                .inner
+                .document_vectors
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            texts.iter().map(|text| cache.get(text).cloned()).collect()
+        };
+        let missing: Vec<String> = texts
+            .iter()
+            .zip(&cached)
+            .filter(|(_, vector)| vector.is_none())
+            .map(|(text, _)| text.clone())
+            .collect();
         let queries = queries.to_vec();
-        let (query_count, document_count) = (queries.len(), ids.len());
+        let (query_count, missing_count) = (queries.len(), missing.len());
         let dimensions = MINILM_DIMENSIONS;
-        let (query_vectors, document_vectors) = tokio::task::spawn_blocking(move || {
-            let documents = model.encode(&texts, Some(32))?;
-            let queries = model.encode(&queries, None)?;
-            Ok::<_, SemanticUnavailable>((queries, documents))
+        let (query_vectors, encoded, missing) = tokio::task::spawn_blocking(move || {
+            let documents = if missing.is_empty() {
+                Vec::new()
+            } else {
+                model.encode(&missing, ENCODE_CHUNK)?
+            };
+            let queries = model.encode(&queries, ENCODE_CHUNK)?;
+            Ok::<_, SemanticUnavailable>((queries, documents, missing))
         })
         .await
         .map_err(|error| unavailable(format!("document rank task failed: {error}")))??;
         validate_vectors(&query_vectors, query_count, dimensions)?;
-        validate_vectors(&document_vectors, document_count, dimensions)?;
+        validate_vectors(&encoded, missing_count, dimensions)?;
+        let document_vectors = {
+            let mut cache = self
+                .inner
+                .document_vectors
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            fill_document_vectors(
+                &mut cache,
+                cached,
+                &texts,
+                missing.into_iter().zip(encoded).collect(),
+            )
+        };
         query_vectors
             .iter()
             .map(|query| {
@@ -401,10 +521,13 @@ impl SemanticSearch {
             .collect()
     }
 
+    /// Cross-encoder scores of each lane's candidates, each read as its
+    /// `held` copy (one per id).
     #[cfg(minilm)]
     pub(crate) async fn rerank(
         &self,
         catalog_fingerprint: &str,
+        held: &[ToolSchema],
         queries: &[String],
         candidate_ids: &[Vec<String>],
     ) -> Result<Vec<Vec<(String, f64)>>, SemanticUnavailable> {
@@ -423,11 +546,9 @@ impl SemanticSearch {
         {
             return Err(unavailable("index stale"));
         }
-        let positions: HashMap<&str, usize> = index
-            .function_ids
-            .iter()
-            .enumerate()
-            .map(|(position, id)| (id.as_str(), position))
+        let positions: HashMap<&str, usize> = held_rows(&index, held)
+            .into_iter()
+            .map(|position| (index.function_ids[position].as_str(), position))
             .collect();
         let mut lanes = Vec::with_capacity(candidate_ids.len());
         for (query, candidates) in queries.iter().zip(candidate_ids) {
@@ -479,6 +600,7 @@ impl SemanticSearch {
     pub(crate) async fn rerank(
         &self,
         _catalog_fingerprint: &str,
+        _held: &[ToolSchema],
         _queries: &[String],
         _candidate_ids: &[Vec<String>],
     ) -> Result<Vec<Vec<(String, f64)>>, SemanticUnavailable> {
@@ -521,6 +643,74 @@ impl SemanticSearch {
     }
 }
 
+/// The model `embed` reports: the repository at its pinned revision, so a
+/// caller that keys stored vectors by model re-embeds when the pin moves.
+pub(crate) fn embedding_model_id() -> String {
+    format!("{MINILM_REPOSITORY}@{}", &MINILM_REVISION[..12])
+}
+
+/// Why [`SemanticSearch::embed`] could not serve.
+#[derive(Debug, PartialEq)]
+pub(crate) enum EmbedError {
+    /// Lasts until someone provisions the model (or the target gains a
+    /// pinned runtime): a caller may move on to another embedder.
+    Unconfigured(String),
+    /// Anything else.
+    Failed(String),
+}
+
+/// The loaded model, loading the verified bundle first when no one has yet.
+async fn ensure_model(inner: &Inner) -> Result<Arc<LoadedModel>, SemanticUnavailable> {
+    if let Some(model) = inner.model.read().expect("semantic model").clone() {
+        return Ok(model);
+    }
+    let _load = inner.load.lock().await;
+    if let Some(model) = inner.model.read().expect("semantic model").clone() {
+        return Ok(model);
+    }
+    let dir = inner
+        .model_dir
+        .clone()
+        .ok_or_else(|| unavailable("no model directory configured"))?;
+    let stamp = bundle_stamp(&dir);
+    if let Some((failed, retry_at, error)) = &*inner.failed_load.lock().expect("failed load")
+        && *failed == stamp
+        && retry_at.is_none_or(|at| Instant::now() < at)
+    {
+        return Err(unavailable(error.clone()));
+    }
+    let model = tokio::task::spawn_blocking(move || load_verified_minilm(&dir))
+        .await
+        .unwrap_or_else(|error| {
+            Err(unavailable(format!(
+                "semantic model load task failed: {error}"
+            )))
+        })
+        .inspect_err(|error| {
+            let retry_at =
+                (!error.0.starts_with(ARTIFACT_MISMATCH)).then(|| Instant::now() + LOAD_RETRY);
+            *inner.failed_load.lock().expect("failed load") =
+                Some((stamp, retry_at, error.0.clone()));
+        })?;
+    let model = Arc::new(model);
+    *inner.model.write().expect("semantic model") = Some(model.clone());
+    Ok(model)
+}
+
+/// `(length, mtime)` of every MiniLM file under a bundle root, `None` for
+/// one that cannot be read.
+type BundleStamp = Vec<Option<(u64, SystemTime)>>;
+
+fn bundle_stamp(root: &Path) -> BundleStamp {
+    MINILM_FILES
+        .iter()
+        .map(|(name, _, _)| {
+            let metadata = root.join(name).symlink_metadata().ok()?;
+            Some((metadata.len(), metadata.modified().ok()?))
+        })
+        .collect()
+}
+
 fn unavailable(message: impl Into<String>) -> SemanticUnavailable {
     SemanticUnavailable(message.into())
 }
@@ -533,6 +723,28 @@ fn is_desired(inner: &Inner, fingerprint: &str) -> bool {
             .expect("desired catalog")
             .as_deref()
             == Some(fingerprint)
+}
+
+/// The index rows of the copies a search holds, at most one per id. The
+/// index has a row per distinct copy of an id, so a row is matched on its id
+/// and its text; the held copies go through the same `canonical_tools` the
+/// index was built with.
+fn held_rows(index: &DenseIndex, held: &[ToolSchema]) -> Vec<usize> {
+    let held: HashMap<String, String> = canonical_tools(held)
+        .into_iter()
+        .map(|tool| (searchable_text(&tool), tool.name))
+        .collect();
+    // Two catalog rows can still share a canonical text: the 160-byte cut
+    // can erase where they differed.
+    let mut ids = std::collections::HashSet::new();
+    index
+        .function_ids
+        .iter()
+        .zip(&index.searchable_texts)
+        .enumerate()
+        .filter(|(_, (id, text))| held.get(text.as_str()) == Some(*id) && ids.insert(id.as_str()))
+        .map(|(row, _)| row)
+        .collect()
 }
 
 fn publish_if_desired(inner: &Inner, fingerprint: &str, index: DenseIndex) -> bool {
@@ -551,6 +763,27 @@ fn publish_if_desired(inner: &Inner, fingerprint: &str, index: DenseIndex) -> bo
 fn catch_encoding<T>(encode: impl FnOnce() -> T) -> Result<T, SemanticUnavailable> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(encode))
         .map_err(|_| unavailable("encoding panicked"))
+}
+
+/// `texts`' vectors in order: the `cached` ones read before encoding, the
+/// rest from `fresh`. `fresh` then joins `cache`, which is cleared first when
+/// it would pass [`DOCUMENT_CACHE_MAX`].
+fn fill_document_vectors(
+    cache: &mut HashMap<String, Vec<f32>>,
+    cached: Vec<Option<Vec<f32>>>,
+    texts: &[String],
+    fresh: HashMap<String, Vec<f32>>,
+) -> Vec<Vec<f32>> {
+    let vectors = cached
+        .into_iter()
+        .zip(texts)
+        .map(|(vector, text)| vector.unwrap_or_else(|| fresh[text].clone()))
+        .collect();
+    if cache.len() + fresh.len() > DOCUMENT_CACHE_MAX {
+        cache.clear();
+    }
+    cache.extend(fresh);
+    vectors
 }
 
 fn validate_vectors(
@@ -599,8 +832,8 @@ fn cosine(left: &[f32], right: &[f32]) -> Result<f64, SemanticUnavailable> {
 fn rank_vectors(
     index_fingerprint: &str,
     requested_fingerprint: &str,
-    function_ids: &[String],
-    vectors: &[Vec<f32>],
+    function_ids: &[impl AsRef<str>],
+    vectors: &[impl AsRef<[f32]>],
     query: &[f32],
     minimum_cosine: f32,
 ) -> Result<Vec<(String, f64)>, SemanticUnavailable> {
@@ -610,7 +843,7 @@ fn rank_vectors(
     let mut ranked = function_ids
         .iter()
         .zip(vectors)
-        .map(|(id, vector)| Ok((id.clone(), cosine(query, vector)?)))
+        .map(|(id, vector)| Ok((id.as_ref().to_string(), cosine(query, vector.as_ref())?)))
         .collect::<Result<Vec<_>, SemanticUnavailable>>()?;
     ranked.retain(|(_, score)| *score >= f64::from(minimum_cosine));
     ranked.sort_by(|left, right| {
@@ -730,6 +963,40 @@ pub async fn download_bundle(root: &Path) -> Result<(), String> {
     download_bundle_inner(root)
         .await
         .map_err(|error| error.to_string())
+}
+
+/// The pause after the first failed download; it doubles per failure up to
+/// [`DOWNLOAD_RETRY_MAX`].
+const DOWNLOAD_RETRY_FIRST: Duration = Duration::from_secs(30);
+const DOWNLOAD_RETRY_MAX: Duration = Duration::from_secs(600);
+
+/// Run `attempt` (a [`download_bundle`] into `root`) until it succeeds,
+/// pausing [`DOWNLOAD_RETRY_FIRST`] after the first failure and doubling up
+/// to [`DOWNLOAD_RETRY_MAX`]. Each retry resumes: files that verify are
+/// kept. Until then `semantic` answers embeds with "still downloading".
+pub async fn download_until_ready<F, Fut>(semantic: &SemanticSearch, root: &Path, mut attempt: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    semantic.inner.downloading.store(true, Ordering::Release);
+    let mut delay = DOWNLOAD_RETRY_FIRST;
+    let mut attempts = 1u32;
+    while let Err(error) = attempt().await {
+        tracing::warn!(
+            %error,
+            attempt = attempts,
+            retry_in_secs = delay.as_secs(),
+            path = %root.display(),
+            "MiniLM search bundle download failed; BM25 serves and provider::minilm::embed \
+             answers \"still downloading\" until a retry succeeds"
+        );
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(DOWNLOAD_RETRY_MAX);
+        attempts += 1;
+    }
+    semantic.inner.downloading.store(false, Ordering::Release);
+    tracing::info!(path = %root.display(), attempts, "MiniLM search bundle ready");
 }
 
 async fn download_bundle_inner(root: &Path) -> Result<(), SemanticUnavailable> {
@@ -856,6 +1123,10 @@ fn minilm_artifact_contract_matches(path: &Path) -> bool {
     })
 }
 
+/// Prefixes [`verify_artifacts`]' size or SHA-256 mismatch, the one load
+/// failure that lasts as long as the bundle files stay as they are.
+const ARTIFACT_MISMATCH: &str = "artifact failed verification";
+
 fn verify_artifacts(root: &Path, files: &[(&str, u64, &str)]) -> Result<(), SemanticUnavailable> {
     for (name, expected_size, expected_sha256) in files {
         let artifact = root.join(name);
@@ -867,7 +1138,7 @@ fn verify_artifacts(root: &Path, files: &[(&str, u64, &str)]) -> Result<(), Sema
             || sha256(&artifact)? != *expected_sha256
         {
             return Err(unavailable(format!(
-                "artifact failed verification: {}",
+                "{ARTIFACT_MISMATCH}: {}",
                 artifact.display()
             )));
         }
@@ -904,8 +1175,8 @@ fn load_verified_minilm(path: &Path) -> Result<LoadedModel, SemanticUnavailable>
             .with_intra_threads(MINILM_INTRA_THREADS),
     )
     .map_err(|error| unavailable(format!("initialize MiniLM: {error}")))?;
-    let loaded = LoadedModel(Mutex::new(model));
-    let probe = loaded.encode(&["model verification".into()], None)?;
+    let loaded = LoadedModel(tokio::sync::Mutex::new(model));
+    let probe = loaded.encode(&["model verification".into()], ENCODE_CHUNK)?;
     validate_vectors(&probe, 1, MINILM_DIMENSIONS)?;
     Ok(loaded)
 }
@@ -990,6 +1261,28 @@ mod tests {
         assert!(!is_desired(&semantic.inner, &fingerprint));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_download_retries_with_a_capped_backoff_until_it_succeeds() {
+        let semantic = SemanticSearch::default();
+        let mut calls = Vec::new();
+        download_until_ready(&semantic, Path::new("bundle"), || {
+            calls.push(tokio::time::Instant::now());
+            assert!(semantic.inner.downloading.load(Ordering::Acquire));
+            let succeed = calls.len() == 8;
+            async move {
+                if succeed {
+                    Ok(())
+                } else {
+                    Err("offline".into())
+                }
+            }
+        })
+        .await;
+        let pauses: Vec<u64> = calls.windows(2).map(|w| (w[1] - w[0]).as_secs()).collect();
+        assert_eq!(pauses, [30, 60, 120, 240, 480, 600, 600]);
+        assert!(!semantic.inner.downloading.load(Ordering::Acquire));
+    }
+
     #[test]
     fn bundle_url_targets_the_pinned_revision() {
         assert_eq!(
@@ -1070,15 +1363,98 @@ mod tests {
     }
 
     #[test]
+    fn document_vectors_come_from_the_cache_or_the_fresh_encodes_in_order() {
+        let texts = vec!["a".to_string(), "b".to_string(), "a".to_string()];
+        let mut cache = HashMap::from([("b".to_string(), vec![2.0])]);
+        let cached = vec![None, Some(vec![2.0]), None];
+        let fresh = HashMap::from([("a".to_string(), vec![1.0])]);
+        let vectors = fill_document_vectors(&mut cache, cached, &texts, fresh);
+        assert_eq!(vectors, vec![vec![1.0], vec![2.0], vec![1.0]]);
+        assert_eq!(cache.len(), 2);
+
+        // Past the cap the cache restarts from this search's encodes.
+        let mut full: HashMap<String, Vec<f32>> = (0..DOCUMENT_CACHE_MAX)
+            .map(|i| (i.to_string(), vec![0.0]))
+            .collect();
+        let fresh = HashMap::from([("new".to_string(), vec![3.0])]);
+        let vectors = fill_document_vectors(&mut full, vec![None], &["new".into()], fresh);
+        assert_eq!(vectors, vec![vec![3.0]]);
+        assert_eq!(full.len(), 1);
+    }
+
+    #[test]
     fn cosine_rank_is_ordered_thresholded_stable_and_rejects_stale_data() {
-        let ids = vec!["b::same".into(), "a::best".into(), "c::low".into()];
-        let vectors = vec![vec![1.0, 0.0], vec![1.0, 0.0], vec![0.0, 1.0]];
+        let ids = ["b::same", "a::best", "c::low"];
+        let vectors: [Vec<f32>; 3] = [vec![1.0, 0.0], vec![1.0, 0.0], vec![0.0, 1.0]];
         assert!(rank_vectors("old", "new", &ids, &vectors, &[1.0, 0.0], 0.5).is_err());
         assert_eq!(
             rank_vectors("new", "new", &ids, &vectors, &[1.0, 0.0], 0.5).unwrap(),
             vec![("a::best".into(), 1.0), ("b::same".into(), 1.0)]
         );
         assert!(rank_vectors("new", "new", &ids, &vectors, &[0.0, 0.0], 0.0).is_err());
+    }
+
+    #[test]
+    fn a_search_ranks_only_the_index_rows_of_the_copies_it_holds() {
+        let tool = |name: &str, description: &str| ToolSchema {
+            name: name.into(),
+            description: description.into(),
+            parameters: serde_json::json!({ "type": "object", "properties": { "to": {}, "body": {} } }),
+            namespaces: vec!["default".into()],
+        };
+        let default = tool("ops::run", "Resize an image. Keeps the aspect ratio.");
+        let laptop = tool("ops::run", "Send email messages. Over smtp.");
+        let mail = tool("mail::send", "Send mail.");
+        // Cut at 160 bytes right after a space: the index's canonical text
+        // drops that space, the raw copy's text keeps it.
+        let long = tool("long::fn", &format!("{} tail", "x".repeat(159)));
+        let corpus =
+            canonical_tools(&[default.clone(), laptop.clone(), mail.clone(), long.clone()]);
+        let index = DenseIndex {
+            catalog_fingerprint: "catalog".into(),
+            model_revision: MINILM_REVISION,
+            function_ids: corpus.iter().map(|tool| tool.name.clone()).collect(),
+            searchable_texts: corpus.iter().map(searchable_text).collect(),
+            vectors: vec![vec![1.0]; corpus.len()],
+        };
+        let rows = |held: &[ToolSchema]| {
+            let mut texts: Vec<&str> = held_rows(&index, held)
+                .into_iter()
+                .map(|row| index.searchable_texts[row].as_str())
+                .collect();
+            texts.sort_unstable();
+            texts
+        };
+        assert_eq!(
+            rows(&[laptop.clone(), mail.clone()]),
+            [
+                "mail::send Send mail. body to",
+                "ops::run Send email messages. body to"
+            ]
+        );
+        assert_eq!(
+            rows(std::slice::from_ref(&laptop)),
+            ["ops::run Send email messages. body to"]
+        );
+        assert_eq!(
+            rows(std::slice::from_ref(&default)),
+            ["ops::run Resize an image. body to"]
+        );
+        assert_eq!(rows(std::slice::from_ref(&long)).len(), 1);
+        // A second copy whose text only the 160-byte cut made equal.
+        let twin = tool("long::fn", &format!("{} other", "x".repeat(159)));
+        let twins = DenseIndex {
+            catalog_fingerprint: "catalog".into(),
+            model_revision: MINILM_REVISION,
+            function_ids: vec!["long::fn".into(); 2],
+            searchable_texts: canonical_tools(&[long.clone(), twin])
+                .iter()
+                .map(searchable_text)
+                .collect(),
+            vectors: vec![vec![1.0]; 2],
+        };
+        assert_eq!(held_rows(&twins, &[long]), [0]);
+        assert!(rows(&[tool("ops::run", "Something else.")]).is_empty());
     }
 
     #[test]
@@ -1095,6 +1471,88 @@ mod tests {
 
         let tied = weighted_rrf(&[("b".into(), 1.0)], &[("a".into(), 1.0)], 1.0);
         assert_eq!(tied[0].0, "b");
+    }
+
+    #[test]
+    fn chunked_encoding_keeps_order_and_length() {
+        let texts: Vec<String> = (0..20).map(|i| i.to_string()).collect();
+        let mut batches = Vec::new();
+        let mut fake = |batch: &[String]| {
+            batches.push(batch.len());
+            Ok(batch
+                .iter()
+                .map(|t| vec![t.parse::<f32>().unwrap()])
+                .collect())
+        };
+        let chunked = encode_chunked(&texts, EMBED_CHUNK, &mut fake).unwrap();
+        let whole = encode_chunked(&texts, texts.len(), &mut fake).unwrap();
+        assert_eq!(chunked, whole);
+        assert_eq!(chunked.len(), texts.len());
+        assert!(
+            encode_chunked(&[], EMBED_CHUNK, &mut fake)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(batches, [8, 8, 4, 20]);
+        assert!(encode_chunked(&texts, EMBED_CHUNK, |_| Err(unavailable("boom"))).is_err());
+    }
+
+    #[cfg(minilm)]
+    #[tokio::test]
+    async fn a_failed_verification_stands_until_the_bundle_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, _, _) in MINILM_FILES {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+        let semantic = SemanticSearch::new(Some(dir.path().into()));
+        assert!(ensure_model(&semantic.inner).await.is_err());
+        {
+            let mut failed = semantic.inner.failed_load.lock().unwrap();
+            let failed = failed.as_mut().unwrap();
+            assert!(failed.1.is_none(), "no retry while the files stay");
+            // Swap in a marker: only the cache can answer with it.
+            failed.2 = "cached".into();
+        }
+        let cached = ensure_model(&semantic.inner).await.err().unwrap();
+        assert_eq!(cached.0, "cached", "unchanged bundle: no reload");
+
+        let tokenizer = std::fs::File::options()
+            .write(true)
+            .open(dir.path().join("tokenizer.json"))
+            .unwrap();
+        let mtime = tokenizer.metadata().unwrap().modified().unwrap();
+        tokenizer
+            .set_modified(mtime + std::time::Duration::from_secs(1))
+            .unwrap();
+        let reloaded = ensure_model(&semantic.inner).await.err().unwrap();
+        assert_ne!(reloaded.0, "cached", "a touched file reloads");
+    }
+
+    #[tokio::test]
+    async fn any_other_load_failure_is_retried_at_a_bounded_rate() {
+        // An unreadable bundle (here: none) fails on I/O, not verification.
+        let dir = tempfile::tempdir().unwrap();
+        let semantic = SemanticSearch::new(Some(dir.path().into()));
+        assert!(ensure_model(&semantic.inner).await.is_err());
+        // Swap in a marker (only the cache can answer with it), expired or not.
+        let mark = |expired: bool| {
+            let mut failed = semantic.inner.failed_load.lock().unwrap();
+            let failed = failed.as_mut().unwrap();
+            assert!(failed.1.is_some(), "retried later");
+            if expired {
+                failed.1 = Some(Instant::now());
+            }
+            failed.2 = "cached".into();
+        };
+        mark(false);
+        let cached = ensure_model(&semantic.inner).await.err().unwrap();
+        assert_eq!(cached.0, "cached", "within LOAD_RETRY: no reload");
+
+        mark(true);
+        let retried = ensure_model(&semantic.inner).await.err().unwrap();
+        assert_ne!(retried.0, "cached", "past LOAD_RETRY: reloads");
     }
 
     #[test]
@@ -1135,27 +1593,44 @@ mod tests {
                 name: "web::fetch".into(),
                 description: "Fetch a web page by URL and return its contents.".into(),
                 parameters: serde_json::json!({"type": "object", "properties": {"url": {"type": "string"}}}),
+                namespaces: Vec::new(),
             },
             ToolSchema {
                 name: "email::send".into(),
                 description: "Send an email message to a recipient.".into(),
                 parameters: serde_json::json!({"type": "object", "properties": {"to": {"type": "string"}}}),
+                namespaces: Vec::new(),
             },
             ToolSchema {
                 name: "calendar::list".into(),
                 description: "List calendar events in a time range.".into(),
                 parameters: serde_json::json!({"type": "object"}),
+                namespaces: Vec::new(),
+            },
+            // Two copies of one id that describe different things.
+            ToolSchema {
+                name: "ops::run".into(),
+                description: "Resize an image to a given width.".into(),
+                parameters: serde_json::json!({"type": "object"}),
+                namespaces: vec!["default".into()],
+            },
+            ToolSchema {
+                name: "ops::run".into(),
+                description: "Send an email message to a recipient.".into(),
+                parameters: serde_json::json!({"type": "object"}),
+                namespaces: vec!["laptop".into()],
             },
         ]);
         let fingerprint = tool_fingerprint(&tools);
         let semantic = SemanticSearch::new(Some(path.into()));
         assert!(semantic.is_production_minilm());
-        semantic.rebuild(tools);
+        semantic.rebuild(tools.clone());
+        let held = &tools[..3];
 
         let queries = vec!["download the contents of a web page".to_owned()];
         let ranked = tokio::time::timeout(std::time::Duration::from_secs(120), async {
             loop {
-                if let Ok(ranked) = semantic.rank(&fingerprint, &queries, -1.0).await {
+                if let Ok(ranked) = semantic.rank(&fingerprint, held, &queries, -1.0).await {
                     break ranked;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -1167,11 +1642,55 @@ mod tests {
         assert_eq!(ranked[0].len(), 3);
         let candidates = vec![ranked[0].iter().map(|(id, _)| id.clone()).collect()];
         let reranked = semantic
-            .rerank(&fingerprint, &queries, &candidates)
+            .rerank(&fingerprint, held, &queries, &candidates)
             .await
             .unwrap();
         assert_eq!(reranked.len(), 1);
         assert_eq!(reranked[0].len(), 3);
         assert_eq!(reranked[0][0].0, "web::fetch");
+
+        // Each search reads the copy of `ops::run` it holds: laptop's
+        // (email) leads and outscores default's (image resizing).
+        let email = vec!["send an email".to_owned()];
+        let score = |lanes: &[Vec<(String, f64)>]| {
+            lanes[0]
+                .iter()
+                .find(|(id, _)| id == "ops::run")
+                .map(|(_, score)| *score)
+                .unwrap()
+        };
+        let mut scores = Vec::new();
+        for copy in [&tools[4], &tools[3]] {
+            let held = vec![tools[0].clone(), tools[2].clone(), copy.clone()];
+            let ranked = semantic
+                .rank(&fingerprint, &held, &email, -1.0)
+                .await
+                .unwrap();
+            assert_eq!(ranked[0].len(), 3);
+            let candidates = vec![ranked[0].iter().map(|(id, _)| id.clone()).collect()];
+            let reranked = semantic
+                .rerank(&fingerprint, &held, &email, &candidates)
+                .await
+                .unwrap();
+            if scores.is_empty() {
+                assert_eq!(ranked[0][0].0, "ops::run", "{ranked:?}");
+                assert_eq!(reranked[0][0].0, "ops::run", "{reranked:?}");
+            }
+            scores.push((score(&ranked), score(&reranked)));
+        }
+        assert!(scores[0].0 > scores[1].0, "{scores:?}");
+        assert!(scores[0].1 > scores[1].1, "{scores:?}");
+
+        // The embed surface's chunks give exactly the vectors of one batch.
+        let texts: Vec<String> = (0..20)
+            .map(|i| format!("memory {i}: {}", "the user brews coffee ".repeat(i)))
+            .collect();
+        let chunked = semantic.embed(texts.clone()).await.unwrap();
+        let model = ensure_model(&semantic.inner).await.unwrap();
+        let whole = tokio::task::spawn_blocking(move || model.encode(&texts, texts.len()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(chunked, whole);
     }
 }

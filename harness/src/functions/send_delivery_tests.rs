@@ -1,0 +1,3558 @@
+//! Delivery regressions over an isolated SDK transport, never a live engine.
+use super::*;
+use crate::hooks::recall::{SCOPE, resolve};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+struct Data {
+    state: BTreeMap<(String, String), Value>,
+    messages: BTreeMap<String, Vec<Value>>,
+    calls: Vec<(String, Value)>,
+    fail_appends: usize,
+    /// Failures for the next binding-store lists.
+    fail_lists: usize,
+    /// Binding-store lists that pass before `fail_lists` applies.
+    pass_lists: usize,
+    /// The observers `functionregistered` lists, by function id.
+    observers: BTreeMap<String, Vec<Value>>,
+    /// Failures for the next binding-record reads.
+    fail_binding_gets: usize,
+    /// Failures for the next binding-record compare-and-sets.
+    fail_binding_cas: usize,
+    /// Binding-record compare-and-sets that pass before `fail_binding_cas` applies.
+    pass_binding_cas: usize,
+    /// Sessions whose turn-record reads always fail.
+    fail_turn_gets: std::collections::BTreeSet<String>,
+    /// `session::list`'s children by parent, for `harness::stop`'s tree walk.
+    children: BTreeMap<String, Vec<String>>,
+    gone: bool,
+    delete_on_append: bool,
+    metadata: Value,
+    /// `router::models::get`'s model; unset, the lookup fails as before.
+    model: Value,
+    /// `directory::agents::get` answers by id; unset, the directory is down.
+    profiles: Value,
+}
+impl Data {
+    fn get(&self, scope: &str, key: &str) -> Value {
+        self.state
+            .get(&(scope.into(), key.into()))
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+    fn rpc(&mut self, function: &str, p: &Value, action: &Value) -> Result<Value, String> {
+        self.calls.push((function.into(), p.clone()));
+        if action["type"] == "enqueue" {
+            return Ok(json!({"message_receipt_id":"inert"}));
+        }
+        let scope = p["scope"].as_str().unwrap_or_default();
+        let key = p["key"].as_str().unwrap_or_default();
+        let session = p["session_id"].as_str().unwrap_or_default();
+        match function {
+            "state::get" | "harness::state::get"
+                if scope == crate::state::TURN_SCOPE && self.fail_turn_gets.contains(key) =>
+            {
+                Err("turn read unavailable".into())
+            }
+            "state::get" | "harness::state::get"
+                if scope == crate::state::BINDING_SCOPE && self.fail_binding_gets > 0 =>
+            {
+                self.fail_binding_gets -= 1;
+                Err("binding read unavailable".into())
+            }
+            "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
+            "state::set" => {
+                if scope == SCOPE {
+                    return Err("public receipt write denied".into());
+                }
+                self.state
+                    .insert((scope.into(), key.into()), p["value"].clone());
+                Ok(json!({}))
+            }
+            "state::delete" => {
+                self.state.remove(&(scope.into(), key.into()));
+                Ok(json!({}))
+            }
+            "state::list" | "harness::state::list"
+                if scope == crate::state::BINDING_SCOPE && self.fail_lists > 0 =>
+            {
+                if self.pass_lists > 0 {
+                    self.pass_lists -= 1;
+                    return Ok(json!(
+                        self.state
+                            .iter()
+                            .filter(|((s, _), _)| s == scope)
+                            .map(|(_, v)| v)
+                            .collect::<Vec<_>>()
+                    ));
+                }
+                self.fail_lists -= 1;
+                Err("binding list unavailable".into())
+            }
+            "state::list" | "harness::state::list" => Ok(json!(
+                self.state
+                    .iter()
+                    .filter(|((s, _), _)| s == scope)
+                    .map(|(_, v)| v)
+                    .collect::<Vec<_>>()
+            )),
+            "harness::state::compare-and-set"
+                if scope == crate::state::BINDING_SCOPE
+                    && self.fail_binding_cas > 0
+                    && self.pass_binding_cas == 0 =>
+            {
+                self.fail_binding_cas -= 1;
+                Err("binding compare-and-set unavailable".into())
+            }
+            "harness::state::compare-and-set" => {
+                if scope == crate::state::BINDING_SCOPE && self.fail_binding_cas > 0 {
+                    self.pass_binding_cas -= 1;
+                }
+                let old = self.get(scope, key);
+                let swapped = old == p["expected"];
+                if swapped {
+                    self.state
+                        .insert((scope.into(), key.into()), p["value"].clone());
+                }
+                Ok(json!({"swapped":swapped,"current":old}))
+            }
+            "session::get" if self.gone => Ok(Value::Null),
+            "session::get" => Ok(json!({"meta":{"session_id":session,"metadata":self.metadata}})),
+            "session::ensure" => {
+                Ok(json!({"created":false,"meta":{"session_id":session,"metadata":{}}}))
+            }
+            "session::create" => Ok(json!({"session_id":"created-child"})),
+            "session::list" => {
+                let parent = p["metadata"]["parent_session_id"]
+                    .as_str()
+                    .unwrap_or_default();
+                let sessions: Vec<Value> = self
+                    .children
+                    .get(parent)
+                    .into_iter()
+                    .flatten()
+                    .map(|c| json!({"session_id":c,"metadata":{"parent_session_id":parent}}))
+                    .collect();
+                Ok(json!({ "sessions": sessions }))
+            }
+            "session::set-meta" | "session::set-status" => Ok(json!({})),
+            "session::messages" => {
+                Ok(json!({"messages":self.messages.get(session).cloned().unwrap_or_default()}))
+            }
+            "session::append" => {
+                if self.delete_on_append {
+                    self.gone = true;
+                }
+                if self.gone {
+                    return Err("session not found".into());
+                }
+                if self.fail_appends > 0 {
+                    self.fail_appends -= 1;
+                    return Err("session append unavailable".into());
+                }
+                let id = p["entry_id"].as_str().ok_or("entry id missing")?;
+                let entries = self.messages.entry(session.into()).or_default();
+                if !entries.iter().any(|e| e["entry_id"] == id) {
+                    entries
+                        .push(json!({"entry_id":id,"message":p["message"],"origin":p["origin"]}));
+                }
+                Ok(json!({"entry_id":id}))
+            }
+            "router::models::get" if !self.model.is_null() => Ok(json!({"model":self.model})),
+            "directory::agents::get" if !self.profiles.is_null() => {
+                Ok(self.profiles[p["id"].as_str().unwrap_or_default()].clone())
+            }
+            "engine::functions::info" if !self.profiles.is_null() => {
+                Ok(json!({"functions": p["function_ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|id| json!({"function_id": id, "description": "Fn.",
+                    "request_schema": {"type": "object"}}))
+                .collect::<Vec<_>>()}))
+            }
+            "engine::workers::register" => Ok(json!({"success":true})),
+            "engine::functions::list" => Ok(json!({"functions":[]})),
+            "state::claim-namespace" => Ok(json!({"claimed":true})),
+            _ => Err(format!("unexpected isolated delivery RPC {function}")),
+        }
+    }
+}
+struct Stack {
+    deps: Deps,
+    data: Arc<Mutex<Data>>,
+    server: tokio::task::JoinHandle<()>,
+}
+impl Drop for Stack {
+    fn drop(&mut self) {
+        self.deps.iii.shutdown();
+        self.server.abort();
+    }
+}
+impl Stack {
+    async fn new() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let data = Arc::new(Mutex::new(Data::default()));
+        let shared = data.clone();
+        let (ready, wait) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            socket.send(tokio_tungstenite::tungstenite::Message::Text(json!({"type":"workerregistered","worker_id":"delivery-offline","features":["observe.v1","observe.v2","local-dispatch.v1"]}).to_string().into())).await.unwrap();
+            let _ = ready.send(());
+            let mut revision = 0_u64;
+            while let Some(Ok(frame)) = socket.next().await {
+                let Ok(text) = frame.to_text() else { continue };
+                let Ok(request) = serde_json::from_str::<Value>(text) else {
+                    continue;
+                };
+                let reply = if request["type"] == "registerfunction" {
+                    revision += 1;
+                    let observers = shared
+                        .lock()
+                        .unwrap()
+                        .observers
+                        .get(request["id"].as_str().unwrap_or_default())
+                        .cloned()
+                        .unwrap_or_default();
+                    json!({"type":"functionregistered","id":request["id"],"namespace":"default","revision":revision,"local_dispatch":true,"observers":observers})
+                } else if request["type"] == "invokefunction" {
+                    let function = request["function_id"].as_str().unwrap();
+                    let result =
+                        shared
+                            .lock()
+                            .unwrap()
+                            .rpc(function, &request["data"], &request["action"]);
+                    let mut reply = json!({"type":"invocationresult","invocation_id":request["invocation_id"],"function_id":function});
+                    match result {
+                        Ok(value) => reply["result"] = value,
+                        Err(error) => {
+                            reply["error"] = json!({"code":"offline_denied","message":error})
+                        }
+                    }
+                    reply
+                } else {
+                    continue;
+                };
+                if socket
+                    .send(tokio_tungstenite::tungstenite::Message::Text(
+                        reply.to_string().into(),
+                    ))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let iii = Arc::new(iii_sdk::register_worker(
+            &url,
+            iii_sdk::InitOptions::default(),
+        ));
+        wait.await.unwrap();
+        let deps = Deps::new(
+            iii.clone(),
+            Arc::new(tokio::sync::RwLock::new(Arc::new(WorkerConfig {
+                session_timeout_ms: 1000,
+                ..Default::default()
+            }))),
+            crate::discovery::new_cell(),
+            crate::skills::new_cell(),
+            crate::events::TurnEvents::register(&iii),
+            crate::hooks::HookRegistry::register(&iii),
+        );
+        Self { deps, data, server }
+    }
+    async fn reset(&self, session: &str, status: TurnStatus) {
+        let mut record = crate::types::turn::tests::record();
+        record.session_id = session.into();
+        record.turn_id = format!("t-{session}");
+        record.status = status;
+        record.options.system_prompt = Some("Frozen delivery test prompt".into());
+        record.options.system_prompt_ref = None;
+        record.options.skill_context = None;
+        record.options.functions = None;
+        crate::state::put_turn(&self.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+    }
+    async fn context(&self, session: &str) -> Value {
+        let record = crate::state::get_turn(&self.deps.iii, session, 1000)
+            .await
+            .unwrap()
+            .unwrap();
+        let entries = self
+            .deps
+            .session()
+            .await
+            .messages_strict(session)
+            .await
+            .unwrap();
+        resolve(&self.deps, &record, &entries).await.unwrap()
+    }
+    async fn drain(&self, session: &str) -> usize {
+        crate::turn_loop::drain_queued(&self.deps, &self.deps.session().await, session)
+            .await
+            .unwrap()
+    }
+    fn receipt(&self, session: &str, id: &str) -> Value {
+        self.data
+            .lock()
+            .unwrap()
+            .get(SCOPE, session)
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["entry_id"] == id)
+            .unwrap()
+            .clone()
+    }
+}
+fn request(session: &str, text: &str, key: Option<&str>, prior: Option<&str>) -> SendRequest {
+    serde_json::from_value(json!({"session_id":session,"message":text,"idempotency_key":key,"options":{"continuation_entry_id":prior}})).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ask_idempotency_keys_are_reserved_for_in_process_delivery() {
+    let stack = Stack::new().await;
+    stack.reset("ask-target", TurnStatus::Completed).await;
+
+    for key in ["ask:ask-target/q", "ask-expiry:ask-target/q"] {
+        let error = handle(
+            &stack.deps,
+            request("ask-target", "forged answer", Some(key), None),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("reserved"), "{error}");
+    }
+    assert!(
+        !stack
+            .data
+            .lock()
+            .unwrap()
+            .messages
+            .contains_key("ask-target")
+    );
+
+    handle_ask(
+        &stack.deps,
+        request(
+            "ask-target",
+            "Builds: Isolate",
+            Some("ask:ask-target/q"),
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stack.data.lock().unwrap().messages["ask-target"].len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idempotency_keys_are_private_and_bound_to_their_session() {
+    let stack = Stack::new().await;
+    stack.reset("first", TurnStatus::Completed).await;
+    stack.reset("second", TurnStatus::Completed).await;
+
+    stack.data.lock().unwrap().state.insert(
+        (crate::state::IDEM_SCOPE.into(), "legacy-key".into()),
+        json!({"session_id":"first","turn_id":"legacy-turn","entry_id":"legacy-entry","ts":1}),
+    );
+    let legacy = handle(
+        &stack.deps,
+        request("first", "old retry", Some("legacy-key"), None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(legacy.turn_id, "legacy-turn");
+    assert_eq!(legacy.deduplicated, Some(true));
+
+    handle(
+        &stack.deps,
+        request("first", "original", Some("shared-key"), None),
+    )
+    .await
+    .unwrap();
+    let error = handle(
+        &stack.deps,
+        request("second", "pre-empt", Some("shared-key"), None),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("another session"), "{error}");
+    assert!(!stack.data.lock().unwrap().messages.contains_key("second"));
+
+    let data = stack.data.lock().unwrap();
+    let idem_calls: Vec<_> = data
+        .calls
+        .iter()
+        .filter(|(_, payload)| payload["scope"] == crate::state::IDEM_SCOPE)
+        .collect();
+    assert!(!idem_calls.is_empty());
+    assert!(
+        idem_calls
+            .iter()
+            .all(|(function, _)| function.starts_with("harness::state::")),
+        "idempotency calls escaped the private namespace: {idem_calls:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn side_chat_sends_intersect_explicit_and_inherited_policies() {
+    let stack = Stack::new().await;
+    stack.data.lock().unwrap().metadata = json!({"side_chat_question":"original/q"});
+    stack.reset("side", TurnStatus::Completed).await;
+    let mut req = request("side", "Discuss the pending decision", None, None);
+    req.session = Some(SessionInit {
+        metadata: Some(json!({})),
+        ..Default::default()
+    });
+    req.options.as_mut().unwrap().functions = Some(FunctionPolicy {
+        allow: vec!["*".into()],
+        deny: vec!["memory::recall".into()],
+        expose: crate::types::turn::ExposeMode::Native,
+    });
+    handle(&stack.deps, req).await.unwrap();
+    let mut turn = crate::state::get_turn(&stack.deps.iii, "side", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    let functions = turn.options.functions.as_ref().unwrap();
+    let expected = WorkerConfig::default().side_chat_functions;
+    assert_eq!(functions.allow, expected);
+    assert_eq!(functions.expose, crate::types::turn::ExposeMode::Native);
+    let policy = policy::CompiledPolicy::from(Some(functions));
+    for id in [
+        "kanban::ticket::update",
+        "harness::spawn",
+        "harness::ask::answer",
+        "shell::exec",
+        "memory::recall",
+    ] {
+        assert!(!policy.allows(id), "{id}");
+    }
+    let child = policy::subset_policy(Some(functions), None).unwrap();
+    assert_eq!(child.allow, expected);
+
+    turn.status = TurnStatus::Completed;
+    crate::state::put_turn(&stack.deps.iii, &turn, 1000)
+        .await
+        .unwrap();
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.side_chat_functions = vec!["session::get".into()];
+    crate::configuration::apply_config(&stack.deps.config, cfg).await;
+    handle(&stack.deps, request("side", "Another question", None, None))
+        .await
+        .unwrap();
+    let turn = crate::state::get_turn(&stack.deps.iii, "side", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(turn.options.functions.unwrap().allow, ["session::get"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordinary_sends_keep_the_explicit_function_policy() {
+    let stack = Stack::new().await;
+    stack.reset("ordinary", TurnStatus::Completed).await;
+    let mut req = request("ordinary", "Continue work", None, None);
+    let functions = FunctionPolicy {
+        allow: vec!["*".into()],
+        deny: vec![],
+        expose: Default::default(),
+    };
+    req.options.as_mut().unwrap().functions = Some(functions.clone());
+    handle(&stack.deps, req).await.unwrap();
+    let turn = crate::state::get_turn(&stack.deps.iii, "ordinary", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(turn.options.functions, Some(functions));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_side_chat_sends_tighten_the_running_turn() {
+    let stack = Stack::new().await;
+    stack.reset("running-side", TurnStatus::Running).await;
+    let mut turn = crate::state::get_turn(&stack.deps.iii, "running-side", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    turn.options.functions = Some(FunctionPolicy {
+        allow: vec!["*".into()],
+        ..Default::default()
+    });
+    crate::state::put_turn(&stack.deps.iii, &turn, 1000)
+        .await
+        .unwrap();
+    stack.data.lock().unwrap().metadata = json!({"side_chat_question":"original/q"});
+
+    let mut req = request("running-side", "Discuss the decision", None, None);
+    req.options.as_mut().unwrap().functions = turn.options.functions;
+    let out = handle(&stack.deps, req.clone()).await.unwrap();
+    assert_eq!(out.queued, Some(true));
+    let turn = crate::state::get_turn(&stack.deps.iii, "running-side", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        turn.options.functions.unwrap().allow,
+        WorkerConfig::default().side_chat_functions
+    );
+
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.side_chat_functions = vec!["session::get".into()];
+    crate::configuration::apply_config(&stack.deps.config, cfg).await;
+    handle(&stack.deps, req.clone()).await.unwrap();
+    let turn = crate::state::get_turn(&stack.deps.iii, "running-side", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(turn.options.functions.unwrap().allow, ["session::get"]);
+
+    req.options.as_mut().unwrap().functions = Some(FunctionPolicy::default());
+    handle(&stack.deps, req).await.unwrap();
+    let turn = crate::state::get_turn(&stack.deps.iii, "running-side", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(turn.options.functions.unwrap().allow.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_delivery_keeps_one_transcript_receipt_and_source_identity() {
+    let stack = Stack::new().await;
+    stack.reset("direct", TurnStatus::Completed).await;
+    handle(
+        &stack.deps,
+        request("direct", "First neutral request", None, None),
+    )
+    .await
+    .unwrap();
+    let context = stack.context("direct").await;
+    let id = context["source"]["entry_id"].as_str().unwrap();
+    assert!(id.starts_with("e_") && !id.starts_with("e_q_"), "{id}");
+    assert_eq!(context["source"]["kind"], "direct");
+    assert!(context["continuation"].is_null());
+    assert_eq!(stack.receipt("direct", id)["query"]["entry_id"], id);
+    assert!(stack.data.lock().unwrap().messages["direct"][0]["origin"].is_null());
+    stack.reset("direct", TurnStatus::Completed).await;
+    handle(
+        &stack.deps,
+        request("direct", "Next unrelated request", None, None),
+    )
+    .await
+    .unwrap();
+    let next = stack.context("direct").await;
+    assert_ne!(next["source"]["entry_id"], id);
+    assert!(next["continuation"].is_null());
+    assert_eq!(stack.data.lock().unwrap().messages["direct"].len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_delivery_drain_and_subsequent_send_keep_distinct_stable_ids() {
+    let stack = Stack::new().await;
+    stack.reset("queue", TurnStatus::Running).await;
+    let out = handle(
+        &stack.deps,
+        request("queue", "Parked neutral request", None, None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.queued, Some(true));
+    let rows = crate::state::list_queued(&stack.deps.iii, "queue", 1000)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert!(row.id.starts_with("q_"));
+    assert_eq!(row.entry_id, ids::queued_entry_id(&row.id));
+    assert!(row.entry_id.starts_with("e_q_"));
+    assert_eq!(
+        stack.receipt("queue", &row.entry_id)["query"]["entry_id"],
+        row.entry_id
+    );
+    assert!(!stack.data.lock().unwrap().messages.contains_key("queue"));
+    assert_eq!(stack.drain("queue").await, 1);
+    // Simulate append success followed by lost queue deletion/recovery.
+    crate::state::enqueue_message(&stack.deps.iii, row, 1000)
+        .await
+        .unwrap();
+    assert_eq!(stack.drain("queue").await, 1);
+    assert_eq!(stack.drain("queue").await, 0);
+    assert_eq!(stack.data.lock().unwrap().messages["queue"].len(), 1);
+    assert_eq!(
+        stack.context("queue").await["source"],
+        json!({"kind":"direct","entry_id":row.entry_id})
+    );
+    stack.reset("queue", TurnStatus::Completed).await;
+    handle(
+        &stack.deps,
+        request("queue", "Continue this request", None, Some(&row.entry_id)),
+    )
+    .await
+    .unwrap();
+    let next = stack.context("queue").await;
+    assert_ne!(next["source"]["entry_id"], row.entry_id);
+    assert!(
+        !next["source"]["entry_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("e_q_")
+    );
+    assert_eq!(next["continuation"]["entry_id"], row.entry_id);
+    assert_eq!(next["continuation"]["text"], "Parked neutral request");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idempotency_keys_keep_legacy_ids_and_cannot_rewrite_continuation_receipts() {
+    let stack = Stack::new().await;
+    for (session, status) in [
+        ("key-direct", TurnStatus::Completed),
+        ("key-queue", TurnStatus::Running),
+    ] {
+        stack.reset(session, status).await;
+        let key = format!("{session}/request");
+        let id = ids::idem_user_entry_id(&key);
+        handle(
+            &stack.deps,
+            request(session, "Original keyed request", Some(&key), None),
+        )
+        .await
+        .unwrap();
+        if status == TurnStatus::Running {
+            let rows = crate::state::list_queued(&stack.deps.iii, session, 1000)
+                .await
+                .unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, id);
+            assert_eq!(rows[0].entry_id, id);
+            assert_eq!(stack.receipt(session, &id)["query"]["entry_id"], id);
+            assert_eq!(stack.drain(session).await, 1);
+        }
+        let receipt = stack.receipt(session, &id);
+        assert_eq!(stack.context(session).await["source"]["entry_id"], id);
+        assert_eq!(
+            stack
+                .data
+                .lock()
+                .unwrap()
+                .get(crate::state::IDEM_SCOPE, &key)["entry_id"],
+            id
+        );
+        // Existing keys intentionally deduplicate before validating a new body/reference.
+        let duplicate = handle(
+            &stack.deps,
+            request(session, "Changed retry", Some(&key), Some(&id)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(duplicate.deduplicated, Some(true));
+        assert_eq!(stack.receipt(session, &id), receipt);
+        assert_eq!(stack.data.lock().unwrap().messages[session].len(), 1);
+        stack.reset(session, TurnStatus::Completed).await;
+        handle(
+            &stack.deps,
+            request(
+                session,
+                "New keyed continuation",
+                Some(&format!("{key}-next")),
+                Some(&id),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(stack.context(session).await["continuation"]["entry_id"], id);
+        // Losing the idempotency mapping must not mutate private provenance.
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .state
+            .remove(&(crate::state::IDEM_SCOPE.into(), key.clone()));
+        assert!(
+            handle(
+                &stack.deps,
+                request(session, "Original keyed request", Some(&key), Some(&id))
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(stack.receipt(session, &id), receipt);
+        assert_eq!(stack.data.lock().unwrap().messages[session].len(), 2);
+        // Identical retry after mapping loss appends idempotently under the original ID.
+        handle(
+            &stack.deps,
+            request(session, "Original keyed request", Some(&key), None),
+        )
+        .await
+        .unwrap();
+        stack.drain(session).await;
+        assert_eq!(stack.data.lock().unwrap().messages[session].len(), 2);
+        assert_eq!(stack.receipt(session, &id), receipt);
+        // As on main, a changed retry without a continuation still delivers,
+        // onto the stored entry, and leaves the receipt untouched.
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .state
+            .remove(&(crate::state::IDEM_SCOPE.into(), key.clone()));
+        handle(
+            &stack.deps,
+            request(session, "Changed retry", Some(&key), None),
+        )
+        .await
+        .unwrap();
+        stack.drain(session).await;
+        assert_eq!(stack.data.lock().unwrap().messages[session].len(), 2);
+        assert_eq!(stack.receipt(session, &id), receipt);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idempotency_key_over_the_receipt_bound_still_delivers_without_recall_authority() {
+    let stack = Stack::new().await;
+    for (session, status) in [
+        ("long-direct", TurnStatus::Completed),
+        ("long-queue", TurnStatus::Running),
+    ] {
+        let key = format!("{session}/{}", "k".repeat(300));
+        stack.reset(session, status).await;
+        handle(
+            &stack.deps,
+            request(session, "Keyed request", Some(&key), None),
+        )
+        .await
+        .unwrap();
+        if status == TurnStatus::Running {
+            assert_eq!(stack.drain(session).await, 1);
+        }
+        let id = ids::idem_user_entry_id(&key);
+        assert_eq!(stack.data.lock().unwrap().messages[session].len(), 1);
+        assert!(stack.data.lock().unwrap().get(SCOPE, session).is_null());
+        let context = stack.context(session).await;
+        assert_eq!(context["source"]["entry_id"], id);
+        assert_eq!(context["source"]["kind"], "unknown");
+        // A continuation still needs a receipt, so the bound stays an error there.
+        assert!(
+            handle(
+                &stack.deps,
+                request(session, "Continue", Some(&format!("{key}-next")), Some(&id))
+            )
+            .await
+            .is_err()
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn continuation_rejects_missing_mismatched_or_cross_channel_receipts_before_append() {
+    let stack = Stack::new().await;
+    for mode in [
+        "missing",
+        "changed-text",
+        "other-session",
+        "other-channel",
+        "off-path",
+    ] {
+        let session = mode;
+        stack.reset(session, TurnStatus::Completed).await;
+        handle(
+            &stack.deps,
+            request(session, "Original neutral request", None, None),
+        )
+        .await
+        .unwrap();
+        let prior = stack.context(session).await["source"]["entry_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        stack.reset(session, TurnStatus::Completed).await;
+        {
+            let mut data = stack.data.lock().unwrap();
+            match mode {
+                "missing" => {
+                    data.state.remove(&(SCOPE.into(), session.into()));
+                }
+                "changed-text" => {
+                    data.messages.get_mut(session).unwrap()[0]["message"] =
+                        json!(AgentMessage::user_text("Different neutral text"));
+                }
+                "other-session" => {
+                    data.state.get_mut(&(SCOPE.into(), session.into())).unwrap()[0]["session_id"] =
+                        json!("elsewhere");
+                }
+                "off-path" => {
+                    data.messages.get_mut(session).unwrap().clear();
+                }
+                _ => {}
+            }
+        }
+        if matches!(mode, "missing" | "changed-text" | "other-session") {
+            assert_eq!(stack.context(session).await["source"]["kind"], "unknown");
+        }
+        let (before_messages, before_receipts, before_appends) = {
+            let data = stack.data.lock().unwrap();
+            (
+                data.messages[session].clone(),
+                data.get(SCOPE, session),
+                data.calls
+                    .iter()
+                    .filter(|(f, _)| f == "session::append")
+                    .count(),
+            )
+        };
+        let req = request(session, "Continue", None, Some(&prior));
+        let result = if mode == "other-channel" {
+            handle_from_invoke(&stack.deps, req, "caller", false).await
+        } else {
+            handle(&stack.deps, req).await
+        };
+        assert!(result.is_err(), "{mode}");
+        let data = stack.data.lock().unwrap();
+        assert_eq!(data.messages[session], before_messages, "{mode}");
+        assert_eq!(data.get(SCOPE, session), before_receipts, "{mode}");
+        assert_eq!(
+            data.calls
+                .iter()
+                .filter(|(f, _)| f == "session::append")
+                .count(),
+            before_appends,
+            "{mode}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refired_notice_with_new_text_delivers_after_its_first_append_failed() {
+    let stack = Stack::new().await;
+    let session = "condfail";
+    // Same stable entry id and origin as the condition-failure notice.
+    let id = "e_condfail_sub_1";
+    let origin = json!({"notification": true, "binding": "sub_1"});
+    stack.reset(session, TurnStatus::Completed).await;
+    stack.data.lock().unwrap().fail_appends = 1;
+    let notice = |reason: &str| {
+        AgentMessage::user_text(format!(
+            "[notification] binding sub_1 fired but was NOT delivered: {reason}."
+        ))
+    };
+    assert!(
+        inject(
+            &stack.deps,
+            session,
+            notice("condition timed out"),
+            Some(id),
+            Some(&origin)
+        )
+        .await
+        .is_err()
+    );
+    // The receipt landed before the failed append and certifies the old text.
+    assert_eq!(stack.receipt(session, id)["channel"], "notification");
+    inject(
+        &stack.deps,
+        session,
+        notice("condition function not found"),
+        Some(id),
+        Some(&origin),
+    )
+    .await
+    .unwrap();
+    let messages = stack.data.lock().unwrap().messages[session].clone();
+    assert_eq!(messages.len(), 1);
+    assert!(
+        messages[0]["message"]
+            .to_string()
+            .contains("condition function not found")
+    );
+    let context = stack.context(session).await;
+    assert_eq!(context["source"]["entry_id"], id);
+    assert_eq!(context["source"]["kind"], "unknown");
+}
+
+async fn send_as(
+    stack: &Stack,
+    invoked: bool,
+    req: SendRequest,
+) -> Result<SendResponse, HarnessError> {
+    if invoked {
+        handle_from_invoke(&stack.deps, req, "caller", false).await
+    } else {
+        handle(&stack.deps, req).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_keyed_resend_with_changed_text_lands_on_the_stored_entry_unless_it_continues() {
+    let stack = Stack::new().await;
+    for (session, invoked, kind) in [
+        ("resend-direct", false, "direct"),
+        ("resend-invoked", true, "invoked-agent"),
+    ] {
+        stack.reset(session, TurnStatus::Completed).await;
+        send_as(
+            &stack,
+            invoked,
+            request(session, "Earlier request", None, None),
+        )
+        .await
+        .unwrap();
+        let prior = stack.context(session).await["source"]["entry_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let key = format!("{session}/request");
+        let id = ids::idem_user_entry_id(&key);
+        stack.reset(session, TurnStatus::Completed).await;
+        send_as(
+            &stack,
+            invoked,
+            request(session, "Original keyed request", Some(&key), None),
+        )
+        .await
+        .unwrap();
+        let source = stack.context(session).await["source"].clone();
+        assert_eq!(source, json!({"kind":kind,"entry_id":id}));
+        let receipts = stack.data.lock().unwrap().get(SCOPE, session);
+        // The idempotency mapping expired, so the retry reaches delivery again.
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .state
+            .remove(&(crate::state::IDEM_SCOPE.into(), key.clone()));
+        stack.reset(session, TurnStatus::Completed).await;
+        let error = send_as(
+            &stack,
+            invoked,
+            request(session, "Changed retry", Some(&key), Some(&prior)),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("different provenance"),
+            "{error}"
+        );
+        send_as(
+            &stack,
+            invoked,
+            request(session, "Changed retry", Some(&key), None),
+        )
+        .await
+        .unwrap();
+        // As on main: the session manager keeps the stored entry, so the
+        // untouched receipt still certifies what the transcript holds.
+        let messages = stack.data.lock().unwrap().messages[session].clone();
+        assert_eq!(messages.len(), 2, "{kind}");
+        assert_eq!(messages[1]["entry_id"], id);
+        assert!(
+            messages[1]["message"]
+                .to_string()
+                .contains("Original keyed request")
+        );
+        assert_eq!(stack.data.lock().unwrap().get(SCOPE, session), receipts);
+        assert_eq!(stack.context(session).await["source"], source);
+    }
+}
+
+/// A send with no options into a session whose turn failed on a transient
+/// provider error (what the workflow worker sends to continue a read-only node)
+/// seeds a new turn in the same session: same identity, a clean failure state,
+/// and the transcript the failed turn left, with the continue appended after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_into_a_failed_session_continues_it_with_the_same_identity() {
+    let stack = Stack::new().await;
+    let mut failed = crate::types::turn::tests::record();
+    failed.session_id = "failed".into();
+    failed.turn_id = "t-failed".into();
+    failed.status = TurnStatus::Failed;
+    failed.result_error = Some("The provider temporarily failed.".into());
+    failed.failure = Some(crate::types::turn::TurnFailure {
+        code: "router/provider_transient".into(),
+        retryable: true,
+        details: None,
+    });
+    failed.transient_resumes = 3;
+    failed.transient_resumes_total = 5;
+    failed.options.provider = Some("anthropic".into());
+    failed.options.system_prompt = Some("Workflow verifier profile".into());
+    failed.options.agent = Some(crate::types::turn::AgentIdentity {
+        id: "workflow-verifier".into(),
+        name: None,
+        icon: None,
+        color: None,
+        functions_policy: None,
+    });
+    failed.options.functions = Some(FunctionPolicy {
+        allow: vec!["shell::exec".into(), "workflow-result::submit".into()],
+        ..Default::default()
+    });
+    failed.options.metadata = Some(crate::types::turn::fs_scope_metadata("/work/tree"));
+    crate::state::put_turn(&stack.deps.iii, &failed, 1000)
+        .await
+        .unwrap();
+    // The failed turn ended on the harness's own resume nudge, so the continue
+    // makes two user messages in a row.
+    let earlier: Vec<Value> = ["Refute the design.", "Resume from the transcript."]
+        .iter()
+        .enumerate()
+        .map(|(i, text)| json!({"entry_id": format!("e_{i}"), "message": AgentMessage::user_text(*text)}))
+        .collect();
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .messages
+        .insert("failed".into(), earlier.clone());
+
+    let out = handle(
+        &stack.deps,
+        serde_json::from_value(json!({
+            "session_id": "failed",
+            "idempotency_key": "failed#transient-retry",
+            "message": "Continue from where you stopped."
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_ne!(out.turn_id, "t-failed");
+    assert!(
+        out.merged != Some(true) && out.queued != Some(true),
+        "{out:?}"
+    );
+
+    let next = crate::state::get_turn(&stack.deps.iii, "failed", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.turn_id, out.turn_id);
+    assert_eq!(next.status, TurnStatus::Running);
+    assert_eq!(next.failure, None);
+    assert_eq!(next.result_error, None);
+    assert_eq!(next.transient_resumes, 0);
+    assert_eq!(next.transient_resumes_total, 0);
+    assert_eq!(next.options.model, failed.options.model);
+    assert_eq!(next.options.provider, failed.options.provider);
+    assert_eq!(next.options.system_prompt, failed.options.system_prompt);
+    assert_eq!(next.options.agent, failed.options.agent);
+    assert_eq!(next.options.functions, failed.options.functions);
+    assert_eq!(next.options.filesystem_root(), Some("/work/tree"));
+
+    let transcript = stack
+        .deps
+        .session()
+        .await
+        .messages_strict("failed")
+        .await
+        .unwrap();
+    assert_eq!(transcript.len(), 3);
+    let messages = stack.data.lock().unwrap().messages["failed"].clone();
+    assert_eq!(messages[..2], earlier[..]);
+    assert!(
+        messages[2]["message"]
+            .to_string()
+            .contains("Continue from where you stopped."),
+        "{messages:?}"
+    );
+}
+
+/// A send that inherited the prompt seeds over a turn that extended itself
+/// and ended after the send read it: the new turn takes the identity that
+/// turn left, extension included. A send that named its prompt, or a spawn,
+/// keeps the options it brought.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
+    let stack = Stack::new().await;
+    let cfg = stack.deps.cfg().await;
+    let mut ended = crate::types::turn::tests::record();
+    ended.session_id = "ext".into();
+    ended.status = TurnStatus::Completed;
+    ended.options.agent = Some(crate::types::turn::AgentIdentity {
+        id: "workflow".into(),
+        name: None,
+        icon: None,
+        color: None,
+        functions_policy: None,
+    });
+    ended.options.system_prompt = Some("Core.\n\n# Run protocol".into());
+    ended.options.preloaded_contracts = Some(BTreeMap::from([(
+        "ext::fn".into(),
+        Some("sha256:e".into()),
+    )]));
+    ended.options.agent_extensions = vec!["workflow-run".into()];
+    ended.options.seeded_contracts = Some("<preloaded_functions>run</preloaded_functions>".into());
+    // What the send copied at its start, before the turn extended itself.
+    let mut stale = ended.options.clone();
+    stale.system_prompt = Some("Core.".into());
+    stale.preloaded_contracts = None;
+    stale.seeded_contracts = None;
+    stale.agent_extensions.clear();
+    let message = normalize_message(MessageInput::Text("next".into())).unwrap();
+    for inherits_prompt in [true, false] {
+        crate::state::put_turn(&stack.deps.iii, &ended, 1000)
+            .await
+            .unwrap();
+        let d = Delivery {
+            channel: DeliveryChannel::Direct,
+            continuation_entry_id: None,
+            message: &message,
+            entry_id: None,
+            origin: None,
+            lineage: &TurnLineage::default(),
+            caller_holds_session_lock: false,
+            skills_explicit: false,
+            inherits_prompt,
+            budget_ledger: None,
+        };
+        seed_or_merge(&stack.deps, &cfg, "ext", stale.clone(), &d)
+            .await
+            .unwrap();
+        let seeded = crate::state::get_turn(&stack.deps.iii, "ext", 1000)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(seeded.turn_id, ended.turn_id);
+        let want = if inherits_prompt {
+            &ended.options
+        } else {
+            &stale
+        };
+        assert_eq!(seeded.options.system_prompt, want.system_prompt);
+        assert_eq!(seeded.options.preloaded_contracts, want.preloaded_contracts);
+        assert_eq!(seeded.options.seeded_contracts, want.seeded_contracts);
+        assert_eq!(seeded.options.agent_extensions, want.agent_extensions);
+    }
+
+    // A record that now runs as another agent is not this send's identity:
+    // the send keeps what it read, with the function ceiling clamped to it.
+    let mut other = stale.clone();
+    other.agent.as_mut().unwrap().id = "tech-leader".into();
+    crate::state::put_turn(&stack.deps.iii, &ended, 1000)
+        .await
+        .unwrap();
+    let d = Delivery {
+        channel: DeliveryChannel::Direct,
+        continuation_entry_id: None,
+        message: &message,
+        entry_id: None,
+        origin: None,
+        lineage: &TurnLineage::default(),
+        caller_holds_session_lock: false,
+        skills_explicit: false,
+        inherits_prompt: true,
+        budget_ledger: None,
+    };
+    seed_or_merge(&stack.deps, &cfg, "ext", other.clone(), &d)
+        .await
+        .unwrap();
+    let seeded = crate::state::get_turn(&stack.deps.iii, "ext", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(seeded.options.agent, other.agent);
+    assert_eq!(seeded.options.system_prompt, other.system_prompt);
+    assert!(seeded.options.agent_extensions.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn existing_only_send_never_ensures_a_session() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Completed).await;
+    let mut req = request("s", "answer", Some("existing-only:s/q"), None);
+    req.options.get_or_insert_default().require_existing_session = true;
+    handle(&stack.deps, req.clone()).await.unwrap();
+    assert_eq!(stack.data.lock().unwrap().messages["s"].len(), 1);
+    stack.data.lock().unwrap().gone = true;
+    let err = handle(&stack.deps, req).await.unwrap_err();
+    assert!(
+        err.to_string().contains("require_existing_session"),
+        "{err}"
+    );
+    assert!(
+        !stack
+            .data
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|(id, _)| matches!(id.as_str(), "session::ensure" | "session::create"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stale_running_turn_cannot_queue_into_a_deleted_session() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    stack.data.lock().unwrap().gone = true;
+    let err = inject(
+        &stack.deps,
+        "s",
+        AgentMessage::user_text("answer"),
+        Some("answer-entry"),
+        None,
+    )
+    .await
+    .err()
+    .expect("a missing session must refuse the queued delivery");
+    assert!(err.to_string().contains("deleted session"), "{err}");
+    assert!(
+        crate::state::list_queued(&stack.deps.iii, "s", 1000)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ask_deleted_during_send_is_not_recreated_or_reported_delivered() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Completed).await;
+    let deps = stack.deps.clone();
+    stack.deps.iii.register_function(
+        crate::functions::SEND_ID,
+        iii_sdk::RegisterFunction::new_async(move |req: SendRequest| {
+            let deps = deps.clone();
+            async move { handle(&deps, req).await.map_err(iii_sdk::Error::from) }
+        }),
+    );
+    let req = serde_json::from_value(json!({"questions":[{"header":"Builds","question":"How?","options":[{"label":"Isolate"},{"label":"Allow-list"}]}]})).unwrap();
+    crate::ask_store::accept(&stack.deps, "s", "t", "q", &req)
+        .await
+        .unwrap();
+    stack.data.lock().unwrap().delete_on_append = true;
+    let answer = serde_json::from_value(json!({"session_id":"s","question_id":"q", "answers":[{"header":"Builds","choice":"Isolate"}],"by":{"channel":"control-plane"}})).unwrap();
+    let closed = crate::ask_store::answer(&stack.deps, answer).await.unwrap();
+    assert_eq!(
+        closed.outcome,
+        Some(crate::ask_store::Outcome::NotDelivered)
+    );
+    assert!(
+        !stack
+            .data
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|(id, _)| matches!(id.as_str(), "session::ensure" | "session::create"))
+    );
+    assert!(
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .messages
+            .get("s")
+            .is_none_or(Vec::is_empty)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_deleted_purges_asks_and_queued_answers() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    let req = serde_json::from_value(json!({"questions":[{"header":"Builds","question":"How?","options":[{"label":"Isolate"},{"label":"Allow-list"}]}]})).unwrap();
+    crate::ask_store::accept(&stack.deps, "s", "t", "q", &req)
+        .await
+        .unwrap();
+    handle_ask(
+        &stack.deps,
+        request("s", "queued answer", Some("ask:s/q"), None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        crate::state::list_queued(&stack.deps.iii, "s", 1000)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    stack.data.lock().unwrap().gone = true;
+    crate::functions::on_session_deleted::handle(
+        &stack.deps,
+        crate::functions::on_session_deleted::SessionDeletedEvent {
+            session_id: "s".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        crate::ask_store::list(&stack.deps, crate::ask_store::ListRequest::default())
+            .await
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+    assert!(
+        crate::state::list_queued(&stack.deps.iii, "s", 1000)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        crate::state::get_turn(&stack.deps.iii, "s", 1000)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+// ── MOT-6023: a workflow run's shared budget ledger ──
+
+const LEDGER_SCOPE: &str = "harness_budget_ledger";
+
+fn invocation_from(worker: &str) -> iii_sdk::InvocationCtx {
+    iii_sdk::InvocationCtx {
+        function_id: "harness::send".into(),
+        invocation_id: "inv".into(),
+        caller: Some(iii_sdk::Caller {
+            worker_name: Some(worker.into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    }
+}
+
+fn ledger_send(session: &str, ledger: Value) -> SendRequest {
+    serde_json::from_value(json!({
+        "session_id": session,
+        "message": "run the node",
+        "model": "m",
+        "options": {"budget_ledger": ledger},
+    }))
+    .unwrap()
+}
+
+fn tokens_ledger(id: &str, tokens: u64) -> crate::types::turn::BudgetLedger {
+    crate::types::turn::BudgetLedger {
+        id: id.into(),
+        max_total_tokens: Some(tokens),
+        max_cost_usd: None,
+    }
+}
+
+/// A root turn record whose options `prepare_root` froze for a new session.
+async fn ledger_turn(
+    stack: &Stack,
+    session: &str,
+    own_tokens: Option<u64>,
+    ledger: &crate::types::turn::BudgetLedger,
+) -> TurnRecord {
+    let mut record = crate::types::turn::tests::record();
+    record.session_id = session.into();
+    record.options.max_total_tokens = own_tokens;
+    crate::budget::prepare_root(
+        &stack.deps,
+        session,
+        &mut record.options,
+        None,
+        Some(ledger),
+    )
+    .await
+    .unwrap();
+    record
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_workflow_worker_may_join_a_budget_ledger() {
+    let stack = Stack::new().await;
+    let ledger = json!({"id": "wf:r1", "max_total_tokens": 100});
+    let error = handle(&stack.deps, ledger_send("node-a", ledger.clone()))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        error,
+        "harness/invalid_request: options.budget_ledger is reserved for the workflow worker (caller: unknown)"
+    );
+    // An agent's send is dispatched by the harness itself.
+    let error = iii_sdk::scope(
+        invocation_from("harness"),
+        handle(&stack.deps, ledger_send("node-a", ledger.clone())),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("(caller: harness)"), "{error}");
+    // Only a direct send counts: one an agent dispatches through the harness
+    // is refused even inside the workflow worker's invocation.
+    let error = iii_sdk::scope(
+        invocation_from("workflow"),
+        handle_from_invoke(&stack.deps, ledger_send("node-a", ledger), "agent", false),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("(caller: workflow)"), "{error}");
+    let data = stack.data.lock().unwrap();
+    assert!(data.get(LEDGER_SCOPE, "wf:r1").is_null());
+    assert!(!data.messages.contains_key("node-a"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workflow_sends_share_one_ledger_frozen_at_its_first_join() {
+    let stack = Stack::new().await;
+    let ledger = json!({"id": "wf:r1", "max_total_tokens": 100});
+    let (other_limits, moved) = iii_sdk::scope(invocation_from("workflow"), async {
+        handle(&stack.deps, ledger_send("node-a", ledger.clone()))
+            .await
+            .unwrap();
+        handle(&stack.deps, ledger_send("node-b", ledger.clone()))
+            .await
+            .unwrap();
+        let other_limits = handle(
+            &stack.deps,
+            ledger_send("node-c", json!({"id": "wf:r1", "max_total_tokens": 200})),
+        )
+        .await
+        .unwrap_err();
+        let moved = handle(
+            &stack.deps,
+            ledger_send("node-a", json!({"id": "wf:r2", "max_total_tokens": 100})),
+        )
+        .await
+        .unwrap_err();
+        (other_limits, moved)
+    })
+    .await;
+    assert!(
+        other_limits
+            .to_string()
+            .contains("budget ledger wf:r1 already exists with other limits"),
+        "{other_limits}"
+    );
+    assert!(
+        moved
+            .to_string()
+            .contains("a session's budget ledger is fixed by the first send that names one"),
+        "{moved}"
+    );
+    let row = stack.data.lock().unwrap().get(LEDGER_SCOPE, "wf:r1");
+    assert_eq!(row["max_total_tokens"], 100);
+    assert_eq!(row["used_tokens"], 0);
+    assert!(
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .get(LEDGER_SCOPE, "wf:r2")
+            .is_null()
+    );
+    for session in ["node-a", "node-b"] {
+        let turn = crate::state::get_turn(&stack.deps.iii, session, 1000)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            turn.options.budget_ledger,
+            Some(tokens_ledger("wf:r1", 100))
+        );
+        // The run ledger is not a per-session budget.
+        assert!(turn.options.budget_root_session_id.is_none());
+    }
+
+    // A repeat of the same ledger, or none, keeps the session's.
+    let previous = crate::state::get_turn(&stack.deps.iii, "node-a", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    for repeat in [Some(tokens_ledger("wf:r1", 100)), None] {
+        let mut options = crate::types::turn::tests::record().options;
+        crate::budget::prepare_root(
+            &stack.deps,
+            "node-a",
+            &mut options,
+            Some(&previous),
+            repeat.as_ref(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(options.budget_ledger, Some(tokens_ledger("wf:r1", 100)));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_whose_turn_finished_unmetered_joins_a_ledger_on_its_next_send() {
+    use crate::budget::{ReserveOutcome, reserve};
+    let stack = Stack::new().await;
+    stack.reset("plain", TurnStatus::Completed).await;
+    stack.reset("live", TurnStatus::Running).await;
+    let ledger = json!({"id": "wf:r1", "max_total_tokens": 100});
+    let live = iii_sdk::scope(invocation_from("workflow"), async {
+        handle(&stack.deps, ledger_send("plain", ledger.clone()))
+            .await
+            .unwrap();
+        handle(&stack.deps, ledger_send("live", ledger))
+            .await
+            .unwrap_err()
+    })
+    .await;
+    assert!(
+        live.to_string()
+            .contains("cannot be changed, or added while the session's turn runs"),
+        "{live}"
+    );
+    let turn = crate::state::get_turn(&stack.deps.iii, "plain", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(turn.turn_id, "t-plain");
+    assert_eq!(
+        turn.options.budget_ledger,
+        Some(tokens_ledger("wf:r1", 100))
+    );
+    let ReserveOutcome::Reserved(_) = reserve(&stack.deps, &turn, 10, 5).await.unwrap() else {
+        panic!("the new turn charges the run ledger");
+    };
+    let tokens = crate::budget::report(&stack.deps, "wf:r1")
+        .await
+        .unwrap()
+        .unwrap()
+        .tokens;
+    assert_eq!(tokens.reserved, 15);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_without_a_ledger_is_unchanged_for_any_caller() {
+    let stack = Stack::new().await;
+    let plain = || {
+        serde_json::from_value::<SendRequest>(
+            json!({"session_id": "solo", "message": "hi", "model": "m"}),
+        )
+        .unwrap()
+    };
+    handle(&stack.deps, plain()).await.unwrap();
+    let turn = crate::state::get_turn(&stack.deps.iii, "solo", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(turn.options.budget_ledger.is_none());
+    let data = stack.data.lock().unwrap();
+    assert!(
+        !data
+            .calls
+            .iter()
+            .any(|(_, payload)| payload["scope"] == LEDGER_SCOPE)
+    );
+}
+
+/// Prevents: the turn loop charging a refusal that spent nothing, or charging
+/// a send's final attempt alone when the router retried one that reported
+/// usage.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_settles_its_reservation_by_how_it_ended() {
+    use crate::budget::{ReserveOutcome, reserve, settle_send};
+    use crate::clients::router::{ChatError, ChatOutcome};
+    use crate::types::event::{ErrorKind, Usage};
+    let stack = Stack::new().await;
+    let ledger = tokens_ledger("wf:r1", 100);
+    let turn = ledger_turn(&stack, "a", None, &ledger).await;
+    let hold = || async {
+        let ReserveOutcome::Reserved(hold) = reserve(&stack.deps, &turn, 50, 10).await.unwrap()
+        else {
+            panic!("the send has room");
+        };
+        hold
+    };
+    let charged = || async {
+        let tokens = crate::budget::report(&stack.deps, "wf:r1")
+            .await
+            .unwrap()
+            .unwrap()
+            .tokens;
+        (tokens.used, tokens.reserved)
+    };
+    let outcome = |ok: bool, usage: Usage, retried_usage: Option<Usage>| {
+        let mut message = crate::types::message::empty_assistant("anthropic", "m");
+        message.usage = Some(usage);
+        ChatOutcome {
+            generation_id: None,
+            message,
+            ok,
+            stop_reason: None,
+            error: (!ok).then(|| ChatError {
+                code: None,
+                message: "signed out".into(),
+                detail: None,
+                kind: Some(ErrorKind::AuthExpired),
+                retryable: None,
+                error_details: None,
+            }),
+            streamed: false,
+            retried_usage,
+        }
+    };
+    let counts = |input, output| Usage {
+        input,
+        output,
+        ..Default::default()
+    };
+
+    // A lone sign-in refusal with Anthropic's empty usage spent nothing.
+    let refused = outcome(false, Usage::default(), None);
+    settle_send(&stack.deps, &hold().await, &refused)
+        .await
+        .unwrap();
+    assert_eq!(charged().await, (0, 0));
+
+    // 25 for the final attempt, 20 for the one the router retried.
+    let done = outcome(
+        true,
+        counts(Some(20), Some(5)),
+        Some(counts(Some(20), None)),
+    );
+    settle_send(&stack.deps, &hold().await, &done)
+        .await
+        .unwrap();
+    assert_eq!(charged().await, (45, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sessions_on_one_ledger_share_its_cap_and_both_budgets_must_hold() {
+    use crate::budget::{BudgetRejection, ReserveOutcome, reconcile, release, reserve};
+    let stack = Stack::new().await;
+    let ledger = tokens_ledger("wf:r1", 100);
+    let a = ledger_turn(&stack, "a", None, &ledger).await;
+    let b = ledger_turn(&stack, "b", None, &ledger).await;
+    let report = || async {
+        crate::budget::report(&stack.deps, "wf:r1")
+            .await
+            .unwrap()
+            .unwrap()
+            .tokens
+    };
+
+    let ReserveOutcome::Reserved(first) = reserve(&stack.deps, &a, 50, 10).await.unwrap() else {
+        panic!("the first send has room");
+    };
+    // Only a's reservation is in the way: b waits instead of failing.
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            reserve(&stack.deps, &b, 50, 10)
+        )
+        .await
+        .is_err()
+    );
+    let usage = crate::types::event::Usage {
+        input: Some(20),
+        output: Some(5),
+        ..Default::default()
+    };
+    reconcile(&stack.deps, &first, Some(&usage), None)
+        .await
+        .unwrap();
+    let ReserveOutcome::Reserved(second) = reserve(&stack.deps, &b, 50, 10).await.unwrap() else {
+        panic!("reconciling gives the room back");
+    };
+    let tokens = report().await;
+    assert_eq!(
+        (tokens.total, tokens.used, tokens.reserved, tokens.remaining),
+        (Some(100), 25, 60, Some(15))
+    );
+    release(&stack.deps, &second).await.unwrap();
+
+    // Its own 30-token cap refuses first: the run ledger is never charged.
+    let capped = ledger_turn(&stack, "capped", Some(30), &ledger).await;
+    assert!(matches!(
+        reserve(&stack.deps, &capped, 30, 10).await.unwrap(),
+        ReserveOutcome::Rejected(BudgetRejection::Exceeded(_))
+    ));
+    assert_eq!(report().await.reserved, 0);
+    // Its own cap has room, the run ledger (75 left) does not: what the own
+    // ledger reserved is given back.
+    let roomy = ledger_turn(&stack, "roomy", Some(1_000), &ledger).await;
+    assert!(matches!(
+        reserve(&stack.deps, &roomy, 70, 10).await.unwrap(),
+        ReserveOutcome::Rejected(BudgetRejection::Exceeded(_))
+    ));
+    let own = stack.data.lock().unwrap().get("harness_budget", "roomy");
+    assert_eq!(
+        (own["reserved_tokens"].as_u64(), own["used_tokens"].as_u64()),
+        (Some(0), Some(0))
+    );
+    assert_eq!(report().await.reserved, 0);
+
+    // The run ends while generations are in flight: settling them skips the
+    // deleted run ledger and still settles the session's own.
+    let ReserveOutcome::Reserved(in_flight) = reserve(&stack.deps, &roomy, 10, 5).await.unwrap()
+    else {
+        panic!("the run ledger has room");
+    };
+    let ReserveOutcome::Reserved(cancelled) = reserve(&stack.deps, &a, 10, 5).await.unwrap() else {
+        panic!("the run ledger has room");
+    };
+    assert!(
+        crate::budget::delete_ledger(&stack.deps, "wf:r1")
+            .await
+            .unwrap()
+    );
+    reconcile(&stack.deps, &in_flight, Some(&usage), None)
+        .await
+        .unwrap();
+    release(&stack.deps, &cancelled).await.unwrap();
+    let own = stack.data.lock().unwrap().get("harness_budget", "roomy");
+    assert_eq!(
+        (own["reserved_tokens"].as_u64(), own["used_tokens"].as_u64()),
+        (Some(0), Some(25))
+    );
+    assert!(
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .get(LEDGER_SCOPE, "wf:r1")
+            .is_null()
+    );
+
+    // A collected run's ledger refuses every later generation.
+    let ReserveOutcome::Rejected(BudgetRejection::Unavailable(reason)) =
+        reserve(&stack.deps, &a, 1, 1).await.unwrap()
+    else {
+        panic!("a deleted ledger is unavailable");
+    };
+    assert!(
+        reason.contains("budget ledger wf:r1 no longer exists"),
+        "{reason}"
+    );
+}
+
+/// Two 140-token holders on a 300-token run ledger, and a third session
+/// with a budget of its own.
+async fn a_full_run_ledger(
+    stack: &Stack,
+) -> (
+    crate::budget::BudgetReservation,
+    crate::budget::BudgetReservation,
+    TurnRecord,
+) {
+    use crate::budget::{ReserveOutcome, reserve};
+    let ledger = tokens_ledger("wf:r1", 300);
+    let mut holds = Vec::new();
+    for session in ["a", "b"] {
+        let turn = ledger_turn(stack, session, None, &ledger).await;
+        let ReserveOutcome::Reserved(hold) = reserve(&stack.deps, &turn, 100, 40).await.unwrap()
+        else {
+            panic!("280 of 300 fit");
+        };
+        holds.push(hold);
+    }
+    let mut third = ledger_turn(stack, "c", Some(1_000), &ledger).await;
+    third.turn_id = "t_c".into();
+    let second = holds.pop().unwrap();
+    (holds.pop().unwrap(), second, third)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_generation_waits_for_other_reservations_on_its_run_ledger() {
+    use crate::budget::{ReserveOutcome, reconcile, reserve};
+    let stack = Stack::new().await;
+    let (first, _second, third) = a_full_run_ledger(&stack).await;
+    let deps = stack.deps.clone();
+    let waiting = tokio::spawn(async move { reserve(&deps, &third, 100, 40).await });
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert!(!waiting.is_finished(), "only reservations hold the room");
+
+    let usage = crate::types::event::Usage {
+        input: Some(8),
+        output: Some(2),
+        ..Default::default()
+    };
+    reconcile(&stack.deps, &first, Some(&usage), None)
+        .await
+        .unwrap();
+    let granted = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+        .await
+        .expect("granted once a holder settles")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(granted, ReserveOutcome::Reserved(_)));
+    let tokens = crate::budget::report(&stack.deps, "wf:r1")
+        .await
+        .unwrap()
+        .unwrap()
+        .tokens;
+    assert_eq!((tokens.used, tokens.reserved), (10, 280));
+    let own = stack.data.lock().unwrap().get("harness_budget", "c");
+    assert_eq!(own["reserved_tokens"].as_u64(), Some(140));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_generation_the_used_amount_leaves_no_room_for_fails_at_once() {
+    use crate::budget::{BudgetRejection, ReserveOutcome, reconcile, reserve};
+    let stack = Stack::new().await;
+    let (first, _second, third) = a_full_run_ledger(&stack).await;
+    let usage = crate::types::event::Usage {
+        input: Some(150),
+        output: Some(50),
+        ..Default::default()
+    };
+    reconcile(&stack.deps, &first, Some(&usage), None)
+        .await
+        .unwrap();
+    // 200 used + 140 > 300: no settlement can make room.
+    let refused = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        reserve(&stack.deps, &third, 100, 40),
+    )
+    .await
+    .expect("refused without waiting")
+    .unwrap();
+    assert!(matches!(
+        refused,
+        ReserveOutcome::Rejected(BudgetRejection::Exceeded(_))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_a_generations_wait_for_its_run_ledger() {
+    use crate::budget::{ReserveOutcome, reserve};
+    let stack = Stack::new().await;
+    let (_first, _second, third) = a_full_run_ledger(&stack).await;
+    let deps = stack.deps.clone();
+    let waiting = tokio::spawn(async move { reserve(&deps, &third, 100, 40).await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    stack.deps.cancels.fire("t_c");
+    let stopped = tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+        .await
+        .expect("a stop ends the wait")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(stopped, ReserveOutcome::Cancelled));
+    // Nothing is held for the stopped generation on either ledger.
+    let own = stack.data.lock().unwrap().get("harness_budget", "c");
+    assert_eq!(own["reserved_tokens"].as_u64(), Some(0));
+    let tokens = crate::budget::report(&stack.deps, "wf:r1")
+        .await
+        .unwrap()
+        .unwrap()
+        .tokens;
+    assert_eq!(tokens.reserved, 280);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_during_a_refused_retry_ends_the_wait_as_cancelled() {
+    use crate::budget::{ReserveOutcome, reserve};
+    let stack = Stack::new().await;
+    let (_first, _second, third) = a_full_run_ledger(&stack).await;
+    let deps = stack.deps.clone();
+    let waiting = tokio::spawn(async move { reserve(&deps, &third, 100, 40).await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // Holding the run ledger's lock past one poll parks the next attempt
+    // inside its I/O, after the stop check that follows the poll sleep.
+    let held = stack
+        .deps
+        .locks
+        .guard(&format!("{LEDGER_SCOPE}:wf:r1"))
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    stack.deps.cancels.fire("t_c");
+    // 200 used + 140 > 300: that attempt is refused, not told to wait.
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .state
+        .get_mut(&(LEDGER_SCOPE.to_string(), "wf:r1".to_string()))
+        .unwrap()["used_tokens"] = json!(200);
+    drop(held);
+    let stopped = tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+        .await
+        .expect("the refused attempt returns")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(stopped, ReserveOutcome::Cancelled));
+    let own = stack.data.lock().unwrap().get("harness_budget", "c");
+    assert_eq!(own["reserved_tokens"].as_u64(), Some(0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn budget_get_reads_a_ledger_and_only_the_workflow_worker_deletes_it() {
+    use super::super::budget::{BudgetLedgerRequest, delete, get};
+    let stack = Stack::new().await;
+    let request = || BudgetLedgerRequest { id: "wf:r1".into() };
+    assert_eq!(get(&stack.deps, request()).await.unwrap(), None);
+    ledger_turn(&stack, "a", None, &tokens_ledger("wf:r1", 100)).await;
+    let read = serde_json::to_value(get(&stack.deps, request()).await.unwrap()).unwrap();
+    assert_eq!(
+        read,
+        json!({
+            "id": "wf:r1",
+            "tokens": {"total": 100, "used": 0, "reserved": 0, "remaining": 100},
+            "cost_usd": {"total": null, "used": 0.0, "reserved": 0.0, "remaining": null},
+        })
+    );
+
+    let refused = delete(&stack.deps, request())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("harness::budget::delete is reserved for the workflow worker"),
+        "{refused}"
+    );
+    assert!(get(&stack.deps, request()).await.unwrap().is_some());
+    let (first, again) = iii_sdk::scope(invocation_from("workflow"), async {
+        (
+            delete(&stack.deps, request()).await.unwrap().deleted,
+            delete(&stack.deps, request()).await.unwrap().deleted,
+        )
+    })
+    .await;
+    assert!(first && !again);
+    assert_eq!(get(&stack.deps, request()).await.unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spawned_child_charges_its_parents_run_ledger() {
+    let stack = Stack::new().await;
+    let parent = ledger_turn(&stack, "parent", None, &tokens_ledger("wf:r1", 100)).await;
+    crate::state::put_turn(&stack.deps.iii, &parent, 1000)
+        .await
+        .unwrap();
+    let child = crate::subagent::spawn_from_turn(
+        &stack.deps,
+        &parent,
+        "call-1",
+        &json!({"task": "check it", "model": "m"}),
+    )
+    .await
+    .unwrap();
+    let seeded = crate::state::get_turn(&stack.deps.iii, &child.session_id, 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        seeded.options.budget_ledger,
+        Some(tokens_ledger("wf:r1", 100))
+    );
+}
+
+/// A child that continues its parent's profile takes the profiles the parent
+/// added with `harness::agent::extend`, after its own text and without
+/// rendering a contract its own profile already preloads; a child that names
+/// its own `agent` or prompt takes none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spawned_child_inherits_its_parents_extensions_only_with_its_profile() {
+    let stack = Stack::new().await;
+    stack.data.lock().unwrap().profiles = json!({
+        "workflow": {"name": "Workflow", "system_prompt": "Core.", "functions": ["own::fn"]},
+        "workflow-run": {"name": "Workflow run", "system_prompt": "# Run protocol",
+            "functions": ["own::fn", "ext::fn"]},
+    });
+    let mut parent = crate::types::turn::tests::record();
+    parent.session_id = "parent".into();
+    parent.options.agent = Some(crate::types::turn::AgentIdentity {
+        id: "workflow".into(),
+        name: None,
+        icon: None,
+        color: None,
+        functions_policy: None,
+    });
+    parent.options.agent_extensions = vec!["workflow-run".into()];
+    parent.options.functions = Some(crate::types::turn::FunctionPolicy {
+        allow: vec!["*".into()],
+        deny: Vec::new(),
+        expose: Default::default(),
+    });
+    crate::state::put_turn(&stack.deps.iii, &parent, 1000)
+        .await
+        .unwrap();
+    let spawn = |arguments: Value| {
+        let (deps, parent) = (stack.deps.clone(), parent.clone());
+        // Every spawn here creates `created-child`: start each from no turn.
+        let data = stack.data.clone();
+        data.lock()
+            .unwrap()
+            .state
+            .retain(|(_, key), _| !key.contains("created-child"));
+        async move {
+            let child = crate::subagent::spawn_from_turn(&deps, &parent, "call-1", &arguments)
+                .await
+                .unwrap();
+            crate::state::get_turn(&deps.iii, &child.session_id, 1000)
+                .await
+                .unwrap()
+                .unwrap()
+                .options
+        }
+    };
+
+    let inherited = spawn(json!({"task": "check it", "model": "m"})).await;
+    let prompt = inherited.system_prompt.as_deref().unwrap();
+    assert!(
+        prompt.starts_with("Core.\n\n<preloaded_functions>"),
+        "{prompt}"
+    );
+    let (own, added) = prompt.split_once("\n\n# Run protocol\n\n").expect(prompt);
+    assert!(own.contains("### `own::fn`"), "{prompt}");
+    assert!(added.contains("### `ext::fn`"), "{prompt}");
+    assert!(!added.contains("own::fn"), "rendered once: {prompt}");
+    assert_eq!(inherited.agent_extensions, ["workflow-run"]);
+    let preloaded = inherited.preloaded_contracts.unwrap();
+    assert!(preloaded["own::fn"].is_some() && preloaded["ext::fn"].is_some());
+
+    let named = spawn(json!({"task": "check it", "model": "m", "agent": "workflow"})).await;
+    assert!(named.agent_extensions.is_empty());
+    assert!(!named.system_prompt.unwrap().contains("# Run protocol"));
+    let own_prompt = spawn(json!({"task": "check it", "model": "m",
+        "options": {"system_prompt": "Be brief."}}))
+    .await;
+    assert!(own_prompt.agent.is_none() && own_prompt.agent_extensions.is_empty());
+
+    // An added profile that no longer resolves fails the inheriting spawn,
+    // like the parent's own profile would, and says how to get past it.
+    stack.data.lock().unwrap().profiles["workflow-run"] =
+        json!({"name": "Workflow run", "system_prompt": "", "inheritance_error": "D415 gone"});
+    let refused = crate::subagent::spawn_from_turn(
+        &stack.deps,
+        &parent,
+        "call-1",
+        &json!({"task": "check it", "model": "m"}),
+    )
+    .await
+    .err()
+    .unwrap();
+    let text = crate::types::ContentBlock::join_text(&refused.content);
+    assert!(
+        text.contains("inherits the profile `workflow-run` its parent turn added")
+            && text.contains("Name `agent` explicitly"),
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cost_only_ledger_needs_pricing_and_caps_spend_by_itself() {
+    use crate::budget::{ReserveOutcome, reconcile, reserve};
+    let stack = Stack::new().await;
+    let ledger = crate::types::turn::BudgetLedger {
+        id: "wf:usd".into(),
+        max_total_tokens: None,
+        max_cost_usd: Some(0.25),
+    };
+    // A model without catalog pricing cannot be metered in USD.
+    let mut options = crate::types::turn::tests::record().options;
+    let error = crate::budget::prepare_root(&stack.deps, "a", &mut options, None, Some(&ledger))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("cannot enforce max_cost_usd"), "{error}");
+    assert!(
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .get(LEDGER_SCOPE, "wf:usd")
+            .is_null()
+    );
+
+    // USD per million tokens: 1000 in + 100 out costs at most $0.2.
+    stack.data.lock().unwrap().model = json!({
+        "id": "m", "provider": "p", "context_window": 1_000_000, "max_output_tokens": 1_000,
+        "pricing": {"input": 100.0, "output": 1_000.0},
+    });
+    // No budget of its own: only the run ledger prices the generation.
+    let a = ledger_turn(&stack, "a", None, &ledger).await;
+    assert!(a.options.budget_root_session_id.is_none());
+    // A repeat join compares caps in stored micro-USD: $0.2500001 is $0.25.
+    let same_cap = crate::types::turn::BudgetLedger {
+        max_cost_usd: Some(0.250_000_1),
+        ..ledger.clone()
+    };
+    let mut repeat = crate::types::turn::tests::record().options;
+    crate::budget::prepare_root(&stack.deps, "a", &mut repeat, Some(&a), Some(&same_cap))
+        .await
+        .unwrap();
+    assert_eq!(repeat.budget_ledger, Some(ledger.clone()));
+    let ReserveOutcome::Reserved(first) = reserve(&stack.deps, &a, 1_000, 100).await.unwrap()
+    else {
+        panic!("$0.2 fits in $0.25");
+    };
+    // $0.2 more fits beside what is used, not beside what is reserved: it waits.
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            reserve(&stack.deps, &a, 1_000, 100)
+        )
+        .await
+        .is_err()
+    );
+    let usage = crate::types::event::Usage {
+        input: Some(500),
+        output: Some(50),
+        cost_usd: Some(0.125),
+        ..Default::default()
+    };
+    reconcile(&stack.deps, &first, Some(&usage), None)
+        .await
+        .unwrap();
+    let ReserveOutcome::Reserved(_) = reserve(&stack.deps, &a, 500, 50).await.unwrap() else {
+        panic!("$0.1 fits in the $0.125 left");
+    };
+    let read = super::super::budget::get(
+        &stack.deps,
+        super::super::budget::BudgetLedgerRequest {
+            id: "wf:usd".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let read = serde_json::to_value(read).unwrap();
+    assert_eq!(
+        read["cost_usd"],
+        json!({"total": 0.25, "used": 0.125, "reserved": 0.1, "remaining": 0.025})
+    );
+    assert_eq!(
+        read["tokens"],
+        json!({"total": null, "used": 550, "reserved": 550, "remaining": null})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_session_settlement_still_settles_the_run_ledger() {
+    use crate::budget::{ReserveOutcome, reconcile, release, reserve};
+    let stack = Stack::new().await;
+    let turn = ledger_turn(&stack, "own", Some(1_000), &tokens_ledger("wf:r1", 100)).await;
+    let mut holds = Vec::new();
+    for _ in 0..2 {
+        let ReserveOutcome::Reserved(hold) = reserve(&stack.deps, &turn, 10, 5).await.unwrap()
+        else {
+            panic!("both ledgers have room");
+        };
+        holds.push(hold);
+    }
+    // The session's own ledger is held first; its failed write must not
+    // strand the run ledger's holds.
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .state
+        .remove(&("harness_budget".to_string(), "own".to_string()));
+    let usage = crate::types::event::Usage {
+        input: Some(20),
+        output: Some(5),
+        ..Default::default()
+    };
+    for error in [
+        reconcile(&stack.deps, &holds[0], Some(&usage), None)
+            .await
+            .unwrap_err(),
+        release(&stack.deps, &holds[1]).await.unwrap_err(),
+    ] {
+        let error = error.to_string();
+        assert!(
+            error.contains("left unsettled: harness_budget/own:") && !error.contains(LEDGER_SCOPE),
+            "{error}"
+        );
+    }
+    let tokens = crate::budget::report(&stack.deps, "wf:r1")
+        .await
+        .unwrap()
+        .unwrap()
+        .tokens;
+    assert_eq!((tokens.used, tokens.reserved), (25, 0));
+}
+
+/// The workflow worker's own delivery of a node message naming `id`.
+async fn deliver_on_ledger(
+    stack: &Stack,
+    session: &str,
+    id: &str,
+) -> Result<StartOutcome, HarnessError> {
+    let cfg = stack.deps.cfg().await;
+    let mut options = crate::types::turn::tests::record().options;
+    options.budget_ledger = Some(tokens_ledger(id, 100));
+    let message = normalize_message(MessageInput::Text("run the node".into()))?;
+    deliver(
+        &stack.deps,
+        &cfg,
+        session,
+        options,
+        Delivery {
+            channel: DeliveryChannel::Direct,
+            continuation_entry_id: None,
+            message: &message,
+            entry_id: None,
+            origin: None,
+            lineage: &TurnLineage::default(),
+            caller_holds_session_lock: false,
+            skills_explicit: false,
+            inherits_prompt: false,
+            budget_ledger: Some(id),
+        },
+    )
+    .await
+    .map(|(outcome, _)| outcome)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ledger_send_never_merges_into_or_queues_onto_another_ledgers_turn() {
+    let stack = Stack::new().await;
+    // An agent seeded the node's session first with a plain send: the run's
+    // message would merge into (or queue onto) that unmetered turn.
+    for status in [TurnStatus::AwaitingFunctions, TurnStatus::Running] {
+        stack.reset("node", status).await;
+        let error = deliver_on_ledger(&stack, "node", "wf:r1")
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.starts_with(
+                "harness/invalid_request: options.budget_ledger wf:r1 cannot join session node: \
+                 its turn charges no budget ledger"
+            ),
+            "{status:?}: {error}"
+        );
+    }
+    {
+        let data = stack.data.lock().unwrap();
+        assert!(!data.messages.contains_key("node"));
+        assert!(
+            !data
+                .state
+                .keys()
+                .any(|(scope, _)| scope == crate::state::QUEUE_SCOPE)
+        );
+    }
+
+    // A live turn on the same ledger takes the message; on another it does not.
+    let mut node = ledger_turn(&stack, "node-b", None, &tokens_ledger("wf:r1", 100)).await;
+    node.turn_id = "t-node-b".into();
+    crate::state::put_turn(&stack.deps.iii, &node, 1000)
+        .await
+        .unwrap();
+    let error = deliver_on_ledger(&stack, "node-b", "wf:r2")
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("its turn charges budget ledger wf:r1"),
+        "{error}"
+    );
+    let merged = deliver_on_ledger(&stack, "node-b", "wf:r1").await.unwrap();
+    assert!(merged.merged && !merged.queued);
+    assert_eq!(merged.turn_id, "t-node-b");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_parentless_spawn_that_retasks_a_session_keeps_its_run_ledger() {
+    let stack = Stack::new().await;
+    let mut node = ledger_turn(&stack, "node", None, &tokens_ledger("wf:r1", 100)).await;
+    node.turn_id = "t-node".into();
+    node.status = TurnStatus::Completed;
+    crate::state::put_turn(&stack.deps.iii, &node, 1000)
+        .await
+        .unwrap();
+    let request: crate::functions::spawn::SpawnRequest = serde_json::from_value(
+        json!({"session_id": "node", "task": "check it again", "model": "m"}),
+    )
+    .unwrap();
+    let child = crate::subagent::spawn_child(&stack.deps, &request, None)
+        .await
+        .unwrap();
+    assert!(child.reused);
+    let seeded = crate::state::get_turn(&stack.deps.iii, "node", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(seeded.turn_id, "t-node");
+    assert_eq!(
+        seeded.options.budget_ledger,
+        Some(tokens_ledger("wf:r1", 100))
+    );
+}
+
+mod child_reports {
+    use super::*;
+    use crate::child_report::tests::report_binding;
+    use crate::child_report::{ChildEnded, Mode};
+
+    /// A report `owner` holds on `child`, stored and counted like a spawn's.
+    async fn arm_report(stack: &Stack, id: &str, owner: &str, child: &str, mode: Mode) {
+        let mut b = report_binding(id, owner, child, mode);
+        b.created_at = AgentMessage::now_ms();
+        b.lifecycle.expires_at = Some(b.created_at + crate::child_report::EXPIRY_MS);
+        reserve(stack, b).await;
+    }
+
+    async fn reserve(stack: &Stack, b: crate::bindings::Binding) {
+        let outcome = stack.deps.bindings().await.reserve(&b).await.unwrap();
+        assert!(matches!(outcome, crate::bindings::ReserveOutcome::Reserved));
+    }
+
+    /// The owner's own once wake on a state change, which parks it.
+    async fn arm_own_wake(stack: &Stack, id: &str, owner: &str) {
+        let mut b = report_binding(id, owner, "unused", Mode::All);
+        b.source = Some(crate::bindings::SourceSpec {
+            function_id: crate::bindings::STATE_ON_CHANGED_FN.into(),
+            namespace: None,
+            args: None,
+            filters: None,
+        });
+        b.dedup_key = None;
+        b.created_at = AgentMessage::now_ms();
+        b.lifecycle.expires_at = Some(b.created_at + crate::child_report::EXPIRY_MS);
+        reserve(stack, b).await;
+    }
+
+    /// A finished turn of `session` that parks on its wakes.
+    async fn park(stack: &Stack, session: &str) {
+        stack.reset(session, TurnStatus::Completed).await;
+    }
+
+    async fn stored(stack: &Stack, session: &str) -> crate::types::turn::TurnRecord {
+        crate::state::get_turn_unhydrated(&stack.deps.iii, session, 1000)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn put(stack: &Stack, record: &crate::types::turn::TurnRecord) {
+        crate::state::put_turn(&stack.deps.iii, record, 1000)
+            .await
+            .unwrap();
+    }
+
+    /// The engine's delivery of the stamped report event: every report observing it gets
+    /// its envelope through the deliver hop, all at once.
+    async fn observe_end(stack: &Stack, child: &crate::types::turn::TurnRecord) {
+        let event: ChildEnded = crate::child_report::ended(child, true).unwrap();
+        let ids: Vec<String> = stack
+            .data
+            .lock()
+            .unwrap()
+            .state
+            .iter()
+            .filter(|((scope, _), _)| scope == crate::state::BINDING_SCOPE)
+            .filter_map(|(_, v)| serde_json::from_value::<crate::bindings::Binding>(v.clone()).ok())
+            .filter(|b| {
+                b.source.as_ref().is_some_and(|s| {
+                    s.function_id == crate::child_report::SOURCE_ID
+                        && s.filter_eq("input.session_id") == Some(&json!(event.session_id))
+                        && s.filter_eq("input.parent_session_id")
+                            == Some(&json!(event.parent_session_id))
+                })
+            })
+            .map(|b| b.id)
+            .collect();
+        let deliveries = ids
+            .iter()
+            .map(|id| deliver_one(stack, id, &event.parent_session_id, json!(event)));
+        for result in futures_util::future::join_all(deliveries).await {
+            assert!(result.gate.as_deref() != Some("caller"), "{result:?}");
+        }
+    }
+
+    /// One activation of report `id`: `event` in an envelope stamped for `stamp`.
+    async fn deliver_one(
+        stack: &Stack,
+        id: &str,
+        stamp: &str,
+        event: Value,
+    ) -> crate::functions::observer_deliver::DeliverResult {
+        let envelope = json!({
+            "observer_id": id,
+            "activation_id": format!("a_{id}"),
+            "function_id": crate::child_report::SOURCE_ID,
+            "invocation_id": "i_1",
+            "status": "success",
+            "caller": { "worker_name": crate::engine_worker_name() },
+            "metadata": { "__harness_session": stamp },
+            "input": event,
+            "output": event,
+            "started_at_ms": 1,
+            "duration_ms": 1.0,
+        });
+        crate::functions::observer_deliver::deliver(
+            &stack.deps,
+            crate::functions::observer_deliver::DeliverInput(envelope),
+            Some(json!({ "__binding": id })),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// `child`'s final record for display parent `parent`: ended for good just now,
+    /// with `reply`, stored.
+    async fn store_end(
+        stack: &Stack,
+        parent: &str,
+        child: &str,
+        status: &str,
+        reply: &str,
+    ) -> crate::types::turn::TurnRecord {
+        let mut r = crate::types::turn::tests::record();
+        r.session_id = child.into();
+        r.turn_id = format!("t-{child}");
+        r.status = match status {
+            "failed" => TurnStatus::Failed,
+            "cancelled" => TurnStatus::Cancelled,
+            _ => TurnStatus::Completed,
+        };
+        r.result = Some(json!(reply));
+        r.updated_at = AgentMessage::now_ms();
+        r.exchange_finished = true;
+        if status == "failed" {
+            r.result_error = Some("boom".into());
+        }
+        r.display_parent_session_id = Some(parent.into());
+        put(stack, &r).await;
+        r
+    }
+
+    /// The wake messages `session` got, once `n` came or after 8 s.
+    async fn fires_after_retry(stack: &Stack, session: &str, n: usize) -> Vec<(String, String)> {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        while fires(stack, session).len() < n && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        fires(stack, session)
+    }
+
+    fn text_of(entry: &Value) -> String {
+        entry["message"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// The wake messages a session got, by entry id.
+    fn fires(stack: &Stack, session: &str) -> Vec<(String, String)> {
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .messages
+            .get(session)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                let id = e["entry_id"].as_str()?;
+                id.starts_with("e_fire_")
+                    .then(|| (id.to_string(), text_of(e)))
+            })
+            .collect()
+    }
+
+    fn entry_ids(stack: &Stack, session: &str) -> Vec<String> {
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .messages
+            .get(session)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e["entry_id"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    async fn stored_binding(stack: &Stack, id: &str) -> Option<crate::bindings::Binding> {
+        stack.deps.bindings().await.get(id).await.unwrap()
+    }
+
+    /// A parked parent closed by the stop closer: cancelled, its exchange over, one notice.
+    async fn assert_closed_cancelled(stack: &Stack, session: &str) {
+        let record = stored(stack, session).await;
+        assert_eq!(record.status, TurnStatus::Cancelled);
+        assert!(record.exchange_finished);
+        let stopped = format!("e_{}_stopped", record.turn_id);
+        assert_eq!(
+            entry_ids(stack, session)
+                .iter()
+                .filter(|id| **id == stopped)
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_finished_child_wakes_its_parked_parent_with_the_reply() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        observe_end(&stack, &c).await;
+        let fired = fires(&stack, "p");
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert_eq!(fired[0].0, "e_fire_cr_t_call-1_1");
+        assert!(
+            fired[0]
+                .1
+                .starts_with("[notification] child Reader finished: session c"),
+            "{}",
+            fired[0].1
+        );
+        assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_redelivered_child_end_reports_once() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        let event = json!(crate::child_report::ended(&c, true).unwrap());
+        assert!(
+            deliver_one(&stack, "cr_t_call-1", "p", event.clone())
+                .await
+                .delivered
+        );
+        let replay = deliver_one(&stack, "cr_t_call-1", "p", event).await;
+        assert!(!replay.delivered, "{replay:?}");
+        assert_eq!(fires(&stack, "p").len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_retasked_child_reports_on_a_new_entry() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t1_call-1", "p", "c", Mode::All).await;
+        let c = store_end(&stack, "p", "c", "completed", "one").await;
+        observe_end(&stack, &c).await;
+        // The woken turn ran and parked again before the re-task.
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t2_call-2", "p", "c", Mode::All).await;
+        let c = store_end(&stack, "p", "c", "completed", "two").await;
+        observe_end(&stack, &c).await;
+        let fired = fires(&stack, "p");
+        let ids: Vec<_> = fired.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["e_fire_cr_t1_call-1_1", "e_fire_cr_t2_call-2_1"]);
+        assert!(fired[0].1.contains("reply:\none\n"));
+        assert!(fired[1].1.contains("reply:\ntwo\n"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_retask_armed_after_the_child_ended_is_left_for_its_own_turn() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t1_call-1", "p", "c", Mode::Failures).await;
+        let first = store_end(&stack, "p", "c", "completed", "one").await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        arm_report(&stack, "cr_t2_call-2", "p", "c", Mode::All).await;
+        observe_end(&stack, &first).await;
+        assert!(fires(&stack, "p").is_empty());
+        assert!(stored_binding(&stack, "cr_t1_call-1").await.is_none());
+        let pending = stored_binding(&stack, "cr_t2_call-2").await.unwrap();
+        assert_eq!(pending.fires, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_retask_merged_into_a_display_child_still_reports() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        // A direct spawn that names `p` runs with no parent link of its own.
+        let mut c = crate::types::turn::tests::record();
+        c.session_id = "c".into();
+        c.turn_id = "t-c".into();
+        c.status = TurnStatus::Completed;
+        c.display_parent_session_id = Some("p".into());
+        c.result = Some(json!("42"));
+        c.updated_at = AgentMessage::now_ms();
+        c.exchange_finished = true;
+        put(&stack, &c).await;
+        observe_end(&stack, &c).await;
+        assert_eq!(fires(&stack, "p").len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_merged_retask_is_reported_once() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t1_call-1", "p", "c", Mode::All).await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        arm_report(&stack, "cr_t1_call-2", "p", "c", Mode::All).await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        observe_end(&stack, &c).await;
+        let fired = fires(&stack, "p");
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert_eq!(fired[0].0, "e_fire_cr_t1_call-1_1");
+        assert!(stored_binding(&stack, "cr_t1_call-1").await.is_none());
+        assert!(stored_binding(&stack, "cr_t1_call-2").await.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cancelled_childs_report_closes_its_parked_parent() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let c = store_end(&stack, "p", "c", "cancelled", "").await;
+        observe_end(&stack, &c).await;
+        assert!(fires(&stack, "p").is_empty());
+        assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
+        assert_closed_cancelled(&stack, "p").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cancelled_child_whose_parent_cannot_be_read_leaves_the_report_to_expire() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        stack.data.lock().unwrap().fail_turn_gets.insert("p".into());
+        let c = store_end(&stack, "p", "c", "cancelled", "").await;
+        observe_end(&stack, &c).await;
+        // Its expiry still wakes or closes the parent; a silent retirement would strand it.
+        assert!(stored_binding(&stack, "cr_t_call-1").await.is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cancelled_child_leaves_a_parent_with_other_wakes_parked() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c1", Mode::All).await;
+        arm_report(&stack, "cr_t_call-2", "p", "c2", Mode::All).await;
+        let c = store_end(&stack, "p", "c1", "cancelled", "").await;
+        observe_end(&stack, &c).await;
+        let record = stored(&stack, "p").await;
+        assert_eq!(record.status, TurnStatus::Completed);
+        assert!(!record.exchange_finished);
+        assert!(stored_binding(&stack, "cr_t_call-2").await.is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_parent_gets_no_report() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        let mut record = stored(&stack, "p").await;
+        record.abort = true;
+        put(&stack, &record).await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        observe_end(&stack, &c).await;
+        assert!(fires(&stack, "p").is_empty());
+        assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
+        assert_closed_cancelled(&stack, "p").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failures_only_success_is_retired_silently() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        let before = stored(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::Failures).await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        observe_end(&stack, &c).await;
+        let ids = entry_ids(&stack, "p");
+        assert!(
+            !ids.iter().any(|id| id.starts_with("e_fire_")
+                || id.starts_with("e_obsfired_")
+                || id.starts_with("e_obsexpired_")),
+            "{ids:?}"
+        );
+        assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
+        assert_eq!(stored(&stack, "p").await, before);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failures_only_failure_reaches_a_waiting_parent() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_own_wake(&stack, "w_own", "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::Failures).await;
+        let c = store_end(&stack, "p", "c", "failed", "").await;
+        observe_end(&stack, &c).await;
+        let fired = fires(&stack, "p");
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert!(
+            fired[0]
+                .1
+                .starts_with("[notification] child ended: session c"),
+            "{}",
+            fired[0].1
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failures_only_failure_skips_a_finished_parent() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        let mut record = stored(&stack, "p").await;
+        record.exchange_finished = true;
+        put(&stack, &record).await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::Failures).await;
+        let c = store_end(&stack, "p", "c", "failed", "").await;
+        observe_end(&stack, &c).await;
+        assert!(entry_ids(&stack, "p").is_empty());
+        assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_fired_report_payload_is_capped() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let reply = "y".repeat(50_000);
+        let c = store_end(&stack, "p", "c", "completed", &reply).await;
+        observe_end(&stack, &c).await;
+        let data = stack.data.lock().unwrap();
+        let record = data
+            .calls
+            .iter()
+            .find(|(f, p)| f == "session::append" && p["entry_id"] == "e_obsfired_cr_t_call-1_1")
+            .map(|(_, p)| p.clone())
+            .expect("fired record appended");
+        let payload = record["custom"]["data"]["payload"]
+            .as_str()
+            .expect("the record carries the delivered text");
+        assert!(payload.contains("[shortened"), "{payload}");
+        assert!(
+            payload.chars().count() < 8_700,
+            "{}",
+            payload.chars().count()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_report_ends_with_what_is_still_pending() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        for (id, child, name) in [("cr_t_call-1", "a", "Alpha"), ("cr_t_call-2", "b", "Beta")] {
+            let mut b = report_binding(id, "p", child, Mode::All);
+            b.source = Some(crate::child_report::source(child, "p", name, Mode::All));
+            b.created_at = AgentMessage::now_ms();
+            b.lifecycle.expires_at = Some(b.created_at + crate::child_report::EXPIRY_MS);
+            reserve(&stack, b).await;
+        }
+        let a = store_end(&stack, "p", "a", "completed", "one").await;
+        observe_end(&stack, &a).await;
+        park(&stack, "p").await;
+        let b = store_end(&stack, "p", "b", "completed", "two").await;
+        observe_end(&stack, &b).await;
+        let fired = fires(&stack, "p");
+        assert_eq!(fired.len(), 2, "{fired:?}");
+        assert!(
+            fired[0]
+                .1
+                .ends_with("one\n[Still running: Beta. Each wakes you when it ends.]"),
+            "{}",
+            fired[0].1
+        );
+        assert!(
+            fired[1].1.ends_with(
+                "two\n[No other child report is pending: if this was the last result you needed, answer now.]"
+            ),
+            "{}",
+            fired[1].1
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_running_parent_completes_once_and_terminal() {
+        let stack = Stack::new().await;
+        stack.reset("p", TurnStatus::Running).await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        // A cancel that skips `harness::stop` (a fired token, a deletion): no drop ran first.
+        let mut record = stored(&stack, "p").await;
+        let session = stack.deps.session().await;
+        crate::turn_loop::finalize_cancelled(&stack.deps, &session, &mut record, "cancelled")
+            .await
+            .unwrap();
+        assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
+        let record = stored(&stack, "p").await;
+        assert_eq!(record.status, TurnStatus::Cancelled);
+        // The stored flag is the `terminal` its one completion carried.
+        assert!(record.exchange_finished);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_ending_during_a_stop_reports_nothing() {
+        let stack = Stack::new().await;
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .children
+            .insert("p".into(), vec!["c".into()]);
+        park(&stack, "p").await;
+        stack.reset("c", TurnStatus::Running).await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        crate::functions::stop::handle(
+            &stack.deps,
+            crate::functions::stop::StopRequest {
+                session_id: "p".into(),
+                turn_id: None,
+                quiet_deadlines: false,
+            },
+        )
+        .await
+        .unwrap();
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        observe_end(&stack, &c).await;
+        assert!(fires(&stack, "p").is_empty());
+        assert_closed_cancelled(&stack, "p").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_quiet_stop_closes_a_parent_whose_child_is_parked() {
+        let stack = Stack::new().await;
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .children
+            .insert("p".into(), vec!["c".into()]);
+        park(&stack, "p").await;
+        park(&stack, "c").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        arm_own_wake(&stack, "w_c", "c").await;
+        crate::functions::stop::handle(
+            &stack.deps,
+            crate::functions::stop::StopRequest {
+                session_id: "p".into(),
+                turn_id: None,
+                quiet_deadlines: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_closed_cancelled(&stack, "p").await;
+        assert!(stored(&stack, "c").await.abort);
+        assert!(stored_binding(&stack, "w_c").await.is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_whose_child_read_fails_still_closes_the_parked_parent() {
+        let stack = Stack::new().await;
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .children
+            .insert("p".into(), vec!["c".into()]);
+        park(&stack, "p").await;
+        stack.reset("c", TurnStatus::Running).await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        stack.data.lock().unwrap().fail_turn_gets.insert("c".into());
+        let result = crate::functions::stop::handle(
+            &stack.deps,
+            crate::functions::stop::StopRequest {
+                session_id: "p".into(),
+                turn_id: None,
+                quiet_deadlines: false,
+            },
+        )
+        .await;
+        assert!(
+            matches!(result, Err(HarnessError::Dependency(_))),
+            "{result:?}"
+        );
+        assert_closed_cancelled(&stack, "p").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_wake_read_that_fails_once_is_retried_after_delivery() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        stack.data.lock().unwrap().fail_lists = 1;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        observe_end(&stack, &c).await;
+        assert_eq!(fires_after_retry(&stack, "p", 1).await.len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_report_lookup_that_fails_once_is_retried_in_the_gate() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        {
+            // The child wake read passes; the report lookup after it fails once.
+            let mut data = stack.data.lock().unwrap();
+            data.pass_lists = 1;
+            data.fail_lists = 1;
+        }
+        let event = json!(crate::child_report::ended(&c, true).unwrap());
+        let result = deliver_one(&stack, "cr_t_call-1", "p", event).await;
+        assert!(result.delivered, "{result:?}");
+        assert_eq!(fires(&stack, "p").len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_report_read_that_fails_once_at_delivery_still_delivers() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        stack.data.lock().unwrap().fail_binding_gets = 1;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        observe_end(&stack, &c).await;
+        assert_eq!(fires_after_retry(&stack, "p", 1).await.len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_report_claim_that_fails_once_still_delivers() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        stack.data.lock().unwrap().fail_binding_cas = 1;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        observe_end(&stack, &c).await;
+        // The claim-failure notice wakes the parent, so the retried report is queued to
+        // its running turn: its fired record's `delivered` outcome is the proof.
+        let fired = "e_obsfired_cr_t_call-1_1".to_string();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        while !entry_ids(&stack, "p").contains(&fired) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let ids = entry_ids(&stack, "p");
+        assert!(ids.contains(&fired), "{ids:?}");
+        let outcome = stack
+            .data
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .find(|(f, p)| f == "session::append" && p["entry_id"] == fired)
+            .map(|(_, p)| p["custom"]["data"]["outcome"].clone());
+        assert_eq!(outcome, Some(json!("delivered")), "{ids:?}");
+        assert!(
+            ids.contains(&"e_claimfail_cr_t_call-1".to_string()),
+            "{ids:?}"
+        );
+        assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_retired_report_disposes_its_observer() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let c = store_end(&stack, "p", "c", "cancelled", "").await;
+        observe_end(&stack, &c).await;
+        assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
+        let disposed = || {
+            stack.data.lock().unwrap().calls.iter().any(|(f, p)| {
+                f == crate::bindings::OBSERVERS_DISPOSE_ID && p["id"] == "cr_t_call-1"
+            })
+        };
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !disposed() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(disposed());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_parked_parent_closed_by_a_cancelled_child_reports_failed() {
+        let stack = Stack::new().await;
+        park(&stack, "r").await;
+        arm_report(&stack, "cr_r_call-1", "r", "m", Mode::All).await;
+        stack.reset("m", TurnStatus::Failed).await;
+        let mut m = stored(&stack, "m").await;
+        m.result_error = Some("boom".into());
+        // It failed after its own parent armed the report on it.
+        m.updated_at = AgentMessage::now_ms();
+        m.parent = Some(crate::types::turn::ParentLink {
+            session_id: "r".into(),
+            turn_id: "t-r".into(),
+            function_call_id: "call-1".into(),
+        });
+        put(&stack, &m).await;
+        arm_report(&stack, "cr_m_call-1", "m", "g", Mode::All).await;
+        let c = store_end(&stack, "m", "g", "cancelled", "").await;
+        observe_end(&stack, &c).await;
+        let m = stored(&stack, "m").await;
+        assert_eq!(m.status, TurnStatus::Failed);
+        assert!(m.exchange_finished);
+        // The second hop: closing m emitted its own ending.
+        observe_end(&stack, &m).await;
+        let fired = fires(&stack, "r");
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert!(
+            fired[0]
+                .1
+                .starts_with("[notification] child ended: session m"),
+            "{}",
+            fired[0].1
+        );
+        assert!(fired[0].1.contains("status=failed"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_deleted_parked_child_releases_its_parent() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        crate::child_report::child_gone(&stack.deps, "c").await;
+        assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
+        assert_closed_cancelled(&stack, "p").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_report_armed_after_the_ending_waits_for_the_next() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let event = json!(crate::child_report::ended(&c, true).unwrap());
+        let result = deliver_one(&stack, "cr_t_call-1", "p", event).await;
+        assert_eq!(result.gate.as_deref(), Some("child-report"), "{result:?}");
+        assert!(fires(&stack, "p").is_empty());
+        assert_eq!(
+            stored_binding(&stack, "cr_t_call-1").await.unwrap().fires,
+            0
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_non_leader_activation_retires_itself_and_delivers_its_leader() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t1_call-1", "p", "c", Mode::All).await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        arm_report(&stack, "cr_t1_call-2", "p", "c", Mode::All).await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        let event = json!(crate::child_report::ended(&c, true).unwrap());
+        // Only the non-leader's activation comes: the leader's observer may be refused.
+        let late = deliver_one(&stack, "cr_t1_call-2", "p", event.clone()).await;
+        assert!(!late.delivered, "{late:?}");
+        assert!(stored_binding(&stack, "cr_t1_call-2").await.is_none());
+        let fired = fires_after_retry(&stack, "p", 1).await;
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert_eq!(fired[0].0, "e_fire_cr_t1_call-1_1");
+        // The leader's own late activation reports nothing more.
+        assert!(
+            !deliver_one(&stack, "cr_t1_call-1", "p", event)
+                .await
+                .delivered
+        );
+        assert_eq!(fires(&stack, "p").len(), 1);
+        assert!(stored_binding(&stack, "cr_t1_call-1").await.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_retirement_after_the_activation_removed_itself_still_delivers_the_leader() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        for id in ["cr_t1_call-1", "cr_t1_call-2", "cr_t1_call-3"] {
+            arm_report(&stack, id, "p", "c", Mode::All).await;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        {
+            // The middle report retires itself; the last one's retirement fails once.
+            let mut data = stack.data.lock().unwrap();
+            data.pass_binding_cas = 1;
+            data.fail_binding_cas = 1;
+        }
+        let event = json!(crate::child_report::ended(&c, true).unwrap());
+        let result = deliver_one(&stack, "cr_t1_call-2", "p", event).await;
+        assert_eq!(result.gate.as_deref(), Some("store"), "{result:?}");
+        assert!(stored_binding(&stack, "cr_t1_call-2").await.is_none());
+        let fired = fires_after_retry(&stack, "p", 1).await;
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert_eq!(fired[0].0, "e_fire_cr_t1_call-1_1");
+        assert!(stored_binding(&stack, "cr_t1_call-3").await.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claim_on_a_report_moved_to_another_child_finds_it_gone() {
+        let stack = Stack::new().await;
+        arm_report(&stack, "cr_t_call-1", "p", "a", Mode::All).await;
+        let sent = stored_binding(&stack, "cr_t_call-1").await.unwrap();
+        let mut moved = sent.clone();
+        moved.source = Some(crate::child_report::source("b", "p", "Reader", Mode::All));
+        let store = stack.deps.bindings().await;
+        assert!(store.replace_if_unchanged(&sent, &moved).await.unwrap());
+        let outcome = store.claim_fire(&sent).await.unwrap();
+        assert!(
+            matches!(outcome, crate::bindings::ClaimOutcome::Gone),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            stored_binding(&stack, "cr_t_call-1").await.unwrap().fires,
+            0
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_activations_report_once() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        let event = json!(crate::child_report::ended(&c, true).unwrap());
+        futures_util::future::join_all(
+            (0..2).map(|_| deliver_one(&stack, "cr_t_call-1", "p", event.clone())),
+        )
+        .await;
+        assert_eq!(fires(&stack, "p").len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_ending_for_another_parent_is_refused() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let c = store_end(&stack, "q", "c", "completed", "42").await;
+        let event = json!(crate::child_report::ended(&c, true).unwrap());
+        let result = deliver_one(&stack, "cr_t_call-1", "p", event).await;
+        assert_eq!(result.gate.as_deref(), Some("child-report"), "{result:?}");
+        assert!(fires(&stack, "p").is_empty());
+        assert_eq!(
+            stored_binding(&stack, "cr_t_call-1").await.unwrap().fires,
+            0
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_forged_ending_does_not_reach_the_parent() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let mut c = store_end(&stack, "p", "c", "completed", "42").await;
+        // Another ending than the stored one.
+        let mut forged = crate::child_report::ended(&c, true).unwrap();
+        forged.ended_at += 1;
+        assert!(
+            !deliver_one(&stack, "cr_t_call-1", "p", json!(forged))
+                .await
+                .delivered
+        );
+        // The child still runs.
+        c.status = TurnStatus::Running;
+        put(&stack, &c).await;
+        let running = json!(crate::child_report::ended(&c, true).unwrap());
+        assert!(
+            !deliver_one(&stack, "cr_t_call-1", "p", running)
+                .await
+                .delivered
+        );
+        assert!(fires(&stack, "p").is_empty());
+        assert_eq!(
+            stored_binding(&stack, "cr_t_call-1").await.unwrap().fires,
+            0
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn catch_up_delivers_a_child_that_ended_while_unobserved() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        store_end(&stack, "p", "c", "completed", "42").await;
+        let result = crate::child_report::catch_up(&stack.deps, "cr_t_call-1").await;
+        assert!(result.unwrap().delivered);
+        assert_eq!(fires(&stack, "p").len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn catch_up_skips_a_child_that_ended_before_arm() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        store_end(&stack, "p", "c", "completed", "42").await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        assert!(
+            crate::child_report::catch_up(&stack.deps, "cr_t_call-1")
+                .await
+                .is_none()
+        );
+        assert!(stored_binding(&stack, "cr_t_call-1").await.is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn catch_up_delivers_an_ending_whose_finished_mark_was_lost() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        // Its best-effort `exchange_finished` write failed, or a restart cut it.
+        let mut c = store_end(&stack, "p", "c", "completed", "42").await;
+        c.exchange_finished = false;
+        put(&stack, &c).await;
+        let result = crate::child_report::catch_up(&stack.deps, "cr_t_call-1").await;
+        assert!(result.unwrap().delivered);
+        assert_eq!(fires(&stack, "p").len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn catch_up_skips_a_child_that_continues() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let mut c = store_end(&stack, "p", "c", "completed", "42").await;
+        c.exchange_finished = false;
+        c.continues = true;
+        put(&stack, &c).await;
+        assert!(
+            crate::child_report::catch_up(&stack.deps, "cr_t_call-1")
+                .await
+                .is_none()
+        );
+        assert!(stored_binding(&stack, "cr_t_call-1").await.is_some());
+        assert!(fires(&stack, "p").is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn catch_up_reports_a_failed_read_as_a_store_stop() {
+        // `retry` keeps going only on a store stop: `None` would end it.
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        store_end(&stack, "p", "c", "completed", "42").await;
+        stack.data.lock().unwrap().fail_binding_gets = 1;
+        let r = crate::child_report::catch_up(&stack.deps, "cr_t_call-1").await;
+        assert_eq!(r.unwrap().gate.as_deref(), Some("store"));
+        stack.data.lock().unwrap().fail_turn_gets.insert("c".into());
+        let r = crate::child_report::catch_up(&stack.deps, "cr_t_call-1").await;
+        assert_eq!(r.unwrap().gate.as_deref(), Some("store"));
+        assert!(fires(&stack, "p").is_empty());
+    }
+
+    /// The engine lists report `id`'s observer when the report event registers.
+    fn list_report_observer(stack: &Stack, id: &str, child: &str) {
+        stack.data.lock().unwrap().observers.insert(
+            crate::child_report::SOURCE_ID.into(),
+            vec![json!({
+                "id": id,
+                "target": crate::functions::observer_deliver::DELIVER_ID,
+                "filters": {},
+                "args": { "session_id": child },
+            })],
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_observer_added_after_the_end_catches_it_up() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        store_end(&stack, "p", "c", "completed", "42").await;
+        list_report_observer(&stack, "cr_t_call-1", "c");
+        crate::child_report::register(&stack.deps.iii, &stack.deps);
+        let fired = fires_after_retry(&stack, "p", 1).await;
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert_eq!(fired[0].0, "e_fire_cr_t_call-1_1");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_catch_up_on_activation_that_hits_the_store_is_retried() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        store_end(&stack, "p", "c", "completed", "42").await;
+        // Longer than the child read's own 1 s and 2 s retries.
+        stack.data.lock().unwrap().fail_turn_gets.insert("c".into());
+        list_report_observer(&stack, "cr_t_call-1", "c");
+        crate::child_report::register(&stack.deps.iii, &stack.deps);
+        tokio::time::sleep(std::time::Duration::from_millis(3500)).await;
+        assert!(fires(&stack, "p").is_empty());
+        stack.data.lock().unwrap().fail_turn_gets.remove("c");
+        let fired = fires_after_retry(&stack, "p", 1).await;
+        assert_eq!(fired.len(), 1, "{fired:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn catch_up_skips_a_parked_child() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        store_end(&stack, "p", "c", "completed", "42").await;
+        arm_own_wake(&stack, "w_c", "c").await;
+        let result = crate::child_report::catch_up(&stack.deps, "cr_t_call-1").await;
+        assert!(!result.is_some_and(|r| r.delivered));
+        assert!(fires(&stack, "p").is_empty());
+        assert_eq!(
+            stored_binding(&stack, "cr_t_call-1").await.unwrap().fires,
+            0
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn catch_up_after_a_live_fire_is_a_no_op() {
+        let stack = Stack::new().await;
+        park(&stack, "p").await;
+        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        observe_end(&stack, &c).await;
+        assert_eq!(fires(&stack, "p").len(), 1);
+        assert!(
+            crate::child_report::catch_up(&stack.deps, "cr_t_call-1")
+                .await
+                .is_none()
+        );
+        assert_eq!(fires(&stack, "p").len(), 1);
+    }
+
+    /// The running parent turn "parent" (turn t_p) an in-turn spawn comes from.
+    async fn spawning_parent(stack: &Stack) -> crate::types::turn::TurnRecord {
+        let mut parent = crate::types::turn::tests::record();
+        parent.session_id = "parent".into();
+        parent.turn_id = "t_p".into();
+        parent.status = TurnStatus::Running;
+        parent.created_at = AgentMessage::now_ms() - 10;
+        put(stack, &parent).await;
+        parent
+    }
+
+    async fn spawn(
+        stack: &Stack,
+        parent: &crate::types::turn::TurnRecord,
+        args: Value,
+    ) -> Result<crate::subagent::ChildIds, crate::call::ResultData> {
+        crate::subagent::spawn_from_turn(&stack.deps, parent, "call-1", &args).await
+    }
+
+    fn report_keys(stack: &Stack) -> Vec<String> {
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .state
+            .iter()
+            // A compare-and-delete leaves a null in this fake.
+            .filter(|((s, k), v)| {
+                s == crate::state::BINDING_SCOPE && k.starts_with("cr_") && !v.is_null()
+            })
+            .map(|((_, k), _)| k.clone())
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_in_turn_spawn_stores_its_report_before_the_child_is_seeded() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        let child = spawn(
+            &stack,
+            &parent,
+            json!({"task": "say hi", "model": "m", "display": {"name": "Reader"}}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(child.report, crate::child_report::Report::On(Mode::All));
+        let b = stored_binding(&stack, "cr_t_p_call-1").await.unwrap();
+        assert_eq!(b.owner.session_id, "parent");
+        assert_eq!(b.target.function_id, crate::functions::SEND_ID);
+        assert_eq!(b.target.payload, Some(json!({"session_id": "parent"})));
+        assert_eq!(
+            b.dedup_key,
+            Some(json!({"label": "child Reader", "action": "child Reader ends"}))
+        );
+        assert!(b.lifecycle.once);
+        let due = AgentMessage::now_ms() + crate::child_report::EXPIRY_MS;
+        assert!((b.lifecycle.expires_at.unwrap() - due).abs() < 5000);
+        let source = b.source.as_ref().unwrap();
+        assert_eq!(source.function_id, crate::child_report::SOURCE_ID);
+        assert_eq!(
+            source.args,
+            Some(json!({"session_id": "created-child", "name": "Reader", "report": "all"}))
+        );
+        assert_eq!(
+            source.filters,
+            Some(json!({
+                "input.session_id": {"$eq": "created-child"},
+                "input.parent_session_id": {"$eq": "parent"},
+            }))
+        );
+        assert_eq!(b.observer_id.as_deref(), Some("cr_t_p_call-1"));
+
+        let calls = stack.data.lock().unwrap().calls.clone();
+        let armed = calls
+            .iter()
+            .position(|(f, p)| {
+                f == "harness::state::compare-and-set"
+                    && p["scope"] == crate::state::BINDING_SCOPE
+                    && p["key"] == "cr_t_p_call-1"
+            })
+            .unwrap();
+        let seeded = calls
+            .iter()
+            .position(|(f, p)| {
+                (f == "state::set" || f == "harness::state::compare-and-set")
+                    && p["scope"] == crate::state::TURN_SCOPE
+                    && p["key"] == "created-child"
+            })
+            .unwrap();
+        assert!(
+            armed < seeded,
+            "report at {armed}, child seeded at {seeded}"
+        );
+
+        let rows = crate::functions::observers_list::list(
+            &stack.deps,
+            crate::functions::observers_list::ObserversListRequest {
+                session_id: Some("parent".into()),
+            },
+        )
+        .await
+        .unwrap()
+        .observers;
+        let row = rows
+            .iter()
+            .find(|r| r.observer_id == "cr_t_p_call-1")
+            .unwrap();
+        assert_eq!(row.label.as_deref(), Some("child Reader"));
+        assert_eq!(row.action.as_deref(), Some("child Reader ends"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_self_spawn_is_refused_and_appends_nothing() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        let Err(refused) = spawn(
+            &stack,
+            &parent,
+            json!({"task": "say hi", "model": "m", "session_id": "parent"}),
+        )
+        .await
+        else {
+            panic!("a spawn into the caller's own session must be refused");
+        };
+        let text = refused.details["message"].as_str().unwrap_or_default();
+        assert!(text.contains("your own session"), "{text}");
+        assert!(text.contains("NEW id"), "{text}");
+        assert!(!stack.data.lock().unwrap().messages.contains_key("parent"));
+        assert!(report_keys(&stack).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_direct_spawn_arms_no_report() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        let link = crate::types::turn::ParentLink {
+            session_id: parent.session_id.clone(),
+            turn_id: parent.turn_id.clone(),
+            function_call_id: "call-1".into(),
+        };
+        let req: crate::functions::spawn::SpawnRequest =
+            serde_json::from_value(json!({"task": "say hi", "model": "m"})).unwrap();
+        let child = crate::subagent::spawn_child(&stack.deps, &req, Some(&link))
+            .await
+            .unwrap();
+        assert_eq!(child.report, crate::child_report::Report::Off);
+        assert!(report_keys(&stack).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_spawn_whose_delivery_fails_leaves_no_report() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        stack.data.lock().unwrap().fail_appends = 1;
+        assert!(
+            spawn(&stack, &parent, json!({"task": "say hi", "model": "m"}))
+                .await
+                .is_err()
+        );
+        assert!(report_keys(&stack).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_redriven_spawn_keeps_one_report() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        let args = json!({"task": "say hi", "model": "m"});
+        let first = spawn(&stack, &parent, args.clone()).await.unwrap();
+        assert_eq!(first.report, crate::child_report::Report::On(Mode::All));
+        let again = spawn(&stack, &parent, args).await.unwrap();
+        assert!(matches!(again.report, crate::child_report::Report::On(_)));
+        assert_eq!(report_keys(&stack), vec!["cr_t_p_call-1".to_string()]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_redriven_spawn_reopens_an_observer_its_first_run_lost() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        let args = json!({"task": "say hi", "model": "m"});
+        spawn(&stack, &parent, args.clone()).await.unwrap();
+        // The first run died between its reserve and its observe.
+        stack.deps.observer_handles.remove("cr_t_p_call-1");
+        spawn(&stack, &parent, args).await.unwrap();
+        assert!(stack.deps.observer_handles.contains("cr_t_p_call-1"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_redriven_spawn_into_a_new_session_moves_its_report_there() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        // The first run created another child session, then died before seeding it.
+        arm_report(&stack, "cr_t_p_call-1", "parent", "s_first", Mode::All).await;
+        let child = spawn(&stack, &parent, json!({"task": "say hi", "model": "m"}))
+            .await
+            .unwrap();
+        assert_eq!(child.session_id, "created-child");
+        let b = stored_binding(&stack, "cr_t_p_call-1").await.unwrap();
+        let source = b.source.unwrap();
+        assert_eq!(source.args.unwrap()["session_id"], "created-child");
+        assert_eq!(
+            source.filters.unwrap()["input.session_id"],
+            json!({"$eq": "created-child"})
+        );
+        // The old observer is disposed before the new one opens under the same id.
+        assert!(stack.data.lock().unwrap().calls.iter().any(|(f, p)| {
+            f == crate::bindings::OBSERVERS_DISPOSE_ID && p["id"] == "cr_t_p_call-1"
+        }));
+        assert!(stack.deps.observer_handles.contains("cr_t_p_call-1"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_spawn_after_an_own_wake_reports_failures_only() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        arm_own_wake(&stack, "w_own", "parent").await;
+        let child = spawn(&stack, &parent, json!({"task": "say hi", "model": "m"}))
+            .await
+            .unwrap();
+        assert_eq!(
+            child.report,
+            crate::child_report::Report::On(Mode::Failures)
+        );
+        let b = stored_binding(&stack, "cr_t_p_call-1").await.unwrap();
+        assert_eq!(b.source.unwrap().args.unwrap()["report"], "failures");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_full_parent_spawns_without_a_report() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        for i in 0..crate::bindings::MAX_BINDINGS_PER_SESSION {
+            arm_own_wake(&stack, &format!("w_{i}"), "parent").await;
+        }
+        let child = spawn(&stack, &parent, json!({"task": "say hi", "model": "m"}))
+            .await
+            .unwrap();
+        assert_eq!(child.report, crate::child_report::Report::Capacity);
+        assert!(report_keys(&stack).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_own_wake_armed_after_a_spawn_makes_its_report_failures_only() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        let child = spawn(&stack, &parent, json!({"task": "say hi", "model": "m"}))
+            .await
+            .unwrap();
+        assert_eq!(child.report, crate::child_report::Report::On(Mode::All));
+        crate::child_report::report_failures_only(&stack.deps, "parent", parent.created_at).await;
+        let b = stored_binding(&stack, "cr_t_p_call-1").await.unwrap();
+        assert_eq!(b.source.unwrap().args.unwrap()["report"], "failures");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_older_report_is_not_switched() {
+        let stack = Stack::new().await;
+        let parent = spawning_parent(&stack).await;
+        let mut old = report_binding("cr_t_old_call-0", "parent", "c_old", Mode::All);
+        old.created_at = parent.created_at - 1;
+        old.lifecycle.expires_at = Some(AgentMessage::now_ms() + crate::child_report::EXPIRY_MS);
+        reserve(&stack, old).await;
+        crate::child_report::report_failures_only(&stack.deps, "parent", parent.created_at).await;
+        let b = stored_binding(&stack, "cr_t_old_call-0").await.unwrap();
+        assert_eq!(b.source.unwrap().args.unwrap()["report"], "all");
+    }
+}

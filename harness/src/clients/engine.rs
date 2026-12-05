@@ -1,13 +1,14 @@
 //! iii engine client: function registry reads (`engine::functions::list` /
 //! `engine::functions::info`) for runtime discovery post-filtering and native
-//! exposure, and generic function dispatch (`iii.trigger`) for the target of
-//! an `agent_trigger` call.
+//! exposure, and generic function dispatch (`iii.call`) for the target of
+//! an `agent_call` call.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use iii_sdk::protocol::{TriggerRequest, TriggerRequestWithMetadata};
 use iii_sdk::IIIClient;
-use serde_json::{json, Value};
+use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
+use serde_json::{Value, json};
 
 /// The message a dispatch interrupted by an engine restart resolves with —
 /// it becomes the synthesized error `function_result` that closes the call
@@ -15,11 +16,13 @@ use serde_json::{json, Value};
 pub const ENGINE_RESTART_INTERRUPTED: &str =
     "execution interrupted by engine restart; the call ran at most once and its result is unknown";
 
-/// A registry function descriptor (id + optional schemas/description). Only
+/// A registry function descriptor (id, namespace + optional schemas/description). Only
 /// the fields the harness reads are typed; the rest pass through as `extra`.
 #[derive(Debug, Clone)]
 pub struct FunctionDescriptor {
     pub function_id: String,
+    /// The engine namespace the row lives in; `default` when a row names none.
+    pub namespace: String,
     pub description: Option<String>,
     pub parameters: Option<Value>,
 }
@@ -46,7 +49,7 @@ const OUTCOME_UNKNOWN_REMOTE_CODES: &[&str] = &[
     "engine_restart",
 ];
 
-/// Whether a failed `iii.trigger` leaves the target's execution unknown, so
+/// Whether a failed `iii.call` leaves the target's execution unknown, so
 /// it must be treated as possibly still running. Decided from the structured
 /// SDK error (iii-sdk 0.23) BEFORE any string conversion; the match is
 /// exhaustive, so a new SDK variant must be classified here.
@@ -63,18 +66,31 @@ const OUTCOME_UNKNOWN_REMOTE_CODES: &[&str] = &[
 ///   target's own completed failure.
 /// - `Handler`: raised on the caller side by request validation before
 ///   anything is sent (a target's handler error arrives as `Remote`).
-/// - `Serde`: the caller-side trigger path yields it only for a local
+/// - `Serde`: the caller-side call path yields it only for a local
 ///   (de)serialization failure; a target's serde failure arrives as
 ///   `Remote { code: "invocation_failed" }`.
 /// - `RegistrationRejected`: a fatal registration state, not an invocation.
+/// - `StreamNotAllowed` / `StreamInUse`: a stream in the payload was refused
+///   before anything was sent.
+/// - `StreamAborted` / `StreamClosed`: a stream of the call failed or ended
+///   early, possibly after the engine dispatched it; fail closed.
 pub(crate) fn invocation_outcome_unknown(error: &iii_sdk::Error) -> bool {
     use iii_sdk::Error;
     match error {
-        Error::NotConnected | Error::Timeout | Error::WebSocket(_) | Error::Runtime(_) => true,
+        Error::NotConnected
+        | Error::Timeout
+        | Error::WebSocket(_)
+        | Error::Runtime(_)
+        | Error::StreamAborted { .. }
+        | Error::StreamClosed(_) => true,
         Error::Remote { code, .. } => OUTCOME_UNKNOWN_REMOTE_CODES
             .iter()
             .any(|known| code.eq_ignore_ascii_case(known)),
-        Error::Handler(_) | Error::Serde(_) | Error::RegistrationRejected { .. } => false,
+        Error::Handler(_)
+        | Error::Serde(_)
+        | Error::RegistrationRejected { .. }
+        | Error::StreamNotAllowed(_)
+        | Error::StreamInUse(_) => false,
     }
 }
 
@@ -87,11 +103,25 @@ impl std::fmt::Display for DispatchError {
     }
 }
 
+/// The call-metadata key naming the session a [`EngineClient::dispatch`] is
+/// made for. Every session's calls leave on the harness's one connection, so
+/// observer delivery reads it to tell them apart (`observer_deliver`). Agents
+/// cannot set call metadata; any callee, and any observer capturing
+/// `metadata`, sees the session id.
+pub const SESSION_STAMP: &str = "__harness_session";
+
+/// The call metadata of a call made for `session_id`.
+pub fn session_stamp(session_id: &str) -> Value {
+    json!({ SESSION_STAMP: session_id })
+}
+
 #[derive(Clone)]
 pub struct EngineClient {
     iii: Arc<IIIClient>,
     timeout_ms: u64,
     compose: ComposeScope,
+    /// The session [`Self::dispatch`] calls for, stamped on each call.
+    session: Option<String>,
 }
 
 impl EngineClient {
@@ -100,11 +130,21 @@ impl EngineClient {
             iii,
             timeout_ms,
             compose: ComposeScope::from_env(),
+            session: None,
         }
     }
 
-    /// Dispatch an arbitrary iii function and return its raw result. This is
-    /// the target invocation of an unwrapped `agent_trigger` call.
+    /// This client, dispatching for `session_id`.
+    pub fn for_session(&self, session_id: &str) -> Self {
+        Self {
+            session: Some(session_id.to_string()),
+            ..self.clone()
+        }
+    }
+
+    /// Dispatch an arbitrary iii function in `namespace` (`None`: its implicit
+    /// namespace, see [`resolve_namespace`]) and return its raw result. This is
+    /// the target invocation of an unwrapped `agent_call` call.
     ///
     /// An engine restart while the call is in flight fails the dispatch with
     /// `engine_restart` instead of waiting out the full timeout: the engine's
@@ -114,10 +154,12 @@ impl EngineClient {
     pub async fn dispatch(
         &self,
         function_id: &str,
+        namespace: Option<&str>,
         payload: Value,
     ) -> Result<Value, DispatchError> {
-        let (payload, prepared_namespace) = self.compose.prepare(function_id, payload);
-        let target_namespace = dispatch_namespace(function_id, prepared_namespace);
+        let (payload, target_namespace) =
+            self.compose
+                .route(&own_namespace(), function_id, namespace, payload);
         // Capture the epoch immediately before the invocation instead of
         // comparing against process-global state. A global baseline becomes
         // stale when the engine restarts while this worker is idle and would
@@ -126,17 +168,19 @@ impl EngineClient {
         // the wait still wakes it.
         let changes = crate::engine_events::subscribe_changes();
         let baseline = engine_epoch_ms(&self.iii).await;
-        let mut request: TriggerRequestWithMetadata = TriggerRequest {
+        let request: CallRequestWithMetadata = CallRequest {
             function_id: function_id.to_string(),
             payload,
             action: None,
             timeout_ms: Some(self.timeout_ms),
         }
         .into();
-        if let Some(namespace) = target_namespace {
-            request = request.namespace(namespace);
+        // Target the resolved namespace; the SDK defaults it when none is named.
+        let mut request = request.namespace(target_namespace);
+        if let Some(session) = &self.session {
+            request = request.metadata(session_stamp(session));
         }
-        let call = self.iii.trigger(request);
+        let call = self.iii.call(request);
         let result = match baseline {
             Some(baseline) => {
                 tokio::select! {
@@ -162,7 +206,7 @@ impl EngineClient {
             parsed.message = format!("{function_id}: {}", parsed.message);
             // Classify the structured error before it is flattened to text.
             parsed.outcome_unknown = invocation_outcome_unknown(&e);
-            parsed
+            with_namespace_hint(parsed)
         })
     }
 
@@ -171,7 +215,7 @@ impl EngineClient {
     async fn list(&self, payload: Value) -> Option<Value> {
         let resp = self
             .iii
-            .trigger(TriggerRequest {
+            .call(CallRequest {
                 function_id: "engine::functions::list".into(),
                 payload: payload.clone(),
                 action: None,
@@ -190,6 +234,16 @@ impl EngineClient {
             .unwrap_or_default()
     }
 
+    /// Whether the approval gate can approve a call in another namespace. A
+    /// live list, not the cached snapshot: its fingerprint ignores metadata,
+    /// so an upgraded gate would keep a stale answer. A failed list reads as
+    /// an old gate.
+    pub async fn approval_gate_calls_namespaces(&self) -> bool {
+        self.list(json!({}))
+            .await
+            .is_some_and(|v| gate_calls_namespaces(&v))
+    }
+
     /// Every id the registry knows, public or internal (`include_internal:
     /// true`) — ids only, no schemas. `None` on failure so the caller keeps
     /// its previous set instead of declaring every internal id gone.
@@ -204,13 +258,47 @@ impl EngineClient {
         )
     }
 
-    /// Read one function's descriptor (`None` when unknown).
-    pub async fn functions_info(&self, function_id: &str) -> Option<FunctionDescriptor> {
+    /// The adapter the engine's sandbox router is bound to (`None`: no router,
+    /// no binding, or a failed read).
+    pub async fn sandbox_router_adapter(&self) -> Option<String> {
+        let request: CallRequestWithMetadata = CallRequest {
+            function_id: "sandbox::adapter::info".into(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(SANDBOX_ROUTER_READ_TIMEOUT_MS),
+        }
+        .into();
+        // Only the engine can register `sandbox::*` in `default`, so no worker can answer.
+        let reply = match self.iii.call(request.namespace("default")).await {
+            Ok(reply) => {
+                ROUTER_READ_FAILING.store(false, Ordering::Relaxed);
+                reply
+            }
+            Err(e) => {
+                if !ROUTER_READ_FAILING.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(
+                        error = %e,
+                        "sandbox::adapter::info failed: until a read succeeds, a deny on a \
+                         sandbox::* id does not cover a custom adapter's own ids"
+                    );
+                }
+                return None;
+            }
+        };
+        reply.get("adapter")?.as_str().map(str::to_owned)
+    }
+
+    /// Read one function's descriptor in `namespace` (`None` when unknown).
+    pub async fn functions_info(
+        &self,
+        namespace: &str,
+        function_id: &str,
+    ) -> Option<FunctionDescriptor> {
         let resp = self
             .iii
-            .trigger(TriggerRequest {
+            .call(CallRequest {
                 function_id: "engine::functions::info".into(),
-                payload: json!({ "function_id": function_id }),
+                payload: json!({ "function_id": function_id, "namespace": namespace }),
                 action: None,
                 timeout_ms: Some(self.timeout_ms),
             })
@@ -222,21 +310,22 @@ impl EngineClient {
         descriptor_of(&resp)
     }
 
-    /// Read several descriptors in ONE `engine::functions::info` call
-    /// (`function_ids` batch). `None` when the engine predates batch support
+    /// Read several descriptors of `namespace` in ONE `engine::functions::info`
+    /// call (`function_ids` batch). `None` when the engine predates batch support
     /// (the caller falls back to per-id [`Self::functions_info`]); unknown ids
     /// come back as marker entries and are simply skipped by `descriptor_of`
     /// parsing (no `request_schema`/`parameters` on them is fine — hydration
     /// keeps such descriptors schema-less).
     pub async fn functions_info_batch(
         &self,
+        namespace: &str,
         function_ids: &[String],
     ) -> Option<Vec<FunctionDescriptor>> {
         let resp = self
             .iii
-            .trigger(TriggerRequest {
+            .call(CallRequest {
                 function_id: "engine::functions::info".into(),
-                payload: json!({ "function_ids": function_ids }),
+                payload: json!({ "function_ids": function_ids, "namespace": namespace }),
                 action: None,
                 timeout_ms: Some(self.timeout_ms),
             })
@@ -251,7 +340,8 @@ impl EngineClient {
 /// functions live in the daemon namespace. These two environment values are
 /// supervisor-owned: they route `compose::*` to the daemon that started this
 /// harness and pin every request to this harness's compose file. Compose-only
-/// contract lookups use the same daemon namespace in their introspection payload.
+/// contract lookups that name no namespace use the same daemon namespace in
+/// their introspection payload.
 #[derive(Clone, Debug, Default)]
 struct ComposeScope {
     namespace: Option<String>,
@@ -270,7 +360,7 @@ impl ComposeScope {
         }
     }
 
-    fn prepare<'a>(&'a self, function_id: &str, mut payload: Value) -> (Value, Option<&'a str>) {
+    fn prepare(&self, function_id: &str, mut payload: Value) -> Value {
         if function_id == "engine::functions::info" {
             let compose_only = match (payload.get("function_id"), payload.get("function_ids")) {
                 (Some(Value::String(id)), None) => id.starts_with("compose::"),
@@ -282,19 +372,20 @@ impl ComposeScope {
                 }
                 _ => false,
             };
-            if compose_only {
-                if let (Some(namespace), Some(arguments)) =
+            if compose_only
+                && let (Some(namespace), Some(arguments)) =
                     (&self.namespace, payload.as_object_mut())
-                {
-                    arguments.insert("namespace".to_string(), Value::String(namespace.clone()));
-                }
+            {
+                arguments
+                    .entry("namespace")
+                    .or_insert_with(|| Value::String(namespace.clone()));
             }
             // The engine built-in stays in its own namespace; only the lookup
             // target is scoped. A compose file is not an introspection argument.
-            return (payload, None);
+            return payload;
         }
         if !function_id.starts_with("compose::") {
-            return (payload, None);
+            return payload;
         }
 
         if payload.is_null() {
@@ -308,19 +399,72 @@ impl ComposeScope {
                 arguments.insert("namespace".to_string(), Value::String(namespace.clone()));
             }
         }
-        (payload, self.namespace.as_deref())
+        payload
+    }
+
+    /// Where `function_id` runs: `explicit` as given; otherwise engine-owned
+    /// functions (`configuration::*`, `engine::*`, iii-sandbox's `sandbox::*`)
+    /// in `default`, `compose::*` in the supervising daemon's namespace, and
+    /// everything else in `own`.
+    fn target_namespace(&self, own: &str, function_id: &str, explicit: Option<&str>) -> String {
+        if let Some(namespace) = explicit {
+            return namespace.to_string();
+        }
+        if ["configuration::", "engine::", "sandbox::"]
+            .iter()
+            .any(|prefix| function_id.starts_with(prefix))
+        {
+            "default".to_string()
+        } else if function_id.starts_with("compose::") {
+            self.namespace.as_deref().unwrap_or(own).to_string()
+        } else {
+            own.to_string()
+        }
+    }
+
+    /// The payload to send and the namespace to send it to.
+    fn route(
+        &self,
+        own: &str,
+        function_id: &str,
+        namespace: Option<&str>,
+        payload: Value,
+    ) -> (Value, String) {
+        (
+            self.prepare(function_id, payload),
+            self.target_namespace(own, function_id, namespace),
+        )
     }
 }
 
-fn dispatch_namespace<'a>(
-    function_id: &str,
-    prepared_namespace: Option<&'a str>,
-) -> Option<&'a str> {
-    if function_id.starts_with("configuration::") {
-        Some("default")
-    } else {
-        prepared_namespace
+/// The namespace a call to `function_id` runs in: `namespace` when given,
+/// else its implicit namespace. The one routing rule for policy, ledger,
+/// hooks and dispatch.
+pub fn resolve_namespace(function_id: &str, namespace: Option<&str>) -> String {
+    ComposeScope::from_env().target_namespace(&own_namespace(), function_id, namespace)
+}
+
+/// A miss the engine found registered in other namespaces tells the model how
+/// to reach one of them.
+fn with_namespace_hint(mut error: DispatchError) -> DispatchError {
+    if error.code.as_deref() == Some("function_not_found")
+        && error.message.contains("It is registered in namespace(s):")
+    {
+        error
+            .message
+            .push_str(" Pass `namespace` in agent_call to call it in one of those namespaces.");
     }
+    error
+}
+
+/// The namespace this harness registered in.
+pub fn own_namespace() -> String {
+    // shortcut: reads III_NAMESPACE as the SDK does; pass the client's namespace instead if main.rs ever sets InitOptions.namespace.
+    // Blank means unset; a non-blank value is kept untrimmed, as the SDK keeps it.
+    std::env::var("III_NAMESPACE")
+        .ok()
+        .filter(|ns| !ns.trim().is_empty())
+        .unwrap_or_else(|| "default".to_string())
 }
 
 fn nonempty_env(name: &str) -> Option<String> {
@@ -333,6 +477,13 @@ fn nonempty_env(name: &str) -> Option<String> {
 /// How long one engine-epoch sample may take.
 const ENGINE_EPOCH_PROBE_TIMEOUT_MS: u64 = 3_000;
 
+/// How long reading the router's binding may hold up a catalog reload: the
+/// router also asks the adapter, which may hang.
+const SANDBOX_ROUTER_READ_TIMEOUT_MS: u64 = 3_000;
+/// Set while reads of the sandbox router fail: every registry change reads it, so an
+/// outage warns once rather than on each.
+static ROUTER_READ_FAILING: AtomicBool = AtomicBool::new(false);
+
 /// The engine's boot identity: the earliest `connected_at_ms` among its
 /// in-process (`runtime == "engine"`) workers, which attach once at engine
 /// startup. A restarted engine reports a new epoch — the signal that every
@@ -341,7 +492,7 @@ const ENGINE_EPOCH_PROBE_TIMEOUT_MS: u64 = 3_000;
 /// shape is unrecognized.
 async fn engine_epoch_ms(iii: &IIIClient) -> Option<u64> {
     let response = iii
-        .trigger(TriggerRequest {
+        .call(CallRequest {
             function_id: "engine::workers::list".to_string(),
             payload: json!({}),
             action: None,
@@ -374,7 +525,7 @@ fn parse_engine_epoch(response: &Value) -> Option<u64> {
 ///
 /// Sampled once per engine worker change, never on a timer: a restarted
 /// engine is reconnected to by every worker, this one included — its SDK
-/// replays the `engine::workers-available` binding before announcing, so its
+/// replays its `engine::on-workers-changed` observer before announcing, so its
 /// own announce reaches [`crate::engine_events`] on the new engine.
 async fn engine_link_interrupted(
     iii: &IIIClient,
@@ -493,6 +644,10 @@ fn parse_dispatch_error_json(value: &Value) -> Option<DispatchError> {
 fn parse_descriptor_list(v: &Value) -> Vec<FunctionDescriptor> {
     descriptor_items(v)
         .into_iter()
+        // Only its host calls a private function (an event source, by the
+        // workers' contract): never a tool an agent could call. An agent
+        // observes one through `harness::observe` when its policy allows it.
+        .filter(|item| item.get("private").and_then(Value::as_bool) != Some(true))
         .filter_map(descriptor_of)
         .collect()
 }
@@ -511,6 +666,19 @@ fn descriptor_items(v: &Value) -> Vec<&Value> {
     }
 }
 
+/// Whether a list response has the approval gate and every row of it
+/// declares `call_namespace: true` (one old copy can still hold a call).
+fn gate_calls_namespaces(list: &Value) -> bool {
+    let gates: Vec<&Value> = descriptor_items(list)
+        .into_iter()
+        .filter(|v| descriptor_id(v) == Some(crate::hooks::APPROVAL_GATE_ID))
+        .collect();
+    !gates.is_empty()
+        && gates
+            .iter()
+            .all(|v| v["metadata"]["call_namespace"] == Value::Bool(true))
+}
+
 /// A descriptor's id (`function_id`, `id` or `name`).
 fn descriptor_id(v: &Value) -> Option<&str> {
     v.get("function_id")
@@ -519,11 +687,16 @@ fn descriptor_id(v: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
-/// Extract id + description + parameters schema from a descriptor in the
+/// Extract id + namespace (`default` when absent) + description + parameters schema from a descriptor in the
 /// shapes engines return (`function_id` or `id`; parameters at the top level,
 /// under `request_format`, or `request_schema`).
 fn descriptor_of(v: &Value) -> Option<FunctionDescriptor> {
     let function_id = descriptor_id(v)?.to_string();
+    let namespace = v
+        .get("namespace")
+        .and_then(Value::as_str)
+        .unwrap_or("default")
+        .to_string();
     let description = v
         .get("description")
         .and_then(Value::as_str)
@@ -535,6 +708,7 @@ fn descriptor_of(v: &Value) -> Option<FunctionDescriptor> {
         .cloned();
     Some(FunctionDescriptor {
         function_id,
+        namespace,
         description,
         parameters,
     })
@@ -543,6 +717,54 @@ fn descriptor_of(v: &Value) -> Option<FunctionDescriptor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_gate_every_row_of_which_calls_namespaces_counts() {
+        let gate = |ns: &str, metadata: Value| json!({ "function_id": "approval::gate", "namespace": ns, "metadata": metadata });
+        let new = gate("proj", json!({ "call_namespace": true }));
+        assert!(gate_calls_namespaces(
+            &json!({ "functions": [new.clone()] })
+        ));
+        assert!(!gate_calls_namespaces(
+            &json!({ "functions": [new, gate("other", json!({}))] })
+        ));
+        assert!(!gate_calls_namespaces(
+            &json!({ "functions": [gate("proj", json!({ "call_namespace": "yes" }))] })
+        ));
+        assert!(!gate_calls_namespaces(
+            &json!({ "functions": [{ "function_id": "shell::exec" }] })
+        ));
+    }
+
+    #[test]
+    fn a_private_function_is_no_tool() {
+        let listed = parse_descriptor_list(&json!({ "functions": [
+            { "function_id": "state::get" },
+            { "function_id": "state::on-changed", "private": true },
+        ]}));
+        let ids: Vec<&str> = listed.iter().map(|d| d.function_id.as_str()).collect();
+        assert_eq!(ids, ["state::get"]);
+    }
+
+    #[test]
+    fn list_rows_keep_their_namespace() {
+        let listed = parse_descriptor_list(&json!({ "functions": [
+            { "function_id": "shell::exec", "namespace": "laptop" },
+            { "function_id": "shell::exec", "namespace": "default" },
+            { "function_id": "state::get" } ]}));
+        let rows: Vec<(&str, &str)> = listed
+            .iter()
+            .map(|d| (d.namespace.as_str(), d.function_id.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("laptop", "shell::exec"),
+                ("default", "shell::exec"),
+                ("default", "state::get")
+            ]
+        );
+    }
 
     /// The restart check never runs on a clock: with no engine change it
     /// probes nothing however long the dispatch runs; each change probes
@@ -598,17 +820,18 @@ mod tests {
             namespace: Some("compose-daemon".to_string()),
             file: Some("/srv/app/worker-compose.yaml".to_string()),
         };
-        let (payload, prepared_namespace) = scope.prepare(
+        let (payload, namespace) = scope.route(
+            "project",
             "compose::add",
+            None,
             json!({
                 "worker": "database",
                 "file": "/tmp/other.yaml",
                 "namespace": "other-daemon"
             }),
         );
-        let namespace = dispatch_namespace("compose::add", prepared_namespace);
 
-        assert_eq!(namespace, Some("compose-daemon"));
+        assert_eq!(namespace, "compose-daemon");
         assert_eq!(payload["worker"], "database");
         assert_eq!(payload["file"], "/srv/app/worker-compose.yaml");
         assert_eq!(payload["namespace"], "compose-daemon");
@@ -620,18 +843,15 @@ mod tests {
             namespace: Some("compose-daemon".to_string()),
             file: Some("/srv/app/worker-compose.yaml".to_string()),
         };
-        for mut payload in [
+        for payload in [
             json!({ "function_id": "compose::add" }),
             json!({ "function_ids": ["compose::add", "compose::operation"] }),
         ] {
-            payload["namespace"] = json!("other-daemon");
-            let (prepared, prepared_namespace) =
-                scope.prepare("engine::functions::info", payload.clone());
-            payload["namespace"] = json!("compose-daemon");
-            assert_eq!(prepared, payload);
+            let mut expected = payload.clone();
+            expected["namespace"] = json!("compose-daemon");
             assert_eq!(
-                dispatch_namespace("engine::functions::info", prepared_namespace),
-                None
+                scope.route("project", "engine::functions::info", None, payload.clone()),
+                (expected, "default".to_string())
             );
         }
     }
@@ -651,13 +871,13 @@ mod tests {
         ] {
             assert_eq!(
                 scope.prepare("engine::functions::info", payload.clone()),
-                (payload, None)
+                payload
             );
         }
         let payload = json!({ "function_id": "compose::add", "namespace": "explicit" });
         assert_eq!(
             ComposeScope::default().prepare("engine::functions::info", payload.clone()),
-            (payload, None)
+            payload
         );
     }
 
@@ -668,23 +888,111 @@ mod tests {
             file: Some("/srv/app/worker-compose.yaml".to_string()),
         };
         let payload = json!({ "path": "." });
-        let (prepared, prepared_namespace) = scope.prepare("shell::fs::ls", payload.clone());
-        let namespace = dispatch_namespace("shell::fs::ls", prepared_namespace);
-
-        assert_eq!(prepared, payload);
-        assert_eq!(namespace, None);
+        assert_eq!(
+            scope.route("project", "shell::fs::ls", None, payload.clone()),
+            (payload, "project".to_string())
+        );
     }
 
     #[test]
-    fn configuration_calls_are_routed_to_default() {
-        for function_id in ["configuration::get", "configuration::list"] {
-            assert_eq!(dispatch_namespace(function_id, None), Some("default"));
+    fn configuration_and_engine_calls_are_routed_to_default() {
+        for function_id in [
+            "configuration::get",
+            "configuration::list",
+            "engine::functions::list",
+        ] {
+            assert_eq!(
+                ComposeScope::default().target_namespace("my-project", function_id, None),
+                "default"
+            );
         }
     }
 
     #[test]
     fn configuration_prefix_match_is_exact() {
-        assert_eq!(dispatch_namespace("configuration-extra::get", None), None);
+        assert_eq!(
+            ComposeScope::default().target_namespace(
+                "my-project",
+                "configuration-extra::get",
+                None
+            ),
+            "my-project"
+        );
+    }
+
+    #[test]
+    fn sandbox_calls_are_routed_to_default_but_not_their_lookalikes() {
+        for function_id in ["sandbox::create", "sandbox::exec", "sandbox::fs::write"] {
+            assert_eq!(
+                ComposeScope::default().target_namespace("my-project", function_id, None),
+                "default"
+            );
+        }
+        // sandbox-code-runner is an ordinary worker in the project namespace.
+        assert_eq!(
+            ComposeScope::default().target_namespace(
+                "my-project",
+                "sandbox-code-runner::run",
+                None
+            ),
+            "my-project"
+        );
+    }
+
+    #[test]
+    fn compose_calls_without_a_compose_scope_stay_in_the_own_namespace() {
+        assert_eq!(
+            ComposeScope::default().target_namespace("my-project", "compose::add", None),
+            "my-project"
+        );
+    }
+
+    #[test]
+    fn an_explicit_namespace_is_used_as_given_and_keeps_the_compose_file_pin() {
+        let scope = ComposeScope {
+            namespace: Some("compose-daemon".into()),
+            file: Some("/srv/app/worker-compose.yaml".into()),
+        };
+        let (payload, target) = scope.route(
+            "project",
+            "compose::add",
+            Some("laptop"),
+            json!({ "worker": "database" }),
+        );
+        assert_eq!(
+            (payload["file"].clone(), target),
+            (json!("/srv/app/worker-compose.yaml"), "laptop".to_string())
+        );
+        assert_eq!(
+            scope
+                .route("project", "configuration::get", Some("laptop"), json!({}))
+                .1,
+            "laptop"
+        );
+        // A contract lookup that names its namespace keeps it.
+        let lookup = json!({ "function_id": "compose::add", "namespace": "laptop" });
+        assert_eq!(
+            scope.prepare("engine::functions::info", lookup.clone()),
+            lookup
+        );
+    }
+
+    #[test]
+    fn a_miss_in_one_namespace_tells_the_model_to_pass_one() {
+        let error = |message: &str| DispatchError {
+            code: Some("function_not_found".into()),
+            message: message.into(),
+            outcome_unknown: false,
+        };
+        let miss = "shell::exec: remote error (function_not_found): Function shell::exec not found in namespace laptop. It is registered in namespace(s): default, hub.";
+        assert_eq!(
+            with_namespace_hint(error(miss)).message,
+            format!("{miss} Pass `namespace` in agent_call to call it in one of those namespaces.")
+        );
+        let unknown = error(
+            "x::y: remote error (function_not_found): Function x::y not found in namespace proj.",
+        );
+        assert_eq!(with_namespace_hint(unknown.clone()), unknown);
     }
 
     #[test]
@@ -773,5 +1081,63 @@ mod tests {
         ] {
             assert!(!invocation_outcome_unknown(&remote(code)), "{code}");
         }
+    }
+
+    /// A dispatch for a session carries the session in its call metadata,
+    /// which observer delivery reads; one for no session carries none.
+    #[tokio::test]
+    async fn a_dispatch_for_a_session_carries_its_stamp() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let seen = sent.clone();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            while let Some(Ok(frame)) = socket.next().await {
+                let Ok(msg) = serde_json::from_str::<Value>(frame.to_text().unwrap_or("")) else {
+                    continue;
+                };
+                if msg["type"] != "invokefunction" || msg["invocation_id"].is_null() {
+                    continue;
+                }
+                let result = if msg["function_id"] == "svc::work" {
+                    seen.lock().unwrap().push(msg.clone());
+                    json!({})
+                } else {
+                    json!({ "workers": [] })
+                };
+                let reply = json!({ "type": "invocationresult", "function_id": msg["function_id"],
+                    "invocation_id": msg["invocation_id"], "result": result });
+                if socket
+                    .send(Message::Text(reply.to_string().into()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let iii = Arc::new(iii_sdk::register_worker(
+            &url,
+            iii_sdk::InitOptions::default(),
+        ));
+        let engine = EngineClient::new(iii.clone(), 2_000);
+        engine
+            .for_session("s_1")
+            .dispatch("svc::work", None, json!({}))
+            .await
+            .unwrap();
+        engine.dispatch("svc::work", None, json!({})).await.unwrap();
+        iii.shutdown();
+        server.abort();
+
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[0]["metadata"], json!({ SESSION_STAMP: "s_1" }));
+        assert!(sent[1]["metadata"].is_null(), "{:?}", sent[1]);
     }
 }

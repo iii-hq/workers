@@ -1,5 +1,5 @@
-use crate::config::DEFAULT_MAX_TOKENS;
 use crate::PROVIDER_ID;
+use crate::config::DEFAULT_MAX_TOKENS;
 use llm_router::types::model::Model;
 use serde_json::Value;
 
@@ -43,6 +43,7 @@ pub fn model_from_row(row: &Value) -> Option<Model> {
         supports_structured_output: None,
         thinking_budgets: None,
         pricing: None,
+        speeds: None,
         speech: None,
     })
 }

@@ -1,7 +1,7 @@
 //! Boot the judge hub using the shared configuration-client lifecycle.
 use clap::Parser;
-use iii_sdk::{register_worker, runtime::WorkerMetadata, InitOptions};
-use judge::{configuration, register, validate_provider, JudgeConfig, DEFAULT_PROVIDER};
+use iii_sdk::{InitOptions, register_worker, runtime::WorkerMetadata};
+use judge::{DEFAULT_PROVIDER, JudgeConfig, configuration, register, validate_provider};
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
@@ -65,11 +65,11 @@ async fn main() -> anyhow::Result<()> {
     register(&iii, config.clone());
     if cli.mentions {
         judge::mentions::register(&iii);
-        judge::mentions::bind(&iii);
+        judge::mentions::observe(&iii);
     }
     #[cfg(feature = "console-ui")]
     judge::ui::register(&iii);
-    configuration::register_config_trigger(&iii, config)?
+    configuration::observe_config_changes(&iii, config)
         .run()
         .await;
     let result = wait_for_shutdown().await;
@@ -80,7 +80,7 @@ async fn main() -> anyhow::Result<()> {
 }
 #[cfg(unix)]
 async fn wait_for_shutdown() -> anyhow::Result<()> {
-    use tokio::signal::unix::{signal, SignalKind};
+    use tokio::signal::unix::{SignalKind, signal};
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     tracing::info!("judge hub ready");

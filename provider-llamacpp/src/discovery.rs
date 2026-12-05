@@ -7,12 +7,12 @@
 //! with no `--api-key` at all — and the catalog is only pruned on an actual
 //! 401/403 from the server (an operator-configured key we don't have).
 use crate::config::{
-    credential_parts, remember_probed_api_url, DEFAULT_API_URL_CANDIDATES, DEFAULT_MAX_TOKENS,
+    DEFAULT_API_URL_CANDIDATES, DEFAULT_MAX_TOKENS, credential_parts, remember_probed_api_url,
 };
-use crate::{router_client, state, PROVIDER_ID};
+use crate::{PROVIDER_ID, router_client, state};
 use futures::future::BoxFuture;
-use iii_sdk::errors::Error;
 use iii_sdk::IIIClient;
+use iii_sdk::errors::Error;
 use llm_router::provider_scaffold::sse_transport::error_chain;
 use llm_router::types::model::Model;
 use llm_router::types::router::{RefreshModelsRequest, RefreshModelsResponse};
@@ -98,6 +98,7 @@ fn enrich(id: &str, model_context_length: Option<u64>, props: &Props) -> Model {
         thinking_budgets: None,
         pricing: None, // self-hosted
         speech: None,
+        speeds: None,
     }
 }
 
@@ -116,6 +117,19 @@ fn ctx_size_arg(row: &Value) -> Option<u64> {
         .filter(|&n| n > 0)
 }
 
+/// vLLM and SGLang publish the window they serve each model with per row, as
+/// `max_model_len` (`model_config.max_model_len` in `vllm/entrypoints/openai/
+/// models/serving.py`, `model_config.context_len` via SGLang's `/v1/models`
+/// handler). Neither implements llama.cpp's `/props`, so without this every
+/// model behind one of those servers lands on llama.cpp's 4096 default and the
+/// router budgets a 262k model as if it were 4k -- the overflow in
+/// iii-hq/iii#2201, where `context-manager` reports a 1639-token usable budget.
+fn max_model_len_arg(row: &Value) -> Option<u64> {
+    row.get("max_model_len")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0)
+}
+
 fn parse_live_models(json: &Value, props: &Props) -> Vec<Model> {
     json.get("data")
         .and_then(Value::as_array)
@@ -126,9 +140,13 @@ fn parse_live_models(json: &Value, props: &Props) -> Vec<Model> {
                     // llama.cpp-compatible frontends (e.g. Unsloth Studio)
                     // have no /props but declare the configured window
                     // per model here; vanilla llama-server omits it.
+                    // A declared `context_length: 0` is not a window: filter
+                    // it so it cannot mask the two fallbacks below.
                     let context_length = raw
                         .get("context_length")
                         .and_then(Value::as_u64)
+                        .filter(|&n| n > 0)
+                        .or_else(|| max_model_len_arg(raw))
                         .or_else(|| ctx_size_arg(raw));
                     Some((id, context_length))
                 })
@@ -170,10 +188,12 @@ pub fn params_billions(id: &str) -> Option<f64> {
                 j += 1;
             }
             let ends_token = j + 1 >= b.len() || !b[j + 1].is_ascii_alphanumeric();
-            if j < b.len() && b[j].eq_ignore_ascii_case(&'b') && ends_token {
-                if let Ok(n) = b[i..j].iter().collect::<String>().parse::<f64>() {
-                    return Some(n);
-                }
+            if j < b.len()
+                && b[j].eq_ignore_ascii_case(&'b')
+                && ends_token
+                && let Ok(n) = b[i..j].iter().collect::<String>().parse::<f64>()
+            {
+                return Some(n);
             }
             i = j.max(i + 1);
         } else {
@@ -186,7 +206,9 @@ pub fn params_billions(id: &str) -> Option<f64> {
 /// The provider's default-model preference list for this listing: loaded
 /// models first (router-mode servers report `status.value`; a classic
 /// single-model server reports nothing and is loaded), then larger
-/// parameter counts, ties in the server's own order.
+/// parameter counts, ties in the server's own order. An embedding or
+/// rerank id is never a default; the catalog still lists it, so it stays
+/// pinnable.
 pub fn rank_default_models(json: &Value) -> Vec<String> {
     let Some(rows) = json.get("data").and_then(Value::as_array) else {
         return Vec::new();
@@ -197,7 +219,7 @@ pub fn rank_default_models(json: &Value) -> Vec<String> {
             let id = row
                 .get("id")
                 .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())?;
+                .filter(|s| !s.is_empty() && !non_chat(s))?;
             let loaded = row
                 .pointer("/status/value")
                 .and_then(Value::as_str)
@@ -211,6 +233,15 @@ pub fn rank_default_models(json: &Value) -> Vec<String> {
         .into_iter()
         .map(|(_, _, id)| id.to_string())
         .collect()
+}
+
+/// An id that names an embedding or rerank model.
+// shortcut: a name heuristic (`bge-m3` matches, a chat id holding `e5-` would too), read a modality field once llama-server reports one.
+fn non_chat(id: &str) -> bool {
+    let id = id.to_ascii_lowercase();
+    ["embed", "rerank", "bge-", "minilm", "e5-", "gte-"]
+        .iter()
+        .any(|marker| id.contains(marker))
 }
 
 enum FetchOutcome {
@@ -233,7 +264,7 @@ async fn fetch_live_models(
     let resp = match req.send().await {
         Ok(r) => r,
         Err(e) => {
-            return FetchOutcome::Transient(format!("models fetch failed: {}", error_chain(&e)))
+            return FetchOutcome::Transient(format!("models fetch failed: {}", error_chain(&e)));
         }
     };
     let status = resp.status().as_u16();
@@ -329,9 +360,9 @@ pub fn make_refresh_models(
     iii: IIIClient,
     http: reqwest::Client,
 ) -> impl Fn(RefreshModelsRequest) -> BoxFuture<'static, Result<RefreshModelsResponse, Error>>
-       + Send
-       + Sync
-       + 'static {
++ Send
++ Sync
++ 'static {
     move |_req: RefreshModelsRequest| {
         let (iii, http) = (iii.clone(), http.clone());
         Box::pin(async move {
@@ -380,6 +411,23 @@ mod tests {
         let classic = json!({ "data": [{ "id": "served-8B" }] });
         assert_eq!(rank_default_models(&classic), vec!["served-8B"]);
         assert!(rank_default_models(&json!({ "object": "list" })).is_empty());
+    }
+
+    #[test]
+    fn an_embedding_model_is_never_the_default() {
+        let listing = json!({ "data": [
+            { "id": "nomic-embed-text-v1.5", "status": { "value": "loaded" } },
+            { "id": "chat-fixture-8B", "status": { "value": "unloaded" } },
+            { "id": "bge-reranker-v2-m3", "status": { "value": "loaded" } },
+            { "id": "multilingual-e5-large" },
+            { "id": "all-MiniLM-L6-v2" },
+            { "id": "gte-Qwen2-7B" },
+        ]});
+        assert_eq!(rank_default_models(&listing), vec!["chat-fixture-8B"]);
+        // The catalog still lists every id, so an embedding model stays pinnable.
+        assert_eq!(parse_live_models(&listing, &Props::default()).len(), 6);
+        let embedding_only = json!({ "data": [{ "id": "Qwen3-Embedding-8B" }] });
+        assert!(rank_default_models(&embedding_only).is_empty());
     }
 
     #[test]
@@ -555,6 +603,35 @@ mod tests {
         let props = parse_props(&json);
         assert_eq!(props.context_window, Some(8192));
         assert_eq!(props.supports_vision, Some(true));
+    }
+
+    #[test]
+    fn vllm_and_sglang_row_max_model_len_fills_the_window() {
+        // Real row shape from the servers iii-hq/iii#2201 reports: no /props,
+        // no context_length, the served window in `max_model_len`. Before
+        // this, every row reached the 4096 default and the router budgeted a
+        // 262k model as 4k.
+        let json = serde_json::json!({
+            "object": "list",
+            "data": [
+                { "id": "qwen3.8-27b-sglang", "object": "model", "max_model_len": 262_144 },
+                { "id": "qwen3.8-27b-vllm", "object": "model", "max_model_len": 262_144 },
+                // A per-row declaration stays authoritative over the new fallback.
+                { "id": "declared-wins", "object": "model", "context_length": 131_072, "max_model_len": 262_144 },
+                // Zero is not a window, so it must not mask the fallback.
+                { "id": "zero-is-not-a-window", "object": "model", "context_length": 0, "max_model_len": 65_536 },
+                { "id": "absent", "object": "model" }
+            ]
+        });
+        let models = parse_live_models(&json, &Props::default());
+        assert_eq!(models[0].context_window, 262_144);
+        assert_eq!(models[1].context_window, 262_144);
+        assert_eq!(models[2].context_window, 131_072);
+        assert_eq!(models[3].context_window, 65_536);
+        // Nothing declared anywhere: still the llama.cpp default, not zero.
+        assert_eq!(models[4].context_window, DEFAULT_CONTEXT_WINDOW);
+        // 2048 was a quarter of 4096; the fallback does not cap the window.
+        assert_eq!(models[0].max_output_tokens, 8192);
     }
 
     #[test]

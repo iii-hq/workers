@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::client::{Client, DEFAULT_CALL_TIMEOUT_MS};
 use crate::deadline::Deadline;
@@ -70,6 +70,7 @@ impl ScenarioRunner<'_> {
             crate::trace_evidence::collect_available_for_sessions(
                 services.client(),
                 &session_ids,
+                active.harness_killed_at,
                 deadline,
             )
             .await
@@ -81,6 +82,7 @@ impl ScenarioRunner<'_> {
                 self.fixture.expected_terminal_turns,
                 self.fixture.expected_turn_statuses.len(),
                 active.trace_generation,
+                active.harness_killed_at,
                 deadline,
             )
             .await
@@ -114,6 +116,7 @@ impl ScenarioRunner<'_> {
             tree_sessions: active.tree_sessions.clone(),
             tree_statuses: active.tree_statuses.clone(),
             router_evidence: active.router_evidence.clone(),
+            meta_updates: services.probe().meta_updates(),
         }
     }
 
@@ -132,6 +135,8 @@ impl ScenarioRunner<'_> {
                 turn_statuses: &self.fixture.expected_turn_statuses,
                 terminal_turns: self.fixture.expected_terminal_turns,
                 traces: self.fixture.expected_traces(),
+                final_status: self.fixture.terminal_outside_traces.as_deref(),
+                child_errors_expected: self.fixture.child_errors_expected,
             },
         )
         .or_else(|| floor::verify_failure(self.fixture.verify, evidence));

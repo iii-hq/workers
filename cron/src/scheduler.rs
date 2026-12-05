@@ -1,378 +1,456 @@
-//! Per-job scheduling loop. Port of the builtin's structs.rs:
-//! one tokio task per job; UTC only; no catch-up (always the NEXT upcoming
-//! fire from now -- missed runs while down are skipped, never replayed).
+//! Scheduling loop: one tokio task per distinct cron expression, retained by
+//! the `cron::on-tick` observers of that expression. Port of the builtin's
+//! structs.rs: UTC only; no catch-up (always the NEXT upcoming fire from now
+//! -- missed runs while down are skipped, never replayed).
+//!
+//! Each fire hands one [`CronTick`] to the scheduler's [`Ticker`]: the worker
+//! calls `cron::on-tick` with it once, and the function's match hook gives it
+//! to the observers of that expression. The job stops when its last observer
+//! releases it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 
-use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use cron::Schedule;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
-use crate::locks::CronLock;
+use crate::on_tick::CronTick;
 
-/// `metadata` is the binding's registration metadata, delivered as the
-/// fire-time sidecar (engine `fire_triggers` parity). Handlers like
-/// `harness::spawn` / `harness::notify_agent` resolve which reaction or
-/// subscription fired from it and silently no-op without it — a plain call
-/// here kills every cron-triggered harness reaction and wake-up.
-#[async_trait]
-pub trait Invoker: Send + Sync + 'static {
-    async fn call(
-        &self,
-        function_id: &str,
-        payload: serde_json::Value,
-        metadata: Option<serde_json::Value>,
-    ) -> Result<Option<serde_json::Value>, String>;
+/// Where each fire goes: the worker calls `cron::on-tick` with it
+/// ([`crate::on_tick::OnTickCaller`]), tests record it. Called on the job's
+/// task, so it returns at once.
+pub trait Ticker: Send + Sync + 'static {
+    fn tick(&self, tick: CronTick);
 }
 
-#[derive(Debug, Clone)]
-pub struct JobSpec {
-    pub trigger_id: String,
-    pub expression: String,
-    pub function_id: String,
-    pub condition_function_id: Option<String>,
-    /// Registration metadata, replayed as the fire-time sidecar.
-    pub metadata: Option<serde_json::Value>,
-}
-
-struct JobEntry {
-    spec: JobSpec,
+/// One running job and the observers that retain it.
+struct Job {
+    observers: HashSet<String>,
     handle: JoinHandle<()>,
 }
 
+#[derive(Default)]
+struct Jobs {
+    by_expression: HashMap<String, Job>,
+    /// The expression each observer retains, by observer id.
+    expression_of: HashMap<String, String>,
+}
+
 pub struct Scheduler {
-    lock: Arc<dyn CronLock>,
-    invoker: Arc<dyn Invoker>,
-    jobs: Mutex<HashMap<String, JobEntry>>,
+    ticker: Arc<dyn Ticker>,
+    jobs: Mutex<Jobs>,
+}
+
+/// Parses an observer's expression; the message is the rejection's.
+pub fn parse_expression(expression: &str) -> anyhow::Result<Schedule> {
+    if expression.trim().is_empty() {
+        anyhow::bail!("Cron expression is required");
+    }
+    let schedule = Schedule::from_str(expression)
+        .map_err(|e| anyhow::anyhow!("invalid cron expression '{expression}': {e}"))?;
+    if schedule.upcoming(Utc).next().is_none() {
+        anyhow::bail!("cron expression '{expression}' has no future fire");
+    }
+    Ok(schedule)
 }
 
 impl Scheduler {
-    pub fn new(lock: Arc<dyn CronLock>, invoker: Arc<dyn Invoker>) -> Self {
+    pub fn new(ticker: Arc<dyn Ticker>) -> Self {
         Self {
-            lock,
-            invoker,
-            jobs: Mutex::new(HashMap::new()),
+            ticker,
+            jobs: Mutex::new(Jobs::default()),
         }
     }
 
-    pub async fn register(&self, spec: JobSpec) -> anyhow::Result<()> {
-        if spec.expression.trim().is_empty() {
-            anyhow::bail!("Cron expression is required");
-        }
-        let schedule = Schedule::from_str(&spec.expression)
-            .map_err(|e| anyhow::anyhow!("invalid cron expression '{}': {e}", spec.expression))?;
-
+    /// Retains the job of `expression` for `observer_id`, starting it when it
+    /// is the first. An observer retained again under the same expression
+    /// keeps one place; under another expression it leaves its old one.
+    pub async fn retain(&self, observer_id: &str, expression: &str) -> anyhow::Result<()> {
+        let schedule = parse_expression(expression)?;
         let mut jobs = self.jobs.lock().await;
-        if jobs.contains_key(&spec.trigger_id) {
-            anyhow::bail!("cron trigger '{}' is already registered", spec.trigger_id);
+        if let Some(held) = jobs.expression_of.get(observer_id) {
+            if held == expression {
+                return Ok(());
+            }
+            Self::take(&mut jobs, observer_id);
         }
-        let handle = spawn_job(
-            schedule,
-            spec.clone(),
-            self.lock.clone(),
-            self.invoker.clone(),
+        jobs.expression_of
+            .insert(observer_id.to_string(), expression.to_string());
+        if let Some(job) = jobs.by_expression.get_mut(expression) {
+            job.observers.insert(observer_id.to_string());
+            return Ok(());
+        }
+        let handle = spawn_job(schedule, expression.to_string(), self.ticker.clone());
+        jobs.by_expression.insert(
+            expression.to_string(),
+            Job {
+                observers: HashSet::from([observer_id.to_string()]),
+                handle,
+            },
         );
-        jobs.insert(spec.trigger_id.clone(), JobEntry { spec, handle });
         Ok(())
     }
 
-    pub async fn unregister(&self, trigger_id: &str) -> anyhow::Result<()> {
+    /// Releases the job `observer_id` retains; the job stops with its last
+    /// observer. `false` when the observer retained nothing.
+    pub async fn release(&self, observer_id: &str) -> bool {
         let mut jobs = self.jobs.lock().await;
-        match jobs.remove(trigger_id) {
-            Some(entry) => {
-                entry.handle.abort();
-                self.lock.release(trigger_id).await;
-                Ok(())
-            }
-            None => anyhow::bail!("cron trigger '{trigger_id}' not found"),
+        if !jobs.expression_of.contains_key(observer_id) {
+            return false;
+        }
+        Self::take(&mut jobs, observer_id);
+        true
+    }
+
+    /// Takes `observer_id` out of its job, and stops the job when it was the
+    /// last.
+    fn take(jobs: &mut Jobs, observer_id: &str) {
+        let Some(expression) = jobs.expression_of.remove(observer_id) else {
+            return;
+        };
+        let now_empty = jobs.by_expression.get_mut(&expression).is_some_and(|job| {
+            job.observers.remove(observer_id);
+            job.observers.is_empty()
+        });
+        if now_empty && let Some(job) = jobs.by_expression.remove(&expression) {
+            job.handle.abort();
         }
     }
 
-    /// Current specs, used by config hot-swap to re-register on a new lock backend.
-    pub async fn job_specs(&self) -> Vec<JobSpec> {
+    /// Number of running jobs: one per distinct expression.
+    pub async fn job_count(&self) -> usize {
+        self.jobs.lock().await.by_expression.len()
+    }
+
+    /// Whether `observer_id` retains a job.
+    pub async fn retains(&self, observer_id: &str) -> bool {
         self.jobs
             .lock()
             .await
-            .values()
-            .map(|e| e.spec.clone())
-            .collect()
+            .expression_of
+            .contains_key(observer_id)
     }
 
+    /// Stops every job and forgets every observer.
     pub async fn shutdown(&self) {
         let mut jobs = self.jobs.lock().await;
-        for (trigger_id, entry) in jobs.drain() {
-            entry.handle.abort();
-            self.lock.release(&trigger_id).await;
+        for (_, job) in jobs.by_expression.drain() {
+            job.handle.abort();
         }
+        jobs.expression_of.clear();
     }
 }
 
-fn spawn_job(
-    schedule: Schedule,
-    spec: JobSpec,
-    lock: Arc<dyn CronLock>,
-    invoker: Arc<dyn Invoker>,
-) -> JoinHandle<()> {
+/// The fire a job waits for: the first one after the current time and after
+/// the job's previous fire. The sleep runs on tokio's monotonic clock and the
+/// schedule on the wall clock, so a job can wake a little before the fire it
+/// slept for; counting from the previous fire keeps it from firing that time
+/// twice. Counting from the current time skips the fires missed while the
+/// job was not running (no catch-up).
+fn next_fire(
+    schedule: &Schedule,
+    current: DateTime<Utc>,
+    previous: Option<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    let from = previous.map_or(current, |previous| previous.max(current));
+    schedule.after(&from).next()
+}
+
+fn spawn_job(schedule: Schedule, expression: String, ticker: Arc<dyn Ticker>) -> JoinHandle<()> {
     tokio::spawn(async move {
+        let mut previous = None;
         loop {
-            let now = Utc::now();
-            let Some(next) = schedule.upcoming(Utc).next() else {
-                tracing::info!(trigger_id = %spec.trigger_id, "schedule exhausted; stopping job");
+            let current = Utc::now();
+            let Some(next) = next_fire(&schedule, current, previous) else {
+                tracing::info!(expression = %expression, "schedule exhausted; stopping job");
                 break;
             };
-            let wait = (next - now).to_std().unwrap_or(std::time::Duration::ZERO);
+            let wait = (next - current)
+                .to_std()
+                .unwrap_or(std::time::Duration::ZERO);
             tokio::time::sleep(wait).await;
+            previous = Some(next);
 
-            if !lock.try_acquire(&spec.trigger_id).await {
-                continue;
-            }
-
-            let payload = serde_json::json!({
-                "trigger": "cron",
-                "job_id": spec.trigger_id,
-                "scheduled_time": next.to_rfc3339(),
-                "actual_time": Utc::now().to_rfc3339(),
+            ticker.tick(CronTick {
+                expression: expression.clone(),
+                scheduled_time: next.to_rfc3339(),
+                actual_time: Utc::now().to_rfc3339(),
             });
-
-            if let Some(cond) = &spec.condition_function_id {
-                // Conditions are plain function calls, not trigger fires — no
-                // sidecar.
-                match invoker.call(cond, payload.clone(), None).await {
-                    Ok(Some(v)) if v.as_bool() == Some(false) => {
-                        lock.release(&spec.trigger_id).await;
-                        continue;
-                    }
-                    Ok(_) => {}
-                    Err(e) => {
-                        tracing::warn!(trigger_id = %spec.trigger_id, error = %e, "condition check failed; skipping fire");
-                        lock.release(&spec.trigger_id).await;
-                        continue;
-                    }
-                }
-            }
-
-            if let Err(e) = invoker
-                .call(&spec.function_id, payload, spec.metadata.clone())
-                .await
-            {
-                tracing::error!(trigger_id = %spec.trigger_id, function_id = %spec.function_id, error = %e, "cron fire failed");
-            }
-            lock.release(&spec.trigger_id).await;
         }
     })
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// Records every tick it is handed.
     #[derive(Default)]
-    struct CountingInvoker {
-        calls: AtomicUsize,
-        last_payload: Mutex<Option<serde_json::Value>>,
-        last_metadata: Mutex<Option<serde_json::Value>>,
-        condition_result: Option<serde_json::Value>,
+    pub(crate) struct RecordingTicker {
+        pub(crate) ticks: std::sync::Mutex<Vec<CronTick>>,
     }
 
-    #[async_trait]
-    impl Invoker for CountingInvoker {
-        async fn call(
-            &self,
-            function_id: &str,
-            payload: serde_json::Value,
-            metadata: Option<serde_json::Value>,
-        ) -> Result<Option<serde_json::Value>, String> {
-            if function_id.starts_with("cond::") {
-                return Ok(self.condition_result.clone());
-            }
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            *self.last_payload.lock().await = Some(payload);
-            *self.last_metadata.lock().await = metadata;
-            Ok(None)
+    impl RecordingTicker {
+        pub(crate) fn count(&self, expression: &str) -> usize {
+            self.ticks
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|tick| tick.expression == expression)
+                .count()
+        }
+
+        fn of(&self, expression: &str) -> Vec<CronTick> {
+            self.ticks
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|tick| tick.expression == expression)
+                .cloned()
+                .collect()
         }
     }
 
-    fn every_second() -> &'static str {
-        "*/1 * * * * *"
+    impl Ticker for RecordingTicker {
+        fn tick(&self, tick: CronTick) {
+            self.ticks.lock().unwrap().push(tick);
+        }
     }
 
-    fn scheduler_with(invoker: Arc<CountingInvoker>) -> Scheduler {
-        Scheduler::new(Arc::new(crate::locks::LocalLock::new()), invoker)
+    pub(crate) fn recording_scheduler() -> (Scheduler, Arc<RecordingTicker>) {
+        let ticker = Arc::new(RecordingTicker::default());
+        (Scheduler::new(ticker.clone()), ticker)
     }
 
-    #[tokio::test]
-    async fn register_rejects_empty_expression() {
-        let inv = Arc::new(CountingInvoker {
-            calls: AtomicUsize::new(0),
-            last_payload: Mutex::new(None),
-            last_metadata: Mutex::new(None),
-            condition_result: None,
-        });
-        let s = scheduler_with(inv);
-        let err = s
-            .register(JobSpec {
-                trigger_id: "t1".into(),
-                expression: "".into(),
-                function_id: "f".into(),
-                condition_function_id: None,
-                metadata: None,
-            })
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("Cron expression is required"));
-    }
+    const EVERY_SECOND: &str = "*/1 * * * * *";
+    const EVEN_SECONDS: &str = "*/2 * * * * *";
 
-    #[tokio::test]
-    async fn register_rejects_duplicate_trigger_id() {
-        let inv = Arc::new(CountingInvoker {
-            calls: AtomicUsize::new(0),
-            last_payload: Mutex::new(None),
-            last_metadata: Mutex::new(None),
-            condition_result: None,
-        });
-        let s = scheduler_with(inv);
-        s.register(JobSpec {
-            trigger_id: "t1".into(),
-            expression: every_second().into(),
-            function_id: "f".into(),
-            condition_function_id: None,
-            metadata: None,
-        })
-        .await
-        .unwrap();
-        let err = s
-            .register(JobSpec {
-                trigger_id: "t1".into(),
-                expression: every_second().into(),
-                function_id: "f".into(),
-                condition_function_id: None,
-                metadata: None,
-            })
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("already registered"));
-        s.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn fires_within_two_seconds_with_parity_payload() {
-        let inv = Arc::new(CountingInvoker {
-            calls: AtomicUsize::new(0),
-            last_payload: Mutex::new(None),
-            last_metadata: Mutex::new(None),
-            condition_result: None,
-        });
-        let s = scheduler_with(inv.clone());
-        s.register(JobSpec {
-            trigger_id: "t1".into(),
-            expression: every_second().into(),
-            function_id: "backend".into(),
-            condition_function_id: None,
-            metadata: None,
-        })
-        .await
-        .unwrap();
-        for _ in 0..25 {
-            if inv.calls.load(Ordering::SeqCst) >= 1 {
-                break;
+    async fn wait_until(what: &str, cond: impl Fn() -> bool) {
+        for _ in 0..60 {
+            if cond() {
+                return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-        assert!(inv.calls.load(Ordering::SeqCst) >= 1, "job never fired");
-        let payload = inv.last_payload.lock().await.clone().unwrap();
-        assert_eq!(payload["trigger"], "cron");
-        assert_eq!(payload["job_id"], "t1");
-        assert!(payload["scheduled_time"].as_str().unwrap().contains('T'));
-        assert!(payload["actual_time"].as_str().unwrap().contains('T'));
-        s.shutdown().await;
+        panic!("timed out waiting for {what}");
     }
 
-    /// The rctest-k7m3 run-4 failure: the deadline cron fired but the plain
-    /// invocation dropped the registration metadata, so harness::notify_agent
-    /// could not resolve the subscription and the waiting session never woke.
+    async fn settle() {
+        // Past any fire already in progress, then one more period.
+        tokio::time::sleep(std::time::Duration::from_millis(1300)).await;
+    }
+
+    #[test]
+    fn a_job_that_wakes_before_its_fire_on_the_wall_clock_fires_the_next_one() {
+        use chrono::TimeZone;
+        let schedule = Schedule::from_str(EVERY_SECOND).unwrap();
+        let fire = Utc.with_ymd_and_hms(2026, 10, 30, 14, 1, 14).unwrap();
+        let early = fire - chrono::Duration::microseconds(500);
+        assert_eq!(next_fire(&schedule, early, None), Some(fire));
+        assert_eq!(
+            next_fire(&schedule, early, Some(fire)),
+            Some(fire + chrono::Duration::seconds(1)),
+            "the fire it slept for is not fired twice"
+        );
+    }
+
+    #[test]
+    fn a_job_skips_the_fires_it_missed() {
+        use chrono::TimeZone;
+        let schedule = Schedule::from_str(EVERY_SECOND).unwrap();
+        let previous = Utc.with_ymd_and_hms(2026, 10, 30, 14, 1, 14).unwrap();
+        let late = previous + chrono::Duration::milliseconds(5_300);
+        assert_eq!(
+            next_fire(&schedule, late, Some(previous)),
+            Some(previous + chrono::Duration::seconds(6)),
+            "the next fire after the current time, with no catch-up"
+        );
+    }
+
     #[tokio::test]
-    async fn fire_delivers_registration_metadata_sidecar() {
-        let inv = Arc::new(CountingInvoker::default());
-        let s = scheduler_with(inv.clone());
-        s.register(JobSpec {
-            trigger_id: "t1".into(),
-            expression: every_second().into(),
-            function_id: "backend".into(),
-            condition_function_id: None,
-            metadata: Some(serde_json::json!({"subscription_id": "sub_1", "once": true})),
-        })
-        .await
-        .unwrap();
-        for _ in 0..25 {
-            if inv.calls.load(Ordering::SeqCst) >= 1 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    async fn retain_rejects_an_empty_or_invalid_expression() {
+        let (s, _ticker) = recording_scheduler();
+        for (expression, message) in [
+            ("", "Cron expression is required"),
+            ("   ", "Cron expression is required"),
+            ("not a cron", "invalid cron expression 'not a cron'"),
+            ("* * * * *", "invalid cron expression '* * * * *'"),
+            ("0 0 0 1 1 * 2020", "has no future fire"),
+        ] {
+            let err = s.retain("o1", expression).await.unwrap_err();
+            assert!(err.to_string().contains(message), "{expression:?}: {err}");
         }
-        assert!(inv.calls.load(Ordering::SeqCst) >= 1, "job never fired");
-        let metadata = inv.last_metadata.lock().await.clone();
-        let m = metadata.expect("registration metadata must be delivered at fire time");
-        assert_eq!(m["subscription_id"], "sub_1");
+        assert_eq!(s.job_count().await, 0);
+        assert!(!s.release("o1").await, "a refused observer retains nothing");
+    }
+
+    #[tokio::test]
+    async fn a_job_ticks_with_its_expression_and_both_times() {
+        let (s, ticker) = recording_scheduler();
+        s.retain("o1", EVERY_SECOND).await.unwrap();
+        wait_until("a tick", || ticker.count(EVERY_SECOND) >= 1).await;
+        s.shutdown().await;
+        let tick = ticker.of(EVERY_SECOND)[0].clone();
+        assert_eq!(tick.expression, EVERY_SECOND);
+        let scheduled = chrono::DateTime::parse_from_rfc3339(&tick.scheduled_time).unwrap();
+        let actual = chrono::DateTime::parse_from_rfc3339(&tick.actual_time).unwrap();
+        assert!(actual >= scheduled, "{tick:?}");
+    }
+
+    /// Filters compare strings by code point, so a time bound orders ticks
+    /// only when it is written in the form the worker emits.
+    #[tokio::test]
+    async fn tick_times_are_rfc3339_with_a_plus_zero_offset() {
+        let (s, ticker) = recording_scheduler();
+        s.retain("o1", EVERY_SECOND).await.unwrap();
+        wait_until("a tick", || ticker.count(EVERY_SECOND) >= 1).await;
+        s.shutdown().await;
+        let tick = ticker.of(EVERY_SECOND)[0].clone();
+        for time in [&tick.scheduled_time, &tick.actual_time] {
+            assert!(time.ends_with("+00:00"), "{time}");
+        }
+        // Whole seconds: `YYYY-MM-DDTHH:MM:SS+00:00`.
+        assert_eq!(
+            tick.scheduled_time.len(),
+            "2026-11-01T00:00:00+00:00".len(),
+            "{}",
+            tick.scheduled_time
+        );
+        // A `$gte` bound at the fire's own time, in the emitted form, keeps
+        // it; the same instant written with `Z` sorts after it.
+        let at = tick.scheduled_time.as_str();
+        assert!(at >= at.to_string().as_str());
+        assert!(at < at.replace("+00:00", "Z").as_str());
+    }
+
+    /// Each filter example on `input.scheduled_time` or `input.actual_time`
+    /// in the README and SKILL.md bounds it with a time in the emitted form.
+    #[test]
+    fn the_docs_write_time_bounds_in_the_emitted_form() {
+        for (doc, text) in [
+            ("README.md", include_str!("../README.md")),
+            ("skills/SKILL.md", include_str!("../skills/SKILL.md")),
+        ] {
+            let mut bounds = 0;
+            let examples = text.lines().filter(|line| {
+                line.contains("'input.scheduled_time'") || line.contains("'input.actual_time'")
+            });
+            for line in examples {
+                let quoted = line.split('\'').skip(1).step_by(2);
+                for time in quoted.filter(|q| q.starts_with(|c: char| c.is_ascii_digit())) {
+                    let parsed = chrono::DateTime::parse_from_rfc3339(time)
+                        .unwrap_or_else(|e| panic!("{doc}: {time}: {e}"));
+                    assert_eq!(
+                        parsed.with_timezone(&Utc).to_rfc3339(),
+                        time,
+                        "{doc}: {time} is not in the form the worker emits"
+                    );
+                    bounds += 1;
+                }
+            }
+            assert!(bounds > 0, "{doc} shows a time filter");
+        }
+    }
+
+    #[tokio::test]
+    async fn observers_of_one_expression_share_one_job_that_ticks_once_per_fire() {
+        let (s, ticker) = recording_scheduler();
+        for id in ["o1", "o2", "o3"] {
+            s.retain(id, EVERY_SECOND).await.unwrap();
+        }
+        assert_eq!(s.job_count().await, 1, "one job per distinct expression");
+        wait_until("three fires", || ticker.count(EVERY_SECOND) >= 3).await;
+        s.shutdown().await;
+        let ticks = ticker.of(EVERY_SECOND);
+        let fires: std::collections::BTreeSet<_> =
+            ticks.iter().map(|t| t.scheduled_time.clone()).collect();
+        assert_eq!(fires.len(), ticks.len(), "one tick per fire: {ticks:?}");
+    }
+
+    #[tokio::test]
+    async fn each_expression_ticks_on_its_own_schedule() {
+        let (s, ticker) = recording_scheduler();
+        s.retain("every", EVERY_SECOND).await.unwrap();
+        s.retain("even", EVEN_SECONDS).await.unwrap();
+        assert_eq!(s.job_count().await, 2);
+        wait_until("both ticked", || {
+            ticker.count(EVERY_SECOND) >= 3 && ticker.count(EVEN_SECONDS) >= 1
+        })
+        .await;
+        s.shutdown().await;
+        for tick in ticker.of(EVEN_SECONDS) {
+            let at = chrono::DateTime::parse_from_rfc3339(&tick.scheduled_time).unwrap();
+            assert_eq!(chrono::Timelike::second(&at) % 2, 0, "{tick:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_job_stops_with_its_last_observer() {
+        let (s, ticker) = recording_scheduler();
+        s.retain("o1", EVERY_SECOND).await.unwrap();
+        s.retain("o2", EVERY_SECOND).await.unwrap();
+        wait_until("a tick", || ticker.count(EVERY_SECOND) >= 1).await;
+
+        assert!(s.release("o1").await);
+        assert_eq!(s.job_count().await, 1, "o2 keeps the job");
+        let seen = ticker.count(EVERY_SECOND);
+        settle().await;
+        assert!(ticker.count(EVERY_SECOND) > seen, "the job keeps ticking");
+
+        assert!(s.release("o2").await);
+        assert_eq!(s.job_count().await, 0, "the last observer stops the job");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let seen = ticker.count(EVERY_SECOND);
+        settle().await;
+        assert_eq!(
+            ticker.count(EVERY_SECOND),
+            seen,
+            "a stopped job ticks no more"
+        );
+    }
+
+    #[tokio::test]
+    async fn releasing_an_unknown_observer_changes_nothing() {
+        let (s, _ticker) = recording_scheduler();
+        s.retain("o1", EVERY_SECOND).await.unwrap();
+        assert!(!s.release("ghost").await);
+        assert_eq!(s.job_count().await, 1);
         s.shutdown().await;
     }
 
     #[tokio::test]
-    async fn condition_false_blocks_fire() {
-        let inv = Arc::new(CountingInvoker {
-            calls: AtomicUsize::new(0),
-            last_payload: Mutex::new(None),
-            last_metadata: Mutex::new(None),
-            condition_result: Some(serde_json::json!(false)),
-        });
-        let s = scheduler_with(inv.clone());
-        s.register(JobSpec {
-            trigger_id: "t1".into(),
-            expression: every_second().into(),
-            function_id: "backend".into(),
-            condition_function_id: Some("cond::c".into()),
-            metadata: None,
-        })
-        .await
-        .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
-        assert_eq!(
-            inv.calls.load(Ordering::SeqCst),
-            0,
-            "condition=false must block"
-        );
-        s.shutdown().await;
+    async fn an_observer_retained_again_keeps_one_place() {
+        let (s, ticker) = recording_scheduler();
+        assert!(!s.retains("o1").await);
+        s.retain("o1", "0 0 9 * * Mon-Fri").await.unwrap();
+        s.retain("o1", "0 0 9 * * Mon-Fri").await.unwrap();
+        assert_eq!(s.job_count().await, 1);
+        assert!(s.retains("o1").await);
+
+        s.retain("o1", EVERY_SECOND).await.unwrap();
+        assert_eq!(s.job_count().await, 1, "it left its old expression");
+        wait_until("a tick", || ticker.count(EVERY_SECOND) >= 1).await;
+
+        assert!(s.release("o1").await);
+        assert_eq!(s.job_count().await, 0);
+        assert!(!s.retains("o1").await);
+        assert!(!s.release("o1").await, "released once");
     }
 
     #[tokio::test]
-    async fn unregister_stops_firing() {
-        let inv = Arc::new(CountingInvoker {
-            calls: AtomicUsize::new(0),
-            last_payload: Mutex::new(None),
-            last_metadata: Mutex::new(None),
-            condition_result: None,
-        });
-        let s = scheduler_with(inv.clone());
-        s.register(JobSpec {
-            trigger_id: "t1".into(),
-            expression: every_second().into(),
-            function_id: "backend".into(),
-            condition_function_id: None,
-            metadata: None,
-        })
-        .await
-        .unwrap();
-        s.unregister("t1").await.unwrap();
-        let before = inv.calls.load(Ordering::SeqCst);
-        tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
-        assert_eq!(
-            inv.calls.load(Ordering::SeqCst),
-            before,
-            "unregistered job must not fire"
-        );
+    async fn shutdown_stops_every_job() {
+        let (s, ticker) = recording_scheduler();
+        s.retain("o1", EVERY_SECOND).await.unwrap();
+        s.retain("o2", EVEN_SECONDS).await.unwrap();
+        s.shutdown().await;
+        assert_eq!(s.job_count().await, 0);
+        assert!(!s.release("o1").await, "observers are forgotten");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let seen = ticker.ticks.lock().unwrap().len();
+        settle().await;
+        assert_eq!(ticker.ticks.lock().unwrap().len(), seen);
     }
 }

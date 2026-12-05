@@ -1,21 +1,25 @@
 import type { LucideIcon } from 'lucide-react'
-import { Boxes, Gauge, Puzzle, ScanSearch, Zap } from 'lucide-react'
-import { Button } from '@/components/ui/Button'
-import { PILLARS, type PillarId } from '@/lib/onboarding/catalog'
-import { Section, StepHeader, StepLayout } from './parts'
+import { ArrowRight, Blocks, Bot, Rocket } from 'lucide-react'
+import { Button } from './controls'
+import { StepLayout } from './parts'
 
-export const PILLAR_ICONS: Record<PillarId, LucideIcon> = {
-  extensible: Puzzle,
-  discoverable: ScanSearch,
-  optimized: Gauge,
-  composable: Boxes,
-  reactive: Zap,
-}
-
-const SETUP = [
-  'Connect a model, starting from the Claude Code, Codex or API keys already on this machine',
-  'Optionally, set up Judge for the small decisions agents make',
-  'Then pick an example prompt to start your first chat',
+/** What a first-time visitor should take away, one short line each. */
+const POINTS: readonly { icon: LucideIcon; title: string; line: string }[] = [
+  {
+    icon: Blocks,
+    title: 'Everything is a Function',
+    line: 'No line between a plugin, an extension, a service, or an API.',
+  },
+  {
+    icon: Bot,
+    title: 'Your agent fits right in',
+    line: 'It works in your projects as naturally as their own code.',
+  },
+  {
+    icon: Rocket,
+    title: 'Ready in a minute',
+    line: 'Connect your AI provider next, then start a project or an example.',
+  },
 ]
 
 export function WelcomeStep({
@@ -27,64 +31,56 @@ export function WelcomeStep({
 }) {
   return (
     <StepLayout
+      centered
       footer={
         <>
-          <Button variant="ghost" onClick={onSkip}>
+          <Button variant="ghost" className="-ml-3" onClick={onSkip}>
             Skip setup
           </Button>
-          <Button onClick={onStart}>Get started</Button>
+          <Button onClick={onStart}>
+            Get started <ArrowRight aria-hidden />
+          </Button>
         </>
       }
     >
-      <StepHeader
-        eyebrow="Welcome to the ADE"
-        title="Agents that live inside your backend"
-        lead="The harness is an agent loop that runs as a worker on the iii engine, next to every function your backend registers. Connect a model and it can use all of them."
-      />
-      <ul className="grid gap-x-6 gap-y-4 @2xl:grid-cols-2">
-        {PILLARS.map((pillar, index) => {
-          const Icon = PILLAR_ICONS[pillar.id]
-          return (
-            <li
-              key={pillar.id}
-              className="onboarding-rise flex gap-3"
-              style={{ animationDelay: `${index * 60}ms` }}
+      <div className="flex max-w-[56ch] flex-col gap-8">
+        <header className="flex flex-col gap-2">
+          <p className="text-xs font-medium leading-4 text-ink-faint">
+            Agentic Development Environment
+          </p>
+          <h2 className="text-balance text-xl font-semibold leading-7 tracking-[-0.01em] text-ink">
+            Welcome to{' '}
+            <abbr
+              title="iii's Agentic Development Environment"
+              className="no-underline"
             >
-              <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md bg-surface text-ink">
-                <Icon className="size-4" aria-hidden />
+              iii's ADE
+            </abbr>
+          </h2>
+          <p className="text-pretty text-sm leading-5 text-muted-foreground">
+            iii makes software easy to compose, observe, discover, extend, and
+            react to.
+          </p>
+        </header>
+
+        <ul className="flex flex-col gap-5">
+          {POINTS.map(({ icon: Icon, title, line }) => (
+            <li key={title} className="flex items-start gap-3">
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-ink">
+                <Icon className="size-4" strokeWidth={1.75} aria-hidden />
               </span>
               <span className="flex min-w-0 flex-col gap-0.5">
-                <span className="font-sans text-[14px] font-semibold text-ink">
-                  {pillar.title}
+                <span className="text-sm font-medium leading-5 text-ink">
+                  {title}
                 </span>
-                <span className="text-pretty font-sans text-[13px] leading-relaxed text-ink">
-                  {pillar.line}
+                <span className="text-pretty text-sm leading-5 text-muted-foreground">
+                  {line}
                 </span>
               </span>
-            </li>
-          )
-        })}
-      </ul>
-      <Section title="This setup takes about two minutes">
-        <ol className="flex flex-col gap-2 rounded-md bg-surface px-3 py-3">
-          {SETUP.map((line, index) => (
-            <li
-              key={line}
-              className="flex gap-3 font-sans text-[14px] text-ink"
-            >
-              <span className="w-4 shrink-0 text-right font-mono text-[12px] leading-5 tabular-nums text-ink">
-                {index + 1}
-              </span>
-              <span className="leading-5">{line}</span>
             </li>
           ))}
-        </ol>
-        <p className="font-sans text-[13px] leading-relaxed text-ink">
-          Nothing is installed without your click. iii is composable: each
-          worker adds new behavior, and every worker this setup adds is named
-          before it runs.
-        </p>
-      </Section>
+        </ul>
+      </div>
     </StepLayout>
   )
 }

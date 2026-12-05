@@ -1,0 +1,363 @@
+/* The toolbar (views, then search · Filter · Display · layout at the end) and
+   the row of applied filters under it. */
+
+/* The second header adapts to the pane, not the window: two groups that wrap as wholes — the applied filters
+   on the left, the tools (count, search, Filter, Display, Board/List) together on the right. */
+[data-iii-ui="kanban"] .kb-controls {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  container: kb-controls / inline-size;
+}
+
+[data-iii-ui="kanban"] .kb-controls__chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+[data-iii-ui="kanban"] .kb-controls__tools {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-left: auto;
+}
+
+/* A narrow pane: the tools take the full row, search fills it, Filter and Display become icons, the count goes. */
+@container kb-controls (max-width: 640px) {
+  [data-iii-ui="kanban"] .kb-controls__tools {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  [data-iii-ui="kanban"] .kb-controls__tools .kb-search {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  [data-iii-ui="kanban"] .kb-controls__total,
+  [data-iii-ui="kanban"] .kb-tool__text {
+    display: none;
+  }
+
+  [data-iii-ui="kanban"] .kb-controls__tools .kb-tool {
+    width: 32px;
+    padding-inline: 0;
+  }
+
+  [data-iii-ui="kanban"] .kb-controls__tools .kb-tool:has(.kb-tool__count) {
+    width: auto;
+    padding-inline: 8px;
+  }
+}
+
+[data-iii-ui="kanban"] .kb-controls__changed {
+  gap: 6px;
+  color: var(--color-glyph-blue);
+  font-size: var(--kb-text-sm);
+  font-weight: 500;
+}
+
+[data-iii-ui="kanban"] .kb-tool {
+  gap: 6px;
+  height: 28px;
+  padding-inline: 10px;
+  border: 1px solid var(--kb-hairline-strong);
+  border-radius: var(--radius-xl);
+  color: var(--color-ink);
+  background: transparent;
+  font-size: var(--kb-text);
+  font-weight: 500;
+}
+
+[data-iii-ui="kanban"] .kb-tool[data-active="true"] {
+  border-color: var(--color-ink-faint);
+  background: var(--kb-chip);
+}
+
+[data-iii-ui="kanban"] .kb-tool svg {
+  width: 14px;
+  height: 14px;
+  color: var(--kb-muted);
+}
+
+[data-iii-ui="kanban"] .kb-tool--quiet {
+  border-color: transparent;
+  color: var(--kb-muted);
+}
+
+[data-iii-ui="kanban"] .kb-controls__total {
+  padding-inline: 4px;
+  color: var(--kb-muted);
+  font-size: var(--kb-text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+[data-iii-ui="kanban"] .kb-tool__count {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-xl);
+  color: var(--color-accent-fg);
+  background: var(--color-ink);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+}
+
+[data-iii-ui="kanban"] .kb-search {
+  position: relative;
+  display: flex;
+  flex: 0 1 240px;
+  align-items: center;
+  min-width: 160px;
+  color: var(--kb-muted);
+}
+
+[data-iii-ui="kanban"] .kb-search > svg {
+  position: absolute;
+  left: 10px;
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
+}
+
+[data-iii-ui="kanban"] .kb-search input {
+  height: 28px;
+  padding-right: 28px;
+  padding-left: 30px;
+  border: 1px solid var(--kb-hairline-strong);
+  border-radius: var(--radius-xl);
+  color: var(--color-ink);
+  background: transparent;
+  box-shadow: none;
+  font-family: var(--font-sans);
+  font-size: var(--kb-text);
+}
+
+[data-iii-ui="kanban"] .kb-search input::placeholder {
+  color: var(--kb-muted);
+}
+
+[data-iii-ui="kanban"] .kb-search input:focus-visible {
+  border-color: var(--color-ink-faint);
+  background: transparent;
+}
+
+[data-iii-ui="kanban"] .kb-search__clear {
+  position: absolute;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--radius-md);
+  color: var(--kb-muted);
+  background: transparent;
+}
+
+[data-iii-ui="kanban"] .kb-search__clear:hover {
+  color: var(--color-ink);
+  background: var(--color-surface-hover);
+}
+
+[data-iii-ui="kanban"] .kb-views[data-narrow="true"] .kb-controls {
+  order: 3;
+  width: 100%;
+  padding-bottom: var(--kb-space-2);
+}
+
+[data-iii-ui="kanban"] .kb-views[data-narrow="true"] .kb-search {
+  flex: 1 1 auto;
+}
+
+/* Filter menu: facets first, a facet's options behind it. */
+[data-iii-ui="kanban"] .kb-filter-menu {
+  width: 300px;
+}
+
+[data-iii-ui="kanban"] .kb-filter-menu__back {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-left: -4px;
+  border: 0;
+  border-radius: var(--radius-md);
+  color: var(--kb-muted);
+  background: transparent;
+}
+
+[data-iii-ui="kanban"] .kb-filter-menu__back:hover {
+  color: var(--color-ink);
+  background: var(--color-surface-hover);
+}
+
+[data-iii-ui="kanban"] .kb-filter-menu__icon {
+  flex: none;
+  color: var(--kb-muted);
+}
+
+[data-iii-ui="kanban"] .kb-filter-menu__chevron {
+  flex: none;
+  color: var(--color-ink-ghost);
+}
+
+/* Applied filters. */
+[data-iii-ui="kanban"] .kb-active {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--kb-space-2);
+  padding: var(--kb-space-3) var(--kb-gutter) 0;
+}
+
+[data-iii-ui="kanban"] .kb-active__spacer {
+  flex: 1;
+}
+
+[data-iii-ui="kanban"] .kb-active__total {
+  color: var(--kb-muted);
+  font-size: var(--kb-text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-iii-ui="kanban"] .kb-chip {
+  display: inline-flex;
+  align-items: stretch;
+  height: 28px;
+  overflow: hidden;
+  border: 1px solid var(--kb-hairline-strong);
+  border-radius: var(--radius-xl);
+  font-size: var(--kb-text);
+}
+
+[data-iii-ui="kanban"] .kb-chip > * + * {
+  border-left: 1px solid var(--kb-hairline);
+}
+
+[data-iii-ui="kanban"] .kb-chip__part,
+[data-iii-ui="kanban"] .kb-chip__op {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  color: var(--kb-muted);
+}
+
+[data-iii-ui="kanban"] .kb-chip__part {
+  color: var(--color-ink);
+  font-weight: 500;
+}
+
+[data-iii-ui="kanban"] .kb-chip__part svg {
+  width: 14px;
+  height: 14px;
+  color: var(--kb-muted);
+}
+
+[data-iii-ui="kanban"] .kb-chip .kb-chip__value {
+  height: auto;
+  padding: 0 8px;
+  border-radius: 0;
+  color: var(--color-ink);
+  font-size: var(--kb-text-sm);
+  font-weight: 500;
+}
+
+[data-iii-ui="kanban"] .kb-chip__remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  border-top: 0;
+  border-right: 0;
+  border-bottom: 0;
+  color: var(--kb-muted);
+  background: transparent;
+}
+
+[data-iii-ui="kanban"] .kb-chip__remove:hover {
+  color: var(--color-ink);
+  background: var(--color-surface-hover);
+}
+
+[data-iii-ui="kanban"] .kb-chip__remove svg {
+  width: 14px;
+  height: 14px;
+}
+
+[data-iii-ui="kanban"] .kb-facet {
+  gap: 5px;
+  height: var(--kb-control);
+  padding-inline: 8px;
+  border-color: var(--kb-hairline);
+  border-radius: var(--radius-md);
+  color: var(--kb-muted);
+  font-size: var(--kb-text-sm);
+  font-weight: 500;
+}
+
+[data-iii-ui="kanban"] .kb-facet__value {
+  height: 18px;
+  max-width: 140px;
+  padding: 0 6px;
+  overflow: hidden;
+  font-size: 11px;
+  text-overflow: ellipsis;
+}
+
+[data-iii-ui="kanban"] .kb-facet__chevron {
+  color: var(--color-ink-ghost);
+}
+
+[data-iii-ui="kanban"] .kb-facet__mode {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--kb-muted);
+  font-size: var(--kb-text-sm);
+}
+
+[data-iii-ui="kanban"] .kb-facet__mode [role="tab"] {
+  font-size: var(--kb-text-sm);
+}
+
+[data-iii-ui="kanban"] .kb-menu__icon {
+  color: var(--kb-muted);
+}
+
+/* Board / List: one rounded segmented control, the same 28px as the rest of the row. */
+[data-iii-ui="kanban"] .kb-layout [role="tablist"] {
+  height: 28px;
+  padding: 2px;
+  border: 1px solid var(--kb-hairline-strong);
+  border-radius: var(--radius-xl);
+  background: transparent;
+}
+
+[data-iii-ui="kanban"] .kb-layout [role="tab"] {
+  width: 30px;
+  height: 22px;
+  padding: 0;
+  border-radius: var(--radius-lg);
+}
+
+[data-iii-ui="kanban"] .kb-layout [role="tab"] svg {
+  width: 14px;
+  height: 14px;
+}

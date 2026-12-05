@@ -47,6 +47,10 @@ def test_all_external_actions_are_pinned_by_commit_sha() -> None:
             assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", reference), (
                 f"{path.name}:{line_number}: mutable action reference {reference}"
             )
+            # An all-zero placeholder resolves to no commit: the job cannot start.
+            assert not reference.endswith("@" + "0" * 40), (
+                f"{path.name}:{line_number}: placeholder action reference {reference}"
+            )
 
 
 def test_prs_restore_rust_caches_and_main_pushes_publish_them() -> None:
@@ -70,6 +74,36 @@ def test_prs_restore_rust_caches_and_main_pushes_publish_them() -> None:
         "'ubuntu-latest' }}"
     )
     assert ci["jobs"]["harness-integration"]["with"]["save-cache"] == expected
+
+
+def test_rust_job_shares_a_read_only_sccache_on_prs() -> None:
+    rust = workflow("ci.yml")["jobs"]["rust"]
+    env = rust["env"]
+    assert env["SCCACHE_GHA_ENABLED"] == "true"
+    # Only the trusted push after merge may publish compile cache entries.
+    assert env["SCCACHE_GHA_RW_MODE"] == (
+        "${{ github.event_name == 'push' && 'READ_WRITE' || 'READ_ONLY' }}"
+    )
+
+    steps = rust["steps"]
+    names = [step.get("name") for step in steps]
+    install = named_step(steps, "Install sccache")
+    assert install["continue-on-error"] == "true"
+    enable = named_step(steps, "Enable sccache")["run"]
+    assert "CARGO_INCREMENTAL=0" in enable
+    assert "sccache rustc -vV" in enable
+    assert "RUSTC_WRAPPER=sccache" in enable
+    rust_cache = next(
+        index for index, step in enumerate(steps) if step.get("uses") == RUST_CACHE_ACTION
+    )
+    # rust-cache hashes CARGO_* variables into its key: enable sccache after it.
+    assert rust_cache < names.index("Enable sccache")
+    assert names[-1] == "sccache stats"
+    assert "sccache --show-stats" in steps[-1]["run"]
+
+    # Release builds keep their own S3 cache and never read the CI one.
+    deploy = (WORKFLOWS / "_deploy-build.yml").read_text()
+    assert "SCCACHE_GHA" not in deploy
 
 
 def test_harness_integration_builds_once_then_fans_out_on_standard_runners() -> None:
@@ -162,9 +196,19 @@ def test_interface_smoke_bounds_each_engine_readiness_probe() -> None:
     assert "deadline=$((SECONDS + 60))" in run
     assert "while (( SECONDS < deadline )); do" in run
     assert (
-        "timeout --signal=KILL 5s iii trigger 'engine::workers::list' "
+        "timeout --signal=KILL 5s iii call 'engine::workers::list' "
         "--json '{}' >/dev/null 2>&1"
     ) in run
+
+
+def test_interface_smoke_reads_and_asserts_the_workers_observers() -> None:
+    steps = workflow("ci.yml")["jobs"]["interface-smoke"]["steps"]
+    collect = named_step(steps, "Collect worker interface")["run"]
+    assert_step = named_step(steps, "Assert worker interface and observers")["run"]
+
+    assert "--observers-out worker-observers.json" in collect
+    assert "--assert-file worker-interface.json" in assert_step
+    assert "--assert-observers worker-observers.json" in assert_step
 
 
 def test_harness_integration_downloads_latest_rc_engine_without_building_it() -> None:
@@ -194,7 +238,7 @@ def test_harness_integration_downloads_latest_rc_engine_without_building_it() ->
     assert 'echo "The iii engine was resolved from the latest @rc channel: $III_ENGINE_VERSION."' in summary
 
 
-def test_other_engine_installers_use_the_atomic_configuration_release() -> None:
+def test_other_engine_installers_use_the_observe_v2_release() -> None:
     covered = set()
     for path in sorted(WORKFLOWS.glob("*.yml")):
         if path.name == "_harness-integration.yml":
@@ -209,9 +253,18 @@ def test_other_engine_installers_use_the_atomic_configuration_release() -> None:
                     **job.get("env", {}),
                     **step.get("env", {}),
                 }
-                assert effective_env.get("III_RELEASE_TAG") == "iii/v0.24.0-rc.2", (
-                    path.name, job_name, step.get("name"), effective_env.get("III_RELEASE_TAG")
-                )
+                tag = effective_env.get("III_RELEASE_TAG")
+                if tag == "${{ matrix.engine }}":
+                    # A matrix over engines runs the first engine that
+                    # advertises observe.v2; its other legs are extra.
+                    engines = job.get("strategy", {}).get("matrix", {}).get("engine", [])
+                    assert "iii/v0.27.0" in engines, (
+                        path.name, job_name, step.get("name"), engines
+                    )
+                else:
+                    assert tag == "iii/v0.27.0", (
+                        path.name, job_name, step.get("name"), tag
+                    )
                 covered.add(path.name)
     registry_validation = workflow("_worker-e2e.yml")
     assert "III_RELEASE_TAG" not in registry_validation.get("env", {})
@@ -223,7 +276,18 @@ def test_other_engine_installers_use_the_atomic_configuration_release() -> None:
         "ci.yml", "build.yml", "_worker-e2e.yml",
         "database-e2e.yml", "rbac-proxy-e2e.yml", "ide-e2e.yml",
         "storage-e2e.yml", "browser-scrapling-e2e.yml", "judge-e2e.yml",
+        "mesh-e2e.yml",
     }
+
+
+def test_engine_installs_require_only_iii() -> None:
+    steps = workflow("_worker-e2e.yml")["jobs"]["build"]["steps"]
+    run_ci = (REPOSITORY / "harness/tests/e2e/run-ci.sh").read_text().splitlines()
+    texts = [named_step(steps, "Install published iii release")["run"],
+             named_step(steps, "Package E2E binaries")["run"],
+             "\n".join(line for line in run_ci if not line.lstrip().startswith("#"))]
+    for text in texts:
+        assert not re.search(r"iii-(init|worker)(?![-\w])", text), text[:120]
 
 
 def test_harness_integration_cache_key_ignores_preinstalled_toolchains() -> None:
@@ -283,7 +347,8 @@ def test_ci_cargo_commands_use_committed_lockfiles() -> None:
 def test_rust_security_audit_is_narrow_on_prs_and_complete_on_schedule() -> None:
     audit = workflow("rust-security-audit.yml")
     assert "workflow_dispatch" not in audit["on"]
-    assert audit["on"]["pull_request"]["paths"] == ["**/Cargo.lock"]
+    # A changed per-lockfile ignore list re-audits its lockfile.
+    assert audit["on"]["pull_request"]["paths"] == ["**/Cargo.lock", "**/.cargo/audit-ignore"]
     assert audit["on"]["schedule"]
 
     steps = audit["jobs"]["audit"]["steps"]
@@ -296,9 +361,39 @@ def test_rust_security_audit_is_narrow_on_prs_and_complete_on_schedule() -> None
     assert "git diff --name-only -z" in run
     assert "find . -name Cargo.lock" in run
     assert "cargo audit --file" in run
+    # Ignores scoped to one lockfile come from <dir>/.cargo/audit-ignore, as
+    # --ignore flags for that lockfile only.
+    assert '/.cargo/audit-ignore"' in run
+    assert "--ignore" in run
     # Every iteration fetches: the yanked check resolves crates against the
     # index entries fetched by its own invocation, so a no-fetch pass only
     # sees whatever the first lockfile happened to warm — each additional
     # lockfile in a PR then fails its yanked lookups. (The workflow's comment
     # may name the flag; only the invocation form is forbidden.)
     assert "cargo audit --no-fetch" not in run
+
+
+def test_sandbox_libkrun_vm_linux_is_a_required_shaped_kvm_job() -> None:
+    job = workflow("ci.yml")["jobs"]["sandbox-libkrun-vm-linux"]
+    assert "continue-on-error" not in job and job["runs-on"] == "ubuntu-24.04"
+    body = str(job)
+    for needle in ("/dev/kvm", "scripts/build-init.sh", "--features embed-init,embed-libkrunfw,integration-vm",
+                   "scripts/sandbox-isolation-e2e.sh", "libcap-ng-dev",
+                   "iii-sandbox-contract/tests/fixtures", "diff -u"):
+        assert needle in body
+    assert "sandbox-libkrun-macos" in workflow("ci.yml")["jobs"]
+
+
+def test_ide_is_tested_on_macos_because_it_ships_darwin_builds() -> None:
+    job = workflow("ci.yml")["jobs"]["ide-macos"]
+    assert job["runs-on"] == "macos-latest"
+    assert job["defaults"]["run"]["working-directory"] == "ide"
+    assert '"ide"' in job["if"]
+    assert "cargo test --locked --all-features" in str(job["steps"])
+
+
+def test_sandbox_libkrun_rust_steps_build_init_first() -> None:
+    rust = str(workflow("ci.yml")["jobs"]["rust"]["steps"])
+    assert "cargo test --locked --lib fails_closed" in rust
+    assert rust.index("BUILD_TARGET=x86_64-unknown-linux-gnu scripts/build-init.sh") < rust.index(
+        "--features embed-init,embed-libkrunfw -- -D warnings")

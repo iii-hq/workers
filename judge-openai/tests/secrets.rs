@@ -5,14 +5,14 @@
 #[allow(dead_code)]
 #[path = "../../judge-typesafe/tests/support/fake_engine.rs"]
 mod fake_engine;
-use iii_sdk::{register_worker, InitOptions};
-use judge_openai::{configuration, DecisionsClient, OpenAiConfig};
-use serde_json::{json, Value};
+use iii_sdk::{InitOptions, register_worker};
+use judge_openai::{DecisionsClient, OpenAiConfig, configuration};
+use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::mpsc, time::timeout};
 use wiremock::{
-    matchers::{header, method, path},
     Mock, MockServer, ResponseTemplate,
+    matchers::{header, method, path},
 };
 
 /// Call `function_id` once with `api_key` configured; `secrets::resolve`
@@ -160,7 +160,7 @@ async fn a_malformed_reference_is_rejected_without_a_lookup_or_an_echo() {
 }
 
 #[tokio::test]
-async fn a_secrets_changed_event_rotates_the_cached_key() {
+async fn a_secrets_on_changed_event_rotates_the_cached_key() {
     let provider = MockServer::start().await;
     for key in ["sk-first", "sk-rotated"] {
         Mock::given(method("GET"))
@@ -189,7 +189,7 @@ async fn a_secrets_changed_event_rotates_the_cached_key() {
                 Some("00000000-0000-0000-0000-000000000001") => vec![invoke(
                     2,
                     judge_openai::SECRET_CHANGED_ID,
-                    json!({"name": "OPENAI_API_KEY", "action": "updated"}),
+                    json!({"observer_id": "obs-1", "activation_id": "act-1", "function_id": "secrets::on-changed", "invocation_id": "inv-1", "status": "success", "started_at_ms": 1, "duration_ms": 0.5, "output": {"name": "OPENAI_API_KEY", "action": "updated"}}),
                 )],
                 Some("00000000-0000-0000-0000-000000000002") => {
                     vec![invoke(3, judge_openai::MODELS_ID, json!({"timeout_ms": 5000}))]
@@ -210,11 +210,7 @@ async fn a_secrets_changed_event_rotates_the_cached_key() {
         config,
         DecisionsClient::with_endpoint(None, format!("{}/v1/decisions", provider.uri())),
     );
-    judge_provider::secrets::register_secret_trigger(
-        &iii,
-        secrets,
-        judge_openai::SECRET_CHANGED_ID,
-    );
+    judge_provider::secrets::observe_secret_changes(&iii, secrets, judge_openai::SECRET_CHANGED_ID);
     let results = timeout(Duration::from_secs(5), async {
         let mut results = Vec::new();
         while results.len() < 3 {
@@ -228,4 +224,32 @@ async fn a_secrets_changed_event_rotates_the_cached_key() {
     assert_eq!(results[0]["status"], "ok", "{results:?}");
     assert_eq!(results[1], json!({"ok": true}));
     assert_eq!(results[2]["status"], "ok", "{results:?}");
+}
+
+#[tokio::test]
+async fn status_follows_the_reference_and_never_falls_back_to_the_boot_key() {
+    let (result, _) = call_with_secret(
+        "judge-openai::status",
+        json!({}),
+        "secret://OPENAI_API_KEY",
+        Err(json!({"code": "SECRET_NOT_FOUND", "message": "no such secret"})),
+        DecisionsClient::new(Some("boot-env-key".into())),
+    )
+    .await;
+    assert_eq!(
+        result,
+        json!({
+            "configured": false,
+            "reason": "secret OPENAI_API_KEY not found in the secrets worker; store it there or fix the reference"
+        })
+    );
+    let (result, _) = call_with_secret(
+        "judge-openai::status",
+        json!({}),
+        "secret://OPENAI_API_KEY",
+        Ok(json!({"name": "OPENAI_API_KEY", "value": "sk-from-secrets"})),
+        DecisionsClient::new(None),
+    )
+    .await;
+    assert_eq!(result, json!({"configured": true}));
 }

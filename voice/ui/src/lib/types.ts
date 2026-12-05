@@ -1,7 +1,7 @@
 /**
  * TypeScript types for the `voice` worker's wire contract: every
- * `voice::*` function's request/response shape and the trigger payloads a
- * page or chip may bind. Mirrors the Rust side exactly; kept
+ * `voice::*` function's request/response shape and the events a page or
+ * chip may observe. Mirrors the Rust side exactly; kept
  * dependency-free so client.ts and every consumer can import it directly.
  */
 import type { ExtensionIii } from '@iii-dev/console-ui'
@@ -17,7 +17,7 @@ export interface Segment {
 }
 
 /** A `type` alias (not `interface`) so it structurally satisfies the
-    `Record<string, unknown>` payload parameter of `host.iii.trigger`
+    `Record<string, unknown>` payload parameter of `host.iii.call`
     without a cast — TS gives object-literal-shaped `type`s an implicit
     index signature, but not declared `interface`s. */
 export type DictationStartRequest = {
@@ -50,9 +50,14 @@ export type DictationStopRequest = {
 
 export interface DictationStopResponse {
   session_id: string
+  /** The transcript, cleaned up by the configured language model when that pass is on. */
   text: string
   segments: Segment[]
   duration_secs: number
+  /** The recognizer's words before the clean-up pass changed them. */
+  raw_text?: string
+  /** The `provider::model` that cleaned the text up. */
+  cleanup_model?: string
 }
 
 export interface DictationListEntry {
@@ -80,6 +85,12 @@ export interface TranscribeResponse {
   duration_secs: number
   model: string
   backend: 'local' | 'whisper_cpp' | 'openai' | 'router'
+}
+
+export interface SetupLanguageResponse {
+  language: string
+  model: string
+  piper_available: boolean
 }
 
 export type SpeakRequest = {
@@ -124,8 +135,15 @@ export interface ModelsListResponse {
   active: string
   models_dir: string
   models: ModelInfo[]
+  whisper_languages?: string[]
+  custom_models?: CustomModelEntry[]
 }
 
+export interface CustomModelEntry {
+  path: string
+  name: string
+  size_bytes: number | null
+}
 export type ModelsDownloadRequest = {
   id?: string
 }
@@ -146,11 +164,16 @@ export interface ModelsRemoveResponse {
 }
 
 export interface DoctorResponse {
+  /** Saved by Voice Setup after the selected models are ready. */
+  setup_completed?: boolean
+  /** The fn key as the dictation key (macOS; needs Input Monitoring). Absent on older workers. */
+  fn_key?: { available: boolean; problem?: string }
   stt: {
     backend: 'local' | 'whisper_cpp' | 'openai' | 'router'
     model: string
     installed: boolean
     loaded: boolean
+    whisper_device?: 'cpu' | 'vulkan' | 'metal'
     live_model: string
     live_installed: boolean
     live_loaded: boolean
@@ -159,6 +182,7 @@ export interface DoctorResponse {
     problem?: string
     final_model: string
     final_state: 'off' | 'missing' | 'downloading' | 'installed' | 'loaded' | 'unknown'
+    final_device?: 'cpu' | 'cuda' | 'coreml' | 'vulkan'
     final_load_ms?: number
   }
   tts: {
@@ -172,6 +196,14 @@ export interface DoctorResponse {
     /** Legacy server playback count, now zero; browsers own playback. */
     playing: number
   }
+  /** The clean-up pass over finished dictations; absent on workers before 0.2. */
+  cleanup?: {
+    enabled: boolean
+    model: string
+    problem?: string
+  }
+  /** Whether Read aloud / Voice chat show above the composer; absent (shown) on workers before 0.2. */
+  chat_controls?: boolean
   sessions: number
   version: string
 }
@@ -196,13 +228,6 @@ export interface SessionStartedEvent {
 export interface SessionStoppedEvent {
   session_id: string
   reason: string
-  timestamp_ms: number
-}
-
-/** Legacy event retained for compatibility; browser playback uses local audio events. */
-export interface SpeechEndedEvent {
-  speech_id: string
-  reason: 'ended' | 'stopped' | 'failed' | string
   timestamp_ms: number
 }
 
@@ -243,9 +268,24 @@ export interface ComposerActionProps {
   isStreaming: boolean
 }
 
+/** A key in the console's shortcut syntax, one chord or one per platform. */
+export type ComposerShortcut = string | { mac: readonly string[]; other: readonly string[] }
+
+/** The palette row and key a console may give a composer action (ADE 2026-10 and later). */
+export interface ComposerActionCommand {
+  title: string
+  detail?: string
+  keywords?: readonly string[]
+  shortcut?: ComposerShortcut
+  firesWhileTyping?: boolean
+  enabled?: () => boolean
+  run: () => void
+}
+
 export interface ComposerActionRegistration {
   id: string
   render: ComponentType<ComposerActionProps>
+  command?: ComposerActionCommand
 }
 
 /** `host.chat` on a console that ships the composer toolbar slot; feature-detect the method. */

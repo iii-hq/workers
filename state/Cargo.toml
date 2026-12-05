@@ -2,9 +2,9 @@
 
 [package]
 name = "iii-state"
-version = "0.22.18"
+version = "0.23.5"
 edition = "2024"
-description = "State worker for iii — key-value state with reactive change triggers (state trigger type, state::* functions)"
+description = "State worker for iii — key-value state (state::* functions) with an observable change event (state::on-changed)"
 license = "Apache-2.0"
 repository = "https://github.com/iii-hq/workers"
 publish = false
@@ -18,30 +18,40 @@ name = "state"
 path = "src/main.rs"
 
 [dependencies]
-iii-sdk = "0.23"
+iii-sdk = "=0.27.0"
 iii-worker-paths = { path = "../crates/worker-paths" }
 # UpdateOp / StreamSetResult / StreamUpdateResult / UpdateOpError / MergePath —
 # the exact types the builtin used; pinned to the version iii-sdk resolves.
-iii-helpers = "0.23"
-# Worker-side injectable console UI (content function + console:script/style
-# triggers + hot-reload watcher) — direct link, never published.
+iii-helpers = "=0.27.0"
+# Worker-side injectable console UI (content function + one ade::ui::asset
+# observer per asset + hot-reload watcher) — direct link, never published.
 iii-console-ui = { path = "../crates/console-ui" }
 async-trait = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "fs"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
-serde_yaml = "0.9"
+serde_yaml_ng = "0.10"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
 schemars = "0.8"
 # Store port (engine/src/builtins/kv.rs): insertion-ordered scope maps + the
-# byte-identical rkyv on-disk format.
+# byte-identical rkyv on-disk format. rkyv is built with 64-bit pointers for
+# scopes over 1 GiB; src/disk_format.rs encodes the builtin's 32-bit layout.
 indexmap = { version = "2", features = ["serde"] }
-rkyv = "0.8"
+rkyv = { version = "0.8", features = ["pointer_width_64"] }
 redis = { version = "1", features = ["tokio-comp", "connection-manager"] }
+# Unique temp paths and scopes in tests.
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 serial_test = "3"
-uuid = { version = "1", features = ["v4"] }
+
+# Release profile for published binaries: thin LTO with one codegen unit runs
+# faster than Cargo's default, and strip drops the symbol table for a smaller
+# download at no runtime cost.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

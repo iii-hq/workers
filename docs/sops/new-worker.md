@@ -1,7 +1,8 @@
 # Add a worker
 
-Use this checklist for every first-party worker. Rust daemon implementation
-details are in [`binary-worker.md`](binary-worker.md).
+Use this checklist for every first-party worker. Binary implementation details
+are in [`binary-worker.md`](binary-worker.md) for Rust and
+[`go-binary-worker.md`](go-binary-worker.md) for Go.
 
 ## Identity and files
 
@@ -9,10 +10,14 @@ details are in [`binary-worker.md`](binary-worker.md).
   `^[a-z0-9][a-z0-9_-]*$`.
 - Add the package manifest that owns the version: `Cargo.toml`, `package.json`,
   or `pyproject.toml`.
-- Add a consumer-facing `README.md` and a non-empty `tests/` directory.
-- Add `iii.worker.yaml` for local development, scaffolding and `iii worker`.
+- Add a consumer-facing `README.md` and a non-empty `tests/` directory, or
+  adjacent `*_test.go` files for Go workers.
+- Add `iii.worker.yaml` for local development, scaffolding and Compose.
 - Add an entry to the private
   [`.deploy/workers.yaml`](../../.deploy/workers.yaml) build catalog.
+- Optionally add `screenshots/` with the images the Worker Store shows and
+  their list, `screenshots/screenshots.yaml`; see
+  [`screenshots.md`](screenshots.md).
 
 The private entry contains exactly `source`, `artifact`, and `publish`. Public
 runtime and Registry metadata stay in `iii.worker.yaml`.
@@ -26,6 +31,13 @@ For a first-party package, set private `publish: true` and put its non-empty
 license, description, dependency ranges, configuration, and discovery tags in
 the public manifest. Fixtures use private `publish: false` and are never
 deployment targets.
+
+Set `iii_engine_version: ">=0.26.0"` in the public manifest of every worker
+built on the 0.26 SDK. Any other worker that needs a minimum iii engine
+declares it the same way: a semver range like Node's `engines` (e.g.
+`">=0.26.0"`; no `v`, prerelease, wildcard or hyphen range). The schema keeps
+the field optional; CI rejects
+any other shape.
 
 Never put API keys, tokens, `III_*` connection settings, or mutable external
 references in public defaults; the compiler rejects them before producing the
@@ -54,6 +66,8 @@ python3 .github/scripts/deployment_compiler.py compile-index \
 Run the language suite that CI will select:
 
 - Rust: `cargo fmt --all -- --check`, clippy, and locked tests.
+- Go: `gofmt` checks, `go vet -mod=readonly ./...`,
+  `go test -mod=readonly ./...`, and `make build` with `CGO_ENABLED=0`.
 - JavaScript: Biome and package tests.
 - Python: Ruff and pytest.
 
@@ -68,13 +82,17 @@ If registration needs safe startup defaults, add `config.collect.yaml` beside
 release prepare reads those exact bytes from the selected source SHA and passes
 the file only to the isolated interface-capture process.
 
+When the worker has `screenshots/screenshots.yaml`, both commands above check
+it against the Registry's limits (format, pixel size, file size, counts,
+captions) and name each entry that fails; see [`screenshots.md`](screenshots.md).
+
 ## Release readiness
 
 Commit the source metadata in `source.package_manifest`. The descriptor index
 workflow records its version at the merged source SHA, while Release Control
 selects the exact deployment target version independently. Prepare never edits
 the manifest. Ensure each declared
-bundle file exists, every Rust target is supported, and OCI Docker inputs are
+bundle file exists, every binary target is supported, and OCI Docker inputs are
 fully pinned before requesting a release.
 
 New release policy belongs in Release Control. Do not add another tag-triggered

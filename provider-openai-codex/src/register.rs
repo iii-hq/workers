@@ -1,25 +1,25 @@
-//! Boot wiring: function surface, the router::ready rebind, and the
+//! Boot wiring: function surface, the router::on-ready observer, and the
 //! declare-with-backoff loop (spec § Registration lifecycle).
 use crate::config::{DEFAULT_API_URL, DEFAULT_MAX_TOKENS};
 use crate::discovery::{
-    make_refresh_models, refresh_models, refresh_models_periodically, CatalogRefreshState,
+    CatalogRefreshState, make_refresh_models, refresh_models, refresh_models_periodically,
 };
 use crate::errors::invalid_request_from_serde;
 use crate::session::AuthManager;
 use crate::stream_fn::make_stream;
 use crate::surface;
-use crate::{router_client, state, PROVIDER_ID};
+use crate::{PROVIDER_ID, router_client, state};
 use iii_sdk::errors::Error;
-use iii_sdk::protocol::RegisterTriggerInput;
 use iii_sdk::{IIIClient, RegisterFunction};
-use llm_router::provider_scaffold::aborts::{make_abort, StreamAborts};
+use llm_router::provider_scaffold::aborts::{StreamAborts, make_abort};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
 use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
+use llm_router::provider_scaffold::router_client::observe_router_ready;
 use llm_router::types::model::ThinkingLevel;
 use llm_router::types::router::{
     ProviderDeclaration, ProviderDefaults, ProviderReadyAck, RouterReadyEvent,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -79,10 +79,10 @@ pub async fn declare_once(iii: &IIIClient) -> Result<(), Error> {
         payload["token"] = json!(t);
     }
     let resp = router_client::register(iii, payload).await?;
-    if let Some(t) = resp.get("registration_token").and_then(Value::as_str) {
-        if token.as_deref() != Some(t) {
-            persist_registration_token(iii, t).await?;
-        }
+    if let Some(t) = resp.get("registration_token").and_then(Value::as_str)
+        && token.as_deref() != Some(t)
+    {
+        persist_registration_token(iii, t).await?;
     }
     Ok(())
 }
@@ -170,7 +170,7 @@ pub async fn register_provider_with_auth(
 ) -> Result<(), Error> {
     // Shared per-process cache for the registration token and the resolve
     // response (see llm_router::provider_scaffold::cache). Invalidated on
-    // router::ready — a restarted router may carry new config and reissues
+    // router::on-ready — a restarted router may carry new config and reissues
     // declare/refresh anyway — and on upstream auth errors (stream_fn).
     let cache = ScaffoldCache::new();
     // Reads are silence-bounded: a stalled upstream otherwise pings the router
@@ -280,13 +280,12 @@ pub async fn register_provider_with_auth(
             .metadata(json!({ "internal": true })),
         );
     }
-    let _ = iii.register_trigger(RegisterTriggerInput::new(
-        "router::ready",
-        surface::ON_ROUTER_READY_ID,
-        json!({}),
-    ));
+    // The observer outlives router restarts: it waits `pending` while
+    // llm-router is down, and every router start's ready event reaches it.
+    observe_router_ready(&iii, surface::ON_ROUTER_READY_ID);
 
     crate::login::register(&iii, auth.clone());
+    crate::token::register(&iii, auth.clone());
     {
         let mut changed = auth.subscribe();
         let (iii, http, refresh_state, auth) = (

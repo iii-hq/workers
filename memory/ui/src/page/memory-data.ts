@@ -3,19 +3,20 @@
  * injected console page.
  *
  * Ported from the console's `lib/memory.ts`: the function ids, payload
- * shapes, and zod parsing are verbatim; only the transport changed — every
- * call now takes the tab's `host` and routes through `host.iii.trigger(...)`
- * instead of a console-internal iii client. The memory functions return
+ * shapes, and zod parsing are verbatim; every call takes the tab's `host`
+ * and routes through `host.iii.call(...)`. The memory functions return
  * their result object directly (no `{ value }` envelope), so reads parse the
  * response as-is.
  *
  * Conventions: zod schemas with optional fields for cross-version tolerance,
- * `safeParse` + drop unparseable rows on reads, plain `trigger` on mutations
+ * `safeParse` + drop unparseable rows on reads, plain `call` on mutations
  * (errors propagate to the page hook).
  */
 
 import type { Host } from '@iii-dev/console-ui'
+import { errorMessage } from '@iii-dev/console-ui/format'
 import { z } from 'zod'
+import { mergeRule } from './rule-merge'
 
 const provenanceSchema = z.object({
   session_id: z.string().nullish(),
@@ -73,6 +74,8 @@ const recallSchema = z.object({
 export interface RecalledMemory {
   memory: MemoryItem
   score: number
+  /** The bank holding it, when not the previewed one (its layer). */
+  bank?: string
 }
 
 function parseMemory(raw: unknown): MemoryItem | null {
@@ -81,7 +84,7 @@ function parseMemory(raw: unknown): MemoryItem | null {
 }
 
 export async function listBanks(host: Host): Promise<MemoryBank[]> {
-  const res = await host.iii.trigger<unknown>('memory::bank::list', {})
+  const res = await host.iii.call<unknown>('memory::bank::list', {})
   const parsed = bankListSchema.safeParse(res)
   if (!parsed.success) return []
   return parsed.data.banks
@@ -95,7 +98,7 @@ export async function createBank(
   name: string,
   description?: string,
 ): Promise<void> {
-  await host.iii.trigger('memory::bank::create', { name, description })
+  await host.iii.call('memory::bank::create', { name, description })
 }
 
 export const MEMORIES_PAGE_SIZE = 100
@@ -108,7 +111,7 @@ export async function listMemories(
   limit = MEMORIES_PAGE_SIZE,
   tag: string | null = null,
 ): Promise<{ memories: MemoryItem[]; total: number }> {
-  const res = await host.iii.trigger<unknown>('memory::list', {
+  const res = await host.iii.call<unknown>('memory::list', {
     bank,
     limit,
     offset,
@@ -131,7 +134,7 @@ export async function saveMemory(
   text: string,
   pinned: boolean,
 ): Promise<void> {
-  await host.iii.trigger('memory::save', { bank, text, pinned })
+  await host.iii.call('memory::save', { bank, text, pinned })
 }
 
 export async function updateMemory(
@@ -140,7 +143,14 @@ export async function updateMemory(
   id: string,
   text: string,
 ): Promise<void> {
-  await host.iii.trigger('memory::update', { bank, id, text })
+  await host.iii.call('memory::update', { bank, id, text })
+}
+
+/** What the pin control does, said on the control itself. */
+export function pinTitle(pinned: boolean): string {
+  return pinned
+    ? 'unpin (shown only when recalled; automatic consolidation allowed again)'
+    : 'pin (always shown to the agent, newest pins first under a small cap; untouchable by every automatic path)'
 }
 
 export async function pinMemory(
@@ -149,7 +159,7 @@ export async function pinMemory(
   id: string,
   pinned: boolean,
 ): Promise<void> {
-  await host.iii.trigger('memory::pin', { bank, id, pinned })
+  await host.iii.call('memory::pin', { bank, id, pinned })
 }
 
 export async function deleteMemory(
@@ -157,14 +167,14 @@ export async function deleteMemory(
   bank: string,
   id: string,
 ): Promise<void> {
-  await host.iii.trigger('memory::delete', { bank, id })
+  await host.iii.call('memory::delete', { bank, id })
 }
 
 export async function listRules(
   host: Host,
   bank: string,
 ): Promise<MemoryRule[]> {
-  const res = await host.iii.trigger<unknown>('memory::rule::list', { bank })
+  const res = await host.iii.call<unknown>('memory::rule::list', { bank })
   const parsed = ruleListSchema.safeParse(res)
   if (!parsed.success) return []
   return parsed.data.rules
@@ -173,13 +183,74 @@ export async function listRules(
     .map((p) => p.data)
 }
 
-export async function setRule(
+/** `expected`: the content the caller last read; the worker refuses the
+ * write as `rule_changed` when the rule holds anything else ('' = must not
+ * exist yet). Omitted, it replaces unchecked. */
+async function setRule(
   host: Host,
   bank: string,
   name: string,
   content: string,
+  expected?: string,
 ): Promise<void> {
-  await host.iii.trigger('memory::rule::set', { bank, name, content })
+  await host.iii.call('memory::rule::set', {
+    bank,
+    name,
+    content,
+    ...(expected !== undefined ? { expected } : {}),
+  })
+}
+
+const SAVE_TRIES = 3
+
+/**
+ * Saves a rule edited from `expected`. When something else wrote the rule
+ * meanwhile (a learned correction, a promotion, a demotion), the draft is
+ * merged with what the rule holds now and sent again, up to 3 tries. A
+ * create or a delete is never merged, nor is a merge sent that would become
+ * one: the refusal is thrown. Resolves to
+ * what the rule holds after the write ('' once deleted), redacted and
+ * already capped by the worker.
+ */
+export async function saveRule(
+  host: Host,
+  bank: string,
+  name: string,
+  content: string,
+  expected: string,
+): Promise<string> {
+  let draft = content
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await setRule(host, bank, name, draft, expected)
+      break
+    } catch (err) {
+      const mergeable = expected !== '' && draft.trim() !== ''
+      if (
+        attempt >= SAVE_TRIES ||
+        !mergeable ||
+        !errorMessage(err).includes('rule_changed')
+      )
+        throw err
+      const theirs = await ruleContent(host, bank, name)
+      const merged = mergeRule(expected, draft, theirs)
+      // Deleted meanwhile, or merged down to nothing: a merge never turns
+      // into a create or an unconfirmed delete.
+      if (theirs === '' || merged.trim() === '') throw err
+      draft = merged
+      expected = theirs
+    }
+  }
+  return ruleContent(host, bank, name)
+}
+
+async function ruleContent(
+  host: Host,
+  bank: string,
+  name: string,
+): Promise<string> {
+  const rules = await listRules(host, bank)
+  return rules.find((r) => r.name === name)?.content ?? ''
 }
 
 const tagsSchema = z.object({
@@ -193,7 +264,7 @@ export async function listTags(
   host: Host,
   bank: string,
 ): Promise<{ tag: string; count: number }[]> {
-  const res = await host.iii.trigger<unknown>('memory::tags', { bank })
+  const res = await host.iii.call<unknown>('memory::tags', { bank })
   const parsed = tagsSchema.safeParse(res)
   return parsed.success ? parsed.data.tags : []
 }
@@ -201,7 +272,7 @@ export async function listTags(
 /** Drop the worker's RAM state and re-read every bank from disk — picks
  * up hand-edited rule/memory files. */
 export async function reloadStore(host: Host): Promise<void> {
-  await host.iii.trigger('memory::reload', {})
+  await host.iii.call('memory::reload', {})
 }
 
 const previewSchema = z.object({
@@ -210,7 +281,13 @@ const previewSchema = z.object({
   rules: z.number().default(0),
   rules_truncated: z.boolean().default(false),
   memories: z
-    .array(z.object({ memory: z.unknown(), score: z.number() }))
+    .array(
+      z.object({
+        memory: z.unknown(),
+        score: z.number(),
+        bank: z.string().nullish(),
+      }),
+    )
     .default([]),
   message: z.string().nullish(),
   retrieval: z.string().default(''),
@@ -232,7 +309,7 @@ export async function preview(
   bank: string,
   query: string,
 ): Promise<TurnPreview> {
-  const res = await host.iii.trigger<unknown>('memory::preview', { bank, query })
+  const res = await host.iii.call<unknown>('memory::preview', { bank, query })
   const parsed = previewSchema.safeParse(res)
   if (!parsed.success) {
     return {
@@ -249,9 +326,11 @@ export async function preview(
     rules: parsed.data.rules,
     rulesTruncated: parsed.data.rules_truncated,
     memories: parsed.data.memories
-      .map((r) => {
+      .map((r): RecalledMemory | null => {
         const memory = parseMemory(r.memory)
-        return memory ? { memory, score: r.score } : null
+        return memory
+          ? { memory, score: r.score, bank: r.bank ?? undefined }
+          : null
       })
       .filter((r): r is RecalledMemory => r !== null),
     message: parsed.data.message ?? null,
@@ -265,7 +344,7 @@ export async function recall(
   query: string,
   limit = 20,
 ): Promise<{ retrieval: string; memories: RecalledMemory[] }> {
-  const res = await host.iii.trigger<unknown>('memory::recall', {
+  const res = await host.iii.call<unknown>('memory::recall', {
     bank,
     query,
     limit,

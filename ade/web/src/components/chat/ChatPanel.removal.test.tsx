@@ -22,7 +22,10 @@ vi.mock('@/lib/sessions/removal-preview', () => ({
 vi.mock('@/hooks/use-container-narrow', () => ({
   useContainerNarrow: () => [() => {}, false],
 }))
-vi.mock('@/hooks/use-media-query', () => ({ useMediaQuery: () => false }))
+vi.mock('@/hooks/use-media-query', () => ({
+  DESKTOP_POINTER_QUERY: '(hover: hover) and (pointer: fine)',
+  useMediaQuery: () => false,
+}))
 vi.mock('@/components/sidebar/ConversationSidebar', () => ({
   ConversationSidebar: ({ onRemove }: { onRemove: (id: string) => void }) => (
     <button type="button" onClick={() => onRemove(mocks.target)}>
@@ -69,7 +72,7 @@ function button(text: string) {
   if (!match) throw new Error(`Missing button: ${text}`)
   return match
 }
-const dialog = () => document.querySelector('[role="dialog"]')
+const dialog = () => document.querySelector('[role="alertdialog"]')
 const click = async (text: string) => act(async () => button(text).click())
 const pressEscape = async () =>
   act(async () => {
@@ -159,9 +162,7 @@ describe('ChatPanel contextual delete confirmation', () => {
       })
       await click('Request removal')
       expect(button(label).disabled).toBe(false)
-      expect(dialog()?.querySelector('h2')?.textContent).toBe(
-        `${label} conversation?`,
-      )
+      expect(dialog()?.querySelector('h2')?.textContent).toBe(`${label} chat?`)
       expect(dialog()?.textContent?.includes('subagent')).toBe(hasChildren)
       expect(dialog()?.textContent?.includes('Running work')).toBe(
         hasRunningWork,
@@ -224,7 +225,7 @@ describe('ChatPanel contextual delete confirmation', () => {
     expect(mocks.getRemovalPreview).toHaveBeenCalledTimes(2)
     expect(mocks.remove).not.toHaveBeenCalled()
   })
-  it('clears a failed preview once session::deleted removes that conversation', async () => {
+  it('clears a failed preview once session::on-deleted removes that conversation', async () => {
     mocks.getRemovalPreview.mockRejectedValueOnce(new Error('offline'))
     await click('Request removal')
     expect(document.querySelector('[role="alert"]')?.textContent).toContain(
@@ -300,14 +301,18 @@ describe('ChatPanel contextual delete confirmation', () => {
 
   it('only opens confirmation, describes descendants and surviving parent, and focuses Cancel', async () => {
     await click('Request removal')
-    expect(dialog()?.textContent).toContain('Selected child')
-    expect(dialog()?.textContent).toContain('its subagent conversations')
+    // The description says what happens, not which conversation: the
+    // title is the row the user just picked.
+    expect(dialog()?.textContent).not.toContain('Selected child')
+    expect(dialog()?.textContent).toContain(
+      'This chat and its subagent chats will be permanently deleted.',
+    )
     expect(dialog()?.textContent).toContain(
       'The parent will be notified, not stopped or deleted.',
     )
     expect(dialog()?.textContent).toContain('This cannot be undone.')
-    expect(dialog()?.hasAttribute('data-chat-delete-dialog')).toBe(true)
-    expect(dialog()?.querySelector('[data-chat-delete-actions]')).not.toBeNull()
+    // The dialog hands focus to Cancel on its next frame.
+    await act(() => new Promise<void>((r) => requestAnimationFrame(() => r())))
     expect(document.activeElement).toBe(button('Cancel'))
     expect(mocks.remove).not.toHaveBeenCalled()
   })
@@ -348,14 +353,11 @@ describe('ChatPanel contextual delete confirmation', () => {
     })
     expect(dialog()).not.toBeNull()
     expect(dialog()?.getAttribute('aria-busy')).toBe('true')
-    expect(document.querySelector('[role="status"]')?.textContent).toContain(
-      "Closing the panel won't cancel deletion",
-    )
     await act(async () => pending.resolve())
     expect(dialog()).toBeNull()
   })
 
-  it('keeps the title if session::deleted removes the sidebar row during the wait', async () => {
+  it('keeps the title if session::on-deleted removes the sidebar row during the wait', async () => {
     const pending = deferred()
     mocks.remove.mockReturnValueOnce(pending.promise)
     await click('Request removal')
@@ -371,9 +373,9 @@ describe('ChatPanel contextual delete confirmation', () => {
         </TooltipProvider>,
       ),
     )
-    expect(dialog()?.textContent).toContain('Selected child')
+    expect(dialog()?.textContent).toContain('This chat')
     await act(async () => pending.reject(new Error('finalization failed')))
-    expect(dialog()?.textContent).toContain('Selected child')
+    expect(dialog()?.textContent).toContain('This chat')
     expect(document.querySelector('[role="alert"]')?.textContent).toContain(
       'finalization failed',
     )
@@ -397,11 +399,13 @@ describe('ChatPanel contextual delete confirmation', () => {
     await click('Request removal')
     const descriptionId = dialog()?.getAttribute('aria-describedby')
     const description = document.getElementById(descriptionId ?? '')
-    expect(description?.textContent).toContain(title)
-    expect(description?.textContent).not.toContain('subagent')
+    expect(description?.textContent).not.toContain(title)
+    expect(description?.textContent).toBe(
+      'This chat will be permanently deleted. This cannot be undone.',
+    )
     await click('Delete')
     const alert = dialog()?.querySelector('[role="alert"]')
-    expect(alert?.hasAttribute('data-chat-delete-error')).toBe(true)
+    expect(alert).not.toBeNull()
     expect(alert?.textContent).toContain(error)
     expect(button('Close').disabled).toBe(false)
     expect(button('Retry delete').disabled).toBe(false)
@@ -415,7 +419,7 @@ describe('ChatPanel contextual delete confirmation', () => {
       'function_not_found',
     )
     expect(mocks.useConversationsCtx().conversations).toContain(child)
-    expect(dialog()?.textContent).toContain('Selected child')
+    expect(dialog()?.textContent).toContain('This chat')
     expect(button('Retry stop and delete').disabled).toBe(false)
     await click('Retry stop and delete')
     expect(mocks.remove).toHaveBeenCalledTimes(2)

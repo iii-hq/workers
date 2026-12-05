@@ -2,7 +2,7 @@
  * Lazy loaders for the two vendor bundles (`canvas/mermaid.js`,
  * `canvas/freeform.js`).
  *
- * The console serves every injected asset at `GET <base>/ui/<path>` and its
+ * The ADE worker serves every injected asset at `GET <base>/ui/<path>` and its
  * own loader resolves that URL against `document.baseURI` (the console
  * supports arbitrary subpath mounting) — these loaders do the same. `host` is
  * accepted for future host-provided resolution, but the current Host contract
@@ -114,7 +114,7 @@ const FREEFORM_CSS_MARKER = 'data-canvas-freeform-css'
 /**
  * Put the excalidraw stylesheet in the document, exactly once.
  *
- * WHY it rides JS injection instead of the `console:style` channel: injected
+ * WHY it rides JS injection instead of a `style` asset: injected
  * style assets must scope every rule under `[data-iii-ui="canvas"]`, and
  * excalidraw's vendor sheet cannot be rewritten that way — so it ships as a
  * text export of the vendor bundle and lands here, tagged

@@ -3,17 +3,18 @@
 //! Boot sequence:
 //!   1. Parse CLI / load YAML config (with fallback to defaults).
 //!   2. Connect to the iii engine over WebSocket.
-//!   3. Register the custom trigger types
+//!   3. Register the change functions
 //!      `directory::skills::on-change` /
 //!      `directory::system-prompts::on-change` /
-//!      `directory::agents::on-change`.
+//!      `directory::agents::on-change` / `directory::kits::on-change`.
 //!   4. Register every public function against the engine — every
 //!      registration sits under `directory::*` (search, skills, system
 //!      prompts, agents, registry, and one engine-info wrapper).
-//!   5. (Optional) Subscribe to `worker` trigger for auto-download on
-//!      worker add events and run a boot reconcile for missing skills.
+//!   5. (Optional) Run a boot reconcile for missing or outdated skills, and run its
+//!      worker pass again whenever a worker connects (it observes
+//!      `engine::on-workers-changed`), so workers added later get theirs.
 //!   6. Start the filesystem watch so external edits under the directory
-//!      roots fire the matching `on-change` (best-effort, never fatal).
+//!      roots call the matching `on-change` (best-effort, never fatal).
 //!   7. Sleep on Ctrl+C, then `shutdown_async` cleanly.
 //!
 //! Write paths are `directory::skills::download*` (bulk materialization)
@@ -27,28 +28,30 @@
 //! introspection is native, with `directory::engine::functions::info` retained
 //! as a narrow wrapper for restricted callers.
 
-use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 
 use anyhow::{Context, Result};
 use clap::Parser;
 use iii_sdk::errors::Error;
-use iii_sdk::protocol::RegisterTriggerInput;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{register_worker, IIIClient, InitOptions, RegisterFunction};
-use serde_json::json;
+use iii_sdk::{Capture, IIIClient, InitOptions, RegisterFunction, Source, register_worker};
+use serde_json::Value;
 
 use iii_directory::config::{FunctionSearchMode, SharedConfig, SkillsConfig};
+use iii_directory::events::ChangeSources;
 use iii_directory::functions::download::{
-    download_worker_skills, reconcile_decision, InFlightGuard,
+    ClassifiedInput, InFlightGuard, download_worker_skills, fan_out, reconcile_decision,
+    refresh_decision,
 };
 use iii_directory::functions::registry::RegistryCache;
+use iii_directory::functions::search::call_namespace;
+use iii_directory::functions::search_index::ToolSchema;
 use iii_directory::functions::skills::{
-    compose_status_request, make_registered_cache, parse_worker_names, RegisteredWorkersCache,
-    ENGINE_NAMESPACE,
+    ENGINE_NAMESPACE, RegisteredWorkersCache, compose_status_request, make_registered_cache,
 };
 use iii_directory::sources::registry::VersionSpec;
-use iii_directory::{configuration, functions, manifest, trigger_types};
+use iii_directory::{configuration, events, functions, manifest};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -185,22 +188,22 @@ async fn main() -> Result<()> {
     let registry_cache = RegistryCache::new_shared(cache_ttl_ms.clone());
     let cfg_handle: SharedConfig = cfg.into_shared();
 
-    // Custom trigger types come first because the download function captures
-    // the subscriber sets it'll fan out to on success.
-    let registered = trigger_types::register_all(&iii);
+    // The change functions come first: the write functions call them on
+    // success.
+    let sources = events::register_all(&iii);
     functions::register_all_with_cache(
         &iii,
         &cfg_handle,
-        &registered,
+        &sources,
         &registered_cache,
         registry_cache.clone(),
     );
     functions::log_fs_health(&cfg_handle.load_full());
 
     // Function search: seed the engine-catalog snapshot (best effort — the
-    // functions-available push refreshes it), register
+    // engine::on-functions-changed observer refreshes it), register
     // directory::search_functions + its internal hook/preview/listener, and
-    // reconcile the pre-generate hint binding with the inject_hint knob.
+    // reconcile the pre-generate hint observer with the inject_hint knob.
     let search_catalog: functions::search::CatalogCell =
         Arc::new(tokio::sync::RwLock::new(Arc::new(Vec::new())));
     let semantic =
@@ -224,13 +227,25 @@ async fn main() -> Result<()> {
         iii: Some(iii.clone()),
     };
     functions::search::register(&iii, &search_deps);
-    functions::search::bind_best_effort(&iii);
+    // The same model, as router::embed's local embedder.
+    functions::embed_provider::register(&iii, &semantic);
+    functions::search::observe_catalog_changes(&iii);
     // The judge's context window (compact options, tournament) follows the
     // hub's default provider: re-read it as soon as the hub's configuration
-    // changes instead of when the cache expires.
+    // changes instead of when the cache expires. The judge worker is
+    // optional and `follow` retries `judge::configuration-id` every 5 s until
+    // it answers: on a project without the judge every miss is an engine
+    // `Function not found` ERROR. So the follow starts only once the hub's
+    // entry point is in the discovery catalog, which
+    // engine::on-functions-changed keeps fresh: the wait costs no engine call.
     let judge = search_deps.judge.clone();
     let follower = iii.clone();
+    let judge_catalog = search_catalog.clone();
+    let own = search_deps.own_namespace();
     tokio::spawn(async move {
+        while !judge_hub_installed(&judge_catalog.read().await, &own) {
+            tokio::time::sleep(JUDGE_HUB_CHECK_INTERVAL).await;
+        }
         match iii_config_client::follow(
             &follower,
             "judge",
@@ -258,56 +273,49 @@ async fn main() -> Result<()> {
                 "downloading the pinned MiniLM search bundle in the background (first run, \
                  ~180 MB, every file verified by length and SHA-256); BM25 serves meanwhile"
             );
-            match functions::search_semantic::download_bundle(&root).await {
-                Ok(()) => {
-                    tracing::info!(path = %root.display(), "MiniLM search bundle ready");
-                    let tools = catalog.read().await;
-                    semantic.rebuild(tools.clone());
-                }
-                Err(error) => tracing::warn!(
-                    %error,
-                    path = %root.display(),
-                    "MiniLM search bundle download failed; directory::search_functions runs \
-                     BM25-only until the bundle is provisioned"
-                ),
-            }
+            functions::search_semantic::download_until_ready(&semantic, &root, || {
+                functions::search_semantic::download_bundle(&root)
+            })
+            .await;
+            let tools = catalog.read().await;
+            semantic.rebuild(tools.clone());
         });
     }
-    let hint_binding = iii_directory::hook::HintBindingState::default();
-    iii_directory::hook::apply(&iii, &hint_binding, cfg_handle.load().inject_hint);
+    let hint_observer = iii_directory::hook::HintObserverSlot::default();
+    iii_directory::hook::apply(&iii, &hint_observer, cfg_handle.load().inject_hint);
 
     // Injectable console UI: the directory editor page, the
-    // directory::* function-trigger renderer, and the configuration form.
+    // directory::* function-call renderer, and the configuration form.
     iii_directory::ui::register(&iii);
 
-    // Auto-download: subscribe to worker add events + boot reconcile. Wired
-    // from the boot value of `auto_download` (a topology field — changing it
-    // requires a restart).
+    // Auto-download: boot reconcile, then the worker pass again on every
+    // worker connection (observed). Wired from the boot value of
+    // `auto_download` (a topology field — changing it requires a restart).
     if auto_download {
         let in_flight = Arc::new(InFlightGuard::new());
-        setup_auto_download(&iii, &cfg_handle, &registered_cache, &in_flight);
+        setup_auto_download(&iii, &cfg_handle, &registered_cache, &in_flight, sources);
         spawn_boot_reconcile(
             iii.clone(),
             cfg_handle.clone(),
             registered_cache.clone(),
             in_flight,
+            sources,
         );
     }
 
-    // Bind the configuration-change trigger so tunable fields hot-reload.
+    // Observe configuration changes so tunable fields hot-reload.
     let state = configuration::SharedState::new(
         cfg_handle.clone(),
         cache_ttl_ms,
         registry_cache,
         registered_cache,
         boot_topology,
-        hint_binding,
+        hint_observer,
         search_deps.clone(),
     );
-    configuration::register_config_trigger(&iii, state)
-        .context("registering configuration change trigger")?;
+    configuration::observe_config_changes(&iii, state);
 
-    // Filesystem watch: external edits under the directory roots fire the
+    // Filesystem watch: external edits under the directory roots call the
     // matching on-change with { op: "external" }. Failure to start is a
     // degradation (tabs refresh on interaction only), never fatal.
     let cfg_now = cfg_handle.load_full();
@@ -325,28 +333,23 @@ async fn main() -> Result<()> {
     // Profile roots: the read-write project root is always watched; the
     // user-global `~/.iii/agents` root only when it already exists — this
     // worker edits profiles there in place but never materializes the
-    // directory itself.
+    // directory itself. A directory already watched under another kind is
+    // added again under this one: its edits must reach both change functions.
     for (i, profiles_root) in cfg_now.resolved_agents_roots().into_iter().enumerate() {
         if i > 0 && !profiles_root.is_dir() {
             continue;
         }
-        if !watch_roots.iter().any(|root| root.path == profiles_root) {
-            watch_roots.push(iii_directory::watch::WatchRoot {
-                path: profiles_root,
-                kind: iii_directory::watch::WatchRootKind::AgentProfiles,
-            });
-        }
+        watch_roots.push(iii_directory::watch::WatchRoot {
+            path: profiles_root,
+            kind: iii_directory::watch::WatchRootKind::AgentProfiles,
+        });
     }
     // The agent-skills roots (project + user-global) are watched only when
     // they already exist. This worker must never materialize (or write)
     // `.agents/skills` / `~/.agents/skills` — they are owned by external
     // agent tooling.
     for agent_skills_root in cfg_now.resolved_agents_skills_roots() {
-        if agent_skills_root.is_dir()
-            && !watch_roots
-                .iter()
-                .any(|root| root.path == agent_skills_root)
-        {
+        if agent_skills_root.is_dir() {
             watch_roots.push(iii_directory::watch::WatchRoot {
                 path: agent_skills_root,
                 kind: iii_directory::watch::WatchRootKind::AgentSkills,
@@ -354,24 +357,16 @@ async fn main() -> Result<()> {
         }
     }
     let watch_iii = iii.clone();
-    // Named fields, not a tuple: transposing two positional subscriber sets
-    // would compile, pass every test, and route pasted system prompts to the
-    // wrong subscribers.
-    let watch_sets = trigger_types::RegisteredTriggerTypes {
-        skills: registered.skills.clone(),
-        system_prompts: registered.system_prompts.clone(),
-        agents: registered.agents.clone(),
-    };
     let rt = tokio::runtime::Handle::current();
     let _fs_watch = match iii_directory::watch::spawn_fs_watch(watch_roots, move |kind| {
-        let set = match kind {
-            iii_directory::fs_source::SourceKind::Skill => watch_sets.skills.clone(),
-            iii_directory::fs_source::SourceKind::SystemPrompt => watch_sets.system_prompts.clone(),
-            iii_directory::fs_source::SourceKind::Agent => watch_sets.agents.clone(),
+        let source = match kind {
+            iii_directory::fs_source::SourceKind::Skill => sources.skills,
+            iii_directory::fs_source::SourceKind::SystemPrompt => sources.system_prompts,
+            iii_directory::fs_source::SourceKind::Agent => sources.agents,
         };
         let iii = watch_iii.clone();
         rt.spawn(async move {
-            trigger_types::dispatch(&iii, &set, serde_json::json!({ "op": "external" })).await;
+            events::emit(&iii, source, serde_json::json!({ "op": "external" })).await;
         });
     }) {
         Ok(h) => {
@@ -392,142 +387,239 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-/// `worker` trigger payload for `directory::__on_worker_added`. Only `worker`
-/// is read; declared as a struct so the function publishes a typed schema.
+/// What `directory::__on_workers_changed` receives: the `Observed` envelope
+/// of an `engine::on-workers-changed` call, captured as output. Only the
+/// event's `event` is read; declared as a struct so the function publishes a
+/// typed schema.
 #[derive(Debug, Default, serde::Deserialize, schemars::JsonSchema)]
-struct WorkerAddedEvent {
+struct WorkersChanged {
     #[serde(default)]
-    worker: Option<String>,
+    output: WorkerChange,
+}
+
+/// The `engine::on-workers-changed` event (the observed call's output).
+#[derive(Debug, Default, serde::Deserialize, schemars::JsonSchema)]
+struct WorkerChange {
+    #[serde(default)]
+    event: String,
+}
+
+impl WorkersChanged {
+    /// A connection is when a worker Compose just added comes up; its
+    /// metadata update and every disconnect bring no new worker.
+    fn is_connect(&self) -> bool {
+        self.output.event == "worker_connected"
+    }
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
-struct WorkerAddedAck {
+struct WorkersChangedAck {
     ok: bool,
 }
 
-/// Register the internal `directory::__on_worker_added` handler and
-/// subscribe to the `worker` trigger type for `add` operations.
+/// The engine's worker connection events.
+const WORKERS_ON_CHANGED_FN: &str = "engine::on-workers-changed";
+
+/// The judge hub's public entry point: once it is in the discovery catalog the
+/// optional `judge` worker is installed and its configuration can be followed.
+const JUDGE_HUB_FN: &str = "judge::evaluate";
+
+/// How often the judge-config follower re-reads the local catalog for the hub.
+const JUDGE_HUB_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether the judge hub is installed where this worker (in `own`) calls it
+/// unqualified, by its entry point in `catalog`.
+fn judge_hub_installed(catalog: &[ToolSchema], own: &str) -> bool {
+    // shortcut: config-client follow() takes no namespace, so a judge hub in another namespace is not followed and its window cache just expires; add a namespace to follow() if that matters.
+    call_namespace(catalog, JUDGE_HUB_FN, own) == Some(None)
+}
+
+/// Register the internal `directory::__on_workers_changed` handler and
+/// observe `engine::on-workers-changed` with it: each worker connection
+/// re-runs the boot reconcile's worker pass over `compose::status`, which
+/// skips every namespace already on disk and every worker version already
+/// tried.
 fn setup_auto_download(
     iii: &Arc<IIIClient>,
     cfg: &SharedConfig,
     cache: &Arc<RegisteredWorkersCache>,
     in_flight: &Arc<InFlightGuard>,
+    sources: ChangeSources,
 ) {
+    let iii_inner = iii.clone();
     let cfg_inner = cfg.clone();
     let cache_inner = cache.clone();
     let in_flight_inner = in_flight.clone();
 
-    // Register the internal handler that fires on worker-add events.
     iii.register_function(
-        "directory::__on_worker_added",
-        RegisterFunction::new_async(move |event: WorkerAddedEvent| {
+        "directory::__on_workers_changed",
+        RegisterFunction::new_async(move |change: WorkersChanged| {
+            let iii = iii_inner.clone();
             let cfg = cfg_inner.load_full();
             let cache = cache_inner.clone();
             let in_flight = in_flight_inner.clone();
             async move {
-                handle_worker_added(&cfg, &cache, &in_flight, &event).await;
-                Ok::<_, Error>(WorkerAddedAck { ok: true })
+                // The installed set may have changed; the next read refetches it.
+                cache.invalidate().await;
+                if change.is_connect() {
+                    // Off the observer's path: a download takes seconds.
+                    tokio::spawn(async move {
+                        let status = match iii.call(compose_status_request(10_000)).await {
+                            Ok(status) => status,
+                            Err(e) => {
+                                tracing::debug!(error = %e, "compose::status unavailable; no worker pass");
+                                return;
+                            }
+                        };
+                        let notify = Some((iii.as_ref(), &sources));
+                        if worker_pass(&cfg, &in_flight, &status, notify).await > 0 {
+                            cache.invalidate().await;
+                        }
+                    });
+                }
+                Ok::<_, Error>(WorkersChangedAck { ok: true })
             }
         })
-        .description("Internal: auto-download skills on worker add event.")
+        .description("Internal: auto-download the skills of workers added after boot.")
         .metadata(serde_json::json!({ "internal": true })),
     );
 
-    // Subscribe to the `worker` trigger type with a retry backoff.
-    let iii_sub = iii.clone();
-    tokio::spawn(async move {
-        for attempt in 1..=5 {
-            let result = iii_sub.register_trigger(RegisterTriggerInput::new(
-                "worker".to_string(),
-                "directory::__on_worker_added".to_string(),
-                json!({
-                    "operations": ["add"],
-                    "stages": ["done"]
-                }),
-            ));
-            match result {
-                Ok(_) => {
-                    tracing::info!("subscribed to worker trigger for auto-download");
-                    return;
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        attempt,
-                        error = %e,
-                        "failed to subscribe to worker trigger; retrying"
-                    );
-                    tokio::time::sleep(std::time::Duration::from_secs(attempt * 2)).await;
-                }
-            }
-        }
-        tracing::warn!(
-            "exhausted retries subscribing to worker trigger; \
-             auto-download on worker add will not work"
-        );
-    });
+    // Every event, unfiltered: each one invalidates the installed set. The
+    // observer stays `pending` until the engine source is registered, and
+    // lives as long as the worker's connection.
+    let handle = iii.observe(workers_changed_source(), "directory::__on_workers_changed");
+    tracing::info!(
+        observer_id = handle.id(),
+        "observing worker connections for auto-download"
+    );
 }
 
-/// Handle a `worker` trigger add event. Downloads skills for the
-/// newly added worker if not already in-flight.
-async fn handle_worker_added(
+/// Every `engine::on-workers-changed` call, unfiltered.
+fn workers_changed_source() -> Source {
+    Source::function(WORKERS_ON_CHANGED_FN).capture([Capture::Output])
+}
+
+/// The `(container, version)` pairs of a `compose::status` reply; the
+/// version is empty when Compose reports none. `None` without a
+/// `containers` array.
+fn worker_versions(status: &Value) -> Option<Vec<(String, String)>> {
+    let containers = status.get("containers")?.as_array()?;
+    Some(
+        containers
+            .iter()
+            .filter_map(|c| {
+                let name = c.get("container")?.as_str()?;
+                let version = c
+                    .get("version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                Some((name.to_string(), version.to_string()))
+            })
+            .collect(),
+    )
+}
+
+/// Where a download reports the change; `None` (the tests) reports nothing.
+type Notify<'a> = Option<(&'a IIIClient, &'a ChangeSources)>;
+
+/// A worker connection's pass over `compose::status`. Only a worker version
+/// this process has not tried reaches the registry, so a connection that
+/// adds no worker (an `iii call` client, a browser tab) asks it nothing.
+async fn worker_pass(
     cfg: &SkillsConfig,
-    cache: &RegisteredWorkersCache,
     in_flight: &Arc<InFlightGuard>,
-    event: &WorkerAddedEvent,
-) {
-    let worker = match event.worker.as_deref() {
-        Some(w) => w.to_string(),
-        None => {
-            tracing::debug!("worker add event missing 'worker' field; skipping");
-            return;
-        }
-    };
+    status: &Value,
+    notify: Notify<'_>,
+) -> u32 {
+    let workers = worker_versions(status).unwrap_or_default();
+    reconcile_workers(cfg, in_flight, &workers, notify).await
+}
 
-    // RAII: _claim drops at scope end (including on panic/early-return).
-    let Some(_claim) = in_flight.claim(&worker) else {
-        tracing::debug!(worker = %worker, "worker download already in-flight; skipping");
-        return;
-    };
-
-    let spec = VersionSpec::Tag("latest".to_string());
-    match download_worker_skills(cfg, &worker, &spec).await {
-        Ok(true) => {
-            tracing::info!(worker = %worker, "auto-download complete on worker add");
-            cache.invalidate().await;
+/// Download skills for each of `workers` (container, version) whose
+/// namespace is missing, incomplete, or from another version than the one
+/// Compose runs, not overridden locally, and not tried at that version yet.
+/// Returns how many it downloaded.
+async fn reconcile_workers(
+    cfg: &SkillsConfig,
+    in_flight: &Arc<InFlightGuard>,
+    workers: &[(String, String)],
+    notify: Notify<'_>,
+) -> u32 {
+    let global_root = cfg.resolved_skills_folder();
+    let local_root = cfg.local_skills_folder();
+    let mut reconciled = 0;
+    for (name, version) in workers {
+        // The version keys the attempt and picks the skills: those of the
+        // version Compose runs, or the latest tag when it reports none.
+        // `local` (a path:// worker) is no registry version.
+        let installed = if version == "local" {
+            ""
+        } else {
+            version.as_str()
+        };
+        let Some(spec) = reconcile_decision(name, Some(installed), &local_root, &global_root)
+            .or_else(|| refresh_decision(name, installed, &local_root, &global_root))
+        else {
+            continue;
+        };
+        if !in_flight.first_try(name, version) {
+            continue;
         }
-        Ok(false) => {
-            tracing::debug!(worker = %worker, "no skills bundle for worker (404)");
-        }
-        Err(e) => {
-            tracing::warn!(worker = %worker, error = %e, "auto-download failed on worker add");
+        if reconcile_one(cfg, in_flight, name, &spec, notify).await {
+            reconciled += 1;
         }
     }
+    reconciled
 }
 
-/// Reconcile a single namespace: claim the in-flight slot and download
-/// its skills. Returns `true` iff at least one skill file was written.
-/// Shared by the engine-skill reconcile and the per-worker loop.
+/// Bring the engine's own skill (`iii`) up to date, unless it is overridden
+/// locally. The engine is not a worker: it never appears in
+/// `compose::status` and no function reports its version, so each boot asks
+/// for `latest` and writes it only when its version is new.
+async fn refresh_engine_skill(
+    cfg: &SkillsConfig,
+    in_flight: &Arc<InFlightGuard>,
+    notify: Notify<'_>,
+) -> bool {
+    if cfg.local_skills_folder().join(ENGINE_NAMESPACE).is_dir() {
+        return false;
+    }
+    let latest = VersionSpec::Tag("latest".to_string());
+    reconcile_one(cfg, in_flight, ENGINE_NAMESPACE, &latest, notify).await
+}
+
+/// Reconcile a single namespace: claim the in-flight slot, download its
+/// skills and call the matching `on-change`. Returns `true` iff a bundle was
+/// written. Shared by the engine-skill reconcile and the per-worker loop.
 async fn reconcile_one(
     cfg: &SkillsConfig,
     in_flight: &Arc<InFlightGuard>,
     name: &str,
     spec: &VersionSpec,
+    notify: Notify<'_>,
 ) -> bool {
     // RAII: _claim drops when this fn returns (or on panic).
     let Some(_claim) = in_flight.claim(name) else {
         return false;
     };
     match download_worker_skills(cfg, name, spec).await {
-        Ok(true) => {
-            tracing::info!(worker = name, "boot reconcile: downloaded skills");
+        Ok(Some(result)) => {
+            tracing::info!(worker = name, "auto-download: downloaded skills");
+            if let Some((iii, sources)) = notify {
+                let source = ClassifiedInput::Registry {
+                    worker: name.to_string(),
+                    spec: spec.clone(),
+                };
+                fan_out(iii, sources, &source, &result).await;
+            }
             true
         }
-        Ok(false) => {
-            tracing::debug!(worker = name, "boot reconcile: 404 (benign)");
+        Ok(None) => {
+            tracing::debug!(worker = name, "auto-download: nothing to write");
             false
         }
         Err(e) => {
-            tracing::warn!(worker = name, error = %e, "boot reconcile: download failed");
+            tracing::warn!(worker = name, error = %e, "auto-download: download failed");
             false
         }
     }
@@ -542,18 +634,17 @@ async fn reconcile_one(
 /// `worker::list` in iii 0.23 and is registered in this worker's own
 /// namespace, so no namespace override.
 ///
-/// Returns the container names on success, or `None` if `compose::status`
-/// never became available within the retry budget (~30s). `compose::status`
-/// carries no per-worker version, so reconcile pulls the latest skill tag.
-async fn fetch_worker_names_with_retry(iii: &IIIClient) -> Option<Vec<String>> {
+/// Returns the (container, version) pairs on success, or `None` if
+/// `compose::status` never became available within the retry budget (~30s).
+async fn fetch_worker_names_with_retry(iii: &IIIClient) -> Option<Vec<(String, String)>> {
     const MAX_ATTEMPTS: u32 = 6;
     for attempt in 1..=MAX_ATTEMPTS {
-        let result = iii.trigger(compose_status_request(10_000)).await;
+        let result = iii.call(compose_status_request(10_000)).await;
 
         match result {
             Ok(val) => {
-                return match parse_worker_names(&val) {
-                    Some(names) => Some(names.into_iter().collect()),
+                return match worker_versions(&val) {
+                    Some(workers) => Some(workers),
                     None => {
                         tracing::warn!(
                             "boot reconcile: compose::status returned no `containers` array; skipping worker reconcile"
@@ -583,16 +674,15 @@ async fn fetch_worker_names_with_retry(iii: &IIIClient) -> Option<Vec<String>> {
     None
 }
 
-/// Spawn a non-blocking boot reconcile task. Always ensures the engine's
-/// own skill (`iii`) is present, then fetches the installed worker list
-/// and downloads skills for any worker whose global namespace is
-/// absent/incomplete (no completion marker) AND has no local override
-/// AND name validates.
+/// Spawn a non-blocking boot reconcile task. Always brings the engine's
+/// own skill (`iii`) up to date, then fetches the installed worker list and
+/// runs the worker pass over it (see [`reconcile_workers`]).
 fn spawn_boot_reconcile(
     iii: Arc<IIIClient>,
     cfg: SharedConfig,
     cache: Arc<RegisteredWorkersCache>,
     in_flight: Arc<InFlightGuard>,
+    sources: ChangeSources,
 ) {
     tokio::spawn(async move {
         // Snapshot the live config for this one-shot boot pass. The fields it
@@ -603,19 +693,13 @@ fn spawn_boot_reconcile(
         // Small delay so the engine has time to wire us up.
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
 
-        let global_root = cfg.resolved_skills_folder();
-        let local_root = cfg.local_skills_folder();
         let mut reconciled = 0u32;
 
-        // Always ensure the engine's own skill is present. The engine is
-        // not a worker, so it never appears in `compose::status`; reconcile
-        // it directly (registry pull), independent of — and before — the
-        // worker list, so it lands even when `compose::status` isn't ready
-        // yet on a cold start.
-        if let Some(spec) = reconcile_decision(ENGINE_NAMESPACE, None, &local_root, &global_root) {
-            if reconcile_one(&cfg, &in_flight, ENGINE_NAMESPACE, &spec).await {
-                reconciled += 1;
-            }
+        // The engine's own skill comes before the worker list, so it lands
+        // even when `compose::status` isn't ready yet on a cold start.
+        let notify = Some((iii.as_ref(), &sources));
+        if refresh_engine_skill(&cfg, &in_flight, notify).await {
+            reconciled += 1;
         }
 
         // Retry `compose::status` with backoff: the worker-manager that
@@ -636,18 +720,7 @@ fn spawn_boot_reconcile(
             }
         };
 
-        for name in &workers {
-            // `compose::status` carries no worker version; reconcile the
-            // latest skill tag.
-            let spec = match reconcile_decision(name, None, &local_root, &global_root) {
-                Some(s) => s,
-                None => continue,
-            };
-
-            if reconcile_one(&cfg, &in_flight, name, &spec).await {
-                reconciled += 1;
-            }
-        }
+        reconciled += reconcile_workers(&cfg, &in_flight, &workers, notify).await;
 
         if reconciled > 0 {
             cache.invalidate().await;
@@ -659,4 +732,287 @@ fn spawn_boot_reconcile(
             "boot reconcile complete"
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The `engine::on-workers-changed` event, captured as the `output` of an
+    /// Observed envelope: only a connection runs a worker pass.
+    #[test]
+    fn only_a_worker_connection_runs_a_worker_pass() {
+        let change = |event: &str| {
+            serde_json::from_value::<WorkersChanged>(json!({
+                "observer_id": "obs-1",
+                "activation_id": "act-1",
+                "function_id": WORKERS_ON_CHANGED_FN,
+                "invocation_id": "inv-1",
+                "status": "success",
+                "started_at_ms": 1,
+                "duration_ms": 0.5,
+                "output": { "event": event, "worker_id": "w-1" },
+            }))
+            .unwrap()
+        };
+        assert!(change("worker_connected").is_connect());
+        assert!(!change("worker_disconnected").is_connect());
+        assert!(!change("worker_metadata_updated").is_connect());
+    }
+
+    /// The observer captures the event (the output) and sets no `deliver`.
+    #[test]
+    fn worker_connections_are_observed_capturing_output() {
+        assert_eq!(
+            workers_changed_source(),
+            Source::function(WORKERS_ON_CHANGED_FN).capture([Capture::Output])
+        );
+    }
+
+    /// A connection's worker pass downloads the skills of a worker Compose
+    /// added, and asks the registry once per worker version: a worker with
+    /// no skills bundle is not asked again on the next connection.
+    #[tokio::test]
+    async fn the_worker_pass_downloads_new_workers_and_asks_once_per_version() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        for version in ["1.0.0", "1.1.0"] {
+            let bundle = json!({
+                "name": "alpha",
+                "version": version,
+                "skills": [{"path": "index.md", "content": format!("# alpha {version}\n")}],
+                "prompts": []
+            });
+            Mock::given(method("GET"))
+                .and(path("/w/alpha/skills"))
+                .and(query_param("version", version))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&bundle))
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/w/beta/skills"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = |name: &str| tmp.path().join(name).to_string_lossy().into_owned();
+        let cfg = SkillsConfig {
+            skills_folder: dir("global"),
+            local_skills_folder: dir("local"),
+            agents_folder: dir("agents"),
+            registry_url: server.uri(),
+            ..SkillsConfig::default()
+        };
+        let in_flight = Arc::new(InFlightGuard::new());
+        let status = |alpha: &str, beta: &str| {
+            json!({ "containers": [
+                { "container": "alpha", "version": alpha, "state": "ready" },
+                { "container": "beta", "version": beta, "state": "ready" }
+            ]})
+        };
+        let asked = || async { server.received_requests().await.unwrap().len() };
+        let written = cfg.resolved_skills_folder().join("alpha").join("index.md");
+        let marked = || {
+            iii_directory::functions::download::read_worker_markers(&cfg.resolved_skills_folder())
+                .into_iter()
+                .find(|m| m.worker == "alpha")
+                .and_then(|m| m.version)
+        };
+
+        // The first download pulls the skills of the version Compose runs.
+        assert_eq!(
+            worker_pass(&cfg, &in_flight, &status("1.0.0", "2.0.0"), None).await,
+            1
+        );
+        assert_eq!(
+            std::fs::read_to_string(&written).unwrap(),
+            "# alpha 1.0.0\n"
+        );
+        assert_eq!(asked().await, 2);
+
+        // The next connection: alpha is on disk, beta was asked at 2.0.0.
+        assert_eq!(
+            worker_pass(&cfg, &in_flight, &status("1.0.0", "2.0.0"), None).await,
+            0
+        );
+        assert_eq!(asked().await, 2);
+
+        // Another version of beta is asked again.
+        worker_pass(&cfg, &in_flight, &status("1.0.0", "2.1.0"), None).await;
+        assert_eq!(asked().await, 3);
+
+        // An updated alpha gets the skills of its new version, once.
+        assert_eq!(
+            worker_pass(&cfg, &in_flight, &status("1.1.0", "2.1.0"), None).await,
+            1
+        );
+        assert_eq!(
+            std::fs::read_to_string(&written).unwrap(),
+            "# alpha 1.1.0\n"
+        );
+        assert_eq!(marked().as_deref(), Some("1.1.0"));
+        assert_eq!(asked().await, 4);
+        worker_pass(&cfg, &in_flight, &status("1.1.0", "2.1.0"), None).await;
+        assert_eq!(asked().await, 4);
+
+        // A path:// worker reports `local`, which is no registry version.
+        worker_pass(&cfg, &in_flight, &status("local", "2.1.0"), None).await;
+        assert_eq!(asked().await, 4);
+    }
+
+    /// MOT-5893: the engine's skill was downloaded once and never again, so
+    /// a project kept documenting APIs the engine had removed.
+    #[tokio::test]
+    async fn a_stale_engine_skill_is_replaced_at_boot() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let bundle = json!({
+            "name": "iii",
+            "version": "0.26.0",
+            "skills": [{"path": "index.md", "content": "call iii.call"}],
+        });
+        Mock::given(method("GET"))
+            .and(path("/w/iii/skills"))
+            .and(query_param("version", "latest"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&bundle))
+            .mount(&server)
+            .await;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = |name: &str| tmp.path().join(name).to_string_lossy().into_owned();
+        let cfg = SkillsConfig {
+            skills_folder: dir("skills"),
+            local_skills_folder: dir("skills/iii"),
+            agents_folder: dir("agents"),
+            registry_url: server.uri(),
+            ..SkillsConfig::default()
+        };
+        let in_flight = Arc::new(InFlightGuard::new());
+        let folder = cfg.resolved_skills_folder().join("iii");
+        let skill = folder.join("index.md");
+        let backups = || {
+            std::fs::read_dir(&folder)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "bak"))
+                .map(|e| std::fs::read_to_string(e.path()).unwrap())
+                .collect::<Vec<_>>()
+        };
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&skill, "call iii.trigger").unwrap();
+        std::fs::write(
+            folder.join(".iii-skill-complete"),
+            r#"{"worker":"iii","source":"registry","tag_or_version":"latest","schema":1}"#,
+        )
+        .unwrap();
+
+        assert!(refresh_engine_skill(&cfg, &in_flight, None).await);
+        assert_eq!(std::fs::read_to_string(&skill).unwrap(), "call iii.call");
+        assert_eq!(backups(), ["call iii.trigger"]);
+
+        // The next boot, same version: an edit made since stays.
+        std::fs::write(&skill, "edited").unwrap();
+        assert!(!refresh_engine_skill(&cfg, &in_flight, None).await);
+        assert_eq!(std::fs::read_to_string(&skill).unwrap(), "edited");
+
+        // A local override is never asked for.
+        let asked = server.received_requests().await.unwrap().len();
+        std::fs::create_dir_all(cfg.local_skills_folder().join("iii")).unwrap();
+        assert!(!refresh_engine_skill(&cfg, &in_flight, None).await);
+        assert_eq!(server.received_requests().await.unwrap().len(), asked);
+    }
+
+    /// A worker whose skills an older build downloaded (no version in the
+    /// marker) gets those of the version Compose runs.
+    #[tokio::test]
+    async fn the_worker_pass_replaces_skills_of_an_unknown_version() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let bundle = json!({
+            "name": "alpha",
+            "version": "1.0.0",
+            "skills": [{"path": "index.md", "content": "current"}],
+        });
+        Mock::given(method("GET"))
+            .and(path("/w/alpha/skills"))
+            .and(query_param("version", "1.0.0"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&bundle))
+            .mount(&server)
+            .await;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = |name: &str| tmp.path().join(name).to_string_lossy().into_owned();
+        let cfg = SkillsConfig {
+            skills_folder: dir("global"),
+            local_skills_folder: dir("local"),
+            agents_folder: dir("agents"),
+            registry_url: server.uri(),
+            ..SkillsConfig::default()
+        };
+        let folder = cfg.resolved_skills_folder().join("alpha");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("index.md"), "stale").unwrap();
+        std::fs::write(
+            folder.join(".iii-skill-complete"),
+            r#"{"worker":"alpha","source":"registry","tag_or_version":"latest","schema":1}"#,
+        )
+        .unwrap();
+        let in_flight = Arc::new(InFlightGuard::new());
+        let status = json!({ "containers": [{ "container": "alpha", "version": "1.0.0" }] });
+        assert_eq!(worker_pass(&cfg, &in_flight, &status, None).await, 1);
+        assert_eq!(
+            std::fs::read_to_string(folder.join("index.md")).unwrap(),
+            "current"
+        );
+    }
+
+    #[test]
+    fn judge_hub_counts_as_installed_only_by_its_entry_point() {
+        let tool = |name: &str| ToolSchema {
+            name: name.to_string(),
+            description: String::new(),
+            parameters: json!({ "type": "object" }),
+            namespaces: Vec::new(),
+        };
+        assert!(!judge_hub_installed(&[], "proj"));
+        assert!(!judge_hub_installed(
+            &[
+                tool("judge-typesafe::evaluate"),
+                tool("directory::search_functions"),
+            ],
+            "proj"
+        ));
+        assert!(judge_hub_installed(
+            &[tool("state::get"), tool("judge::evaluate")],
+            "proj"
+        ));
+        assert!(!judge_hub_installed(
+            &[ToolSchema {
+                namespaces: vec!["default".into()],
+                ..tool("judge::evaluate")
+            }],
+            "proj"
+        ));
+        assert!(judge_hub_installed(
+            &[ToolSchema {
+                namespaces: vec!["proj".into()],
+                ..tool("judge::evaluate")
+            }],
+            "proj"
+        ));
+        // Never the first namespace that happens to hold it: `alpha` can be another machine.
+        assert!(!judge_hub_installed(
+            &[ToolSchema {
+                namespaces: vec!["alpha".into()],
+                ..tool("judge::evaluate")
+            }],
+            "proj"
+        ));
+    }
 }

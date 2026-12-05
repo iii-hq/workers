@@ -2,8 +2,8 @@
 
 [package]
 name = "voice"
-version = "0.1.1"
-edition = "2021"
+version = "0.3.0"
+edition = "2024"
 description = "Voice worker for iii — bundled or whisper.cpp speech-to-text for dictation and file transcription, plus read-aloud, with a console mic chip and voice page"
 license = "Apache-2.0"
 repository = "https://github.com/iii-hq/workers"
@@ -18,18 +18,20 @@ name = "voice"
 path = "src/main.rs"
 
 [dependencies]
-iii-sdk = "=0.23.0"
-# Worker-side injectable console UI (content function + console:script/style
-# triggers + hot-reload watcher) — direct link, never published.
+iii-sdk = "=0.27.0"
+# Worker-side injectable console UI (content function + ade::ui::asset
+# observers + hot-reload watcher) — direct link, never published.
 iii-console-ui = { path = "../crates/console-ui" }
 iii-worker-paths = { path = "../crates/worker-paths" }
 # Streaming speech recognition (onnxruntime, statically linked). The sys crate
 # is patched below so the binary never links the GPL phonemizer libraries.
 sherpa-onnx = "=1.13.7"
+# Embedded whisper.cpp. Platform GPU backends are enabled below.
+whisper-rs = { version = "=0.16.0", default-features = false, features = ["tracing_backend"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "process", "fs", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yaml = "0.9"
+serde_yaml_ng = "0.10"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
@@ -47,5 +49,33 @@ which = "8"
 # CommonMark parsing for speech text; same parser used by telegram-bot.
 pulldown-cmark = { version = "0.13", default-features = false }
 
+[target.'cfg(any(target_os = "linux", all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))'.dependencies]
+# Build the native Vulkan backend and inspect the ggml device registry.
+whisper-rs-sys = { version = "=0.15.0", features = ["vulkan"] }
+
+[target.'cfg(any(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"), all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))'.dependencies]
+flate2 = "1"
+
+[target.'cfg(any(target_os = "macos", all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"), all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))'.dependencies]
+bzip2 = "0.4"
+libloading = "0.8"
+tar = "0.4"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Embed the Metal shaders and inspect the ggml device registry.
+whisper-rs-sys = { version = "=0.15.0", features = ["metal"] }
+# Load the optional shared Core ML runtime in the speech accelerator process.
+sherpa-onnx-sys = "=1.13.7"
+# The fn-key listener (a Quartz event tap) runs a CFRunLoop of its own.
+core-foundation-sys = "0.8"
+
 [patch.crates-io]
 sherpa-onnx-sys = { path = "vendor/sherpa-onnx-sys" }
+
+# Release profile for published binaries: thin LTO with one codegen unit runs
+# faster than Cargo's default, and strip drops the symbol table for a smaller
+# download at no runtime cost.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

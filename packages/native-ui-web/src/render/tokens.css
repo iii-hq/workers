@@ -1,0 +1,238 @@
+/*
+ * The iii app's tokens (Android ui/theme/Color.kt, Hues.kt, Type.kt; the same names on Apple) as CSS variables,
+ * dark (the Graphite ramp, the app's default dark) and light. Every native-ui-web class reads these; a page sets
+ * the theme with data-theme on the .nui-root (the preview does).
+ */
+
+.nui-root {
+  --nui-font-sans: var(--font-inter, "Inter"), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --nui-font-mono:
+    "JetBrains Mono", var(--font-geist-mono, "Geist Mono"), ui-monospace, SFMono-Regular, Menlo, monospace;
+  --nui-font-ui-mono: var(--font-geist-mono, "Geist Mono"), ui-monospace, SFMono-Regular, Menlo, monospace;
+  --nui-radius-sm: 6px;
+  --nui-radius-md: 8px;
+  --nui-radius-lg: 12px;
+  --nui-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nui-root,
+.nui-root[data-theme="dark"] {
+  color-scheme: dark;
+  --nui-canvas: #0a0a0a;
+  --nui-card: #141414;
+  --nui-popover: #1a1a1a;
+  --nui-elevated: #262626;
+  --nui-active: #2e2e2e;
+  --nui-nav-active: #1f1f1f;
+  --nui-hairline: #262626;
+  --nui-input-edge: #666666;
+  --nui-text: #ededed;
+  --nui-text-secondary: #d4d4d4;
+  --nui-muted: #a6a6a6;
+  --nui-faint: #8a8a8a;
+  --nui-dim: #5e5e5e;
+  --nui-on-primary: #0a0a0a;
+  --nui-destructive: #dc2626;
+  --nui-destructive-text: #f87171;
+  --nui-destructive-bg: #2a1010;
+  --nui-success: #36c98f;
+  --nui-success-text: #36c98f;
+  --nui-success-bg: #0f2a1e;
+  --nui-warning: #f5a524;
+  --nui-attention: #fccc55;
+  --nui-attention-bg: #33240b;
+  --nui-attention-edge: #5a4114;
+  --nui-blue: #3b82f6;
+  --nui-scrim: rgb(0 0 0 / 0.6);
+  --nui-code-bg: #0f0f0f;
+  --nui-shadow-floating: none;
+  --nui-hue-blue: #3b82f6;
+  --nui-hue-purple: #8b5cf6;
+  --nui-hue-teal: #14b8a6;
+  --nui-hue-green: #22c55e;
+  --nui-hue-amber: #eab308;
+  --nui-hue-rose: #f43f5e;
+  --nui-hue-blue-text: #3b82f6;
+  --nui-hue-purple-text: #8b5cf6;
+  --nui-hue-teal-text: #14b8a6;
+  --nui-hue-green-text: #22c55e;
+  --nui-hue-amber-text: #eab308;
+  --nui-hue-rose-text: #f43f5e;
+  /* Code (the trench-dark colours of the app's editor theme, Apple SyntaxHighlighter.style). */
+  --nui-code-text: #e5e5e5;
+  --nui-code-comment: #5e5e5e;
+  --nui-code-string: #8fe3c7;
+  --nui-code-regexp: #6fc7ae;
+  --nui-code-keyword: #a3a3a3;
+  --nui-code-punct: #8a8a8a;
+  --nui-code-title: #ffc799;
+  --nui-code-type: #ffd9b8;
+  --nui-code-number: #ffc799;
+  --nui-code-attr: #d4d4d4;
+  --nui-code-meta: #9db8f5;
+  --nui-code-strong: #fafafa;
+  --nui-code-addition: #4ade80;
+  --nui-code-deletion: #f87171;
+}
+
+/* A .nui-root without a theme of its own (a code block on a page) follows the page's data-theme. */
+.nui-root[data-theme="light"],
+[data-theme="light"] .nui-root:not([data-theme]) {
+  color-scheme: light;
+  --nui-canvas: #ffffff;
+  --nui-card: #fafafa;
+  --nui-popover: #ffffff;
+  --nui-elevated: #f0f0f0;
+  --nui-active: #e5e5e5;
+  --nui-nav-active: #ededed;
+  --nui-hairline: #e5e5e5;
+  --nui-input-edge: #8c8c8c;
+  --nui-text: #0a0a0a;
+  --nui-text-secondary: #262626;
+  --nui-muted: #6b6b6b;
+  --nui-faint: #737373;
+  --nui-dim: #a3a3a3;
+  --nui-on-primary: #fafafa;
+  --nui-destructive: #dc2626;
+  --nui-destructive-text: #c60021;
+  --nui-destructive-bg: #fde8e8;
+  --nui-success: #356f3d;
+  --nui-success-text: #2d6a35;
+  --nui-success-bg: #e6f2e8;
+  --nui-warning: #805c00;
+  --nui-attention: #7a5700;
+  --nui-attention-bg: #fbf3dc;
+  --nui-attention-edge: #ebd3a0;
+  --nui-blue: #2563eb;
+  --nui-scrim: rgb(0 0 0 / 0.4);
+  --nui-code-bg: #f7f7f7;
+  --nui-shadow-floating: 0 2px 4px #1410081a, 0 10px 24px #1410081a;
+  --nui-hue-blue: #2563eb;
+  --nui-hue-purple: #7c3aed;
+  --nui-hue-teal: #0d9488;
+  --nui-hue-green: #15803d;
+  --nui-hue-amber: #b7791f;
+  --nui-hue-rose: #e11d48;
+  --nui-hue-blue-text: #1d4ed8;
+  --nui-hue-purple-text: #6d28d9;
+  --nui-hue-teal-text: #0d6b63;
+  --nui-hue-green-text: #166534;
+  --nui-hue-amber-text: #805c00;
+  --nui-hue-rose-text: #be123c;
+  --nui-code-text: #262626;
+  --nui-code-comment: #8c8c8c;
+  --nui-code-string: #0f7a5c;
+  --nui-code-regexp: #0d6b63;
+  --nui-code-keyword: #6b6b6b;
+  --nui-code-punct: #737373;
+  --nui-code-title: #a3520c;
+  --nui-code-type: #8a4b12;
+  --nui-code-number: #a3520c;
+  --nui-code-attr: #404040;
+  --nui-code-meta: #2f5fd0;
+  --nui-code-strong: #0a0a0a;
+  --nui-code-addition: #15803d;
+  --nui-code-deletion: #c62828;
+}
+
+/* ── Text roles (TextStyles: Body, BodyMedium, BodyLarge, Small, SmallMedium, Micro, Heading, Title, Display,
+   Code, CodeSmall, Id, IdSmall) ─────────────────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-t-body,
+.nui-root .nui-t-strong,
+.nui-root .nui-t-large,
+.nui-root .nui-t-small,
+.nui-root .nui-t-smallStrong,
+.nui-root .nui-t-heading,
+.nui-root .nui-t-title,
+.nui-root .nui-t-display {
+  font-family: var(--nui-font-sans);
+  font-feature-settings: "cv11", "ss01";
+}
+.nui-root .nui-t-body {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+}
+.nui-root .nui-t-strong {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+}
+.nui-root .nui-t-large {
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 400;
+}
+.nui-root .nui-t-small {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+}
+.nui-root .nui-t-smallStrong {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+}
+.nui-root .nui-t-micro {
+  font-family: var(--nui-font-ui-mono);
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-feature-settings:
+    "liga" 0,
+    "calt" 0;
+}
+.nui-root .nui-t-heading {
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.nui-root .nui-t-title {
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.nui-root .nui-t-display {
+  font-size: 28px;
+  line-height: 32px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.nui-root .nui-t-code,
+.nui-root .nui-t-codeSmall {
+  font-family: var(--nui-font-mono);
+  font-feature-settings:
+    "liga" 0,
+    "calt" 0;
+}
+.nui-root .nui-t-code {
+  font-size: 12px;
+  line-height: 18px;
+}
+.nui-root .nui-t-codeSmall {
+  font-size: 11px;
+  line-height: 16px;
+}
+.nui-root .nui-t-id,
+.nui-root .nui-t-idSmall {
+  font-family: var(--nui-font-ui-mono);
+  font-feature-settings:
+    "liga" 0,
+    "calt" 0;
+}
+.nui-root .nui-t-id {
+  font-size: 12px;
+  line-height: 18px;
+}
+.nui-root .nui-t-idSmall {
+  font-size: 11px;
+  line-height: 16px;
+}
+.nui-root .nui-tnum {
+  font-variant-numeric: tabular-nums;
+}

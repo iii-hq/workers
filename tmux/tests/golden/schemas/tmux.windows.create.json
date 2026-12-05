@@ -1,0 +1,122 @@
+{
+  "description": "Create a window in a tmux session. Optional name, working directory (default: the directory the session was created in), a shell command to run instead of the default shell, and whether to make it the current window (default true). With remain_on_exit, its pane stays once its program ends, dead, for tmux::panes::respawn to restart it.",
+  "function_id": "tmux::windows::create",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ClaudeLaunchInput": {
+        "description": "`claude` on tmux::windows::create and tmux::sessions::create.",
+        "properties": {
+          "account": {
+            "default": "global",
+            "description": "`global` (the default: it runs on the global account and moves when that changes) or an account id (pinned to it).",
+            "type": "string"
+          },
+          "skip_permissions": {
+            "default": false,
+            "description": "Start it with --dangerously-skip-permissions (default false). Refused when the host runs as root.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "properties": {
+      "claude": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ClaudeLaunchInput"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Start Claude Code on an account instead of `command` (not both): the worker builds the command (returned as `runs`) and marks the pane with its account."
+      },
+      "command": {
+        "default": null,
+        "description": "Shell command to run instead of the default shell.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "cwd": {
+        "default": null,
+        "description": "Working directory, absolute or `~/…`. Defaults to the directory the session was created in (the home folder on tmux older than 3.2, which can't tell).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "name": {
+        "default": null,
+        "description": "Window name. No `:` or `.`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "remain_on_exit": {
+        "default": false,
+        "description": "Keep its pane once its program ends, shown dead, so tmux::panes::respawn can restart it (default false: tmux closes it). On tmux before 3.0, which has no pane options, every pane of the window is kept.",
+        "type": "boolean"
+      },
+      "select": {
+        "default": null,
+        "description": "Make it the session's current window (default true).",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "session": {
+        "description": "Session id (`$5`) or exact name.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session"
+    ],
+    "title": "CreateWindowInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "pane_id": {
+        "description": "Its first pane id.",
+        "type": "string"
+      },
+      "runs": {
+        "description": "With `claude`: the exact command the pane runs.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "description": "Session id.",
+        "type": "string"
+      },
+      "window_id": {
+        "description": "New window id, e.g. `@9`.",
+        "type": "string"
+      },
+      "window_index": {
+        "description": "New window index.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "pane_id",
+      "session_id",
+      "window_id",
+      "window_index"
+    ],
+    "title": "CreatedWindow",
+    "type": "object"
+  }
+}

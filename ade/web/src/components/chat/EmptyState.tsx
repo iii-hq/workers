@@ -1,30 +1,9 @@
-import { Bot, Check, Settings2 } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { CopyCommandButton } from '@/components/chat/sandbox/terminal/CopyCommandButton'
-import { Terminal } from '@/components/chat/sandbox/terminal/Terminal'
 import { Button } from '@/components/ui/Button'
+import { CommandCard } from '@/components/ui/CommandCard'
 import { Wordmark } from '@/components/ui/Wordmark'
-import type { InstallStage } from '@/hooks/use-harness-status'
-import { type AgentEntry, listAgents } from '@/lib/backend/directory-prompts'
-import { getIiiClient } from '@/lib/iii-client'
-import { requestPanelOpen } from '@/lib/panel-context'
-import { normalizeErrorMessage } from '@/lib/providers'
+import type { HarnessAction } from '@/hooks/use-harness-status'
 import { cn } from '@/lib/utils'
-import type {
-  AgentProfileChangeOptions,
-  AgentProfileSnapshot,
-  SubagentColor,
-  SubagentIcon,
-} from '@/types/chat'
-import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
-import { agentProfileFromEntry, agentToPreselect } from './agent-defaults'
-import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
-import {
-  agentIdFromSystemPrompt,
-  type SystemPromptState,
-  withAgentChoice,
-} from './system-prompt-selection'
-import './EmptyState.css'
+import type { WorktreePickerOptions } from './DirectoryPicker'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -33,11 +12,14 @@ import './EmptyState.css'
 /**
  * The chat empty state, as a small set of presentational variants:
  *
- *   - `ready`          — harness present + a model available (the hero copy)
- *   - `no-provider`    — harness present, no model configured -> configure CTA
- *   - `no-harness`     — harness worker missing -> install CTA + cli hint
- *   - `installing`     — `compose::add` in flight -> live console
- *   - `install-failed` — add failed -> console + retry
+ *   - `ready`           — harness present + a model available (the hero copy)
+ *   - `no-provider`     — harness present, no model configured -> configure CTA
+ *   - `no-harness`      — harness worker missing -> install CTA + cli hint
+ *   - `harness-stopped` — harness declared in compose but not running ->
+ *  start / update-and-start CTAs + cli hint (an add
+ *  would change nothing here)
+ *   - `installing`      — the compose action (`action`) in flight -> live console
+ *   - `install-failed`  — that action failed -> console + retry
  *
  * `MessageList` derives the variant from `ConversationsContext` (harness
  * presence + model catalog) and passes the callbacks. The ready state loads
@@ -49,20 +31,30 @@ export type EmptyStateVariant =
   | 'ready'
   | 'no-provider'
   | 'no-harness'
+  | 'harness-stopped'
   | 'installing'
   | 'install-failed'
 
 export interface EmptyStateProps {
   variant: EmptyStateVariant
   density?: 'route' | 'dock'
-  /** Console lines for `installing` / `install-failed`. */
-  stages?: InstallStage[]
-  /** Surfaced under the console when an add fails with no stage detail. */
+  /** Surfaced under the console when an action fails. */
   errorMessage?: string | null
+  /**
+   * Which compose action `installing` / `install-failed` shows: an add
+   * (default), a start, or an update-and-start.
+   */
+  action?: HarnessAction
   /** `no-harness` primary CTA. */
   onInstallHarness?: () => void
-  /** `install-failed` retry CTA. */
+  /** `harness-stopped` primary CTA. */
+  onStartHarness?: () => void
+  /** `harness-stopped` secondary CTA. */
+  onUpdateHarness?: () => void
+  /** `install-failed` retry CTA (repeats `action`). */
   onRetryInstall?: () => void
+  /** `installing`: what the action waits on now, when it is not its own command. */
+  installNote?: string | null
   /** `no-provider` CTA (opens the model/provider picker). */
   onConfigureProvider?: () => void
   /** `ready` project context and shared directory-picker behavior. */
@@ -71,51 +63,82 @@ export interface EmptyStateProps {
   workingDirError?: string | null
   defaultWorkingDir?: string | null
   worktreePicker?: WorktreePickerOptions
-  /** Session instructions selected before the first message. */
-  systemPrompt?: SystemPromptState
-  onSystemPromptChange?: (next: SystemPromptState) => void
-  /** Optional deterministic catalog for stories/tests; omitted loads Directory. */
-  agentEntries?: AgentEntry[] | null
-  /** Frozen identity/configuration for the selected Directory agent. */
-  agentProfile?: AgentProfileSnapshot
-  /**
-   * Select the Directory `default` profile when nothing is chosen yet. Only
-   * for a conversation created here (a local draft): a session another
-   * surface created keeps its creator's setup, and its metadata is never
-   * written just because it was opened.
-   */
-  preselectDefaultAgent?: boolean
-  onAgentProfileChange?: (
-    next: AgentProfileSnapshot | undefined,
-    options?: AgentProfileChangeOptions,
-  ) => void
 }
 
-const HARNESS_INSTALL_COMMAND = 'iii trigger compose::add worker=harness'
+const HARNESS_INSTALL_COMMAND = 'iii call compose::add worker=harness'
+const HARNESS_START_COMMAND = 'iii call compose::up container=harness'
+const HARNESS_UPDATE_COMMAND = 'iii call compose::update worker=harness'
 
+/** Copy for each compose action's console, running and failed. */
+const ACTION_COPY: Record<
+  HarnessAction,
+  {
+    command: string
+    running: { heading: string; body: string; line: string }
+    failed: { heading: string; body: string; line: string; retry: string }
+  }
+> = {
+  add: {
+    command: HARNESS_INSTALL_COMMAND,
+    running: {
+      heading: 'Installing harness…',
+      body: 'Adding the harness worker. This runs the same command as the CLI, shown below.',
+      line: '· adding harness to the compose project…',
+    },
+    failed: {
+      heading: 'Harness install failed',
+      body: "Compose couldn't finish adding the harness. Retry here, or run the command below in your terminal.",
+      line: '× compose::add did not finish',
+      retry: 'Retry install',
+    },
+  },
+  start: {
+    command: HARNESS_START_COMMAND,
+    running: {
+      heading: 'Starting harness…',
+      body: 'Starting the harness container. This runs the same command as the CLI, shown below.',
+      line: '· starting the harness container…',
+    },
+    failed: {
+      heading: "Harness didn't start",
+      body: "Compose couldn't start the harness container. Retry here, or run the command below in your terminal.",
+      line: '× compose::up did not finish',
+      retry: 'Retry start',
+    },
+  },
+  update: {
+    command: HARNESS_UPDATE_COMMAND,
+    running: {
+      heading: 'Updating harness…',
+      body: 'Updating the harness worker to the latest release, then starting it. This runs the same command as the CLI, shown below.',
+      line: '· updating harness, then starting it…',
+    },
+    failed: {
+      heading: 'Harness update failed',
+      body: "Compose couldn't finish updating the harness. Retry here, or run the command below in your terminal.",
+      line: '× compose::update did not finish',
+      retry: 'Retry update',
+    },
+  },
+}
+
+// One heading and one body style for every variant, the welcome hero's.
 const HEADING_CLASS =
-  'text-balance font-sans text-3xl font-semibold tracking-tight text-ink'
-const BODY_CLASS = 'text-pretty font-sans text-base/7 text-ink-faint'
+  'text-balance font-inter text-2xl font-medium tracking-tight text-ink @2xl:text-[28px]'
+const BODY_CLASS =
+  'max-w-md text-pretty font-inter text-sm leading-relaxed text-ink-faint'
 
 export function EmptyState({
   variant,
   density = 'route',
-  stages = [],
   errorMessage,
+  action = 'add',
   onInstallHarness,
+  onStartHarness,
+  onUpdateHarness,
   onRetryInstall,
+  installNote,
   onConfigureProvider,
-  workingDir,
-  onWorkingDirChange,
-  workingDirError,
-  defaultWorkingDir,
-  worktreePicker,
-  systemPrompt,
-  onSystemPromptChange,
-  agentEntries,
-  agentProfile,
-  onAgentProfileChange,
-  preselectDefaultAgent = false,
 }: EmptyStateProps) {
   const emptyPad =
     density === 'dock' ? 'px-3 @2xl:px-4' : 'px-3 @2xl:px-6 @5xl:px-9'
@@ -125,6 +148,7 @@ export function EmptyState({
     <div
       className={cn(
         'flex-1 min-h-0 overflow-y-auto flex justify-center',
+        variant === 'ready' && 'chat-welcome-heading',
         emptyPad,
       )}
     >
@@ -137,19 +161,7 @@ export function EmptyState({
         )}
       >
         {variant === 'ready' ? (
-          <ReadyBody
-            workingDir={workingDir}
-            onWorkingDirChange={onWorkingDirChange}
-            workingDirError={workingDirError}
-            defaultWorkingDir={defaultWorkingDir}
-            worktreePicker={worktreePicker}
-            systemPrompt={systemPrompt}
-            onSystemPromptChange={onSystemPromptChange}
-            agentEntries={agentEntries}
-            agentProfile={agentProfile}
-            onAgentProfileChange={onAgentProfileChange}
-            preselectDefaultAgent={preselectDefaultAgent}
-          />
+          <ReadyBody />
         ) : (
           <div className="font-sans text-base font-medium text-ink-faint sm:text-sm">
             {eyebrow}
@@ -161,12 +173,19 @@ export function EmptyState({
         {variant === 'no-harness' ? (
           <NoHarnessBody onInstallHarness={onInstallHarness} />
         ) : null}
+        {variant === 'harness-stopped' ? (
+          <StoppedHarnessBody
+            onStartHarness={onStartHarness}
+            onUpdateHarness={onUpdateHarness}
+          />
+        ) : null}
         {variant === 'installing' || variant === 'install-failed' ? (
           <InstallingBody
+            action={action}
             failed={variant === 'install-failed'}
-            stages={stages}
             errorMessage={errorMessage}
             onRetryInstall={onRetryInstall}
+            installNote={installNote}
           />
         ) : null}
       </div>
@@ -176,309 +195,17 @@ export function EmptyState({
 
 /* ---------------- ready (welcome hero) ---------------- */
 
-function ReadyBody({
-  workingDir,
-  onWorkingDirChange,
-  workingDirError,
-  defaultWorkingDir,
-  worktreePicker,
-  systemPrompt,
-  onSystemPromptChange,
-  agentEntries,
-  agentProfile,
-  onAgentProfileChange,
-  preselectDefaultAgent,
-}: {
-  preselectDefaultAgent: boolean
-  workingDir?: string | null
-  onWorkingDirChange?: (next: string) => void
-  workingDirError?: string | null
-  defaultWorkingDir?: string | null
-  worktreePicker?: WorktreePickerOptions
-  systemPrompt?: SystemPromptState
-  onSystemPromptChange?: (next: SystemPromptState) => void
-  agentEntries?: AgentEntry[] | null
-  agentProfile?: AgentProfileSnapshot
-  onAgentProfileChange?: (
-    next: AgentProfileSnapshot | undefined,
-    options?: AgentProfileChangeOptions,
-  ) => void
-}) {
-  const projectName = workingDir
-    ? (workingDir.split('/').filter(Boolean).at(-1) ?? workingDir)
-    : 'a project'
-
+function ReadyBody() {
   return (
     <>
-      <Wordmark appearance="inset" />
-      <div className="flex w-full max-w-full flex-col items-center gap-2.5">
-        <div className="max-w-full font-sans text-xl font-medium text-ink-faint sm:text-lg">
-          What should we build in{' '}
-          {onWorkingDirChange ? (
-            <DirectoryPicker
-              value={workingDir ?? null}
-              onChange={onWorkingDirChange}
-              externalError={workingDirError}
-              defaultDir={defaultWorkingDir}
-              worktrees={worktreePicker}
-              triggerAppearance="inline"
-              emptyLabel="a project"
-              className="max-w-[min(18rem,70vw)] align-baseline"
-            />
-          ) : (
-            <span className="font-medium text-ink">{projectName}</span>
-          )}
-          {'?'}
-        </div>
-        {systemPrompt && onSystemPromptChange ? (
-          <SessionSetupControls
-            systemPrompt={systemPrompt}
-            onSystemPromptChange={onSystemPromptChange}
-            agentEntries={agentEntries}
-            agentProfile={agentProfile}
-            onAgentProfileChange={onAgentProfileChange}
-            preselectDefaultAgent={preselectDefaultAgent}
-          />
-        ) : null}
+      <Wordmark appearance="inset" className="size-10 fill-ink-faint/60" />
+      <div className="flex max-w-full flex-col items-center gap-3">
+        <h1 className={HEADING_CLASS}>What would you like to build?</h1>
+        <p className={BODY_CLASS}>
+          Explore your project, fix an issue, or start something new.
+        </p>
       </div>
     </>
-  )
-}
-
-function SessionSetupControls({
-  systemPrompt,
-  onSystemPromptChange,
-  agentEntries,
-  agentProfile,
-  onAgentProfileChange,
-  preselectDefaultAgent,
-}: {
-  preselectDefaultAgent: boolean
-  systemPrompt: SystemPromptState
-  onSystemPromptChange: (next: SystemPromptState) => void
-  agentEntries?: AgentEntry[] | null
-  agentProfile?: AgentProfileSnapshot
-  onAgentProfileChange?: (
-    next: AgentProfileSnapshot | undefined,
-    options?: AgentProfileChangeOptions,
-  ) => void
-}) {
-  const selectedAgentId =
-    agentProfile?.id ?? agentIdFromSystemPrompt(systemPrompt)
-  const catalog = useAgentCatalog(agentEntries)
-  const agents = (catalog.entries ?? []).filter((entry) => !entry.hidden)
-
-  const select = (entry: AgentEntry, options?: AgentProfileChangeOptions) => {
-    if (onAgentProfileChange) {
-      onAgentProfileChange(agentProfileFromEntry(entry), options)
-    } else {
-      onSystemPromptChange(withAgentChoice(systemPrompt, entry.id))
-    }
-  }
-
-  // A conversation created here starts on the Default profile, visibly
-  // selected, so the card the gallery marks is the profile the first send
-  // runs. Only an untouched local draft is preselected (see `agentToPreselect`), and the
-  // user's reasoning-effort preference survives the automatic pick.
-  const preselect = preselectDefaultAgent
-    ? agentToPreselect(agents, selectedAgentId, systemPrompt)
-    : null
-  const selectRef = useRef(select)
-  selectRef.current = select
-  // A layout effect, not a passive one: the card is marked during render,
-  // so the session state must hold the same profile before the browser
-  // paints — otherwise a send in that window would omit `agent` and run a
-  // different identity than the one shown.
-  useLayoutEffect(() => {
-    if (preselect) selectRef.current(preselect, { keepThinkingLevel: true })
-  }, [preselect])
-
-  return (
-    <section aria-label="session setup" className="w-full max-w-[40rem]">
-      <AgentGallery
-        entries={agents}
-        loading={catalog.entries === null}
-        error={catalog.error}
-        selectedId={selectedAgentId ?? preselect?.id ?? null}
-        onSelect={(entry) => select(entry)}
-      />
-    </section>
-  )
-}
-
-function useAgentCatalog(provided: AgentEntry[] | null | undefined): {
-  entries: AgentEntry[] | null
-  error: boolean
-} {
-  const [entries, setEntries] = useState<AgentEntry[] | null>(null)
-  const [error, setError] = useState(false)
-
-  useEffect(() => {
-    if (provided !== undefined) return
-    let cancelled = false
-    setError(false)
-    void getIiiClient()
-      .then((client) => listAgents(client))
-      .then((next) => {
-        if (!cancelled) setEntries(next)
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setEntries([])
-          setError(true)
-        }
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [provided])
-
-  return provided === undefined
-    ? { entries, error }
-    : { entries: provided, error: false }
-}
-
-function AgentGallery({
-  entries,
-  loading,
-  error,
-  selectedId,
-  onSelect,
-}: {
-  entries: AgentEntry[]
-  loading: boolean
-  error: boolean
-  selectedId: string | null
-  onSelect: (entry: AgentEntry) => void
-}) {
-  return (
-    <div className="pb-3 text-left">
-      {loading ? (
-        <div
-          className="grid grid-cols-1 gap-3 p-1 @lg:grid-cols-2 @3xl:grid-cols-3"
-          aria-hidden
-        >
-          <div className="h-40 rounded-lg bg-panel-raised shadow-raised" />
-          <div className="h-40 rounded-lg bg-panel-raised shadow-raised" />
-          <div className="h-40 rounded-lg bg-panel-raised shadow-raised" />
-        </div>
-      ) : error ? (
-        <p className="rounded-md bg-panel-raised px-3 py-4 font-sans text-base text-ink-faint shadow-raised sm:text-sm">
-          Agent profiles are unavailable right now. Try again in a moment.
-        </p>
-      ) : (
-        <ul
-          // biome-ignore lint/a11y/noRedundantRoles: keep list semantics when CSS resets remove markers.
-          role="list"
-          className={cn(
-            'grid grid-cols-1 gap-3 p-1 @lg:grid-cols-2',
-            entries.length >= 2 && '@3xl:grid-cols-3',
-          )}
-        >
-          {entries.map((entry) => (
-            <li key={entry.id} className="min-w-0">
-              <AgentChoiceCard
-                entry={entry}
-                selected={selectedId === entry.id}
-                onSelect={() => onSelect(entry)}
-              />
-            </li>
-          ))}
-          <li className="min-w-0">
-            <CreateAgentCard />
-          </li>
-        </ul>
-      )}
-    </div>
-  )
-}
-
-/**
- * The manual path: opens the Directory's profile editor (a form), not a
- * conversation. Secondary on purpose — the assisted path is the
- * "Create a custom agent" profile card, which starts a chat.
- */
-function CreateAgentCard() {
-  return (
-    <button
-      type="button"
-      aria-label="Configure an agent manually in the profile editor"
-      onClick={() =>
-        requestPanelOpen({
-          pageId: 'directory',
-          context: { collection: 'agents', action: 'create' },
-        })
-      }
-      className="group/create flex h-full w-full cursor-pointer flex-col items-start justify-between gap-6 rounded-lg bg-surface/30 p-4 text-left hover:bg-surface-hover/30 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent @lg:min-h-40"
-    >
-      <div className="flex min-w-0 flex-col gap-1">
-        <div className="font-sans text-base font-medium text-ink-faint sm:text-sm">
-          Configure an agent manually
-        </div>
-        <p className="text-pretty font-sans text-base/6 text-ink-ghost sm:text-sm/5">
-          Opens a form to set instructions, a model, and skills yourself.
-        </p>
-      </div>
-      <div className="flex items-center gap-1.5 font-sans text-base font-medium text-ink-faint group-hover/create:text-ink sm:text-sm">
-        <Settings2 aria-hidden className="size-4 h-lh shrink-0" />
-        <span>Open profile editor</span>
-      </div>
-    </button>
-  )
-}
-
-function AgentChoiceCard({
-  entry,
-  selected,
-  onSelect,
-}: {
-  entry: AgentEntry
-  selected: boolean
-  onSelect: () => void
-}) {
-  const Icon =
-    (entry.icon && SUBAGENT_ICON_COMPONENTS[entry.icon as SubagentIcon]) || Bot
-  const title = entry.name.trim() || entry.id
-  const color = (entry.color ?? 'neutral') as SubagentColor
-
-  return (
-    <button
-      type="button"
-      aria-label={`Use ${title} agent profile`}
-      aria-pressed={selected}
-      onClick={onSelect}
-      className={cn(
-        'group/agent relative flex h-full w-full cursor-pointer flex-col rounded-lg bg-panel-raised p-4 text-left shadow-raised ring-1 ring-rule-2 transition-[transform,box-shadow] duration-[var(--motion-duration-control)] hover:-translate-y-px hover:shadow-floating focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rule-focus @lg:min-h-40',
-        selected && 'bg-surface-selected',
-      )}
-    >
-      {selected ? (
-        <span className="absolute right-3 top-3 flex size-5 items-center justify-center rounded-full bg-ink text-bg shadow-xs">
-          <Check aria-hidden className="size-4" strokeWidth={3} />
-        </span>
-      ) : null}
-      <div className="flex min-w-0 flex-1 flex-col gap-2 @lg:gap-3">
-        <div className="flex min-w-0 items-center gap-3 @lg:block">
-          <div
-            className="agent-choice-avatar active-subagent-chip flex size-12 shrink-0 items-center justify-center rounded-lg @lg:size-11"
-            data-color={color}
-          >
-            <Icon aria-hidden className="size-5" strokeWidth={2.25} />
-          </div>
-          <div className="min-w-0 font-sans text-base font-semibold text-ink @lg:hidden">
-            {title}
-          </div>
-        </div>
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <div className="hidden font-sans text-sm font-semibold text-ink @lg:block">
-            {title}
-          </div>
-          <p className="line-clamp-3 text-pretty font-sans text-base leading-6 text-ink-faint sm:text-sm sm:leading-5">
-            {entry.description.trim() || 'No description provided.'}
-          </p>
-        </div>
-      </div>
-    </button>
   )
 }
 
@@ -491,15 +218,15 @@ function NoProviderBody({
 }) {
   return (
     <>
-      <h1 className={HEADING_CLASS}>Connect a model.</h1>
+      <h1 className={HEADING_CLASS}>Connect a model</h1>
       <p className={BODY_CLASS}>
-        the harness is running, but no model is connected yet. setup finds
-        claude code, codex or an api key already on this machine and connects it
+        The harness is running, but no model is connected yet. Setup finds
+        Claude Code, Codex or an API key already on this machine and connects it
         in a couple of clicks.
       </p>
       <div>
         <Button variant="primary" onClick={onConfigureProvider}>
-          set up a model
+          Set up a model
         </Button>
       </div>
     </>
@@ -515,25 +242,64 @@ function NoHarnessBody({
 }) {
   return (
     <>
-      <h1 className={HEADING_CLASS}>Install the harness worker.</h1>
+      <h1 className={HEADING_CLASS}>Install the harness worker</h1>
       <p className={BODY_CLASS}>
-        chat runs on the <span className="text-ink">harness</span> worker, and
-        it isn't connected yet. add it to start a session.
+        Chat runs on the <span className="text-ink">harness</span> worker, which
+        isn't connected yet. Add it to start a chat.
       </p>
       <div className="flex flex-col gap-4">
         <div>
           <Button variant="primary" onClick={onInstallHarness}>
-            add harness
+            Add harness
           </Button>
         </div>
-        <div className="flex flex-col gap-1.5">
-          <span className="font-mono text-[12px] text-ink-ghost">
+        <div className="flex flex-col gap-2">
+          <span className="font-inter text-sm text-ink-faint">
             Prefer the terminal? Run:
           </span>
-          <Terminal
-            command={HARNESS_INSTALL_COMMAND}
-            chips={<CopyCommandButton text={HARNESS_INSTALL_COMMAND} />}
-          />
+          <CommandCard command={HARNESS_INSTALL_COMMAND} />
+        </div>
+      </div>
+    </>
+  )
+}
+
+/* ---------------- harness declared but stopped ---------------- */
+
+/**
+ * The harness is in the compose file but its container is down. Adding it
+ * again would change nothing, so the choices are a start as declared, or an
+ * update to the latest release followed by a start.
+ */
+function StoppedHarnessBody({
+  onStartHarness,
+  onUpdateHarness,
+}: {
+  onStartHarness?: () => void
+  onUpdateHarness?: () => void
+}) {
+  return (
+    <>
+      <h1 className={HEADING_CLASS}>Start the harness worker</h1>
+      <p className={BODY_CLASS}>
+        Chat runs on the <span className="text-ink">harness</span> worker. It is
+        in this project's compose file but isn't running. Start it to chat, or
+        update it to the latest release first.
+      </p>
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-wrap gap-2">
+          <Button variant="primary" onClick={onStartHarness}>
+            Start harness
+          </Button>
+          <Button variant="secondary" onClick={onUpdateHarness}>
+            Update and start harness
+          </Button>
+        </div>
+        <div className="flex flex-col gap-2">
+          <span className="font-inter text-sm text-ink-faint">
+            Prefer the terminal? Run:
+          </span>
+          <CommandCard command={HARNESS_START_COMMAND} />
         </div>
       </div>
     </>
@@ -543,37 +309,38 @@ function NoHarnessBody({
 /* ---------------- installing / install failed ---------------- */
 
 function InstallingBody({
+  action,
   failed,
-  stages,
   errorMessage,
   onRetryInstall,
+  installNote,
 }: {
+  action: HarnessAction
   failed: boolean
-  stages: InstallStage[]
   errorMessage?: string | null
   onRetryInstall?: () => void
+  installNote?: string | null
 }) {
+  const copy = ACTION_COPY[action]
   return (
     <>
       <h1 className={HEADING_CLASS}>
-        {failed ? 'install failed.' : 'installing harness…'}
+        {failed ? copy.failed.heading : copy.running.heading}
       </h1>
       <p className={BODY_CLASS}>
-        {failed
-          ? "the worker manager couldn't finish adding harness. you can retry here, or run it from your terminal."
-          : 'adding the harness worker. this mirrors what the cli does — you could run the same command in your terminal.'}
+        {failed ? copy.failed.body : copy.running.body}
       </p>
-      <InstallConsole stages={stages} running={!failed} />
+      <InstallConsole action={action} running={!failed} note={installNote} />
       {failed ? (
         <div className="flex flex-col gap-3">
-          {errorMessage && stages.length === 0 ? (
+          {errorMessage ? (
             <span className="font-mono text-[12.5px] text-alert break-all">
               {errorMessage}
             </span>
           ) : null}
           <div>
             <Button variant="primary" onClick={onRetryInstall}>
-              retry
+              {copy.failed.retry}
             </Button>
           </div>
         </div>
@@ -583,73 +350,31 @@ function InstallingBody({
 }
 
 /**
- * Live install console — `Terminal` chrome over the streamed `worker`
- * lifecycle stages, framed as the equivalent `iii trigger compose::add worker=harness` run.
+ * Install console — a `CommandCard` framed as the equivalent CLI run of the
+ * action (`iii call compose::add worker=harness` for an add).
  */
 function InstallConsole({
-  stages,
+  action,
   running,
+  note,
 }: {
-  stages: InstallStage[]
+  action: HarnessAction
   running: boolean
+  /** What the action waits on now (the Compose daemon registering), if anything. */
+  note?: string | null
 }) {
+  const copy = ACTION_COPY[action]
   return (
-    <Terminal command={HARNESS_INSTALL_COMMAND}>
-      <div className="bg-bg px-3 py-3 font-mono text-[12.5px] leading-[1.6] flex flex-col gap-0.5">
-        {stages.length === 0 ? (
+    <CommandCard command={copy.command}>
+      <div className="flex flex-col gap-0.5 text-[12.5px]">
+        {running ? (
           <div className="text-ink-faint italic animate-pulse">
-            · connecting to the worker manager…
+            {note ? `· ${note.toLowerCase()}…` : copy.running.line}
           </div>
         ) : (
-          stages.map((s, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: append-only log; entries never reorder or get removed
-            <StageLine key={`${s.stage}-${s.at}-${i}`} stage={s} />
-          ))
+          <div className="text-alert">{copy.failed.line}</div>
         )}
-        {running && stages.length > 0 ? (
-          <div className="text-ink-ghost animate-pulse">· working…</div>
-        ) : null}
       </div>
-    </Terminal>
+    </CommandCard>
   )
-}
-
-function StageLine({ stage }: { stage: InstallStage }) {
-  const failed = stage.stage === 'failed'
-  const done = stage.stage === 'done'
-  const tone = failed ? 'text-alert' : done ? 'text-accent' : 'text-ink-faint'
-  const symbol = failed ? '×' : done ? '✓' : '→'
-  const showProgress = typeof stage.progress === 'number' && !done && !failed
-  return (
-    <div className={cn('flex items-baseline gap-2', tone)}>
-      <span aria-hidden className="text-ink-ghost">
-        {symbol}
-      </span>
-      <span className="break-all">{stageLabel(stage)}</span>
-      {showProgress ? (
-        <span className="ml-auto text-ink-ghost tabular-nums">
-          {Math.round((stage.progress ?? 0) * 100)}%
-        </span>
-      ) : null}
-    </div>
-  )
-}
-
-function stageLabel(stage: InstallStage): string {
-  switch (stage.stage) {
-    case 'started':
-      return 'resolving harness from the registry…'
-    case 'downloading':
-      return 'downloading harness…'
-    case 'downloaded':
-      return 'downloaded'
-    case 'done':
-      return 'done · harness ready'
-    case 'failed':
-      return stage.error
-        ? `failed · ${normalizeErrorMessage(stage.error)}`
-        : 'failed'
-    default:
-      return stage.stage
-  }
 }

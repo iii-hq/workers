@@ -1,7 +1,13 @@
 {
   "name": "@iii-dev/console-ui",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "description": "Compile-time surface of the console's injectable-UI runtime module. Type-only by design: at runtime the console's import map serves the real module from the running SPA, so this package must stay `external` in every worker UI build — its js entry throws to make a forgotten external fail fast and loud.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iii-hq/workers.git",
+    "directory": "packages/console-ui"
+  },
   "type": "module",
   "types": "./index.d.ts",
   "main": "./index.js",
@@ -34,6 +40,10 @@
       "types": "./hooks.d.mts",
       "default": "./hooks.mjs"
     },
+    "./agent-symbol": {
+      "types": "./agent-symbol.d.mts",
+      "default": "./agent-symbol.mjs"
+    },
     "./build-worker-ui": {
       "types": "./build-worker-ui.d.mts",
       "default": "./build-worker-ui.mjs"
@@ -59,6 +69,8 @@
     "format.d.mts",
     "hooks.mjs",
     "hooks.d.mts",
+    "agent-symbol.mjs",
+    "agent-symbol.d.mts",
     "build-worker-ui.mjs",
     "build-worker-ui.d.mts",
     "lint-worker-ui.mjs",

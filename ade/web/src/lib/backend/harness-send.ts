@@ -3,10 +3,10 @@
  * `harness::stop`, `harness::status`. Shapes mirror the golden schemas in
  * `harness/tests/golden/schemas/harness.{send,stop,status}.json`.
  *
- * In the iii ecosystem every bus invocation is a *trigger*; these helpers go
- * through `IiiClient.trigger`. `harness::send` returns immediately after
- * persisting the user message and seeding (or merging into) the turn — the
- * transcript then streams via session-manager events, not from this response.
+ * These helpers go through `IiiClient.call`. `harness::send` returns
+ * immediately after persisting the user message and seeding (or merging
+ * into) the turn — the transcript then streams via session-manager events,
+ * not from this response.
  */
 
 import type { FileBlock } from '@/lib/attachments/store'
@@ -22,7 +22,7 @@ export type HarnessThinkingLevel =
   | 'xhigh'
 
 /** How allowed functions reach the model (harness.md § Exposure modes). */
-export type ExposeMode = 'agent_trigger' | 'native'
+export type ExposeMode = 'agent_call' | 'native'
 
 /**
  * Fail-closed dispatch policy. Absent (or with an empty `allow`) the harness
@@ -125,10 +125,18 @@ export interface HarnessSendRequest {
   session_id?: string
   /** A string is sugar for a user text message. */
   message: string | HarnessUserMessage
-  model: string
+  /** Omitted on a side chat: the engine runs it on its lock (chat-projects §2.2). */
+  model?: string
   provider?: string
   /** Webhook dedupe: a repeated key returns the original `{session_id, turn_id}`. */
   idempotency_key?: string
+  /**
+   * The harness that runs the conversation (harness 1.14.0): `iii` runs as
+   * before; another id is `unsupported_harness`, and `iii` for a session
+   * another harness runs is `harness_mismatch`. Sent only to an engine with
+   * the harness catalogue.
+   */
+  harness?: string
   session?: HarnessSessionInit
   options?: HarnessSendOptions
 }
@@ -164,11 +172,13 @@ export interface HarnessChildRef {
   turn_id: string
 }
 
-/** One active wake subscription owned by the session. */
+/** One armed wake: an observer the session created that will notify it. */
 export interface HarnessArmedWake {
-  subscription_id: string
-  trigger_type?: string
-  config?: unknown
+  observer_id: string
+  /** The observed function and the observer's args and filters. */
+  function_id?: string
+  args?: unknown
+  filters?: unknown
   created_at: number
   expires_at?: number
 }
@@ -178,6 +188,9 @@ export interface HarnessArmedWake {
  * (mirrors `harness_queue` rows surfaced by `harness::status`). `message` is
  * the wire AgentMessage; only text blocks matter for preview purposes.
  */
+/** `harness::status` → `queued[].channel` (harness/src/functions/send.rs `DeliveryChannel`). */
+export type HarnessDeliveryChannel = 'direct' | 'invoked-agent' | 'notification'
+
 export interface HarnessQueuedMessage {
   id: string
   session_id: string
@@ -188,6 +201,10 @@ export interface HarnessQueuedMessage {
     content?: Array<{ type: string; text?: string }>
   }
   origin?: unknown
+  /** How the row reached the session: `direct` is a person (or a client acting
+   *  as one); `notification` an observer or system notice; `invoked-agent` a
+   *  sub-agent's opening task. Absent on rows parked by an older harness. */
+  channel?: HarnessDeliveryChannel
   queued_at: number
 }
 
@@ -215,12 +232,19 @@ export interface HarnessStatusReport {
   queued?: HarnessQueuedMessage[]
   result?: unknown
   result_error?: string | null
+  /**
+   * The Claude Code account the turn runs on and why (verbose only, an
+   * engine with chat-projects phase 4).
+   */
+  account?: { id: string; source?: string } | null
   /** The last generate step's context accounting (verbose only). */
   context?: {
     total: number
     usable: number
     free: number
     categories?: { tools?: number; overhead?: number }
+    /** Phase 3 (contract C): read it with `parseSnapshotAutocompact`. */
+    autocompact?: unknown
   }
 }
 
@@ -238,7 +262,7 @@ export function isTurnActive(status: HarnessTurnStatus): boolean {
  * message when `harness::send` carries an `idempotency_key` — `e_idem_<key>`
  * with unsafe characters replaced (mirrors `harness/src/ids.rs`). The console
  * predicts it so an optimistically-appended user row reconciles in place when
- * the `session::message-added` snapshot arrives.
+ * the `session::on-message-added` snapshot arrives.
  */
 export function predictedUserEntryId(idempotencyKey: string): string {
   const safe = idempotencyKey.replace(/[^A-Za-z0-9_-]/g, '_')
@@ -269,44 +293,46 @@ export function toSkillOptions(
 }
 
 /**
- * Trigger `harness::send`: persist the user message and seed (or merge into)
+ * Call `harness::send`: persist the user message and seed (or merge into)
  * the turn. Returns before the turn runs.
  */
 export function sendTurn(
-  client: Pick<IiiClient, 'trigger'>,
+  client: Pick<IiiClient, 'call'>,
   req: HarnessSendRequest,
 ): Promise<HarnessSendResponse> {
-  return client.trigger<HarnessSendResponse>(
+  return client.call<HarnessSendResponse>(
     'harness::send',
     req as unknown as Record<string, unknown>,
   )
 }
 
 /**
- * Trigger `harness::stop`: set the abort flag and `router::abort` any live
- * stream. Omit `turnId` to stop the session's current turn.
+ * Call `harness::stop`: set the abort flag and `router::abort` any live
+ * stream. Omit `turnId` to stop the session's current turn. A person pressed
+ * Stop, so a parked session's wake deadline must not start another turn.
  */
 export async function stopTurn(
-  client: Pick<IiiClient, 'trigger'>,
+  client: Pick<IiiClient, 'call'>,
   sessionId: string,
   turnId?: string,
 ): Promise<boolean> {
-  const res = await client.trigger<HarnessStopResponse>('harness::stop', {
+  const res = await client.call<HarnessStopResponse>('harness::stop', {
     session_id: sessionId,
+    quiet_deadlines: true,
     ...(turnId ? { turn_id: turnId } : {}),
   })
   return Boolean(res?.stopping)
 }
 
 /**
- * Trigger `harness::status`: a point-in-time read of the session's turn
+ * Call `harness::status`: a point-in-time read of the session's turn
  * record. Returns `null` when no turn has ever run for the session.
  */
 export function getTurnStatus(
-  client: Pick<IiiClient, 'trigger'>,
+  client: Pick<IiiClient, 'call'>,
   sessionId: string,
 ): Promise<HarnessStatusReport | null> {
-  return client.trigger<HarnessStatusReport | null>('harness::status', {
+  return client.call<HarnessStatusReport | null>('harness::status', {
     session_id: sessionId,
     verbose: true,
   })

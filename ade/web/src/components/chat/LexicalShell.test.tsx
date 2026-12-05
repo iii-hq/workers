@@ -24,6 +24,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FunctionEntry } from '@/lib/functions'
+import { allowsWhileTyping } from '@/hooks/use-keybindings'
+import { saveSendKey } from '@/lib/send-key'
 import { LexicalShell } from './LexicalShell'
 import { $exportComposerMarkdown } from './lexical/composer-markdown'
 
@@ -59,6 +61,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
   vi.unstubAllGlobals()
+  localStorage.clear()
   // Back to the prototype's getter.
   Reflect.deleteProperty(navigator, 'userAgent')
 })
@@ -82,8 +85,11 @@ async function renderComposer({
   place = () => $getRoot().selectEnd(),
   onHistoryNav,
   functionEntries,
+  slashCompact,
 }: {
   disabled?: boolean
+  /** Offer `/compact` in the `/` menu; the shell's default (yes) when absent. */
+  slashCompact?: boolean
   content?: () => void
   /** The `@` menu's catalog; none by default. */
   functionEntries?: FunctionEntry[]
@@ -103,6 +109,7 @@ async function renderComposer({
         onSubmit={onSubmit}
         onHistoryNav={onHistoryNav}
         functionEntries={functionEntries}
+        slashCompact={slashCompact}
         initialContent={(instance) => {
           editor = instance
           content()
@@ -163,6 +170,20 @@ function markdown(editor: LexicalEditor): string {
 // Enter sends from anywhere, Shift+Enter always breaks the line, and Mod+Enter
 // (⌘↵ on a Mac — the suite's default, see the top of the file — Ctrl+Enter
 // elsewhere) sends too.
+describe('workspace chords through the composer', () => {
+  it('hands the workspace keys back while it holds the caret, and no others', async () => {
+    const { editable } = await renderComposer()
+    for (const action of [
+      'workspace.create',
+      'workspace.close',
+      'workspace.next',
+    ])
+      expect(allowsWhileTyping(editable, action)).toBe(true)
+    // Keys that spell text stay the composer's.
+    expect(allowsWhileTyping(editable, 'palette.open')).toBe(false)
+  })
+})
+
 describe('composer keyboard submission', () => {
   it('Enter submits once without inserting a newline', async () => {
     const { editor, editable, onSubmit } = await renderComposer()
@@ -260,6 +281,160 @@ describe('composer keyboard submission', () => {
   )
 })
 
+// The Settings send key: with ⌘↵ or Shift+Enter chosen, a bare Enter breaks
+// the line (structure included) and only the chosen chord sends; ⌘↵ sends
+// under every choice.
+describe('composer send key preference', () => {
+  function $bulletList(text: string) {
+    const list = $createListNode('bullet')
+    const item = $createListItemNode()
+    item.append($createTextNode(text))
+    list.append(item)
+    $getRoot().append(list)
+  }
+
+  describe('Cmd/Ctrl + Enter', () => {
+    beforeEach(() => saveSendKey('mod-enter'))
+
+    it.each([
+      ['Enter', {}],
+      ['Shift+Enter', { shiftKey: true }],
+    ] as const)(
+      '%s inserts a newline and never submits',
+      async (_, modifiers) => {
+        const { editor, editable, onSubmit } = await renderComposer()
+        await pressEnter(editable, modifiers)
+
+        expect(onSubmit).not.toHaveBeenCalled()
+        expect(markdown(editor)).toBe('hello\n')
+      },
+    )
+
+    it('Cmd+Enter submits on a Mac', async () => {
+      const { editor, editable, onSubmit } = await renderComposer()
+      const event = await pressEnter(editable, { metaKey: true })
+
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+      expect(event.defaultPrevented).toBe(true)
+      expect(markdown(editor)).toBe('hello')
+    })
+
+    it('Ctrl+Enter submits on Windows and Linux', async () => {
+      setUserAgent(WINDOWS_UA)
+      const { editable, onSubmit } = await renderComposer()
+      await pressEnter(editable, { ctrlKey: true })
+
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+    })
+
+    it('Enter inside a list item starts the next item', async () => {
+      const { editor, editable, onSubmit } = await renderComposer({
+        content: () => $bulletList('one'),
+      })
+      await pressEnter(editable, {})
+
+      expect(onSubmit).not.toHaveBeenCalled()
+      editor.getEditorState().read(() => {
+        const list = $getRoot().getFirstChild()
+        expect($isListNode(list) && list.getChildrenSize()).toBe(2)
+      })
+    })
+  })
+
+  describe('Alt + Enter', () => {
+    beforeEach(() => saveSendKey('alt-enter'))
+
+    it.each([
+      ['Alt+Enter', { altKey: true }],
+      ['Cmd+Enter', { metaKey: true }],
+    ] as const)(
+      '%s submits without inserting a newline',
+      async (_, modifiers) => {
+        const { editor, editable, onSubmit } = await renderComposer()
+        const event = await pressEnter(editable, modifiers)
+
+        expect(onSubmit).toHaveBeenCalledTimes(1)
+        expect(event.defaultPrevented).toBe(true)
+        expect(markdown(editor)).toBe('hello')
+      },
+    )
+
+    it.each([
+      ['Enter', {}],
+      ['Shift+Enter', { shiftKey: true }],
+    ] as const)(
+      '%s inserts a newline and never submits',
+      async (_, modifiers) => {
+        const { editor, editable, onSubmit } = await renderComposer()
+        await pressEnter(editable, modifiers)
+
+        expect(onSubmit).not.toHaveBeenCalled()
+        expect(markdown(editor)).toBe('hello\n')
+      },
+    )
+
+    it('Alt+Enter submits on Windows and Linux', async () => {
+      setUserAgent(WINDOWS_UA)
+      const { editable, onSubmit } = await renderComposer()
+      await pressEnter(editable, { altKey: true })
+
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('Shift + Enter', () => {
+    beforeEach(() => saveSendKey('shift-enter'))
+
+    it.each([
+      ['Shift+Enter', { shiftKey: true }],
+      ['Cmd+Enter', { metaKey: true }],
+    ] as const)(
+      '%s submits without inserting a newline',
+      async (_, modifiers) => {
+        const { editor, editable, onSubmit } = await renderComposer()
+        const event = await pressEnter(editable, modifiers)
+
+        expect(onSubmit).toHaveBeenCalledTimes(1)
+        expect(event.defaultPrevented).toBe(true)
+        expect(markdown(editor)).toBe('hello')
+      },
+    )
+
+    it('Enter inserts a newline and never submits', async () => {
+      const { editor, editable, onSubmit } = await renderComposer()
+      await pressEnter(editable, {})
+
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(markdown(editor)).toBe('hello\n')
+    })
+
+    it('Enter on a ``` line opens a code block', async () => {
+      const { editor, editable, onSubmit } = await renderComposer({
+        content: () => $paragraph('```ts'),
+      })
+      await pressEnter(editable, {})
+
+      expect(onSubmit).not.toHaveBeenCalled()
+      editor.getEditorState().read(() => {
+        expect($isCodeNode($getRoot().getFirstChild())).toBe(true)
+      })
+    })
+  })
+
+  it('follows a change made while the composer is open', async () => {
+    const { editor, editable, onSubmit } = await renderComposer()
+    await act(async () => saveSendKey('mod-enter'))
+    await pressEnter(editable, {})
+
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(markdown(editor)).toBe('hello\n')
+
+    await act(async () => saveSendKey('enter'))
+    await pressEnter(editable, {})
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+})
+
 // A menu that shows options consumes Enter to pick one; a trigger that
 // matches nothing shows no menu and leaves Enter to send.
 describe('composer keyboard submission with a typeahead', () => {
@@ -342,6 +517,31 @@ describe('composer keyboard submission with a typeahead', () => {
 
     expect(onSubmit).not.toHaveBeenCalled()
     expect(markdown(editor)).toContain('shell::exec')
+  })
+
+  it('the / menu offers /compact, and Enter picks it', async () => {
+    const { editor, editable, onSubmit } = await renderComposer({
+      content: () => $paragraph('/comp'),
+    })
+    await settle()
+    expect(document.body.textContent).toContain('summarise this session')
+    await pressEnter(editable, {})
+    await settle()
+
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(markdown(editor)).toContain('/compact')
+  })
+
+  it('a chat whose harness cannot compact gets no /compact, and Enter sends (chat harnesses D10)', async () => {
+    const { editable, onSubmit } = await renderComposer({
+      slashCompact: false,
+      content: () => $paragraph('/comp'),
+    })
+    await settle()
+    expect(document.body.textContent).not.toContain('summarise this session')
+    await pressEnter(editable, {})
+
+    expect(onSubmit).toHaveBeenCalledTimes(1)
   })
 
   it('Enter sends an @ query that matches nothing', async () => {

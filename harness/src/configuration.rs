@@ -1,15 +1,15 @@
 //! Integration with the `configuration` worker — register the schema, fetch
 //! the authoritative value at boot, and hot-reload it when it changes. Tier 1
-//! (ConfigCell + targeted re-bind), mirroring `context-manager` /
+//! (ConfigCell + targeted re-observe), mirroring `context-manager` /
 //! `approval-gate`.
 //!
 //! Every field hot-reloads — nothing requires a restart:
 //!
-//! - `sweep_expression` is the one STRUCTURAL field (the cron binding for the
-//!   pending-call sweep). On a change the handler re-binds the trigger live
-//!   (register the new binding, then `unregister()` the old — a fail-safe
-//!   overlap; the sweep is idempotent), keeping the [`Trigger`] handle in
-//!   [`TriggerHandles`].
+//! - `sweep_expression` is the one STRUCTURAL field (the `cron::on-tick`
+//!   observer that drives the pending-call sweep). On a change the handler
+//!   observes the new expression, then disposes the old observer — a
+//!   fail-safe overlap; the sweep is idempotent — keeping the
+//!   [`Kept`] observer in [`LifecycleObservers`].
 //! - Every OTHER field is a per-call tuning knob read from the live snapshot
 //!   via [`Deps::cfg`](crate::deps::Deps::cfg); a change swaps the snapshot.
 //!
@@ -20,14 +20,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
-use iii_sdk::protocol::{RegisterTriggerInput, TriggerRequest};
-use iii_sdk::trigger::Trigger;
-use iii_sdk::{IIIClient, RegisterFunction};
-use serde_json::{json, Value};
+use iii_sdk::protocol::CallRequest;
+use iii_sdk::{Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
+use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
 use crate::config::WorkerConfig;
 use crate::functions::sweep_pending::SWEEP_PENDING_ID;
+use crate::observers::Kept;
 use crate::subscriptions::ON_SESSION_DELETED_ID;
 
 /// Hot-swappable config snapshot shared with every handler.
@@ -61,7 +61,7 @@ const CONFIG_RETRY_BACKOFF_MS: u64 = 250;
 /// only when no stored value exists; live configuration always takes precedence.
 pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Result<(), String> {
     discard_legacy_harness_config_if_needed(iii).await?;
-    drop_stored_provider_identity_prompt_if_needed(iii).await?;
+    migrate_stored_harness_config_if_needed(iii).await?;
 
     let mut payload = json!({
         "id": config_id(),
@@ -89,7 +89,7 @@ mod initialization;
 /// Initialization only; intentional configuration migrations remain unchanged.
 async fn ensure_configuration(iii: &IIIClient, payload: serde_json::Value) -> Result<(), String> {
     initialization::ensure_with(payload, |function, payload| {
-        trigger_configuration_with_retry(iii, function, payload)
+        call_configuration_with_retry(iii, function, payload)
     })
     .await
 }
@@ -140,17 +140,34 @@ async fn get_config_value(iii: &IIIClient) -> Result<Value, String> {
 
 /// Returns `Ok(None)` when the entry does not exist (codes vary in case).
 async fn try_get_config_value(iii: &IIIClient, raw: bool) -> Result<Option<Value>, String> {
-    match trigger_configuration_with_retry(
-        iii,
-        "configuration::get",
-        configuration_get_payload(raw),
-    )
-    .await
+    match call_configuration_with_retry(iii, "configuration::get", configuration_get_payload(raw))
+        .await
     {
         Ok(resp) => Ok(resp.get("value").cloned()),
         Err(e) if is_not_found(&e) => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// The stored `harness` entry as written (raw: `${VAR}` placeholders kept),
+/// `null` when nothing is stored yet. For server-side merges
+/// (`harness::chat-settings::set`).
+pub(crate) async fn read_stored(iii: &IIIClient) -> Result<Value, String> {
+    Ok(try_get_config_value(iii, true)
+        .await?
+        .unwrap_or(Value::Null))
+}
+
+/// Replace the stored `harness` entry; the configuration worker validates it
+/// against the registered schema and calls `configuration::on-updated`.
+pub(crate) async fn write_stored(iii: &IIIClient, value: Value) -> Result<(), String> {
+    call_configuration_with_retry(
+        iii,
+        "configuration::set",
+        json!({ "id": config_id(), "value": value }),
+    )
+    .await
+    .map(|_| ())
 }
 
 fn configuration_get_payload(raw: bool) -> Value {
@@ -186,7 +203,9 @@ fn legacy_harness_keys(value: &Value) -> Vec<&'static str> {
 /// replace the value with built-in defaults, then let the caller register the
 /// real schema.
 async fn discard_legacy_harness_config_if_needed(iii: &IIIClient) -> Result<(), String> {
-    let Some(value) = try_get_config_value(iii, false).await? else {
+    // The current schema may already be registered after a failed upgrade.
+    // Inspect raw data so validation cannot block the migrations below.
+    let Some(value) = try_get_config_value(iii, true).await? else {
         return Ok(());
     };
     if value.is_null() || !is_legacy_harness_value(&value) {
@@ -201,7 +220,7 @@ async fn discard_legacy_harness_config_if_needed(iii: &IIIClient) -> Result<(), 
          llm-router entry, approval defaults belong in the approval-gate entry"
     );
 
-    trigger_configuration_with_retry(
+    call_configuration_with_retry(
         iii,
         "configuration::register",
         json!({
@@ -216,7 +235,7 @@ async fn discard_legacy_harness_config_if_needed(iii: &IIIClient) -> Result<(), 
     )
     .await?;
 
-    trigger_configuration_with_retry(
+    call_configuration_with_retry(
         iii,
         "configuration::set",
         json!({
@@ -229,19 +248,20 @@ async fn discard_legacy_harness_config_if_needed(iii: &IIIClient) -> Result<(), 
     Ok(())
 }
 
-/// Remove the retired provider-owned prompt setting before re-registering the
-/// strict schema. All other stored settings remain intact.
-async fn drop_stored_provider_identity_prompt_if_needed(iii: &IIIClient) -> Result<(), String> {
+/// Migrate stored settings before re-registering the strict schema. Raw reads
+/// keep placeholders intact and let an entry rejected by the current schema
+/// recover: Serde's `agent_trigger` alias is not accepted by that schema.
+async fn migrate_stored_harness_config_if_needed(iii: &IIIClient) -> Result<(), String> {
     let Some(value) = try_get_config_value(iii, true).await? else {
         return Ok(());
     };
     let mut migrated = value.clone();
-    if !drop_provider_identity_prompt(&mut migrated) {
+    if !migrate_stored_config(&mut migrated) {
         return Ok(());
     }
 
-    tracing::info!("removing retired provider_identity_prompt from harness configuration");
-    trigger_configuration_with_retry(
+    tracing::info!("migrating stored harness configuration to the current schema");
+    call_configuration_with_retry(
         iii,
         "configuration::register",
         json!({
@@ -258,7 +278,7 @@ async fn drop_stored_provider_identity_prompt_if_needed(iii: &IIIClient) -> Resu
 
     let mut expected = value;
     loop {
-        let response = trigger_configuration_with_retry(
+        let response = call_configuration_with_retry(
             iii,
             "configuration::set",
             json!({ "id": config_id(), "value": migrated }),
@@ -267,9 +287,7 @@ async fn drop_stored_provider_identity_prompt_if_needed(iii: &IIIClient) -> Resu
         let overwritten = response.get("old_value").cloned().ok_or_else(|| {
             "configuration::set response missing old_value during harness migration".to_string()
         })?;
-        let Some(rebased) =
-            reconcile_provider_identity_prompt_write(&mut expected, &migrated, overwritten)
-        else {
+        let Some(rebased) = reconcile_migration_write(&mut expected, &migrated, overwritten) else {
             return Ok(());
         };
         tracing::warn!(
@@ -279,24 +297,44 @@ async fn drop_stored_provider_identity_prompt_if_needed(iii: &IIIClient) -> Resu
     }
 }
 
-fn drop_provider_identity_prompt(value: &mut Value) -> bool {
-    value
-        .as_object_mut()
-        .is_some_and(|settings| settings.remove("provider_identity_prompt").is_some())
+fn migrate_stored_config(value: &mut Value) -> bool {
+    let Some(settings) = value.as_object_mut() else {
+        return false;
+    };
+    let mut changed = settings.remove("provider_identity_prompt").is_some();
+    if let Some(expose) = settings
+        .get_mut("default_functions")
+        .and_then(|policy| policy.get_mut("expose"))
+        && expose.as_str() == Some("agent_trigger")
+    {
+        *expose = json!("agent_call");
+        changed = true;
+    }
+    // Every install seeded the old default into the store; left there it
+    // would cut router::chat before the router's longer stream budget.
+    // shortcut: a stored value of exactly 620000 cannot be kept (it is rewritten on every boot); drop this once no store predates the longer default.
+    if settings.get("router_timeout_ms").and_then(Value::as_u64) == Some(620_000) {
+        settings.insert(
+            "router_timeout_ms".into(),
+            json!(WorkerConfig::default().router_timeout_ms),
+        );
+        changed = true;
+    }
+    changed
 }
 
-fn reconcile_provider_identity_prompt_write(
+fn reconcile_migration_write(
     expected: &mut Value,
     written: &Value,
     mut overwritten: Value,
 ) -> Option<Value> {
     // `old_value` is atomic with the set. A mismatch means this write replaced
-    // a newer snapshot, so restore that snapshot with only the retired key gone.
+    // a newer snapshot, so restore that snapshot with only its migrations applied.
     if overwritten == *expected {
         return None;
     }
     *expected = written.clone();
-    drop_provider_identity_prompt(&mut overwritten);
+    migrate_stored_config(&mut overwritten);
     Some(overwritten)
 }
 
@@ -305,14 +343,21 @@ pub async fn apply_config(cell: &ConfigCell, cfg: WorkerConfig) {
     *cell.write().await = Arc::new(cfg);
 }
 
-/// Live trigger handles retained for the worker lifetime.
-pub struct TriggerHandles {
-    pub sweep: std::sync::Mutex<Option<Trigger>>,
-    _session_deleted: Option<Trigger>,
+/// The cron worker's tick source; its args are `{ expression }`.
+const ON_TICK_FN: &str = "cron::on-tick";
+/// session-manager's deletion event.
+const ON_SESSION_DELETED_FN: &str = "session::on-deleted";
+/// The engine's configuration change event.
+const ON_CONFIGURATION_UPDATED_FN: &str = "configuration::on-updated";
+
+/// Live observers retained for the worker lifetime.
+pub struct LifecycleObservers {
+    pub sweep: std::sync::Mutex<Kept>,
+    _session_deleted: Kept,
 }
 
-impl TriggerHandles {
-    pub fn new(sweep: Option<Trigger>, session_deleted: Option<Trigger>) -> Self {
+impl LifecycleObservers {
+    pub fn new(sweep: Kept, session_deleted: Kept) -> Self {
         Self {
             sweep: std::sync::Mutex::new(sweep),
             _session_deleted: session_deleted,
@@ -320,55 +365,61 @@ impl TriggerHandles {
     }
 }
 
-/// Best-effort binding: the cron trigger type always exists (engine built-in),
-/// but a transient failure must not brick boot — it surfaces as a `None`
-/// handle.
-fn bind(iii: &IIIClient, trigger_type: &str, function_id: &str, config: Value) -> Option<Trigger> {
-    match iii.register_trigger(RegisterTriggerInput::new(
-        trigger_type.to_string(),
-        function_id.to_string(),
-        config,
-    )) {
-        Ok(handle) => {
-            tracing::info!(trigger_type, function_id, "trigger binding requested");
-            Some(handle)
+/// Observe `cron::on-tick` for the current `sweep_expression`. The observer
+/// stays `pending` while the cron worker is away, and a bad expression ends
+/// it in `error` (`INVALID_CRON_EXPRESSION`), which is logged.
+pub fn observe_sweep(iii: &IIIClient, cfg: &WorkerConfig) -> Kept {
+    let (iii, expression) = (iii.clone(), cfg.sweep_expression.clone());
+    crate::observers::keep(move || {
+        let handle = iii.observe(
+            Source::function(ON_TICK_FN)
+                .args(json!({ "expression": expression }))
+                .capture([Capture::Output]),
+            SWEEP_PENDING_ID,
+        );
+        log_failure(&handle, ON_TICK_FN);
+        handle
+    })
+}
+
+pub fn observe_session_deleted(iii: &IIIClient) -> Kept {
+    let iii = iii.clone();
+    crate::observers::keep(move || {
+        let handle = iii.observe(
+            Source::function(ON_SESSION_DELETED_FN).capture([Capture::Output]),
+            ON_SESSION_DELETED_ID,
+        );
+        log_failure(&handle, ON_SESSION_DELETED_FN);
+        handle
+    })
+}
+
+/// Warn once if the observer ends in `error` or is disposed; a `pending` one
+/// waits quietly for its source.
+fn log_failure(handle: &ObserverHandle, source: &'static str) {
+    let handle = handle.clone();
+    tokio::spawn(async move {
+        if let Err(error) = handle.ready().await {
+            tracing::warn!(source, observer = %handle.id(), %error, "lifecycle observer failed");
         }
-        Err(e) => {
-            tracing::warn!(trigger_type, function_id, error = %e, "trigger binding failed");
-            None
+    });
+}
+
+/// Keep the freshly created observer, then dispose the old one
+/// (observe-new-then-dispose-old: a fail-safe overlap).
+fn replace_slot(slot: &std::sync::Mutex<Kept>, new: Kept) {
+    let old = std::mem::replace(&mut *slot.lock().unwrap_or_else(|p| p.into_inner()), new);
+    tokio::spawn(async move {
+        if let Err(error) = old.dispose().await {
+            tracing::warn!(%error, "disposing the previous sweep observer failed");
         }
-    }
+    });
 }
 
-/// (Re)bind the cron pending-sweep from the current config.
-pub fn bind_sweep(iii: &IIIClient, cfg: &WorkerConfig) -> Option<Trigger> {
-    bind(
-        iii,
-        "cron",
-        SWEEP_PENDING_ID,
-        json!({ "expression": cfg.sweep_expression }),
-    )
-}
-
-pub fn bind_session_deleted(iii: &IIIClient) -> Option<Trigger> {
-    bind(iii, "session::deleted", ON_SESSION_DELETED_ID, json!({}))
-}
-
-/// Store the freshly-registered handle, then unregister the old one
-/// (register-new-then-unregister-old: a fail-safe overlap).
-fn rebind_slot(slot: &std::sync::Mutex<Option<Trigger>>, new: Option<Trigger>) {
-    let Some(new) = new else {
-        return;
-    };
-    let old = slot.lock().unwrap_or_else(|p| p.into_inner()).replace(new);
-    if let Some(old) = old {
-        old.unregister();
-    }
-}
-
-/// Internal `harness::on-config-change` trigger payload. The handler re-fetches
-/// the authoritative configuration, so this carries only the (advisory)
-/// configuration id; a struct keeps the request schema concrete.
+/// Internal `harness::on-config-change` payload: the `configuration::on-updated`
+/// event, delivered as the output. The handler re-fetches the authoritative
+/// configuration, so it reads only the (advisory) configuration id; a struct
+/// keeps the request schema concrete.
 #[derive(Debug, Default, serde::Deserialize, schemars::JsonSchema)]
 pub struct OnConfigChangeEvent {
     /// Configuration id that changed (advisory; the handler re-fetches).
@@ -382,14 +433,15 @@ pub struct OnConfigChangeResponse {
     pub ok: bool,
 }
 
-/// Register the internal config-change handler and bind a `configuration`
-/// trigger. `handles` holds the live cron `Trigger` the handler re-binds when
+/// Register the internal config-change handler and observe
+/// `configuration::on-updated` for this worker's entry with it. `handles`
+/// holds the live sweep observer the handler replaces when
 /// `sweep_expression` changes.
-pub fn register_config_trigger(
+pub fn observe_config_changes(
     iii: &Arc<IIIClient>,
     cell: ConfigCell,
-    handles: Arc<TriggerHandles>,
-) -> Result<(), Error> {
+    handles: Arc<LifecycleObservers>,
+) -> Kept {
     let cell_for_fn = cell.clone();
     let handles_for_fn = handles.clone();
     let engine = iii.clone();
@@ -406,26 +458,35 @@ pub fn register_config_trigger(
         })
         .description(
             "Internal: hot-reload harness from the authoritative configuration when it changes — \
-             re-binds the cron pending-sweep on a sweep_expression change and swaps the per-call \
-             tuning snapshot otherwise.",
+             replaces the cron pending-sweep observer on a sweep_expression change and swaps the \
+             per-call tuning snapshot otherwise.",
         )
         .metadata(json!({ "internal": true })),
     );
 
-    iii.register_trigger(RegisterTriggerInput::new(
-        "configuration".to_string(),
-        CONFIG_FN_ID.to_string(),
-        json!({
-            "configuration_id": config_id(),
-            "event_types": ["configuration:updated"],
-        }),
-    ))?;
-    Ok(())
+    let iii = iii.clone();
+    crate::observers::keep(move || {
+        iii.observe(
+            Source::function(ON_CONFIGURATION_UPDATED_FN)
+                .filters(config_change_filters(config_id()))
+                .capture([Capture::Output]),
+            CONFIG_FN_ID,
+        )
+    })
 }
 
-/// Reload from the AUTHORITATIVE configuration. The caller-supplied trigger
-/// payload is intentionally ignored: a direct call can never inject config.
-async fn on_config_change(iii: &IIIClient, cell: &ConfigCell, handles: &TriggerHandles) {
+/// The calls of `configuration::on-updated` this worker reloads on: updates
+/// of its own entry.
+fn config_change_filters(id: &str) -> Value {
+    json!({
+        "input.id": { "$eq": id },
+        "input.event_type": { "$eq": "configuration:updated" },
+    })
+}
+
+/// Reload from the AUTHORITATIVE configuration. The delivered event is
+/// intentionally ignored: a direct call can never inject config.
+async fn on_config_change(iii: &IIIClient, cell: &ConfigCell, handles: &LifecycleObservers) {
     let cfg = match fetch_config(iii).await {
         Ok(cfg) => cfg,
         Err(e) => {
@@ -436,15 +497,26 @@ async fn on_config_change(iii: &IIIClient, cell: &ConfigCell, handles: &TriggerH
 
     let old = cell.read().await.clone();
     if old.boot_signature() != cfg.boot_signature() {
-        rebind_slot(&handles.sweep, bind_sweep(iii, &cfg));
-        tracing::info!("harness pending-sweep re-bound (sweep_expression changed)");
+        replace_slot(&handles.sweep, observe_sweep(iii, &cfg));
+        tracing::info!("harness pending-sweep observer replaced (sweep_expression changed)");
     }
 
+    let chat_settings = crate::functions::chat_settings::ChatSettings::of(&cfg);
+    let chat_settings_changed =
+        crate::functions::chat_settings::ChatSettings::of(&old) != chat_settings;
     apply_config(cell, cfg).await;
     tracing::info!("harness configuration reloaded");
+    if chat_settings_changed {
+        crate::events::emit_void(
+            iii,
+            crate::functions::chat_settings::ON_CHANGED_FN,
+            json!({ "settings": chat_settings }),
+        )
+        .await;
+    }
 }
 
-async fn trigger_configuration_with_retry(
+async fn call_configuration_with_retry(
     iii: &IIIClient,
     function_id: &str,
     payload: Value,
@@ -452,8 +524,8 @@ async fn trigger_configuration_with_retry(
     let mut last_err = String::new();
     for attempt in 1..=CONFIG_RETRIES {
         match iii
-            .trigger(
-                TriggerRequest {
+            .call(
+                CallRequest {
                     function_id: function_id.to_string(),
                     payload: payload.clone(),
                     action: None,
@@ -546,7 +618,7 @@ mod tests {
             "nested": { "provider_identity_prompt": true }
         });
 
-        assert!(drop_provider_identity_prompt(&mut stored));
+        assert!(migrate_stored_config(&mut stored));
         assert_eq!(
             stored,
             json!({
@@ -561,7 +633,7 @@ mod tests {
         let mut expected = json!({ "provider_identity_prompt": true, "turns": 1 });
         let first_write = json!({ "turns": 1 });
 
-        let rebased = reconcile_provider_identity_prompt_write(
+        let rebased = reconcile_migration_write(
             &mut expected,
             &first_write,
             json!({ "provider_identity_prompt": false, "turns": 2 }),
@@ -569,10 +641,106 @@ mod tests {
         .expect("the intervening value needs a compensating write");
 
         assert_eq!(rebased, json!({ "turns": 2 }));
+        assert!(reconcile_migration_write(&mut expected, &rebased, first_write).is_none());
+    }
+
+    #[test]
+    fn exposure_migration_preserves_permissions_and_raw_placeholders() {
+        let mut stored = json!({
+            "default_functions": {
+                "allow": ["state::get", "${EXTRA_FUNCTION:session::list}"],
+                "deny": ["state::set"],
+                "expose": "agent_trigger"
+            },
+            "default_max_turns": "${MAX_TURNS:37}"
+        });
+        let mut expected = stored.clone();
+        expected["default_functions"]["expose"] = json!("agent_call");
+
+        assert!(migrate_stored_config(&mut stored));
+        assert_eq!(stored, expected);
         assert!(
-            reconcile_provider_identity_prompt_write(&mut expected, &rebased, first_write,)
-                .is_none()
+            !migrate_stored_config(&mut stored),
+            "migration is idempotent"
         );
+    }
+
+    #[test]
+    fn exposure_migration_leaves_other_values_untouched() {
+        for mut stored in [
+            json!(null),
+            json!({}),
+            json!({"default_functions": null}),
+            json!({"default_functions": {"allow": []}}),
+            json!({"default_functions": {"expose": "native"}}),
+            json!({"default_functions": {"expose": "agent_call"}}),
+            json!({"default_functions": {"expose": "${EXPOSE:agent_call}"}}),
+            json!({"default_functions": {"expose": "invalid"}}),
+        ] {
+            let original = stored.clone();
+            assert!(!migrate_stored_config(&mut stored));
+            assert_eq!(stored, original);
+        }
+    }
+
+    #[test]
+    fn exposure_migration_rebases_an_intervening_permission_change() {
+        let mut expected = json!({"default_functions": {"expose": "agent_trigger"}});
+        let first_write = json!({"default_functions": {"expose": "agent_call"}});
+        let rebased = reconcile_migration_write(
+            &mut expected,
+            &first_write,
+            json!({"default_functions": {
+                "expose": "agent_trigger", "allow": ["state::get"], "deny": ["state::set"]
+            }}),
+        )
+        .expect("preserve the intervening permissions");
+
+        assert_eq!(
+            rebased,
+            json!({"default_functions": {
+                "expose": "agent_call", "allow": ["state::get"], "deny": ["state::set"]
+            }})
+        );
+        assert!(reconcile_migration_write(&mut expected, &rebased, first_write).is_none());
+    }
+
+    #[test]
+    fn exposure_migration_preserves_an_intervening_native_mode() {
+        let mut expected = json!({"default_functions": {"expose": "agent_trigger"}});
+        let first_write = json!({"default_functions": {"expose": "agent_call"}});
+        let native = json!({"default_functions": {"expose": "native", "allow": []}});
+
+        assert_eq!(
+            reconcile_migration_write(&mut expected, &first_write, native.clone()),
+            Some(native)
+        );
+    }
+
+    #[test]
+    fn seeded_old_router_timeout_migrates_to_the_current_default() {
+        let mut stored =
+            json!({ "router_timeout_ms": 620000, "default_max_turns": "${MAX_TURNS:37}" });
+        assert!(migrate_stored_config(&mut stored));
+        assert_eq!(
+            stored,
+            json!({
+                "router_timeout_ms": WorkerConfig::default().router_timeout_ms,
+                "default_max_turns": "${MAX_TURNS:37}"
+            })
+        );
+        assert!(
+            !migrate_stored_config(&mut stored),
+            "migration is idempotent"
+        );
+        for mut kept in [
+            json!({ "router_timeout_ms": 900000 }),
+            json!({ "router_timeout_ms": "${ROUTER_TIMEOUT_MS:620000}" }),
+        ] {
+            let original = kept.clone();
+            assert!(!migrate_stored_config(&mut kept));
+            assert_eq!(kept, original);
+        }
     }
 
     #[test]
@@ -584,6 +752,17 @@ mod tests {
         assert_eq!(
             configuration_get_payload(false),
             json!({ "id": config_id(), "raw": false })
+        );
+    }
+
+    #[test]
+    fn config_changes_select_updates_of_this_entry_only() {
+        assert_eq!(
+            config_change_filters("harness"),
+            json!({
+                "input.id": { "$eq": "harness" },
+                "input.event_type": { "$eq": "configuration:updated" },
+            })
         );
     }
 

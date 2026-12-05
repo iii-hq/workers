@@ -7,7 +7,8 @@ use serde_json::Value;
 
 use super::Deps;
 use crate::error::SessionError;
-use crate::types::{ContentBlock, JsonMap, Usage};
+use crate::events::EventKind;
+use crate::types::{ContentBlock, JsonMap, StopReason, Usage};
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct UpdateMessageRequest {
@@ -20,6 +21,20 @@ pub struct UpdateMessageRequest {
     /// Final token/cost accounting — only for `assistant` messages. Omit for
     /// streaming content updates that do not yet have terminal usage.
     pub usage: Option<Usage>,
+    /// Terminal stop reason — only for `assistant` messages. Sent by the
+    /// final write of a streamed reply; it also clears the message's
+    /// `streaming` flag. Omit on streaming content updates.
+    pub stop_reason: Option<StopReason>,
+    /// `true` marks an `assistant` message as streaming again: sent by the
+    /// writes of a stream that may regenerate over a finished reply. A
+    /// `stop_reason` in the same call still ends the stream.
+    #[serde(default)]
+    pub streaming: bool,
+    /// The message's own time (epoch ms). The final write of a streamed
+    /// reply sets it to when the reply finished; omit it to keep the old
+    /// value. The entry's `timestamp` (append time, the ordering anchor)
+    /// never changes.
+    pub timestamp: Option<i64>,
     /// Optimistic concurrency: when supplied and it does not match the
     /// entry's current revision, nothing is written and
     /// `{ updated: false, revision }` returns the current revision.
@@ -39,7 +54,8 @@ pub async fn handle(
     deps: &Deps,
     req: UpdateMessageRequest,
 ) -> Result<UpdateMessageResponse, SessionError> {
-    let (resp, events) = deps.service.update_message(req).await?;
+    let wants_event = deps.sink.wants(EventKind::MessageUpdated);
+    let (resp, events) = deps.service.update_message(req, wants_event).await?;
     deps.sink.publish_all(&events).await;
     Ok(resp)
 }

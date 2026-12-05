@@ -12,16 +12,15 @@ use std::future::Future;
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
-use iii_sdk::protocol::TriggerRequest;
-use iii_sdk::IIIClient;
+use iii_sdk::{CallRequest, IIIClient};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::catalog::queries::effective_model_ref;
 use crate::catalog::store::CatalogStore;
 use crate::registry::store::RegistryStore;
-use crate::types::errors::{is_function_not_found, RouterCode, RouterError};
+use crate::types::errors::{RouterCode, RouterError, is_function_not_found};
 use crate::types::model::{Model, SpeechModality};
 
 /// Recordings can run long and providers decode at a fraction of real time.
@@ -276,7 +275,7 @@ async fn forward(
     let surface = surface_name(modality);
     let function_id = format!("provider::{provider}::{surface}");
     match iii
-        .trigger(TriggerRequest {
+        .call(CallRequest {
             function_id: function_id.clone(),
             payload,
             action: None,
@@ -484,6 +483,7 @@ mod tests {
             supports_structured_output: None,
             thinking_budgets: None,
             pricing: None,
+            speeds: None,
             speech: Some(SpeechModel {
                 modality,
                 languages: vec!["en".into()],

@@ -1,0 +1,38 @@
+import { describe, expect, it } from 'vitest'
+import golden from '../../../tests/golden/schemas/iii-cloud.status.json'
+import type { Status } from '../types'
+
+/** Every key of `Status`: the compiler fails here when `types.ts` gains or loses one, the test when the worker's schema does. */
+const STATUS_KEYS: Record<keyof Status, true> = {
+  worker: true,
+  connection: true,
+  project: true,
+  check: true,
+  check_stale: true,
+  checks: true,
+  problems: true,
+  secrets: true,
+  variables: true,
+  pr: true,
+  pr_error: true,
+  deploys: true,
+  refreshed_at: true,
+  agent: true,
+  handoff_brief: true,
+  auto_fix: true,
+  compose_files: true,
+  candidate_compose_files: true,
+  recent_projects: true,
+  candidate: true,
+  skipped_values: true,
+  work_file: true,
+  running_deploys: true,
+  override_choices: true,
+  skipped_problems: true,
+}
+
+describe('Status against the worker schema', () => {
+  it('has the top-level properties the worker sends, and no others', () => {
+    expect(Object.keys(golden.response_schema.properties).sort()).toEqual(Object.keys(STATUS_KEYS).sort())
+  })
+})

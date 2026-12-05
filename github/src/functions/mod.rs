@@ -3,6 +3,7 @@
 //! golden-tested in `tests/schemas.rs`.
 
 pub mod actions;
+pub mod attention;
 pub mod issue;
 pub mod passthrough;
 pub mod pr;
@@ -93,7 +94,7 @@ fn parse_stdout(id: &str, out: &GhOutcome) -> Result<Value, Error> {
 
 /// Register a curated wrapper whose stdout is `--json` output: typed request
 /// → pure argv builder → bounded gh run → parsed `ValueResponse`. Every call
-/// emits a fire-and-forget `github::called` event via [`events::run_and_emit`];
+/// calls `github::on-called` fire-and-forget via [`events::run_and_emit`];
 /// the wrapped behavior and response are unchanged.
 fn register_json<Req>(
     iii: &IIIClient,
@@ -206,9 +207,42 @@ fn register_diff(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
     );
 }
 
+/// `github::pr::attention` is hand-registered: it makes two gh calls (the
+/// checks, then one GraphQL read, read again once while GitHub still computes
+/// the merge state) inside one `run_and_emit`, and returns a typed verdict
+/// instead of gh's output.
+fn register_attention(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
+    let cell = cell.clone();
+    let emitter = emitter.clone();
+    iii.register_function(
+        attention::ATTENTION_ID,
+        RegisterFunction::new_async(move |req: attention::AttentionRequest| {
+            let cell = cell.clone();
+            let emitter = emitter.clone();
+            async move {
+                let args = attention::checks_args(&req);
+                let args_summary = events::summarize_args(&args);
+                let repo = events::repo_from_args(&args);
+                events::run_and_emit(
+                    &emitter,
+                    attention::ATTENTION_ID,
+                    args_summary,
+                    repo,
+                    async move {
+                        let cfg = cell.read().await.clone();
+                        attention::attention(&cfg, &req).await
+                    },
+                )
+                .await
+            }
+        })
+        .description(attention::ATTENTION_DESC),
+    );
+}
+
 /// Register every `github::*` function. Keep in lockstep with [`catalog`].
-/// `emitter` is threaded into each register helper so every call fans out a
-/// `github::called` event without hand-editing the individual handlers.
+/// `emitter` is threaded into each register helper so every call is followed
+/// by a `github::on-called` call without hand-editing the individual handlers.
 pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
     register_json(
         iii,
@@ -277,6 +311,15 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         pr::CHECKS_DESC,
         CHECKS_OK,
         pr::checks_args,
+    );
+    register_attention(iii, cell, emitter);
+    register_text(
+        iii,
+        cell,
+        emitter,
+        attention::REPLY_ID,
+        attention::REPLY_DESC,
+        attention::reply_args,
     );
 
     register_json(
@@ -548,6 +591,11 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<pr::ReviewRequest, TextResponse>(pr::REVIEW_ID, pr::REVIEW_DESC),
         spec::<pr::DiffRequest, DiffResponse>(pr::DIFF_ID, pr::DIFF_DESC),
         spec::<pr::ChecksRequest, ValueResponse>(pr::CHECKS_ID, pr::CHECKS_DESC),
+        spec::<attention::AttentionRequest, attention::AttentionResponse>(
+            attention::ATTENTION_ID,
+            attention::ATTENTION_DESC,
+        ),
+        spec::<attention::ReplyRequest, TextResponse>(attention::REPLY_ID, attention::REPLY_DESC),
         spec::<issue::ListRequest, ValueResponse>(issue::LIST_ID, issue::LIST_DESC),
         spec::<issue::ViewRequest, ValueResponse>(issue::VIEW_ID, issue::VIEW_DESC),
         spec::<issue::CreateRequest, TextResponse>(issue::CREATE_ID, issue::CREATE_DESC),
@@ -589,10 +637,25 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<search::CodeRequest, ValueResponse>(search::CODE_ID, search::CODE_DESC),
         spec::<passthrough::ExecRequest, GhOutcome>(passthrough::EXEC_ID, passthrough::EXEC_DESC),
         spec::<passthrough::ApiRequest, ValueResponse>(passthrough::API_ID, passthrough::API_DESC),
-        spec::<crate::webhooks::WatchRequest, crate::webhooks::WatchResponse>("github::pr::watch", "Watch a PR via authenticated webhooks until merged/closed or an explicit expiry."),
-        spec::<crate::webhooks::WatchId, crate::webhooks::WatchResponse>("github::pr::unwatch", "Stop a watch and clean up only installation-owned resources; failures remain cleanup_pending."),
-        spec::<crate::webhooks::WatchId, crate::webhooks::WatchResponse>("github::pr::watch-status", "Read persisted snapshot and health without secrets or polling GitHub."),
-        spec::<crate::webhooks::notifications::EventDetailRequest, crate::webhooks::PrEvent>("github::pr::event-detail", "Read a retained full webhook event by id without polling GitHub; seven-day bounded retention."),
-        spec::<crate::webhooks::RecoverRequest, crate::webhooks::OperationResponse>("github::pr::recover", "Manually reconcile watches and request bounded redelivery of failed owned-hook deliveries."),
+        spec::<crate::webhooks::WatchRequest, crate::webhooks::WatchResponse>(
+            "github::pr::watch",
+            "Watch a PR via authenticated webhooks until merged/closed or an explicit expiry.",
+        ),
+        spec::<crate::webhooks::WatchId, crate::webhooks::WatchResponse>(
+            "github::pr::unwatch",
+            "Stop a watch and clean up only installation-owned resources; failures remain cleanup_pending.",
+        ),
+        spec::<crate::webhooks::WatchId, crate::webhooks::WatchResponse>(
+            "github::pr::watch-status",
+            "Read persisted snapshot and health without secrets or polling GitHub.",
+        ),
+        spec::<crate::webhooks::notifications::EventDetailRequest, crate::webhooks::PrEvent>(
+            "github::pr::event-detail",
+            "Read a retained full webhook event by id without polling GitHub; seven-day bounded retention.",
+        ),
+        spec::<crate::webhooks::RecoverRequest, crate::webhooks::OperationResponse>(
+            "github::pr::recover",
+            "Manually reconcile watches and request bounded redelivery of failed owned-hook deliveries.",
+        ),
     ]
 }

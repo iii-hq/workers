@@ -1,8 +1,16 @@
 //! `context::assemble` — build the model-ready context from a history
 //! (context-manager.md § context::assemble). The pipeline, in order:
-//! media-normalize -> cap results (always) -> (if over) age-prune ->
-//! (if still over) compact -> (if still over) emergency-reduce function
+//! media-normalize -> cap results (always) -> (past a third of the
+//! window, or 80 % of the compaction budget) let the provider's count set
+//! the budget -> (if over the compaction threshold) age-prune -> (if still
+//! over it) compact -> (if over `usable`) emergency-reduce function
 //! results -> assemble the final list or return a structured overflow.
+//!
+//! Two thresholds (D160): the compaction threshold, `min(usable,
+//! options.compaction_budget)`, is soft — prune and compaction start past
+//! it; `usable` is hard — emergency reduction and the overflow error hold
+//! to it alone, so a busy or failed summariser at a low budget never drops
+//! content the model could still read.
 //!
 //! Structural guarantees: `role: "custom"` messages never reach the
 //! model-facing list (nor the count); `applied.tail_start_index`
@@ -15,85 +23,129 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::summarize::{summarize_head, PromptSteering};
+use super::summarize::{PromptSteering, summarize_head};
 use crate::core::budget::{default_reserved, preserve_recent_budget, usable};
-use crate::core::estimate::{by_role_from_sizes, estimator_for_model, Estimator};
+use crate::core::estimate::{
+    Estimator, IMAGE_TOKEN_BUDGET, by_role_from_sizes, estimator_for_model,
+};
 use crate::core::lease;
 use crate::core::prune::{
-    cap_results_with_sizes, emergency_reduce_with_sizes, prune_with_sizes, PruneParams,
+    PruneParams, cap_results_with_sizes, emergency_reduce_with_sizes, prune_with_sizes,
 };
 use crate::core::selection::select;
-use crate::core::summary::render_system_prompt;
+use crate::core::summary::{RenderedSummary, render_system_prompt, render_system_prompt_with_span};
 use crate::error::ContextError;
 use crate::functions::resolve_model;
-use crate::ports::Deps;
+use crate::ports::{Deps, TurnKnobs};
 use crate::types::{
-    AgentFunction, AgentMessage, ByRoleTokens, ContentBlock, EstimatorName, ModelInput, Role,
-    ThinkingLevel,
+    AgentFunction, AgentMessage, ByRoleTokens, ContentBlock, EstimatorName, Failure, ModelInput,
+    ProviderOptions, Role, ThinkingLevel,
 };
 
 const TEXT_ONLY_IMAGE_OMITTED: &str = "[image omitted: model does not support vision]";
-const TOOL_IMAGE_OMITTED: &str =
-    "[tool image omitted after use; re-call the function if visual details are needed]";
+const TOOL_IMAGE_OMITTED: &str = "[older tool image omitted after use]";
 const USER_IMAGE_OMITTED: &str =
     "[user image omitted after use; ask the user to resend it if visual details are needed]";
+const USER_IMAGE_NOTED: &str = "[user image omitted after use; its stored original is the attachment in this message's <attachment> note (session::read-attachment gives its metadata and a save-to-disk recipe, not the picture); ask the user to resend it if visual details are needed]";
 
-fn replace_images(
-    blocks: &mut [ContentBlock],
-    direct_marker: Option<&str>,
-    nested_tool_marker: Option<&str>,
-) {
+fn replace_images(blocks: &mut [ContentBlock], marker: &str) {
     for block in blocks {
         match block {
             ContentBlock::Image { .. } => {
-                if let Some(marker) = direct_marker {
-                    *block = ContentBlock::Text {
-                        text: marker.into(),
-                    };
-                }
+                *block = ContentBlock::Text {
+                    text: marker.into(),
+                };
             }
+            ContentBlock::FunctionResult { content, .. } => replace_images(content, marker),
+            _ => {}
+        }
+    }
+}
+
+/// A text-only model sees a marker for every image; vision images age in `age_images`.
+fn normalize_media(messages: &mut [AgentMessage], supports_vision: Option<bool>) {
+    if supports_vision == Some(false) {
+        for message in messages {
+            replace_images(message.content_mut(), TEXT_ONLY_IMAGE_OMITTED);
+        }
+    }
+}
+
+const TOOL_IMAGE_WINDOW: usize = 8;
+
+fn tool_image_window(usable_budget: u64) -> usize {
+    (usable_budget / (8 * IMAGE_TOKEN_BUDGET)).min(TOOL_IMAGE_WINDOW as u64) as usize
+}
+
+/// What an aged user image becomes: a pointer at the stored original when
+/// the message carries an `<attachment>` note, else a request to resend it.
+fn user_image_marker(blocks: &[ContentBlock]) -> &'static str {
+    let noted = blocks.iter().any(
+        |block| matches!(block, ContentBlock::Text { text } if text.starts_with("<attachment ")),
+    );
+    if noted {
+        USER_IMAGE_NOTED
+    } else {
+        USER_IMAGE_OMITTED
+    }
+}
+
+fn ageable_images<'a>(
+    blocks: &'a mut [ContentBlock],
+    direct_marker: Option<&'static str>,
+    out: &mut Vec<(&'a mut ContentBlock, &'static str)>,
+) {
+    for block in blocks {
+        match block {
             ContentBlock::FunctionResult { content, .. } => {
-                replace_images(content, nested_tool_marker, nested_tool_marker);
+                ageable_images(content, Some(TOOL_IMAGE_OMITTED), out);
+            }
+            ContentBlock::Image { .. } => {
+                if let Some(marker) = direct_marker {
+                    out.push((block, marker));
+                }
             }
             _ => {}
         }
     }
 }
 
-fn normalize_media(messages: &mut [AgentMessage], supports_vision: Option<bool>) {
-    let Some(supports_vision) = supports_vision else {
-        return;
+/// Tool and user images share one window: the oldest whole batches beyond
+/// it become markers. A tool image counts once an assistant saw it; a user
+/// image once a later user turn followed a reply to it, so it stays for
+/// the whole turn it arrived in, tool continuations included.
+fn age_images(messages: &mut [AgentMessage], window: usize) {
+    let last_assistant = |messages: &[AgentMessage]| {
+        messages
+            .iter()
+            .rposition(|message| message.role() == Role::Assistant)
+            .unwrap_or(0)
     };
-    let mut later_user = false;
-    let mut later_assistant = false;
-    let mut later_user_after_assistant = false;
-
-    for message in messages.iter_mut().rev() {
-        let direct_marker = if supports_vision {
-            match message.role() {
-                Role::User if later_user_after_assistant => Some(USER_IMAGE_OMITTED),
-                Role::FunctionResult if later_assistant => Some(TOOL_IMAGE_OMITTED),
-                _ => None,
-            }
-        } else {
-            Some(TEXT_ONLY_IMAGE_OMITTED)
+    let seen = last_assistant(messages);
+    let last_user = messages
+        .iter()
+        .rposition(|message| message.role() == Role::User && !message.has_function_result_block())
+        .unwrap_or(0);
+    let user_seen = last_assistant(&messages[..last_user]);
+    let mut images = Vec::new();
+    for (index, message) in messages[..seen].iter_mut().enumerate() {
+        let direct_marker = match message.role() {
+            Role::FunctionResult => Some(TOOL_IMAGE_OMITTED),
+            Role::User if index < user_seen => Some(user_image_marker(message.content())),
+            _ => None,
         };
-        let nested_tool_marker = if supports_vision {
-            later_assistant.then_some(TOOL_IMAGE_OMITTED)
-        } else {
-            Some(TEXT_ONLY_IMAGE_OMITTED)
+        ageable_images(message.content_mut(), direct_marker, &mut images);
+    }
+    // Whole batches: a sent message is rewritten once per `window` images, not every step.
+    // Window 0 (too small for two images) keeps none the model has already seen.
+    let aged = images
+        .len()
+        .checked_div(window)
+        .map_or(images.len(), |batches| batches.saturating_sub(1) * window);
+    for (image, marker) in images.into_iter().take(aged) {
+        *image = ContentBlock::Text {
+            text: marker.into(),
         };
-
-        replace_images(message.content_mut(), direct_marker, nested_tool_marker);
-
-        match message.role() {
-            Role::User if !message.has_function_result_block() => later_user = true,
-            Role::Assistant => {
-                later_assistant = true;
-                later_user_after_assistant |= later_user;
-            }
-            _ => {}
-        }
     }
 }
 
@@ -128,18 +180,45 @@ pub struct AssembleOptions {
     /// not otherwise represented by the prompt, messages, or tools.
     #[serde(default)]
     pub request_overhead_tokens: Option<u64>,
-    /// Reserve the model's thinking budget for this tier.
+    /// Reserve the model's thinking budget for this tier. Also forwarded to
+    /// the provider's count, whose template may render it.
     #[serde(default)]
     pub thinking_level: Option<ThinkingLevel>,
+    /// The `response_format` the turn sends on `router::chat`, forwarded to
+    /// the provider's count for providers that render it into the prompt.
+    #[serde(default)]
+    pub response_format: Option<serde_json::Value>,
     /// Compaction mutual-exclusion key (e.g. a session id); default:
     /// hash of the message set.
     #[serde(default)]
     pub lease_key: Option<String>,
     /// Persisted summary from a prior compaction (see the spec's "The
     /// compaction round trip"); rendered into the system prompt and
-    /// used as the anchor if compaction triggers again.
+    /// used as the anchor if compaction runs again.
     #[serde(default)]
     pub previous_summary: Option<String>,
+    /// Also return `input_indices` and `summary_origin` (default false). For
+    /// a byte-level generation witness only; ordinary callers leave it off.
+    #[serde(default)]
+    pub provenance: bool,
+    /// Soft compaction threshold, in tokens: prune and compaction start once
+    /// the request passes `min(usable, compaction_budget)`, and the
+    /// provider's count from `min(usable / 3, 0.8 × compaction_budget)`.
+    /// Emergency reduction and the `context/overflow` error still hold to
+    /// `usable` alone. Echoed as the response's `compaction_budget`; absent,
+    /// compaction starts at `usable` as before.
+    #[serde(default)]
+    pub compaction_budget: Option<u64>,
+    /// Guidance for an inline compaction's summariser, as
+    /// `context::compact`'s `instructions`: trimmed, ignored when blank, cut
+    /// past 2000 chars.
+    #[serde(default)]
+    pub compaction_instructions: Option<String>,
+    /// `router::chat` `provider_options`, namespaced by provider id (e.g.
+    /// the conversation's account under `claude-code`), forwarded verbatim
+    /// to every summariser call this assembly makes.
+    #[serde(default)]
+    pub provider_options: Option<ProviderOptions>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -222,7 +301,59 @@ pub struct AssembleBreakdown {
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
+pub struct AssemblySummary {
+    pub assembly_id: String,
+    pub span: RenderedSummary,
+    /// Exact request indices actually handed to this compaction's summarizer.
+    /// None means previous_summary; its authority belongs to the caller ledger.
+    pub summarized_indices: Option<Vec<usize>>,
+}
+
+/// Which threshold made the assembly compact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionTrigger {
+    /// The request passed `options.compaction_budget` while still within
+    /// `usable`.
+    Budget,
+    /// The request passed `usable`, the model's limit (as before 1.3.0).
+    Usable,
+}
+
+/// How an inline compaction attempt ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionStatus {
+    /// The head was summarised (`applied.compacted`).
+    Compacted,
+    /// The summariser failed; `failure` says why.
+    Failed,
+    /// Another caller holds the compaction lease.
+    Busy,
+    /// Nothing could be summarised without taking the whole request.
+    Skipped,
+}
+
+/// The inline compaction this call tried.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct CompactionReport {
+    pub trigger: CompactionTrigger,
+    pub status: CompactionStatus,
+    /// Present when `status` is `failed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<Failure>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct AssembleResponse {
+    /// `options.provenance` only: output ordinal -> exact request index;
+    /// absent if the bounded map cannot fit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_indices: Option<Vec<usize>>,
+    /// `options.provenance` only: where the rendered summary sits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_origin: Option<AssemblySummary>,
+
     pub system_prompt: String,
     /// Budgeted, ready to send to llm-router.
     pub messages: Vec<AgentMessage>,
@@ -231,6 +362,14 @@ pub struct AssembleResponse {
     pub token_count: u64,
     /// The budget the context was fit into.
     pub usable: u64,
+    /// The soft compaction threshold this call applied, `min(usable,
+    /// options.compaction_budget)`; `null` without the option. Always
+    /// present from 1.3.0, so a caller can tell an older context-manager
+    /// (which drops the option) by the field's absence.
+    pub compaction_budget: Option<u64>,
+    /// Present only when this call tried an inline compaction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<CompactionReport>,
     /// Effective output allocation used to derive `usable`. This is the
     /// router-resolved request limit, not the model catalog ceiling.
     pub effective_max_output_tokens: u64,
@@ -284,6 +423,13 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
         .unwrap_or_else(|| default_reserved(&config, resolved.limits.context_window));
     let thinking_budget = resolved.thinking_budget(options.thinking_level);
     let usable_budget = usable(&resolved.limits, reserved, thinking_budget);
+    let compaction_budget = options
+        .compaction_budget
+        .map(|budget| budget.min(usable_budget));
+    let thresholds = Budgets {
+        hard: usable_budget,
+        soft: compaction_budget.unwrap_or(usable_budget),
+    };
 
     let estimator = estimator_for_model(&req.model.id);
 
@@ -299,11 +445,27 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
         }
     }
     normalize_media(&mut working, resolved.supports_vision);
+    if resolved.supports_vision == Some(true) {
+        age_images(&mut working, tool_image_window(usable_budget));
+    }
 
     let base_prompt = req.system_prompt.as_deref();
-    let mut system_prompt = render_system_prompt(base_prompt, options.previous_summary.as_deref());
+    let provenance = options.provenance;
+    let render = |summary: Option<&str>| {
+        if provenance {
+            render_system_prompt_with_span(base_prompt, summary)
+        } else {
+            (render_system_prompt(base_prompt, summary), None)
+        }
+    };
+    let (mut system_prompt, mut summary_span) = render(options.previous_summary.as_deref());
+    let mut summarized_indices = None;
     let tools = req.tools.as_deref().unwrap_or_default();
     let request_overhead_tokens = options.request_overhead_tokens.unwrap_or(0);
+    let knobs = TurnKnobs {
+        thinking_level: options.thinking_level,
+        response_format: options.response_format.as_ref(),
+    };
 
     // Size memo: every message, tool, and the prompt are estimated once;
     // the pipeline's recounts become O(1)-per-message sums, and the
@@ -362,6 +524,28 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
         token_count = total(&sizes, prompt_tokens);
     }
 
+    // The estimate is chars/4, and dense content bills far more: random hex
+    // about 2.25x, so a 128k window took a 256k prompt without compacting.
+    // Past a third of the window (or 80 % of the compaction budget, which a
+    // 1M window would otherwise decide on the estimate alone) the provider's
+    // own count sets the budgets the steps below hold the estimate to.
+    let gated_estimate = token_count;
+    let gated = gate_budget(
+        deps,
+        &req.model,
+        thresholds,
+        provider_count_from(usable_budget, options.compaction_budget),
+        token_count,
+        request_overhead_tokens,
+        &system_prompt,
+        tools,
+        &working,
+        knobs,
+    )
+    .await;
+    let soft_budget = gated.soft;
+    let mut gate_budget = gated.hard;
+
     // Step 1: prune aged function outputs — only over budget
     // (context-manager.md § context::assemble). A prune rewrites results an
     // earlier request already sent, and provider prompt caches (DeepSeek,
@@ -370,7 +554,7 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
     // tutorial that was 92% of the uncached input and 63% of the cost, with
     // the window never past a third full. Over budget it still runs first,
     // the cheapest relief before compaction.
-    if options.allow_prune.unwrap_or(true) && token_count > usable_budget {
+    if options.allow_prune.unwrap_or(true) && token_count > soft_budget {
         let params = PruneParams {
             protect_recent_tokens: config.protect_recent_tokens,
             decay_user_turns: config.decay_user_turns,
@@ -385,11 +569,18 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
         token_count = total(&sizes, prompt_tokens);
     }
 
-    // Step 2: compact the head.
+    // Step 2: compact the head, past the soft threshold.
+    let mut compaction = None;
+    let mut compaction_failure = None;
     if !options.preview_only
-        && token_count > usable_budget
+        && token_count > soft_budget
         && options.allow_compaction.unwrap_or(true)
     {
+        let trigger = if token_count > gate_budget {
+            CompactionTrigger::Usable
+        } else {
+            CompactionTrigger::Budget
+        };
         // The default lease key hashes the *request* message set —
         // the same derivation context::compact uses — so callers
         // hitting both functions with the same history contend on the
@@ -398,46 +589,115 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
             .lease_key
             .clone()
             .unwrap_or_else(|| lease::default_lease_key(&request_messages));
-        if let Some(compaction) = try_compact(
+        let attempt = try_compact(
             deps,
             &req.model,
             &working,
             &sizes,
-            usable_budget,
-            options.tail_turns.unwrap_or(config.tail_turns),
-            &lease_key,
-            options.previous_summary.as_deref(),
+            InlineCompaction {
+                lease_key: &lease_key,
+                tail_turns: options.tail_turns.unwrap_or(config.tail_turns),
+                tail_budget: soft_budget,
+                input_budget: gate_budget,
+                max_result_tokens,
+                steering: PromptSteering {
+                    previous_summary: options.previous_summary.as_deref(),
+                    instructions: options.compaction_instructions.as_deref(),
+                },
+                provider_options: options.provider_options.as_ref(),
+            },
         )
-        .await
-        {
-            system_prompt = render_system_prompt(base_prompt, Some(&compaction.summary));
-            working = working.split_off(compaction.head_len);
-            sizes = sizes.split_off(compaction.head_len);
-            prompt_tokens = estimator.text(&system_prompt);
-            applied.compacted = true;
-            applied.tail_start_index = Some(compaction.tail_start_view.map(|v| view_to_orig[v]));
-            applied.tokens_before = Some(compaction.tokens_before);
-            applied.summarized_head_tokens = Some(compaction.tokens_before);
-            applied.summary = Some(compaction.summary);
-            token_count = total(&sizes, prompt_tokens);
-        }
+        .await;
+        let (status, failure) = match attempt {
+            CompactAttempt::Compacted(compaction) => {
+                (system_prompt, summary_span) = render(Some(&compaction.summary));
+                working = working.split_off(compaction.head_len);
+                sizes = sizes.split_off(compaction.head_len);
+                prompt_tokens = estimator.text(&system_prompt);
+                applied.compacted = true;
+                applied.tail_start_index =
+                    Some(compaction.tail_start_view.map(|v| view_to_orig[v]));
+                if provenance {
+                    let head: Vec<usize> = view_to_orig.drain(..compaction.head_len).collect();
+                    summarized_indices = (head.len() <= 2048).then_some(head);
+                }
+                applied.tokens_before = Some(compaction.tokens_before);
+                applied.summarized_head_tokens = Some(compaction.tokens_before);
+                applied.summary = Some(compaction.summary);
+                token_count = total(&sizes, prompt_tokens);
+                (CompactionStatus::Compacted, None)
+            }
+            CompactAttempt::Busy => (CompactionStatus::Busy, None),
+            CompactAttempt::Skipped => (CompactionStatus::Skipped, None),
+            CompactAttempt::Failed(failure) => {
+                compaction_failure = Some(failure.clone());
+                (CompactionStatus::Failed, Some(failure))
+            }
+        };
+        compaction = Some(CompactionReport {
+            trigger,
+            status,
+            failure,
+        });
     }
 
     // Step 3: enforce the budget by reducing complete function-result
     // messages, including latest/protected results and their details.
     // This pass is intentionally independent of all normal-prune knobs.
-    if !options.preview_only && token_count > usable_budget {
-        let emergency = emergency_reduce_with_sizes(
-            &mut working,
-            &mut sizes,
-            token_count.saturating_sub(usable_budget),
-            estimator,
-        );
-        applied.pruned |= emergency.pruned_parts > 0;
-        applied.pruned_tokens = applied
-            .pruned_tokens
-            .saturating_add(emergency.pruned_tokens);
+    if !options.preview_only && token_count > gate_budget {
+        let excess = token_count.saturating_sub(gate_budget);
+        reduce_results(&mut working, &mut sizes, excess, estimator, &mut applied);
         token_count = total(&sizes, prompt_tokens);
+    }
+
+    // Step 4: the provider's count scaled the whole request's estimate, but
+    // relief keeps what it did not remove, and the emergency pass removes the
+    // largest estimates first: the least dense content, about one billed
+    // token per estimate unit. Count what is left; while it is over the
+    // window, take the excess off in estimate units. Once it fits, the
+    // estimate decides against `usable` again: content the emergency pass
+    // cannot reduce (long prose prompts) may never reach the tight budget.
+    if !options.preview_only && gate_budget < usable_budget && token_count < gated_estimate {
+        for round in 0..=MAX_RECOUNTS {
+            let Ok(counted) = deps
+                .resolver
+                .count_prompt_tokens(
+                    req.model.provider.as_deref(),
+                    &req.model.id,
+                    &system_prompt,
+                    tools,
+                    &working,
+                    knobs,
+                )
+                .await
+            else {
+                break;
+            };
+            let counted = counted.saturating_add(request_overhead_tokens);
+            if counted <= usable_budget {
+                gate_budget = usable_budget;
+                break;
+            }
+            gate_budget = token_count.saturating_sub(counted - usable_budget);
+            tracing::info!(
+                counted,
+                usable = usable_budget,
+                budget = gate_budget,
+                "assemble: the reduced request still counts over the window; reducing further"
+            );
+            // Out of rounds, or (below) nothing left to reduce: the check
+            // after the loop answers.
+            if round == MAX_RECOUNTS {
+                break;
+            }
+            let excess = token_count.saturating_sub(gate_budget);
+            let before = token_count;
+            reduce_results(&mut working, &mut sizes, excess, estimator, &mut applied);
+            token_count = total(&sizes, prompt_tokens);
+            if token_count == before {
+                break;
+            }
+        }
     }
 
     debug_assert_eq!(
@@ -452,10 +712,11 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
         "size memo drifted from a from-scratch recount"
     );
 
-    if !options.preview_only && token_count > usable_budget {
+    if !options.preview_only && token_count > gate_budget {
         return Err(ContextError::Overflow {
             token_count,
-            usable: usable_budget,
+            usable: gate_budget,
+            failure: compaction_failure,
         });
     }
 
@@ -468,10 +729,20 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
     });
 
     Ok(AssembleResponse {
+        input_indices: (provenance && view_to_orig.len() <= 2048).then_some(view_to_orig),
+        summary_origin: summary_span
+            .filter(|_| system_prompt.len() <= 1024 * 1024)
+            .map(|span| AssemblySummary {
+                assembly_id: uuid::Uuid::new_v4().to_string(),
+                span,
+                summarized_indices,
+            }),
         system_prompt,
         messages: working,
         token_count,
         usable: usable_budget,
+        compaction_budget,
+        compaction,
         effective_max_output_tokens: resolved.limits.max_output_tokens,
         model_resolved: match resolved.resolved {
             crate::core::budget::ModelResolved::Inline => ModelResolvedWire::Inline,
@@ -489,6 +760,121 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
     })
 }
 
+/// The provider is asked once the estimate passes this share (1/N) of the
+/// window; content billing more than N times its estimate still slips past.
+pub(super) const PROVIDER_COUNT_SHARE: u64 = 3;
+
+/// With a compaction budget, the provider is also asked once the estimate
+/// passes this share (in tenths) of the budget (D160).
+const BUDGET_COUNT_TENTHS: u64 = 8;
+
+/// The estimate from which the provider's count sets the budgets: a third
+/// of `usable`, or 80 % of the compaction budget when that is lower. On a
+/// 1M window (usable about 916k) a third is about 305k, so a 160k budget
+/// would otherwise be decided on the estimate alone.
+pub(super) fn provider_count_from(usable: u64, compaction_budget: Option<u64>) -> u64 {
+    let share = usable.div_ceil(PROVIDER_COUNT_SHARE);
+    compaction_budget.map_or(share, |budget| {
+        share.min(budget.saturating_mul(BUDGET_COUNT_TENTHS).div_ceil(10))
+    })
+}
+
+/// Reductions after relief left a request the provider counts over the
+/// window; past them the request is an overflow.
+const MAX_RECOUNTS: usize = 3;
+
+/// Step 3's emergency pass: reduce complete function results by `excess`.
+fn reduce_results(
+    working: &mut [AgentMessage],
+    sizes: &mut [u64],
+    excess: u64,
+    estimator: &dyn Estimator,
+    applied: &mut Applied,
+) {
+    let emergency = emergency_reduce_with_sizes(working, sizes, excess, estimator);
+    applied.pruned |= emergency.pruned_parts > 0;
+    applied.pruned_tokens = applied
+        .pruned_tokens
+        .saturating_add(emergency.pruned_tokens);
+}
+
+/// The two thresholds the pipeline holds the estimate to, in estimate units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Budgets {
+    /// `usable`: emergency reduction and the overflow error.
+    hard: u64,
+    /// `min(usable, compaction_budget)`: prune and compaction.
+    soft: u64,
+}
+
+impl Budgets {
+    /// Both thresholds at the rate the provider counts this request.
+    fn scaled(self, estimate: u64, counted: u64) -> Self {
+        let scale =
+            |budget: u64| (u128::from(budget) * u128::from(estimate) / u128::from(counted)) as u64;
+        Self {
+            hard: scale(self.hard),
+            soft: scale(self.soft),
+        }
+    }
+}
+
+/// The budgets, in estimate units, that keep the provider's count of the
+/// request within each threshold: the thresholds themselves while the
+/// estimate is below `count_from`, when nothing can count the request, or
+/// when the count is no larger.
+#[allow(clippy::too_many_arguments)]
+async fn gate_budget(
+    deps: &Deps,
+    model: &ModelInput,
+    thresholds: Budgets,
+    count_from: u64,
+    estimate: u64,
+    request_overhead_tokens: u64,
+    system_prompt: &str,
+    tools: &[AgentFunction],
+    messages: &[AgentMessage],
+    knobs: TurnKnobs<'_>,
+) -> Budgets {
+    if messages.is_empty() || estimate < count_from {
+        return thresholds;
+    }
+    // The estimate carries the request overhead; the provider's count of
+    // the prompt, messages and tools does not.
+    match deps
+        .resolver
+        .count_prompt_tokens(
+            model.provider.as_deref(),
+            &model.id,
+            system_prompt,
+            tools,
+            messages,
+            knobs,
+        )
+        .await
+        .map(|counted| counted.saturating_add(request_overhead_tokens))
+    {
+        Ok(counted) if counted > estimate => {
+            let budgets = thresholds.scaled(estimate, counted);
+            tracing::info!(
+                estimate,
+                counted,
+                usable = thresholds.hard,
+                budget = budgets.hard,
+                compaction_threshold = thresholds.soft,
+                compaction_budget = budgets.soft,
+                "assemble: the provider counts more than the estimate; budget tightened"
+            );
+            budgets
+        }
+        Ok(_) => thresholds,
+        Err(error) => {
+            tracing::debug!(%error, "assemble: no provider count; the estimate holds");
+            thresholds
+        }
+    }
+}
+
 struct CompactionOutcome {
     summary: String,
     head_len: usize,
@@ -496,28 +882,50 @@ struct CompactionOutcome {
     tokens_before: u64,
 }
 
-/// Inline compaction under the lease. `None` means "no compaction this
-/// call" — lease busy, nothing to summarise, or summariser failure —
-/// and assemble continues to emergency reduction and budget checking.
-#[allow(clippy::too_many_arguments)]
+/// How [`try_compact`] ended.
+enum CompactAttempt {
+    Compacted(CompactionOutcome),
+    Busy,
+    Skipped,
+    Failed(Failure),
+}
+
+/// What one inline compaction runs with.
+struct InlineCompaction<'a> {
+    lease_key: &'a str,
+    tail_turns: usize,
+    /// Sizes the verbatim tail: the soft threshold.
+    tail_budget: u64,
+    /// Sizes the summariser's requests: the model's `usable`.
+    input_budget: u64,
+    max_result_tokens: u64,
+    steering: PromptSteering<'a>,
+    provider_options: Option<&'a ProviderOptions>,
+}
+
+/// Inline compaction under the lease. Anything short of `Compacted` —
+/// lease busy, nothing to summarise, or summariser failure — leaves the
+/// request as it was, and assemble continues to emergency reduction and
+/// budget checking.
 async fn try_compact(
     deps: &Deps,
     model: &ModelInput,
     working: &[AgentMessage],
     sizes: &[u64],
-    usable_budget: u64,
-    tail_turns: usize,
-    lease_key: &str,
-    previous_summary: Option<&str>,
-) -> Option<CompactionOutcome> {
+    plan: InlineCompaction<'_>,
+) -> CompactAttempt {
     let config = deps.config().await;
     let leases = deps.leases().await;
     let ttl_ms = (config.lease_ttl_secs * 1_000) as i64;
-    let nonce = lease::acquire(leases.as_ref(), deps.clock.as_ref(), lease_key, ttl_ms).await?;
+    let Some(nonce) =
+        lease::acquire(leases.as_ref(), deps.clock.as_ref(), plan.lease_key, ttl_ms).await
+    else {
+        return CompactAttempt::Busy;
+    };
 
     let outcome = async {
-        let budget = preserve_recent_budget(usable_budget, None);
-        let selection = select(working, sizes, budget, tail_turns);
+        let budget = preserve_recent_budget(plan.tail_budget, None);
+        let selection = select(working, sizes, budget, plan.tail_turns);
         // Never compact the ENTIRE working set during assembly: an empty
         // verbatim tail assembles into an empty messages array, which
         // providers hard-reject ("messages: at least one message is
@@ -527,11 +935,11 @@ async fn try_compact(
         // at a prior compaction's assistant-boundary tail_start); skip
         // compaction and let emergency reduction do the shrinking.
         if selection.head_len >= working.len() {
-            return None;
+            return CompactAttempt::Skipped;
         }
         let head = &working[..selection.head_len];
         if head.is_empty() {
-            return None;
+            return CompactAttempt::Skipped;
         }
 
         let tokens_before: u64 = sizes[..selection.head_len].iter().sum();
@@ -539,15 +947,14 @@ async fn try_compact(
             deps,
             model,
             head,
-            usable_budget,
-            PromptSteering {
-                previous_summary,
-                instructions: None,
-            },
+            plan.input_budget,
+            plan.max_result_tokens,
+            plan.steering,
+            plan.provider_options,
         )
         .await
         {
-            Ok(summary) => Some(CompactionOutcome {
+            Ok(summary) => CompactAttempt::Compacted(CompactionOutcome {
                 summary,
                 head_len: selection.head_len,
                 tail_start_view: selection.tail_start_index,
@@ -558,13 +965,13 @@ async fn try_compact(
                 // emergency pass either fits the request or returns a
                 // structured context overflow.
                 tracing::warn!(error = %err, "assemble: compaction skipped");
-                None
+                CompactAttempt::Failed(err.failure())
             }
         }
     }
     .await;
 
-    lease::release(leases.as_ref(), lease_key, &nonce).await;
+    lease::release(leases.as_ref(), plan.lease_key, &nonce).await;
     outcome
 }
 
@@ -578,48 +985,101 @@ mod tests {
         serde_json::from_value(value).unwrap()
     }
 
-    #[test]
-    fn tool_images_age_after_a_later_assistant_without_losing_neighbors() {
-        let mut messages = vec![
-            message(json!({
-                "role": "function_result", "function_call_id": "c1",
-                "function_id": "browser::screenshot",
-                "content": [
-                    { "type": "text", "text": "caption" },
-                    { "type": "image", "mime": "image/png", "data": "AAAA" }
-                ],
-                "details": {}, "is_error": false, "timestamp": 1
-            })),
-            message(json!({
-                "role": "user", "content": [{
-                    "type": "function_result", "function_call_id": "c2", "content": [{
-                        "type": "image", "mime": "image/png", "data": "BBBB"
-                    }]
-                }], "timestamp": 2
-            })),
-            message(json!({
+    /// `k` single-image tool results (the second nested in a user message),
+    /// then the assistant that saw them.
+    fn shots(k: usize) -> Vec<AgentMessage> {
+        let content = json!([
+            { "type": "text", "text": "caption" },
+            { "type": "image", "mime": "image/png", "data": "AAAA" }
+        ]);
+        (0..k)
+            .map(|i| {
+                message(if i == 1 {
+                    json!({ "role": "user", "content": [{
+                        "type": "function_result", "function_call_id": format!("c{i}"),
+                        "content": content
+                    }], "timestamp": i })
+                } else {
+                    json!({
+                        "role": "function_result", "function_call_id": format!("c{i}"),
+                        "function_id": "browser::screenshot", "content": content,
+                        "details": {}, "is_error": false, "timestamp": i
+                    })
+                })
+            })
+            .chain([message(json!({
                 "role": "assistant", "content": [{ "type": "text", "text": "seen" }],
-                "stop_reason": "end", "model": "m", "provider": "p", "timestamp": 3
-            })),
-        ];
+                "stop_reason": "end", "model": "m", "provider": "p", "timestamp": k
+            }))])
+            .collect()
+    }
+
+    /// Whether each tool image is still an image; captions must survive and
+    /// an aged image must be the marker.
+    fn live_images(messages: &[AgentMessage]) -> Vec<bool> {
+        messages
+            .iter()
+            .filter(|message| message.role() != Role::Assistant)
+            .map(|message| {
+                let blocks = match &message.content()[0] {
+                    ContentBlock::FunctionResult { content, .. } => content.as_slice(),
+                    _ => message.content(),
+                };
+                assert_eq!(
+                    blocks[0],
+                    ContentBlock::Text {
+                        text: "caption".into()
+                    }
+                );
+                match &blocks[1] {
+                    ContentBlock::Image { .. } => true,
+                    aged => {
+                        assert_eq!(
+                            aged,
+                            &ContentBlock::Text {
+                                text: TOOL_IMAGE_OMITTED.into()
+                            }
+                        );
+                        false
+                    }
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tool_images_stay_until_a_whole_batch_ages() {
+        let live = |k, window| {
+            let mut messages = shots(k);
+            normalize_media(&mut messages, Some(true));
+            assert_eq!(messages, shots(k));
+            age_images(&mut messages, window);
+            live_images(&messages)
+        };
+        assert_eq!(live(3, 2), [true, true, true]);
+        assert_eq!(live(4, 2), [false, false, true, true]);
+        assert_eq!(live(5, 2), [false, false, true, true, true]);
+        assert_eq!(live(6, 2), [false, false, false, false, true, true]);
+        assert_eq!(live(3, 1), [false, false, true]);
+        assert_eq!(live(3, 0), [false, false, false]);
+    }
+
+    #[test]
+    fn an_unseen_tool_image_is_never_aged() {
+        let mut messages = shots(5);
+        messages.rotate_right(1);
         let original = messages.clone();
+        for window in [1, 0] {
+            age_images(&mut messages, window);
+            assert_eq!(messages, original);
+        }
+    }
 
-        let mut fresh = vec![messages[0].clone()];
-        normalize_media(&mut fresh, Some(true));
-        assert!(matches!(fresh[0].content()[1], ContentBlock::Image { .. }));
-
-        normalize_media(&mut messages, Some(true));
-        let value = serde_json::to_value(&messages).unwrap();
-        assert_eq!(value[0]["content"][0]["text"], "caption");
-        assert_eq!(value[0]["content"][1]["text"], TOOL_IMAGE_OMITTED);
-        assert_eq!(
-            value[1]["content"][0]["content"][0]["text"],
-            TOOL_IMAGE_OMITTED
-        );
-        assert!(matches!(
-            original[0].content()[1],
-            ContentBlock::Image { .. }
-        ));
+    #[test]
+    fn the_tool_image_window_shrinks_with_the_budget() {
+        let windows =
+            [852_000, 244_000, 100_000, 40_000, 32_768, 32_767, 25_000, 0].map(tool_image_window);
+        assert_eq!(windows, [8, 7, 3, 1, 1, 0, 0, 0]);
     }
 
     #[test]
@@ -644,27 +1104,81 @@ mod tests {
         };
 
         let mut steering = vec![image(), user()];
-        normalize_media(&mut steering, Some(true));
+        age_images(&mut steering, 0);
         assert!(matches!(
             steering[0].content()[0],
             ContentBlock::Image { .. }
         ));
 
         let mut answered = vec![image(), assistant()];
-        normalize_media(&mut answered, Some(true));
+        age_images(&mut answered, 0);
         assert!(matches!(
             answered[0].content()[0],
             ContentBlock::Image { .. }
         ));
 
         let mut advanced = vec![image(), assistant(), user()];
-        normalize_media(&mut advanced, Some(true));
+        age_images(&mut advanced, 1);
+        assert!(matches!(
+            advanced[0].content()[0],
+            ContentBlock::Image { .. }
+        ));
+        age_images(&mut advanced, 0);
         assert_eq!(
             advanced[0].content(),
             &[ContentBlock::Text {
                 text: USER_IMAGE_OMITTED.into()
             }]
         );
+    }
+
+    #[test]
+    fn user_screenshots_stay_turns_later_and_the_oldest_age_out() {
+        // The harness unlinks attachment_id before assemble; only the note remains.
+        let shot = |i: usize, extra: serde_json::Value| {
+            let mut content = vec![json!({ "type": "image", "mime": "image/png", "data": "AAAA" })];
+            if !extra.is_null() {
+                content.push(extra);
+            }
+            message(json!({ "role": "user", "content": content, "timestamp": i }))
+        };
+        let reply = || {
+            message(json!({
+                "role": "assistant", "content": [{ "type": "text", "text": "ok" }],
+                "stop_reason": "end", "model": "m", "provider": "p", "timestamp": 9
+            }))
+        };
+        let note = json!({ "type": "text", "text": "<attachment id=\"a_1\" name=\"s.png\" mime=\"image/png\" size=\"4\">\nThe picture is in this message; read the file with session::read-attachment {\"attachment_id\":\"a_1\"}\n</attachment>" });
+        let mut messages = vec![
+            shot(0, serde_json::Value::Null),
+            reply(),
+            shot(1, note),
+            reply(),
+            shot(2, serde_json::Value::Null),
+            reply(),
+            shot(3, serde_json::Value::Null),
+            reply(),
+            message(json!({
+                "role": "user", "content": [{ "type": "text", "text": "and now?" }], "timestamp": 8
+            })),
+        ];
+        age_images(&mut messages, 2);
+        let first = |i: usize| messages[i].content()[0].clone();
+        assert_eq!(
+            first(0),
+            ContentBlock::Text {
+                text: USER_IMAGE_OMITTED.into()
+            }
+        );
+        assert_eq!(
+            first(2),
+            ContentBlock::Text {
+                text: USER_IMAGE_NOTED.into()
+            }
+        );
+        // Two turns back, still inside the window.
+        assert!(matches!(first(4), ContentBlock::Image { .. }));
+        assert!(matches!(first(6), ContentBlock::Image { .. }));
     }
 
     #[test]
@@ -694,7 +1208,7 @@ mod tests {
             })),
         ];
 
-        normalize_media(&mut messages, Some(true));
+        age_images(&mut messages, 0);
 
         assert!(matches!(
             messages[0].content()[0],
@@ -734,7 +1248,7 @@ mod tests {
         ]))
         .unwrap();
 
-        normalize_media(&mut messages, Some(true));
+        age_images(&mut messages, 0);
 
         assert!(matches!(
             messages[0].content()[0],
@@ -776,6 +1290,60 @@ mod tests {
     }
 
     #[test]
+    fn the_provider_count_starts_at_a_third_of_usable_or_80_percent_of_the_budget() {
+        // No budget: a third of usable, as `estimate * 3 >= usable` read before.
+        assert_eq!(provider_count_from(900_000, None), 300_000);
+        assert_eq!(provider_count_from(100, None), 34);
+        for estimate in [32u64, 33, 34, 35] {
+            assert_eq!(
+                estimate >= provider_count_from(100, None),
+                estimate * PROVIDER_COUNT_SHARE >= 100,
+                "estimate {estimate}"
+            );
+        }
+        // A 160k budget on a 1M model: 128k, not ~305k.
+        assert_eq!(provider_count_from(916_000, Some(160_000)), 128_000);
+        // A budget above the window changes nothing.
+        assert_eq!(provider_count_from(116_000, Some(2_000_000)), 38_667);
+        assert_eq!(provider_count_from(0, Some(160_000)), 0);
+    }
+
+    #[test]
+    fn budgets_scale_at_the_rate_the_provider_counts() {
+        let budgets = Budgets {
+            hard: 900_000,
+            soft: 100_000,
+        };
+        assert_eq!(
+            budgets.scaled(85_000, 127_500),
+            Budgets {
+                hard: 600_000,
+                soft: 66_666,
+            }
+        );
+    }
+
+    #[test]
+    fn the_new_options_are_optional_on_the_wire() {
+        let options: AssembleOptions = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(options.compaction_budget, None);
+        assert_eq!(options.compaction_instructions, None);
+        assert_eq!(options.provider_options, None);
+
+        let options: AssembleOptions = serde_json::from_value(json!({
+            "compaction_budget": 176_000,
+            "compaction_instructions": "keep the deploy steps",
+            "provider_options": { "claude-code": { "account": "acct-work" } }
+        }))
+        .unwrap();
+        assert_eq!(options.compaction_budget, Some(176_000));
+        assert_eq!(
+            options.provider_options.unwrap()["claude-code"]["account"],
+            "acct-work"
+        );
+    }
+
+    #[test]
     fn count_includes_tools_and_request_overhead() {
         let message: AgentMessage = serde_json::from_value(json!({
             "role": "user",
@@ -784,7 +1352,7 @@ mod tests {
         }))
         .unwrap();
         let tool: AgentFunction = serde_json::from_value(json!({
-            "name": "agent_trigger",
+            "name": "agent_call",
             "description": "Run an agent function",
             "parameters": {
                 "type": "object",
@@ -815,7 +1383,7 @@ mod tests {
                 "limits": { "context_window": 1_000, "max_output_tokens": 100 }
             },
             "tools": [{
-                "name": "agent_trigger",
+                "name": "agent_call",
                 "description": "Run an agent function",
                 "parameters": { "type": "object" }
             }],

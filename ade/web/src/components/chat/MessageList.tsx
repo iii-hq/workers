@@ -1,8 +1,13 @@
-import { ArrowDown, ChevronRight } from 'lucide-react'
+import { useVirtualizer } from '@tanstack/react-virtual'
+import { ArrowDown, ChevronDown } from 'lucide-react'
+import { AnimatePresence, motion } from 'motion/react'
 import {
   type CSSProperties,
+  Fragment,
   forwardRef,
   type ReactNode,
+  type Ref,
+  type SyntheticEvent,
   type TouchEvent,
   type UIEvent,
   useCallback,
@@ -14,56 +19,73 @@ import {
   useState,
   type WheelEvent,
 } from 'react'
-import { resultEnvelope } from '@/components/function-trigger/FunctionTriggerCard'
+import {
+  isErrorOutput,
+  resultEnvelope,
+} from '@/components/function-call/FunctionCallCard'
+import {
+  isObserveCall,
+  ObserveRunCard,
+} from '@/components/function-call/ObserveRunCard'
 import {
   firstRendered,
   rawRedactor,
-  useFunctionTriggerRenderers,
-} from '@/components/function-trigger/renderer-registry'
-import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
+  useFunctionCallRenderers,
+} from '@/components/function-call/renderer-registry'
 import {
   collapsedTimelineActivities,
   groupTimelineActivities,
+  observerActivityRows,
   type TimelineActivityGroupRow,
   timelineActivityPresentationKey,
-  triggerActivityRows,
-} from '@/components/trigger-activity/grouping'
+} from '@/components/observer-activity/grouping'
 import {
+  type ObserverRegistration,
+  observerDisplayName,
   registrationFromCall,
   registrationFromRow,
-  type TriggerRegistration,
-} from '@/components/trigger-activity/model'
-import { Button } from '@/components/ui/Button'
+} from '@/components/observer-activity/model'
+import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
+import { Hint } from '@/components/ui/Hint'
 import { ImageViewer } from '@/components/ui/ImageViewer'
+import { JumpPill } from '@/components/ui/JumpPill'
+import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import type { SessionTriggerInfo } from '@/lib/backend/triggers'
+import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import {
   assistantCopyText,
-  functionTriggersByAssistant,
-} from '@/lib/function-trigger-copy'
+  functionCallsByAssistant,
+} from '@/lib/function-call-copy'
 import {
   entryIdOfMessage,
   notificationBindingId,
-  triggerFiredName,
+  observerFiredName,
 } from '@/lib/sessions/entry-mapper'
+import {
+  assistantHeaderIds,
+  changedFilesFromCalls,
+  turnDurationMs,
+} from '@/lib/turn-summary'
 import { cn } from '@/lib/utils'
 import type {
   Conversation,
-  FunctionTriggerMessage,
+  FunctionCallMessage,
   Message as MessageType,
 } from '@/types/chat'
+import { ConversationSkeleton } from './ConversationSkeleton'
 import type { WorktreePickerOptions } from './DirectoryPicker'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
-import { functionTriggerGroups } from './function-trigger-groups'
+import { functionCallGroups } from './function-call-groups'
 import { imageZoomTarget } from './image-zoom-target'
 import { Message, type SpawnTaskContext } from './Message'
 import { ModelWaitingIndicator } from './ModelWaitingIndicator'
 import {
-  DEFAULT_SYSTEM_PROMPT_STATE,
-  type SystemPromptState,
-} from './system-prompt-selection'
-import { THOUGHT_SETTLE_DURATION_MS } from './ThoughtMessage'
+  type OffscreenQuestions,
+  type QuestionJumps,
+  questionCardNode,
+  useOffscreenQuestions,
+} from './question-jump'
 import {
   nextTailScrollTop,
   type PrependScrollMetrics,
@@ -71,15 +93,34 @@ import {
   TAIL_GLIDE_SETTLE_DISTANCE_PX,
   TAIL_REARM_DISTANCE_PX,
   type TailScrollState,
+  tailDistanceFromBottom,
   tailScrollTarget,
   tailStateAfterScroll,
 } from './tail-scroll'
+import { mergeThoughtRuns } from './thought-runs'
+import {
+  agentMovedPast,
+  estimateRowSlot,
+  type FlatTimelineRow,
+  flattenTimelineRows,
+  isHistoryPrepend,
+  isLiveRow,
+  isObserverFireRow,
+  isProseRow,
+  measureRowSlot,
+  observeNonEmptyRect,
+  rowIndexByEntryId,
+  rowSlot,
+  rowsWithSpacers,
+  topLevelRowKey,
+  useSelectedRowKeys,
+  WINDOW_MIN_ROWS,
+  WINDOW_OVERSCAN_ROWS,
+  windowedRowIndexes,
+} from './transcript-window'
 import type { TurnVisualPhase } from './turn-visual-state'
 import './chat-motion.css'
-
-// viewport: phone chrome — the sm and md utilities here are the console's
-// phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
-// not pane layout; see viewport-breakpoint-conformance.test.ts.
+import './tool-group.css'
 
 interface MessageListProps {
   messages: MessageType[]
@@ -90,36 +131,43 @@ interface MessageListProps {
    */
   transcriptHydrated?: boolean
   /** Show the model-waiting indicator at the bottom while the agent is
-      between visible outputs (after submit, or between fcall-end and the
-      next turn's first token). */
+ between visible outputs (after submit, or between fcall-end and the
+ next turn's first token). */
   isThinking?: boolean
   /** Under-the-hood context shown in the waiting indicator (e.g. "dispatching
-      zai::glm-5.2" or the session's status_reason). Falls back to "thinking…"
-      when absent. */
+ zai::glm-5.2" or the session's status_reason). Falls back to "thinking…"
+ when absent. */
   thinkingDetail?: string
+  /** The chat waits on the person (an open question card), not a model:
+   the indicator holds still and shows no elapsed clock. */
+  waitingOnPerson?: boolean
   /** Current protocol-derived phase; presence animations never own this. */
   turnVisualPhase?: TurnVisualPhase
   /** User message that began the active turn; keeps elapsed time across gaps. */
   turnKey?: string
   density?: 'route' | 'dock'
   /** Rendered at the top of the transcript scroller, above the messages, so
-      it scrolls away with them instead of unmounting. When set it replaces
-      the `EmptyState` on an empty transcript (landing demo). */
+ it scrolls away with them instead of unmounting. When given it replaces
+ the `EmptyState` on an empty transcript (landing demo); `null` asks for
+ nothing there (a side chat, whose fork strip says what it is). */
   header?: ReactNode
   onResolveApproval?: (
     sessionId: string,
-    functionTriggerId: string,
+    functionCallId: string,
     decision: 'allow' | 'deny',
+    namespace?: string,
   ) => Promise<void>
   onAlwaysAllow?: (
     sessionId: string,
-    functionTriggerId: string,
+    functionCallId: string,
     functionId: string,
+    namespace?: string,
   ) => Promise<void>
   onResolveFilesystemAccess?: (
     sessionId: string,
-    functionTriggerId: string,
+    functionCallId: string,
     action: FilesystemAccessAction,
+    namespace?: string,
   ) => Promise<void>
   onManageFilesystemAccess?: () => void
   /** Open the model/provider picker from the empty provider state. */
@@ -145,8 +193,8 @@ interface MessageListProps {
    * surfaces whose whole point is the result renderers.
    */
   defaultOpenCalls?: boolean
-  /** Registration rows by subscription id, for trigger-fired card detail. */
-  triggersById?: ReadonlyMap<string, SessionTriggerInfo>
+  /** Observer rows by observer id, for observer-fired card detail. */
+  observersById?: ReadonlyMap<string, SessionObserverInfo>
   /**
    * External landing request (trace → "go to message"): once this row's node
    * exists, the list centers it, flashes it, and calls
@@ -155,6 +203,22 @@ interface MessageListProps {
    */
   focusMessageId?: string | null
   onFocusMessageHandled?: () => void
+  /**
+   * Question cards (`harness::ask`) that still wait on the person, as
+   * message ids, oldest first. Their rows stay mounted, and the list
+   * reports which are out of view (`onQuestionsOffscreen`).
+   */
+  awaitingQuestionIds?: readonly string[]
+  /**
+   * Called when the waiting cards out of view change, with the jumps that
+   * centre a card and focus its first answer control: `next` walks the
+   * waiting cards in order (wrapping), `jumpTo` lands on one. The owner
+   * shows the notice (by the composer, not over the transcript).
+   */
+  onQuestionsOffscreen?: (
+    offscreen: OffscreenQuestions,
+    jumps: QuestionJumps,
+  ) => void
   /**
    * Where the loaded window ends at the top (`Conversation.history`). Drives
    * the status row above the first message and the upward infinite scroll:
@@ -171,9 +235,15 @@ interface MessageListProps {
    * show a failure instead of a skeleton.
    */
   onLoadActivityEntries?: (entryIds: string[]) => Promise<boolean> | undefined
+  /**
+   * Open the side panel's Observers section. Given, a run of observer events
+   * shows as an eye and a count that opens it, not an inline group.
+   */
+  onShowObservers?: () => void
 }
 
-const TRIGGER_RESULT_DWELL_MS = 250
+const ACTIVITY_RESULT_DWELL_MS = 250
+const NO_QUESTIONS: readonly string[] = []
 
 /**
  * How far above the viewport the top sentinel counts as "reached". A page is
@@ -185,10 +255,13 @@ const OLDER_PAGE_ROOT_MARGIN = '600px 0px 0px 0px'
 const OPEN_SETTLE_QUIET_MS = 120
 /** Reveal no later than this after hydration, settled or not. */
 const OPEN_SETTLE_MAX_MS = 800
+/** How long a landed row flashes (chat-projects §1.3.6). */
+const JUMP_FLASH_MS = 1200
+
 /** A fast open shows nothing rather than a flash of the loading line. */
 const OPEN_INDICATOR_DELAY_MS = 150
 const HISTORY_EDGE_BUTTON_CLASS =
-  'cursor-pointer underline decoration-dotted underline-offset-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
+  'cursor-pointer underline decoration-dotted underline-offset-2 hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50'
 
 /**
  * Transcript entry ids a placeholder row needs fetched: its own entry and,
@@ -196,7 +269,7 @@ const HISTORY_EDGE_BUTTON_CLASS =
  * result entry asks for that one entry.
  */
 export function unloadedEntryIds(
-  rows: readonly FunctionTriggerMessage[],
+  rows: readonly FunctionCallMessage[],
 ): string[] {
   const ids = new Set<string>()
   for (const row of rows) {
@@ -205,95 +278,6 @@ export function unloadedEntryIds(
     if (row.resultEntryId) ids.add(row.resultEntryId)
   }
   return [...ids]
-}
-
-interface ThoughtPresenceState {
-  signature: string
-  streamingIds: ReadonlySet<string>
-  settlingIds: ReadonlySet<string>
-}
-
-/** Preserve only thoughts this mounted list observed finishing. */
-function useSettlingThoughtIds(
-  messages: readonly MessageType[],
-  reducedMotion: boolean,
-): ReadonlySet<string> {
-  const thoughts = messages.filter((message) => message.role === 'thought')
-  const signature = `${reducedMotion ? 'reduced' : 'motion'}\u0000${thoughts
-    .map((message) => `${message.id}:${message.streaming ? 'live' : 'done'}`)
-    .join('\u0000')}`
-  const currentStreamingIds = new Set(
-    thoughts
-      .filter((message) => message.streaming)
-      .map((message) => message.id),
-  )
-  const currentThoughtIds = new Set(thoughts.map((message) => message.id))
-  const [presenceState, setPresenceState] = useState<ThoughtPresenceState>(
-    () => ({
-      signature,
-      streamingIds: currentStreamingIds,
-      settlingIds: new Set(),
-    }),
-  )
-  const timersRef = useRef(new Map<string, number>())
-  let renderedPresenceState = presenceState
-
-  if (presenceState.signature !== signature) {
-    const settlingIds = reducedMotion
-      ? new Set<string>()
-      : new Set(
-          [...presenceState.settlingIds].filter(
-            (id) => currentThoughtIds.has(id) && !currentStreamingIds.has(id),
-          ),
-        )
-    if (!reducedMotion) {
-      for (const id of presenceState.streamingIds) {
-        if (currentThoughtIds.has(id) && !currentStreamingIds.has(id)) {
-          settlingIds.add(id)
-        }
-      }
-    }
-    renderedPresenceState = {
-      signature,
-      streamingIds: currentStreamingIds,
-      settlingIds,
-    }
-    // State, unlike a render-mutated ref, rolls back with an abandoned
-    // concurrent render. React restarts this component before committing.
-    setPresenceState(renderedPresenceState)
-  }
-
-  useEffect(() => {
-    if (reducedMotion) {
-      for (const timer of timersRef.current.values()) window.clearTimeout(timer)
-      timersRef.current.clear()
-      return
-    }
-
-    for (const id of renderedPresenceState.settlingIds) {
-      if (timersRef.current.has(id)) continue
-      const timer = window.setTimeout(() => {
-        timersRef.current.delete(id)
-        setPresenceState((current) => {
-          if (!current.settlingIds.has(id)) return current
-          const next = new Set(current.settlingIds)
-          next.delete(id)
-          return { ...current, settlingIds: next }
-        })
-      }, THOUGHT_SETTLE_DURATION_MS)
-      timersRef.current.set(id, timer)
-    }
-  }, [reducedMotion, renderedPresenceState.settlingIds])
-
-  useEffect(
-    () => () => {
-      for (const timer of timersRef.current.values()) window.clearTimeout(timer)
-      timersRef.current.clear()
-    },
-    [],
-  )
-
-  return renderedPresenceState.settlingIds
 }
 
 /**
@@ -344,6 +328,13 @@ interface LiveTimelineRowProps {
   animate: boolean
   staggerIndex?: number
   className?: string
+  /** A transcript-level row: how the window measures it and finds its index. */
+  rowRef?: Ref<HTMLDivElement>
+  rowIndex?: number
+  /** Sibling spacing, from the row model: the neighbor may not be mounted. */
+  beforeGroup?: boolean
+  afterProse?: boolean
+  afterObserverFire?: boolean
 }
 
 function LiveTimelineRow({
@@ -352,6 +343,11 @@ function LiveTimelineRow({
   animate,
   staggerIndex = 0,
   className,
+  rowRef,
+  rowIndex,
+  beforeGroup,
+  afterProse,
+  afterObserverFire,
 }: LiveTimelineRowProps) {
   const [present, setPresent] = useState(!animate)
 
@@ -366,6 +362,11 @@ function LiveTimelineRow({
 
   return (
     <div
+      ref={rowRef}
+      data-index={rowIndex}
+      data-before-group={beforeGroup ? '' : undefined}
+      data-after-prose={afterProse ? '' : undefined}
+      data-after-observer-fire={afterObserverFire ? '' : undefined}
       data-message-row={messageRow}
       data-presence={present ? 'present' : 'entering'}
       className={cn('chat-live-row', className)}
@@ -381,39 +382,26 @@ function LiveTimelineRow({
 }
 
 /**
- * Pull `subscription_id` out of a register-call output. Outputs arrive as the
- * `{ content: [{text}], details }` result envelope (see functionResultOutput);
- * the id lives in a JSON text block — bare objects/strings are handled too.
+ * Pull `observer_id` out of a `harness::observe` output. Outputs arrive as
+ * the `{ content: [{text}], details }` result envelope (see
+ * functionResultOutput); the id lives in a JSON text block — bare
+ * objects/strings are handled too.
  */
-export function subscriptionIdOf(output: unknown): string | null {
-  return registrationResultOf(output).subscriptionId ?? null
+export function observerIdOf(output: unknown): string | null {
+  return observeResultOf(output).observerId ?? null
 }
 
-function registrationResultOf(output: unknown): {
-  subscriptionId?: string
+function observeResultOf(output: unknown): {
+  observerId?: string
   once?: boolean
   note?: string
 } {
-  const idOf = (v: unknown): string | null => {
-    if (typeof v === 'string') {
-      try {
-        return idOf(JSON.parse(v))
-      } catch {
-        return null
-      }
-    }
-    if (v && typeof v === 'object' && !Array.isArray(v)) {
-      const id = (v as Record<string, unknown>).subscription_id
-      if (typeof id === 'string') return id
-    }
-    return null
-  }
-  const parseRegistrationResult = (
+  const parseObserveResult = (
     v: unknown,
-  ): { subscriptionId?: string; once?: boolean; note?: string } => {
+  ): { observerId?: string; once?: boolean; note?: string } => {
     if (typeof v === 'string') {
       try {
-        return parseRegistrationResult(JSON.parse(v))
+        return parseObserveResult(JSON.parse(v))
       } catch {
         return {}
       }
@@ -421,8 +409,8 @@ function registrationResultOf(output: unknown): {
     if (!v || typeof v !== 'object' || Array.isArray(v)) return {}
     const record = v as Record<string, unknown>
     return {
-      ...(typeof record.subscription_id === 'string'
-        ? { subscriptionId: record.subscription_id }
+      ...(typeof record.observer_id === 'string'
+        ? { observerId: record.observer_id }
         : {}),
       ...(typeof record.once === 'boolean' ? { once: record.once } : {}),
       ...(typeof record.note === 'string' ? { note: record.note } : {}),
@@ -431,105 +419,105 @@ function registrationResultOf(output: unknown): {
   const envelope = resultEnvelope(output)
   if (envelope) {
     for (const text of envelope.texts) {
-      const result = parseRegistrationResult(text)
-      if (result.subscriptionId) return result
+      const result = parseObserveResult(text)
+      if (result.observerId) return result
     }
-    return parseRegistrationResult(envelope.details)
+    return parseObserveResult(envelope.details)
   }
-  const result = parseRegistrationResult(output)
-  return result.subscriptionId
-    ? result
-    : { subscriptionId: idOf(output) ?? undefined }
+  return parseObserveResult(output)
 }
 
 /**
- * Registration detail per message id, for trigger-fired notices AND the
+ * Registration detail per message id, for observer-fired notices AND the
  * notification deliveries their notify-wakes produce. Two-tier per
- * subscription: the harness's live/seen binding row when available, else
- * recovered from the transcript — the `engine::register_trigger` call whose
- * result carries the same subscription id (its input IS the registration).
- * Notifications correlate by the binding id carried by their trusted origin
+ * observer: the harness's live/seen observer row when available, else
+ * recovered from the transcript — the `harness::observe` call whose result
+ * carries the same observer id (its input IS the registration).
+ * Notifications correlate by the observer id carried by their trusted origin
  * or recovered from the current/legacy deterministic entry id, with a
  * name-match fallback only for older records. Resolution is order-independent:
  * an idle-session wake appends the notification before its fire record.
  */
 export function resolveRegistrations(
   messages: MessageType[],
-  triggersById?: ReadonlyMap<string, SessionTriggerInfo>,
-): Map<string, TriggerRegistration> {
-  const fromCalls = new Map<string, TriggerRegistration>()
+  observersById?: ReadonlyMap<string, SessionObserverInfo>,
+): Map<string, ObserverRegistration> {
+  const fromCalls = new Map<string, ObserverRegistration>()
   const notifyFireByName = new Map<string, string>()
   for (const m of messages) {
-    if (
-      m.role === 'function-trigger' &&
-      m.functionId === 'engine::register_trigger'
-    ) {
-      const result = registrationResultOf(m.output)
-      const subId = result.subscriptionId
-      if (subId && m.input !== undefined) {
+    if (m.role === 'function-call' && m.functionId === 'harness::observe') {
+      const result = observeResultOf(m.output)
+      const observerId = result.observerId
+      if (observerId && m.input !== undefined) {
         fromCalls.set(
-          subId,
+          observerId,
           registrationFromCall({
             id: m.id,
             input: m.input,
-            subscriptionId: subId,
+            observerId,
             effectiveOnce: result.once,
             note: result.note,
           }),
         )
       }
-    } else if (m.role === 'system' && m.kind === 'trigger-fired' && m.trigger) {
-      const t = m.trigger
+    } else if (
+      m.role === 'system' &&
+      m.kind === 'observer-fired' &&
+      m.observer
+    ) {
+      const t = m.observer
       if (!t.target || t.target === 'notify' || t.target === 'harness::send')
-        notifyFireByName.set(triggerFiredName(t), t.subscription_id)
+        notifyFireByName.set(observerFiredName(t), t.observer_id)
     }
   }
-  const regFor = (subscriptionId: string): TriggerRegistration | undefined => {
-    const row = triggersById?.get(subscriptionId)
-    const fromCall = fromCalls.get(subscriptionId)
+  const regFor = (observerId: string): ObserverRegistration | undefined => {
+    const row = observersById?.get(observerId)
+    const fromCall = fromCalls.get(observerId)
     // A post-reload ghost row is reconstructed from the activity record. Even
-    // when that record carries config, it does not retain registration-only
-    // conditions or lifecycle limits; the transcript call is richer. The
-    // activity record still overlays its current source/state in the card.
+    // when that record carries args and filters, it does not retain
+    // registration-only conditions or lifecycle limits; the transcript call
+    // is richer. The activity record still overlays its current source/state
+    // in the card.
     if (row?.fired && fromCall) return fromCall
-    if (row && row.config !== undefined) {
+    if (row && (row.args !== undefined || row.filters !== undefined)) {
       return registrationFromRow(row)
     }
     return fromCall ?? (row ? registrationFromRow(row) : undefined)
   }
-  const out = new Map<string, TriggerRegistration>()
+  const out = new Map<string, ObserverRegistration>()
   for (const m of messages) {
-    if (m.role === 'system' && m.kind === 'trigger-fired' && m.trigger) {
-      const t = m.trigger
+    if (m.role === 'system' && m.kind === 'observer-fired' && m.observer) {
+      const t = m.observer
       const reg =
-        regFor(t.subscription_id) ??
-        (t.trigger_type
+        regFor(t.observer_id) ??
+        (t.function_id
           ? registrationFromCall({
-              id: `trigger-registration:${t.subscription_id}`,
-              subscriptionId: t.subscription_id,
+              id: `observer-registration:${t.observer_id}`,
+              observerId: t.observer_id,
               effectiveOnce: t.once,
               input: {
-                trigger_type: t.trigger_type,
-                config: t.config,
+                function_id: t.function_id,
+                args: t.args,
+                filters: t.filters,
                 label: t.label,
-                metadata: t.action ? { action: t.action } : undefined,
-                function_id:
+                action: t.action,
+                target:
                   t.target &&
                   t.target !== 'notify' &&
                   t.target !== 'harness::send'
-                    ? t.target
+                    ? { function_id: t.target }
                     : undefined,
               },
             })
           : undefined)
       if (reg) out.set(m.id, reg)
     } else if (m.role === 'user' && m.notification) {
-      const fromId = m.triggerBindingId ?? notificationBindingId(m.id)
+      const fromId = m.observerId ?? notificationBindingId(m.id)
       const name = /^\[notification\]\s*([^:]+):/.exec(m.content)?.[1]?.trim()
       const fromName = name ? notifyFireByName.get(name) : undefined
       // Some legacy `e_notify_*` ids append an ordinal that is impossible to
-      // distinguish from an underscore inside the subscription id. Trust an
-      // id only when it resolves; otherwise retain the historical name match.
+      // distinguish from an underscore inside the observer id. Trust an id
+      // only when it resolves; otherwise retain the historical name match.
       const reg =
         (fromId ? regFor(fromId) : undefined) ??
         (fromName ? regFor(fromName) : undefined)
@@ -544,6 +532,7 @@ export function MessageList({
   transcriptHydrated = true,
   isThinking,
   thinkingDetail,
+  waitingOnPerson = false,
   turnVisualPhase = 'idle',
   turnKey,
   density = 'route',
@@ -562,12 +551,15 @@ export function MessageList({
   defaultWorkingDir,
   worktreePicker,
   defaultOpenCalls,
-  triggersById,
+  observersById,
   focusMessageId,
   onFocusMessageHandled,
+  awaitingQuestionIds = NO_QUESTIONS,
+  onQuestionsOffscreen,
   history,
   onLoadOlder,
   onLoadActivityEntries,
+  onShowObservers,
 }: MessageListProps) {
   const containerRef = useRef<HTMLElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -594,20 +586,23 @@ export function MessageList({
   const reducedMotionRef = useRef(reducedMotion)
   reducedMotionRef.current = reducedMotion
 
-  const settlingThoughtIds = useSettlingThoughtIds(messages, reducedMotion)
-
   const fcallsByAssistant = useMemo(
-    () => functionTriggersByAssistant(messages),
+    () => functionCallsByAssistant(messages),
     [messages],
+  )
+  // A turn names its agent and model once, on its first reply.
+  const headerIds = useMemo(
+    () => assistantHeaderIds(messages, agentName),
+    [messages, agentName],
   )
   const rows = useMemo(
     () =>
-      groupTimelineActivities(
-        triggerActivityRows(
-          functionTriggerGroups(messages, settlingThoughtIds),
+      mergeThoughtRuns(
+        groupTimelineActivities(
+          observerActivityRows(functionCallGroups(messages)),
         ),
       ),
-    [messages, settlingThoughtIds],
+    [messages],
   )
   const presentationKeys = rows.flatMap((row) => {
     if (row.kind === 'activity-group') {
@@ -616,17 +611,10 @@ export function MessageList({
         ...(row.summary ? [row.summary.id] : []),
       ]
     }
-    if (
-      row.message.role === 'thought' &&
-      !row.message.streaming &&
-      !settlingThoughtIds.has(row.message.id)
-    ) {
-      return []
-    }
     return [row.message.id]
   })
   // One identity ledger spans top-level prose, grouped summaries, calls, and
-  // trigger activities. Reclassification never makes an existing surface look
+  // observer activities. Reclassification never makes an existing surface look
   // newly inserted.
   const livePresentationKeys = useLiveEntryKeys(
     presentationKeys,
@@ -635,14 +623,14 @@ export function MessageList({
   const [waitingMounted, setWaitingMounted] = useState(Boolean(isThinking))
   if (isThinking && !waitingMounted) setWaitingMounted(true)
   const registrations = useMemo(
-    () => resolveRegistrations(messages, triggersById),
-    [messages, triggersById],
+    () => resolveRegistrations(messages, observersById),
+    [messages, observersById],
   )
   const newestPendingApprovalId = useMemo(() => {
     for (let index = messages.length - 1; index >= 0; index--) {
       const message = messages[index]
       if (
-        message.role === 'function-trigger' &&
+        message.role === 'function-call' &&
         message.pendingApproval === true
       ) {
         return message.id
@@ -651,17 +639,241 @@ export function MessageList({
     return null
   }, [messages])
   const hasPendingApproval = newestPendingApprovalId !== null
-  // Same registry `FunctionTriggerCard` uses for its own raw pane: an
+  // Same registry `FunctionCallCard` uses for its own raw pane: an
   // assistant-turn copy serializes each call's arguments the same way the
   // call's own card does, so a worker's `redactRaw` (e.g.
   // sandbox-code-runner's runtime_id) has to cover this exit too — see
-  // function-trigger-copy.ts.
-  const renderers = useFunctionTriggerRenderers()
+  // function-call-copy.ts.
+  const renderers = useFunctionCallRenderers()
   const redactFor = (functionId: string) => rawRedactor(renderers, functionId)
 
   // Read optionally so isolated renders (Storybook) still work without the
   // ConversationsProvider; the empty state falls back to `ready` there.
   const ctx = useConversationsCtxOptional()
+
+  /* Windowing. Only the rows around the viewport are mounted, in normal flow,
+ with a spacer standing in for each run of the others, so tail following
+ and prepend restoration keep reading real DOM geometry. A row that leaves
+ the window loses its local state, so a row the reader has clicked or
+ focused stays mounted for good: that keeps every card's own state,
+ including worker UI the host cannot lift, without the card knowing. Live
+ rows, a landing target and the selected rows stay while they last. No
+ ResizeObserver means no layout to window against (SSR, jsdom), so every
+ row renders. */
+  const windowed = typeof ResizeObserver !== 'undefined'
+  const knownRowKeysRef = useRef<ReadonlySet<string>>(new Set())
+  const flatRows = useMemo(
+    () => flattenTimelineRows(rows, knownRowKeysRef.current),
+    [rows],
+  )
+  useLayoutEffect(() => {
+    knownRowKeysRef.current = new Set(flatRows.map((flat) => flat.key))
+  }, [flatRows])
+  const rowIndexById = useMemo(() => rowIndexByEntryId(flatRows), [flatRows])
+  // A thought folded into an earlier one has no row of its own: a jump to it
+  // lands on the fold, which carries the first thought's id.
+  const foldKeyById = useMemo(() => {
+    const keys = new Map<string, string>()
+    for (const flat of flatRows) {
+      if (flat.kind !== 'message') continue
+      for (const id of flat.absorbedIds ?? []) keys.set(id, flat.key)
+    }
+    return keys
+  }, [flatRows])
+  const awaitingQuestionSet = useMemo(
+    () => new Set(awaitingQuestionIds),
+    [awaitingQuestionIds],
+  )
+  // Placeholders a display renderer keeps visible in a folded batch (a
+  // sub-agent card) are fetched when their page arrives, not when their row
+  // mounts: a windowed row mounts as it scrolls in, and a card landing then
+  // pushes the transcript down under the reader. Once per id; the store
+  // dedupes reads still in flight, and opening a card is the retry.
+  const requestedDisplayIdsRef = useRef(new Set<string>())
+  useEffect(() => {
+    if (!onLoadActivityEntries) return
+    const display = new Map<string, boolean>()
+    const isDisplay = (functionId: string) => {
+      let claimed = display.get(functionId)
+      if (claimed === undefined) {
+        claimed = renderers.some(
+          (renderer) =>
+            renderer.isMatch(functionId) && renderer.metadata?.display === true,
+        )
+        display.set(functionId, claimed)
+      }
+      return claimed
+    }
+    const calls = flatRows.flatMap((flat) =>
+      flat.kind === 'activity-group'
+        ? flat.row.items.flatMap((item) =>
+            item.kind === 'function-call' &&
+            item.message.unloaded &&
+            isDisplay(item.message.functionId)
+              ? [item.message]
+              : [],
+          )
+        : [],
+    )
+    const ids = unloadedEntryIds(calls).filter(
+      (id) => !requestedDisplayIdsRef.current.has(id),
+    )
+    if (ids.length === 0) return
+    for (const id of ids) requestedDisplayIdsRef.current.add(id)
+    void onLoadActivityEntries(ids)
+  }, [flatRows, renderers, onLoadActivityEntries])
+  const [stickyRowKeys, setStickyRowKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
+  const pinRow = useCallback((key: string | undefined) => {
+    if (!key) return
+    setStickyRowKeys((current) =>
+      current.has(key) ? current : new Set(current).add(key),
+    )
+  }, [])
+  const pinInteractedRow = useCallback(
+    (event: SyntheticEvent<HTMLElement>) => {
+      pinRow(topLevelRowKey(event.target as Element))
+    },
+    [pinRow],
+  )
+  const selectedRows = useSelectedRowKeys(contentRef)
+  const pinnedRowIndexes = useMemo(() => {
+    const pinned = new Set<number>()
+    flatRows.forEach((flat, index) => {
+      if (isLiveRow(flat)) pinned.add(index)
+    })
+    for (const key of stickyRowKeys) {
+      const index = rowIndexById.get(key)
+      if (index !== undefined) pinned.add(index)
+    }
+    // Pinned in the commit the request arrives, so the landing effect below
+    // finds its row in the DOM and a collapsed batch reveals it in that render.
+    const focusIndex = focusMessageId
+      ? rowIndexById.get(focusMessageId)
+      : undefined
+    if (focusIndex !== undefined) pinned.add(focusIndex)
+    // A waiting question card stays mounted: it keeps what the person has
+    // ticked so far, and the jump pill can measure where it is.
+    for (const id of awaitingQuestionIds) {
+      const index = rowIndexById.get(id)
+      if (index !== undefined) pinned.add(index)
+    }
+    if (selectedRows) {
+      const anchor = rowIndexById.get(selectedRows.anchor)
+      const focus = rowIndexById.get(selectedRows.focus)
+      if (anchor !== undefined && focus !== undefined) {
+        const last = Math.max(anchor, focus)
+        for (let index = Math.min(anchor, focus); index <= last; index++) {
+          pinned.add(index)
+        }
+      }
+    }
+    return pinned
+  }, [
+    flatRows,
+    focusMessageId,
+    rowIndexById,
+    selectedRows,
+    stickyRowKeys,
+    awaitingQuestionIds,
+  ])
+  const prevFirstIdRef = useRef<string | undefined>(undefined)
+  const renderedRowKeysRef = useRef<readonly string[]>([])
+  // Only rows already mounted: one first mounted in this commit would add its
+  // real height to the delta the prepend restoration reads, and then be
+  // corrected a second time when it is measured. A short chat mounts everything
+  // anyway, so it only needs this for a paused reader, the one who gets that
+  // correction.
+  const frozenRowIndexes =
+    isHistoryPrepend(prevFirstIdRef.current, messages) &&
+    (tailStateRef.current === 'paused' || flatRows.length > WINDOW_MIN_ROWS)
+      ? flatRows.flatMap((flat, index) =>
+          renderedRowKeysRef.current.includes(flat.key) ? [index] : [],
+        )
+      : null
+  const getRowKey = useCallback(
+    (index: number) => flatRows[index]?.key ?? index,
+    [flatRows],
+  )
+  const virtualizer = useVirtualizer<HTMLElement, HTMLDivElement>({
+    enabled: windowed,
+    count: flatRows.length,
+    getScrollElement: () => containerRef.current,
+    getItemKey: getRowKey,
+    estimateSize: estimateRowSlot,
+    overscan: WINDOW_OVERSCAN_ROWS,
+    initialRect: { width: 0, height: windowed ? window.innerHeight : 0 },
+    observeElementRect: observeNonEmptyRect,
+    measureElement: measureRowSlot,
+    // Recorded so a correction is not read as the reader scrolling up.
+    scrollToFn: (offset, { adjustments = 0 }) => {
+      const container = containerRef.current
+      if (!container) return
+      container.scrollTop = offset + adjustments
+      lastScrollTopRef.current = container.scrollTop
+    },
+    rangeExtractor: (range) =>
+      windowedRowIndexes(range, {
+        opening: tailState === 'initializing',
+        frozen: frozenRowIndexes,
+        pinned: pinnedRowIndexes,
+      }),
+  })
+  // Keep what a paused reader sees still when a row above them changes height.
+  // While following, the tail loop owns the offset. Live rects, because
+  // `item.start` is stale until the next render while each correction in this
+  // pass has already moved the offset. A row straddling the top edge only counts
+  // on its first measurement: once known, its growth happens below the part in
+  // view.
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (
+    item,
+    delta,
+    instance,
+  ) => {
+    if (tailStateRef.current !== 'paused') return false
+    const rect = instance.elementsCache.get(item.key)?.getBoundingClientRect()
+    const top = instance.scrollElement?.getBoundingClientRect().top
+    if (!rect || top === undefined) return false
+    return instance.itemSizeCache.has(item.key)
+      ? rect.bottom - delta <= top
+      : rect.top < top
+  }
+  const virtualItems = windowed ? virtualizer.getVirtualItems() : null
+  useLayoutEffect(() => {
+    renderedRowKeysRef.current =
+      virtualItems?.map((item) => String(item.key)) ?? []
+  })
+  // A hidden tab runs no ResizeObserver: a row growing there would leave the
+  // window with the height it had when it mounted.
+  useLayoutEffect(() => {
+    if (!windowed || !document.hidden) return
+    for (const node of virtualizer.elementsCache.values()) {
+      if (!node.isConnected) continue
+      virtualizer.resizeItem(
+        virtualizer.indexFromElement(node),
+        rowSlot(node, node.offsetHeight),
+      )
+    }
+  })
+  // What the reader chose for a batch, kept here to outlive its time in the
+  // window. Nothing else is remembered: a batch left alone shows what a reload
+  // would show.
+  const expandedGroupsRef = useRef(new Map<string, boolean>())
+  /** Whether the reader is in this element, so it must not change under them. */
+  const readerIsIn = useCallback((element: HTMLElement | null) => {
+    const container = containerRef.current
+    if (!element || !container) return false
+    if (element.contains(document.activeElement)) return true
+    const selection = document.getSelection()
+    if (selection && !selection.isCollapsed) {
+      if (selection.getRangeAt(0).intersectsNode(element)) return true
+    }
+    if (tailStateRef.current !== 'paused') return false
+    const box = container.getBoundingClientRect()
+    const rect = element.getBoundingClientRect()
+    return rect.bottom > box.top && rect.top < box.bottom
+  }, [])
 
   const transitionTailState = useCallback((next: TailScrollState) => {
     if (tailStateRef.current === next) return
@@ -677,15 +889,68 @@ export function MessageList({
     lastAnimationTimeRef.current = null
   }, [])
 
+  /** Whether the write moved the window, so a commit with new rows is coming. */
   const writeScrollTop = useCallback(
     (container: HTMLElement, scrollTop: number) => {
       container.scrollTop = scrollTop
       // Programmatic scroll events arrive later. Recording the clamped value
       // now keeps them from looking like manual upward movement.
       lastScrollTopRef.current = container.scrollTop
+      // The virtualizer would only hear of this from that later event, and
+      // until then a row resize would write back from the stale offset. Told
+      // now, it reads that event as a no-op, so the window moves from here.
+      const before = virtualizer.range
+      virtualizer.scrollOffset = container.scrollTop
+      const after = virtualizer.calculateRange()
+      const moved =
+        after?.startIndex !== before?.startIndex ||
+        after?.endIndex !== before?.endIndex
+      if (moved) virtualizer.options.onChange?.(virtualizer, false)
+      return moved
     },
-    [],
+    [virtualizer],
   )
+
+  /**
+   * Center a mounted row. A far or upward landing jumps: the smooth path would
+   * cross rows mounting above it, each one correcting the offset and cancelling
+   * the glide.
+   */
+  const landingRowRef = useRef<HTMLElement | null>(null)
+  const scrollRowToCenter = useCallback(
+    (container: HTMLElement, node: HTMLElement, settling = false) => {
+      const containerRect = container.getBoundingClientRect()
+      const nodeRect = node.getBoundingClientRect()
+      const centeredTop =
+        container.scrollTop +
+        nodeRect.top -
+        containerRect.top -
+        (container.clientHeight - nodeRect.height) / 2
+      const target = Math.max(
+        0,
+        Math.min(tailScrollTarget(container), centeredTop),
+      )
+      const jump =
+        settling ||
+        reducedMotionRef.current ||
+        target < container.scrollTop ||
+        target - container.scrollTop > container.clientHeight * 2
+      if (!jump) {
+        container.scrollTo({ top: target, behavior: 'smooth' })
+      } else if (writeScrollTop(container, target) && !settling) {
+        landingRowRef.current = node
+      }
+    },
+    [writeScrollTop],
+  )
+  // The rows around a jump mount in the next commit, and a tall one above the
+  // target pushes it down without counting as above the viewport.
+  useLayoutEffect(() => {
+    const node = landingRowRef.current
+    const container = containerRef.current
+    landingRowRef.current = null
+    if (node && container) scrollRowToCenter(container, node, true)
+  })
 
   /**
    * One retargetable animation follows the live tail. ResizeObserver callbacks
@@ -727,6 +992,13 @@ export function MessageList({
         currentContainer,
         nextTailScrollTop(current, nextTarget, elapsed),
       )
+      // The browser rounds the offset, so a step under a pixel lands nowhere:
+      // the glide would spin short of the tail, every frame, until new content.
+      if (currentContainer.scrollTop === current) {
+        writeScrollTop(currentContainer, nextTarget)
+        lastAnimationTimeRef.current = null
+        return
+      }
       animationFrameRef.current = requestAnimationFrame(step)
     }
 
@@ -734,14 +1006,14 @@ export function MessageList({
   }, [cancelTailAnimation, writeScrollTop])
 
   /* Opening veil. From mount until the first page has landed AND its layout
-     has gone quiet, the list is laid out and scrolled to the tail behind a
+ has gone quiet, the list is laid out and scrolled to the tail behind a
      `visibility: hidden` veil with a loading line in front. The loaded state
-     a reader first sees must be final: no rows popping in, no glide chasing
-     late layout (images, rich cards, fonts, lazy chips). Quiet means no
-     content resize for OPEN_SETTLE_QUIET_MS; OPEN_SETTLE_MAX_MS caps the
-     wait so a page that keeps growing (a live turn, slow images) still
-     reveals. ChatView is keyed by conversation id, so every open starts
-     veiled, including a cached transcript re-opened. */
+ a reader first sees must be final: no rows popping in, no glide chasing
+ late layout (images, rich cards, fonts, lazy chips). Quiet means no
+ content resize for OPEN_SETTLE_QUIET_MS; OPEN_SETTLE_MAX_MS caps the
+ wait so a page that keeps growing (a live turn, slow images) still
+ reveals. ChatView is keyed by conversation id, so every open starts
+ veiled, including a cached transcript re-opened. */
   const [opening, setOpening] = useState(true)
   const openingRef = useRef(true)
   const [openingIndicator, setOpeningIndicator] = useState(false)
@@ -758,7 +1030,7 @@ export function MessageList({
     setOpening(false)
   }, [])
   /* Every layout change while opening re-arms the quiet timer; the open ends
-     when it fires. Before hydration there is nothing to settle yet. */
+ when it fires. Before hydration there is nothing to settle yet. */
   const noteOpeningLayout = useCallback(() => {
     if (!openingRef.current || !transcriptHydratedRef.current) return
     if (openQuietTimerRef.current !== null) {
@@ -772,6 +1044,21 @@ export function MessageList({
     const cap = setTimeout(finishOpening, OPEN_SETTLE_MAX_MS)
     return () => clearTimeout(cap)
   }, [transcriptHydrated, noteOpeningLayout, finishOpening])
+  // The card the last notice jump landed on: the next jump goes on from
+  // there. Forgotten once that card no longer waits.
+  const [landedQuestionId, setLandedQuestionId] = useState<string | null>(null)
+  const lastLandedQuestion =
+    landedQuestionId && awaitingQuestionIds.includes(landedQuestionId)
+      ? landedQuestionId
+      : null
+  const { offscreen: offscreenQuestions, check: checkQuestions } =
+    useOffscreenQuestions(
+      awaitingQuestionIds,
+      containerRef,
+      contentRef,
+      !opening,
+      lastLandedQuestion,
+    )
   useEffect(() => {
     if (!opening) return
     const timer = setTimeout(
@@ -793,8 +1080,8 @@ export function MessageList({
     messages.length > 0 || Boolean(header) || waitingMounted
 
   /* Opening a session lands on the latest exchange before paint. ChatView is
-     keyed by conversation id, so every open gets a fresh initializing state;
-     the first hydrated content is always an instant jump, never a glide. */
+ keyed by conversation id, so every open gets a fresh initializing state;
+ the first hydrated content is always an instant jump, never a glide. */
   // biome-ignore lint/correctness/useExhaustiveDependencies: message identity and thinking are deliberate pre-paint layout triggers while a transcript hydrates.
   useLayoutEffect(() => {
     if (didInitialScrollRef.current || !hasScrollableContent) return
@@ -817,16 +1104,20 @@ export function MessageList({
   ])
 
   /* Content height can change without a messages identity change: markdown
-     wraps, images load, results expand, the waiting indicator mounts, or the pane
-     resizes. Observe both the content and viewport, coalescing all of it into
-     the single follow loop. A paused reader is never moved. */
+ wraps, images load, results expand, the waiting indicator mounts, or the pane
+ resizes. Observe both the content and viewport, coalescing all of it into
+ the single follow loop. A paused reader is never moved. */
   useEffect(() => {
     if (!hasScrollableContent || typeof ResizeObserver === 'undefined') return
     const container = containerRef.current
     const content = contentRef.current
     if (!container || !content) return
 
+    let previousTarget = tailScrollTarget(container)
     const observer = new ResizeObserver(() => {
+      const target = tailScrollTarget(container)
+      const growth = Math.max(0, target - previousTarget)
+      previousTarget = target
       noteOpeningLayout()
       if (tailStateRef.current === 'paused') return
       if (!didInitialScrollRef.current || openingRef.current) {
@@ -834,7 +1125,17 @@ export function MessageList({
         // cards, fonts). Keep the tail pinned with direct writes: nothing
         // glides while nothing is visible, and the reveal shows the settled
         // bottom, never a scroll in progress.
-        writeScrollTop(container, tailScrollTarget(container))
+        writeScrollTop(container, target)
+        return
+      }
+      // Moving focus or find-in-page scrolls up with no gesture to pause on, and
+      // then rows mounting there change the height. Far from the tail by more
+      // than this growth, with no glide of ours running, the reader went there.
+      if (
+        animationFrameRef.current === null &&
+        tailDistanceFromBottom(container) - growth > container.clientHeight
+      ) {
+        transitionTailState('paused')
         return
       }
       scheduleTailFollow()
@@ -846,6 +1147,7 @@ export function MessageList({
     hasScrollableContent,
     noteOpeningLayout,
     scheduleTailFollow,
+    transitionTailState,
     writeScrollTop,
   ])
 
@@ -856,17 +1158,17 @@ export function MessageList({
   }, [reducedMotion, scheduleTailFollow])
 
   /* Upward infinite scroll. The sentinel sits above the first message; while
-     older history exists and none is loading, its entering the (margin-
-     extended) viewport asks for the page above. Armed ONLY for a reader who
-     has scrolled away from the tail (`paused`): opening a session lands at
-     the bottom in `following`, and a short first page has the sentinel in
-     view right there, so arming in that state pulled in page after page the
-     reader never asked for. A page that is too short to scroll cannot be
-     scrolled up either; the edge row offers the load as a button instead.
-     Observed once per arming: the effect re-arms when `loadingOlder` clears,
-     so a reader still heading up keeps getting pages ahead of them. A failed
-     page does NOT re-arm (the row offers the retry) or a dead connection
-     would loop request after request. */
+ older history exists and none is loading, its entering the (margin-
+ extended) viewport asks for the page above. Armed ONLY for a reader who
+ has scrolled away from the tail (`paused`): opening a session lands at
+ the bottom in `following`, and a short first page has the sentinel in
+ view right there, so arming in that state pulled in page after page the
+ reader never asked for. A page that is too short to scroll cannot be
+ scrolled up either; the edge row offers the load as a button instead.
+ Observed once per arming: the effect re-arms when `loadingOlder` clears,
+ so a reader still heading up keeps getting pages ahead of them. A failed
+ page does NOT re-arm (the row offers the retry) or a dead connection
+ would loop request after request. */
   const hasOlderHistory = history?.hasMore === true
   const loadingOlder = history?.loadingOlder === true
   const olderHistoryError = history?.error
@@ -908,25 +1210,24 @@ export function MessageList({
   ])
 
   /* Prepend scroll restoration. A page landing above the fold pushes
-     everything down by its height; the reader must not notice. The height
-     recorded at the last commit (and refreshed by the resize observer, since
-     images and cards grow without a re-render) is what the container
-     measured before this commit; the difference in scrollHeight is exactly
-     how far the content moved. The BASE is the container's live scrollTop,
-     not the recorded one: a paused reader keeps scrolling while the page is
-     in flight and no re-render records that, and with scroll anchoring off
-     the live value is still where the reader is at this instant. Written
-     through `writeScrollTop` so the resulting scroll event is not mistaken
-     for a manual gesture. Applied in EVERY tail state, not just `paused`:
-     for a reader at the bottom the shifted offset IS the new bottom (the
-     browser clamps it there), so the follow loop finds nothing to glide. It
-     cannot be left to the follow loop: the observer re-arms in this same
-     commit, and with the offset still at its old value the viewport sits on
-     the TOP of the page that just landed, sentinel in view, so the next page
-     is requested before the glide has moved a pixel, and the whole history
-     cascades in on a short first page. `didInitialScrollRef` is left alone,
-     this is not the open. */
-  const prevFirstIdRef = useRef<string | undefined>(undefined)
+ everything down by its height; the reader must not notice. The height
+ recorded at the last commit (and refreshed by the resize observer, since
+ images and cards grow without a re-render) is what the container
+ measured before this commit; the difference in scrollHeight is exactly
+ how far the content moved. The BASE is the container's live scrollTop,
+ not the recorded one: a paused reader keeps scrolling while the page is
+ in flight and no re-render records that, and with scroll anchoring off
+ the live value is still where the reader is at this instant. Written
+ through `writeScrollTop` so the resulting scroll event is not mistaken
+ for a manual gesture. Applied in EVERY tail state, not just `paused`:
+ for a reader at the bottom the shifted offset IS the new bottom (the
+ browser clamps it there), so the follow loop finds nothing to glide. It
+ cannot be left to the follow loop: the observer re-arms in this same
+ commit, and with the offset still at its old value the viewport sits on
+ the TOP of the page that just landed, sentinel in view, so the next page
+ is requested before the glide has moved a pixel, and the whole history
+ cascades in on a short first page. `didInitialScrollRef` is left alone,
+ this is not the open. */
   const prevMetricsRef = useRef<PrependScrollMetrics | null>(null)
   const recordScrollMetrics = useCallback((container: HTMLElement) => {
     prevMetricsRef.current = {
@@ -941,12 +1242,7 @@ export function MessageList({
     prevFirstIdRef.current = firstId
     if (!container) return
     const previous = prevMetricsRef.current
-    const prepended =
-      previous !== null &&
-      prevFirstId !== undefined &&
-      firstId !== prevFirstId &&
-      messages.some((m) => m.id === prevFirstId)
-    if (prepended) {
+    if (previous !== null && isHistoryPrepend(prevFirstId, messages)) {
       writeScrollTop(
         container,
         scrollTopAfterPrepend(
@@ -1000,8 +1296,14 @@ export function MessageList({
       // A prepend restores against the offset the reader was at, not the
       // one at the last commit.
       recordScrollMetrics(container)
+      checkQuestions()
     },
-    [cancelTailAnimation, recordScrollMetrics, transitionTailState],
+    [
+      cancelTailAnimation,
+      recordScrollMetrics,
+      transitionTailState,
+      checkQuestions,
+    ],
   )
 
   const handleWheel = useCallback(
@@ -1045,9 +1347,17 @@ export function MessageList({
   const handleJumpToLatest = useCallback(() => {
     didInitialScrollRef.current = true
     transitionTailState('following')
-    containerRef.current?.focus({ preventScroll: true })
+    const container = containerRef.current
+    container?.focus({ preventScroll: true })
+    // A far jump skips the rows in between instead of mounting each on the way.
+    if (
+      container &&
+      tailDistanceFromBottom(container) > container.clientHeight * 2
+    ) {
+      writeScrollTop(container, tailScrollTarget(container))
+    }
     scheduleTailFollow()
-  }, [scheduleTailFollow, transitionTailState])
+  }, [scheduleTailFollow, transitionTailState, writeScrollTop])
 
   const handleJumpToAction = useCallback(() => {
     const container = containerRef.current
@@ -1070,20 +1380,7 @@ export function MessageList({
     // no longer reads direction, so pause here. Landing on the tail (a card
     // at the very end) re-arms following from the scroll event itself.
     transitionTailState('paused')
-    const containerRect = container.getBoundingClientRect()
-    const approvalRect = approval.getBoundingClientRect()
-    const centeredTop =
-      container.scrollTop +
-      approvalRect.top -
-      containerRect.top -
-      (container.clientHeight - approvalRect.height) / 2
-    const target = Math.max(
-      0,
-      Math.min(tailScrollTarget(container), centeredTop),
-    )
-
-    if (reducedMotionRef.current) writeScrollTop(container, target)
-    else container.scrollTo({ top: target, behavior: 'smooth' })
+    scrollRowToCenter(container, approval)
 
     const action = approval.querySelector<HTMLElement>(
       '[data-approval-actions] button:not([disabled])',
@@ -1094,16 +1391,110 @@ export function MessageList({
     cancelTailAnimation,
     handleJumpToLatest,
     newestPendingApprovalId,
+    scrollRowToCenter,
     transitionTailState,
-    writeScrollTop,
   ])
 
+  // Land on a waiting card: center it, flash it, and put focus on its first
+  // control so the keyboard can answer at once. The next notice jump goes on
+  // from here.
+  const landOnQuestion = useCallback(
+    (target: string) => {
+      const container = containerRef.current
+      const content = contentRef.current
+      if (!container || !content) return
+      setLandedQuestionId(target)
+      // The card itself, or failing that the transcript row that holds it
+      // (waiting rows are pinned, so it is mounted): a jump always lands.
+      const index = rowIndexById.get(target)
+      const rowKey = index === undefined ? undefined : flatRows[index]?.key
+      const card =
+        questionCardNode(content, target) ??
+        Array.from(
+          content.querySelectorAll<HTMLElement>('[data-message-row]'),
+        ).find(
+          (node) =>
+            rowKey !== undefined &&
+            node.dataset.messageRow?.split(' ').includes(rowKey),
+        )
+      if (!card) {
+        if (index !== undefined) {
+          cancelTailAnimation()
+          transitionTailState('paused')
+          virtualizer.scrollToIndex(index, { align: 'center' })
+        }
+        return
+      }
+      cancelTailAnimation()
+      transitionTailState('paused')
+      scrollRowToCenter(container, card)
+      // The answer controls first: the card's own header toggle comes before
+      // them in the DOM, and landing there would not let the keyboard answer.
+      const control =
+        card.querySelector<HTMLElement>(
+          'input:not([disabled]), textarea:not([disabled]), select:not([disabled])',
+        ) ?? card.querySelector<HTMLElement>('button:not([disabled])')
+      ;(control ?? card).focus({ preventScroll: true })
+      if (typeof card.animate === 'function' && !reducedMotionRef.current) {
+        card.animate(
+          [
+            {
+              backgroundColor:
+                'color-mix(in srgb, currentColor 6%, transparent)',
+            },
+            { backgroundColor: 'transparent' },
+          ],
+          { duration: 900, easing: 'ease-out' },
+        )
+      }
+    },
+    [
+      cancelTailAnimation,
+      flatRows,
+      rowIndexById,
+      scrollRowToCenter,
+      transitionTailState,
+      virtualizer,
+    ],
+  )
+
+  // Read through refs, so the actions keep one identity and a new target
+  // does not re-report an unchanged state.
+  const landOnQuestionRef = useRef(landOnQuestion)
+  landOnQuestionRef.current = landOnQuestion
+  const nextQuestionRef = useRef(offscreenQuestions.target)
+  nextQuestionRef.current = offscreenQuestions.target
+  const questionJumps = useMemo<QuestionJumps>(
+    () => ({
+      next: () => {
+        const target = nextQuestionRef.current
+        if (target) landOnQuestionRef.current(target)
+      },
+      jumpTo: (id) => landOnQuestionRef.current(id),
+    }),
+    [],
+  )
+  useEffect(() => {
+    onQuestionsOffscreen?.(offscreenQuestions, questionJumps)
+  }, [offscreenQuestions, onQuestionsOffscreen, questionJumps])
+
   /* External landing (trace → "go to message"): center the requested row
-     once it exists, then hand the request back to the owner. Tail following
-     is paused first so a live tail can't yank the view back down; the flash
-     gives the jump a visible landmark. Gated on hydration so it never
-     centers against a partial history. */
+ once it exists, then hand the request back to the owner. Tail following
+ is paused first so a live tail can't yank the view back down; the flash
+ gives the jump a visible landmark. Gated on hydration so it never
+ centers against a partial history. */
   const focusAppliedRef = useRef<string | null>(null)
+  // The landed row carries `data-flash="true"` for as long as it flashes:
+  // a mark the reduced-motion case, tests and reviewers can see.
+  const flashRef = useRef<{ node: HTMLElement; timer: number } | null>(null)
+  const endFlash = useCallback(() => {
+    const flash = flashRef.current
+    if (!flash) return
+    flashRef.current = null
+    window.clearTimeout(flash.timer)
+    delete flash.node.dataset.flash
+  }, [])
+  useEffect(() => endFlash, [endFlash])
   // biome-ignore lint/correctness/useExhaustiveDependencies: message arrival is the retry trigger while the target row hasn't rendered yet.
   useEffect(() => {
     if (!focusMessageId) {
@@ -1120,27 +1511,24 @@ export function MessageList({
     // group items, group summaries) — not `data-message-id`, which is the
     // card-level attribute the approval jump uses. A row that absorbed a
     // wake notification carries both entry ids, space-separated.
+    const rowId = foldKeyById.get(focusMessageId) ?? focusMessageId
     const node = Array.from(
       content.querySelectorAll<HTMLElement>('[data-message-row]'),
-    ).find((el) => el.dataset.messageRow?.split(' ').includes(focusMessageId))
+    ).find((el) => el.dataset.messageRow?.split(' ').includes(rowId))
     if (!node) return
     focusAppliedRef.current = focusMessageId
     cancelTailAnimation()
     didInitialScrollRef.current = true
     transitionTailState('paused')
-    const containerRect = container.getBoundingClientRect()
-    const nodeRect = node.getBoundingClientRect()
-    const centeredTop =
-      container.scrollTop +
-      nodeRect.top -
-      containerRect.top -
-      (container.clientHeight - nodeRect.height) / 2
-    const target = Math.max(
-      0,
-      Math.min(tailScrollTarget(container), centeredTop),
-    )
-    if (reducedMotionRef.current) writeScrollTop(container, target)
-    else container.scrollTo({ top: target, behavior: 'smooth' })
+    // The request is handed back below; the row must outlive it to be landed on.
+    pinRow(topLevelRowKey(node))
+    scrollRowToCenter(container, node)
+    endFlash()
+    node.dataset.flash = 'true'
+    flashRef.current = {
+      node,
+      timer: window.setTimeout(endFlash, JUMP_FLASH_MS),
+    }
     if (typeof node.animate === 'function') {
       node.animate(
         [
@@ -1149,21 +1537,30 @@ export function MessageList({
           },
           { backgroundColor: 'transparent' },
         ],
-        { duration: 900, easing: 'ease-out' },
+        // 1.2 s: the landing of a jump (chat-projects §1.3.6).
+        { duration: JUMP_FLASH_MS, easing: 'ease-out' },
       )
     }
     onFocusMessageHandled?.()
   }, [
     focusMessageId,
+    foldKeyById,
     transcriptHydrated,
     messages,
     onFocusMessageHandled,
     cancelTailAnimation,
+    endFlash,
+    pinRow,
+    scrollRowToCenter,
     transitionTailState,
-    writeScrollTop,
   ])
 
-  if (messages.length === 0 && !header && !isThinking && transcriptHydrated) {
+  if (
+    messages.length === 0 &&
+    header === undefined &&
+    !isThinking &&
+    transcriptHydrated
+  ) {
     return (
       <EmptyState
         {...resolveEmptyState(ctx, density, onConfigureProvider, {
@@ -1181,6 +1578,149 @@ export function MessageList({
     density === 'dock'
       ? 'px-3 py-5 @2xl:px-4 @2xl:py-6'
       : 'px-3 py-5 @2xl:px-6 @2xl:py-7 @5xl:px-9 @5xl:py-8'
+
+  const measureRow = windowed ? virtualizer.measureElement : undefined
+  const renderFlatRow = (flat: FlatTimelineRow, index: number) => {
+    const beforeGroup =
+      isProseRow(flat) && flatRows[index + 1]?.kind === 'activity-group'
+    if (flat.kind === 'activity-group') {
+      return (
+        <LiveTimelineRow
+          key={flat.key}
+          rowRef={measureRow}
+          rowIndex={index}
+          afterProse={isProseRow(flatRows[index - 1])}
+          messageRow={flat.key}
+          // Activity children own their stagger; animating the whole
+          // group too would double-transform rich worker surfaces.
+          animate={false}
+          staggerIndex={flat.staggerIndex}
+        >
+          <FunctionCallGroup
+            row={flat.row}
+            renderers={renderers}
+            registrations={registrations}
+            reducedMotion={reducedMotion}
+            livePhaseChildKeys={livePresentationKeys}
+            groupKey={flat.key}
+            expandedGroups={expandedGroupsRef.current}
+            agentMovedOn={agentMovedPast(
+              flatRows,
+              index,
+              turnVisualPhase !== 'idle',
+            )}
+            readerIsIn={readerIsIn}
+            defaultOpenCalls={defaultOpenCalls}
+            focusMessageId={focusMessageId}
+            awaitingQuestionIds={awaitingQuestionSet}
+            onLoadActivityEntries={onLoadActivityEntries}
+            onShowObservers={onShowObservers}
+            onResolveApproval={onResolveApproval}
+            onAlwaysAllow={onAlwaysAllow}
+            onResolveFilesystemAccess={onResolveFilesystemAccess}
+            onManageFilesystemAccess={onManageFilesystemAccess}
+            workingDir={workingDir}
+            agentName={agentName}
+          />
+        </LiveTimelineRow>
+      )
+    }
+
+    if (flat.kind === 'summary') {
+      const summary = flat.message
+      const calls = fcallsByAssistant.get(summary.id)
+      const copyText =
+        summary.content || calls?.length
+          ? () => assistantCopyText(summary.content, calls ?? [], redactFor)
+          : undefined
+      return (
+        <LiveTimelineRow
+          key={flat.key}
+          rowRef={measureRow}
+          rowIndex={index}
+          beforeGroup={beforeGroup}
+          messageRow={flat.key}
+          animate={!reducedMotion && livePresentationKeys.has(summary.id)}
+          staggerIndex={flat.staggerIndex}
+        >
+          <Message
+            message={summary}
+            copyText={copyText}
+            agentName={agentName}
+            showHeader={headerIds.has(summary.id)}
+            turnDurationMs={turnDurationMs(messages, summary.id)}
+            changedFiles={changedFilesFromCalls(calls ?? [])}
+            revealOnMount={
+              !reducedMotion && livePresentationKeys.has(summary.id)
+            }
+          />
+        </LiveTimelineRow>
+      )
+    }
+
+    const m = flat.message
+    // Assistant turns copy their prose plus the calls that follow them;
+    // the thunk defers building that string until the copy click. Left
+    // undefined when the turn has nothing to copy (no prose, no calls)
+    // so the header shows no copy affordance.
+    const calls =
+      m.role === 'assistant' ? fcallsByAssistant.get(m.id) : undefined
+    const copyText =
+      m.role === 'assistant' && (m.content || calls?.length)
+        ? () => assistantCopyText(m.content, calls ?? [], redactFor)
+        : undefined
+    return (
+      <LiveTimelineRow
+        key={flat.key}
+        rowRef={measureRow}
+        rowIndex={index}
+        beforeGroup={beforeGroup}
+        afterObserverFire={
+          isObserverFireRow(flat) && isObserverFireRow(flatRows[index - 1])
+        }
+        messageRow={flat.key}
+        animate={
+          !reducedMotion &&
+          livePresentationKeys.has(m.id) &&
+          // These live surfaces own their internal reveal; wrapping
+          // them in a second translate/fade would compound motion.
+          m.role !== 'thought' &&
+          !(m.role === 'assistant' && m.streaming)
+        }
+        staggerIndex={flat.staggerIndex}
+        className={cn(m.role === 'thought' && 'chat-thought-row')}
+      >
+        <Message
+          message={m}
+          spawnContext={spawnContext}
+          agentName={agentName}
+          showHeader={m.role === 'assistant' ? headerIds.has(m.id) : undefined}
+          sessionId={sessionId}
+          copyText={copyText}
+          turnDurationMs={
+            m.role === 'assistant' ? turnDurationMs(messages, m.id) : null
+          }
+          changedFiles={
+            m.role === 'assistant'
+              ? changedFilesFromCalls(calls ?? [])
+              : undefined
+          }
+          revealOnMount={
+            !reducedMotion &&
+            m.role === 'assistant' &&
+            livePresentationKeys.has(m.id)
+          }
+          defaultOpenCalls={defaultOpenCalls}
+          onResolveApproval={onResolveApproval}
+          onAlwaysAllow={onAlwaysAllow}
+          onResolveFilesystemAccess={onResolveFilesystemAccess}
+          onManageFilesystemAccess={onManageFilesystemAccess}
+          workingDir={workingDir}
+          registration={registrations.get(m.id)}
+        />
+      </LiveTimelineRow>
+    )
+  }
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1">
@@ -1203,7 +1743,7 @@ export function MessageList({
         className={cn(
           // Scroll anchoring is off: the prepend restoration above is the one
           // adjustment, and it must not add to the browser's own.
-          'min-h-0 min-w-0 flex-1 overflow-y-auto [overflow-anchor:none] focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-accent',
+          'conversation-transcript min-h-0 min-w-0 flex-1 overflow-y-auto [overflow-anchor:none] focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-inset focus-visible:ring-ring/50',
           // Opacity, not display or visibility: the veiled list keeps its
           // layout so the tail jump and the settle happen for real behind it,
           // and opacity composites the whole subtree, whereas `visibility:
@@ -1213,6 +1753,8 @@ export function MessageList({
           listPad,
         )}
         onScroll={handleScroll}
+        onClickCapture={pinInteractedRow}
+        onFocusCapture={pinInteractedRow}
         onClick={(event) => {
           if (event.defaultPrevented) return
           const zoom = imageZoomTarget(event.target)
@@ -1255,121 +1797,14 @@ export function MessageList({
               onLoadOlder={onLoadOlder}
             />
           ) : null}
-          {rows.flatMap((row, rowIndex) => {
-            if (row.kind === 'activity-group') {
-              const activityRow = (
-                <LiveTimelineRow
-                  key={row.id}
-                  messageRow={row.id}
-                  // Activity children own their stagger; animating the whole
-                  // group too would double-transform rich worker surfaces.
-                  animate={false}
-                  staggerIndex={rowIndex}
-                >
-                  <FunctionTriggerGroup
-                    row={row}
-                    renderers={renderers}
-                    registrations={registrations}
-                    reducedMotion={reducedMotion}
-                    livePhaseChildKeys={livePresentationKeys}
-                    defaultOpenCalls={defaultOpenCalls}
-                    focusMessageId={focusMessageId}
-                    onLoadActivityEntries={onLoadActivityEntries}
-                    onResolveApproval={onResolveApproval}
-                    onAlwaysAllow={onAlwaysAllow}
-                    onResolveFilesystemAccess={onResolveFilesystemAccess}
-                    onManageFilesystemAccess={onManageFilesystemAccess}
-                    workingDir={workingDir}
-                    agentName={agentName}
-                  />
-                </LiveTimelineRow>
+          {virtualItems
+            ? rowsWithSpacers(
+                virtualItems,
+                virtualizer.getTotalSize(),
+                (index) => renderFlatRow(flatRows[index], index),
+                (key, slot) => <TranscriptSpacer key={key} slot={slot} />,
               )
-              if (!row.summary) return [activityRow]
-
-              const summary = row.summary
-              const calls = fcallsByAssistant.get(summary.id)
-              const copyText =
-                summary.content || calls?.length
-                  ? () =>
-                      assistantCopyText(summary.content, calls ?? [], redactFor)
-                  : undefined
-              // Summaries remain direct children of the transcript stack.
-              // If late protocol data reclassifies existing prose as a phase
-              // summary, the stable key keeps its Message instance alive.
-              return [
-                activityRow,
-                <LiveTimelineRow
-                  key={summary.id}
-                  messageRow={summary.id}
-                  animate={
-                    !reducedMotion && livePresentationKeys.has(summary.id)
-                  }
-                  staggerIndex={rowIndex + 1}
-                >
-                  <Message
-                    message={summary}
-                    copyText={copyText}
-                    agentName={agentName}
-                  />
-                </LiveTimelineRow>,
-              ]
-            }
-
-            const m = row.message
-            if (
-              m.role === 'thought' &&
-              !m.streaming &&
-              !settlingThoughtIds.has(m.id)
-            ) {
-              return []
-            }
-            // Assistant turns copy their prose plus the calls that follow them;
-            // the thunk defers building that string until the copy click. Left
-            // undefined when the turn has nothing to copy (no prose, no calls)
-            // so the header shows no copy affordance.
-            const calls =
-              m.role === 'assistant' ? fcallsByAssistant.get(m.id) : undefined
-            const copyText =
-              m.role === 'assistant' && (m.content || calls?.length)
-                ? () => assistantCopyText(m.content, calls ?? [], redactFor)
-                : undefined
-            return [
-              <LiveTimelineRow
-                key={m.id}
-                messageRow={m.id}
-                animate={
-                  !reducedMotion &&
-                  livePresentationKeys.has(m.id) &&
-                  // These live surfaces own their internal reveal; wrapping
-                  // them in a second translate/fade would compound motion.
-                  m.role !== 'thought' &&
-                  !(m.role === 'assistant' && m.streaming)
-                }
-                staggerIndex={rowIndex}
-                className={cn(
-                  m.role === 'thought' && 'chat-thought-row',
-                  m.role === 'thought' &&
-                    !m.streaming &&
-                    'chat-thought-row-settling',
-                )}
-              >
-                <Message
-                  message={m}
-                  spawnContext={spawnContext}
-                  agentName={agentName}
-                  sessionId={sessionId}
-                  copyText={copyText}
-                  defaultOpenCalls={defaultOpenCalls}
-                  onResolveApproval={onResolveApproval}
-                  onAlwaysAllow={onAlwaysAllow}
-                  onResolveFilesystemAccess={onResolveFilesystemAccess}
-                  onManageFilesystemAccess={onManageFilesystemAccess}
-                  workingDir={workingDir}
-                  registration={registrations.get(m.id)}
-                />
-              </LiveTimelineRow>,
-            ]
-          })}
+            : flatRows.map(renderFlatRow)}
           {waitingMounted ? (
             <div
               className="chat-waiting-slot"
@@ -1381,6 +1816,7 @@ export function MessageList({
                 <ModelWaitingIndicator
                   label={thinkingDetail}
                   active={Boolean(isThinking)}
+                  calm={waitingOnPerson}
                   turnKey={turnKey}
                 />
               </div>
@@ -1389,44 +1825,49 @@ export function MessageList({
         </div>
       </section>
       {opening ? (
-        // Same copy and voice as ChatPanel's "conversation not yet loaded"
+        // The same skeleton as ChatPanel's "conversation not yet loaded"
         // state, so the two waits read as one to the reader.
         <div
           data-transcript-loading=""
           aria-live="polite"
           className={cn(
-            'pointer-events-none absolute inset-0 flex items-center justify-center font-sans text-base text-ink-faint transition-opacity duration-[var(--motion-duration-control)]',
+            'pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-[var(--motion-duration-control)]',
             openingIndicator ? 'opacity-100' : 'opacity-0',
           )}
         >
-          Loading conversation…
+          <ConversationSkeleton />
         </div>
       ) : null}
       {tailState === 'paused' ? (
-        <Button
-          type="button"
-          variant="pill"
-          size="sm"
-          className={cn(
-            'iii-ui-motion-overlay absolute bottom-3 left-1/2 z-10 h-9 -translate-x-1/2 rounded-full bg-panel-raised/80 pr-3 pl-2.5 font-medium text-base shadow-raised backdrop-blur-md sm:h-8 sm:text-[0.8125rem]',
-            hasPendingApproval && 'text-warn',
-          )}
-          onClick={hasPendingApproval ? handleJumpToAction : handleJumpToLatest}
-          aria-label={
-            hasPendingApproval
-              ? 'jump to action required'
-              : 'jump to latest message'
-          }
-        >
-          <span
-            className="absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-            aria-hidden="true"
-          />
-          <ArrowDown aria-hidden="true" className="stroke-current" />
-          <span>{hasPendingApproval ? 'action required' : 'latest'}</span>
-        </Button>
+        <div className="absolute bottom-3 left-1/2 z-10 -translate-x-1/2">
+          <JumpPill
+            tone={hasPendingApproval ? 'warn' : 'default'}
+            onClick={
+              hasPendingApproval ? handleJumpToAction : handleJumpToLatest
+            }
+            aria-label={
+              hasPendingApproval
+                ? 'jump to action required'
+                : 'jump to latest message'
+            }
+            icon={<ArrowDown aria-hidden="true" className="stroke-current" />}
+          >
+            {hasPendingApproval ? 'action required' : 'latest'}
+          </JumpPill>
+        </div>
       ) : null}
     </div>
+  )
+}
+
+/** Stands in for unmounted rows; a flex child, so it brings one gap itself. */
+function TranscriptSpacer({ slot }: { slot: number }) {
+  return (
+    <div
+      aria-hidden="true"
+      data-transcript-spacer=""
+      style={{ height: `max(0px, calc(${slot}px - var(--chat-stack-gap)))` }}
+    />
   )
 }
 
@@ -1455,7 +1896,7 @@ const HistoryEdgeRow = forwardRef<
     <div
       ref={ref}
       data-history-edge={state}
-      className="flex h-6 items-center justify-center font-mono text-[11px] text-ink-ghost"
+      className="flex h-6 items-center justify-center font-mono text-meta text-ink-ghost"
       aria-live="polite"
     >
       {state === 'loading' ? (
@@ -1491,12 +1932,19 @@ const HistoryEdgeRow = forwardRef<
   )
 })
 
-interface FunctionTriggerGroupProps {
+interface FunctionCallGroupProps {
   row: TimelineActivityGroupRow
-  renderers: ReturnType<typeof useFunctionTriggerRenderers>
-  registrations: ReadonlyMap<string, TriggerRegistration>
+  renderers: ReturnType<typeof useFunctionCallRenderers>
+  registrations: ReadonlyMap<string, ObserverRegistration>
   reducedMotion: boolean
   livePhaseChildKeys: ReadonlySet<string>
+  /** This row's key in the window, stable as older calls merge into it. */
+  groupKey: string
+  /** The reader's choices by group key, outliving this group's mount. */
+  expandedGroups: Map<string, boolean>
+  /** The turn ended, or something other than a thought came after this batch. */
+  agentMovedOn: boolean
+  readerIsIn: (element: HTMLElement | null) => boolean
   defaultOpenCalls?: boolean
   onResolveApproval?: MessageListProps['onResolveApproval']
   onAlwaysAllow?: MessageListProps['onAlwaysAllow']
@@ -1506,7 +1954,11 @@ interface FunctionTriggerGroupProps {
   agentName?: string
   /** External landing target — a hidden matching item expands the group. */
   focusMessageId?: string | null
+  /** Waiting question cards: shown even while the batch is folded, so the
+   *  composer's notice always has a card to land on. */
+  awaitingQuestionIds?: ReadonlySet<string>
   onLoadActivityEntries?: MessageListProps['onLoadActivityEntries']
+  onShowObservers?: () => void
 }
 
 function useDwelledActivityKeys(
@@ -1565,7 +2017,7 @@ function useDwelledActivityKeys(
           next.delete(key)
           return { ...current, retainedKeys: next }
         })
-      }, TRIGGER_RESULT_DWELL_MS)
+      }, ACTIVITY_RESULT_DWELL_MS)
       timersRef.current.set(key, timer)
     }
   }, [reducedMotion, renderedPresenceState])
@@ -1582,17 +2034,23 @@ function useDwelledActivityKeys(
 }
 
 /**
- * A sequence of agent calls reads as one phase. Collapsed groups keep the
- * latest call plus any rich-display, approval, or live call visible; expanding
- * restores every call in chronological order. The assistant's intermediate
- * prose stays normal prose after the stack and doubles as the batch summary.
+ * A sequence of agent calls reads as one phase: one card whose header counts
+ * the tools and whose rows are the calls. A batch seen live opens in full
+ * until the agent moves past it; a settled batch keeps the latest call plus any
+ * rich-display, approval, or live call visible, and the header chevron restores
+ * every call in chronological order. The assistant's intermediate prose stays normal prose
+ * after the card and doubles as the batch summary.
  */
-function FunctionTriggerGroup({
+function FunctionCallGroup({
   row,
   renderers,
   registrations,
   reducedMotion,
   livePhaseChildKeys,
+  groupKey,
+  expandedGroups,
+  agentMovedOn,
+  readerIsIn,
   defaultOpenCalls,
   onResolveApproval,
   onAlwaysAllow,
@@ -1601,9 +2059,56 @@ function FunctionTriggerGroup({
   workingDir,
   agentName,
   focusMessageId,
+  awaitingQuestionIds,
   onLoadActivityEntries,
-}: FunctionTriggerGroupProps) {
-  const [expanded, setExpanded] = useState(!!defaultOpenCalls)
+  onShowObservers,
+}: FunctionCallGroupProps) {
+  // A batch observed live opens in full: its rows arrive one by one and the
+  // reader watches them settle. Once the agent moves past it, and for a settled
+  // batch from the transcript, it folds to its latest call (plus anything a
+  // renderer keeps on display) behind the header, where "Called 11 functions"
+  // and a chevron say what is there.
+  const live = row.items.some(
+    (item) =>
+      item.kind === 'function-call' &&
+      (item.message.running === true || item.message.pendingApproval === true),
+  )
+  // A phase of nothing but observer activity counts what it observed; one
+  // with calls in it says what it called.
+  const observedOnly = row.items.every(
+    (item) => item.kind === 'observer-activity',
+  )
+  const noun = observedOnly
+    ? row.items.length === 1
+      ? 'event'
+      : 'events'
+    : row.items.length === 1
+      ? 'function'
+      : 'functions'
+  const failedCount = row.items.filter(
+    (item) =>
+      item.kind === 'function-call' &&
+      !item.message.running &&
+      !item.message.pendingApproval &&
+      isErrorOutput(item.message.output),
+  ).length
+  // Mounting settled means the window brought it back or history landed:
+  // nothing in it is arriving, so nothing in it animates in.
+  const [mountedSettled] = useState(!live)
+  const [expanded, setExpanded] = useState(
+    () => expandedGroups.get(groupKey) ?? (!!defaultOpenCalls || live),
+  )
+  // A batch that ran live folds when it is over, as a reload would show it,
+  // unless the reader chose or is in it. Read once, when it finishes. One that
+  // mounted settled has nothing to fold: if open, a landing just revealed it.
+  const sectionRef = useRef<HTMLElement>(null)
+  const over = !live && agentMovedOn
+  // biome-ignore lint/correctness/useExhaustiveDependencies: fires when the batch finishes; the rest is read at that moment.
+  useLayoutEffect(() => {
+    if (!over || mountedSettled || defaultOpenCalls) return
+    if (expandedGroups.has(groupKey)) return
+    if (!readerIsIn(sectionRef.current)) setExpanded(false)
+  }, [over])
   const contentId = useId()
   // A renderer that keeps its calls visible while the phase is collapsed
   // (`metadata.display`) is decided by function id alone for a placeholder:
@@ -1615,9 +2120,10 @@ function FunctionTriggerGroup({
         renderer.isMatch(functionId) && renderer.metadata?.display === true,
     )
   const collapsedItems = collapsedTimelineActivities(row.items, (call) => {
-    // Trigger registrations stay visible as durable activity receipts without
+    if (awaitingQuestionIds?.has(call.id)) return true
+    // Observe receipts stay visible as durable activity receipts without
     // opting the engine renderer into the richer `display` presentation.
-    if (call.functionId === 'engine::register_trigger') return true
+    if (call.functionId === 'harness::observe') return true
     if (call.unloaded) return hasDisplayRenderer(call.functionId)
 
     const rendered = firstRendered(renderers, (renderer) => {
@@ -1644,24 +2150,27 @@ function FunctionTriggerGroup({
   // row's transcript entry too, so it counts as a match.
   const ownsFocusTarget = (item: (typeof row.items)[number]) =>
     item.message.id === focusMessageId ||
-    (item.kind === 'trigger-activity' &&
+    (item.kind === 'observer-activity' &&
       item.notification?.id === focusMessageId)
+  // A run of observer events shows as an eye and a count that opens the side
+  // panel. One event shows as itself: its text is the news.
+  const rollsUp = observedOnly && !!onShowObservers && row.items.length > 1
   if (
     !expanded &&
     focusMessageId != null &&
-    !collapsedItems.some(ownsFocusTarget) &&
+    (rollsUp || !collapsedItems.some(ownsFocusTarget)) &&
     row.items.some(ownsFocusTarget)
   ) {
+    // A landing needs the target's row on screen: the roll-up has none.
     setExpanded(true)
   }
   const hiddenCount = row.items.length - collapsedItems.length
   const canCollapse = hiddenCount > 0
-  // Placeholders the collapsed view shows anyway (a display renderer claims
-  // them) are fetched as soon as they appear — a handful per session. The
-  // rest wait for their card to open or "show all". Automatic requests run
-  // once per id in this group; the store dedupes across groups and in flight.
+  // Placeholders the collapsed view shows anyway are fetched by MessageList
+  // when their page arrives. The rest wait for their card to open or "show
+  // all"; the store dedupes ids still in flight.
   const unloadedCalls = row.items.flatMap((item) =>
-    item.kind === 'function-trigger' && item.message.unloaded
+    item.kind === 'function-call' && item.message.unloaded
       ? [item.message]
       : [],
   )
@@ -1671,7 +2180,7 @@ function FunctionTriggerGroup({
   // earlier request means that fetch failed, so asking again is the retry.
   // The store dedupes ids still in flight, so a double click costs nothing.
   const requestEntries = (
-    calls: readonly FunctionTriggerMessage[],
+    calls: readonly FunctionCallMessage[],
     retry = false,
   ) => {
     if (!onLoadActivityEntries) return
@@ -1682,20 +2191,10 @@ function FunctionTriggerGroup({
     for (const id of ids) requestedEntryIdsRef.current.add(id)
     return onLoadActivityEntries(ids)
   }
-  const displayPlaceholderSignature = unloadedCalls
-    .filter((call) => hasDisplayRenderer(call.functionId))
-    .map((call) => call.id)
-    .join('\u0000')
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the primitive signature is the placeholder set's identity; the request helper reads current props.
-  useEffect(() => {
-    if (!displayPlaceholderSignature) return
-    requestEntries(
-      unloadedCalls.filter((call) => hasDisplayRenderer(call.functionId)),
-    )
-  }, [displayPlaceholderSignature])
   const toggleExpanded = () => {
     if (!expanded) requestEntries(unloadedCalls, true)
-    setExpanded((value) => !value)
+    expandedGroups.set(groupKey, !expanded)
+    setExpanded(!expanded)
   }
   const presentedKeyValues = expanded
     ? row.items.map(timelineActivityPresentationKey)
@@ -1719,120 +2218,311 @@ function FunctionTriggerGroup({
     return { item, index, key, semanticVisible, mounted, ordinal }
   })
 
+  // Consecutive observes fold into one "Observing N functions" row whose
+  // second line names them all; one observe on its own stays itself.
+  const presentedSegments: (typeof presentedItems)[] = []
+  for (const entry of presentedItems) {
+    const previous = presentedSegments.at(-1)
+    const observe =
+      entry.item.kind === 'function-call' && isObserveCall(entry.item.message)
+    const previousObserve =
+      previous?.[0].item.kind === 'function-call' &&
+      isObserveCall(previous[0].item.message)
+    if (previous && observe && previousObserve) previous.push(entry)
+    else presentedSegments.push([entry])
+  }
+  const renderActivity = ({
+    item,
+    index,
+    key,
+  }: (typeof presentedItems)[number]) => {
+    const message = item.message
+    const notification =
+      item.kind === 'observer-activity' ? item.notification : undefined
+    return (
+      <LiveTimelineRow
+        // An item that absorbed its wake notification represents two
+        // transcript entries; the row carries both ids.
+        messageRow={
+          notification ? `${message.id} ${notification.id}` : message.id
+        }
+        animate={!reducedMotion && livePhaseChildKeys.has(key)}
+        staggerIndex={index}
+      >
+        <Message
+          message={message}
+          agentName={agentName}
+          observerNotification={notification}
+          registration={
+            registrations.get(message.id) ??
+            (notification ? registrations.get(notification.id) : undefined)
+          }
+          defaultOpenCalls={defaultOpenCalls}
+          onLoadDetails={
+            item.kind === 'function-call'
+              ? () => requestEntries([item.message], true)
+              : undefined
+          }
+          onResolveApproval={onResolveApproval}
+          onAlwaysAllow={onAlwaysAllow}
+          onResolveFilesystemAccess={onResolveFilesystemAccess}
+          onManageFilesystemAccess={onManageFilesystemAccess}
+          workingDir={workingDir}
+        />
+      </LiveTimelineRow>
+    )
+  }
+
+  if (rollsUp && !expanded) {
+    const label = `${row.items.length} observer ${noun}`
+    // Which observers the run came from, most recent first: two names, then
+    // a count, so a run from several observers says so.
+    const names: string[] = []
+    for (let i = row.items.length - 1; i >= 0; i--) {
+      const fired = row.items[i].message
+      const name =
+        fired.role === 'system' && fired.observer
+          ? observerDisplayName({
+              action: fired.observer.action,
+              label: fired.observer.label,
+              functionId: fired.observer.function_id,
+            }) || undefined
+          : undefined
+      if (name && !names.includes(name)) names.push(name)
+    }
+    const sources =
+      names.length > 2
+        ? `${names.slice(0, 2).join(', ')} +${names.length - 2}`
+        : names.join(', ')
+    return (
+      <section ref={sectionRef} data-observer-rollup="">
+        <Hint label="Show in Observers">
+          <button
+            type="button"
+            onClick={onShowObservers}
+            aria-label={`${label}${sources ? ` from ${sources}` : ''} · show in Observers`}
+            className="-ml-2 inline-flex h-8 max-w-full items-center gap-2 rounded-md px-2 font-sans text-sm text-ink-faint transition-colors hover:bg-surface hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50"
+          >
+            <ObserverIcon aria-hidden className="size-4 shrink-0 fill-warn" />
+            <span className="font-medium text-ink tabular-nums">
+              {row.items.length}
+            </span>
+            <span>{noun}</span>
+            {sources ? (
+              <span className="min-w-0 truncate" data-observer-sources="">
+                · {sources}
+              </span>
+            ) : null}
+          </button>
+        </Hint>
+      </section>
+    )
+  }
+
   return (
     <section
-      className="flex flex-col gap-y-8"
-      data-function-trigger-group=""
-      data-function-trigger-count={row.items.length}
+      ref={sectionRef}
+      onClickCapture={(event) => {
+        // Opening or using a call is a choice to keep this batch open, or the
+        // fold would discard it. Answering an approval is not: that is the
+        // batch moving along, and it can fold like any other.
+        const target = event.target as Element
+        if (
+          target.closest('.chat-activity-item') &&
+          !target.closest('[data-approval-actions]')
+        ) {
+          expandedGroups.set(groupKey, expanded)
+        }
+      }}
+      className="chat-tool-group"
+      data-function-call-group=""
+      data-function-call-count={row.items.length}
+      data-mounted-settled={mountedSettled ? '' : undefined}
+      data-expanded={expanded}
+      data-can-collapse={canCollapse}
+      data-live={live}
     >
-      <div className="flex flex-col">
-        <div
-          className="chat-trigger-disclosure"
-          data-visible={canCollapse}
-          aria-hidden={!canCollapse}
-          inert={!canCollapse ? true : undefined}
-        >
-          <div className="chat-trigger-disclosure-inner">
-            <button
-              type="button"
-              aria-expanded={expanded}
-              aria-controls={contentId}
-              onClick={toggleExpanded}
-              tabIndex={canCollapse ? undefined : -1}
-              className="group relative flex w-fit cursor-pointer items-center gap-2 font-mono text-base text-ink-faint hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:text-[0.8125rem]"
+      <button
+        type="button"
+        aria-expanded={expanded}
+        aria-disabled={!canCollapse || undefined}
+        aria-label={`${observedOnly ? 'Observed' : 'Agent called'} ${row.items.length} ${noun} · ${expanded ? 'show latest' : 'show all'}`}
+        aria-controls={contentId}
+        onClick={canCollapse ? toggleExpanded : undefined}
+        tabIndex={canCollapse ? undefined : -1}
+        className="chat-tool-group__head"
+      >
+        <ToolGroupIconStack items={row.items} />
+        <span className="chat-tool-group__label">
+          <span className="chat-call-disclosure-label">
+            <span data-active={live} aria-hidden={!live}>
+              {observedOnly ? 'Observing' : 'Calling'}
+            </span>
+            <span data-active={!live} aria-hidden={live}>
+              {observedOnly ? 'Observed' : 'Called'}
+            </span>
+          </span>
+          <AnimatedCount
+            value={row.items.length}
+            reducedMotion={reducedMotion}
+          />
+          {/* iii has functions, not "tools": the batch says what it called. */}
+          <span>{noun}</span>
+        </span>
+        {failedCount > 0 ? (
+          <span
+            className="chat-tool-group__failed"
+            data-failed-count={failedCount}
+          >
+            {failedCount} failed
+          </span>
+        ) : null}
+        <ChevronDown
+          aria-hidden="true"
+          className="chat-tool-group__chevron size-4"
+        />
+      </button>
+      <div
+        id={contentId}
+        className="chat-tool-group__list"
+        data-function-call-group-calls=""
+      >
+        {presentedSegments.map((segment) => {
+          const first = segment[0]
+          const semanticVisible = segment.some((entry) => entry.semanticVisible)
+          const mounted = segment.some((entry) => entry.mounted)
+          const ordinal =
+            segment.find((entry) => entry.semanticVisible)?.ordinal ?? -1
+          return (
+            // A run keeps its first member's key, so a lone observe that a
+            // second one joins becomes the run without remounting its slot.
+            <div
+              key={first.key}
+              className="chat-activity-item"
+              data-visible={semanticVisible}
+              data-mounted={mounted}
+              data-stacked={ordinal > 0}
+              data-archiving={mounted && !semanticVisible}
+              aria-hidden={!semanticVisible}
+              inert={!semanticVisible ? true : undefined}
             >
-              <span
-                className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-                aria-hidden="true"
-              />
-              <ChevronRight
-                aria-hidden="true"
-                className={cn(
-                  'chat-trigger-disclosure-chevron size-5 shrink-0 sm:size-4',
-                  expanded && 'rotate-90',
+              <div className="chat-activity-item-inner">
+                {!mounted ? null : segment.length === 1 ? (
+                  renderActivity(first)
+                ) : (
+                  <ObserveRunCard
+                    calls={segment.map(
+                      (entry) => entry.item.message as FunctionCallMessage,
+                    )}
+                    defaultOpen={defaultOpenCalls}
+                    forceOpen={segment.some(
+                      ({ item }) =>
+                        ownsFocusTarget(item) ||
+                        (item.kind === 'function-call' &&
+                          item.message.pendingApproval === true),
+                    )}
+                    onOpen={() =>
+                      requestEntries(
+                        segment.map(
+                          (entry) => entry.item.message as FunctionCallMessage,
+                        ),
+                        true,
+                      )
+                    }
+                  >
+                    {segment.map((entry) => (
+                      <Fragment key={entry.key}>
+                        {renderActivity(entry)}
+                      </Fragment>
+                    ))}
+                  </ObserveRunCard>
                 )}
-              />
-              <span className="tabular-nums">
-                Agent triggered {row.items.length} functions
-              </span>
-              <span className="text-ink-ghost">·</span>
-              <span className="chat-trigger-disclosure-label">
-                <span data-active={!expanded} aria-hidden={expanded}>
-                  show all
-                </span>
-                <span data-active={expanded} aria-hidden={!expanded}>
-                  show latest
-                </span>
-              </span>
-            </button>
-          </div>
-        </div>
-        <div
-          id={contentId}
-          className="flex flex-col"
-          data-function-trigger-group-calls=""
-        >
-          {presentedItems.map(
-            ({ item, index, key, semanticVisible, mounted, ordinal }) => {
-              const message = item.message
-              const notification =
-                item.kind === 'trigger-activity' ? item.notification : undefined
-              return (
-                <div
-                  key={key}
-                  className="chat-activity-item"
-                  data-visible={semanticVisible}
-                  data-mounted={mounted}
-                  data-stacked={ordinal > 0}
-                  data-archiving={mounted && !semanticVisible}
-                  aria-hidden={!semanticVisible}
-                  inert={!semanticVisible ? true : undefined}
-                >
-                  <div className="chat-activity-item-inner">
-                    {mounted ? (
-                      <LiveTimelineRow
-                        // An item that absorbed its wake notification represents
-                        // two transcript entries; the row carries both ids.
-                        messageRow={
-                          notification
-                            ? `${message.id} ${notification.id}`
-                            : message.id
-                        }
-                        animate={!reducedMotion && livePhaseChildKeys.has(key)}
-                        staggerIndex={index}
-                      >
-                        <Message
-                          message={message}
-                          agentName={agentName}
-                          triggerNotification={notification}
-                          registration={
-                            registrations.get(message.id) ??
-                            (notification
-                              ? registrations.get(notification.id)
-                              : undefined)
-                          }
-                          defaultOpenCalls={defaultOpenCalls}
-                          onLoadDetails={
-                            item.kind === 'function-trigger'
-                              ? () => requestEntries([item.message], true)
-                              : undefined
-                          }
-                          onResolveApproval={onResolveApproval}
-                          onAlwaysAllow={onAlwaysAllow}
-                          onResolveFilesystemAccess={onResolveFilesystemAccess}
-                          onManageFilesystemAccess={onManageFilesystemAccess}
-                          workingDir={workingDir}
-                        />
-                      </LiveTimelineRow>
-                    ) : null}
-                  </div>
-                </div>
-              )
-            },
-          )}
-        </div>
+              </div>
+            </div>
+          )
+        })}
       </div>
     </section>
+  )
+}
+
+/** The worker marks that open the header: one per worker, newest trailing. */
+function ToolGroupIconStack({
+  items,
+}: {
+  items: TimelineActivityGroupRow['items']
+}) {
+  const marks: Array<{
+    key: string
+    kind: 'worker' | 'observer'
+    label: string
+  }> = []
+  for (const item of items) {
+    const mark =
+      item.kind === 'function-call'
+        ? {
+            key: `worker:${workerOf(item.message.functionId)}`,
+            kind: 'worker' as const,
+            label: workerOf(item.message.functionId),
+          }
+        : { key: 'observer', kind: 'observer' as const, label: 'observer' }
+    if (!marks.some((m) => m.key === mark.key)) marks.push(mark)
+  }
+  const shown = marks.slice(-3)
+  return (
+    <span className="chat-tool-group__icons" aria-hidden="true">
+      {shown.map((mark) => (
+        <span
+          key={mark.key}
+          className="chat-tool-group__icon"
+          data-kind={mark.kind}
+          title={mark.label}
+        >
+          {mark.kind === 'observer' ? (
+            <ObserverIcon className="size-4 fill-warn" />
+          ) : (
+            mark.label.slice(0, 1).toUpperCase()
+          )}
+        </span>
+      ))}
+    </span>
+  )
+}
+
+/** `shell::exec` → `shell`; a bare `agent_call` placeholder stays itself. */
+function workerOf(functionId: string): string {
+  const split = functionId.indexOf('::')
+  return split > 0 ? functionId.slice(0, split) : functionId
+}
+
+/** The tool count rolls to its next value instead of being replaced. */
+function AnimatedCount({
+  value,
+  reducedMotion,
+}: {
+  value: number
+  reducedMotion: boolean
+}) {
+  return (
+    <span className="chat-tool-group__count">
+      <AnimatePresence initial={false} mode="popLayout">
+        <motion.span
+          key={value}
+          initial={
+            reducedMotion ? false : { y: 8, opacity: 0, filter: 'blur(2px)' }
+          }
+          animate={{ y: 0, opacity: 1, filter: 'blur(0px)' }}
+          exit={
+            reducedMotion
+              ? undefined
+              : { y: -8, opacity: 0, filter: 'blur(2px)' }
+          }
+          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+        >
+          {value}
+        </motion.span>
+      </AnimatePresence>
+    </span>
   )
 }
 
@@ -1858,32 +2548,27 @@ function resolveEmptyState(
 ): EmptyStateProps {
   if (!ctx) return { variant: 'ready', density, ...directory }
 
-  const { harnessStatus, modelOptions, catalogLoading, active } = ctx
+  const { harnessStatus, modelOptions, catalogLoading } = ctx
   const base: EmptyStateProps = {
     variant: 'ready',
     density,
-    stages: harnessStatus.stages,
     errorMessage: harnessStatus.error,
+    action: harnessStatus.action ?? undefined,
     onInstallHarness: harnessStatus.install,
+    onStartHarness: harnessStatus.start,
+    onUpdateHarness: harnessStatus.updateAndStart,
     onRetryInstall: harnessStatus.retry,
+    installNote: harnessStatus.note,
     onConfigureProvider,
-    systemPrompt: active?.systemPrompt ?? DEFAULT_SYSTEM_PROMPT_STATE,
-    onSystemPromptChange: active
-      ? (next: SystemPromptState) => ctx.setSystemPrompt(active.id, next)
-      : undefined,
-    agentProfile: active?.agentProfile,
-    // Only a chat created here (still a local draft) starts on Default; a
-    // session another surface created is shown as its creator left it.
-    preselectDefaultAgent: active?.draft === true,
-    onAgentProfileChange: active
-      ? (next, options) => ctx.setAgentProfile(active.id, next, options)
-      : undefined,
     ...directory,
   }
 
   if (harnessStatus.error) return { ...base, variant: 'install-failed' }
   if (harnessStatus.installing) return { ...base, variant: 'installing' }
   if (harnessStatus.loading) return base
+  // Declared in compose but down: an add would change nothing, so offer a
+  // start (or an update and start) instead.
+  if (harnessStatus.stopped) return { ...base, variant: 'harness-stopped' }
   if (!harnessStatus.present) return { ...base, variant: 'no-harness' }
   if (catalogLoading) return base
   if (modelOptions.length === 0) return { ...base, variant: 'no-provider' }

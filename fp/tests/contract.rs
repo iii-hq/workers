@@ -2,7 +2,7 @@
 //! tests/ suite for source-changed workers; the deep edge-case coverage
 //! lives in the unit tests under src/.
 
-use fp::{pipe, util};
+use fp::{batch, pipe, util};
 use serde_json::json;
 
 #[tokio::test]
@@ -84,6 +84,14 @@ fn transforms_cover_the_lodash_surface() {
     assert_eq!(util::split(json!("a,b"), ",").unwrap(), json!(["a", "b"]));
     assert_eq!(util::join(json!(["a", "b"]), "-").unwrap(), json!("a-b"));
     assert_eq!(util::uniq(json!([1, 1, 2])).unwrap(), json!([1, 2]));
+    assert_eq!(
+        util::uniq_by(json!([{"id": 1, "n": 1}, {"id": 1, "n": 2}]), "/id").unwrap(),
+        json!([{"id": 1, "n": 1}])
+    );
+    assert_eq!(
+        util::difference_by(json!([[{"id": 1}, {"id": 2}], [{"id": 1}]]), "/id").unwrap(),
+        json!([{"id": 2}])
+    );
     assert_eq!(util::size(&json!("héllo")).unwrap(), json!(5));
     assert_eq!(util::compact(json!([0, null, ""])).unwrap(), json!([0, ""]));
     assert_eq!(util::nth(json!(["a", "b"]), -1).unwrap(), json!("b"));
@@ -116,9 +124,11 @@ fn transforms_cover_the_lodash_surface() {
 
     // misses and type mismatches are teachable errors, never silent garbage
     assert!(util::get(&json!({"a": 1}), "/b").unwrap_err().contains("a"));
-    assert!(util::pick(json!([1]), &["a".into()])
-        .unwrap_err()
-        .contains("object"));
+    assert!(
+        util::pick(json!([1]), &["a".into()])
+            .unwrap_err()
+            .contains("object")
+    );
 }
 
 #[test]
@@ -143,9 +153,41 @@ fn pipe_contract_validates_and_refuses() {
         "router::chat",
         "session::append",
         "fp::pipe",
+        "fp::batch",
     ] {
         let req: pipe::PipeRequest =
             serde_json::from_value(json!({ "through": [{ "function": forbidden }] })).unwrap();
         assert!(pipe::validate(&req).is_err(), "{forbidden}");
     }
+}
+
+#[test]
+fn descriptions_publish_the_composition_rules() {
+    assert!(pipe::PIPE_DESC.contains("fp::batch"));
+    assert!(pipe::PIPE_DESC.contains("cannot be steps"));
+    assert!(batch::BATCH_DESC.contains("fp::pipe"));
+    assert!(batch::BATCH_DESC.contains("not a pipe step"));
+}
+
+#[test]
+fn refusals_list_every_problem_in_one_response() {
+    let pipe_req: pipe::PipeRequest = serde_json::from_value(json!({"through": [
+        {"function": "configuration::get"},
+        {"function": "harness::send"},
+    ]}))
+    .unwrap();
+    let err = pipe::validate(&pipe_req).unwrap_err();
+    assert!(err.starts_with("pipe refused, 2 problem(s)"), "{err}");
+    assert!(
+        err.contains("configuration::get") && err.contains("harness::send"),
+        "{err}"
+    );
+
+    let batch_req: batch::BatchRequest = serde_json::from_value(json!({"calls": [
+        {"function": "fp::pipe"},
+        {"function": "router::chat"},
+    ]}))
+    .unwrap();
+    let err = batch::validate(&batch_req).unwrap_err();
+    assert!(err.starts_with("batch refused, 2 problem(s)"), "{err}");
 }

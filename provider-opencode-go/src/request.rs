@@ -5,7 +5,7 @@ use crate::wire::tools::functions_to_wire;
 use llm_router::types::messages::AgentMessage;
 use llm_router::types::model::AgentFunction;
 use llm_router::types::router::ResponseFormat;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub struct BodyArgs {
     pub model: String,
@@ -108,7 +108,7 @@ mod tests {
         let mut a = args();
         a.reasoning_effort = Some("high");
         a.tools = vec![AgentFunction {
-            name: "agent::trigger".into(),
+            name: "agent::call".into(),
             description: "d".into(),
             parameters: serde_json::json!({ "type": "object" }),
             label: None,
@@ -116,7 +116,7 @@ mod tests {
         }];
         let body = build_body(&a);
         assert_eq!(body["reasoning_effort"], "high");
-        assert_eq!(body["tools"][0]["function"]["name"], "agent__trigger");
+        assert_eq!(body["tools"][0]["function"]["name"], "agent__call");
     }
 
     #[test]

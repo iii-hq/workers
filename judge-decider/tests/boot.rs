@@ -1,6 +1,6 @@
 //! Exercise the real binary (tiny local GGUF) against an isolated configuration/engine websocket.
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     io::{BufRead, BufReader},
@@ -43,9 +43,13 @@ async fn check_boot(shutdown_signal: Option<&str>) {
         let mut socket = accept_async(stream).await.unwrap();
         socket
             .send(Message::Text(
-                json!({"type":"workerregistered","worker_id":"boot-test"})
-                    .to_string()
-                    .into(),
+                json!({
+                    "type": "workerregistered",
+                    "worker_id": "boot-test",
+                    "features": ["observe.v1", "observe.v2"]
+                })
+                .to_string()
+                .into(),
             ))
             .await
             .unwrap();
@@ -84,8 +88,11 @@ async fn check_boot(shutdown_signal: Option<&str>) {
             }
         }
     });
+    // The worker writes an `iii ps` marker under $HOME/.iii/run.
+    let home = tempfile::tempdir().unwrap();
     let mut worker = Worker(
         Command::new(env!("CARGO_BIN_EXE_judge-decider"))
+            .env("HOME", home.path())
             .env("III_URL", url)
             .env("III_CONFIG_NAME", "decider-boot-test")
             .env(
@@ -186,27 +193,38 @@ async fn check_boot(shutdown_signal: Option<&str>) {
                     }
                     functions.insert(id.to_owned());
                 }
-                "registertrigger" if value["trigger_type"] == "configuration" => {
-                    assert_eq!(value["function_id"], "judge-decider::on-config-change");
+                "observe" if value["source"]["function_id"] == "configuration::on-updated" => {
                     assert_eq!(
-                        value["config"],
+                        value["target"]["function_id"],
+                        "judge-decider::on-config-change"
+                    );
+                    assert_eq!(
+                        value["source"]["filters"],
                         json!({
-                            "configuration_id": "decider-boot-test",
-                            "event_types": ["configuration:updated"]
+                            "input.id": { "$eq": "decider-boot-test" },
+                            "input.event_type": { "$eq": "configuration:updated" }
                         })
                     );
+                    assert_eq!(value["source"]["capture"], json!(["output"]));
+                    assert!(value["source"].get("deliver").is_none());
                     reload = true;
                 }
-                "registertrigger" if value["trigger_type"] == "console:script" => {
+                "observe"
+                    if value["source"]["function_id"] == "ade::ui::asset"
+                        && value["source"]["args"]["kind"] == "script" =>
+                {
                     assert!(console_ui_enabled);
-                    assert_eq!(value["function_id"], "judge-decider::ui-content");
-                    assert_eq!(value["config"]["path"], "judge-decider/page.js");
+                    assert_eq!(value["target"]["function_id"], "judge-decider::ui-content");
+                    assert_eq!(value["source"]["args"]["path"], "judge-decider/page.js");
                     script = true;
                 }
-                "registertrigger" if value["trigger_type"] == "console:style" => {
+                "observe"
+                    if value["source"]["function_id"] == "ade::ui::asset"
+                        && value["source"]["args"]["kind"] == "style" =>
+                {
                     assert!(console_ui_enabled);
-                    assert_eq!(value["function_id"], "judge-decider::ui-content");
-                    assert_eq!(value["config"]["path"], "judge-decider/styles.css");
+                    assert_eq!(value["target"]["function_id"], "judge-decider::ui-content");
+                    assert_eq!(value["source"]["args"]["path"], "judge-decider/styles.css");
                     style = true;
                 }
                 "invocationresult" if value["function_id"] == "judge-decider::evaluate" => {
@@ -242,11 +260,13 @@ async fn check_boot(shutdown_signal: Option<&str>) {
         })
         .await
         .expect("worker reports readiness");
-        assert!(Command::new("kill")
-            .args([signal, &worker.0.id().to_string()])
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            Command::new("kill")
+                .args([signal, &worker.0.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
         // Exit status alone does not prove the SDK's background thread finished.
         // This record comes from its final telemetry shutdown, after flushing.
         let flushed = timeout(Duration::from_secs(20), async {

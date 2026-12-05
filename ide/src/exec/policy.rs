@@ -98,12 +98,38 @@ pub const IDENTITY_ENV_KEYS: &[&str] = &["III_WORKER_NAME", "III_NAMESPACE"];
 /// exact-name list would silently let a future `LD_SOMETHING` through; (2)
 /// the explicit [`DANGEROUS_ENV_KEYS`] denylist for the non-family names
 /// (PATH/IFS/HOME, glibc lookup paths, interpreter startup keys).
-/// Case-sensitive: env var names are case-sensitive on Unix and the
-/// dangerous names are upper-case.
+/// Match the host's environment name semantics.
 /// Shared with the PTY surface, which applies the same deny-only rule to a
 /// session's per-call env.
 pub fn is_dangerous_env_key(key: &str) -> bool {
+    #[cfg(windows)]
+    let canonical = key.to_ascii_uppercase();
+    #[cfg(windows)]
+    let key = canonical.as_str();
+    #[cfg(windows)]
+    if matches!(
+        key,
+        "COMSPEC" | "PATHEXT" | "SYSTEMROOT" | "WINDIR" | "USERPROFILE"
+    ) {
+        return true;
+    }
     key.starts_with("LD_") || key.starts_with("DYLD_") || DANGEROUS_ENV_KEYS.contains(&key)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_environment_policy_uses_native_name_semantics() {
+    for key in [
+        "Path",
+        "ComSpec",
+        "PathExt",
+        "SystemRoot",
+        "Node_Options",
+        "Ld_Test",
+    ] {
+        assert!(is_dangerous_env_key(key), "{key}");
+    }
+    assert!(!is_dangerous_env_key("ProjectName"));
 }
 
 /// True when `key` is not an environment variable NAME, and therefore says
@@ -163,7 +189,7 @@ impl ExecOverrides {
 /// `HostFsBackend::try_new` does, so the confinement helpers see the identical
 /// inputs. An unreachable root is an operator config error (surfaced S216); a
 /// non-existent denylist entry can't be escaped through, so it is kept as-is.
-fn jail_inputs(cfg: &ShellConfig) -> Result<(Vec<PathBuf>, Vec<PathBuf>), ExecError> {
+pub(crate) fn jail_inputs(cfg: &ShellConfig) -> Result<(Vec<PathBuf>, Vec<PathBuf>), ExecError> {
     let mut host_roots_canon = Vec::new();
     for root in cfg.fs.roots() {
         let canon = std::fs::canonicalize(&root).map_err(|e| {

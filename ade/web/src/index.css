@@ -1,3 +1,6 @@
+@import "@fontsource/geist/400.css";
+@import "@fontsource/geist/500.css";
+@import "@fontsource/geist/600.css";
 @import "@fontsource/inter/400.css";
 @import "@fontsource/inter/500.css";
 @import "@fontsource/inter/600.css";
@@ -9,94 +12,250 @@
 @import "@fontsource/geist-mono/600.css";
 @import "tailwindcss";
 @import "./styles/ui-recipes.css";
+@import "./styles/icon-motion.css";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
 
-@theme {
-  --font-sans:
-    "Inter", ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji",
-    "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
-  --font-mono:
-    "Geist Mono", "Chivo Mono", ui-monospace, SFMono-Regular, Menlo, Monaco,
-    Consolas, "Liberation Mono", "Courier New", monospace;
+/* The traces page lives in its own package; Tailwind does not scan
+   node_modules, so name its sources. */
+@source "../../../packages/traces-ui/src";
+
+/* Both the shadcn `.dark` class and the console's `data-theme` attribute
+   select the dark theme, so a stock shadcn `dark:` utility and the
+   console's theme switch agree. */
+@custom-variant dark (
+  &:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *)
+);
+
+/* ── Design system ───────────────────────────────────────────────────────
+   The single palette the whole console paints with: the shadcn semantic
+   variables (`--background`, `--primary`, `--muted`, `--border`, …) in
+   oklch, light on `:root` and dark on `.dark` / `[data-theme="dark"]`.
+   Every console token below (`--color-ink`, `--color-surface`, `--color-edge`,
+   …) is an alias onto one of these, so a legacy `text-ink` and a shadcn
+   `text-foreground` are the same colour, and a worker's `var(--color-*)`
+   follows the theme for free. Change a colour here, never in the aliases. */
+:root {
+  --background: oklch(0.99 0 0);
+  --foreground: oklch(0 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0 0 0);
+  --popover: oklch(0.99 0 0);
+  --popover-foreground: oklch(0 0 0);
+  --primary: oklch(0 0 0);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.94 0 0);
+  --secondary-foreground: oklch(0 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.44 0 0);
+  --accent: oklch(0.94 0 0);
+  --accent-foreground: oklch(0 0 0);
+  --destructive: oklch(0.63 0.19 23.03);
+  --destructive-foreground: oklch(1 0 0);
+  /* The console's two other status hues, beside `destructive`. */
+  --success: #356f3d;
+  --warning: #a87a00;
+  --border: oklch(0.92 0 0);
+  --input: oklch(0.94 0 0);
+  --ring: oklch(0 0 0);
+  /* The dimming layer behind a modal surface (the palette, dialogs). */
+  --scrim: oklch(0 0 0 / 55%);
+  --chart-1: oklch(0.81 0.17 75.35);
+  --chart-2: oklch(0.55 0.22 264.53);
+  --chart-3: oklch(0.72 0 0);
+  --chart-4: oklch(0.92 0 0);
+  --chart-5: oklch(0.56 0 0);
+  --sidebar: oklch(0.99 0 0);
+  --sidebar-foreground: oklch(0 0 0);
+  --sidebar-primary: oklch(0 0 0);
+  --sidebar-primary-foreground: oklch(1 0 0);
+  --sidebar-accent: oklch(0.94 0 0);
+  --sidebar-accent-foreground: oklch(0 0 0);
+  --sidebar-border: oklch(0.94 0 0);
+  --sidebar-ring: oklch(0 0 0);
+  --font-sans: Inter, ui-sans-serif, sans-serif, system-ui;
+  --font-serif: Georgia, serif;
+  --font-mono: "Geist Mono", monospace;
+  --radius: 0.9rem;
+  --shadow-x: 0px;
+  --shadow-y: 1px;
+  --shadow-blur: 2px;
+  --shadow-spread: 0px;
+  --shadow-opacity: 0.18;
+  --shadow-color: hsl(0 0% 0%);
+  --shadow-2xs: 0px 1px 2px 0px hsl(0 0% 0% / 0.09);
+  --shadow-xs: 0px 1px 2px 0px hsl(0 0% 0% / 0.09);
+  --shadow-sm:
+    0px 1px 2px 0px hsl(0 0% 0% / 0.18), 0px 1px 2px -1px hsl(0 0% 0% / 0.18);
+  --shadow:
+    0px 1px 2px 0px hsl(0 0% 0% / 0.18), 0px 1px 2px -1px hsl(0 0% 0% / 0.18);
+  --shadow-md:
+    0px 1px 2px 0px hsl(0 0% 0% / 0.18), 0px 2px 4px -1px hsl(0 0% 0% / 0.18);
+  --shadow-lg:
+    0px 1px 2px 0px hsl(0 0% 0% / 0.18), 0px 4px 6px -1px hsl(0 0% 0% / 0.18);
+  --shadow-xl:
+    0px 1px 2px 0px hsl(0 0% 0% / 0.18), 0px 8px 10px -1px hsl(0 0% 0% / 0.18);
+  --shadow-2xl: 0px 1px 2px 0px hsl(0 0% 0% / 0.45);
+  --tracking-normal: -0.025em;
+  --spacing: 0.25rem;
+}
+
+.dark,
+[data-theme="dark"] {
+  --background: oklch(0 0 0);
+  --foreground: oklch(1 0 0);
+  --card: oklch(0.14 0 0);
+  --card-foreground: oklch(1 0 0);
+  --popover: oklch(0.18 0 0);
+  --popover-foreground: oklch(1 0 0);
+  --primary: oklch(1 0 0);
+  --primary-foreground: oklch(0 0 0);
+  --secondary: oklch(0.25 0 0);
+  --secondary-foreground: oklch(1 0 0);
+  --muted: oklch(0.23 0 0);
+  --muted-foreground: oklch(0.72 0 0);
+  --accent: oklch(0.32 0 0);
+  --accent-foreground: oklch(1 0 0);
+  --destructive: oklch(0.69 0.2 23.91);
+  --destructive-foreground: oklch(0 0 0);
+  --success: #36c98f;
+  --warning: #f5a524;
+  --border: oklch(0.26 0 0);
+  --input: oklch(0.32 0 0);
+  --ring: oklch(0.72 0 0);
+  --scrim: oklch(0 0 0 / 30%);
+  --chart-1: oklch(0.81 0.17 75.35);
+  --chart-2: oklch(0.58 0.21 260.84);
+  --chart-3: oklch(0.56 0 0);
+  --chart-4: oklch(0.44 0 0);
+  --chart-5: oklch(0.92 0 0);
+  --sidebar: oklch(0.145 0 0); /* neutral-950 */
+  --sidebar-foreground: oklch(1 0 0);
+  --sidebar-primary: oklch(1 0 0);
+  --sidebar-primary-foreground: oklch(0 0 0);
+  --sidebar-accent: oklch(0.32 0 0);
+  --sidebar-accent-foreground: oklch(1 0 0);
+  --sidebar-border: oklch(0.269 0 0); /* neutral-800 */
+  --sidebar-ring: oklch(0.72 0 0);
+}
+
+/* `static`: every token here reaches :root even when no utility uses it.
+   Worker sheets read them with var() (the public inventory in
+   packages/console-ui/token-names.mjs), and Tailwind would otherwise drop
+   the ones it inlines, e.g. --shadow-floating in light mode. */
+@theme static {
+  /* The three design-system families (defined on :root above): Inter for
+     humans, Geist Mono for machines, Georgia where prose asks for serif. */
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+  --font-serif: var(--font-serif);
   /* Code is deliberately distinct from mono UI chrome. Monaco is a system
      font on macOS; the remaining entries preserve a native mono fallback on
      platforms where it is unavailable. */
   --font-code:
     Monaco, "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono",
     "Courier New", monospace;
-  --font-geist-mono:
-    "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
-    "Liberation Mono", "Courier New", monospace;
+  /* Console-only role names for the two system families. */
+  --font-geist-mono: var(--font-mono);
+  --font-inter: var(--font-sans);
 
   /* ── Surface ramp ─────────────────────────────────────────────────────
      Layered surfaces communicate hierarchy before borders do:
      bg (canvas) → sidebar → panel → panel-raised → surface →
-     surface-hover → surface-selected → surface-active.
+     surface-hover → surface-selected → surface-active. Each step is one of
+     the design-system surfaces: `background`, `sidebar`, `card`, `muted`,
+     `accent` (the hover tint) and `secondary` (the pressed fill).
      `paper-2` is the legacy alias for panel-raised. `card-highlight` is the
-     special borderless inset for related content inside a card; it is not an
+     borderless inset for related content inside a card; it is not an
      interaction or selection state. */
-  --color-bg: #f2f0ed;
-  --color-sidebar: #f2f2f2;
-  --color-panel: lab(98.26% 0 0);
-  --color-panel-raised: #f7f5f2;
-  --color-paper-2: #ebe8e3;
-  --color-surface: rgba(20, 16, 8, 0.055);
-  --color-card-highlight: #dbdbdb63;
-  --color-surface-hover: rgba(20, 16, 8, 0.085);
-  --color-surface-selected: rgba(20, 16, 8, 0.12);
-  --color-surface-active: rgba(20, 16, 8, 0.12);
+  --color-bg: var(--background);
+  --color-sidebar: var(--sidebar);
+  --color-panel: var(--background);
+  --color-panel-raised: var(--card);
+  --color-paper-2: var(--card);
+  --color-surface: var(--muted);
+  --color-card-highlight: var(--muted);
+  --color-surface-hover: var(--accent);
+  --color-surface-selected: var(--accent);
+  --color-surface-active: var(--secondary);
+  /* The dimming layer behind modal surfaces: `bg-scrim`. */
+  --color-scrim: var(--scrim);
 
   /* ── Ink ramp ──────────────────────────────────────────────────────── */
-  --color-ink: #0a0a0a;
-  --color-ink-faint: #6b6865;
-  --color-muted-foreground: #6b6865;
-  --color-trigger-running: #57534f;
-  --color-ink-ghost: #a3a09c;
-  --color-ink-disabled: #b8b4ae;
+  --color-ink: var(--foreground);
+  --color-ink-faint: var(--muted-foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-call-running: var(--muted-foreground);
+  --color-ink-ghost: color-mix(
+    in oklab,
+    var(--muted-foreground) 72%,
+    var(--background)
+  );
+  --color-ink-disabled: color-mix(
+    in oklab,
+    var(--muted-foreground) 45%,
+    var(--background)
+  );
 
   /* ── Border ramp ──────────────────────────────────────────────────────
-     The system draws no lines: rule/rule-2/rule-strong resolve to
-     transparent in both themes (legacy `border-rule*` utilities become
-     inert 1px transparent borders, so layout never shifts). Hierarchy is
-     carried by the surface fills above. The single exception is
-     rule-focus — the focus indicator on inputs and controls, which must
-     stay visible for accessibility. */
+     rule/rule-2/rule-strong resolve to transparent in both themes (legacy
+     `border-rule*` utilities become inert 1px transparent borders, so
+     layout never shifts). Hierarchy is carried by the surface fills above.
+     The one stroke every control shares is rule-focus, the design-system
+     `ring`. */
   --color-rule: transparent;
   --color-rule-2: transparent;
   --color-rule-strong: transparent;
-  --color-rule-focus: rgba(184, 66, 15, 0.6);
+  /* Half-strength, like the shadcn `ring-ring/50`: a focus line, never a
+     solid primary stroke. */
+  --color-rule-focus: color-mix(in oklab, var(--ring) 50%, transparent);
 
-  /* The one structural stroke the system keeps: a VERY subtle edge on the
-     main workspace panels (the tab columns), so the floating panels
-     read against the canvas. Never used inside a panel. */
-  --color-edge: #14100829;
+  /* The structural strokes: the design-system `border` on panels, cards,
+     popovers and dialogs, `input` on form controls. */
+  --color-edge: var(--border);
+  --color-card-edge: var(--border);
+  --color-card-surface: var(--card);
+  --color-popover-surface: var(--popover);
+  --color-popover-edge: var(--border);
+  --color-dialog-surface: var(--background);
+  --color-dialog-edge: var(--border);
+  --color-control-edge: var(--input);
 
-  /* Darker burnt orange so accent text on cream passes WCAG AA at 11px
-     (≈4.83:1 vs. previous ≈2.74:1 for #ff5a1f). Visually still firmly in
-     the iii Schematic warm-fiery family; dark mode swaps to the blue
-     accent below. */
-  --color-accent: #b8420f;
-  --color-accent-fg: #f2f0ed;
-  --color-accent-hover: #a53a0c;
-  --color-accent-muted: rgba(184, 66, 15, 0.1);
-  --color-accent-border: rgba(184, 66, 15, 0.35);
+  /* The console's accent is a FILL (live state, gauges, primary actions,
+     with `accent-fg` type on it): the design-system `primary`. shadcn's own
+     `accent` is a hover tint and is mapped separately as the `surface-hover`
+     step above and `--color-accent-foreground` at the end of this file. */
+  --color-accent: var(--primary);
+  --color-accent-fg: var(--primary-foreground);
+  --color-accent-hover: color-mix(
+    in oklab,
+    var(--primary) 85%,
+    var(--background)
+  );
+  --color-accent-muted: color-mix(in oklab, var(--primary) 10%, transparent);
+  --color-accent-border: color-mix(in oklab, var(--primary) 35%, transparent);
 
   /* The error color — every error surface (text-alert, StatusDot,
-     SPAN_STATUS_COLORS in the trace charts) resolves through this token.
-     Dark mode overrides it with a softer coral tuned for dark surfaces. */
-  --color-alert: #ff0026;
-  --color-alert-muted: rgba(255, 0, 38, 0.08);
-  --color-warn: #a87a00;
+     SPAN_STATUS_COLORS in the trace charts) resolves through the
+     design-system `destructive`. */
+  --color-alert: var(--destructive);
+  --color-alert-muted: color-mix(in oklab, var(--destructive) 10%, transparent);
+  --color-warn: var(--warning);
   --color-warn-muted: rgba(168, 122, 0, 0.12);
   /* Status as small text (11–12px): the same hues pushed to AA on the
      surface ramp. A dot, a mark or a badge keeps the base tone. */
-  --color-alert-strong: #c60021;
+  --color-alert-strong: color-mix(
+    in oklab,
+    var(--destructive) 85%,
+    var(--foreground)
+  );
   --color-warn-strong: #7a5700;
   /* Diff additions (coder update-file echoes) — the palette's only green.
      Desaturated to sit with alert/warn; 5.3:1 on cream at 12px (AA). */
-  --color-ok: #356f3d;
+  --color-ok: var(--success);
   --color-ok-muted: rgba(53, 111, 61, 0.12);
   /* Session scope (working directory) — the folder mark in the chat
-     timeline's activity-kind trail, beside ƒ (accent), trigger (warn) and
+     timeline's activity-kind trail, beside ƒ (accent), observer (warn) and
      registration (ok). Tailwind sky-500, identical in both themes so the
      folder reads the same wherever the marker appears. Single use: never a
      fill, a border, or body text. */
@@ -114,40 +273,121 @@
   --color-glyph-green: #15803d;
   --color-glyph-amber: #b7791f;
   --color-glyph-rose: #e11d48;
+  /* ── Account tones ───────────────────────────────────────────────────
+     The five colours the tmux worker stores for a Claude Code account
+     (chat-projects §4.4): its dot, its chip and its pin. The apps' values
+     (`AccountLook`): a step darker in light so a 6px dot reads on white;
+     gray for a token this console doesn't know. `account-outside` is the
+     neutral grey of "Outside the Chat" in the week's split (D28, the apps'
+     Dim), `account-no-project` the faint grey of "no project". Identity
+     only: never text, a hover or a selection. */
+  --color-account-blue: #2563eb;
+  --color-account-green: #16a34a;
+  --color-account-violet: #7c3aed;
+  --color-account-orange: #ea580c;
+  --color-account-pink: #db2777;
+  --color-account-gray: #737373;
+  --color-account-outside: #a3a3a3;
+  --color-account-no-project: #737373;
+  /* ── Syntax tones ─────────────────────────────────────────────────────
+     Token colours for read-only highlighted code (`CodeHighlight` /
+     `JsonHighlight`: fenced Markdown blocks, tool-card payloads). Light
+     takes GitHub's "prettylights" palette, dark takes Vesper (below), each
+     tone at least 4.5:1 (AA) against `bg`, the block's own background. Code text only: never a fill, a
+     border, chrome text or a status. Comments and punctuation stay on
+     `ink-faint`; diff lines reuse `ok` / `alert-strong`. */
+  --color-syntax-keyword: #cf222e;
+  --color-syntax-function: #8250df;
+  --color-syntax-constant: #0550ae;
+  --color-syntax-string: #0a3069;
+  --color-syntax-type: #953800;
+  --color-syntax-attribute: #116329;
 
-  --color-ring: color-mix(in oklab, var(--foreground) 5%, transparent);
+  /* ── Worker identity ───────────────────────────────────────────────
+     Eight dusty mid-tones, hand-picked (the traces redesign reference):
+     periwinkle, sand, sky, salmon, mint, lilac, clay, graphite — ordered
+     so neighbouring slots sit far apart in hue. Identical in both themes:
+     every fill is mid-lightness, so it reads on cream and on near-black
+     alike. `worker-N-ink` is the near-black type drawn ON the fill;
+     `worker-N-border` is the same hue one step darker, the bar's edge.
+     `worker-ink` remains the near-black for a legacy hex override.
+     Identity only: a worker colour is never a hover, a selection or body
+     text. */
+  --color-worker-1: #838bd5; /* periwinkle */
+  --color-worker-1-border: #6a72bf;
+  --color-worker-1-ink: #0b0b0d;
+  --color-worker-2: #cfab6d; /* sand */
+  --color-worker-2-border: #b8935a;
+  --color-worker-2-ink: #0b0b0d;
+  --color-worker-3: #70aece; /* sky */
+  --color-worker-3-border: #5894b4;
+  --color-worker-3-ink: #0b0b0d;
+  --color-worker-4: #d18882; /* salmon */
+  --color-worker-4-border: #b8716b;
+  --color-worker-4-ink: #0b0b0d;
+  --color-worker-5: #8fc1a9; /* mint */
+  --color-worker-5-border: #75a890;
+  --color-worker-5-ink: #0b0b0d;
+  --color-worker-6: #ae91c4; /* lilac */
+  --color-worker-6-border: #9478ab;
+  --color-worker-6-ink: #0b0b0d;
+  --color-worker-7: #dd8f67; /* clay */
+  --color-worker-7-border: #c47753;
+  --color-worker-7-ink: #0b0b0d;
+  --color-worker-8: #979fab; /* graphite */
+  --color-worker-8-border: #7d8591;
+  --color-worker-8-ink: #0b0b0d;
+  --color-worker-ink: #0a0a0a;
+  /* The trace charts' error fill: a saturated red with white type, kept
+     apart from `--color-alert` (whose dark coral sits too close to the
+     salmon worker) so a failed span is unmistakable beside any worker. */
+  --color-trace-error: #d4232a;
+  --color-trace-error-ink: #ffffff;
 
   /* ── Radii ────────────────────────────────────────────────────────────
-     One radius everywhere: every step of the Tailwind scale resolves to
-     6px, so badges, buttons, cards, panels, and modals share the same
-     corner. Only `none` (main columns' outer frame edge cases) and `full`
-     (dots, round action buttons) differ. */
+     One `--radius` (0.9rem, on :root above) and the shadcn steps off it:
+     sm = radius − 4px, md = radius − 2px, lg = radius, xl = radius + 4px.
+     `xs` is the console's compact step for chips and menu rows, `none`
+     keeps frame edges square and `full` is for dots and round buttons. */
   --radius-none: 0px;
-  --radius-xs: 6px;
-  --radius-sm: 6px;
-  --radius-md: 6px;
-  --radius-lg: 6px;
-  --radius-xl: 6px;
+  --radius-xs: calc(var(--radius) - 8px);
+  /* Text fields, selects and input groups: a 32px control on the 0.9rem
+     radius reads as a pill, so they take a fixed 8px corner. */
+  --radius-field: 0.5rem;
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
   --radius-full: 9999px;
 
   /* ── Elevation ──────────────────────────────────────────────────────
      Light mode keeps elevation quiet — a contact shadow plus an ambient
-     falloff, both in the same warm black (#141008 @ ~10%) the edge and
+     falloff, both in the same neutral black (#181818 @ ~10%) the edge and
      surface ramps are built on. Note: this tint must live IN these
      tokens — Tailwind registers --tw-shadow-color per-element
      (non-inheriting), so a :root override can't reach the utilities.
      Dark mode re-strengthens these (see the [data-theme="dark"] block):
      there the shadow is the only depth cue, so it carries more weight. */
-  --shadow-raised: 0 1px 2px #1410081a, 0 4px 12px #1410081a;
-  --shadow-floating: 0 2px 4px #1410081a, 0 10px 24px #1410081a;
+  --shadow-2xs: var(--shadow-2xs);
+  --shadow-xs: var(--shadow-xs);
+  --shadow-sm: var(--shadow-sm);
+  --shadow: var(--shadow);
+  --shadow-md: var(--shadow-md);
+  --shadow-lg: var(--shadow-lg);
+  --shadow-xl: var(--shadow-xl);
+  --shadow-2xl: var(--shadow-2xl);
+  /* The console's two elevation names: a raised card and a floating
+     popover, on the design-system scale. */
+  --shadow-raised: var(--shadow-md);
+  --shadow-floating: var(--shadow-lg);
   /* `lift` is the crisp-edged instrument surface (the chat composer): a lit
      inset top edge, an inset hairline ring, a 1px outer edge, and two tight
      drops. The ingredients are theme tokens so the composed value below
      stays a single source; the dark block only re-tints them. */
   --iii-ui-lift-highlight: rgba(255, 255, 255, 0.7);
-  --iii-ui-lift-ring: rgba(20, 16, 8, 0.04);
-  --iii-ui-lift-edge: rgba(20, 16, 8, 0.1);
-  --iii-ui-lift-drop: rgba(20, 16, 8, 0.08);
+  --iii-ui-lift-ring: transparent;
+  --iii-ui-lift-edge: var(--border);
+  --iii-ui-lift-drop: rgba(24, 24, 24, 0.08);
   --shadow-lift:
     inset 0 1px 0 0 var(--iii-ui-lift-highlight),
     inset 0 0 0 1px var(--iii-ui-lift-ring),
@@ -199,6 +439,25 @@
   --text-swap-blur: var(--blur-small);
   --text-swap-ease: var(--ease-in-out);
 
+  /* Type scale, by role. Sizes only (no line-height), so `text-body` renders
+     exactly what the brackets it replaces did. `xs` and `sm` are Tailwind's
+     12 / 14px; `meta` is the 11px floor (metadata, eyebrows, key caps) and
+     `body` the 13px console body (rows, labels, buttons). Never a bracket. */
+  --text-meta: 0.6875rem;
+  --text-xs: 0.75rem;
+  --text-body: 0.8125rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-lg: 1.125rem;
+
+  /* Letter-spacing: the design system's slightly tight default. */
+  --tracking-tighter: calc(var(--tracking-normal) - 0.05em);
+  --tracking-tight: calc(var(--tracking-normal) - 0.025em);
+  --tracking-normal: var(--tracking-normal);
+  --tracking-wide: calc(var(--tracking-normal) + 0.025em);
+  --tracking-wider: calc(var(--tracking-normal) + 0.05em);
+  --tracking-widest: calc(var(--tracking-normal) + 0.1em);
+
   --spacing-gutter: 24px;
   --spacing-section-x: 36px;
   --spacing-section-y: 80px;
@@ -206,13 +465,12 @@
   --spacing-content-max: 1216px;
 }
 
-[data-theme="dark"] {
+[data-theme="dark"],
+.dark {
   color-scheme: dark;
-  /* Neutral grays derived from black — no blue cast in the base ramp. The
-     component fills (surface*) are white-alpha so a step reads identically
-     over any base layer, including selection. Borders are gone:
-     rule/rule-2/rule-strong resolve to transparent, and hierarchy is carried
-     entirely by fills. */
+  /* The palette flips on the design-system variables above; every alias
+     follows. Only the console-only tones (status, glyph, worker, syntax)
+     and the elevation ingredients are re-tuned here. */
 
   /* Elevation carries more weight here — on near-black the shadow is the
      only depth cue, plus an inset white hairline for the lit top edge. */
@@ -225,41 +483,16 @@
   --iii-ui-lift-ring: rgba(255, 255, 255, 0.02);
   --iii-ui-lift-edge: rgba(0, 0, 0, 0.12);
   --iii-ui-lift-drop: rgba(0, 0, 0, 0.18);
-  --color-bg: #0a0a0a;
-  --color-sidebar: #0e0e0e;
-  --color-panel: #111111;
-  --color-panel-raised: #171717;
-  --color-paper-2: #171717;
-  --color-surface: rgba(255, 255, 255, 0.055);
-  --color-card-highlight: #0d0d0e63;
-  --color-surface-hover: rgba(255, 255, 255, 0.085);
-  --color-surface-selected: rgba(255, 255, 255, 0.12);
-  --color-surface-active: rgba(255, 255, 255, 0.12);
-  --color-ink: #ededed;
-  --color-ink-faint: #a6a6a6;
-  /* Compact agent activity stays secondary, but remains comfortably legible
-     against the near-black chat canvas. */
-  --color-muted-foreground: #b8b8b8;
-  --color-trigger-running: #a6a6a6;
-  --color-ink-ghost: #6f6f6f;
-  --color-ink-disabled: #4d4d4d;
-  --color-rule: transparent;
-  --color-rule-2: transparent;
-  --color-rule-strong: transparent;
-  --color-rule-focus: rgba(40, 168, 247, 0.7);
-  --color-edge: rgba(255, 255, 255, 0.07);
-  --color-accent: #28a8f7;
-  --color-accent-fg: #070909;
-  --color-accent-hover: #46b6fa;
-  --color-accent-muted: rgba(40, 168, 247, 0.12);
-  --color-accent-border: rgba(40, 168, 247, 0.35);
-  --color-alert: #f05d68;
-  --color-alert-muted: rgba(240, 93, 104, 0.12);
-  --color-warn: #f5a524;
+  --color-alert-muted: color-mix(in oklab, var(--destructive) 12%, transparent);
+  --color-warn: var(--warning);
   --color-warn-muted: rgba(245, 165, 36, 0.12);
-  --color-alert-strong: #ff4d63;
+  --color-alert-strong: color-mix(
+    in oklab,
+    var(--destructive) 85%,
+    var(--foreground)
+  );
   --color-warn-strong: #d49b00;
-  --color-ok: #36c98f;
+  --color-ok: var(--success);
   --color-ok-muted: rgba(54, 201, 143, 0.12);
   --color-workdir: #0ea5e9;
   --color-workdir-muted: rgba(14, 165, 233, 0.14);
@@ -271,12 +504,75 @@
   --color-glyph-green: #22c55e;
   --color-glyph-amber: #eab308;
   --color-glyph-rose: #f43f5e;
+  /* Account tones: the apps' dark values (the prototypes'). */
+  --color-account-blue: #3b82f6;
+  --color-account-green: #36c98f;
+  --color-account-violet: #a78bfa;
+  --color-account-orange: #ea580c;
+  --color-account-pink: #db2777;
+  --color-account-gray: #8a8a8a;
+  --color-account-outside: #5e5e5e;
+  --color-account-no-project: #8a8a8a;
+  /* Worker ramp on near-black: the same eight dusty mid-tones as light
+     (the :root block documents the ramp) — mid-lightness fills carry the
+     near-black type in both themes. */
+  --color-worker-1: #838bd5;
+  --color-worker-1-border: #6a72bf;
+  --color-worker-1-ink: #0b0b0d;
+  --color-worker-2: #cfab6d;
+  --color-worker-2-border: #b8935a;
+  --color-worker-2-ink: #0b0b0d;
+  --color-worker-3: #70aece;
+  --color-worker-3-border: #5894b4;
+  --color-worker-3-ink: #0b0b0d;
+  --color-worker-4: #d18882;
+  --color-worker-4-border: #b8716b;
+  --color-worker-4-ink: #0b0b0d;
+  --color-worker-5: #8fc1a9;
+  --color-worker-5-border: #75a890;
+  --color-worker-5-ink: #0b0b0d;
+  --color-worker-6: #ae91c4;
+  --color-worker-6-border: #9478ab;
+  --color-worker-6-ink: #0b0b0d;
+  --color-worker-7: #dd8f67;
+  --color-worker-7-border: #c47753;
+  --color-worker-7-ink: #0b0b0d;
+  --color-worker-8: #979fab;
+  --color-worker-8-border: #7d8591;
+  --color-worker-8-ink: #0b0b0d;
+  --color-worker-ink: #0a0a0a;
+  --color-trace-error: #e5393e;
+  --color-trace-error-ink: #ffffff;
+  /* Syntax tones, dark: Vesper, the palette the console's Monaco editor
+     (`lib/monaco.ts`) and the trace panes (`.code-theme-editor`) already
+     wear: grey keywords, mint strings, peach for everything that names or
+     counts. Each clears AA against `bg` (grey ≥ 7.3:1, peach ≥ 12.6:1, mint ≥ 16:1). */
+  --color-syntax-keyword: #a0a0a0;
+  --color-syntax-function: #ffc799;
+  --color-syntax-constant: #ffc799;
+  --color-syntax-string: #99ffe4;
+  --color-syntax-type: #ffc799;
+  --color-syntax-attribute: #ffc799;
 }
 
 @layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
   :root {
-    --foreground: var(--color-ink);
     --tw-ring-color: color-mix(in oklab, var(--foreground) 5%, transparent);
+
+    /* Syntax token palette (lib/syntax.tsx). The default is the console's
+       monochrome blueprint; a surface repoints these to wear another theme
+       (see `.code-theme-editor` below). */
+    --syntax-plain: var(--color-ink);
+    --syntax-key: var(--color-ink);
+    --syntax-string: var(--color-ink-faint);
+    --syntax-literal: var(--color-accent);
+    --syntax-literal-style: italic;
+    --syntax-punctuation: var(--color-ink-ghost);
+    --syntax-comment: var(--color-ink-ghost);
   }
 
   html,
@@ -297,15 +593,42 @@
   }
 
   body {
-    background-color: var(--color-bg);
-    color: var(--color-ink);
+    @apply bg-background text-foreground;
     font-size: 14px;
     line-height: 20px;
+    letter-spacing: var(--tracking-normal);
   }
 
   ::selection {
     background-color: var(--color-accent);
     color: var(--color-accent-fg);
+  }
+
+  /* Monaco draws its own selection. On macOS it also makes line text
+     natively selectable under the pointer (for Look Up), so a stray browser
+     selection would paint the line as a solid accent block on hover. */
+  .monaco-editor .view-lines ::selection {
+    background-color: transparent;
+    color: currentColor;
+  }
+
+  /* Quick Edit (components/ui/code-editor-quick-edit.tsx): the picked code
+     while the card is open, then the lines the model changed. */
+  .monaco-editor .iii-quick-edit-target {
+    background-color: var(--color-surface-selected);
+  }
+  .monaco-editor .iii-quick-edit-line {
+    background-color: color-mix(in oklab, var(--color-ok) 14%, transparent);
+  }
+  .monaco-editor .iii-quick-edit-gutter {
+    width: 2px !important;
+    margin-left: 3px;
+    background-color: var(--color-ok);
+  }
+
+  /* A passage the side chat holds a quote of (lib/chat-aside.ts). */
+  ::highlight(side-chat-quote) {
+    background-color: var(--color-surface-selected);
   }
 
   /* Tailwind v4's preflight leaves buttons on `cursor: default`, so every
@@ -316,6 +639,16 @@
   button:not(:disabled),
   [role="button"]:not([aria-disabled="true"]) {
     cursor: pointer;
+  }
+
+  /* The theme flip: one short crossfade of the whole page (the hook
+     starts a view transition around the swap). Normal blending, so the
+     mid-fade never flashes lighter than either theme. */
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 180ms;
+    animation-timing-function: var(--motion-ease-standard);
+    mix-blend-mode: normal;
   }
 
   /* Scrollbars stay system-default — no ::-webkit-scrollbar restyling. */
@@ -345,11 +678,182 @@
   code {
     font-family: var(--font-code);
   }
+
+  /* Prism literals: the slant comes from the syntax palette (see :root
+     and `.code-theme-editor`), because PrismTheme cannot carry a variable. */
+  .token.number,
+  .token.boolean,
+  .token.null,
+  .token.keyword {
+    font-style: var(--syntax-literal-style);
+  }
+}
+
+/* ── Editor code surface ───────────────────────────────────────────────
+   The trace panes' code theme, one editor theme per appearance: Rauno
+   Freiberg's min-light on the light side (white ground, #24292e keys,
+   green strings, blue literals, red keywords) and his Vesper on the dark
+   side (#101010 ground, white keys, mint strings, peach literals, grey
+   punctuation). Set in Geist Mono at 13px with loose leading and wide
+   tracking so a payload reads as prose rather than a wall. Every token
+   measures ≥ 4.5:1 on its ground (min-light strings 4.6, literals 4.6;
+   Vesper comment 5.6, the rest ≥ 7). Scope it on the pane; nothing
+   outside inherits. */
+.code-theme-editor {
+  --syntax-plain: #24292e;
+  --syntax-key: #24292e;
+  --syntax-string: #22863a;
+  --syntax-literal: #1976d2;
+  --syntax-literal-style: normal;
+  --syntax-punctuation: #6e7781;
+  --syntax-comment: #8b949e;
+  --code-surface: #ffffff;
+}
+
+[data-theme="dark"] .code-theme-editor {
+  --syntax-plain: #ffffff;
+  --syntax-key: #ffffff;
+  --syntax-string: #99ffe4;
+  --syntax-literal: #ffc799;
+  --syntax-punctuation: #a0a0a0;
+  --syntax-comment: #8b8b8b;
+  --code-surface: #101010;
+}
+
+.code-theme-editor pre,
+.code-theme-editor code {
+  font-family: var(--font-geist-mono);
+  font-size: 13px;
+  line-height: 2;
+  letter-spacing: 0.03em;
+  font-variant-ligatures: none;
+  tab-size: 2;
+}
+
+.code-theme-editor pre {
+  background: var(--code-surface);
+  color: var(--syntax-plain);
 }
 
 /* Configuration uses Inter for UI chrome; Monaco only on code surfaces. */
 .configuration-surface {
-  font-family: var(--font-sans);
+  font-family: var(--font-inter);
+  /* Read by worker forms (ade/ui styles.css) with their own values as
+     fallbacks: rows here have no side padding, so nothing is inset. */
+  --settings-section-gap: 3rem;
+  --settings-row-inset: 0px;
+  --settings-sublist-fill: transparent;
+}
+
+/* Injected worker forms keep the shared settings recipes. Inside the
+   settings page those recipes read on the redesign's scale: Inter, 16px
+   semibold section titles (one step above the medium labels), 14px for
+   everything else, and its neutral group. */
+.configuration-surface .iii-ui-settings-section__title {
+  font-family: var(--font-inter);
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.5rem;
+}
+
+.configuration-surface .iii-ui-settings-section__description,
+.configuration-surface .iii-ui-settings-row__label,
+.configuration-surface .iii-ui-settings-row__description,
+.configuration-surface .iii-ui-settings-row__meta,
+.configuration-surface .iii-ui-settings-row__control,
+.configuration-surface .iii-ui-segmented__item {
+  font-family: var(--font-inter);
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+
+/* Rhythm: 20px heading to list, 24px label to control, 4px label to
+   description (the scale is in ade/ui styles.css). */
+.configuration-surface .iii-ui-settings-section {
+  gap: 1.25rem;
+}
+
+.configuration-surface .iii-ui-settings-list {
+  border-width: 1px 0;
+  border-color: var(--muted);
+  border-radius: 0;
+  background: transparent;
+}
+
+.configuration-surface .iii-ui-settings-row + .iii-ui-settings-row,
+.configuration-surface .iii-ui-settings-list[data-dividers="all"] > * + * {
+  border-top-color: var(--muted);
+}
+
+.configuration-surface .iii-ui-settings-row__inner {
+  min-height: 4.5rem;
+  gap: 1.5rem;
+  padding: 1.25rem 0;
+}
+
+.configuration-surface .iii-ui-settings-row__description,
+.configuration-surface .iii-ui-settings-row__meta {
+  margin-top: 0.25rem;
+}
+
+.configuration-surface .iii-ui-settings-row__label {
+  font-size: 1rem;
+  line-height: 1.5rem;
+}
+
+.configuration-surface .iii-ui-segmented {
+  border-radius: var(--radius-lg);
+  padding: 2px;
+  background: var(--muted);
+}
+
+.configuration-surface .iii-ui-segmented__item {
+  border-radius: 6px;
+  padding: 0.25rem 0.875rem;
+}
+
+.configuration-surface
+  .iii-ui-segmented__item:is(
+    [data-selected="true"],
+    [aria-selected="true"],
+    [aria-checked="true"]
+  ) {
+  background: var(--card);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.08),
+    0 0 0 1px rgb(0 0 0 / 0.04);
+}
+
+[data-theme="dark"] .configuration-surface .iii-ui-settings-list {
+  border-color: var(--border);
+  background: transparent;
+}
+
+[data-theme="dark"]
+  .configuration-surface
+  .iii-ui-settings-row
+  + .iii-ui-settings-row,
+[data-theme="dark"]
+  .configuration-surface
+  .iii-ui-settings-list[data-dividers="all"]
+  > *
+  + * {
+  border-top-color: var(--border);
+}
+
+[data-theme="dark"] .configuration-surface .iii-ui-segmented {
+  background: var(--secondary);
+}
+
+[data-theme="dark"]
+  .configuration-surface
+  .iii-ui-segmented__item:is(
+    [data-selected="true"],
+    [aria-selected="true"],
+    [aria-checked="true"]
+  ) {
+  background: var(--input);
+  box-shadow: none;
 }
 
 .configuration-surface .font-mono {
@@ -368,13 +872,300 @@
   font-family: var(--font-mono);
 }
 
+/* The observability worker's injected form (an external bundle) paints its
+   own cards, tabs and fields from `--obs-*` variables it derives from the
+   console tokens. Inside the settings page those variables and its sizes
+   are retuned to the page's idiom: the canvas shows through, hairlines are
+   neutral, the accent is ink, and no text sits under 14px. */
+.configuration-surface .iii-observability-ui {
+  --obs-bg: transparent;
+  --obs-card: transparent;
+  --obs-surface: var(--muted);
+  --obs-surface-strong: var(--secondary);
+  --obs-border: var(--border);
+  --obs-border-soft: var(--border);
+  --obs-border-strong: var(--input);
+  --obs-accent: var(--primary);
+  --obs-accent-muted: var(--muted);
+  --obs-accent-border: var(--input);
+  --obs-mono: var(--font-geist-mono);
+  max-width: calc(1120px + 2 * 20px);
+  padding: 0 20px 48px;
+  border: 0;
+  border-radius: 0;
+  font-family: var(--font-inter);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+/* The settings column widens its gutter with the pane (`@3xl:px-14`); the
+   form follows so its cards line up under the page title. */
+@container (min-width: 48rem) {
+  .configuration-surface .iii-observability-ui {
+    max-width: calc(1120px + 2 * 56px);
+    padding: 0 56px 48px;
+  }
+}
+
+.configuration-surface .iii-observability-ui .obs-toolbar {
+  margin-bottom: 24px;
+}
+
+.configuration-surface .iii-observability-ui .obs-kicker {
+  margin-bottom: 8px;
+  color: var(--color-ink-faint);
+  font-size: 0.875rem;
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 1.25rem;
+  text-transform: none;
+}
+
+.configuration-surface .iii-observability-ui .obs-status-pill,
+.configuration-surface .iii-observability-ui .obs-status-pill--good,
+.configuration-surface .iii-observability-ui .obs-status-pill--warn,
+.configuration-surface .iii-observability-ui .obs-status-pill--bad {
+  padding: 6px 12px;
+  border-color: var(--obs-border);
+  background: transparent;
+  color: var(--color-ink-faint);
+  font-family: var(--font-inter);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+.configuration-surface .iii-observability-ui .obs-tabs {
+  padding: 2px;
+  border-radius: var(--radius-lg);
+}
+
+.configuration-surface .iii-observability-ui .obs-tabs button {
+  padding: 6px 14px;
+  border-radius: 6px;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.25rem;
+}
+
+.configuration-surface .iii-observability-ui .obs-tabs button:hover {
+  background: transparent;
+  box-shadow: none;
+}
+
+.configuration-surface .iii-observability-ui .obs-tabs button.is-active {
+  background: var(--card);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.08),
+    0 0 0 1px rgb(0 0 0 / 0.04);
+}
+
+.configuration-surface .iii-observability-ui .obs-card {
+  padding: 24px;
+  border-radius: var(--radius-xl);
+}
+
+.configuration-surface .iii-observability-ui .obs-card h3 {
+  font-size: 1rem;
+  line-height: 1.5rem;
+}
+
+.configuration-surface .iii-observability-ui .obs-card__description,
+.configuration-surface .iii-observability-ui .obs-field__description,
+.configuration-surface .iii-observability-ui .obs-field__error,
+.configuration-surface .iii-observability-ui .obs-field__default,
+.configuration-surface .iii-observability-ui .obs-meter__caption,
+.configuration-surface .iii-observability-ui .obs-number-field__suffix,
+.configuration-surface .iii-observability-ui .obs-empty,
+.configuration-surface .iii-observability-ui .obs-error-summary,
+.configuration-surface .iii-observability-ui .obs-error-summary strong,
+.configuration-surface .iii-observability-ui .obs-banner--warn strong,
+.configuration-surface .iii-observability-ui .obs-banner--warn span,
+.configuration-surface
+  .iii-observability-ui
+  .obs-subsection__header
+  > div
+  > span,
+.configuration-surface
+  .iii-observability-ui
+  .obs-signal-panel__header
+  > div
+  > span,
+.configuration-surface .iii-observability-ui .obs-rule__index {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+
+.configuration-surface .iii-observability-ui .obs-field__label,
+.configuration-surface .iii-observability-ui .obs-meter__label,
+.configuration-surface .iii-observability-ui .obs-toggle {
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.25rem;
+}
+
+.configuration-surface .iii-observability-ui .obs-meter__label {
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.configuration-surface .iii-observability-ui .obs-meter__value {
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.configuration-surface .iii-observability-ui .obs-meter {
+  padding: 14px 16px;
+  border-radius: var(--radius-lg);
+}
+
+.configuration-surface
+  .iii-observability-ui
+  .obs-subsection__header
+  > div
+  > strong,
+.configuration-surface
+  .iii-observability-ui
+  .obs-signal-panel__header
+  > div
+  > strong {
+  font-size: 0.9375rem;
+  font-weight: 500;
+  line-height: 1.25rem;
+}
+
+.configuration-surface .iii-observability-ui .obs-field input,
+.configuration-surface .iii-observability-ui .obs-field select,
+.configuration-surface .iii-observability-ui .obs-field textarea,
+.configuration-surface .iii-observability-ui .obs-rule input,
+.configuration-surface .iii-observability-ui .obs-signal-panel input,
+.configuration-surface .iii-observability-ui .obs-signal-panel select,
+.configuration-surface .iii-observability-ui .obs-unit-field select {
+  border-color: var(--obs-border);
+  border-radius: var(--radius-lg);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+.configuration-surface .iii-observability-ui .obs-field input:focus,
+.configuration-surface .iii-observability-ui .obs-field select:focus,
+.configuration-surface .iii-observability-ui .obs-field textarea:focus,
+.configuration-surface .iii-observability-ui .obs-rule input:focus {
+  border-color: var(--muted-foreground);
+  box-shadow: 0 0 0 3px
+    color-mix(in oklab, var(--muted-foreground) 25%, transparent);
+}
+
+.configuration-surface .iii-observability-ui .obs-toggle__track {
+  width: 40px;
+  height: 24px;
+  background: var(--input);
+}
+
+.configuration-surface .iii-observability-ui .obs-toggle__thumb {
+  width: 20px;
+  height: 20px;
+  background: var(--card);
+}
+
+.configuration-surface
+  .iii-observability-ui
+  .obs-toggle.is-on
+  .obs-toggle__track {
+  background: var(--primary);
+}
+
+.configuration-surface
+  .iii-observability-ui
+  .obs-toggle.is-on
+  .obs-toggle__thumb {
+  background: var(--card);
+  transform: translateX(16px);
+}
+
+.configuration-surface .iii-observability-ui .obs-button {
+  border-radius: var(--radius-lg);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.configuration-surface .iii-observability-ui .obs-button--secondary {
+  border-color: var(--obs-border-strong);
+  background: transparent;
+  color: var(--color-ink);
+}
+
+.configuration-surface .iii-observability-ui .obs-button:hover {
+  background: var(--obs-surface);
+  filter: none;
+}
+
+.configuration-surface .iii-observability-ui .obs-card__icon {
+  border-radius: var(--radius-lg);
+}
+
+.configuration-surface .iii-observability-ui .obs-signal-panel,
+.configuration-surface .iii-observability-ui .obs-empty,
+.configuration-surface .iii-observability-ui .obs-banner {
+  border-radius: var(--radius-xl);
+}
+
+[data-theme="dark"] .configuration-surface .iii-observability-ui {
+  --obs-surface: var(--muted);
+  --obs-surface-strong: var(--secondary);
+  --obs-border: var(--border);
+  --obs-border-soft: var(--border);
+  --obs-border-strong: var(--input);
+  --obs-accent: var(--primary);
+  --obs-accent-muted: var(--muted);
+  --obs-accent-border: var(--input);
+}
+
+[data-theme="dark"]
+  .configuration-surface
+  .iii-observability-ui
+  .obs-tabs
+  button.is-active {
+  background: var(--input);
+  box-shadow: none;
+}
+
+[data-theme="dark"]
+  .configuration-surface
+  .iii-observability-ui
+  .obs-toggle__track {
+  background: var(--secondary);
+}
+
+[data-theme="dark"]
+  .configuration-surface
+  .iii-observability-ui
+  .obs-toggle__thumb {
+  background: var(--color-ink-ghost);
+}
+
+[data-theme="dark"]
+  .configuration-surface
+  .iii-observability-ui
+  .obs-toggle.is-on
+  .obs-toggle__track {
+  background: var(--muted-foreground);
+}
+
+[data-theme="dark"]
+  .configuration-surface
+  .iii-observability-ui
+  .obs-toggle.is-on
+  .obs-toggle__thumb {
+  background: var(--secondary);
+}
+
 /* Chat uses Inter for UI chrome; Monaco only on semantic code surfaces. */
 .chat-surface {
-  font-family: var(--font-sans);
+  font-family: var(--font-inter);
 }
 
 .chat-surface .font-mono {
-  font-family: var(--font-sans);
+  font-family: var(--font-inter);
 }
 
 .chat-surface pre,
@@ -389,25 +1180,56 @@
   font-family: var(--font-mono);
 }
 
-/* Function-trigger chrome uses Geist Mono; request/response code uses Monaco. */
-.function-trigger-surface,
-.function-trigger-surface .font-mono,
-.chat-surface .function-trigger-surface,
-.chat-surface .function-trigger-surface .font-mono,
-.chat-surface .function-trigger-surface [data-keep-mono],
-.chat-surface .function-trigger-surface [data-keep-mono] .font-mono {
+/* Tool descriptions use the chat typeface; code inside a tool card is set
+   like the traces page's payload panes — Geist Mono (the raw request and
+   response panes wear `.code-theme-editor` for the size, leading and token
+   palette). */
+.function-call-surface,
+.function-call-surface .font-mono,
+.chat-surface .function-call-surface,
+.chat-surface .function-call-surface .font-mono {
+  font-family: var(--font-inter);
+}
+
+.function-call-surface pre,
+.function-call-surface pre.font-mono,
+.function-call-surface code,
+.function-call-surface code.font-mono,
+.chat-surface .function-call-surface pre,
+.chat-surface .function-call-surface pre.font-mono,
+.chat-surface .function-call-surface code,
+.chat-surface .function-call-surface code.font-mono {
   font-family: var(--font-geist-mono);
 }
 
-.function-trigger-surface pre,
-.function-trigger-surface pre.font-mono,
-.function-trigger-surface code,
-.function-trigger-surface code.font-mono,
-.chat-surface .function-trigger-surface pre,
-.chat-surface .function-trigger-surface pre.font-mono,
-.chat-surface .function-trigger-surface code,
-.chat-surface .function-trigger-surface code.font-mono {
-  font-family: var(--font-code);
+/* ⌘K. A hairline ring, a soft two-step shadow and a lightly blurred scrim
+   lift it off whatever busy pane sits behind it. Its height is fixed, so
+   the field and filter row never jump while results come and go. It
+   opens with a short scale-and-fade from just above its resting place;
+   it closes instantly, because the thing you chose is what should be
+   moving then. */
+.command-palette-card {
+  animation: command-palette-enter var(--motion-duration-panel)
+    var(--motion-ease-enter) both;
+  transform-origin: 50% 0;
+}
+
+.command-palette-scrim {
+  animation: command-palette-scrim var(--motion-duration-control)
+    var(--motion-ease-standard) both;
+}
+
+@keyframes command-palette-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+}
+
+@keyframes command-palette-scrim {
+  from {
+    opacity: 0;
+  }
 }
 
 @keyframes pulse-dot {
@@ -442,6 +1264,48 @@
   }
 
   .pulse-dot {
+    animation: none;
+  }
+}
+
+/* The Activity strip's bars: the worker hue at full strength on dark; on
+   light, mixed toward the page so eight saturated hues at 5px read as one
+   calm set rather than confetti. (The detail timeline's bars are the hue
+   itself in both themes, with `worker-ink` on top — see spanVisuals.) */
+:root {
+  --strip-bar-mix: 74%;
+}
+[data-theme="dark"] {
+  --strip-bar-mix: 100%;
+}
+
+/* The live dot: a soft ring breathing outward, slower and softer than
+   pulse-dot, for the traces page's "still running" marks (LiveBadge, a
+   pending trace row). The ring takes `--live-dot-color` (the traces page
+   sets it to the warn amber: running is amber, finished is ok). */
+@keyframes live-dot {
+  0% {
+    box-shadow: 0 0 0 0
+      color-mix(
+        in oklab,
+        var(--live-dot-color, var(--color-ok)) 45%,
+        transparent
+      );
+  }
+  70% {
+    box-shadow: 0 0 0 6px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 6px transparent;
+  }
+}
+
+@utility live-dot {
+  animation: live-dot 2s var(--motion-ease-exit) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-dot {
     animation: none;
   }
 }
@@ -486,6 +1350,47 @@
 @media (prefers-reduced-motion: reduce) {
   .blink {
     animation: none;
+  }
+}
+
+/* The streaming caret. Text is already arriving block by block, so the
+   caret does not need to shout: it breathes (opacity only, ease-in-out,
+   constant motion) instead of hard-blinking at 1Hz, and it enters with the
+   first token rather than popping in. Reduced motion holds it at a steady
+   mid tone — the caret itself remains the "still generating" cue. */
+@keyframes stream-caret-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.28;
+  }
+}
+
+@keyframes stream-caret-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@utility stream-caret {
+  animation:
+    stream-caret-enter var(--motion-duration-control) var(--motion-ease-enter)
+    both,
+    stream-caret-breathe 1.1s var(--ease-in-out) var(--motion-duration-control)
+    infinite;
+  transform-origin: center;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+    opacity: 0.7;
+    transform: none;
   }
 }
 
@@ -640,113 +1545,6 @@
   }
 }
 
-/* Discoverability nudge on the workspace edge add-panel zones: the `+`
-   panel sliver shakes for ~0.8s once every 10s until the user adds a panel
-   through a zone for the first time; afterwards the sliver is gone and the
-   edge stays bare until a dwell reveals the split preview (below). */
-@keyframes edge-nudge {
-  0%,
-  8%,
-  100% {
-    transform: translateX(0);
-  }
-  1%,
-  5% {
-    transform: translateX(-2px);
-  }
-  3%,
-  7% {
-    transform: translateX(2px);
-  }
-}
-
-@utility edge-nudge {
-  animation: edge-nudge 10s ease-in-out infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .edge-nudge {
-    animation: none;
-  }
-}
-
-/* The split preview a workspace edge reveals: a pane-shaped card sliding in
-   from that edge (and back out on dismissal) with the panel motion tokens,
-   like the real pane it stands for. Its solid new-column rectangle arrives a
-   beat after the card. Reduced motion is handled by the global rule above:
-   durations and delays collapse, so each keyframe lands on its final frame. */
-@keyframes split-preview-enter-left {
-  from {
-    opacity: 0;
-    transform: translateX(-0.75rem);
-  }
-}
-
-@keyframes split-preview-enter-right {
-  from {
-    opacity: 0;
-    transform: translateX(0.75rem);
-  }
-}
-
-@keyframes split-preview-exit-left {
-  to {
-    opacity: 0;
-    transform: translateX(-0.5rem);
-  }
-}
-
-@keyframes split-preview-exit-right {
-  to {
-    opacity: 0;
-    transform: translateX(0.5rem);
-  }
-}
-
-@keyframes split-preview-column-left {
-  from {
-    opacity: 0;
-    transform: translateX(-0.375rem);
-  }
-}
-
-@keyframes split-preview-column-right {
-  from {
-    opacity: 0;
-    transform: translateX(0.375rem);
-  }
-}
-
-@utility split-preview-enter-left {
-  animation: split-preview-enter-left var(--motion-duration-panel)
-    var(--motion-ease-enter) both;
-}
-
-@utility split-preview-enter-right {
-  animation: split-preview-enter-right var(--motion-duration-panel)
-    var(--motion-ease-enter) both;
-}
-
-@utility split-preview-exit-left {
-  animation: split-preview-exit-left var(--motion-duration-fast)
-    var(--motion-ease-exit) both;
-}
-
-@utility split-preview-exit-right {
-  animation: split-preview-exit-right var(--motion-duration-fast)
-    var(--motion-ease-exit) both;
-}
-
-@utility split-preview-column-left {
-  animation: split-preview-column-left var(--motion-duration-panel)
-    var(--motion-ease-enter) 80ms both;
-}
-
-@utility split-preview-column-right {
-  animation: split-preview-column-right var(--motion-duration-panel)
-    var(--motion-ease-enter) 80ms both;
-}
-
 /* sanctioned exception to the no-gradients rule: a soft sweep across the */
 /* text mask used to telegraph "thinking" / "streaming" model states. */
 @keyframes thinking-shimmer {
@@ -826,51 +1624,6 @@
   }
 }
 
-/* Setup wizard rows: arrive with a short rise, staggered by an inline
-   animation-delay; the success checks pop in after their row. */
-@keyframes onboarding-rise {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes onboarding-pop {
-  0% {
-    opacity: 0;
-    transform: scale(0.4);
-  }
-  70% {
-    opacity: 1;
-    transform: scale(1.12);
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-@utility onboarding-rise {
-  animation: onboarding-rise var(--motion-duration-panel)
-    var(--motion-ease-enter) both;
-
-  @media (prefers-reduced-motion: reduce) {
-    animation: none;
-  }
-}
-
-@utility onboarding-pop {
-  animation: onboarding-pop 320ms var(--motion-ease-enter) both;
-
-  @media (prefers-reduced-motion: reduce) {
-    animation: none;
-  }
-}
-
 @utility thinking-shimmer {
   background-image: linear-gradient(
     90deg,
@@ -893,12 +1646,12 @@
 
 /* A quieter shimmer for an in-flight function description. Its resting tone
    sits one step below muted foreground while the sweep supplies the motion. */
-@utility function-trigger-shimmer {
+@utility function-call-shimmer {
   background-image: linear-gradient(
     90deg,
-    var(--color-trigger-running) 0%,
-    color-mix(in oklab, var(--color-trigger-running) 68%, var(--color-ink)) 50%,
-    var(--color-trigger-running) 100%
+    var(--color-call-running) 0%,
+    color-mix(in oklab, var(--color-call-running) 68%, var(--color-ink)) 50%,
+    var(--color-call-running) 100%
   );
   background-size: 200% 100%;
   background-clip: text;
@@ -908,7 +1661,7 @@
 
   @media (prefers-reduced-motion: reduce) {
     background-image: none;
-    color: var(--color-trigger-running);
+    color: var(--color-call-running);
     animation: none;
   }
 }
@@ -937,17 +1690,63 @@
 @keyframes timeline-enter {
   0% {
     opacity: 0;
-    transform: translateY(3px) scale(0.96);
+    filter: blur(4px);
+    transform: translateY(12px);
   }
   100% {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    filter: blur(0);
+    transform: translateY(0);
   }
 }
 
+/* A new bar rises into place — opacity, a 4px blur and a 12px lift over
+   300ms on ease-out — the way a row lands in a Linear list: present at
+   once, finished a breath later. */
 @utility timeline-enter {
-  animation: timeline-enter var(--motion-duration-panel) var(--motion-ease-exit)
-    both;
+  transform-origin: left center;
+  animation: timeline-enter 300ms ease-out both;
+}
+
+/* A span that is still running: its right edge fades to nothing (the
+   now-edge is not a wall) and a slow amber sweep crosses the bar, so the
+   eye finds the frontier of a live trace without reading a label. The
+   `quiet` variant keeps the fade and drops the sweep — for the 4px lines
+   of the Activity strip, where a sweep is noise. */
+@keyframes trace-running-sweep {
+  from {
+    background-position: -140px 0;
+  }
+  to {
+    background-position: calc(100% + 140px) 0;
+  }
+}
+
+@utility trace-running {
+  -webkit-mask: linear-gradient(90deg, #000 calc(100% - 22px), transparent);
+  mask: linear-gradient(90deg, #000 calc(100% - 22px), transparent);
+  background-image: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in oklab, var(--color-warn) 32%, transparent),
+    transparent
+  );
+  background-size: 140px 100%;
+  background-repeat: no-repeat;
+  animation: trace-running-sweep 1.5s linear infinite;
+}
+
+@utility trace-running-quiet {
+  -webkit-mask: linear-gradient(90deg, #000 calc(100% - 10px), transparent);
+  mask: linear-gradient(90deg, #000 calc(100% - 10px), transparent);
+}
+
+/* The now-line of a live trace: a 1px amber hairline with a soft glow,
+   riding the right edge of the longest running span. */
+@utility trace-playhead {
+  background: var(--color-warn);
+  box-shadow: 0 0 10px color-mix(in oklab, var(--color-warn) 55%, transparent);
+  opacity: 0.75;
 }
 
 /* live-timeline re-packs — geometry changes glide instead of teleporting.
@@ -964,11 +1763,26 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* Reduced motion: the entrance becomes an opacity cross-fade, never an
+     instant pop; the running sweep goes, the edge fade stays. */
   .timeline-enter {
-    animation: none;
+    animation: timeline-fade 300ms ease-out both;
   }
   .timeline-glide {
     transition: none;
+  }
+  .trace-running {
+    animation: none;
+    background-image: none;
+  }
+}
+
+@keyframes timeline-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
   }
 }
 
@@ -1056,6 +1870,18 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* A list inside a list counts differently, so the eye can tell the levels
+   apart: 1. then a. then i. — the same in the composer and the reply. */
+.composer-editor .composer-ol .composer-ol,
+.chat-prose ol ol {
+  list-style: lower-alpha;
+}
+
+.composer-editor .composer-ol .composer-ol .composer-ol,
+.chat-prose ol ol ol {
+  list-style: lower-roman;
+}
+
 .composer-editor .composer-li {
   margin: 0;
 }
@@ -1105,7 +1931,7 @@
   user-select: none;
 }
 
-/* The project trigger reads as a strip tucked behind the composer card. On
+/* The project chip stays inside the composer. During a conversation on
    mobile the blurred composer is a one-line field, like a text input: the
    toolbar folds away with the extra lines, and focusing it grows the
    writing surface (and its buttons) back. */
@@ -1115,13 +1941,14 @@
      padding, so the next line never peeks in. The measured content height
      stays in the inline custom property, so focus animates straight back
      to it; the measuring pass keeps `height: auto`. */
-  .composer-shell:not(:focus-within) .composer-editor {
+  .composer-shell:not(:focus-within):not([data-composer-welcome])
+  .composer-editor {
     min-height: 36px;
     padding-bottom: 0;
     overflow-y: hidden;
   }
 
-  .composer-shell:not(:focus-within)
+  .composer-shell:not(:focus-within):not([data-composer-welcome])
     .composer-editor[data-composer-height-ready]:not(
       [data-composer-height-measuring]
     ) {
@@ -1134,24 +1961,49 @@
 
   /* Blurred: no toolbar, and the slot takes over the editor's bottom
      padding so the single line sits centred in the card. */
-  .composer-shell:not(:focus-within):not([data-composer-streaming])
+  .composer-shell:not(:focus-within):not([data-composer-welcome]):not(
+    [data-composer-streaming]
+  )
   .composer-mobile-toolbar {
     display: none;
   }
 
-  .composer-shell:not(:focus-within):not([data-composer-streaming])
+  .composer-shell:not(:focus-within):not([data-composer-welcome]):not(
+      [data-composer-streaming]
+    )
     .composer-editor-slot {
     padding-bottom: 12px;
   }
 
+  /* The compact row (a side chat's composer) keeps its buttons beside the
+     field: one 44px line, focused or not, that grows as the text does. */
+  .composer-shell[data-composer-compact] .composer-editor-slot {
+    padding-bottom: 0;
+  }
+
+  .composer-shell[data-composer-compact] .composer-editor {
+    min-height: 44px;
+  }
+
+  .composer-shell[data-composer-compact]:not(:focus-within)
+    .composer-editor[data-composer-height-ready]:not(
+      [data-composer-height-measuring]
+    ) {
+    height: 44px;
+  }
+
   /* While a turn runs the send/stop button is the only way to stop it on
      a phone, so it alone survives the blur, parked at the card's edge. */
-  .composer-shell:not(:focus-within)[data-composer-streaming]
+  .composer-shell:not(:focus-within):not(
+    [data-composer-welcome]
+  )[data-composer-streaming]
   .composer-mobile-toolbar {
     justify-content: flex-end;
   }
 
-  .composer-shell:not(:focus-within)[data-composer-streaming]
+  .composer-shell:not(:focus-within):not(
+      [data-composer-welcome]
+    )[data-composer-streaming]
     .composer-mobile-toolbar
     > :not(.composer-action) {
     display: none;
@@ -1164,15 +2016,50 @@
   }
 }
 
-/* viewport: phone chrome — 16px editor text on phones, 14px on desktop */
+/* viewport: phone chrome — the desktop composer keeps the phone's 16px text
+   on a tighter 24px line (16/24, as ChatGPT and Grok set theirs) and rests
+   at about two lines, growing as the draft does */
 @media (min-width: 640px) {
-  .composer-editor,
-  .composer-placeholder {
-    font-size: 14px;
-  }
-
   .composer-editor {
     min-height: 56px;
+  }
+
+  .composer-shell .composer-editor,
+  .composer-shell .composer-placeholder {
+    padding: 12px 16px 8px;
+    font-size: 16px;
+    line-height: 1.5;
+  }
+
+  .composer-shell .composer-editor {
+    min-height: 60px;
+  }
+
+  .chat-message-action {
+    width: 28px;
+    height: 28px;
+  }
+}
+
+/* Send / stop is one 34px disc at every width: on a phone a 44px fill
+   outweighed the whole toolbar. A finger still gets 44px: the disc's
+   invisible ring (5px each side) takes the tap on touch screens. */
+.composer-shell .composer-action {
+  width: 34px;
+  height: 34px;
+}
+
+@media (pointer: coarse) {
+  .composer-shell .composer-action {
+    position: relative;
+    margin-inline-start: 2px;
+  }
+
+  .composer-shell .composer-action::before {
+    content: "";
+    position: absolute;
+    inset: -5px;
+    border-radius: 9999px;
   }
 }
 
@@ -1203,4 +2090,87 @@
     [data-image-zoom-exempt] *
   ) {
   cursor: zoom-in;
+}
+
+/* ── shadcn/ui (Base UI) ───────────────────────────────────────────────
+   The shadcn utilities (`bg-background`, `text-muted-foreground`,
+   `border-border`, `ring-ring`, `rounded-lg`, `shadow-md`, `tracking-tight`)
+   read the design-system variables defined at the top of this file. The
+   one deliberate exception is `accent`: `--color-accent` is the console's
+   primary fill (see the aliases above), so a stock `bg-accent
+   text-accent-foreground` pair still contrasts (the foreground is the
+   fill's own), while hover washes belong on `muted` / `surface-hover`
+   (theme-hover-conformance.test.ts). */
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent-foreground: var(--color-accent-fg);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+}
+
+/* Monaco's in-page button tooltips (the find widget's "Close (Escape)",
+   match case, regex) open inside the editor's clipped box: above a find
+   bar at the top of an editor they were cut down to a sliver and covered
+   ✕, so a click there closed nothing. The buttons carry native titles
+   instead (CodeEditor `titleFindButtons`). Editor content hovers (types,
+   docs) are not `workbench-hover` and are untouched. Unlayered, so
+   Monaco's own (unlayered) stylesheet cannot win. */
+.context-view:has(.monaco-hover.workbench-hover) {
+  display: none !important;
+}
+
+/* The find widget's ✕ is absolutely placed at Monaco's `top: 5px`, which
+   sits it 2.5px above the row it closes (the field, the count and the
+   arrows all centre 15.5px down). Centre it on that row; it stays on the
+   first row when the replace row opens beneath. `.visible` outranks
+   Monaco's own rule, which is injected after this sheet. */
+.monaco-editor .find-widget.visible .button.codicon-widget-close {
+  top: 7.5px;
+}
+
+/* Its replace toggle (›, far left) sits 1px low on the same row. */
+.monaco-editor .find-widget.visible > .button.toggle {
+  margin-top: 3px;
+}
+
+/* viewport: phone chrome — the `overlays` slot's `--overlay-inset-top`
+   (ExtOverlays.tsx): the bottom of the shell's chrome, the top bar plus a
+   pane's header row and their hairlines. Phones stack a 56px bar over a
+   56px pane header; from 640px it is a 48px bar over a 44px header. A
+   worker overlay docked to a top corner sits below this line. */
+[data-ext-overlays] {
+  --overlay-inset-top: 113px;
+}
+
+@media (min-width: 640px) {
+  [data-ext-overlays] {
+    --overlay-inset-top: 93px;
+  }
 }

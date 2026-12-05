@@ -1,0 +1,5 @@
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 100 100 0 0 0 0 0 0 100 100 0 0 0 0 0 0
+  eth0: 98765432 100 0 0 0 0 0 0 1234567 100 0 0 0 0 0 0
+ wlan0: 0 100 0 0 0 0 0 0 0 100 0 0 0 0 0 0

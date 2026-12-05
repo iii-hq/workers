@@ -15,12 +15,19 @@ Moonshot chat families, enriched with a curated capability snapshot →
 `provider::kimi::count_tokens` counts a prompt through Moonshot's own
 estimator endpoint behind `router::count_tokens`, so the number is the
 upstream's rather than a local reconstruction of it. Counting never runs the
-model.
+model. The count body is the chat body's `messages` and `tools` without the
+generation knobs; `response_format` is left out, since Moonshot documents the
+estimator with `model` and `messages` only. Whether the estimator meters
+`tools`, and whether it accepts and meters `response_format`, is not yet
+measured: run
+`MOONSHOT_API_KEY=… cargo test --test live_count_probe -- --ignored --nocapture`
+to compare it with what chat bills.
 
 ## Behavior
 
 - **Registration:** self-declares via `router::provider::register` with
-  backoff until acked, and re-declares on the `router::ready` trigger type.
+  backoff until acked, and re-declares on every `router::on-ready` event
+  (it observes that function at boot; the observer outlives router restarts).
   The declaration carries no static `models` slice — `GET /v1/models` is the
   source of truth and a refresh fires right after registration. Defaults:
   `api_url: https://api.moonshot.ai/v1/chat/completions`,

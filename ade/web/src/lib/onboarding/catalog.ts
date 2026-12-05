@@ -1,8 +1,7 @@
 /**
  * What the setup wizard knows before it asks the engine anything: the
  * subscription providers a local CLI sign-in unlocks, the API-key env var
- * each key provider declares, the judge strategies, and the five things the
- * harness should show a new user as early as possible.
+ * each key provider declares, and the judge strategies.
  *
  * Worker names are registry slugs — what `compose::add` resolves. A
  * development checkout can point any of them at a local directory through
@@ -12,7 +11,7 @@
 
 /** A provider that turns a local CLI sign-in into models, no API key. */
 export interface SubscriptionProvider {
-  /** `console::onboarding::scan` tool id. */
+  /** `ade::onboarding::scan` tool id. */
   toolId: 'claude-code' | 'codex'
   /** Provider id the worker declares to llm-router. */
   providerId: string
@@ -20,6 +19,14 @@ export interface SubscriptionProvider {
   title: string
   /** What the user pays with, in their words. */
   plan: string
+  /** Installs the CLI when it is not on this machine. */
+  install: string
+  /** Signs the CLI in to the subscription. */
+  signIn: string
+  /** What to do once `signIn` is running, when it is not the whole story. */
+  signInNote?: string
+  /** Signs in from the ADE instead, when the provider rejects the CLI's sign-in. */
+  deviceLogin?: DeviceProvider
 }
 
 export const SUBSCRIPTION_PROVIDERS: readonly SubscriptionProvider[] = [
@@ -29,6 +36,9 @@ export const SUBSCRIPTION_PROVIDERS: readonly SubscriptionProvider[] = [
     worker: 'provider-claude-code',
     title: 'Claude Code',
     plan: 'your Claude Pro or Max plan',
+    install: 'npm install -g @anthropic-ai/claude-code',
+    signIn: 'claude',
+    signInNote: 'then type /login',
   },
   {
     toolId: 'codex',
@@ -36,22 +46,38 @@ export const SUBSCRIPTION_PROVIDERS: readonly SubscriptionProvider[] = [
     worker: 'provider-openai-codex',
     title: 'Codex',
     plan: 'your ChatGPT plan',
+    install: 'npm install -g @openai/codex',
+    signIn: 'codex login',
+    deviceLogin: {
+      providerId: 'openai-codex',
+      worker: 'provider-openai-codex',
+      title: 'Codex',
+      plan: 'your ChatGPT plan',
+      site: 'ChatGPT',
+      loginStart: 'provider::openai-codex::login::start',
+      loginPoll: 'provider::openai-codex::login::poll',
+      handle: 'login_id',
+    },
   },
 ]
 
 /**
  * A provider that signs in with a device flow from the ADE: the worker hands
- * out a code, the person enters it on `provider`'s page, the ADE polls.
+ * out a code, the person enters it on `site`'s page, the ADE polls.
  */
 export interface DeviceProvider {
   providerId: string
   worker: string
   title: string
   plan: string
-  /** Returns `{ user_code, verification_uri, device_code }`. */
+  /** Where the code is entered, in the person's words. */
+  site: string
+  /** Returns `{ user_code, verification_uri }` and the `handle`. */
   loginStart: string
-  /** Takes `{ device_code }`, returns `{ status }`. */
+  /** Takes `{ [handle] }`, returns `{ status }`. */
   loginPoll: string
+  /** What `loginStart` names the sign-in that `loginPoll` follows. */
+  handle: 'device_code' | 'login_id'
 }
 
 export const DEVICE_PROVIDERS: readonly DeviceProvider[] = [
@@ -60,8 +86,10 @@ export const DEVICE_PROVIDERS: readonly DeviceProvider[] = [
     worker: 'provider-github-copilot',
     title: 'GitHub Copilot',
     plan: 'your GitHub Copilot plan',
+    site: 'GitHub',
     loginStart: 'provider::github-copilot::login::start',
     loginPoll: 'provider::github-copilot::login::poll',
+    handle: 'device_code',
   },
 ]
 
@@ -139,7 +167,7 @@ export interface JudgeOption {
   worker: string
   title: string
   summary: string
-  /** Where it runs and what it costs the machine. */
+  /** What it needs: the key it uses, or what it costs the machine. */
   runs: string
   /** A hosted judge needs a key; local judges download a model instead. */
   envVar?: string
@@ -156,7 +184,7 @@ export const JUDGE_OPTIONS: readonly JudgeOption[] = [
     title: 'Jev by TypeSafe',
     summary:
       'A model trained only to make typed decisions. Fast and the most accurate option.',
-    runs: 'Hosted · needs a TypeSafe API key',
+    runs: 'Uses a TypeSafe API key',
     envVar: 'TYPESAFE_API_KEY',
     keyOwner: 'TypeSafe',
     keysUrl: 'https://typesafe.ai',
@@ -168,7 +196,7 @@ export const JUDGE_OPTIONS: readonly JudgeOption[] = [
     title: 'Decisions by OpenAI',
     summary:
       "OpenAI's hosted Decisions API: a choice or a score with its probabilities, in one call.",
-    runs: 'Hosted · needs an OpenAI API key',
+    runs: 'Uses an OpenAI API key',
     envVar: 'OPENAI_API_KEY',
     keyOwner: 'OpenAI',
     keysUrl: 'https://platform.openai.com/api-keys',
@@ -179,21 +207,29 @@ export const JUDGE_OPTIONS: readonly JudgeOption[] = [
     title: 'Clef by Cloudflare',
     summary:
       "Cloudflare's decision model. Decides every question of a call in one pass, on this machine.",
-    runs: 'Runs on this machine · a GPU is recommended · downloads its 6.5 GB model once',
+    runs: 'GPU recommended · downloads a 6.5 GB model once',
   },
   {
     id: 'laya',
     worker: 'judge-laya',
     title: 'Laya',
     summary: 'Small decision models that run on this machine.',
-    runs: 'Runs on this machine · CPU is enough · downloads its models once',
+    runs: 'CPU is enough · downloads small models once',
   },
   {
     id: 'decider',
     worker: 'judge-decider',
     title: 'Decider',
     summary: 'A larger decision model that runs on this machine.',
-    runs: 'Runs on this machine · a GPU is recommended · downloads its model once',
+    runs: 'GPU recommended · downloads its model once',
+  },
+  {
+    id: 'semif',
+    worker: 'judge-semif',
+    title: 'SemIf',
+    summary:
+      'Reads each decision from an open model in one pass, on this machine.',
+    runs: 'CPU or GPU · downloads a 4B model once',
   },
 ]
 
@@ -203,62 +239,42 @@ export { SECRETS_WORKER } from '@/lib/secrets'
 export const ROUTER_CONFIGURATION = 'llm-router'
 
 /** Where Judge already works for the harness once it is installed. */
-export const JUDGE_USES: readonly { where: string; what: string }[] = [
+export type JudgeUseId = 'search' | 'repair' | 'browser'
+
+export const JUDGE_USES: readonly {
+  id: JudgeUseId
+  where: string
+  /** The one-line version, for the setup step. */
+  short: string
+  what: string
+}[] = [
   {
+    id: 'search',
     where: 'Function search',
+    short: 'Picks the right function for a call',
     what: 'picks the right function among everything your backend registers, instead of stuffing every schema into the prompt',
   },
   {
+    id: 'repair',
     where: 'Argument repair',
-    what: 'fixes a malformed tool call before it fails, without another round trip to the model',
+    short: 'Fixes a broken function call before it fails',
+    what: 'fixes a malformed function call before it fails, without another round trip to the model',
   },
   {
-    where: 'Browser automation',
+    id: 'browser',
+    where: 'Browser actions',
+    short: 'Chooses what to click on a page',
     what: 'chooses which element on a page an agent should act on',
   },
 ]
 
-export type PillarId =
-  | 'extensible'
-  | 'discoverable'
-  | 'optimized'
-  | 'composable'
-  | 'reactive'
-
-export interface Pillar {
-  id: PillarId
-  title: string
-  /** One line for the welcome step. */
-  line: string
-}
-
-export const PILLARS: readonly Pillar[] = [
-  {
-    id: 'extensible',
-    title: 'Extensible',
-    line: 'The harness builds tools for itself — a kanban board for its own work, a stories view to review your UI.',
-  },
-  {
-    id: 'discoverable',
-    title: 'Discoverable',
-    line: 'It runs inside your backend: it knows every function your workers register and can call them directly.',
-  },
-  {
-    id: 'optimized',
-    title: 'Optimized',
-    line: 'Judge finds the function or skill that matters for each step, so prompts stay small and precise.',
-  },
-  {
-    id: 'composable',
-    title: 'Composable',
-    line: 'Most things already exist in the registry at workers.iii.dev — add a worker instead of building it.',
-  },
-  {
-    id: 'reactive',
-    title: 'Reactive',
-    line: 'Agents subscribe to triggers and wake the moment something happens — no polling loops.',
-  },
-]
+/**
+ * The guided tour that follows setup: the `learn-iii` worker's card walks
+ * through the ADE stage by stage, with the models just connected. The tour
+ * gate adds the worker when the tour comes due, then opens it.
+ */
+export const TOUR_WORKER = 'onboarding'
+export const TOUR_PAGE = 'learn-iii'
 
 /** The console configuration key that overrides worker sources (development). */
 export const WORKER_SOURCES_KEY = 'onboarding'

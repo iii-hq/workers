@@ -1,4 +1,5 @@
 import {
+  type LucideIcon,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
@@ -41,6 +42,18 @@ export interface PageSidebarProps
   header?: React.ReactNode
   /** Compact actions rendered below the toggle in the collapsed rail. */
   collapsedActions?: React.ReactNode
+  /**
+   * Where the collapse toggle sits in the top row. `inner` (default) hugs
+   * the edge against the main column; `outer` hugs the pane's outer edge,
+   * so the toggle leads the row and the header content follows it.
+   */
+  togglePlacement?: 'inner' | 'outer'
+  /**
+   * The toggle's glyphs, when the panel is something more specific than a
+   * panel (the chat history's toggle wears a history mark). Defaults to the
+   * panel-open / panel-close pair for the sidebar's side.
+   */
+  toggleIcons?: { expanded: LucideIcon; collapsed: LucideIcon }
 
   /** Controlled expanded width. Existing fixed-width usages remain supported. */
   width?: number
@@ -79,6 +92,29 @@ export interface PageSidebarProps
    * beside the main column and opens the navigation as an overlay.
    */
   narrowMode?: 'inline' | 'drawer'
+  /**
+   * Each new value expands the sidebar, or opens the drawer when narrow, so a
+   * rail action can reveal the content it points at. The first value is the
+   * baseline and does nothing.
+   */
+  expandRequest?: number
+  /**
+   * Each new value collapses the sidebar, or closes the drawer when narrow,
+   * so a header button or a shortcut outside it can put it away in either
+   * presentation. The first value is the baseline and does nothing.
+   */
+  collapseRequest?: number
+  /**
+   * How far below its container's top the drawer opens: its panel, scrim
+   * and toggle start there, so a header above it stays in reach (the chat's
+   * pane button that opened the drawer also closes it). 0 by default.
+   */
+  drawerOffsetTop?: number
+  /**
+   * Whether picking a button, link or tab inside the open drawer closes it
+   * (default). Turn it off for a panel people keep working in.
+   */
+  closeDrawerOnSelect?: boolean
 }
 
 function clampWidth(width: number, minWidth: number, maxWidth: number): number {
@@ -134,6 +170,22 @@ function writeStoredState(
   )
 }
 
+/**
+ * Fold or unfold every collapsible `PageSidebar` kept under `storageKey`
+ * from outside it (a header's pane button, a shortcut): the same stored
+ * state and sync event its own toggle writes. The width is kept.
+ */
+export function setPageSidebarCollapsed(
+  storageKey: string,
+  collapsed: boolean,
+): void {
+  writeStoredState(
+    storageKey,
+    { ...readStoredState(storageKey), collapsed },
+    'external-toggle',
+  )
+}
+
 function firstFocusable(root: HTMLElement): HTMLElement | null {
   return root.querySelector<HTMLElement>(
     'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
@@ -154,6 +206,8 @@ export function PageSidebar({
   children,
   header,
   collapsedActions,
+  togglePlacement = 'inner',
+  toggleIcons,
   width: controlledWidth,
   defaultWidth = controlledWidth ?? DEFAULT_WIDTH,
   minWidth = DEFAULT_MIN_WIDTH,
@@ -168,6 +222,10 @@ export function PageSidebar({
   narrow = false,
   narrowBelow,
   narrowMode = 'inline',
+  expandRequest,
+  collapseRequest,
+  drawerOffsetTop = 0,
+  closeDrawerOnSelect = true,
   className,
   style,
   ...rest
@@ -491,7 +549,7 @@ export function PageSidebar({
     if (controlledCollapsed === undefined) persist({ collapsed: next })
   }, [controlledCollapsed, onCollapsedChange, persist, preferredCollapsed])
 
-  const setDrawer = React.useCallback((next: boolean) => {
+  const setDrawer = React.useCallback((next: boolean, refocus = true) => {
     setAnimateToggle(true)
     if (motionTimerRef.current !== null)
       window.clearTimeout(motionTimerRef.current)
@@ -500,8 +558,41 @@ export function PageSidebar({
       setAnimateToggle(false)
     }, MOTION_CLEANUP_MS)
     setDrawerOpen(next)
-    if (!next) toggleRef.current?.focus({ preventScroll: true })
+    if (!next && refocus) toggleRef.current?.focus({ preventScroll: true })
   }, [])
+
+  const expandRequestRef = React.useRef(expandRequest)
+  React.useEffect(() => {
+    if (expandRequestRef.current === expandRequest) return
+    expandRequestRef.current = expandRequest
+    if (hostDrawer) setDrawer(true)
+    else if (effectiveCollapsed) toggle()
+  }, [expandRequest, hostDrawer, effectiveCollapsed, setDrawer, toggle])
+
+  const collapseRequestRef = React.useRef(collapseRequest)
+  React.useEffect(() => {
+    if (collapseRequestRef.current === collapseRequest) return
+    collapseRequestRef.current = collapseRequest
+    if (effectiveCollapsed) return
+    if (hostDrawer) {
+      // Focus follows only when it was inside the drawer that is closing;
+      // a shortcut from the composer leaves the caret where it was.
+      const active = document.activeElement
+      setDrawer(
+        false,
+        active instanceof Node &&
+          Boolean(expandedRef.current?.contains(active)),
+      )
+    } else if (collapsible && !effectiveNarrow) toggle()
+  }, [
+    collapseRequest,
+    hostDrawer,
+    effectiveCollapsed,
+    effectiveNarrow,
+    collapsible,
+    setDrawer,
+    toggle,
+  ])
 
   // Preserve the original zero-behavior primitive for existing consumers.
   if (!managed) {
@@ -525,11 +616,20 @@ export function PageSidebar({
 
   const showResize = resizable && !effectiveNarrow && !effectiveCollapsed
   const showToggle = (collapsible && !effectiveNarrow) || hostDrawer
+  // An outer toggle never shifts with the drawer: it already sits on the
+  // edge the drawer opens away from.
   const drawerToggleOffset =
-    hostDrawer && drawerOpen ? drawerWidth - COLLAPSED_WIDTH : undefined
+    hostDrawer && drawerOpen && togglePlacement === 'inner'
+      ? drawerWidth - COLLAPSED_WIDTH
+      : undefined
+  const toggleAtLeft =
+    togglePlacement === 'outer' ? side === 'left' : side === 'right'
   const enterFrom = side === 'left' ? '-translate-x-1' : 'translate-x-1'
-  const ExpandedIcon = side === 'left' ? PanelLeftClose : PanelRightClose
-  const CollapsedIcon = side === 'left' ? PanelLeftOpen : PanelRightOpen
+  const ExpandedIcon =
+    toggleIcons?.expanded ??
+    (side === 'left' ? PanelLeftClose : PanelRightClose)
+  const CollapsedIcon =
+    toggleIcons?.collapsed ?? (side === 'left' ? PanelLeftOpen : PanelRightOpen)
 
   return (
     <aside
@@ -539,9 +639,21 @@ export function PageSidebar({
       data-resizing={isResizing ? '' : undefined}
       data-narrow={effectiveNarrow ? '' : undefined}
       data-drawer={hostDrawer ? (drawerOpen ? 'open' : 'closed') : undefined}
-      style={{ ...style, width: effectiveWidth }}
+      style={
+        {
+          ...style,
+          width: effectiveWidth,
+          // Where the drawer's scrim, panel and toggle start (0 unset).
+          '--page-sidebar-drawer-top': drawerOffsetTop
+            ? `${drawerOffsetTop}px`
+            : undefined,
+        } as React.CSSProperties
+      }
       className={cn(
         'relative shrink-0 min-h-0 bg-sidebar',
+        side === 'left'
+          ? 'border-r border-sidebar-border'
+          : 'border-l border-sidebar-border',
         hostDrawer ? 'overflow-visible' : 'overflow-hidden',
         hostDrawer && drawerOpen && 'z-10',
         effectiveNarrow && !hostDrawer && 'flex-1 min-w-0',
@@ -574,7 +686,7 @@ export function PageSidebar({
           tabIndex={-1}
           aria-label={`close ${label}`}
           className={cn(
-            'absolute inset-y-0 z-10 cursor-default bg-ink/25',
+            'absolute top-[var(--page-sidebar-drawer-top,0px)] bottom-0 z-10 cursor-default bg-ink/25',
             side === 'left' ? 'left-0' : 'right-0',
           )}
           style={{ width: containerWidth > 0 ? containerWidth : '100vw' }}
@@ -589,12 +701,17 @@ export function PageSidebar({
         aria-hidden={effectiveCollapsed || undefined}
         style={{ width: panelWidth }}
         className={cn(
-          'absolute inset-y-0 flex min-h-0 flex-col overflow-hidden',
+          'absolute flex min-h-0 flex-col overflow-hidden',
+          hostDrawer
+            ? 'top-[var(--page-sidebar-drawer-top,0px)] bottom-0'
+            : 'inset-y-0',
           side === 'left' ? 'left-0' : 'right-0',
           hostDrawer &&
             cn(
               'z-20 bg-sidebar',
-              side === 'left' ? 'border-r border-edge' : 'border-l border-edge',
+              side === 'left'
+                ? 'border-r border-sidebar-border'
+                : 'border-l border-sidebar-border',
             ),
           effectiveCollapsed
             ? cn('pointer-events-none opacity-0', enterFrom)
@@ -609,7 +726,7 @@ export function PageSidebar({
           chromeFocusRef.current = false
         }}
         onClickCapture={(event) => {
-          if (!hostDrawer || !drawerOpen) return
+          if (!hostDrawer || !drawerOpen || !closeDrawerOnSelect) return
           const target = event.target
           if (
             target instanceof Element &&
@@ -624,7 +741,7 @@ export function PageSidebar({
         <div
           className={cn(
             'flex min-h-11 shrink-0 items-center gap-2 px-3',
-            showToggle && (side === 'left' ? 'pr-11' : 'pl-11'),
+            showToggle && (toggleAtLeft ? 'pl-11' : 'pr-11'),
           )}
         >
           {header ?? (
@@ -677,9 +794,10 @@ export function PageSidebar({
                 : { right: drawerToggleOffset + 4 }
           }
           className={cn(
-            'absolute top-2 z-30 size-7',
-            drawerToggleOffset === undefined &&
-              (side === 'left' ? 'right-1' : 'left-1'),
+            'absolute z-30 size-7',
+            drawerToggleOffset === undefined
+              ? cn('top-2', toggleAtLeft ? 'left-1' : 'right-1')
+              : 'top-[calc(var(--page-sidebar-drawer-top,0px)+0.5rem)]',
           )}
         >
           <span className="relative block size-4" aria-hidden>

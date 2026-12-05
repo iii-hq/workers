@@ -8,11 +8,11 @@ use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::bridge::{now_ms, WATCH_LEASE_MS};
+use crate::bridge::{WATCH_LEASE_MS, now_ms};
 use crate::input;
-use crate::sim::{content_blocks, MediaInfo, Sim, MAX_READ_CHUNK};
+use crate::sim::{MAX_READ_CHUNK, MediaInfo, Sim, content_blocks};
 use crate::simctl::{Device, Runtime};
 use crate::tenant;
 
@@ -377,7 +377,7 @@ functions! {
         "Erase a shut-down simulator's content and settings (factory reset).",
         DeviceInput => DeviceOutput;
     OPEN = "ios-simulator::open",
-        "Open a simulator for the user: a live iPhone floating over the console, booting it first if it is shut down. Use it (not console::workspace::open) whenever the user asks to open, show or watch a simulator; driving one with gesture, type, button, apps or screenshot shows it too.",
+        "Open a simulator for the user: a live iPhone floating over the console, booting it first if it is shut down. Use it (not ade::workspace::open) whenever the user asks to open, show or watch a simulator; driving one with gesture, type, button, apps or screenshot shows it too.",
         DeviceInput => DeviceOutput;
     SCREENSHOT = "ios-simulator::screenshot",
         "Take a screenshot of a booted simulator. Saves the PNG to the tenant's media and returns a preview; its pixels are the coordinate space of touch and gesture.",
@@ -422,7 +422,7 @@ functions! {
         "Internal: one raw touch phase (down/move/up, optional second finger) for the live view. Agents use ios-simulator::gesture.",
         TouchInput => Ack;
     WATCH = "ios-simulator::watch",
-        "Internal: start or renew the live view of a simulator for 15s; frames arrive as ios-simulator::frame-event triggers bound to its udid. Console plumbing; agents use ios-simulator::screenshot.",
+        "Internal: start or renew the live view of a simulator for 15s; frames arrive as calls of ios-simulator::on-frame-event, observed with its udid. Console plumbing; agents use ios-simulator::screenshot.",
         DeviceInput => WatchOutput;
     FRAME = "ios-simulator::frame",
         "Internal: newest live-view frame of a watched simulator, or nothing when since_seq is current. Not an agent function.",

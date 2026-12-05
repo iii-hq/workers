@@ -1,0 +1,2 @@
+[env]
+"CMAKE_PROJECT_whisper.cpp_INCLUDE" = { value = "voice/cmake/whisper.cmake", relative = true }

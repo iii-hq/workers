@@ -15,18 +15,18 @@ in tests.
 
 | Path | Responsibility |
 |---|---|
-| [src/main.rs](../src/main.rs) | Boot: CLI (`--config` seed, `--url`, `--manifest`), engine connect, **register the config schema (+ optional seed) with the `configuration` worker and fetch the authoritative value** (boot-fatal on failure), build adapters from it, `register_all`, then bind the `configuration` hot-reload trigger; Ctrl+C → `shutdown_async`. |
+| [src/main.rs](../src/main.rs) | Boot: CLI (`--config` seed, `--url`, `--manifest`), engine connect, **register the config schema (+ optional seed) with the `configuration` worker and fetch the authoritative value** (boot-fatal on failure), build adapters from it, `register_all`, observe `router::models::on-changed` for the budget-cache flush, then observe `configuration::on-updated` for hot reload; Ctrl+C → `shutdown_async`. |
 | [src/lib.rs](../src/lib.rs) | Module tree only. |
 | [src/types.rs](../src/types.rs) | Wire contracts shared with the agentic family: `Role`, `ContentBlock` (5 variants), `AgentMessage` (4 roles), `ModelInput`, `ModelLimits`, `Model`, `ThinkingLevel`, `AgentFunction`. Serde renames keep the JSON byte-compatible with the TypeScript spec and session-manager's Rust copy. |
 | [src/config.rs](../src/config.rs) | `WorkerConfig` (13 budget/prune/cap/lease knobs incl. `lease_dir`, `~/`-expanded via `resolved_lease_dir`), each with a serde default; `deny_unknown_fields` so a typo'd key fails loudly. Also the JSON-Schema source (`json_schema`/`to_json`/`from_json`, derived `JsonSchema`) and the env-expanding seed parser (`from_file`/`from_yaml`); `boot_signature` names the one structural field (`lease_dir`). |
-| [src/configuration.rs](../src/configuration.rs) | The `configuration` worker client: `register_config` (schema + seed), `fetch_config` (authoritative, env-expanded), the `ConfigCell` snapshot + `apply_config`, the `FsLeaseStore` rebuild-and-swap on a `lease_dir` change, and the `context::on-config-change` trigger handler. |
+| [src/configuration.rs](../src/configuration.rs) | The `configuration` worker client: `register_config` (schema + seed), `fetch_config` (authoritative, env-expanded), the `ConfigCell` snapshot + `apply_config`, the `FsLeaseStore` rebuild-and-swap on a `lease_dir` change, and the `context::on-config-change` handler that observes `configuration::on-updated`. |
 | [src/error.rs](../src/error.rs) | `ContextError` → `code: message` on the bus (`context/invalid_request`, `context/model_unresolved`, `context/state`). The two spec strings are kept verbatim. |
 | [src/ports.rs](../src/ports.rs) | The four seams: `ModelResolver`, `Summarizer`, `LeaseStore`, `Clock`, plus the `Deps` struct every handler receives. |
 | [src/manifest.rs](../src/manifest.rs) | `--manifest` JSON for the registry publish pipeline; `default_config` mirrors `WorkerConfig::default()` field-for-field (unit-tested). |
 | [src/functions/mod.rs](../src/functions/mod.rs) | Function ids + descriptions, `resolve_model` (the spec's resolution order), the generic typed `register` helper, `register_all`, and the schema `catalog()` (golden-tested). |
 | [src/functions/&lt;verb&gt;.rs](../src/functions) | One file per function: request/response structs (serde + `JsonSchema`, doc comments become schema descriptions) and a `pub async fn handle(deps, req)`. BDD calls these `handle` fns directly, so engine-free tests exercise the exact production path. |
 | [src/core/budget.rs](../src/core/budget.rs) | `ResolvedModel`, the `usable` math, `default_reserved`, `preserve_recent_budget`, `fallback_model`. |
-| [src/core/estimate.rs](../src/core/estimate.rs) | `Estimator` trait + `HeuristicEstimator` (serialized non-image `chars/4` plus 4,096 tokens per image), `estimator_for_model`, per-role tallies. |
+| [src/core/estimate.rs](../src/core/estimate.rs) | `Estimator` trait + `HeuristicEstimator` (serialized non-image `chars/4` plus 4,096 tokens per image and one token per 16 bytes of an encrypted reasoning envelope), `estimator_for_model`, per-role tallies. |
 | [src/core/prune.rs](../src/core/prune.rs) | The prune algorithm (newest-first scan, protected window, `min_free_tokens` guard, in-place placeholder rewrite) and the unconditional per-result cap pass (`cap_results_with_sizes`: head + marker + tail rewrite). |
 | [src/core/selection.rs](../src/core/selection.rs) | Turn partitioning and token-aware verbatim-tail selection with the safe-cut invariant. |
 | [src/core/summary.rs](../src/core/summary.rs) | Summariser prompt construction (template, previous-summary anchoring), `strip_media`, and the `# Conversation summary` system-prompt rendering. |
@@ -60,8 +60,8 @@ flowchart LR
   reproduces the exact production code path without an engine.
 - **Config is a hot-swappable snapshot.** `Deps.config` is a `ConfigCell`
   (`Arc<RwLock<Arc<WorkerConfig>>>`) sourced from the `configuration` worker;
-  handlers call `deps.config().await` once per request. A `configuration:updated`
-  trigger ([configuration.rs](../src/configuration.rs)) re-fetches and swaps it
+  handlers call `deps.config().await` once per request. An observer of
+  `configuration::on-updated` ([configuration.rs](../src/configuration.rs)) re-fetches and swaps it
   live for the per-call tuning knobs (including `summarizer_timeout_ms`, which
   the `RouterSummarizer` reads from the snapshot per call) and rebuilds + swaps
   the `FsLeaseStore` on a `lease_dir` change — no field requires a restart.
@@ -102,17 +102,32 @@ Load-bearing details:
 1. **Order is fixed: media-normalize → cap → prune → compact.** Media
    normalization and cap are unconditional: they run on every call, so even a
    within-budget request can have images replaced or a single oversized result
-   capped. Prune runs only once the request is over `usable`: it rewrites
+   capped. Prune runs only once the request is over the compaction threshold
+   (`usable`, or `min(usable, options.compaction_budget)`): it rewrites
    results an earlier request already sent, which costs the provider's prompt
    cache from that result on. Before accounting, a known catalog model receives image placeholders
-   unless it explicitly declares vision support; a known vision model ages tool
-   images after the next assistant response and user images when a later user
-   turn follows a response. Inline limits and unresolved models keep images.
+   unless it explicitly declares vision support. A known vision model keeps the
+   tool images it has seen until 16 are live, then replaces the 8 oldest with a
+   marker in one request, and again every 8; the window shrinks below about
+   262k usable tokens and is 0 below about 33k, where every seen tool image is
+   replaced. From about 65k usable tokens (window 2 or more) media
+   normalization therefore rewrites a sent tool result once per window images
+   instead of on every image step; at window 1 (about 33k-65k) it still
+   rewrites one on every image step, one step later. User images share the same window and
+   batches; one counts once a later user turn has followed a reply to it, so
+   window 0 still drops it after one turn. Its marker points at the
+   message's `<attachment>` note (metadata and a save recipe, not the
+   picture) or, with no note, asks the user to resend it. Up to 15 live
+   images (about 15 x 4,096 heuristic tokens) can stay at the 262k+ tier. Inline limits and unresolved models keep images.
    Live images cost the fixed 4,096-token heuristic budget, never their base64
    payload length. Compaction and emergency
-   reduction are both gated on *still being over budget*; compaction is
-   additionally gated on `allow_compaction` and is the expensive one of the
-   two (an LLM call). Each step re-counts.
+   reduction are both gated on *still being over budget* — compaction over the
+   soft compaction threshold, emergency reduction over `usable` (D160), so a
+   failed summary at a low budget drops nothing the model could read;
+   compaction is additionally gated on `allow_compaction` and is the expensive
+   one of the two (an LLM call). Each step re-counts. When a compaction was
+   tried, the response's `compaction {trigger, status, failure?}` says which
+   threshold fired and how it ended.
    A request with no media-normalization replacements, nothing large enough to
    cap, nothing aged enough to prune, and nothing to compact passes through
    byte-identical —
@@ -121,7 +136,7 @@ Load-bearing details:
    untouched").
 2. **The model-facing view excludes `role: "custom"` and is cloned.** Custom messages have
    no provider wire mapping, so they are filtered out of `working` *before*
-   counting (a huge custom entry must not trigger a phantom overflow) and never
+   counting (a huge custom entry must not cause a phantom overflow) and never
    appear in the returned `messages`. `view_to_orig: Vec<usize>` records, for
    each surviving message, its index in the original request array — so
    `tail_start_index` can be reported against the **request** array the caller
@@ -190,7 +205,10 @@ tail is "the last little bit kept raw", not a second copy of the window.
 - **v1 ships one implementation: `HeuristicEstimator` = serialized non-image
   `chars / 4` plus 4,096 tokens per image.** It counts the serialized message's
   structure and metadata, but image payload bytes are replaced with a fixed
-  allowance, and it is deterministic and model-independent.
+  allowance and an encrypted reasoning envelope (a JSON thinking signature of
+  type `reasoning`) counts one token per 16 bytes (a replayed Codex reasoning
+  blob bills about one token per 18-29 bytes; other signatures stay chars/4), and it is
+  deterministic and model-independent.
   `estimator_for_model` ignores the model id today and always returns the
   heuristic; `count-tokens` reports `estimator: "heuristic"`.
 - The trait is the seam for a real per-model tokenizer later: slot it into
@@ -337,13 +355,19 @@ renders what the caller gets back.
   `... [truncated]` marker. Only `context::compact` threads it through;
   `assemble`'s inline compaction always passes `None`.
 - **`render_user_prompt(head)`** — the head messages inside a `<conversation>`
-  block: text verbatim, `function_call`s as terse `[tool_call] <id> <args>`
-  one-liners; other block kinds dropped.
-- **`strip_media(head, max_output_chars)`** — a copy fed to the summariser with
-  images replaced by `[image stripped]` everywhere and `function_result` text
-  truncated to `max_output_chars` (+ `... [truncated]`). The original
-  transcript the caller holds is never mutated. This keeps base64 blobs and
-  one giant tool dump from dominating the summariser's input.
+  block: text verbatim, non-blank thinking as `[thinking] <text>` lines (where
+  an agent notes what it read), `function_call`s as terse
+  `[tool_call] <id> <args>` one-liners; other block kinds dropped.
+- **`strip_media(head)`** — a copy fed to the summariser with images replaced
+  by `[image stripped]` everywhere. The original transcript the caller holds
+  is never mutated. `summarize_head` then caps each function result at the
+  `max_result_tokens` the caller's results are held to (assemble's, after a
+  request's override; `context::compact`'s configured one; `0` none), with
+  the cap pass assemble uses: the whole result across its blocks, head +
+  marker + tail. The summariser sees each result as the agent did, not cut
+  at the prune threshold, which lost whatever a result said past its first
+  2,000 chars. This keeps base64 blobs and one giant tool dump from
+  dominating the summariser's input.
 - **`render_system_prompt(base, summary)`** — what assemble returns: the base
   prompt, then a `# Conversation summary` section with the summary. Empty base
   → just the section; no summary → just the base.
@@ -423,7 +447,7 @@ The four ports in [ports.rs](../src/ports.rs), production adapters in
 | Port | Production adapter | Backed by | Failure posture |
 |---|---|---|---|
 | `ModelResolver` | `RouterModelResolver` | `router::models::budget` (5s timeout; `models::get` compatibility fallback) | `Ok(None)` = router up but model unknown; `Err` = router absent/unreachable. Both → fallback when allowed. |
-| `Summarizer` | `RouterSummarizer` | `router::chat` over an SDK channel | `Unavailable` (router not routable) vs `Failed` (provider/stream error) vs `Empty`. |
+| `Summarizer` | `RouterSummarizer` | `router::chat` over an SDK channel, with the caller's `provider_options` | `Unavailable` (router not routable) vs `Failed(Failure)` (provider/stream error, timeout, or a history too large to split, with its kind and the router's `error_details`) vs `ContextOverflow` (retried with less history) vs `Empty`; `SummarizeError::failure()` is what callers see. |
 | `LeaseStore` | `FsLeaseStore` | one JSON file per key under `lease_dir` (atomic `tmp + rename`; process-local `Mutex` for `swap`) | Errors surface as busy via `core::lease`. |
 | `Clock` | `SystemClock` | wall clock (ms since epoch) | — |
 
@@ -438,11 +462,18 @@ The four ports in [ports.rs](../src/ports.rs), production adapters in
   `stop` with `stop_reason: "error"`) fails. Empty result → `SummarizeError::Empty`.
 - `summarizer_timeout_ms` (default 320000) is the **outer** budget for the
   whole call and must exceed the router's own stream budget; `READER_DRAIN_MS`
-  is a 2s grace for the socket to drain after the trigger returns.
-- Unroutable detection is string-sniffing the error (`function_not_found` /
-  `not found` / `no function`) → `Unavailable`, which `compact` maps to
-  `status: "overflow"` with `error_kind: "permanent"` logged. This is the
-  defined degraded mode when `llm-router` is absent.
+  is a 2s grace for the socket to drain after the call returns.
+- Unroutable detection is the engine's remote error code
+  `function_not_found` (as llm-router's `is_function_not_found`; the message
+  text is never consulted) → `Unavailable`, which `compact` maps to
+  `status: "overflow"` with `failure.kind: "unavailable"` and
+  `error_kind: "permanent"` logged. This is the defined degraded mode when
+  `llm-router` is absent. Any other bus error is read as the router's
+  ErrorShape (its `router/…` code, or a JSON ErrorShape in the message) and
+  classified like an `ok: false` reply.
+- `extract_summary` classifies an error `stop` frame by its `error_kind`, but
+  a terminal `error` frame after it wins: only that one carries
+  `error_details`.
 
 `FsLeaseStore::swap` holds the cache `Mutex` across the whole read-modify-write:
 it reads the current claim (replaying the key's file on a cold cache), writes the
@@ -482,7 +513,7 @@ the code before the colon is the stable contract. One mapping point:
 | `InvalidRequest` | `context/invalid_request` | `messages` absent/null (`messages is required`); serde-survivable shape problems. |
 | `ModelUnresolved` | `context/model_unresolved` | No inline limits, router can't resolve, fallback disabled (`could not resolve model limits`). |
 | `State` | `context/state` | A filesystem call backing the lease failed (reserved; lease failures normally degrade to busy rather than throw). |
-| `Overflow` | `context/overflow` | The request still exceeds the budget after capping, pruning, compaction, and emergency reduction (assemble only). |
+| `Overflow` | `context/overflow` | The request still exceeds the budget after capping, pruning, compaction, and emergency reduction (assemble only). After a failed inline compaction the message ends with `; compaction failed: ` and the `Failure` as JSON. |
 
 `messages is required` and `could not resolve model limits` are kept word-for-word
 because callers match on them (`errors.feature`). Adding a variant means: add
@@ -503,8 +534,8 @@ protect_recent_tokens: 40000   # newest function-output tokens never pruned
 decay_user_turns: 0            # prune after this many subsequent user turns; 0 disables decay
 protected_user_turns: 2        # recent user turns exempt from normal pruning; 0 disables this guard
 min_free_tokens: 20000         # skip pruning when it would free less
-max_output_chars: 2000         # larger outputs immediately eligible; smaller ones may decay; also summariser cap
-max_result_tokens: 20000       # per-result ceiling for assemble's unconditional cap pass; 0 disables
+max_output_chars: 2000         # larger outputs immediately eligible; smaller ones may decay
+max_result_tokens: 20000       # per-result ceiling for assemble's cap pass and the summariser's input; 0 disables
 lease_ttl_secs: 300            # compaction mutual-exclusion lease TTL
 allow_fallback_limits: true    # conservative 8192/1024 when limits can't resolve
 summarizer_timeout_ms: 320000  # outer budget for one router::chat summariser call
@@ -516,13 +547,13 @@ Boot and reload rules (`main.rs` / `configuration.rs`):
   `fetch_config` run over the live connection, and a failure aborts startup. A
   missing stored value seeds defaults (or the `--config` seed); a `null` value
   reads as defaults.
-- The config **hot-reloads — nothing requires a restart**: a
-  `configuration:updated` trigger re-fetches the authoritative value and swaps
+- The config **hot-reloads — nothing requires a restart**: each
+  `configuration:updated` event re-fetches the authoritative value and swaps
   the snapshot. `summarizer_timeout_ms` is read from the snapshot per call (the
   `RouterSummarizer` holds the `ConfigCell`); `lease_dir` is the one structural
   field — a change rebuilds the `FsLeaseStore` and swaps it in (a rebuild that
-  fails keeps the previous store + config, last-good). The handler ignores its
-  trigger payload and re-fetches, so a forged call can at most reload the
+  fails keeps the previous store + config, last-good). The handler ignores the
+  delivered event and re-fetches, so a forged call can at most reload the
   already-stored value.
 - A `--config` file is only a SEED for the first registration; an unparseable
   seed WARNS and is skipped (the authoritative value comes from the worker).
@@ -557,7 +588,7 @@ is one composition of them; the BDD world is another.
   in-memory lease store (+ "foreign lease", "unavailable"), and a manually
   advanced `FakeClock` to drive TTL expiry.
 - **`engine_roundtrip.feature`** is the proof that the registered wire surface
-  matches the handlers: real triggers, production adapters, `llm-router` absent
+  matches the handlers: real engine calls, production adapters, `llm-router` absent
   — i.e. the spec's degraded mode (limits fall back, prune/count work, compact
   overflows after a real filesystem lease acquire/release cycle).
 - Unit tests live next to what they pin: budget math in `budget.rs`, the
@@ -592,7 +623,7 @@ UPDATE_GOLDENS=1 cargo test --test schemas      # regenerate wire-schema goldens
   calls are unaffected.
 - **One summariser call per over-budget request if the caller doesn't persist.**
   The round trip (§8) is the fix; skipping it is correct but not cheap.
-- **`assemble`/`compact` can spend money.** They may trigger a summariser LLM
+- **`assemble`/`compact` can spend money.** They may start a summariser LLM
   call; `count-tokens` and `prune` never do. Deny the former two in
   cost-sensitive agent deployments (see [integration.md §9](integration.md)).
 - **Lease key is content-derived by default.** Two callers compacting the

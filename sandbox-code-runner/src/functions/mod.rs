@@ -18,28 +18,24 @@ use iii_sdk::{IIIClient, RegisterFunction};
 use crate::manager::RuntimeManager;
 
 pub const RUN_ID: &str = "sandbox-code-runner::run";
-pub const RUN_DESC: &str =
-    "Run code in an isolated microVM with outbound network. One-shot by default: nothing \
+pub const RUN_DESC: &str = "Run code in an isolated microVM with outbound network. One-shot by default: nothing \
      persists and no runtime_id is returned. keep: true keeps the VM and returns its \
      runtime_id to reuse until sandbox-code-runner::teardown or the idle TTL reaps it. A \
      failing script is a response, not an error.";
 
 pub const TEARDOWN_ID: &str = "sandbox-code-runner::teardown";
-pub const TEARDOWN_DESC: &str =
-    "Destroy a runtime: unregister its bus functions, stop its microVM(s) and free the slot. \
+pub const TEARDOWN_DESC: &str = "Destroy a runtime: unregister its bus functions, stop its microVM(s) and free the slot. \
      Pass exactly one of runtime_id (from a keep: true run) or namespace (a register_function \
      namespace, e.g. \"app\" for app::greet).";
 
 pub const REGISTER_ID: &str = "sandbox-code-runner::register_function";
-pub const REGISTER_DESC: &str =
-    "Publish a bus function whose handler runs in a microVM; no runtime_id needed. source \
+pub const REGISTER_DESC: &str = "Publish a bus function whose handler runs in a microVM; no runtime_id needed. source \
      must define handler(payload) in lang; each call runs it and returns its JSON result. The \
      namespace (function_id before `::`) shares one runtime per lang; its functions stop \
      resolving once torn down or idle-reaped.";
 
 pub const LIST_RUNTIMES_ID: &str = "sandbox-code-runner::list_runtimes";
-pub const LIST_RUNTIMES_DESC: &str =
-    "List every runtime this worker holds (kept runs and register_function namespaces), \
+pub const LIST_RUNTIMES_DESC: &str = "List every runtime this worker holds (kept runs and register_function namespaces), \
      newest first, with runtime_id, lang, sandbox_id, created_at_ms and registered function \
      ids. One-shot runs never appear.";
 
@@ -58,15 +54,18 @@ pub const STATIC_IDS: &[&str] = &[
 /// Every id this worker owns, for seeding the runtime manager's id registry.
 ///
 /// STRICTLY LARGER than `STATIC_IDS`, which is only what `register_all`
-/// registers: the console UI's content function is published later by
-/// `crate::ui::register`, and the config reload hook later still by
-/// `configuration::register_config_trigger` — after two awaited
+/// registers: the event function `sandbox-code-runner::on-event` is
+/// registered by `events::register_event_function` before it, the console
+/// UI's content function is published later by `crate::ui::register`, and
+/// the config reload hook later still by
+/// `configuration::observe_config_changes` — after two awaited
 /// configuration RPCs, a window in which a guest `register_function` could
 /// otherwise claim the id and drive the SDK's duplicate-id panic when the
 /// worker's own registration lands (aborting the whole process). Same
 /// pattern and reasoning as code-runner's `seeded_ids`.
 pub fn seeded_ids() -> Vec<&'static str> {
     let mut ids = STATIC_IDS.to_vec();
+    ids.push(crate::events::ON_EVENT_FN);
     ids.push(crate::ui::CONTENT_FUNCTION_ID);
     ids.push(crate::configuration::CONFIG_FN_ID);
     ids
@@ -92,7 +91,9 @@ pub fn register_all(iii: &Arc<IIIClient>, manager: &Arc<RuntimeManager>) {
             let m = m.clone();
             async move { m.run(req).await.map_err(Error::from) }
         })
-        .description(RUN_DESC),
+        .description(RUN_DESC)
+        // `runtime_id` is a capability: an observer would read every caller's.
+        .observable(false),
     );
 
     let m = manager.clone();
@@ -103,7 +104,9 @@ pub fn register_all(iii: &Arc<IIIClient>, manager: &Arc<RuntimeManager>) {
             let m = m.clone();
             async move { m.teardown(req).await.map_err(Error::from) }
         })
-        .description(TEARDOWN_DESC),
+        .description(TEARDOWN_DESC)
+        // `runtime_id` is a capability: an observer would read every caller's.
+        .observable(false),
     );
 
     let m = manager.clone();
@@ -222,8 +225,9 @@ mod tests {
         register_all(&iii, &manager);
     }
 
-    /// The ids registered OUTSIDE `register_all` (ui-content by
-    /// `ui::register`, on-config-change by `register_config_trigger`) must be
+    /// The ids registered OUTSIDE `register_all` (on-event by
+    /// `events::register_event_function`, ui-content by `ui::register`,
+    /// on-config-change by `observe_config_changes`) must be
     /// reserved by the seed all the same: an unseeded late registration is
     /// claimable by a guest during the boot window, and the claim ends in the
     /// SDK's duplicate-id process abort when the worker's own registration
@@ -234,6 +238,7 @@ mod tests {
         for id in STATIC_IDS {
             assert!(ids.contains(id), "seed lost a static id: {id}");
         }
+        assert!(ids.contains(&crate::events::ON_EVENT_FN));
         assert!(ids.contains(&crate::ui::CONTENT_FUNCTION_ID));
         assert!(ids.contains(&crate::configuration::CONFIG_FN_ID));
     }

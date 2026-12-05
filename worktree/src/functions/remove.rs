@@ -6,10 +6,10 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{codes, WError};
-use crate::events::{EventCtx, EventKind, RemovedEvent};
-use crate::functions::create::require_record;
+use crate::error::{WError, codes};
+use crate::events::{EventKind, RemovedEvent};
 use crate::functions::Deps;
+use crate::functions::create::require_record;
 use crate::git::ops;
 use crate::state;
 use crate::types::now_ms;
@@ -83,11 +83,12 @@ pub async fn handle(deps: &Deps, req: Request) -> Result<Response, WError> {
 
     if wt.is_dir() && repo_available {
         if !req.force {
-            // All three probes are read-only, so they run concurrently.
-            let (st, ahead_behind, busy) = tokio::join!(
+            // Run the Git probes together, then wait for their processes to
+            // exit before checking for open files: lsof would otherwise see
+            // our own Git commands' cwd and reject an idle worktree as busy.
+            let (st, ahead_behind) = tokio::join!(
                 ops::status(wt, t),
                 ops::ahead_behind(wt, &record.base_sha, t),
-                crate::trash::dir_in_use(wt),
             );
             if !st?.clean() {
                 return Err(WError::new(
@@ -109,7 +110,7 @@ pub async fn handle(deps: &Deps, req: Request) -> Result<Response, WError> {
                     ),
                 ));
             }
-            if busy == Some(true) {
+            if crate::trash::dir_in_use(wt).await == Some(true) {
                 return Err(WError::new(
                     codes::WORKTREE_BUSY,
                     format!(
@@ -150,16 +151,12 @@ pub async fn handle(deps: &Deps, req: Request) -> Result<Response, WError> {
     deps.emitter
         .emit(
             EventKind::Removed,
-            EventCtx {
-                repo_path: &record.repo_path,
-                worktree_id: &record.worktree_id,
-                session_id: record.session_id.as_deref(),
-            },
             &RemovedEvent {
                 worktree_id: record.worktree_id.clone(),
                 repo_path: record.repo_path.clone(),
                 branch: record.branch.clone(),
                 branch_deleted,
+                session_id: record.session_id.clone(),
                 timestamp: now_ms(),
             },
         )

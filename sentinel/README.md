@@ -1,7 +1,57 @@
+## Joint investigations
+
+`sentinel::investigate_many` accepts `{group_ids: string[], profile_id: string,
+request_id: string, hypothesis?: string}`. Select 2–5 distinct IDs; identifiers
+and request_id are nonblank and at most 128 UTF-8 bytes; hypothesis is at most
+2000 bytes. Responses contain investigation_id, session_id, canonical group_ids,
+profile_id, existing and optional first_pass_turn_id: the turn the pass started
+with. The pass ends when its session has nothing in flight, so a turn the
+session continued in is still the pass. Reuse request_id for a retry of the
+same intent. Different intent under that ID is invalid_request.
+Active membership conflicts return invalid_request with investigation_overlap;
+no partial investigation is started. A failed send leaves a durable failed row;
+retrying its request returns that same record, not another model invocation.
+
+The installed directory profile is resolved server-side; its prompt and model
+are frozen into the request. Profile tools, metadata, filesystem scope and
+preloaded skills are deliberately not granted. Joint mode can read source only through sentinel::source::read, bound to an
+invocation session, authorized member and configured Sentinel project mapping.
+No generic coder root, shell, web/GitHub mutation or delegation is granted.
+Harness dispatch allows only diagnosis recording and this jailed source proxy. Profiles
+provide expertise, not authority; no options.agent is mixed with prompt override
+(Harness explicitly rejects that combination). Individual investigation stays
+on its existing contract/policy. Missing evidence and truncation are explicit
+per issue. Each snapshot includes at most 3500 bytes of evidence plus metadata;
+the serialized issue envelope is capped at 5000 bytes (escaping may reduce
+inline evidence further), and the entire opening message at 32768 bytes.
+
+Schema v3 adds membership and idempotency tables without replacing existing
+rows. Each member can find the session through investigations::list(group_id).
+Joint diagnoses require invocation session identity and stored membership, and
+append a diagnosis without changing any issue status or human decision. Joint
+completion/cancellation emits one investigation event per member and releases
+reservations; issues themselves are not automatically resolved or ignored.
+If the automatic pass finishes without diagnosing every member, the investigation
+is failed with partial_diagnosis and the missing member IDs in error. Existing
+diagnoses are retained. Completed means all members have at least one diagnosis.
+
+Source reads require group_id, a repository-relative path and optional 1-based
+line_from/line_to (at most 200 lines). The proxy returns content, line_from,
+truncated and redactions. It allows regular source files only, no dot-paths,
+symlinks or traversal, opens each component with openat/O_NOFOLLOW on macOS/Linux,
+requires a complete UTF-8 file of at most 256 KiB and returns at most 12000
+UTF-8 bytes after whole-file redaction. Oversized files and incomplete or
+mismatched PRIVATE KEY PEM delimiters fail closed: no prefix is returned.
+Redaction preserves original line positions before selecting the requested
+window, including multiline operator patterns, so a body-only PEM window cannot
+bypass masking. Other
+platforms fail closed. No mapping returns source_unavailable; no root is inferred
+from the profile or the chat workspace.
+
 # sentinel
 
 Error monitoring for an iii engine. The engine already exports every worker's
-spans and logs; `sentinel` subscribes to the failures among them, groups them
+spans and logs; `sentinel` observes the failures among them, groups them
 by a deterministic fingerprint so a thousand occurrences read as one problem,
 and — this is the part a dashboard cannot do — **freezes the evidence at the
 moment of capture**, because the engine's span store is a ring of 10 000 spans
@@ -14,7 +64,7 @@ detected on their own.
 ## Install
 
 ```bash
-iii trigger compose::add worker=sentinel worker=database worker=queue
+iii call compose::add worker=sentinel worker=database worker=queue
 ```
 
 `sentinel` keeps its groups in `database` (SQLite by default, zero-config) and
@@ -27,8 +77,7 @@ the worker starts, reports itself disabled, and waits.
 monitor is actually working — not just running:
 
 ```rust
-use iii_sdk::{register_worker, InitOptions};
-use iii_sdk::protocol::TriggerRequest;
+use iii_sdk::{register_worker, CallRequest, InitOptions};
 use serde_json::json;
 
 #[tokio::main]
@@ -36,7 +85,7 @@ async fn main() -> anyhow::Result<()> {
     let iii = register_worker("ws://localhost:49134", InitOptions::default());
 
     let status = iii
-        .trigger(TriggerRequest {
+        .call(CallRequest {
             function_id: "sentinel::status".into(),
             payload: json!({}),
             action: None,
@@ -65,8 +114,8 @@ Three fields carry most of the diagnostic weight:
 - `enabled` is false while the store or the queue has not registered yet —
   the worker is up, ingest is closed, and nothing is being dropped silently.
 - `lost_before_capture` counts traces that left the engine's ring before the
-  job ran. A number that climbs is the signal to raise the engine's
-  `memory_max_spans`, not a bug in a group.
+  tick's read or the job got to them. A number that climbs is the signal to
+  raise the engine's `memory_max_spans`, not a bug in a group.
 - `repositories[].exists` says whether a mapped checkout is really on this
   machine. False disables code access for its workers; grouping, evidence and
   regression keep working.
@@ -121,13 +170,57 @@ happened.
 ## Investigating from outside the console
 
 ```bash
-iii trigger sentinel::investigate group_id=grp_... mode=assisted
-iii trigger sentinel::investigations::get investigation_id=inv_...
+iii call sentinel::investigate group_id=grp_... mode=assisted
+iii call sentinel::investigations::get investigation_id=inv_...
 ```
 
 The session id it answers with is a real console conversation: opening it in
 the console puts you in the middle of the investigation, with the same
 controls as any other chat.
+
+## Events
+
+Two private functions carry what changed: only `sentinel` calls them, anyone
+may observe them, and each handler returns the event it is called with.
+Neither takes args; select calls with filters on the event's fields. An event
+is a doorbell, not a record: re-read the group or investigation it names.
+`sentinel` calls them only while something observes them.
+
+| Function | Args | Event |
+|---|---|---|
+| `sentinel::on-group-changed` | none; filter on `input.group_id`, `input.op` | `{ op: created \| occurrence \| status, group_id, status, previous_status?, occurrence_count, reason? }` |
+| `sentinel::on-investigation-changed` | none; filter on `input.group_id`, `input.investigation_id`, `input.op` | `{ op: created \| recorded \| finished, investigation_id, group_id, session_id, status, error? }` |
+
+`occurrence` events are coalesced per group over one second; `created` and
+`status` go out at once. An alert that wants state changes only:
+
+```rust
+use iii_sdk::{Capture, Source};
+use serde_json::json;
+
+iii.observe(
+    Source::function("sentinel::on-group-changed")
+        .filters(json!({ "input.op": { "$in": ["created", "status"] } }))
+        .capture([Capture::Output]),
+    "alerts::on-error-group",
+);
+```
+
+## What it observes
+
+| Function | Args, filters | Target |
+|---|---|---|
+| `observability::on-span` (`default` namespace) | none; every span-activity tick. The target reads the tick's traces in one call and queues those that hold an error. One tick reads at a time; ids that arrive meanwhile, or that a failed read gives back, wait (deduplicated, at most 4,096; past that the oldest are dropped and counted in `tick_backlog_dropped`) for one later read no sooner than 300 ms after their own tick, after a backoff of 1 s doubling to 30 s. Waiting ids live in memory only: a restart loses them uncounted | `sentinel::on-trace-activity` |
+| `observability::on-log` (`default` namespace) | filter `{ "input.severity_number": { "$gte": 17 } }` (ERROR and above) | `sentinel::on-log` |
+| `harness::on-turn-completed` | none | `sentinel::on-turn-completed` |
+| `cron::on-tick` | args `{ expression: retention.cron }` | `sentinel::on-schedule` |
+| `configuration::on-updated` | filters on `input.id` and `input.event_type` | `sentinel::on-config-change` |
+
+Each takes the event as output. `sources.trace.enabled` and
+`sources.log.enabled` add or dispose the first two; `enabled: false`
+disposes all but the configuration observer. An observer of a worker that is
+not running (`harness`, `cron`) stays pending and becomes active when that
+worker registers its function.
 
 ## Configuration
 
@@ -139,7 +232,7 @@ change:
 ```yaml
 enabled: true
 sources:
-  trace: { enabled: true }              # spans with status error
+  trace: { enabled: true }              # traces that hold an error, queued from each span-activity tick
   log:   { enabled: true, join_window_ms: 2000 }   # an ERROR log waits this long for the span of its own trace
 redaction:
   patterns: []                          # extra value shapes to redact on capture; the built-in set always runs

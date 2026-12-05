@@ -17,8 +17,9 @@ helpers that bundle into the worker asset (see below).
 
 ## Using it in a worker UI
 
-The package is linked through the repo's pnpm workspace — no publishing, no
-copying types around:
+Inside this repo the package is linked through the pnpm workspace — no
+publishing, no copying types around (see [Publishing](#publishing) for the
+projects outside it):
 
 ```jsonc
 // <worker>/ui/package.json
@@ -101,7 +102,10 @@ Use the shared contracts for repeated Console interactions:
   remain mounted while collapsed, and instances sharing a `storageKey` stay
   synchronized. Narrow navigation is full-width by default for list/detail
   and hierarchy drill-in; `narrowMode="drawer"` is an explicit opt-in for
-  secondary navigation that overlays an unchanged main workspace.
+  secondary navigation that overlays an unchanged main workspace. A drawer
+  closes when a button, link or tab inside it is picked; a panel people keep
+  working in passes `closeDrawerOnSelect={false}`. Bump `expandRequest` (a
+  number) to expand the sidebar or open its drawer from a rail action.
 - Human-facing chrome uses sans and authored sentence/title case. Mono is only
   for machine-readable identifiers, paths, values, payloads, code, and tabular
   data. Application icons use a 16 px baseline; do not author icons below
@@ -111,11 +115,21 @@ Use the shared contracts for repeated Console interactions:
   recipes honor reduced motion; high-frequency streaming updates should be
   immediate.
 
-Function-trigger renderers receive the harness's optional user-facing
-`message.description`. A renderer can declare `metadata: { display: true }`
-to keep a successful rich artifact (for example a screenshot or file-change
-summary) visible in the chat flow; return `null` for unsupported/error shapes
-to fall through to the next renderer.
+Function-call renderers (`host.functionCalls.register`) receive the
+harness's optional user-facing `message.description`. A renderer can declare
+`metadata: { display: true }` to keep a successful rich artifact (for example
+a screenshot or file-change summary) visible in the chat flow; return `null`
+for unsupported/error shapes to fall through to the next renderer.
+Observer renderers (`host.observerRenderers?.register`) claim an observed
+function by id (`isMatch('cron::on-tick')`) and render its observers'
+registrations, fires and retirements from the observer's `args` and
+`filters`.
+Message-block renderers (`host.chat?.registerMessageBlockRenderer?.({ tag,
+render })`) draw a block the worker writes into a user message: a
+`<tag name="value">` line, the body and `</tag>`, as their own paragraph.
+The console cuts each block of a registered tag out of the bubble and renders
+it below with `{ tag, attributes, body, sessionId? }`; unregistered tags and
+tags inside code stay text, and the last registration of a tag wins.
 
 Renderers can also open their worker's registered page with contextual JSON:
 
@@ -130,10 +144,28 @@ host.panels?.open({
 page opens the file and selects those lines.) The reverse direction goes
 through `host.chat?.compose({ text, inline: true })`: an inline compose
 appends to the end of the draft's last line instead of starting a paragraph,
-which is how the shell's "Reference in chat" selection action hands a
+which is how the IDE's "Add to Chat" selection action hands a
 `#file(path:from-to)` token to the composer. `CodeEditor` offers that bar
 through its `selectionActions` prop and lands on a referenced window through
 `revealLines(from, to)` on its handle.
+
+Several chats can be open side by side, so `compose` hands the draft to ONE
+composer: the only chat open, else the one the operator typed in last. Two
+options shape that for a page that sits beside the chat:
+
+```tsx
+const result = host.chat?.compose({
+  text: '#file(/repo/src/app.ts:12-40)',
+  inline: true,
+  // No chat on screen: open the console's chat to the right of this page.
+  beside: 'ext:ide',
+  // Several chats open: insert nothing and say so, instead of guessing.
+  ifUnambiguous: true,
+})
+if (result === 'ambiguous') await copyText(reference) // let the operator paste it
+```
+
+Older consoles return nothing; treat that as composed.
 
 The host reuses an existing page or places it beside chat, and delivers a
 `panelContext` event to the page's `PageRenderProps`. Use the event `id` to
@@ -148,13 +180,13 @@ looking at, with no bus round trip:
 if (host.panels?.openScreen) {
   host.panels.openScreen({
     screen: 'traces',
-    relativeTo: 'ext:onboarding', // beside this page, in whichever tab shows it
+    relativeTo: 'ext:learn-iii', // beside this page, in whichever tab shows it
     direction: 'right',
     sizes: [0.3, 0.4, 0.3], // the tab after placement; ignored on a mismatch
   })
 } else {
   // Older console: the bus call places it too, a round trip later.
-  await host.iii.trigger('console::workspace::open', { screen: 'traces' })
+  await host.iii.call('ade::workspace::open', { screen: 'traces' })
 }
 ```
 
@@ -166,9 +198,14 @@ Two subpaths DO bundle (React-free helpers and hooks the Console itself
 uses): `@iii-dev/console-ui/format` — `formatRelative`, `formatDuration`,
 `formatBytes`, `errorMessage`/`errorCode`, `copyText`, `unwrapEnvelope` —
 and `@iii-dev/console-ui/hooks` — `useContainerNarrow`, `usePaneState`,
-`useCopyFlash`, `useWorkerLive` (fetch + trigger bindings, re-read on tab
-focus when a binding is missing; no polling), `useDebounce`, `useSplitDrag` (pointer + arrow keys for a
-`role="separator"`).
+`useCopyFlash`, `useWorkerLive` (fetch, then re-fetch on every call of the
+observed sources; re-read on tab focus while the observers are missing; no
+polling), `useDebounce`, `useSplitDrag` (pointer + arrow keys for a
+`role="separator"`). A third, `@iii-dev/console-ui/agent-symbol`, bundles
+the agent marks: `AgentSymbol` (one mark per harness `icon` token with a
+Lucide-shaped `size`/`strokeWidth`/`className` API), `AGENT_SYMBOL_OPTIONS`
+(the pickable tokens with labels) and `agentSymbolKey`. A profile keeps the
+same face in the composer, the chat, the sidebar and the Directory.
 Newer shared components: `Eyebrow` (the mono caps label; `uiClasses.eyebrow`
 is the class form), `SearchField`, `Toolbar`/`StatusBar` (36 px raised and
 28 px quiet strips with an `end` slot), `MetaRow`/`ActionLine` (a card's
@@ -178,6 +215,39 @@ glyph string), `BottomSheet`, `Kbd`/`KeyCombo`, `LiveRegion`, and
 composition. `setup(host)` may return a disposer; the loader runs it first on
 hot reload and disconnect. Icons come from `lucide-react` (external, shared
 with the console) — never inline SVG copies.
+
+### The engine client
+
+`host.iii` is the tab's engine client (`ExtensionIii`): `call(functionId,
+payload?, { timeoutMs? })` resolves to the function's result; `on(id,
+handler)` registers a browser-local handler as `<id>::<browserId>`; and
+`observe(source, target, options?)` observes a function with such a handler
+as its target and returns the disposer. `observe` delivers the observed
+function's output (the event, for an event source) unless the source sets
+`capture`, in which case the handler receives the `Observed` envelope
+(`deliver` is deprecated and never reaches the engine). `trigger` is the same function as `call`.
+
+```tsx
+const handler = 'iii::state-ui::events'
+const off = host.iii.on(handler, (event: StateEvent) => apply(event))
+const dispose = host.iii.observe(
+  { function_id: 'state::on-changed', filters: { 'input.scope': { $eq: 'orders' } } },
+  `${handler}::${host.iii.browserId}`,
+)
+```
+
+`useWorkerLive` from `@iii-dev/console-ui/hooks` wraps that pattern: one
+handler, an observer per source, a fetch on mount and on every observed
+call.
+
+```tsx
+const live = useWorkerLive({
+  iii: host.iii,
+  handlerId: 'iii::state-ui::events',
+  sources: [{ function_id: 'state::on-changed', filters: { 'input.scope': { $eq: 'orders' } } }],
+  fetch: () => host.iii.call('state::list', { scope: 'orders' }),
+})
+```
 
 Full authoring guide: `workers/docs/sops/injectable-console-ui.md`.
 
@@ -289,3 +359,28 @@ guards in `ade/web` fail the build/tests when they drift:
 Declared props are the *supported authoring surface*: the real components
 may accept more (Radix pass-through), and those extras carry no
 compatibility promise.
+
+## Publishing
+
+The scaffolds in [iii-hq/templates](https://github.com/iii-hq/templates)
+(`worker-node-ade`, `worker-crud`, `worker-python-ade`) install this package
+from npm at an exact version, and the agent that builds a new user's worker
+reads its types. A stale release teaches an API the console no longer has:
+0.3.0 still declared `registerTrigger` and had no `observe`.
+
+Publishing is automatic:
+[`publish-npm-packages.yml`](../../.github/workflows/publish-npm-packages.yml)
+runs on every push to `main` that touches this folder, packs it, and stages
+a new version on npm when the packed files differ from npm's `latest`. The
+version comes from the conventional commits since the last release (`feat` →
+minor, `!` or `BREAKING CHANGE` → major, minor below 1.0.0, anything else →
+patch). The org token can only stage: a maintainer approves the stage with
+2FA (`npm stage approve <id>`, the id is in the run's summary), and the next
+run (at most an hour later) commits the version to `package.json` and tags
+`@iii-dev/console-ui@<version>`.
+To pick the version yourself, bump `version` in `package.json` in your PR; to
+force a bump or dry-run the plan, dispatch the workflow by hand.
+
+After a release that a worker UI can see, in iii-hq/templates bump
+`@iii-dev/console-ui` in those three `package.json` files and run each one's
+`typecheck`/`build`.

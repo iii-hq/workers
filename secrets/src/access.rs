@@ -10,12 +10,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use iii_sdk::protocol::TriggerRequest;
-use iii_sdk::IIIClient;
-use serde_json::{json, Value};
+use iii_sdk::{CallRequest, IIIClient};
+use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
-use crate::error::{codes, SecretsError};
+use crate::error::{SecretsError, codes};
 
 const WORKERS_LIST: &str = "engine::workers::list";
 const LOOKUP_TIMEOUT_MS: u64 = 5_000;
@@ -110,7 +109,7 @@ impl CallerDirectory {
         }
         let list = self
             .iii
-            .trigger(TriggerRequest {
+            .call(CallRequest {
                 function_id: WORKERS_LIST.to_owned(),
                 payload: json!({}),
                 action: None,

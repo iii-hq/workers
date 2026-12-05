@@ -4,14 +4,14 @@
 //! types. Request differences and function history remain explicit at each
 //! scenario call site.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::{ScenarioDriver, VerifyFn};
 use crate::expand::{ALLOWED_FUNCTIONS_MARKER, RESPONSE_LANGUAGE_MARKER};
 use crate::fixtures::{ScenarioFixture, ScenarioIntervention};
 use crate::types::frames::{
-    AssistantMessage, AssistantMessageEvent, AssistantRoleTag, ContentBlock, ErrorKind, ErrorShape,
-    RouterChatResponse, StopReason, Usage,
+    AssistantMessage, AssistantMessageEvent, AssistantRoleTag, ContentBlock, ErrorDetails,
+    ErrorKind, ErrorShape, RouterChatResponse, StopReason, Usage,
 };
 use crate::types::probe::ControlledTargetV1;
 use crate::types::scenario::{
@@ -44,6 +44,15 @@ impl Model {
             supports_structured_output: Some(true),
         }
     }
+
+    /// The scripted model served as the `claude-code` provider: the harness
+    /// resolves a Claude Code account for each of its turns (D139).
+    pub(super) fn claude_code(id: &str) -> ModelFixtureV1 {
+        ModelFixtureV1 {
+            provider: "claude-code".to_string(),
+            ..Self::scripted(id)
+        }
+    }
 }
 
 pub(super) struct Scenario {
@@ -59,14 +68,19 @@ pub(super) struct Scenario {
     generations: Vec<Generation>,
     expected_turn_statuses: Vec<String>,
     parked_completions: usize,
+    terminal_outside_traces: Option<String>,
+    child_errors_expected: bool,
     verify: Option<VerifyFn>,
     probe_actions: Vec<crate::fixtures::ProbeAction>,
     harness_env: Vec<(String, String)>,
     await_target_calls: Option<usize>,
+    await_generations: bool,
     traces_override: Option<usize>,
     intervention: Option<ScenarioIntervention>,
     agent_files: Vec<(String, String)>,
     skill_files: Vec<(String, String)>,
+    stand_in_functions: Vec<crate::fixtures::StandInFunction>,
+    setup_calls: Vec<crate::fixtures::SetupCall>,
     match_any: bool,
 }
 
@@ -91,14 +105,19 @@ impl Scenario {
             generations: Vec::new(),
             expected_turn_statuses: vec!["completed".to_string()],
             parked_completions: 0,
+            terminal_outside_traces: None,
+            child_errors_expected: false,
             verify: None,
             probe_actions: Vec::new(),
             harness_env: Vec::new(),
             await_target_calls: None,
+            await_generations: false,
             traces_override: None,
             intervention: None,
             agent_files: Vec::new(),
             skill_files: Vec::new(),
+            stand_in_functions: Vec::new(),
+            setup_calls: Vec::new(),
             match_any: false,
         }
     }
@@ -114,7 +133,36 @@ impl Scenario {
     }
 
     pub(super) fn engine_sigkill(
+        self,
+        function: &ControlledFunction,
+        after_target_calls: u64,
+        restart_delay_ms: u64,
+    ) -> Self {
+        self.sigkill(
+            FaultKind::EngineSigkill,
+            function,
+            after_target_calls,
+            restart_delay_ms,
+        )
+    }
+
+    pub(super) fn harness_sigkill(
+        self,
+        function: &ControlledFunction,
+        after_target_calls: u64,
+        restart_delay_ms: u64,
+    ) -> Self {
+        self.sigkill(
+            FaultKind::HarnessSigkill,
+            function,
+            after_target_calls,
+            restart_delay_ms,
+        )
+    }
+
+    fn sigkill(
         mut self,
+        kind: FaultKind,
         function: &ControlledFunction,
         after_target_calls: u64,
         restart_delay_ms: u64,
@@ -124,7 +172,7 @@ impl Scenario {
             "fault target call count must be positive"
         );
         self.fault = Some(CompiledFaultV1 {
-            kind: FaultKind::EngineSigkill,
+            kind,
             function_id: function.id().to_string(),
             after_target_calls,
             restart_delay_ms,
@@ -154,11 +202,122 @@ impl Scenario {
     ) -> Self {
         self.probe_actions.push(crate::fixtures::ProbeAction {
             after_turns,
+            after_parked: None,
             after_target_calls: None,
             function_id: function_id.to_string(),
             payload,
+            expected_output: None,
         });
         self
+    }
+
+    /// Fire a probe call at a completion boundary and require its response to
+    /// contain `expected`. This keeps read-contract evidence in the scenario
+    /// without adding a bespoke runner intervention.
+    pub(super) fn probe_after_matching(
+        mut self,
+        after_turns: usize,
+        function_id: &str,
+        payload: serde_json::Value,
+        expected: serde_json::Value,
+    ) -> Self {
+        self.probe_actions.push(crate::fixtures::ProbeAction {
+            after_turns,
+            after_parked: None,
+            after_target_calls: None,
+            function_id: function_id.to_string(),
+            payload,
+            expected_output: Some(JsonMatcherV1::Subset {
+                expected,
+                normalize: None,
+            }),
+        });
+        self
+    }
+
+    /// Fire `function_id(payload)` from the probe once `parked` turns completed with
+    /// their session still owning a wake, a boundary `probe_after` cannot see.
+    pub(super) fn probe_after_parked(
+        mut self,
+        parked: usize,
+        function_id: &str,
+        payload: serde_json::Value,
+    ) -> Self {
+        self.probe_actions.push(crate::fixtures::ProbeAction {
+            after_turns: 0,
+            after_parked: Some(parked),
+            after_target_calls: None,
+            function_id: function_id.to_string(),
+            payload,
+            expected_output: None,
+        });
+        self
+    }
+
+    /// Release `gate` once `parked` turns completed parked and a generation
+    /// entered the gate: holds a child until its parent has parked.
+    pub(super) fn release_gate_after_parked(self, parked: usize, gate: &str) -> Self {
+        self.probe_after_parked(
+            parked,
+            crate::fixtures::GATE_ACTION,
+            serde_json::json!({ "gate": gate }),
+        )
+    }
+
+    /// Once `parked` turns completed parked and a generation entered `gate`,
+    /// call `function_id(payload)`, then release the gate: the held generation
+    /// is consumed before the call, and answers only after it.
+    pub(super) fn call_at_gate_after_parked(
+        self,
+        parked: usize,
+        gate: &str,
+        function_id: &str,
+        payload: serde_json::Value,
+    ) -> Self {
+        self.probe_after_parked(
+            parked,
+            crate::fixtures::GATE_ACTION,
+            serde_json::json!({
+                "gate": gate,
+                "call": { "function_id": function_id, "payload": payload }
+            }),
+        )
+    }
+
+    /// Fire `function_id(payload)` once the controlled function served `calls`
+    /// invocations, with no completion boundary first.
+    pub(super) fn probe_after_target_calls(
+        mut self,
+        calls: usize,
+        function_id: &str,
+        payload: serde_json::Value,
+    ) -> Self {
+        self.probe_actions.push(crate::fixtures::ProbeAction {
+            after_turns: 0,
+            after_parked: None,
+            after_target_calls: Some(calls),
+            function_id: function_id.to_string(),
+            payload,
+            expected_output: None,
+        });
+        self
+    }
+
+    /// Observe `function_id` (with `args` for the worker that hosts it) with
+    /// `target` from the probe once `after_turns` terminal completions are
+    /// observed, and wait until the observer is active.
+    pub(super) fn probe_observe_after(
+        self,
+        after_turns: usize,
+        function_id: &str,
+        args: serde_json::Value,
+        target: &str,
+    ) -> Self {
+        self.probe_after(
+            after_turns,
+            crate::fixtures::OBSERVE_ACTION,
+            serde_json::json!({ "function_id": function_id, "args": args, "target": target }),
+        )
     }
 
     /// After every terminal turn arrived, additionally await `count`
@@ -168,6 +327,15 @@ impl Scenario {
     pub(super) fn await_target_calls(mut self, count: usize) -> Self {
         assert!(count > 0, "await_target_calls must be positive");
         self.await_target_calls = Some(count);
+        self
+    }
+
+    /// After every terminal turn arrived, additionally await until the
+    /// router served every scripted generation. A turn in a session the run
+    /// does not track (a side chat the Console opens and sends in) reaches no
+    /// completion observer of the run; this is how the run waits for it.
+    pub(super) fn await_generations(mut self) -> Self {
+        self.await_generations = true;
         self
     }
 
@@ -269,14 +437,29 @@ impl Scenario {
     }
 
     /// Declare that the FIRST `count` completions in the statuses list are
-    /// PARKED: the turn completed while its session still owned an armed
-    /// wake, so `harness::turn-completed` carried `terminal: false`. They
-    /// appear in the statuses list and in the traces, but the completion
-    /// waiter and the durable terminal check bind only to the remaining
-    /// terminal turns. The park-then-wake run (arm a once-wake, park, be
-    /// woken) is the shape that needs this.
+    /// PARKED: the turn ended while its session still owned an armed wake, or
+    /// its finalize drained a queued message and reseeded the session, so
+    /// `harness::on-turn-completed` carried `terminal: false`. They appear in
+    /// the statuses list and in the traces, but the completion waiter and the
+    /// durable terminal check bind only to the remaining terminal turns. The
+    /// park-then-wake run (arm a once-wake, park, be woken) and a failed turn
+    /// that reseeds a parked message are the shapes that need this.
     pub(super) fn parked_completions(mut self, count: usize) -> Self {
         self.parked_completions = count;
+        self
+    }
+
+    /// The run's terminal completion, with this status, comes from no turn (a wake's
+    /// deadline timer), so traces hold only parked ones. The run still waits for it.
+    pub(super) fn terminal_outside_traces(mut self, status: &str) -> Self {
+        self.terminal_outside_traces = Some(status.to_string());
+        self
+    }
+
+    /// A spawned child is scripted to fail or be cancelled: the floor accepts
+    /// error spans stamped with another session's id.
+    pub(super) fn expects_child_failure(mut self) -> Self {
+        self.child_errors_expected = true;
         self
     }
 
@@ -320,9 +503,36 @@ impl Scenario {
         self
     }
 
+    /// Register `function_id` from the probe before the harness starts,
+    /// answering every call with `response`: a stand-in for a worker the
+    /// stack does not run (the tmux worker's `tmux::accounts::list`).
+    pub(super) fn stand_in_function(mut self, function_id: &str, response: Value) -> Self {
+        self.stand_in_functions
+            .push(crate::fixtures::StandInFunction {
+                function_id: function_id.to_string(),
+                response,
+            });
+        self
+    }
+
+    /// Call `function_id(payload)` once the harness is ready and before the
+    /// send, requiring its response to contain `expected`: state the send's
+    /// turn depends on (a project its conversation joins).
+    pub(super) fn setup_call(mut self, function_id: &str, payload: Value, expected: Value) -> Self {
+        self.setup_calls.push(crate::fixtures::SetupCall {
+            function_id: function_id.to_string(),
+            payload,
+            expected_output: Some(JsonMatcherV1::Subset {
+                expected,
+                normalize: None,
+            }),
+        });
+        self
+    }
+
     pub(super) fn build(self) -> ScenarioFixture {
         let send = self.send.expect("scenario send is required");
-        let allowed_functions = send.allowed_functions.clone();
+        let system_prompt_template = system_prompt(&send.allowed_functions, &self.model.id);
         let compiled_send = send.compile(&self.id, &self.model);
         let generations = self
             .generations
@@ -331,13 +541,16 @@ impl Scenario {
             .collect();
 
         assert!(
-            self.parked_completions < self.expected_turn_statuses.len(),
+            self.terminal_outside_traces.is_some()
+                || self.parked_completions < self.expected_turn_statuses.len(),
             "at least one completion must be terminal"
         );
         ScenarioFixture {
             slug: self.slug,
             driver: self.driver,
             expected_terminal_turns: self.expected_turn_statuses.len() - self.parked_completions,
+            terminal_outside_traces: self.terminal_outside_traces,
+            child_errors_expected: self.child_errors_expected,
             expected_turn_statuses: self.expected_turn_statuses,
             scenario: CompiledScenarioV1 {
                 schema_version: SchemaVersion1::V1,
@@ -359,15 +572,18 @@ impl Scenario {
                 },
                 generations,
             },
-            system_prompt_template: system_prompt(&allowed_functions),
+            system_prompt_template,
             verify: self.verify.expect("scenario verification is required"),
             probe_actions: self.probe_actions,
             harness_env: self.harness_env,
             await_target_calls: self.await_target_calls,
+            await_generations: self.await_generations,
             traces_override: self.traces_override,
             intervention: self.intervention,
             agent_files: self.agent_files,
             skill_files: self.skill_files,
+            stand_in_functions: self.stand_in_functions,
+            setup_calls: self.setup_calls,
         }
     }
 }
@@ -379,6 +595,7 @@ pub(super) struct Send {
     omit_functions: bool,
     agent: Option<String>,
     expose: CompiledFunctionExposureV1,
+    metadata: Option<Value>,
 }
 
 impl Send {
@@ -390,6 +607,7 @@ impl Send {
             omit_functions: false,
             agent: None,
             expose: CompiledFunctionExposureV1::Native,
+            metadata: None,
         }
     }
 
@@ -416,6 +634,14 @@ impl Send {
         self
     }
 
+    /// The send's `options.metadata` (e.g. `fs_scope`, whose root files the
+    /// conversation into the project that owns that folder, D8). A root
+    /// changes the runtime aid in the system prompt: match prompts by regex.
+    pub(super) fn metadata(mut self, metadata: Value) -> Self {
+        self.metadata = Some(metadata);
+        self
+    }
+
     /// Run the session as a directory agent profile (`options.agent`),
     /// resolved server-side from the run's `agents/*.md` fixtures.
     pub(super) fn agent(mut self, id: &str) -> Self {
@@ -435,7 +661,7 @@ impl Send {
     }
 
     /// Allow a function the scripted worker does NOT provide — a real engine
-    /// or harness builtin (e.g. `engine::register_trigger`) the scenario
+    /// or harness builtin (e.g. `harness::observe`) the scenario
     /// drives through the model.
     pub(super) fn allow_id(mut self, function_id: &str) -> Self {
         if !self.allowed_functions.iter().any(|id| id == function_id) {
@@ -444,11 +670,11 @@ impl Send {
         self
     }
 
-    /// Expose the harness's single `agent_trigger` wrapper while retaining
+    /// Expose the harness's single `agent_call` wrapper while retaining
     /// the concrete target in the compiled allow-list. This is the public
     /// model surface for harness-owned functions such as `harness::spawn`.
-    pub(super) fn agent_trigger(mut self) -> Self {
-        self.expose = CompiledFunctionExposureV1::AgentTrigger;
+    pub(super) fn agent_call(mut self) -> Self {
+        self.expose = CompiledFunctionExposureV1::AgentCall;
         self
     }
 
@@ -468,6 +694,7 @@ impl Send {
                     expose: self.expose,
                 }),
                 agent: self.agent,
+                metadata: self.metadata,
             },
         }
     }
@@ -544,26 +771,65 @@ impl ControlledFunction {
 
 pub(super) struct Request {
     turn_request: bool,
+    /// context-manager's summariser call (`router::chat` from
+    /// `context::compact`), not a turn step: it carries no request id.
+    summary: bool,
     turn_steps: Option<Vec<u64>>,
     system_prompt: Option<JsonMatcherV1>,
     messages: Option<JsonMatcherV1>,
     tools: Option<JsonMatcherV1>,
+    provider_options: Option<JsonMatcherV1>,
 }
 
 impl Request {
     pub(super) fn new() -> Self {
         Self {
             turn_request: false,
+            summary: false,
             turn_steps: None,
             system_prompt: None,
             messages: None,
             tools: None,
+            provider_options: None,
         }
+    }
+
+    /// Require the request's `provider_options` to contain `expected` (e.g.
+    /// the Claude Code account the harness resolved). Unset, the request must
+    /// carry none.
+    pub(super) fn provider_options_subset(mut self, expected: Value) -> Self {
+        self.provider_options = Some(JsonMatcherV1::Subset {
+            expected,
+            normalize: None,
+        });
+        self
     }
 
     pub(super) fn turn_request(mut self) -> Self {
         self.turn_request = true;
         self
+    }
+
+    /// context-manager's summariser request (`context::compact`): no request
+    /// id, a system prompt, one user message holding the transcript to
+    /// summarise, no tools and no provider options. The scenario's `verify`
+    /// reads what the transcript held from the router evidence.
+    pub(super) fn summary() -> Self {
+        Self {
+            summary: true,
+            system_prompt: Some(JsonMatcherV1::Regex {
+                pattern: "(?s).+".into(),
+            }),
+            messages: Some(JsonMatcherV1::Subset {
+                expected: json!([{ "role": "user", "content": [{ "type": "text" }] }]),
+                normalize: None,
+            }),
+            tools: Some(JsonMatcherV1::Exact {
+                expected: json!([]),
+                normalize: None,
+            }),
+            ..Self::new()
+        }
     }
 
     pub(super) fn turn_request_step(self, step: u64) -> Self {
@@ -632,8 +898,8 @@ impl Request {
         self
     }
 
-    /// Native exposure publishes the harness's intercepted subscription
-    /// controls (`subscribe::native_control_tools`) AHEAD of the registry
+    /// Native exposure publishes the harness's intercepted observe controls
+    /// (`observe::native_control_tools`) AHEAD of the registry
     /// functions this turn's policy allows. Their descriptions and schemas
     /// live in the harness crate, which fixtures cannot import, so the leading
     /// control tools are pinned by name while the registry tools that follow
@@ -674,34 +940,42 @@ impl Request {
     }
 
     fn compile(self, model: &ModelFixtureV1, ordinal: u64) -> GenerationMatchV1 {
-        assert!(self.turn_request, "request id matcher is required");
+        assert!(
+            self.turn_request || self.summary,
+            "request id matcher is required"
+        );
+        let summary = self.summary;
         GenerationMatchV1 {
             writer_ref: JsonMatcherV1::Subset {
                 expected: json!({ "direction": "write" }),
                 normalize: None,
             },
-            request_id: JsonMatcherV1::Regex {
-                pattern: self.turn_steps.map_or_else(
-                    || {
-                        if ordinal == 1 {
-                            "^t_[0-9a-f]{32}:[0-9]+$".to_string()
-                        } else {
-                            format!("^t_[0-9a-f]{{32}}:{}$", ordinal - 1)
-                        }
-                    },
-                    |steps| {
-                        let suffix = steps
-                            .iter()
-                            .map(u64::to_string)
-                            .collect::<Vec<_>>()
-                            .join("|");
-                        if steps.len() == 1 {
-                            format!("^t_[0-9a-f]{{32}}:{suffix}$")
-                        } else {
-                            format!("^t_[0-9a-f]{{32}}:(?:{suffix})$")
-                        }
-                    },
-                ),
+            request_id: if summary {
+                JsonMatcherV1::Absent
+            } else {
+                JsonMatcherV1::Regex {
+                    pattern: self.turn_steps.map_or_else(
+                        || {
+                            if ordinal == 1 {
+                                "^t_[0-9a-f]{32}:[0-9]+$".to_string()
+                            } else {
+                                format!("^t_[0-9a-f]{{32}}:{}$", ordinal - 1)
+                            }
+                        },
+                        |steps| {
+                            let suffix = steps
+                                .iter()
+                                .map(u64::to_string)
+                                .collect::<Vec<_>>()
+                                .join("|");
+                            if steps.len() == 1 {
+                                format!("^t_[0-9a-f]{{32}}:{suffix}$")
+                            } else {
+                                format!("^t_[0-9a-f]{{32}}:(?:{suffix})$")
+                            }
+                        },
+                    ),
+                }
             },
             model: exact(json!(model.id)),
             provider: exact(json!(model.provider)),
@@ -713,7 +987,7 @@ impl Request {
             response_format: JsonMatcherV1::Absent,
             thinking_level: JsonMatcherV1::Absent,
             max_output_tokens: JsonMatcherV1::Absent,
-            provider_options: JsonMatcherV1::Absent,
+            provider_options: self.provider_options.unwrap_or(JsonMatcherV1::Absent),
             metadata: JsonMatcherV1::Absent,
         }
     }
@@ -848,6 +1122,7 @@ enum ResponseKind {
     StartupError {
         message: String,
         kind: ErrorKind,
+        details: Option<ErrorDetails>,
     },
     StreamedText {
         text: String,
@@ -861,6 +1136,12 @@ enum ResponseKind {
     },
     FunctionCalls {
         calls: Vec<(String, String, Value)>,
+    },
+    TextAndFunctionCall {
+        text: String,
+        call_id: String,
+        function_id: String,
+        arguments: Value,
     },
     TerminalError {
         text: String,
@@ -885,6 +1166,25 @@ impl Response {
             kind: ResponseKind::StartupError {
                 message: message.to_string(),
                 kind,
+                details: None,
+            },
+            usage: usage(0, 0),
+        }
+    }
+
+    /// The account's usage limit before the first token: a `rate_limited`
+    /// whose `error_details` say it is the limit of `window` (D147), on both
+    /// the error frame and the RPC response.
+    pub(super) fn usage_limit(message: &str, window: &str, resets_at_ms: u64) -> Self {
+        Self {
+            kind: ResponseKind::StartupError {
+                message: message.to_string(),
+                kind: ErrorKind::RateLimited,
+                details: Some(ErrorDetails {
+                    usage_limit: true,
+                    window: Some(window.to_string()),
+                    resets_at_ms: Some(resets_at_ms),
+                }),
             },
             usage: usage(0, 0),
         }
@@ -999,6 +1299,27 @@ impl Response {
         }
     }
 
+    /// One assistant message with reply text and then one call, the shape
+    /// of a reply that also updates the conversation's description.
+    pub(super) fn text_and_function_call_raw(
+        text: &str,
+        call_id: &str,
+        function_id: &str,
+        arguments: Value,
+        input_tokens: u64,
+        output_tokens: u64,
+    ) -> Self {
+        Self {
+            kind: ResponseKind::TextAndFunctionCall {
+                text: text.to_string(),
+                call_id: call_id.to_string(),
+                function_id: function_id.to_string(),
+                arguments,
+            },
+            usage: usage(input_tokens, output_tokens),
+        }
+    }
+
     /// Compile one assistant message containing several function calls. This
     /// is used by the stop-cascade fixture so both child checkpoints exist
     /// before the root enters its held generation.
@@ -1092,7 +1413,37 @@ impl Response {
                 true,
                 None,
             ),
-            ResponseKind::StartupError { message, kind } => {
+            ResponseKind::TextAndFunctionCall {
+                text,
+                call_id,
+                function_id,
+                arguments,
+            } => (
+                vec![AssistantMessageEvent::Done {
+                    message: assistant_message(
+                        vec![
+                            ContentBlock::Text { text },
+                            ContentBlock::FunctionCall {
+                                id: call_id,
+                                function_id,
+                                arguments,
+                            },
+                        ],
+                        StopReason::FunctionCall,
+                        Some(usage.clone()),
+                        model,
+                        timestamp,
+                    ),
+                }],
+                StopReason::FunctionCall,
+                true,
+                None,
+            ),
+            ResponseKind::StartupError {
+                message,
+                kind,
+                details,
+            } => {
                 let mut error = assistant_message(
                     Vec::new(),
                     StopReason::Error,
@@ -1102,6 +1453,7 @@ impl Response {
                 );
                 error.error_message = Some(message.clone());
                 error.error_kind = Some(kind);
+                error.error_details = details.clone();
                 (
                     vec![
                         AssistantMessageEvent::Start {
@@ -1121,6 +1473,7 @@ impl Response {
                     Some(ErrorShape {
                         code: error_kind_code(kind).to_string(),
                         message,
+                        error_details: details,
                     }),
                 )
             }
@@ -1136,6 +1489,7 @@ impl Response {
                 Some(ErrorShape {
                     code: error_kind_code(kind).to_string(),
                     message,
+                    error_details: None,
                 }),
             ),
             ResponseKind::TruncatedFunctionCall {
@@ -1162,6 +1516,7 @@ impl Response {
                 Some(ErrorShape {
                     code: error_kind_code(ErrorKind::Transient).to_string(),
                     message,
+                    error_details: None,
                 }),
             ),
         };
@@ -1203,7 +1558,7 @@ impl Message {
                 "function_id": function.id(),
                 "arguments": arguments
             }],
-            "stop_reason": "end",
+            "stop_reason": "function_call",
             "model": model.id,
             "provider": model.provider,
             "usage": usage(input_tokens, output_tokens)
@@ -1227,7 +1582,7 @@ impl Message {
                     "arguments": arguments
                 }))
                 .collect::<Vec<_>>(),
-            "stop_reason": "end",
+            "stop_reason": "function_call",
             "model": model.id,
             "provider": model.provider,
             "usage": usage(input_tokens, output_tokens)
@@ -1247,19 +1602,6 @@ impl Message {
             "model": model.id,
             "provider": model.provider,
             "usage": usage(input_tokens, output_tokens)
-        })
-    }
-
-    /// The durable residue of a failed generation: the harness appends an empty
-    /// assistant row before streaming, and a scripted failure never fills it.
-    /// A later turn in the session sees it in its assembled context.
-    pub(super) fn assistant_empty(model: &ModelFixtureV1) -> Value {
-        json!({
-            "role": "assistant",
-            "content": [],
-            "stop_reason": "end",
-            "model": model.id,
-            "provider": model.provider
         })
     }
 
@@ -1299,6 +1641,7 @@ fn failure_response(model: &ModelFixtureV1, message: &str) -> RouterChatResponse
         error: Some(ErrorShape {
             code: "scripted_failure".to_string(),
             message: message.to_string(),
+            error_details: None,
         }),
     }
 }
@@ -1332,6 +1675,7 @@ fn assistant_message(
         native_stop_reason: None,
         error_message: None,
         error_kind: None,
+        error_details: None,
         warnings: None,
         usage,
         model: model.id.clone(),
@@ -1579,27 +1923,41 @@ fn error_kind_code(kind: ErrorKind) -> &'static str {
     }
 }
 
-fn system_prompt(allowed_functions: &[String]) -> String {
+fn system_prompt(allowed_functions: &[String], model: &str) -> String {
     let base = DEFAULT_SYSTEM_PROMPT
         .strip_suffix('\n')
         .unwrap_or(DEFAULT_SYSTEM_PROMPT);
     let policy = if allowed_functions.is_empty() {
         "Function dispatch is entirely disabled this turn — do not call any function.".to_string()
     } else {
+        // Scenario allow lists are exact ids with no deny list, so `contains`
+        // matches the harness policy matcher here.
+        let observe = if allowed_functions.iter().any(|id| id == "harness::observe") {
+            ""
+        } else {
+            " harness::observe is not available in this turn, so the guidance to observe future \
+             work and not to poll does not apply: if an outcome depends on future events, wait for \
+             it inside your allowed calls before you end the turn."
+        };
         format!(
             "Your dispatch policy allows ONLY these functions: {}. This narrowed-policy \
              instruction OVERRIDES the general discovery requirement for this turn: call the \
              listed target ids directly when the task already supplies their arguments. Anything \
              else — including discovery (engine::functions::list / ::info) unless listed above — \
              is denied. Do not probe: if the task genuinely needs an unlisted function or an \
-             unknown contract, report that blocker and finish.",
+             unknown contract, report that blocker and finish.{observe}",
             ALLOWED_FUNCTIONS_MARKER
         )
     };
     // The response-language line sits between the session id and the policy,
     // exactly where the harness's runtime context puts it (the working
-    // directory, between them in production, is off in this stack).
-    format!("{base}\n\nYour session id is {{{{session_id}}}}.\n{RESPONSE_LANGUAGE_MARKER}{policy}")
+    // directory, between them in production, is off in this stack). The
+    // co-author line closes it: `co_author` defaults on (MOT-5364).
+    format!(
+        "{base}\n\nYour session id is {{{{session_id}}}}.\n{RESPONSE_LANGUAGE_MARKER}{policy}\n\
+         End every git commit message you write with a blank line, then the trailer \
+         `Co-authored-by: iii harness ({model}) <noreply@iii.dev>`."
+    )
 }
 
 #[cfg(test)]

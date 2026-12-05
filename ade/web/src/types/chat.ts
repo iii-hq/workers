@@ -1,4 +1,6 @@
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
+import type { CompactionFacts } from '@/lib/autocompact'
+import type { MemoryNote } from '@/lib/memory-note'
 
 /** Composite `provider::<catalog_model_id>` (matches harness models-catalog). */
 export const CATALOG_MODEL_KEY_SEP = '::' as const
@@ -23,7 +25,32 @@ export interface ModelOption {
    */
   supportsThinkingOff?: boolean
   reasoningEfforts?: ReasoningEffortOption[]
+  /**
+   * Faster inference routes the provider offers for this model beyond
+   * standard (`fast`). Absent or empty: the model runs at standard speed only
+   * and the picker shows no Speed choice.
+   */
+  speeds?: SpeedOption[]
 }
+
+/** One speed tier a model advertises (`router::models::list` `speeds`). */
+export interface SpeedOption {
+  speed: string
+  /** What the tier trades, in the provider's words. */
+  description?: string
+}
+
+/**
+ * Inference speed. `standard` is the provider's default route; any other
+ * value is a tier the model advertises in `ModelOption.speeds` (today only
+ * `fast`). The value travels as `provider_options.<provider>.speed`, and the
+ * provider maps it onto its own wire field.
+ */
+export type SpeedLevel = string
+
+export const SPEED_STANDARD: SpeedLevel = 'standard'
+export const SPEED_FAST: SpeedLevel = 'fast'
+export const DEFAULT_SPEED: SpeedLevel = SPEED_STANDARD
 
 export interface ReasoningEffortOption {
   effort: string
@@ -56,7 +83,13 @@ export const DEFAULT_THINKING_LEVEL: ThinkingLevel = 'default'
  */
 export const THINKING_LOWEST: ThinkingLevel = 'lowest'
 
-export type Role = 'user' | 'assistant' | 'thought' | 'function-trigger'
+/**
+ * A chat message's role. Roles live only in memory: transcripts are
+ * session-manager entries, and lib/sessions/entry-mapper.ts derives each
+ * message's role from its entry as it reads them (a tool call reads as
+ * `function-call`), so no stored conversation carries a chat role.
+ */
+export type Role = 'user' | 'assistant' | 'thought' | 'function-call'
 
 /**
  * Who a session is for (`SessionMeta.kind`): a chat a person started, a run
@@ -114,12 +147,12 @@ export interface UserMessage extends BaseMessage {
   attachments?: Attachment[]
   notification?: boolean
   /**
-   * Harness binding that produced a machine-authored notification. Live
+   * Harness observer that produced a machine-authored notification. Live
    * entries carry it in `origin.binding`; persisted histories recover it
    * from the deterministic `e_fire_*` / `e_expire_*` entry id.
    */
-  triggerBindingId?: string
-  /** A trigger-fired task delivered into this session — machine-sent, not typed. */
+  observerId?: string
+  /** An observer's task delivered into this session — machine-sent, not typed. */
   reaction?: boolean
   /** A direct `harness::spawn` task seeding this session — machine-sent, not typed. */
   spawn?: boolean
@@ -152,6 +185,11 @@ export interface AssistantMessage extends BaseMessage {
    */
   agent?: string
   model?: ModelId
+  /**
+   * The provider that served it, as the transcript names it (`claude-code`);
+   * with a plain `model` id it says which catalog entry the reply was.
+   */
+  provider?: string
   streaming?: boolean
   /**
    * Why the provider ended this assistant entry. `function_call` marks an
@@ -168,6 +206,9 @@ export interface AssistantMessage extends BaseMessage {
     bank: string
     memories: number
     memoryIds: string[]
+    /** The bank holding each id (a layer's differ from `bank`); empty on
+     * entries from before the annotation. */
+    memoryBanks: string[]
     rules?: number
     truncated?: boolean
     /** Recall ran with the semantic (embedding) signal fused in. */
@@ -178,15 +219,21 @@ export interface AssistantMessage extends BaseMessage {
 export interface ThoughtMessage extends BaseMessage {
   role: 'thought'
   content: string
+  /** 0 when unknown: the record keeps no timing, see `timeThought`. */
   durationMs: number
   streaming?: boolean
+  /**
+   * Client clock when this window first saw the thought stream. Held only
+   * while it streams; settling turns it into `durationMs`.
+   */
+  startedAt?: number
 }
 
-export interface FunctionTriggerMessage extends BaseMessage {
-  role: 'function-trigger'
+export interface FunctionCallMessage extends BaseMessage {
+  role: 'function-call'
   functionId: string
   /**
-   * Short user-facing action supplied by the agent_trigger wrapper. Calls
+   * Short user-facing action supplied by the agent_call wrapper. Calls
    * recorded before this field existed omit it and keep the function-id
    * fallback.
    */
@@ -196,33 +243,36 @@ export interface FunctionTriggerMessage extends BaseMessage {
   durationMs?: number
   running?: boolean
   /**
-   * An `agent_trigger` wrapper whose target function is not known yet (its
+   * An `agent_call` wrapper whose target function is not known yet (its
    * arguments are still streaming). The UI renders a placeholder instead of
-   * the literal `agent_trigger` while running.
+   * the literal `agent_call` while running.
    */
   unresolvedTarget?: boolean
   /**
    * The function id was resolved from an enclosing invocation rather than
    * this record itself — e.g. TracesV2 rendering an inner span of
-   * `execute <fn>`. The card header stays verb-less: "triggering/triggered
+   * `execute <fn>`. The card header stays verb-less: "calling/called
    * ƒ <fn>" would claim an invocation this card's timing doesn't measure.
    */
   identityInherited?: boolean
   /** awaiting user approval before execution; lifecycle: pending → running → done */
   pendingApproval?: boolean
   /** iii function_call_id — set on pending entries so the approve/deny UI can resolve. */
-  functionTriggerId?: string
-  /** iii session_id owning this call — paired with functionTriggerId for approval::resolve. */
+  functionCallId?: string
+  /** iii session_id owning this call — paired with functionCallId for approval::resolve. */
   sessionId?: string
+  /** Engine namespace of a held call — shown in the prompt and echoed on approval::resolve. */
+  namespace?: string
   /**
    * Present when this pending call is a filesystem-access grant request rather
-   * than a plain function-trigger approval — renders `FilesystemAccessPrompt`
+   * than a plain function-call approval — renders `FilesystemAccessPrompt`
    * instead of the standard approve/deny/always row.
    */
   filesystemAccess?: {
     requestedRoot: string
     attemptedPath?: string
     errorCode?: string
+    onceOnly?: boolean
   }
   /**
    * A placeholder from a paged transcript read: the call's arguments and
@@ -242,32 +292,34 @@ export interface FunctionTriggerMessage extends BaseMessage {
 }
 
 /**
- * A subscription fire, mirrored from the harness `trigger_fired` custom entry
- * (`subscriptions/fired.rs`). Drives the turn-less "trigger fired" chat notice
- * and lets the panel keep a fired `once` trigger visible after it unregisters.
+ * An observer's activity, mirrored from the harness `observer_fired` custom
+ * entry (`subscriptions/fired.rs`). Drives the turn-less "observer fired"
+ * chat notice and lets the panel keep a fired `once` observer visible after
+ * it is disposed. Records written before 0.26 (`trigger_fired`) are read
+ * into this shape by the transcript mapper.
  */
-export interface TriggerFiredData {
-  subscription_id: string
-  /** Engine trigger id. */
-  trigger_id?: string
+export interface ObserverFiredData {
+  /** The harness observer id (also the engine observer's). */
+  observer_id: string
   /**
-   * The binding's target function id (`harness::send` for a wake, else the
+   * The observer's target function id (`harness::send` for a wake, else the
    * called function). Records written before the delivery hop carry the
    * legacy words `'notify'` / `'spawn'`; historical spawn records may also
    * carry `model` / `child_session_id`.
    */
   target: string
-  /** Trigger source and canonical registration config on newer records. */
-  trigger_type?: string
-  config?: unknown
+  /** The observed function and the observer's args and filters. */
+  function_id?: string
+  args?: Record<string, unknown>
+  filters?: Record<string, unknown>
   label?: string
-  /** Human-readable event text declared as registration metadata.action. */
+  /** Human-readable event text declared as the observe call's `action`. */
   action?: string
   model?: string
   once: boolean
-  /** Durable binding fire counter after this activity; absent on older records. */
+  /** Durable fire counter after this activity; absent on older records. */
   fires?: number
-  /** This activity retired the binding; inspect `retirement_reason` for why. */
+  /** This activity retired the observer; inspect `retirement_reason` for why. */
   retired: boolean
   scope?: string
   key?: string
@@ -280,7 +332,7 @@ export interface TriggerFiredData {
     | 'expired'
     | 'unregistered'
     | 'invalidated'
-  /** Why a binding was retired, when the outcome ended its lifecycle. */
+  /** Why an observer was retired, when the outcome ended its lifecycle. */
   retirement_reason?:
     | 'once_consumed'
     | 'max_fires'
@@ -302,7 +354,7 @@ export interface TriggerFiredData {
  * `kind: 'compaction'` renders the collapsed-history marker in the
  * transcript. The session-manager transcript is the single source of truth
  * for what the provider sees, so this marker is purely presentational.
- * `kind: 'trigger-fired'` renders a turn-less subscription-fire notice.
+ * `kind: 'observer-fired'` renders a turn-less observer-fire notice.
  */
 export interface SystemMessage extends BaseMessage {
   role: 'system'
@@ -313,13 +365,13 @@ export interface SystemMessage extends BaseMessage {
    * attachment that could not be read, a worktree that landed). `turn-failure`
    * is a turn the provider or iii could not finish and renders as the
    * diagnosis card. `working-dir` marks a session scope change in the same
-   * activity-row grammar as function calls and trigger fires; `skills` marks
+   * activity-row grammar as function calls and observer fires; `skills` marks
    * the harness re-sending the model its skill index in that same grammar.
    */
   kind?:
     | 'notice'
     | 'compaction'
-    | 'trigger-fired'
+    | 'observer-fired'
     | 'turn-failure'
     | 'working-dir'
     | 'skills'
@@ -344,8 +396,14 @@ export interface SystemMessage extends BaseMessage {
   provisional?: boolean
   summaryText?: string
   tokensBefore?: number
-  /** Present on `kind: 'trigger-fired'`. */
-  trigger?: TriggerFiredData
+  /**
+   * A `compaction` record's phase-3 fields (trigger, threshold, rule, the
+   * context before and after, chat-projects contract C). Absent from older
+   * records, which read as before.
+   */
+  compaction?: CompactionFacts
+  /** Present on `kind: 'observer-fired'`. */
+  observer?: ObserverFiredData
 }
 
 export interface SystemNoticeTechnicalDetails {
@@ -370,18 +428,30 @@ export interface SystemNoticeFailure {
   recoveryAttempted?: number
   recoveryMaxAttempts?: number
   phase?: string
+  /**
+   * A Claude Code account's usage limit (`llm.usage_limit`, D147): the
+   * window that is full, when it resets and the turn's account.
+   */
+  usageLimit?: {
+    window: 'five_hour' | 'week' | null
+    resetsAtMs: number | null
+    account: string | null
+  }
+  /** A pin to a removed account (`harness.unknown_account`): the id it names. */
+  unknownAccount?: string
 }
 
 /**
  * A session working-directory change. `path: null` means the session is now
  * unscoped. `cause` says why the scope moved: the user picked a folder, the
  * console recovered to the harness default because the saved folder vanished,
- * or the saved folder vanished with nothing to fall back to.
+ * the saved folder vanished with nothing to fall back to, or the agent moved
+ * the session's work to another folder during its turn.
  */
 export interface WorkingDirScope {
   path: string | null
   previousPath?: string | null
-  cause: 'selected' | 'recovered' | 'unavailable'
+  cause: 'selected' | 'recovered' | 'unavailable' | 'moved'
 }
 
 /**
@@ -393,6 +463,8 @@ export interface ModelNote {
   label: string
   text: string
   mentions?: ModelNoteMention[]
+  /** A memory worker note read back (`@/lib/memory-note`). */
+  memory?: MemoryNote
 }
 
 export interface ModelNoteMention {
@@ -423,7 +495,7 @@ export type Message =
   | UserMessage
   | AssistantMessage
   | ThoughtMessage
-  | FunctionTriggerMessage
+  | FunctionCallMessage
   | SystemMessage
 
 /**
@@ -441,12 +513,14 @@ export interface MessagePatch {
   output?: unknown
   pendingApproval?: boolean
   /** Set during fcall-start dedupe so resolve handlers know which iii call to resolve. */
-  functionTriggerId?: string
+  functionCallId?: string
   sessionId?: string
+  namespace?: string
   filesystemAccess?: {
     requestedRoot: string
     attemptedPath?: string
     errorCode?: string
+    onceOnly?: boolean
   }
   /** SystemMessage variant. */
   tone?: 'info' | 'warn' | 'error'
@@ -468,6 +542,7 @@ export interface ConversationMetadataEdits {
   titleManual?: boolean
   model?: ModelId | null
   thinkingLevel?: ThinkingLevel
+  speed?: SpeedLevel
   workingDir?: string | null
   memoryBank?: string | null
   systemPrompt?: SystemPromptState
@@ -533,12 +608,30 @@ export interface Conversation {
   /**
    * The engine session_id (`console-<uuid>` for console-created chats).
    * Conversations are backed by the session-manager worker; this id is used
-   * verbatim for `session::*` triggers and `harness::send`.
+   * verbatim in `session::*` calls and event filters and `harness::send`.
    */
   id: string
   title: string
   /** flips to true after the user explicitly renames; otherwise auto-derived */
   titleManual?: boolean
+  /**
+   * The conversation's one-line description (the session's `description`),
+   * written by the agent (`harness::set-description`) or by the user in
+   * Conversation details. Absent when empty.
+   */
+  description?: string
+  /** Who wrote the description (`metadata.description_by`). */
+  descriptionBy?: 'agent' | 'user'
+  /** When the description last changed (`metadata.description_at_ms`). */
+  descriptionAtMs?: number
+  /**
+   * The chat project it belongs to (`metadata.project_id`): a project id, or
+   * `none` when it was kept out of every project on purpose. Absent: none
+   * stamped yet.
+   */
+  projectId?: string
+  /** `agent` once the agent named the conversation (`metadata.title_by`, D13). */
+  titleBy?: 'agent'
   /**
    * Who the session is for. Absent means `user`: a local draft, or a
    * session-manager that predates kinds. A spawned sub-agent carries its
@@ -551,6 +644,12 @@ export interface Conversation {
    * it from the most recently chosen effort, just like `model`.
    */
   thinkingLevel?: ThinkingLevel
+  /**
+   * Per-session inference speed, persisted as session metadata `speed`
+   * (absent = standard). Drafts seed it from the most recently chosen speed,
+   * like `thinkingLevel`. Sent only to models that advertise the tier.
+   */
+  speed?: SpeedLevel
   /**
    * Per-session filesystem scope root. Confines this chat's shell/coder
    * operations to one project directory. Chosen explicitly (no silent default),
@@ -575,6 +674,13 @@ export interface Conversation {
   systemPrompt?: SystemPromptState
   /** Selected Directory agent profile, frozen for session identity/rendering. */
   agentProfile?: AgentProfileSnapshot
+  /**
+   * The harness that runs this conversation (chat harnesses D5, D6): picked
+   * before the first message on a draft, then the session's `harness`, else
+   * its `metadata.agent`. Absent = the engine's default harness (`iii`); read
+   * it through `conversationHarnessId`.
+   */
+  harness?: string
   /** Undefined/empty means all model-invocable skills; otherwise exact IDs. */
   skills?: string[]
   /**
@@ -620,10 +726,12 @@ export interface Conversation {
   depth?: number
   /**
    * Who created this child session (from `metadata.spawned_by`, stamped by the
-   * harness): a trigger reaction or an agent's direct `harness::spawn`.
+   * harness): an observer's reaction or an agent's direct `harness::spawn`.
    * Absent on root chats and pre-existing sessions. Drives the sidebar icon.
+   * Sessions written before 0.26 stamp a reaction `trigger`; readers map it
+   * to `observer`.
    */
-  spawnedBy?: 'trigger' | 'agent'
+  spawnedBy?: 'observer' | 'agent'
   /** Optional chip identity from `metadata.subagent_display`. */
   subagentAppearance?: SubagentAppearance
   /** Driver-owned session status (spinner + sidebar indicator). */
@@ -668,7 +776,7 @@ const KNOWN_ROLES: ReadonlySet<Role> = new Set<Role>([
   'user',
   'assistant',
   'thought',
-  'function-trigger',
+  'function-call',
 ])
 
 export function isKnownRole(role: unknown): role is Role {

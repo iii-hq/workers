@@ -1,10 +1,11 @@
 ---
 name: harness
 description: >-
-  The durable agent turn loop — kick off a turn with `harness::send`, render
-  it from session-manager transcript events, react to
-  `harness::turn-completed`, with deny-by-default tool dispatch and synchronous
-  hook extension points for policy siblings.
+  The durable agent turn loop: start a turn with `harness::send`, render it
+  from session-manager transcript events, and wait on results via
+  `state::on-changed`. Workers (not agents) may observe
+  `harness::on-turn-completed`; tool dispatch is deny-by-default with
+  synchronous hook points for policy siblings.
 ---
 
 # harness
@@ -17,8 +18,9 @@ the session as it generates, so you watch the session, not the harness — there
 is no `agent::events` stream, and `harness::status` is a point-in-time recovery
 read, not a render feed.
 
-Every invocation is a trigger (`iii.trigger({ function_id, payload })`); there is
-no separate "call" verb. Tool dispatch is deny-by-default: a send with no
+Every invocation is a call (`iii.call({ function_id, payload })`), and every
+reaction is an observer (`iii.observe(source, target)`). Tool dispatch is
+deny-by-default: a send with no
 `options.functions.allow` is a plain chat loop and every model-requested call is
 refused until you allow globs per send. Sessions are minted by the harness
 (`s_<uuid>`) or supplied by you; a send into a running turn folds in as steering
@@ -48,29 +50,29 @@ is optional; without it no call is held and every allowed call runs un-gated.
 - Start or steer an agent turn and return immediately (`harness::send`).
 - Cancel an in-flight turn (`harness::stop`) or read coarse turn state for
   recovery and guards (`harness::status`).
-- Chain turns or react to outcomes by binding `harness::turn-completed`.
+- Chain turns or react to outcomes from a worker by observing
+  `harness::on-turn-completed` with the SDK's `iii.observe`. An in-run agent
+  cannot observe turn events; see [Agent observers](#agent-observers).
 - Drive a turn from an arbitrary inbound event (cron tick, webhook, sensor) by
   translating it into a `harness::send`.
 
 ## Boundaries
 
-- Not a transcript feed. Render from `session-manager`'s `session::message-added`
-  / `message-updated` / `status-changed` (reconcile by `revision`); do not poll
+- Not a transcript feed. Render from `session-manager`'s `session::on-message-added`
+  / `on-message-updated` / `on-status-changed` (reconcile by `revision`); do not poll
   `harness::status` for content.
 - Not the approvals engine. The harness ships only the gate mechanics; the
   policy, decision RPCs (`approval::resolve`), inbox (`approval::list-pending`),
-  and prompt triggers live in `approval-gate`.
+  and prompt events live in `approval-gate`.
 - Not a chain guard. `options.max_turns` bounds a single turn, not a
   send-completed-send loop; carry your own stop condition.
-- Do not trigger the internal functions (below) — they forge call ids and turn
+- Do not call the internal functions (below) — they forge call ids and turn
   progress, so calling them out of band corrupts the turn record.
 - An in-run agent cannot start turns: `send` / `run` / `turn` / `stop` are denied
-  to the model by policy. `harness::spawn` is the only turn-starter an agent calls
-  directly, and it self-enforces depth, fan-out, and policy subsetting. The other
-  path is event-driven: an agent binds `engine::register_trigger` straight to
-  `harness::spawn` (see Reactive triggers), with the spawn spec in the
-  registration `metadata`, and the engine spawns the sub-agent when the event
-  fires.
+  to the model by policy. `harness::spawn` is the only turn-starter an agent calls,
+  and it self-enforces depth, fan-out, and policy subsetting. An observer never
+  starts an agent: an agent observes with `harness::observe` to be woken (or to
+  have a plain function called), and spawns from the woken turn.
 
 ## Functions
 
@@ -79,20 +81,76 @@ Consumer-facing:
 - `harness::send` — ensure the session, persist the incoming message, and kick
   off a turn; returns fast or merges into a running turn (steering).
 - `harness::stop` — request cancellation of an in-flight turn; cascades to
-  spawned children.
+  spawned children and kills the `shell::exec_bg` jobs the stopped sessions
+  started through their own tool calls (the harness stamps those with the
+  session; jobs started by observer deliveries or `fp::pipe` steps are unowned
+  and survive). It does not end a session parked on a wake, which ends on its next
+  wake, deadline included. A stop that means no more turns passes
+  `quiet_deadlines: true`: that wake's deadline then starts no turn, and the session
+  ends as cancelled.
 - `harness::status` — read the current turn state for a session; `null` when no
   turn ever ran. For recovery and guards, not rendering.
 - `harness::spawn` — spawn a sub-agent in a child session. Model-facing (invoked
-  through `agent_trigger`), not a consumer entry point.
+  through `agent_call`), not a consumer entry point. Its end wakes the spawning
+  session with the child's final reply.
+- `harness::observe` / `harness::unobserve` — the agent's observe tools,
+  intercepted by the turn loop for the calling session (see Agent observers).
+- `harness::observers::list` / `harness::observers::dispose` — read and remove a
+  session's agent observers (in-turn calls default to the calling session); rows
+  include the harness-owned child reports (`harness::child-report`).
 - `harness::ask` — put a decision with discrete options to the user as a
   clickable card (1–4 questions, 2–4 options each). Model-facing (invoked
-  through `agent_trigger`) and answered by the turn loop itself: the turn ends
-  on the question and the answer arrives as the user's next message. Refused
-  in sub-agents, structured-output turns, and for a second ask in one step.
+  through `agent_call`) and answered by the turn loop itself: the turn ends
+  on the question and the answer arrives as the user's next message, one
+  `Header: answer` line per question (`(skipped)` for a question the user
+  passed on; a dismissed card sends a notice instead). Refused in
+  sub-agents, structured-output turns, and for a second ask in one step.
+- `harness::set-description` — keep the conversation's one-line description
+  (and, once, its name) up to date. Offered as a tool of its own in every turn
+  while the Chat setting `descriptions.agent_writes` is on; answered by the
+  turn loop for the turn's own session, so a direct call fails. Call it with
+  other calls or beside the reply text. `work_remains: false` beside your
+  final reply ends the turn on that reply with no extra step; when more work
+  follows, pass true. A description the
+  user wrote is never replaced (`The user wrote this description; leave it.`).
+- `harness::agent::extend { profile }` — add another directory agent profile's
+  prompt (with the contracts it preloads) to this session's system prompt,
+  from the next reply on. Model-facing and answered by the turn loop for the
+  turn's own session, so a direct call fails. Only in a session that runs as
+  an agent profile; at most 4 profiles per session, and a profile already
+  added answers `extended: false` and changes nothing.
+- `harness::projects::list { version: 2 }` — the chat projects: named,
+  coloured groups of folders; a conversation's `metadata.project_id` names
+  its project (`"none"` = kept out on purpose). Always send `version: 2`;
+  without it the call answers the saved folders for apps released before
+  projects. Internal like every harness control-plane function (off the
+  default `engine::functions::list`), but agents may call it by id.
 
-Internal — the harness drives these; never trigger them directly:
-`harness::turn` (the durable loop step), `harness::function::trigger` /
+Console and app control-plane (internal, list them with
+`engine::functions::list { include_internal: true }`): `harness::folders::list`
+/ `upsert` / `delete` (the saved-folder catalogue, formerly
+`harness::projects::*`), `harness::projects::create` / `update` / `delete` /
+`assign` (refusals are one JSON object in the error: `{code, message}` with
+`name_taken`, `folder_taken`, `bad_name`, `bad_color`, `no_folders`,
+`too_many_folders`, `folder_not_absolute`, `not_found`), `harness::context-items`
+(the context pane: subagents, pull requests, links, attachments, images and side
+chats of a conversation, newest first), `harness::chat-settings::get` / `set`,
+and the side chats: `harness::side-chat::open { session_id, entry_id?, quote? }`
+(fork a conversation at an entry into a side chat that runs on its model,
+effort and account, locked by `harness::send`: a send naming other options
+fails `side_chat_locked`), `harness::side-chat::close { session_id }`
+(`deleted: true` when nothing was sent in it), `harness::side-chat::keep
+{ session_id }` (an ordinary conversation in the conversation's project) and
+`harness::side-chat::summarize { session_id }` (a fixed summary prompt; the
+reply's entry id joins `side_chat_summaries`). Their refusals:
+`nested_side_chat`, `nothing_to_fork`, `side_chat_locked`, `side_chat_busy`,
+`not_side_chat`, `not_found`. Agents are denied the writes and the side-chat
+functions.
+
+Internal — the harness drives these; never call them directly:
+`harness::turn` (the durable loop step), `harness::function::call` /
 `harness::function::resolve` (dispatch and parked-call settle),
+`harness::observer::deliver` (the target of every agent observer),
 `harness::sweep-pending` (cron expiry), and `harness::on-config-change`
 (hot-reload).
 
@@ -119,85 +177,173 @@ Under `workspace`, an in-turn spawn's `options.filesystem_root` must lie
 inside the parent's root or grants. What an exec'd process itself writes is
 the `ide` worker's `fs.exec_confinement` switch.
 
-## Reactive triggers
+A `harness::hook::on-post-call` target may move the working directory by
+answering `mutations.fs_scope.root` on a `shell::*` / `coder::*` call; the
+`ide` worker does so after a `git worktree add`, unless the call passes
+`follow_worktree: false` (and back, after removing the worktree the session is
+rooted in). Only a `shell::*` / `coder::*` target is heard: a filter, not
+authentication. The step's later calls and later turns
+run in the new root, and session metadata gets `fs_scope { root, moved_from }`.
+Under `workspace` an approved `git worktree add` moves the boundary too, for
+sub-agents as well. A send that names a root still wins, so a client must
+adopt the mirrored root. A re-tasked sub-agent keeps its own root unless the
+spawn names one.
 
-The harness emits two async turn-boundary trigger types so consumers and siblings
-react without polling `harness::status`:
+## Attachments
 
-- `harness::turn-started` — a turn began executing (first loop step).
-- `harness::turn-completed` — a turn reached a terminal status
+A file attached to a message is stored by `session-manager` and rides the
+message as a `file` block (the text mentions it as `@attachment(id="a_…")`).
+The model never gets the bytes or the raw block: each `file` block reaches it,
+in place, as one text block whose attribute values are escaped as XML:
+
+```text
+<attachment id="a_…" name="report.pdf" mime="application/pdf" size="1234567">
+Read it with session::read-attachment {"session_id":"<sid>","attachment_id":"a_…"}
+</attachment>
+```
+
+Read a file by making that call when the task needs it; nothing is inlined.
+`session::read-attachment` answers the characters of a text file, or of an
+office document converted to markdown, in windows (`offset`, `next_offset`),
+and for a PDF, an image or any other file `how_to_read`: the exact `fp::pipe`
+calls that convert it to markdown (`pdf::to-markdown`) or save a copy in a
+temporary folder outside the working folder for your own tools (unzip an
+archive, run a script over data), or the worker to install when one is
+missing. When the message also carries the file's picture, the block says so
+before the call. The persisted transcript keeps the `file` block.
+
+## Turn events
+
+The harness hosts private functions that consumers and sibling workers observe
+with the SDK's `iii.observe` instead of polling `harness::status`. Each returns
+the event it is called with, so an observer with `capture: ['output']` receives
+the `Observed` envelope with the event at `output`. They are not agent-observable: `harness::observe` refuses
+them (see [Agent observers](#agent-observers)).
+
+- `harness::on-turn-started` — a turn began executing (first loop step).
+- `harness::on-turn-completed` — a turn reached a terminal status
   (`completed` / `cancelled` / `failed`), carrying the result or error for
-  chaining, failure toasts, auto-titling, and result delivery.
+  chaining, failure toasts, auto-titling, and result delivery; `terminal` is
+  `false` while the session still owns an armed wake (a turn that spawned
+  children owns one per child until each ends, unless it armed its own wake
+  in that turn). A turn that ended with a
+  wake armed and was then stopped completes twice: `terminal: false`, then
+  `terminal: true` when its last wake is gone.
+- `harness::on-message-queued`, `harness::on-observers-changed`,
+  `harness::on-compaction`, `harness::on-session-tree-deletion` and
+  `harness::on-ready` — see the worker README for their events.
+- `harness::projects::on-changed` — a chat project was created, updated or
+  deleted (`{ revision, project_id, change }`); refetch
+  `harness::projects::list { version: 2 }`.
+- `harness::chat-settings::on-changed` — the Chat settings changed
+  (`{ settings }`).
 
-Bind `turn-completed` for outcomes and to chain the next hop; bind `turn-started`
-only for observability. Delivery is fire-and-forget, at-least-once, and unordered
-— treat each event as an edge. Nothing replays on reconnect: re-seed with
-`harness::status` and `approval::list-pending`, then rebind. Do not bind these for
-live transcript rendering — that is `session-manager`'s job.
+None takes args: filter on `input.session_id`, or on
+`input.parent_session_id` / `input.parent.session_id` to watch the children a
+turn `spawn`s (in-turn spawns only — a direct `harness::spawn` call creates no
+parent link, so filter those by `input.session_id`). Observe
+`on-turn-completed` for outcomes and to chain the next hop; observe
+`on-turn-started` only for observability. Delivery is at-most-once and
+unordered — treat each event as an edge. Re-seed with `harness::status` and
+`approval::list-pending` after a reconnect. Do not observe these for live
+transcript rendering — that is `session-manager`'s job.
 
-Binding `config` filters delivery by `session_id`, or by `parent_session_id` to
-watch the children a turn `spawn`s (in-turn spawns only — a direct
-`harness::spawn` call creates no parent link, so filter those by `session_id`).
+```typescript
+// Worker code (iii-sdk), not an agent tool call.
+iii.registerFunction('myapp::on-turn-done', handler)
+iii.observe(
+  {
+    function_id: 'harness::on-turn-completed',
+    filters: { 'input.session_id': { $eq: sessionId } },
+    capture: ['output'],
+  },
+  'myapp::on-turn-done',
+)
+```
 
-Bind an event to a sub-agent with one call — the spawn spec goes in the
-registration `metadata`; the fired event is appended to the task:
+`engine::functions::info { function_id }` returns each event's shape as its
+`response_format`.
+
+## Agent observers
+
+An in-run agent observes with `harness::observe`; the harness intercepts the
+call, owns the binding for the calling session, and creates the observer:
 
 ```json
-engine::register_trigger {
-  "trigger_type": "harness::turn-completed",
-  "config": { "session_id": "<child>" },
-  "function_id": "harness::spawn",
-  "metadata": { "task": "Summarize the completed run.", "once": true }
+harness::observe {
+  "function_id": "state::on-changed",
+  "filters": { "input.scope": { "$eq": "run-x" }, "input.key": { "$eq": "report" } },
+  "label": "report-ready",
+  "lifecycle": { "expires_in_ms": 600000 }
 }
 ```
 
-`model` defaults to the registering turn's model. A failed upstream turn
-does not fire the reaction unless `continue_on_error: true`. Reactive
-chains stop at depth 8. There is no fan-in join primitive — use the
-workflow worker to join parallel work.
+Omit `target` to be woken in this session; name `target: { function_id,
+payload?, event_into? }` to have a plain function called with the event
+(never `harness::*`). `harness::on-timer { at | in_ms }` is the one-shot
+deadline.
 
-An in-session registration that omits `model` also inherits its provider,
-when the spec pins none; raw engine-side registrations have no turn to
-inherit from and must pass one, and any supplied `model` must be a live id
-from `router::models::list` (validated at registration and again at fire
-time). Omit `parent_session_id` and the child nests under the registering
-session's root automatically; pin it only to choose a different REAL
-session (an invented id shows the children as disconnected roots). A
-trigger-fired spawn has no parent policy to inherit — it gets the harness's
-read-only `default_functions` baseline unless `options.functions` grants
-more (narrowing only, same as a direct `harness::spawn` call). Filter
-`turn-completed` only by session ids you know exist; registration returns a
-warning `note` when the filtered session doesn't. Self-edge drop and the
-depth cap are the ONLY loop breakers — still design filters so a reaction is
-not matched by its own subscription. A cycle routed through a state write (or
-any other hop that starts a fresh turn) re-enters at depth 0 and is NOT
-throttled: every lap around the cycle spawns another paid turn indefinitely.
-Design reaction graphs acyclically. This is the in-run agent's chaining path;
-the `registerFunction` recipe below is for workers.
+Agents cannot observe the turn events. `harness::observe` refuses
+`harness::on-turn-completed`, `harness::on-turn-started` and every other
+`harness::*` function with `harness/invalid_request: cannot observe harness
+function ...: turn events are not agent-observable`. The two exceptions are
+`harness::on-timer` and `harness::hook::on-post-turn` with a validator as the
+target, scoped to the calling session or the children it names under the
+`<session_id>-` prefix (see [Hooks](#hooks-policy-siblings-only)).
 
-### How to bind
+Watch what the work writes instead. A sub-agent reports back by itself: when a
+child spawned in your turn ends, its final reply wakes you as
+`[notification] child <name> finished: …`. If you armed another wake in that
+turn (a timer, a cron tick, a workflow run's end or a shell job's end does not count), only a `failed` or `max_turns` end wakes you, as
+`[notification] child ended: …`. A cancelled child never does. Each report ends with
+the other children still running and, once none is, any wake of yours still armed. A report that would
+bring the final reply wakes you with an expiry notice if nothing came within 6 h. When the result must land in shared state,
+name a state key in its brief, have it write its result there, and observe that
+key with a deadline before you `harness::spawn` it, so a fast child cannot
+finish unobserved:
 
-1. Register a handler: `registerFunction('myapp::on-turn-done', handler)`.
-2. Register the trigger:
-
-```typescript
-iii.registerTrigger({
-  type: 'harness::turn-completed',
-  function_id: 'myapp::on-turn-done',
-  config: { session_id: sessionId },
-})
+```json
+harness::observe {
+  "function_id": "state::on-changed",
+  "filters": { "input.scope": { "$eq": "run-x" }, "input.key": { "$eq": "child-a" } },
+  "label": "child-a-done",
+  "lifecycle": { "expires_in_ms": 600000 }
+}
 ```
 
-For the event payload shape, call `get function info` on the trigger type.
+Set `lifecycle.expires_in_ms` on every wake except a timer, to how long the work
+should take: `once` bounds deliveries, not time, so a one-shot wake without it
+expires after 10 minutes (`harness::on-timer` and `cron::on-tick` fire by
+themselves and get no default). When the deadline passes first, the session is
+woken with an expiry notice instead of the write. The child may still be running:
+to keep waiting, re-arm first, then read the key with `state::get`, because a
+write made while nothing is armed never reaches the new observer. Retry, report,
+or continue without the child only once you know it failed. A `state::barrier`
+never sees those writes, so its deadline must outlast the whole fan-in. A wake whose
+session was stopped mid-turn, or while parked with `quiet_deadlines`, retires at its
+deadline with no notice. For a fan-out, arm one wake per
+child key, each with a deadline, and read each result with `state::get` once
+woken. A wake is once by default, a call observer is standing; bound standing
+observers with `lifecycle` and remove them with `harness::unobserve { id }`.
+Nothing throttles an observer, and a cycle routed through a state write
+re-enters at depth 0 and every lap is a paid turn: design reactions acyclically.
+See `architecture/reactive-observers.md` for the full payload.
 
-### Hooks (policy siblings only)
+## Hooks (policy siblings only)
 
-The harness also registers five synchronous, in-path hook trigger types:
-`harness::hook::pre-turn`, `harness::hook::pre-generate`,
-`harness::hook::post-generate`, `harness::hook::pre-trigger`, and
-`harness::hook::post-trigger`. A bound hook runs in the turn's critical path and
-the harness acts on its return value (veto / hold / mutate) under a per-binding
-`timeout_ms` and `on_error` policy; `pre-trigger` / `post-trigger` bindings take a
-`functions` glob list to scope which calls they gate. These are for
-operator-trusted policy siblings (`approval-gate` binds `pre-trigger`); ordinary
-consumers do not bind hooks.
+The harness hosts six synchronous, in-path hook functions:
+`harness::hook::on-pre-turn`, `harness::hook::on-pre-generate`,
+`harness::hook::on-post-generate`, `harness::hook::on-pre-call`,
+`harness::hook::on-post-call`, and `harness::hook::on-post-turn`. A sibling
+observes one with args `{ functions?, sessions?, priority?, timeout_ms?,
+on_error?, inject_prompt?, ... }`; at each point the harness calls the function
+and its observers' targets run in `priority` order in the turn's critical path,
+where the harness acts on their answers (veto / hold / mutate).
+`on-pre-call` / `on-post-call` observers take a `functions` glob list to scope
+which calls they gate. Each hook function's `request_format` and
+`response_format` (`engine::functions::info`) are the input its observers'
+targets receive; the harness gets back the chain's merged outcome. These are for operator-trusted policy siblings
+(`approval-gate` observes `on-pre-call`); ordinary consumers do not observe
+hooks. An agent may observe `on-post-turn` for its own session or for the
+children it names under the `<session_id>-` prefix, with a validator as the
+target.

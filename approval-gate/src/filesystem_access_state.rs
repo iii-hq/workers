@@ -1,5 +1,5 @@
 //! State for the `approval::filesystem-access-watch` ladder's memory rungs (steps 6-7
-//! of contracts.md § post_trigger / spec-pr3): the per-session "denied this
+//! of contracts.md, the post-call hook / spec-pr3): the per-session "denied this
 //! session" directory list and the per-call re-ask attempt counter.
 //!
 //! Both scopes follow the same read-modify-write discipline as
@@ -9,8 +9,8 @@
 //! the same tradeoff the codebase already makes elsewhere. See
 //! `pure` helpers below for the mutation logic in isolation.
 
-use iii_sdk::errors::Error;
 use iii_sdk::IIIClient;
+use iii_sdk::errors::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

@@ -1,12 +1,12 @@
 {
-  "description": "Preview the memory injection for a hypothetical chat message: the exact system-prompt memory section a new session gets (rules, budgets, truncation markers; running sessions receive changes as an appended update), the memories the turn would be handed (post ambient floor and token budget), and the appended message verbatim. Runs the pre-generate hook's own code.",
+  "description": "Preview the memory injection for a hypothetical chat message: the exact system-prompt memory section a new session gets (rules, budgets, truncation markers; running sessions receive changes as an appended update), the memories the turn would be handed (past the relevance cut and token budget), and the appended message verbatim. Runs the pre-generate hook's own code.",
   "function_id": "memory::preview",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "bank": {
         "default": null,
-        "description": "Bank to preview; the configured default when omitted.",
+        "description": "Bank to preview; a directory's bank (`<name>-<6 hex>`) reads `default_bank` under it, as its turns do. Omitted: the calling session's bank with its layers (its agent profile's bank too), else the configured default.",
         "type": [
           "string",
           "null"
@@ -44,7 +44,7 @@
             "type": "string"
           },
           {
-            "description": "Saved explicitly by an agent or a human (highest trust).",
+            "description": "Saved explicitly through `memory::save`: by a human (console, REST, CLI), or by an agent from a turn: then `source.turn_id` is set and it is that agent's note, not a fact the user stated.",
             "enum": [
               "stated"
             ],
@@ -114,6 +114,15 @@
               }
             ]
           },
+          "stated_at": {
+            "description": "When the fact was last STATED (said, re-observed, text edited): an extracted memory takes its message's time, not the pass's. Unlike `updated_at`, pin/tag/entity edits never bump it, so recency, the shown date and \"which statement is current\" go by it. Legacy records load as None.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "superseded_by": {
             "description": "Memory id that replaced this one, when superseded by content.",
             "type": [
@@ -149,11 +158,18 @@
       },
       "PreviewMemory": {
         "properties": {
+          "bank": {
+            "description": "The bank holding it, when not `bank`: the default bank, read under a bank the session's directory chose, or its agent profile's bank.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "memory": {
             "$ref": "#/definitions/Memory"
           },
           "score": {
-            "description": "Recall score; 0.0 for memories added by the ambient floor.",
+            "description": "Recall score; 0 for a pinned line, shown whatever the message asks.",
             "format": "float",
             "type": "number"
           }
@@ -173,13 +189,35 @@
               "null"
             ]
           },
+          "correction_reason": {
+            "description": "Set on a record written by `memory::correct`: why the old text was replaced, quoting the source conversation.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "entry_id": {
+            "description": "The last entry of the run the memory was extracted from.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "first_entry_id": {
+            "description": "The first entry of that run: with `entry_id` it bounds the span of transcript the memory came from. Absent on records written before spans were kept.",
             "type": [
               "string",
               "null"
             ]
           },
           "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "turn_id": {
+            "description": "The turn an explicit save was called from (`memory::save` inside a turn).",
             "type": [
               "string",
               "null"
@@ -194,21 +232,28 @@
         "type": "string"
       },
       "memories": {
-        "description": "Memories the turn would be handed, post ambient floor and token budget, in injection order.",
+        "description": "Memories the turn would be handed, in injection order: the pinned ones first (`pinned_limit`, `pinned_max_chars`), then the recalled ones past the relevance cut and token budget.",
         "items": {
           "$ref": "#/definitions/PreviewMemory"
         },
         "type": "array"
       },
       "message": {
-        "description": "The appended `<memory>` message body, verbatim; absent when no memory fits the budget.",
+        "description": "The appended `<memory>` message body, verbatim. With rules it can hold only the rules reminder while `memories` is empty; absent when neither a memory fits the budget nor a reminder applies.",
         "type": [
           "string",
           "null"
         ]
       },
+      "pinned_skipped": {
+        "description": "Pinned memories past the cap, by id: the least recently updated.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "retrieval": {
-        "description": "Retrieval mode that ran (`bm25-entity` or `bm25-entity-semantic`).",
+        "description": "Retrieval mode that ran (`bm25-entity` or `bm25-entity-semantic`; `none` when memories are not injected).",
         "type": "string"
       },
       "rules": {
@@ -221,13 +266,14 @@
         "type": "boolean"
       },
       "system_prompt_section": {
-        "description": "The memory section appended to the system prompt (ambient header + rules), exactly as injected — truncation markers included.",
+        "description": "The memory section appended to the system prompt (ambient header + rules) as the user's own session gets it, truncation markers included; a sub-agent's or automation session's header says nothing is captured.",
         "type": "string"
       }
     },
     "required": [
       "bank",
       "memories",
+      "pinned_skipped",
       "retrieval",
       "rules",
       "rules_truncated",

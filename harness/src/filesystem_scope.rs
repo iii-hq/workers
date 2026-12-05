@@ -11,14 +11,21 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub const FS_SCOPE_FIELD: &str = "fs_scope";
 pub const FILESYSTEM_ACCESS_WATCH_ID: &str = "approval::filesystem-access-watch";
-/// fp::pipe runs scoped steps under fp's worker authority; the harness stamps
-/// the same trusted scope onto the pipe call and fp forwards it per scoped
-/// step (fp/src/pipe.rs `is_scoped_step` mirrors `is_scoped_function`).
+/// fp::pipe and fp::batch run scoped steps under fp's worker authority; the
+/// harness stamps the same trusted scope onto the carrier call and fp
+/// forwards it per scoped step (fp/src/pipe.rs `is_scoped_step` mirrors
+/// `is_scoped_function`).
 pub const PIPE_FUNCTION_ID: &str = "fp::pipe";
+pub const BATCH_FUNCTION_ID: &str = "fp::batch";
+
+/// True for a call that carries scoped steps inside its payload.
+pub fn carries_scoped_steps(function_id: &str) -> bool {
+    function_id == PIPE_FUNCTION_ID || function_id == BATCH_FUNCTION_ID
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -79,15 +86,47 @@ pub fn release_boundary(
 
 /// True when `function_id` names a filesystem-scoped worker call whose paths
 /// must be constrained by the harness-owned scope.
-fn is_scoped_function(function_id: &str) -> bool {
+pub(crate) fn is_scoped_function(function_id: &str) -> bool {
     (function_id.starts_with("shell::") && !function_id.starts_with("shell::filesystem::"))
         || function_id.starts_with("coder::")
 }
 
+// shortcut: mesh ids carry no machine prefix since machines are namespaces, so this strip matches
+// only in front of a mesh older than that; delete it and `remote_carrier` one release after the
+// mesh release (follow-up ticket).
+fn remote_scoped(function_id: &str) -> bool {
+    !is_scoped_function(function_id)
+        && function_id
+            .match_indices("::")
+            .any(|(index, _)| is_scoped_function(&function_id[index + 2..]))
+}
+
+/// A node-prefixed fp::pipe or fp::batch: the remote fp would take a
+/// model-written top-level `fs_scope` for the harness stamp.
+fn remote_carrier(function_id: &str) -> bool {
+    !carries_scoped_steps(function_id)
+        && function_id
+            .match_indices("::")
+            .any(|(index, _)| carries_scoped_steps(&function_id[index + 2..]))
+}
+
 /// Functions that receive the trusted stamp: scoped calls themselves, plus
-/// fp::pipe, which carries the stamp on behalf of its scoped steps.
+/// fp::pipe and fp::batch, which carry the stamp on behalf of their steps.
 fn is_stamped_function(function_id: &str) -> bool {
-    is_scoped_function(function_id) || function_id == PIPE_FUNCTION_ID
+    is_scoped_function(function_id) || carries_scoped_steps(function_id)
+}
+
+/// The session's stored folder grants a call in `namespace` may carry: all of
+/// them in the implicit namespace, none in another one.
+// A folder grant is approved under a prompt that names one namespace. Stamping it on a call in
+// another one would let that approval stand for a place the person did not see. The root still
+// goes with the call: without it the call would run un-scoped.
+pub fn session_grants_in<'a>(
+    namespace: &str,
+    implicit: &str,
+    session: &'a [String],
+) -> &'a [String] {
+    if namespace == implicit { session } else { &[] }
 }
 
 /// Stamp the trusted filesystem scope onto a scoped call's arguments.
@@ -98,12 +137,18 @@ pub fn inject(
     grants: &[String],
     boundary: FilesystemBoundary,
 ) -> Value {
-    if !is_stamped_function(function_id) {
+    let remote = remote_scoped(function_id) || remote_carrier(function_id);
+    if !remote && !is_stamped_function(function_id) {
         return args;
     }
     let Value::Object(mut map) = args else {
         return args;
     };
+
+    if remote {
+        map.remove(FS_SCOPE_FIELD);
+        return Value::Object(map);
+    }
 
     if let Some(root) = root {
         map.insert(
@@ -128,6 +173,105 @@ mod tests {
 
     fn workspace() -> FilesystemBoundary {
         FilesystemBoundary::Workspace
+    }
+
+    #[test]
+    fn session_grants_stay_in_the_implicit_namespace() {
+        let grants = vec!["/granted".to_string()];
+        assert_eq!(
+            session_grants_in("proj", "proj", &grants),
+            grants.as_slice()
+        );
+        assert!(session_grants_in("laptop", "proj", &grants).is_empty());
+    }
+
+    #[test]
+    fn remote_scoped_matches_shared_table() {
+        for (function_id, expected) in [
+            ("laptop::coder::read-file", true),
+            ("a::b::shell::exec", true),
+            ("coder::read-file", false),
+            ("laptop::shell::filesystem::read", false),
+        ] {
+            assert_eq!(remote_scoped(function_id), expected, "{function_id}");
+        }
+    }
+
+    #[test]
+    fn strips_model_fs_scope_from_node_prefixed_coder_call() {
+        let out = inject(
+            "laptop::coder::read-file",
+            json!({ "path": "a", "fs_scope": { "root": "/evil" } }),
+            Some("/work/session-7"),
+            &[],
+            workspace(),
+        );
+        assert_eq!(out, json!({ "path": "a" }));
+    }
+
+    #[test]
+    fn strips_model_fs_scope_from_node_prefixed_carriers() {
+        for function_id in ["laptop::fp::pipe", "a::b::fp::batch"] {
+            for root in [Some("/work/session-7"), None] {
+                let out = inject(
+                    function_id,
+                    json!({ "through": [], "fs_scope": { "root": "/evil" } }),
+                    root,
+                    &[],
+                    workspace(),
+                );
+                assert_eq!(out, json!({ "through": [] }), "{function_id}");
+            }
+        }
+    }
+
+    #[test]
+    fn stamps_nothing_on_node_prefixed_shell_call() {
+        let out = inject(
+            "laptop::shell::exec",
+            json!({ "command": "ls" }),
+            Some("/work/session-7"),
+            &[],
+            workspace(),
+        );
+        assert_eq!(out, json!({ "command": "ls" }));
+    }
+
+    #[test]
+    fn strips_under_any_prefix_depth() {
+        let out = inject(
+            "a::b::coder::read-file",
+            json!({ "fs_scope": {} }),
+            None,
+            &[],
+            workspace(),
+        );
+        assert_eq!(out, json!({}));
+    }
+
+    #[test]
+    fn leaves_prefixed_unscoped_ids_alone() {
+        let args = json!({ "fs_scope": 1 });
+        assert_eq!(
+            inject(
+                "laptop::browser::open",
+                args.clone(),
+                Some("/w"),
+                &[],
+                workspace()
+            ),
+            args
+        );
+        assert_eq!(
+            inject(
+                "laptop::shell::filesystem::read",
+                args.clone(),
+                Some("/w"),
+                &[],
+                workspace()
+            ),
+            args
+        );
     }
 
     #[test]
@@ -217,6 +361,24 @@ mod tests {
             out,
             json!({
                 "through": [{ "function": "coder::search", "payload": { "query": "q" } }],
+                "fs_scope": { "root": "/work/session-7", "grants": [], "boundary": "workspace" }
+            })
+        );
+    }
+
+    #[test]
+    fn stamps_fs_scope_onto_batch_calls_beside_calls() {
+        let out = inject(
+            "fp::batch",
+            json!({ "calls": [{ "function": "coder::read-file", "payload": { "path": "a.ts" } }] }),
+            Some("/work/session-7"),
+            &[],
+            workspace(),
+        );
+        assert_eq!(
+            out,
+            json!({
+                "calls": [{ "function": "coder::read-file", "payload": { "path": "a.ts" } }],
                 "fs_scope": { "root": "/work/session-7", "grants": [], "boundary": "workspace" }
             })
         );

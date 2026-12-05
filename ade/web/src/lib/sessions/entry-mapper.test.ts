@@ -1,15 +1,22 @@
-import { describe, expect, it } from 'vitest'
-import type { Attachment, FunctionTriggerMessage, Message } from '@/types/chat'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type {
+  Attachment,
+  FunctionCallMessage,
+  Message,
+  ThoughtMessage,
+} from '@/types/chat'
 import {
   applyEntryUpsert,
   applyFcallPatch,
   clearTransientFlags,
   entrySegments,
   isCallSettled,
+  observerFiredSummary,
   prependTranscript,
+  queuedRowText,
   splitReactionTask,
+  timeThought,
   transcriptToMessages,
-  triggerFiredSummary,
 } from './entry-mapper'
 import type { AgentMessage, TranscriptItem } from './types'
 
@@ -48,7 +55,7 @@ function assistantItem(
 
 function resultItem(
   entryId: string,
-  functionTriggerId: string,
+  functionCallId: string,
   text: string,
   isError = false,
 ): TranscriptItem {
@@ -56,7 +63,7 @@ function resultItem(
     entry_id: entryId,
     message: {
       role: 'function_result',
-      function_call_id: functionTriggerId,
+      function_call_id: functionCallId,
       function_id: 'shell::run',
       content: [{ type: 'text', text }],
       details: {},
@@ -558,15 +565,15 @@ describe('entrySegments', () => {
     ).toMatchObject({ notification: true })
     expect(entrySegments(userItem('e_notify_sub_1', 'wake'))[0]).toMatchObject({
       notification: true,
-      triggerBindingId: 'sub_1',
+      observerId: 'sub_1',
     })
     expect(entrySegments(userItem('e_fire_sub_2_4', 'wake'))[0]).toMatchObject({
       notification: true,
-      triggerBindingId: 'sub_2',
+      observerId: 'sub_2',
     })
     expect(
       entrySegments(userItem('e_condfail_sub_3', 'delivery failed'))[0],
-    ).toMatchObject({ notification: true, triggerBindingId: 'sub_3' })
+    ).toMatchObject({ notification: true, observerId: 'sub_3' })
     expect(
       entrySegments(
         userItem('opaque-id', 'wake', {
@@ -574,7 +581,7 @@ describe('entrySegments', () => {
           binding: 'sub_live',
         }),
       )[0],
-    ).toMatchObject({ notification: true, triggerBindingId: 'sub_live' })
+    ).toMatchObject({ notification: true, observerId: 'sub_live' })
   })
 
   it('splits a reaction task from its appended event block', () => {
@@ -728,7 +735,7 @@ describe('entrySegments', () => {
     ).toEqual([])
   })
 
-  it('splits an assistant entry into thought/text/function-trigger segments by block', () => {
+  it('splits an assistant entry into thought/text/function-call segments by block', () => {
     const segments = entrySegments(
       assistantItem('e-a', [
         { type: 'thinking', text: 'pondering' },
@@ -736,7 +743,7 @@ describe('entrySegments', () => {
         {
           type: 'function_call',
           id: 'fc-1',
-          function_id: 'agent_trigger',
+          function_id: 'agent_call',
           arguments: {
             function: 'shell::run',
             description: 'Listing project files',
@@ -749,15 +756,73 @@ describe('entrySegments', () => {
     expect(segments.map((s) => [s.id, s.role])).toEqual([
       ['e-a:0', 'thought'],
       ['e-a:1', 'assistant'],
-      ['e-a:2', 'function-trigger'],
+      ['e-a:2', 'function-call'],
     ])
     expect(segments[2]).toMatchObject({
       functionId: 'shell::run',
       description: 'Listing project files',
       input: { command: 'ls' },
-      functionTriggerId: 'fc-1',
+      functionCallId: 'fc-1',
       sessionId: 'sess-1',
     })
+  })
+
+  it('skips a thinking block with empty text', () => {
+    const segments = entrySegments(
+      assistantItem('e-a', [
+        { type: 'thinking', text: '' },
+        { type: 'text', text: 'the answer' },
+      ]),
+      'sess-1',
+    )
+    expect(segments.map((s) => [s.id, s.role])).toEqual([
+      ['e-a:1', 'assistant'],
+    ])
+  })
+
+  it('unwraps an agent_trigger call recorded before 0.26', () => {
+    const [call] = entrySegments(
+      assistantItem('e-a', [
+        {
+          type: 'function_call',
+          id: 'fc-1',
+          function_id: 'agent_trigger',
+          arguments: {
+            function: 'shell::run',
+            payload: { command: 'ls' },
+          },
+        },
+      ]),
+      'sess-1',
+    )
+    expect(call).toMatchObject({
+      functionId: 'shell::run',
+      input: { command: 'ls' },
+    })
+  })
+
+  it('reads the bank of each recalled memory from the hook annotations', () => {
+    const item = {
+      ...assistantItem('e-a', [{ type: 'text', text: 'hi' }]),
+      origin: {
+        memory_bank: 'workers-abc123',
+        memory_recalled: 2,
+        memory_ids: ['fp1', 'fp2'],
+        memory_banks: ['workers-abc123', 'main'],
+      },
+    }
+    const [reply] = entrySegments(item, 'sess-1')
+    expect(reply).toMatchObject({
+      memory: {
+        bank: 'workers-abc123',
+        memoryIds: ['fp1', 'fp2'],
+        memoryBanks: ['workers-abc123', 'main'],
+      },
+    })
+    // Recorded before the annotation: the chip falls back to `bank`.
+    const { memory_banks: _, ...older } = item.origin
+    const [old] = entrySegments({ ...item, origin: older }, 'sess-1')
+    expect(old).toMatchObject({ memory: { memoryBanks: [] } })
   })
 
   it('renders nothing for an empty assistant placeholder', () => {
@@ -773,7 +838,7 @@ describe('entrySegments', () => {
         {
           type: 'function_call',
           id: 'fc-1',
-          function_id: 'agent_trigger',
+          function_id: 'agent_call',
           arguments: {
             function: 'state::se',
             description: 'Updating arti',
@@ -795,7 +860,7 @@ describe('entrySegments', () => {
         {
           type: 'function_call',
           id: 'fc-2',
-          function_id: 'agent_trigger',
+          function_id: 'agent_call',
           arguments: { _streaming: '{"fun' },
         },
       ]),
@@ -821,6 +886,80 @@ describe('entrySegments', () => {
       summaryText: 'older turns',
       tokensBefore: 1200,
     })
+  })
+
+  // chat-projects §3.3.5 (contract C): the record says what fired it.
+  it.each([
+    [
+      'auto',
+      {
+        trigger: 'auto',
+        threshold_tokens: 160_000,
+        rule: { scope: 'project', project_id: 'p', project_name: 'acme-web' },
+        context_before: 161_000,
+        context_after: 34_000,
+      },
+      'Auto-compacted at 160k · 161k → 34k tokens · acme-web rule',
+    ],
+    [
+      'inline',
+      {
+        trigger: 'inline',
+        threshold_tokens: 160_000,
+        rule: { scope: 'global' },
+        context_before: 183_000,
+        context_after: 31_000,
+      },
+      'Auto-compacted during the turn at 160k · 183k → 31k tokens · global rule',
+    ],
+    [
+      'limit',
+      { trigger: 'limit', context_before: 116_000, context_after: 30_000 },
+      "Compacted at the model's limit · 116k → 30k tokens",
+    ],
+  ])('writes the %s marker from the record', (trigger, fields, text) => {
+    const [marker] = entrySegments({
+      entry_id: `e-${trigger}`,
+      custom: {
+        custom_type: 'compaction',
+        data: {
+          summary: 'older turns',
+          tokens_before: 161_000,
+          source: 'auto',
+          timestamp: 9,
+          ...fields,
+        },
+      },
+    })
+    expect(marker).toMatchObject({
+      role: 'system',
+      kind: 'compaction',
+      content: text,
+      summaryText: 'older turns',
+      compaction: { trigger },
+    })
+  })
+
+  it('keeps /compact and an older record as they read today', () => {
+    for (const data of [
+      {
+        summary: 's',
+        tokens_before: 1200,
+        trigger: 'command',
+        source: 'command',
+      },
+      { summary: 's', tokens_before: 1200 },
+    ]) {
+      const [marker] = entrySegments({
+        entry_id: 'e-c',
+        custom: { custom_type: 'compaction', data },
+      })
+      expect(marker).toMatchObject({
+        kind: 'compaction',
+        content: 'compacted 1,200 tokens',
+      })
+      expect(marker).not.toHaveProperty('compaction')
+    }
   })
 
   it('maps a called reaction outcome as info, never the failed fallback', () => {
@@ -867,13 +1006,13 @@ describe('entrySegments', () => {
       createdAt: 9,
     })
     const [fired] = entrySegments({
-      entry_id: 'e_trigfired_sub_9',
+      entry_id: 'e_obsfired_obs_9',
       message: {
         role: 'custom',
-        custom_type: 'trigger_fired',
+        custom_type: 'observer_fired',
         content: [],
         details: {
-          subscription_id: 'sub_9',
+          observer_id: 'obs_9',
           target: 'spawn',
           once: true,
           retired: true,
@@ -882,7 +1021,7 @@ describe('entrySegments', () => {
         timestamp: 4,
       },
     })
-    expect(fired).toMatchObject({ role: 'system', kind: 'trigger-fired' })
+    expect(fired).toMatchObject({ role: 'system', kind: 'observer-fired' })
     // Unknown custom types still fall back to their display text.
     const [note] = entrySegments({
       entry_id: 'e-x',
@@ -963,6 +1102,31 @@ describe('entrySegments', () => {
       kind: 'model-note',
       content: 'Note to the model — memory',
       note: { label: 'memory' },
+    })
+    // Not a recall the worker writes: the row keeps the raw text only.
+    expect(memory).not.toHaveProperty(['note', 'memory'])
+  })
+
+  it('reads a memory recall into its memories', () => {
+    const [recall] = entrySegments({
+      entry_id: 'e-r',
+      custom: {
+        custom_type: 'model_notice',
+        data: {
+          kind: 'hook',
+          text: '<memory bank="m">\nRelevant remembered memories ("the user" is the person you are talking to; recalled 2026-11-23 Monday; each dated when last stated; verify anything surprising):\n- likes tea (2026-11-20)\n</memory>',
+        },
+      },
+    })
+    expect(recall).toMatchObject({
+      note: {
+        label: 'memory',
+        memory: {
+          bank: 'm',
+          recalled: '2026-11-23 Monday',
+          memories: [{ text: 'likes tea', date: '2026-11-20' }],
+        },
+      },
     })
   })
 
@@ -1086,14 +1250,36 @@ describe('entrySegments', () => {
     })
   })
 
-  it('maps a trigger_fired custom entry to a turn-less notice carrying its record', () => {
-    const [notice] = entrySegments({
-      entry_id: 'e_trigfired_sub_1',
+  it('lets a notice raise its own tone (a failed compaction warns)', () => {
+    const [failed] = entrySegments({
+      entry_id: 'e_cmp_1_outcome',
       custom: {
-        custom_type: 'trigger_fired',
+        custom_type: 'notice',
         data: {
-          subscription_id: 'sub_1',
-          trigger_id: 't-1',
+          reason: 'compaction_failed',
+          message: 'compaction failed — the summariser timed out',
+          tone: 'warn',
+        },
+      },
+    })
+    expect(failed).toMatchObject({
+      tone: 'warn',
+      content: 'compaction failed — the summariser timed out',
+    })
+    const [odd] = entrySegments({
+      entry_id: 'e_x',
+      custom: { custom_type: 'notice', data: { message: 'm', tone: 'loud' } },
+    })
+    expect(odd).toMatchObject({ tone: 'info' })
+  })
+
+  it('maps an observer_fired custom entry to a turn-less notice carrying its record', () => {
+    const [notice] = entrySegments({
+      entry_id: 'e_obsfired_obs_1',
+      custom: {
+        custom_type: 'observer_fired',
+        data: {
+          observer_id: 'obs_1',
           target: 'spawn',
           model: 'claude-sonnet-4-6',
           once: true,
@@ -1106,12 +1292,12 @@ describe('entrySegments', () => {
       },
     })
     expect(notice).toMatchObject({
-      id: 'e_trigfired_sub_1',
+      id: 'e_obsfired_obs_1',
       role: 'system',
-      kind: 'trigger-fired',
+      kind: 'observer-fired',
       createdAt: 42,
-      trigger: {
-        subscription_id: 'sub_1',
+      observer: {
+        observer_id: 'obs_1',
         target: 'spawn',
         retired: true,
         payload: { event: { db: 'primary', op: 'update' } },
@@ -1122,20 +1308,50 @@ describe('entrySegments', () => {
     )
   })
 
-  it('triggerFiredSummary reads spawn and notify targets', () => {
+  it('reads a trigger_fired entry written before 0.26 as an observer record', () => {
+    const [notice] = entrySegments({
+      entry_id: 'e_trigfired_sub_1_1',
+      custom: {
+        custom_type: 'trigger_fired',
+        data: {
+          subscription_id: 'sub_1',
+          trigger_id: 't-1',
+          trigger_type: 'cron',
+          config: { expression: '0 0 9 * * * *' },
+          target: 'harness::send',
+          once: false,
+          retired: false,
+          fired_at: 42,
+        },
+      },
+    })
+    expect(notice).toMatchObject({
+      kind: 'observer-fired',
+      observer: {
+        observer_id: 'sub_1',
+        function_id: 'cron::on-tick',
+        args: { expression: '0 0 9 * * * *' },
+      },
+    })
+    expect((notice as { content: string }).content).toBe(
+      'cron::on-tick · notified this chat',
+    )
+  })
+
+  it('observerFiredSummary reads spawn and notify targets', () => {
     expect(
-      triggerFiredSummary({
-        subscription_id: 's',
+      observerFiredSummary({
+        observer_id: 's',
         target: 'spawn',
         model: 'claude-sonnet-5',
         once: false,
         retired: false,
         fired_at: 0,
       }),
-    ).toBe('trigger · spawned claude-sonnet-5')
+    ).toBe('observer · spawned claude-sonnet-5')
     expect(
-      triggerFiredSummary({
-        subscription_id: 's',
+      observerFiredSummary({
+        observer_id: 's',
         target: 'notify',
         label: 'ping',
         once: true,
@@ -1147,8 +1363,8 @@ describe('entrySegments', () => {
 
   it('does not invent delivery for lifecycle-only or skipped records', () => {
     expect(
-      triggerFiredSummary({
-        subscription_id: 's',
+      observerFiredSummary({
+        observer_id: 's',
         target: 'state::set',
         label: 'cleanup',
         once: false,
@@ -1157,10 +1373,10 @@ describe('entrySegments', () => {
         retirement_reason: 'unregistered',
         fired_at: 0,
       }),
-    ).toBe('cleanup · binding manually removed')
+    ).toBe('cleanup · observer manually removed')
     expect(
-      triggerFiredSummary({
-        subscription_id: 's',
+      observerFiredSummary({
+        observer_id: 's',
         target: 'state::set',
         label: 'guarded',
         once: false,
@@ -1171,25 +1387,25 @@ describe('entrySegments', () => {
     ).toBe('guarded · delivery skipped')
   })
 
-  it('uses an enriched trigger type when no label or state key exists', () => {
+  it('uses the observed function when no label or state key exists', () => {
     expect(
-      triggerFiredSummary({
-        subscription_id: 's',
-        trigger_type: 'cron',
+      observerFiredSummary({
+        observer_id: 's',
+        function_id: 'cron::on-tick',
         target: 'harness::send',
         once: false,
         retired: false,
         outcome: 'delivered',
         fired_at: 0,
       }),
-    ).toBe('cron · notified this chat')
+    ).toBe('cron::on-tick · notified this chat')
   })
 
   it('prefers registration action as the fired event summary', () => {
     expect(
-      triggerFiredSummary({
-        subscription_id: 's',
-        trigger_type: 'on-message',
+      observerFiredSummary({
+        observer_id: 's',
+        function_id: 'session::on-message-added',
         target: 'harness::send',
         label: 'explorer-messages',
         action: 'new Explorer message received',
@@ -1305,7 +1521,7 @@ describe('entrySegments', () => {
     })
   })
 
-  it('flags an agent_trigger whose target is not resolvable yet', () => {
+  it('flags an agent_call whose target is not resolvable yet', () => {
     // Providers degrade partial/streaming JSON arguments to `{}`, so the
     // wrapped target function is unknown until the stream finishes.
     const [seg] = entrySegments(
@@ -1313,14 +1529,14 @@ describe('entrySegments', () => {
         {
           type: 'function_call',
           id: 'fc-1',
-          function_id: 'agent_trigger',
+          function_id: 'agent_call',
           arguments: {},
         },
       ]),
     )
     expect(seg).toMatchObject({
-      role: 'function-trigger',
-      functionId: 'agent_trigger',
+      role: 'function-call',
+      functionId: 'agent_call',
       unresolvedTarget: true,
     })
     // A resolvable wrapper carries no flag.
@@ -1329,7 +1545,7 @@ describe('entrySegments', () => {
         {
           type: 'function_call',
           id: 'fc-2',
-          function_id: 'agent_trigger',
+          function_id: 'agent_call',
           arguments: { function: 'shell::run', payload: {} },
         },
       ]),
@@ -1342,6 +1558,36 @@ describe('entrySegments', () => {
 })
 
 describe('applyEntryUpsert', () => {
+  // `/compact` never becomes a user message: the harness writes its start
+  // notice under the send's entry id, so the sender's optimistic command row
+  // turns into the notice every other device shows.
+  it('turns the optimistic /compact row into the harness start notice', () => {
+    const optimistic: Message = {
+      id: 'e_idem_msg-1',
+      role: 'user',
+      content: '/compact',
+      command: true,
+      createdAt: 0,
+    }
+    const next = applyEntryUpsert([optimistic], {
+      entry_id: 'e_idem_msg-1',
+      custom: {
+        custom_type: 'notice',
+        data: {
+          reason: 'compacting',
+          message: 'compacting the conversation…',
+          tone: 'info',
+        },
+      },
+    })
+    expect(next).toHaveLength(1)
+    expect(next[0]).toMatchObject({
+      id: 'e_idem_msg-1',
+      role: 'system',
+      content: 'compacting the conversation…',
+    })
+  })
+
   it('replaces the optimistic user message in place (predicted entry id)', () => {
     const optimistic: Message = {
       id: 'msg-1-user-0',
@@ -1386,13 +1632,13 @@ describe('applyEntryUpsert', () => {
     expect(messages[1]).toMatchObject({ content: 'two' })
   })
 
-  it('pairs a function_result entry into the matching function-trigger row', () => {
+  it('pairs a function_result entry into the matching function-call row', () => {
     let messages = transcriptToMessages([
       assistantItem('e-a', [
         {
           type: 'function_call',
           id: 'fc-1',
-          function_id: 'agent_trigger',
+          function_id: 'agent_call',
           arguments: { function: 'shell::run', payload: {} },
         },
       ]),
@@ -1400,7 +1646,7 @@ describe('applyEntryUpsert', () => {
     messages = applyEntryUpsert(messages, resultItem('fr-fc-1', 'fc-1', 'ok'))
     expect(messages).toHaveLength(1)
     expect(messages[0]).toMatchObject({
-      role: 'function-trigger',
+      role: 'function-call',
       running: false,
       output: { content: [{ type: 'text', text: 'ok' }], details: {} },
     })
@@ -1428,12 +1674,12 @@ describe('applyEntryUpsert', () => {
   it('absorbs a locally-created fcall row (pending approval) into the entry segment', () => {
     const local: Message = {
       id: 'local-1',
-      role: 'function-trigger',
+      role: 'function-call',
       functionId: 'shell::run',
       input: {},
       running: true,
       pendingApproval: true,
-      functionTriggerId: 'fc-1',
+      functionCallId: 'fc-1',
       createdAt: 0,
     }
     const next = applyEntryUpsert(
@@ -1452,19 +1698,19 @@ describe('applyEntryUpsert', () => {
       id: 'e-a:0',
       running: true,
       pendingApproval: true,
-      functionTriggerId: 'fc-1',
+      functionCallId: 'fc-1',
     })
   })
 
   it('carries filesystemAccess through a snapshot re-derivation while pending', () => {
     const local: Message = {
       id: 'local-1',
-      role: 'function-trigger',
+      role: 'function-call',
       functionId: 'shell::fs::read',
       input: {},
       running: false,
       pendingApproval: true,
-      functionTriggerId: 'fc-1',
+      functionCallId: 'fc-1',
       sessionId: 'sess-a',
       filesystemAccess: {
         requestedRoot: '/abs/existing/dir',
@@ -1487,11 +1733,43 @@ describe('applyEntryUpsert', () => {
     expect(next[0]).toMatchObject({
       id: 'e-a:0',
       pendingApproval: true,
-      functionTriggerId: 'fc-1',
+      functionCallId: 'fc-1',
       filesystemAccess: {
         requestedRoot: '/abs/existing/dir',
         errorCode: 'S215',
       },
+    })
+  })
+
+  it('keeps the approval namespace when the transcript entry replaces the pending row', () => {
+    const local: Message = {
+      id: 'local-1',
+      role: 'function-call',
+      functionId: 'shell::exec',
+      input: {},
+      running: false,
+      pendingApproval: true,
+      functionCallId: 'fc-1',
+      sessionId: 'sess-a',
+      namespace: 'laptop',
+      createdAt: 0,
+    }
+    const next = applyEntryUpsert(
+      [local],
+      assistantItem('e-a', [
+        {
+          type: 'function_call',
+          id: 'fc-1',
+          function_id: 'shell::exec',
+          arguments: {},
+        },
+      ]),
+    )
+    expect(next).toHaveLength(1)
+    expect(next[0]).toMatchObject({
+      id: 'e-a:0',
+      pendingApproval: true,
+      namespace: 'laptop',
     })
   })
 
@@ -1509,7 +1787,7 @@ describe('applyEntryUpsert', () => {
       { working: true },
     )
     expect(messages[0]).toMatchObject({
-      role: 'function-trigger',
+      role: 'function-call',
       running: true,
     })
   })
@@ -1566,11 +1844,11 @@ describe('applyEntryUpsert', () => {
   it('never marks a pending-approval call as running', () => {
     const local: Message = {
       id: 'local-1',
-      role: 'function-trigger',
+      role: 'function-call',
       functionId: 'shell::run',
       input: {},
       pendingApproval: true,
-      functionTriggerId: 'fc-1',
+      functionCallId: 'fc-1',
       createdAt: 0,
     }
     const next = applyEntryUpsert(
@@ -1610,9 +1888,9 @@ describe('transcriptToMessages — running inference on hydration', () => {
       'sess-1',
       { working: true },
     )
-    const rows = messages.filter((m) => m.role === 'function-trigger')
-    expect(rows[0]).toMatchObject({ functionTriggerId: 'fc-1', running: false })
-    expect(rows[1]).toMatchObject({ functionTriggerId: 'fc-2', running: true })
+    const rows = messages.filter((m) => m.role === 'function-call')
+    expect(rows[0]).toMatchObject({ functionCallId: 'fc-1', running: false })
+    expect(rows[1]).toMatchObject({ functionCallId: 'fc-2', running: true })
   })
 
   it('does not pulse historical unpaired calls (earlier entries or idle sessions)', () => {
@@ -1626,7 +1904,7 @@ describe('transcriptToMessages — running inference on hydration', () => {
       'sess-1',
       { working: true },
     )
-    const row = working.find((m) => m.role === 'function-trigger')
+    const row = working.find((m) => m.role === 'function-call')
     expect((row as { running?: boolean }).running).toBeFalsy()
 
     // Idle session: nothing pulses.
@@ -1639,14 +1917,12 @@ describe('transcriptToMessages — running inference on hydration', () => {
 })
 
 describe('isCallSettled', () => {
-  const row = (
-    extra: Partial<FunctionTriggerMessage>,
-  ): FunctionTriggerMessage => ({
+  const row = (extra: Partial<FunctionCallMessage>): FunctionCallMessage => ({
     id: 'e_a:1',
-    role: 'function-trigger',
+    role: 'function-call',
     functionId: 'shell::exec',
     input: {},
-    functionTriggerId: 'fc-1',
+    functionCallId: 'fc-1',
     createdAt: 1,
     ...extra,
   })
@@ -1661,7 +1937,7 @@ describe('isCallSettled', () => {
 })
 
 describe('applyFcallPatch / clearTransientFlags', () => {
-  it('patches the row matching functionTriggerId and reports found', () => {
+  it('patches the row matching functionCallId and reports found', () => {
     const messages = transcriptToMessages([
       assistantItem('e-a', [
         {
@@ -1701,7 +1977,7 @@ describe('applyFcallPatch / clearTransientFlags', () => {
       },
       {
         id: 'f',
-        role: 'function-trigger',
+        role: 'function-call',
         functionId: 'shell::run',
         input: {},
         running: true,
@@ -1750,7 +2026,7 @@ describe('elided placeholders', () => {
 
   function elidedResult(
     entryId: string,
-    functionTriggerId: string,
+    functionCallId: string,
     functionId = 'shell::run',
   ): TranscriptItem {
     return {
@@ -1758,7 +2034,7 @@ describe('elided placeholders', () => {
       elided: true,
       message: {
         role: 'function_result',
-        function_call_id: functionTriggerId,
+        function_call_id: functionCallId,
         function_id: functionId,
         content: [],
         details: null,
@@ -1784,24 +2060,24 @@ describe('elided placeholders', () => {
     })
     expect(segments[1]).toMatchObject({
       id: 'e_a1:1',
-      role: 'function-trigger',
+      role: 'function-call',
       functionId: 'shell::run',
-      functionTriggerId: 'fc_1',
+      functionCallId: 'fc_1',
       unloaded: true,
     })
-    expect((segments[1] as FunctionTriggerMessage).input).toBeUndefined()
+    expect((segments[1] as FunctionCallMessage).input).toBeUndefined()
   })
 
   /* The wrapper's target lives in the arguments the page dropped; the result
      entry names the resolved function, so the row learns its label there. */
-  it('lets an elided result name an agent_trigger placeholder', () => {
+  it('lets an elided result name an agent_call placeholder', () => {
     const messages = transcriptToMessages([
-      elidedCall('e_a1', [{ id: 'fc_1', functionId: 'agent_trigger' }]),
+      elidedCall('e_a1', [{ id: 'fc_1', functionId: 'agent_call' }]),
       elidedResult('e_r1', 'fc_1', 'coder::read-file'),
     ])
     expect(messages).toHaveLength(1)
     expect(messages[0]).toMatchObject({
-      role: 'function-trigger',
+      role: 'function-call',
       functionId: 'coder::read-file',
       unresolvedTarget: false,
       unloaded: true,
@@ -1812,15 +2088,15 @@ describe('elided placeholders', () => {
     expect(messages[0]).not.toHaveProperty('output')
   })
 
-  /* The page keeps an `agent_trigger` call's label (`function` +
+  /* The page keeps an `agent_call` call's label (`function` +
      `description`) and drops its payload: a reloaded collapsed run reads
      the same as the live one did, instead of falling back to bare ids. */
-  it('labels a paged-out agent_trigger row from its kept fields', () => {
+  it('labels a paged-out agent_call row from its kept fields', () => {
     const segments = entrySegments(
       elidedCall('e_a1', [
         {
           id: 'fc_1',
-          functionId: 'agent_trigger',
+          functionId: 'agent_call',
           arguments: {
             function: 'compose::status',
             description: '  Check existing containers ',
@@ -1830,21 +2106,21 @@ describe('elided placeholders', () => {
     )
     expect(segments).toHaveLength(1)
     expect(segments[0]).toMatchObject({
-      role: 'function-trigger',
+      role: 'function-call',
       functionId: 'compose::status',
       description: 'Check existing containers',
-      functionTriggerId: 'fc_1',
+      functionCallId: 'fc_1',
       unloaded: true,
     })
     expect(segments[0]).not.toHaveProperty('unresolvedTarget')
-    expect((segments[0] as FunctionTriggerMessage).input).toBeUndefined()
+    expect((segments[0] as FunctionCallMessage).input).toBeUndefined()
 
     // Its elided result settles the row without touching the label.
     const messages = transcriptToMessages([
       elidedCall('e_a1', [
         {
           id: 'fc_1',
-          functionId: 'agent_trigger',
+          functionId: 'agent_call',
           arguments: {
             function: 'compose::status',
             description: 'Check existing containers',
@@ -1862,18 +2138,18 @@ describe('elided placeholders', () => {
     })
   })
 
-  it('keeps a paged-out agent_trigger row unresolved without a target', () => {
+  it('keeps a paged-out agent_call row unresolved without a target', () => {
     const segments = entrySegments(
       elidedCall('e_a1', [
         {
           id: 'fc_1',
-          functionId: 'agent_trigger',
+          functionId: 'agent_call',
           arguments: { description: 'Read the config' },
         },
       ]),
     )
     expect(segments[0]).toMatchObject({
-      functionId: 'agent_trigger',
+      functionId: 'agent_call',
       description: 'Read the config',
       unresolvedTarget: true,
       unloaded: true,
@@ -1887,7 +2163,7 @@ describe('elided placeholders', () => {
       elidedCall('e_a1', [
         {
           id: 'fc_1',
-          functionId: 'agent_trigger',
+          functionId: 'agent_call',
           arguments: { function: 'fs::read', description: 'Read the config' },
         },
       ]),
@@ -1900,7 +2176,7 @@ describe('elided placeholders', () => {
           {
             type: 'function_call',
             id: 'fc_1',
-            function_id: 'agent_trigger',
+            function_id: 'agent_call',
             arguments: { function: 'fs::read', payload: { path: 'a.yaml' } },
           },
         ],
@@ -1921,7 +2197,7 @@ describe('elided placeholders', () => {
           {
             type: 'function_call',
             id: 'fc_1',
-            function_id: 'agent_trigger',
+            function_id: 'agent_call',
             arguments: {
               function: 'fs::read',
               description: 'Read the YAML config',
@@ -1951,7 +2227,7 @@ describe('elided placeholders', () => {
       { working: true },
     )
     expect(bare[0]).toMatchObject({ unloaded: true })
-    expect((bare[0] as FunctionTriggerMessage).running).toBeUndefined()
+    expect((bare[0] as FunctionCallMessage).running).toBeUndefined()
   })
 
   it('records the result entry on a whole row too', () => {
@@ -1982,8 +2258,8 @@ describe('elided placeholders', () => {
     expect(messages).toHaveLength(1)
     expect(messages[0]).toMatchObject({
       id: 'e_r1',
-      role: 'function-trigger',
-      functionTriggerId: 'fc_1',
+      role: 'function-call',
+      functionCallId: 'fc_1',
       unloaded: true,
       resultEntryId: 'e_r1',
     })
@@ -2019,7 +2295,7 @@ describe('elided placeholders', () => {
     )
     expect(withCall.map((m) => m.id)).toEqual(['e_u1', 'e_a1:0', 'e_u2'])
     expect(withCall[1]).toMatchObject({
-      functionTriggerId: 'fc_1',
+      functionCallId: 'fc_1',
       input: { command: 'ls' },
       // The result is still on its way: the row stays a placeholder.
       unloaded: true,
@@ -2029,7 +2305,7 @@ describe('elided placeholders', () => {
     const whole = applyEntryUpsert(withCall, resultItem('e_r1', 'fc_1', 'ok'))
     expect(whole.map((m) => m.id)).toEqual(['e_u1', 'e_a1:0', 'e_u2'])
     expect(whole[1]).toMatchObject({
-      functionTriggerId: 'fc_1',
+      functionCallId: 'fc_1',
       input: { command: 'ls' },
       unloaded: false,
       output: { content: [{ type: 'text', text: 'ok' }], details: {} },
@@ -2049,7 +2325,7 @@ describe('elided placeholders', () => {
       unloaded: true,
       output: { content: [{ type: 'text', text: 'ok' }], details: {} },
     })
-    expect((resultOnly[0] as FunctionTriggerMessage).input).toBeUndefined()
+    expect((resultOnly[0] as FunctionCallMessage).input).toBeUndefined()
 
     const whole = applyEntryUpsert(
       resultOnly,
@@ -2070,7 +2346,7 @@ describe('elided placeholders', () => {
       input: { command: 'ls' },
       output: { content: [{ type: 'text', text: 'ok' }], details: {} },
     })
-    expect((whole[0] as FunctionTriggerMessage).unloaded).toBeFalsy()
+    expect((whole[0] as FunctionCallMessage).unloaded).toBeFalsy()
   })
 
   /* A reconnect re-reads the tail, which elides a run the window already
@@ -2102,7 +2378,7 @@ describe('elided placeholders', () => {
       input: { command: 'ls' },
       output: { content: [{ type: 'text', text: 'ok' }], details: {} },
     })
-    expect((next[0] as FunctionTriggerMessage).unloaded).not.toBe(true)
+    expect((next[0] as FunctionCallMessage).unloaded).not.toBe(true)
   })
 })
 
@@ -2136,5 +2412,208 @@ describe('prependTranscript', () => {
     const tail = transcriptToMessages([userItem('e_u1', 'one')])
     expect(prependTranscript(tail, [])).toBe(tail)
     expect(prependTranscript(tail, [userItem('e_u1', 'one')])).toBe(tail)
+  })
+})
+
+describe('queuedRowText', () => {
+  it('shows a queued notification by its label, not its raw event', () => {
+    expect(
+      queuedRowText({
+        id: 'e_fire_sub_1_1',
+        text: '[notification] workflow r_1: {"run_id":"r_1","status":"completed"}',
+      }),
+    ).toBe('Notification · workflow r_1')
+    expect(
+      queuedRowText({
+        id: 'e_expire_sub_1',
+        text: '[notification] wake expired unfired: workflow::on-run-completed (binding sub_1)',
+      }),
+    ).toBe(
+      'Notification · Stopped observing workflow::on-run-completed · expired before it fired',
+    )
+    // Unlabeled: a colon inside the JSON is not a label.
+    expect(
+      queuedRowText({
+        id: 'e_fire_sub_1_2',
+        text: '[notification] {"a": "b: c"}',
+      }),
+    ).toBe('Notification')
+    // A notification id outside the prefix list is known by its origin.
+    expect(
+      queuedRowText({
+        id: 'e_untranslated_sub_1',
+        text: '[notification] binding sub_1 (was watching x::y) was RETIRED: gone',
+        origin: { notification: true, binding: 'sub_1' },
+      }),
+    ).toBe('Notification · Stopped observing x::y')
+  })
+
+  it('leaves a queued user message unchanged', () => {
+    const text = '[notification] typed: by hand'
+    expect(queuedRowText({ id: 'e_idem_k1', text })).toBe(text)
+  })
+})
+
+/* The record keeps no thinking timing, so the window times a thought it
+   watches stream. An assistant entry's timestamp is when the model call
+   began, which is when a thought that opens the reply began too. */
+describe('thought timing', () => {
+  afterEach(() => vi.useRealTimers())
+
+  const thinking = { type: 'thinking' as const, text: 'pondering' }
+  const text = { type: 'text' as const, text: 'first, a word' }
+  const call = {
+    type: 'function_call' as const,
+    id: 'fc-1',
+    function_id: 'shell::run',
+    arguments: { command: 'ls' },
+  }
+  const live = { streaming: true, working: true }
+  // The model call behind entry `e-a` began at 9s.
+  const reply = (
+    content: Extract<AgentMessage, { role: 'assistant' }>['content'],
+    calledAt = 9_000,
+  ): TranscriptItem => {
+    const item = assistantItem('e-a', content, 'function_call')
+    return {
+      ...item,
+      message: { ...item.message, timestamp: calledAt } as AgentMessage,
+    }
+  }
+  const thoughtOf = (messages: Message[]) =>
+    messages.find((m): m is ThoughtMessage => m.role === 'thought')
+
+  it('times a thought that opens the reply from the model call to the frame that settles it', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(10_000)
+    let messages = applyEntryUpsert([], reply([thinking]), live)
+    expect(thoughtOf(messages)).toMatchObject({
+      streaming: true,
+      startedAt: 9_000,
+      durationMs: 0,
+    })
+    vi.setSystemTime(12_000)
+    messages = applyEntryUpsert(
+      messages,
+      reply([{ ...thinking, text: 'pondering more' }]),
+      live,
+    )
+    expect(thoughtOf(messages)?.startedAt).toBe(9_000)
+    vi.setSystemTime(14_500)
+    messages = applyEntryUpsert(messages, reply([thinking, call]), live)
+    const settled = thoughtOf(messages)
+    expect(settled?.durationMs).toBe(5_500)
+    expect(settled?.streaming).toBeFalsy()
+    expect(settled && 'startedAt' in settled).toBe(false)
+
+    // A later re-read of the same entry keeps the measured duration.
+    vi.setSystemTime(20_000)
+    messages = applyEntryUpsert(messages, reply([thinking, call]))
+    expect(thoughtOf(messages)?.durationMs).toBe(5_500)
+  })
+
+  it('times a thought later in the reply from when it was first seen', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(10_000)
+    let messages = applyEntryUpsert([], reply([text, thinking]), live)
+    expect(thoughtOf(messages)?.startedAt).toBe(10_000)
+    vi.setSystemTime(11_000)
+    messages = applyEntryUpsert(messages, reply([text, thinking, call]), live)
+    expect(thoughtOf(messages)?.durationMs).toBe(1_000)
+  })
+
+  it('does not trust a call time from a clock that disagrees with this one', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(10_000)
+    const ahead = applyEntryUpsert([], reply([thinking], 60_000), live)
+    expect(thoughtOf(ahead)?.startedAt).toBe(10_000)
+    const stale = applyEntryUpsert([], reply([thinking], -3_600_000), live)
+    expect(thoughtOf(stale)?.startedAt).toBe(10_000)
+  })
+
+  it('leaves a thought it never saw stream without a duration', () => {
+    const messages = transcriptToMessages([reply([thinking, call])])
+    expect(thoughtOf(messages)?.durationMs).toBe(0)
+  })
+
+  it('settles a thought still streaming when the turn ends', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(10_000)
+    const messages = applyEntryUpsert([], reply([thinking]), live)
+    vi.setSystemTime(12_000)
+    const settled = thoughtOf(clearTransientFlags(messages))
+    expect(settled).toMatchObject({ streaming: false, durationMs: 3_000 })
+    expect(settled && 'startedAt' in settled).toBe(false)
+  })
+
+  it('keeps a known duration over an unknown one', () => {
+    const prior: ThoughtMessage = {
+      id: 't',
+      role: 'thought',
+      content: 'x',
+      durationMs: 900,
+      createdAt: 0,
+    }
+    expect(timeThought({ ...prior, durationMs: 0 }, prior).durationMs).toBe(900)
+  })
+})
+
+describe('Claude Code account failures (chat-projects D147)', () => {
+  const failureOf = (data: Record<string, unknown>) => {
+    const [notice] = entrySegments({
+      entry_id: 'e-limit-error',
+      custom: { custom_type: 'error', data: { status: 'error', ...data } },
+    })
+    if (notice.role !== 'system') throw new Error('expected a system notice')
+    return notice.failure
+  }
+
+  it('reads the usage limit out of the details', () => {
+    expect(
+      failureOf({
+        code: 'llm.usage_limit',
+        class: 'llm.usage_limit',
+        summary: 'Claude Code usage limit reached.',
+        details: {
+          usage_limit: true,
+          window: 'five_hour',
+          resets_at_ms: 1_764_000_000_000,
+          account: 'personal',
+        },
+      })?.usageLimit,
+    ).toEqual({
+      window: 'five_hour',
+      resetsAtMs: 1_764_000_000_000,
+      account: 'personal',
+    })
+  })
+
+  it("reads the router's error_details and a class without its window", () => {
+    expect(
+      failureOf({
+        code: 'router/provider_rejected',
+        class: 'llm.usage_limit',
+        error_details: { usage_limit: true, window: 'month', account: 'work' },
+      })?.usageLimit,
+    ).toEqual({ window: null, resetsAtMs: null, account: 'work' })
+  })
+
+  it('names the removed account of harness.unknown_account', () => {
+    const failure = failureOf({
+      code: 'harness.unknown_account',
+      details: { account: 'old-team' },
+    })
+    expect(failure?.unknownAccount).toBe('old-team')
+    expect(failure?.usageLimit).toBeUndefined()
+  })
+
+  it('leaves other failures alone', () => {
+    const failure = failureOf({
+      code: 'llm.permanent',
+      class: 'llm.permanent',
+      detail: 'usage limit',
+    })
+    expect(failure?.usageLimit).toBeUndefined()
+    expect(failure?.unknownAccount).toBeUndefined()
   })
 })

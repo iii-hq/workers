@@ -1,12 +1,12 @@
 //! Register the codex::* surface. Handlers parse at the unknown boundary and
 //! delegate to the codex turn loop; schemas are published via request_format
-//! so `iii trigger codex::run --help` prints the parameter table.
+//! so `iii call codex::run --help` prints the parameter table.
 
 pub mod types;
 
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::codex;
 use crate::configuration::ConfigCell;
@@ -14,7 +14,7 @@ use crate::state::{list_sessions, load_session, mark_error};
 use types::{RunRequest, SessionIdRequest};
 
 fn schema_value<T: schemars::JsonSchema>() -> Value {
-    let root = schemars::gen::SchemaGenerator::default().into_root_schema_for::<T>();
+    let root = schemars::r#gen::SchemaGenerator::default().into_root_schema_for::<T>();
     let mut v = serde_json::to_value(root).expect("schema serializes");
     // The registry publish validator has no meta-schema registered, so the
     // `$schema` key schemars stamps at the root fails publish. Strip it; the
@@ -62,7 +62,7 @@ pub fn register_all(iii: &IIIClient, cell: ConfigCell) {
             .description(
                 "Run a Codex coding-agent turn and wait for its result. Accepts `prompt` or a \
                  `messages` array plus a `codex_config` pass-through; delivers raw Codex events on \
-                 codex::raw-event and AgentEvent frames on codex::agent-event, and returns \
+                 codex::on-raw-event and AgentEvent frames on codex::on-agent-event, and returns \
                  {session_id, result, usage}.",
             ),
         );
@@ -115,9 +115,9 @@ pub fn register_all(iii: &IIIClient, cell: ConfigCell) {
                 "properties": { "session_id": { "type": "string" }, "started": { "type": "boolean" } },
             }))
             .description(
-                "Start a Codex turn and return immediately; bind codex::agent-event (or \
-                 codex::raw-event) with { session_id } for progress and turn_end, or poll \
-                 codex::status.",
+                "Start a Codex turn and return immediately; observe codex::on-agent-event (or \
+                 codex::on-raw-event) with args { session_id } for progress and turn_end, or \
+                 poll codex::status.",
             ),
         );
     }

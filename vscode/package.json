@@ -1,6 +1,6 @@
 {
   "name": "vscode",
-  "version": "0.1.11",
+  "version": "0.2.6",
   "private": true,
   "description": "VS Code Workbench served by the VS Code Server CLI as an injectable iii Console page.",
   "license": "Apache-2.0",
@@ -8,15 +8,10 @@
   "engines": {
     "node": ">=22"
   },
-  "packageManager": "pnpm@10.18.2",
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "esbuild"
-    ]
-  },
+  "packageManager": "pnpm@11.13.1",
   "scripts": {
     "build": "pnpm --dir ui build && node scripts/build-bundle.mjs",
-    "build:bundle": "node scripts/build-bundle.mjs",
+    "build:bundle": "pnpm --dir .. --filter @iii-workers/vscode-ui... install --frozen-lockfile && node scripts/build-bundle.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && pnpm --dir ui typecheck",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
@@ -25,7 +20,7 @@
     "dev": "tsx src/index.ts"
   },
   "dependencies": {
-    "iii-sdk": "0.23.0",
+    "iii-sdk": "0.27.0",
     "yaml": "^2.6.0",
     "zod": "^4.0.0"
   },

@@ -1,0 +1,362 @@
+{
+  "description": "The page's own: stop the local run going for the selected folder or environment (run_id names one). Answers the run as it ended (failed, RUN_CANCELLED); NO_RUN when none is going. Agents never call it.",
+  "function_id": "iii-cloud::check::cancel",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::check::cancel` input.",
+    "properties": {
+      "run_id": {
+        "default": null,
+        "description": "The run to stop (the page's run). Without it: any run going in the selected folder or for the selected environment.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "CheckCancelRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "HealthResult": {
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "format": "uint16",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "RouteCount": {
+        "properties": {
+          "count": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "prefix": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "type": "object"
+      },
+      "RunError": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/RunOwner"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Whose the failure is (`run_code_owner`): the agent fixes it, the person must, or the run was cut short. Set whenever the check is stored."
+          },
+          "stage": {
+            "$ref": "#/definitions/StageName"
+          },
+          "withheld": {
+            "default": false,
+            "description": "The worker would not send this failure to the agent now: the person has a blocking problem open (a missing value fails the run too), so it is theirs first.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "stage"
+        ],
+        "type": "object"
+      },
+      "RunOwner": {
+        "description": "Who a failed local run's code belongs to.",
+        "oneOf": [
+          {
+            "description": "The person stopped it (`RUN_CANCELLED`): nothing to fix and nothing to send.",
+            "enum": [
+              "replaced"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent fixes it in the worktree.",
+            "enum": [
+              "agent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person's: Docker, a tool, the iii binary, or a decision about the routes.",
+            "enum": [
+              "person"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Nobody's fault: the run was cut short; run it again.",
+            "enum": [
+              "interrupted"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "RunStatus": {
+        "enum": [
+          "running",
+          "passed",
+          "failed"
+        ],
+        "type": "string"
+      },
+      "Stage": {
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "$ref": "#/definitions/StageName"
+          },
+          "status": {
+            "$ref": "#/definitions/StageStatus"
+          }
+        },
+        "required": [
+          "name",
+          "status"
+        ],
+        "type": "object"
+      },
+      "StageName": {
+        "enum": [
+          "install",
+          "build",
+          "release",
+          "compose_up",
+          "workers",
+          "routes",
+          "healthcheck"
+        ],
+        "type": "string"
+      },
+      "StageStatus": {
+        "enum": [
+          "pending",
+          "running",
+          "passed",
+          "failed",
+          "skipped"
+        ],
+        "type": "string"
+      },
+      "WaitingOn": {
+        "properties": {
+          "containers": {
+            "description": "The containers that have not connected.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "since": {
+            "description": "When the wait was noticed (RFC 3339).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "containers",
+          "since"
+        ],
+        "type": "object"
+      },
+      "WorkerCount": {
+        "properties": {
+          "ready": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "total": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ready",
+          "total"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "check_id": {
+        "type": "string"
+      },
+      "commit": {
+        "type": "string"
+      },
+      "engine": {
+        "type": "string"
+      },
+      "error": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/RunError"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "finished_at": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "healthcheck": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/HealthResult"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "id": {
+        "type": "string"
+      },
+      "left_redacted": {
+        "default": false,
+        "description": "The copies under this run's `left/` were written with the run's secret values replaced. Absent (an older run): `check::read` refuses its kept files.",
+        "type": "boolean"
+      },
+      "log_path": {
+        "default": null,
+        "description": "The run's whole redacted log, an absolute path (`log_tail` is only its last 40 lines).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "log_tail": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "moved": {
+        "default": [],
+        "description": "The untracked files the run created, moved out of the copy into the run's `left/` folder when it ended (at most 500).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "not_covered": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "restored": {
+        "default": [],
+        "description": "The tracked files the run rewrote and the worker put back as committed when it ended (at most 500; their rewritten versions are kept in the run's `left/` folder).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "reused": {
+        "default": false,
+        "description": "A run of an earlier check answered this one (passed, or failed and not run since): nothing ran again.",
+        "type": "boolean"
+      },
+      "routes": {
+        "$ref": "#/definitions/RouteCount"
+      },
+      "stages": {
+        "items": {
+          "$ref": "#/definitions/Stage"
+        },
+        "type": "array"
+      },
+      "started_at": {
+        "type": "string"
+      },
+      "status": {
+        "$ref": "#/definitions/RunStatus"
+      },
+      "waiting_on": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/WaitingOn"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The workers stage has gone a minute with no new worker: who it waits for. The run is still `running`; null otherwise."
+      },
+      "workers": {
+        "$ref": "#/definitions/WorkerCount"
+      }
+    },
+    "required": [
+      "check_id",
+      "commit",
+      "engine",
+      "id",
+      "log_tail",
+      "not_covered",
+      "routes",
+      "stages",
+      "started_at",
+      "status",
+      "workers"
+    ],
+    "title": "Run",
+    "type": "object"
+  }
+}

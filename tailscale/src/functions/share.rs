@@ -1,14 +1,14 @@
-use iii_sdk::protocol::TriggerRequest;
+use iii_sdk::CallRequest;
 use iii_sdk::IIIClient;
-use qrcode::render::svg;
 use qrcode::QrCode;
+use qrcode::render::svg;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::node::{dns_name, funnel_allowed, status_json};
-use super::{register_fn, run, run_json, spec, string_at, u64_at, EmptyInput, FunctionSpec};
-use crate::config::{validate_console_url, SharedConfig, WorkerConfig};
+use super::{EmptyInput, FunctionSpec, register_fn, run, run_json, spec, string_at, u64_at};
+use crate::config::{SharedConfig, WorkerConfig, validate_console_url};
 
 pub const SHARE_ID: &str = "tailscale::share";
 pub const STOP_ID: &str = "tailscale::share::stop";
@@ -26,7 +26,7 @@ const SERVE_REMOVE_DESC: &str = "Remove one route by mode, HTTPS port, and path.
 const SERVE_RESET_DESC: &str = "Remove every Serve and Funnel route on this node (`serve reset` and `funnel reset`). Requires confirm=true.";
 
 const FUNNEL_PORTS: [u16; 3] = [443, 8443, 10000];
-const CONSOLE_STATUS_ID: &str = "console::status";
+const CONSOLE_STATUS_ID: &str = "ade::status";
 const CONSOLE_STATUS_TIMEOUT_MS: u64 = 5_000;
 
 pub fn catalog() -> Vec<FunctionSpec> {
@@ -244,7 +244,7 @@ async fn console_url(iii: &IIIClient, config: &WorkerConfig) -> Result<String, S
         return validate_console_url(&config.console_url);
     }
     let status = iii
-        .trigger(TriggerRequest {
+        .call(CallRequest {
             function_id: CONSOLE_STATUS_ID.to_string(),
             payload: serde_json::json!({}),
             action: None,
@@ -255,20 +255,20 @@ async fn console_url(iii: &IIIClient, config: &WorkerConfig) -> Result<String, S
     console_url_from_status(status)
 }
 
-/// Reads the ADE origin from a `console::status` reply: its `url`, else loopback on its
+/// Reads the ADE origin from a `ade::status` reply: its `url`, else loopback on its
 /// `http_port`. Never guesses a port, so another project's ADE is never published.
 pub fn console_url_from_status(status: Result<Value, String>) -> Result<String, String> {
     let status = status.map_err(|error| {
-        format!("this project's ADE is not reachable (console::status: {error}); start this project's ADE, or set console_url to this project's own ADE URL — never another project's")
+        format!("this project's ADE is not reachable (ade::status: {error}); start this project's ADE, or set console_url to this project's own ADE URL — never another project's")
     })?;
     let url = match (string_at(&status, "/url"), u64_at(&status, "/http_port")) {
         (Some(url), _) => url,
         (None, Some(port)) => format!("http://127.0.0.1:{port}"),
         (None, None) => {
-            return Err("console::status reported neither url nor http_port; set console_url to this project's own ADE URL".to_string());
+            return Err("ade::status reported neither url nor http_port; set console_url to this project's own ADE URL".to_string());
         }
     };
-    validate_console_url(&url).map_err(|error| format!("console::status reported {url}: {error}"))
+    validate_console_url(&url).map_err(|error| format!("ade::status reported {url}: {error}"))
 }
 
 async fn serve_add(config: &WorkerConfig, input: ServeAddInput) -> Result<ShareOutput, String> {

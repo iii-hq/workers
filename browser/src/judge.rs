@@ -13,8 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use iii_sdk::protocol::TriggerRequest;
-use iii_sdk::IIIClient;
+use iii_sdk::{CallRequest, IIIClient};
 use judge_contract::{EvaluateRequest, Evaluation};
 use serde::Deserialize;
 use serde_json::Value;
@@ -122,7 +121,7 @@ pub async fn evaluate(
     // The bus deadline sits past the judge's own so its `deadline` reply
     // wins over a bare bus timeout.
     let wait = timeout_ms + 1_000;
-    let call = iii.trigger(TriggerRequest {
+    let call = iii.call(CallRequest {
         function_id: judge_contract::FUNCTION_ID.into(),
         payload,
         action: None,
@@ -182,11 +181,7 @@ pub fn choice(answer: Option<&Value>, keys: &[&str]) -> Result<Choice, JudgeErro
         && unit(parsed.confidence)
         && (parsed.probabilities.values().sum::<f64>() - 1.0).abs() <= 0.02
         && parsed.probabilities[&parsed.choice] >= top - 1e-6;
-    if valid {
-        Ok(parsed)
-    } else {
-        Err(bad())
-    }
+    if valid { Ok(parsed) } else { Err(bad()) }
 }
 
 #[cfg(test)]

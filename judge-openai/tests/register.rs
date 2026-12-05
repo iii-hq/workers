@@ -2,9 +2,9 @@ use futures_util::{SinkExt, StreamExt};
 #[allow(dead_code)]
 #[path = "../../judge-typesafe/tests/support/fake_engine.rs"]
 mod fake_engine;
-use iii_sdk::{register_worker, InitOptions};
+use iii_sdk::{InitOptions, register_worker};
 use judge_openai::{DecisionsClient, OpenAiConfig};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -79,9 +79,11 @@ async fn models_registration_has_strict_schemas_and_accepts_root_metadata() {
     assert!(registration["request_format"]["properties"]["request_id"].is_object());
     assert!(registration["request_format"]["properties"]["options"].is_object());
     for field in ["api_key", "endpoint", "_caller_worker_id", "model"] {
-        assert!(registration["request_format"]["properties"]
-            .get(field)
-            .is_none());
+        assert!(
+            registration["request_format"]["properties"]
+                .get(field)
+                .is_none()
+        );
     }
     assert_eq!(
         registration["response_format"]["oneOf"]
@@ -179,12 +181,16 @@ async fn registered_function_has_typed_schemas_and_returns_missing_key_envelope(
     assert!(registration["request_format"]["properties"]["evaluations"].is_object());
     assert!(registration["request_format"]["properties"]["request_id"].is_object());
     assert!(registration["request_format"]["properties"]["options"].is_object());
-    assert!(registration["request_format"]["properties"]
-        .get("api_key")
-        .is_none());
-    assert!(registration["request_format"]["properties"]
-        .get("endpoint")
-        .is_none());
+    assert!(
+        registration["request_format"]["properties"]
+            .get("api_key")
+            .is_none()
+    );
+    assert!(
+        registration["request_format"]["properties"]
+            .get("endpoint")
+            .is_none()
+    );
     let variants = registration["response_format"]["oneOf"].as_array().unwrap();
     assert_eq!(variants.len(), 2);
     assert!(response.get("error").is_none());
@@ -199,9 +205,11 @@ async fn engine_caller_metadata_is_removed_only_at_registration_boundary() {
     payload["_caller_worker_id"] = json!("00000000-0000-0000-0000-000000000002");
     assert!(serde_json::from_value::<judge_contract::EvaluateRequest>(payload.clone()).is_err());
     let (registration, response) = invoke(payload).await;
-    assert!(registration["request_format"]["properties"]
-        .get("_caller_worker_id")
-        .is_none());
+    assert!(
+        registration["request_format"]["properties"]
+            .get("_caller_worker_id")
+            .is_none()
+    );
     assert_eq!(
         registration["request_format"]["additionalProperties"],
         false
@@ -258,9 +266,11 @@ async fn cancel_registration_has_strict_schemas_and_unknown_ids_return_false() {
         registration["request_format"]["properties"]["request_id"]["type"],
         "string"
     );
-    assert!(registration["request_format"]["properties"]
-        .get("_caller_worker_id")
-        .is_none());
+    assert!(
+        registration["request_format"]["properties"]
+            .get("_caller_worker_id")
+            .is_none()
+    );
     assert_eq!(
         registration["response_format"]["oneOf"]
             .as_array()
@@ -380,7 +390,7 @@ impl LiveBus {
             next_id: 0,
         };
         let mut registered = std::collections::BTreeSet::new();
-        while registered.len() < 3 {
+        while registered.len() < 4 {
             let registration = timeout(Duration::from_secs(3), bus.incoming.recv())
                 .await
                 .expect("all OpenAI judge functions registered")
@@ -392,7 +402,8 @@ impl LiveBus {
             [
                 "judge-openai::evaluate",
                 "judge-openai::models::list",
-                "judge-openai::cancel"
+                "judge-openai::cancel",
+                "judge-openai::status"
             ]
             .map(str::to_owned)
             .into_iter()
@@ -625,9 +636,10 @@ async fn bus_callers_with_the_same_id_can_only_cancel_their_own_call() {
 #[test]
 fn provider_ids_follow_the_hub_convention() {
     use judge_contract::{
-        provider_function_id, CANCEL_FUNCTION_ID, FUNCTION_ID, MODELS_FUNCTION_ID,
+        CANCEL_FUNCTION_ID, FUNCTION_ID, MODELS_FUNCTION_ID, STATUS_FUNCTION_ID,
+        provider_function_id,
     };
-    use judge_openai::{CANCEL_ID, EVALUATE_ID, MODELS_ID, PROVIDER};
+    use judge_openai::{CANCEL_ID, EVALUATE_ID, MODELS_ID, PROVIDER, STATUS_ID};
     assert_eq!(provider_function_id(PROVIDER, FUNCTION_ID), EVALUATE_ID);
     assert_eq!(
         provider_function_id(PROVIDER, MODELS_FUNCTION_ID),
@@ -637,4 +649,37 @@ fn provider_ids_follow_the_hub_convention() {
         provider_function_id(PROVIDER, CANCEL_FUNCTION_ID),
         CANCEL_ID
     );
+    assert_eq!(
+        provider_function_id(PROVIDER, STATUS_FUNCTION_ID),
+        STATUS_ID
+    );
+}
+
+#[tokio::test]
+async fn status_says_whether_a_key_is_held_without_returning_it() {
+    // No key anywhere: not configured, and the reason names both fixes.
+    let (_, response) = invoke_function("judge-openai::status", json!({})).await;
+    assert_eq!(response["result"]["configured"], false);
+    let reason = response["result"]["reason"].as_str().unwrap();
+    assert!(reason.contains("OPENAI_API_KEY"), "{reason}");
+    // The boot key, or a key saved in the configuration, is enough.
+    for (config, boot) in [
+        (OpenAiConfig::default(), Some("boot-env-key")),
+        (
+            OpenAiConfig {
+                api_key: Some("saved-key".into()),
+                ..OpenAiConfig::default()
+            },
+            None,
+        ),
+    ] {
+        let (_, response) = invoke_client(
+            "judge-openai::status",
+            json!({"_caller_worker_id": "engine-worker"}),
+            judge_openai::configuration::new_cell(config),
+            DecisionsClient::new(boot.map(str::to_owned)),
+        )
+        .await;
+        assert_eq!(response["result"], json!({"configured": true}));
+    }
 }

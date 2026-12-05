@@ -1,36 +1,34 @@
-//! `fp::pipe` — a short worker-side pipeline: each step triggers a
+//! `fp::pipe` — a short worker-side pipeline: each step calls a
 //! function and its result lands in the next step's payload (`into`, default
 //! `/value`). Pure `fp::*` transforms run inline; every other step goes
-//! over the bus via `iii.trigger`. Large values thread worker→worker and
+//! over the bus via `iii.call`. Large values thread worker→worker and
 //! never round-trip through the model; the chat gets a receipt with per-step
 //! sizes and a preview.
 //!
 //! Steps run with THIS worker's authority, not the calling agent's dispatch
 //! policy — the `fp::pipe` call itself is the policy/approval surface
 //! (an approver sees the full step list). `forbidden_step` statically refuses
-//! the classes that must never ride on worker authority. Database writes are
+//! every call the root iii-permissions.yaml denies, less a short table of
+//! written exceptions, plus fp's own extra refusals. Database writes are
 //! refused only when the approval gate is present.
 
+use aho_corasick::{AhoCorasick, MatchKind};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use iii_sdk::protocol::TriggerRequest;
 use iii_sdk::IIIClient;
+use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
 
 use crate::util;
 
 pub const PIPE_ID: &str = "fp::pipe";
-pub const PIPE_DESC: &str =
-    "Run a worker-side pipeline: each step triggers a function and its result lands in the \
-     next step's payload at `into` (default \"/value\"); fp::* steps thread the bare value and a \
-     failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step \
-     sizes and a preview, not the value.";
+pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, configuration::, oauth::, secrets:: (but list/get/status/detect), mcp-client::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, or any other call the agent policy denies (hooks, terminals, console UI) except state writes and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
 // Worked example (fetch → get → take → state::set) lives in the crate README. shell::*/coder::*
 // steps need the harness-stamped fs_scope and database writes are refused while
 // `approval::gate` is registered — both surface as step errors.
 
-/// ponytail: remaining ceilings — no nested pipes, no trigger-control,
+/// ponytail: remaining ceilings — no nested pipes, no observer-control,
 /// session-write or approval steps, 120s per bus step, and a held (approval) release
 /// re-runs steps from scratch is unsupported: the pipe call itself is what
 /// approvers review. shell::*/coder::* steps ride the harness-forwarded
@@ -46,7 +44,9 @@ const MAX_PREVIEW_CHARS: usize = 8_000;
 const STEP_TIMEOUT_MS: u64 = 120_000;
 /// The read-only session-manager surface — every `session::*` id that
 /// iii-permissions.yaml leaves at the needs_approval default instead of
-/// hard-denying. The only `session::*` steps a pipe accepts.
+/// hard-denying, and `read-attachment`, an explicit allow there: it answers
+/// text, less than `get-attachment`'s bytes. The only `session::*` steps a
+/// pipe accepts.
 const SESSION_READS: &[&str] = &[
     "session::get",
     "session::list",
@@ -56,6 +56,112 @@ const SESSION_READS: &[&str] = &[
     "session::get-message",
     "session::get-attachment",
     "session::list-attachments",
+    "session::read-attachment",
+];
+
+/// The metadata reads of the secrets worker (masked hints, fingerprints,
+/// never a value). The only `secrets::` steps a pipe accepts: the rest grant
+/// access, resolve a value or change a credential.
+const SECRETS_READS: &[&str] = &[
+    "secrets::list",
+    "secrets::get",
+    "secrets::status",
+    "secrets::detect",
+];
+
+/// The router's catalog reads: they spend nothing, return no credential
+/// value, and iii-permissions.yaml does not deny them. The only `router::`
+/// steps a pipe accepts.
+const ROUTER_READS: &[&str] = &[
+    "router::models::list",
+    "router::models::get",
+    "router::models::budget",
+    "router::models::supports",
+    "router::provider::list",
+];
+
+/// Calls the root iii-permissions.yaml denies that a step may still make, each
+/// with its reason. The pipe or batch call is the approval surface a person
+/// reviews. A test fails when an entry is no longer denied.
+const ALLOWED_ON_PURPOSE: &[(&str, &str)] = &[
+    (
+        "state::set",
+        "persisting the threaded value is what a pipe is for",
+    ),
+    (
+        "state::update",
+        "persisting the threaded value is what a pipe is for",
+    ),
+    (
+        "state::delete",
+        "clearing a stored value is part of persisting one",
+    ),
+    (
+        "kanban::ticket::restore",
+        "a planning write an approved pipe may make",
+    ),
+    (
+        "kanban::project::update",
+        "a planning write an approved pipe may make",
+    ),
+    (
+        "kanban::project::archive",
+        "a planning write an approved pipe may make",
+    ),
+    (
+        "kanban::project::restore",
+        "a planning write an approved pipe may make",
+    ),
+    (
+        "kanban::release::create",
+        "a planning write an approved pipe may make",
+    ),
+    (
+        "kanban::release::update",
+        "a planning write an approved pipe may make",
+    ),
+    (
+        "kanban::release::ship",
+        "a planning write an approved pipe may make",
+    ),
+    (
+        "kanban::release::reopen",
+        "a planning write an approved pipe may make",
+    ),
+    (
+        "kanban::label::convert",
+        "a planning write an approved pipe may make",
+    ),
+    // Gate-only: the database branch of `forbidden_unprefixed_step` refuses
+    // these while the approval gate runs, before this table is read.
+    (
+        "database::on-secret-change",
+        "gate-only: reloads stored connections; with no gate, no per-agent decision exists to bypass",
+    ),
+    (
+        "database::saveConnection",
+        "gate-only: writes a stored connection; with no gate, no per-agent decision exists to bypass",
+    ),
+    (
+        "database::deleteConnection",
+        "gate-only: deletes a stored connection; with no gate, no per-agent decision exists to bypass",
+    ),
+    (
+        "database::getConnection",
+        "gate-only: reads a stored connection; with no gate, no per-agent decision exists to bypass",
+    ),
+    (
+        "database::testConnection",
+        "gate-only: tests a stored connection; with no gate, no per-agent decision exists to bypass",
+    ),
+    (
+        "database::mention::search",
+        "gate-only: lists tables for chat mentions; with no gate, no per-agent decision exists to bypass",
+    ),
+    (
+        "database::mention::get",
+        "gate-only: reads a table for a chat mention; with no gate, no per-agent decision exists to bypass",
+    ),
 ];
 
 // NOTE: deliberately NOT `#[serde(deny_unknown_fields)]`. The engine injects
@@ -87,7 +193,7 @@ pub struct PipeRequest {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PipeStep {
-    /// Function id to trigger.
+    /// Function id to call.
     pub function: String,
     /// Base payload for the call.
     #[serde(default)]
@@ -97,6 +203,10 @@ pub struct PipeStep {
     // `~0`/`~1` escapes are decoded.
     #[serde(default)]
     pub into: Option<String>,
+    /// Namespace of the target function (default: this worker's; say
+    /// `default` for the engine's).
+    #[serde(default)]
+    pub namespace: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -126,23 +236,88 @@ pub struct PipeResponse {
 /// byte-identical, or a function the harness stamps but fp doesn't (or vice
 /// versa) becomes a scope gap. `shell::filesystem::*` is the unscoped
 /// control plane on both sides.
-fn is_scoped_step(function_id: &str) -> bool {
+pub(crate) fn is_scoped_step(function_id: &str) -> bool {
     (function_id.starts_with("shell::") && !function_id.starts_with("shell::filesystem::"))
         || function_id.starts_with("coder::")
 }
 
-/// Step functions a pipe refuses. Steps run with THIS worker's authority, so
-/// every class the agent policy hard-denies (iii-permissions.yaml) must be
-/// refused here too — an allowlisted or approve-always `fp::pipe` would
-/// otherwise be a standing policy bypass. `state::*` is the deliberate
-/// exception: persisting the threaded value is the pipe's purpose, and the
-/// pipe call itself is the approval surface an approver reviews. Note that
+/// The namespace a call names. A blank one is no namespace: the SDK refuses
+/// to send one, so validation and the call must both drop it.
+pub(crate) fn named_namespace(namespace: Option<&str>) -> Option<&str> {
+    namespace.filter(|ns| !ns.trim().is_empty())
+}
+
+/// The namespace a call names when it is not `own`.
+pub(crate) fn other_namespace<'a>(namespace: Option<&'a str>, own: &str) -> Option<&'a str> {
+    named_namespace(namespace).filter(|ns| *ns != own)
+}
+
+/// What `register_worker` resolves when, as in main.rs, no namespace option is set.
+pub(crate) fn env_namespace() -> String {
+    std::env::var("III_NAMESPACE")
+        .ok()
+        .filter(|ns| !ns.trim().is_empty())
+        .unwrap_or_else(|| "default".into())
+}
+
+// shortcut: mesh ids carry no machine prefix since machines are namespaces, so
+// this strip matches only in front of a mesh older than that; delete it and its
+// branch in bus_step_args one release after the mesh release (follow-up ticket).
+pub(crate) fn remote_scoped_step(function_id: &str) -> bool {
+    !is_scoped_step(function_id)
+        && function_id
+            .match_indices("::")
+            .any(|(index, _)| is_scoped_step(&function_id[index + 2..]))
+}
+
+/// Step functions a pipe or batch refuses. Steps run with THIS worker's
+/// authority, so every call the root iii-permissions.yaml denies is refused
+/// here too — an allowlisted or approve-always `fp::pipe` would otherwise be a
+/// standing policy bypass. No process loads that file at runtime: it is the
+/// shipped agent policy, and a test keeps this hand list in line with it.
+/// `ALLOWED_ON_PURPOSE` lists the denied calls a step may still make, each
+/// with its reason; the pipe call itself is the approval surface an approver
+/// reviews. Operator rules added at runtime are not seen. Note that
 /// the same reasoning makes allowlisting `fp::pipe` grant un-approved
 /// shell::*/coder::* execution (scoped steps, gated in `validate`) — the
 /// pipe must stay needs_approval. Residual, accepted: an rbac boundary that
 /// exposes fp::pipe while denying shell::* could launder a scope through a
 /// non-harness call; shell-side caller verification is tracked follow-up.
-fn forbidden_step(function_id: &str, approval_gate_running: bool) -> Option<&'static str> {
+pub(crate) fn forbidden_step(
+    function_id: &str,
+    approval_gate_running: bool,
+) -> Option<&'static str> {
+    // Every `::` offset, overlapping ones too: in `a:::x::y` the tail `x::y`
+    // starts after the second `::`, which `match_indices` would skip.
+    let ids = std::iter::once(function_id).chain(
+        function_id
+            .as_bytes()
+            .windows(2)
+            .enumerate()
+            .filter(|(_, pair)| *pair == b"::")
+            .map(|(index, _)| &function_id[index + 2..]),
+    );
+    for (index, id) in ids.enumerate() {
+        // A catalog read ends the scan: the `provider::list` tail of
+        // `router::provider::list` is not a provider call.
+        if ROUTER_READS.contains(&id) {
+            return None;
+        }
+        // Checks that read the whole id run once, on the first (whole) id: a
+        // tail cannot match them unless the whole id does.
+        let whole = index == 0;
+        if let Some(reason) = forbidden_unprefixed_step(id, whole, approval_gate_running) {
+            return Some(reason);
+        }
+    }
+    None
+}
+
+fn forbidden_unprefixed_step(
+    function_id: &str,
+    whole: bool,
+    approval_gate_running: bool,
+) -> Option<&'static str> {
     // Private accessors validate their scope, not the caller. A pipe must not
     // turn an agent's request into a privileged read or namespace claim.
     if function_id == "state::claim-namespace"
@@ -150,15 +325,68 @@ fn forbidden_step(function_id: &str, approval_gate_running: bool) -> Option<&'st
     {
         return Some("operator-only state functions are not supported in a pipe");
     }
+    if function_id.starts_with("mcp-client::") {
+        return Some(
+            "operator-only MCP client functions are not supported in a pipe — steps run with \
+             worker authority, which would bypass the agent-level deny on them",
+        );
+    }
+    // What only the person does on iii cloud's page: deploy, write values and
+    // secrets, make a project or an environment, stop a hand-off. The policy
+    // denies them to the agent; the rest of iii-cloud::* stays open.
+    if matches!(
+        function_id,
+        "iii-cloud::deploy"
+            | "iii-cloud::api::write"
+            | "iii-cloud::secret::provide"
+            | "iii-cloud::handoff::stop"
+            | "iii-cloud::project::create"
+            | "iii-cloud::project::create_environment"
+            | "iii-cloud::values::save"
+            | "iii-cloud::values::skip"
+            | "iii-cloud::problem::skip"
+            | "iii-cloud::config::import"
+            | "iii-cloud::override::choose"
+            | "iii-cloud::logs::follow"
+            | "iii-cloud::logs::unfollow"
+            | "iii-cloud::promote"
+            | "iii-cloud::alerts::dismiss"
+            | "iii-cloud::handoff"
+            | "iii-cloud::agent::send"
+            | "iii-cloud::agent::answer"
+            | "iii-cloud::disconnect"
+            | "iii-cloud::project::forget"
+            | "iii-cloud::check::cancel"
+            | "iii-cloud::stream::follow"
+            | "iii-cloud::stream::unfollow"
+            | "iii-cloud::on-change"
+            | "iii-cloud::on-config-change"
+            | "iii-cloud::ui-content"
+            | "iii-cloud::on-log"
+            | "iii-cloud::on-stream"
+    ) {
+        return Some(
+            "iii cloud's page actions (deploy, values, secrets, a new project or environment) \
+             are not supported in a pipe — steps run with worker authority, which would bypass \
+             the agent-level deny on them",
+        );
+    }
     // Shell control-plane ids sit inside the scoped shell::* prefix but are
     // NOT session tools: config-status is agent-policy hard-denied (it can
-    // surface operator paths) and workspace::* is console picker plumbing —
-    // both ignore fs_scope, so the stamp gate below would admit them.
-    if function_id == "shell::config-status" || function_id.starts_with("shell::workspace::") {
+    // surface operator paths), kill-session-jobs is the harness::stop sweep
+    // (it reaps any session's jobs) and workspace::* is console picker
+    // plumbing — all ignore fs_scope, so the stamp gate below would admit them.
+    if function_id == "shell::config-status"
+        || function_id == "shell::kill-session-jobs"
+        || function_id.starts_with("shell::workspace::")
+    {
         return Some(
             "shell control-plane functions are not supported in a pipe — steps run with \
              worker authority, which would bypass the agent-level deny on them",
         );
+    }
+    if function_id == crate::batch::BATCH_ID {
+        return Some("a batch is not a pipe step — call fp::batch directly");
     }
     if function_id == PIPE_ID {
         return Some(
@@ -166,10 +394,10 @@ fn forbidden_step(function_id: &str, approval_gate_running: bool) -> Option<&'st
              step's payload (\"value\": …) instead of wrapping the value in a pipe step",
         );
     }
-    if function_id == "engine::register_trigger" || function_id == "engine::unregister_trigger" {
-        return Some("trigger control calls are not supported in a pipe — call them directly");
+    if function_id == "engine::observers::dispose" {
+        return Some("observer control calls are not supported in a pipe — call them directly");
     }
-    // Session READS are only needs_approval for agents (the policy hard-denies
+    // Session READS are at most needs_approval for agents (the policy hard-denies
     // the writes and the raw `session::store::*` protocol), and the pipe call
     // is that approval surface — so, like `database::query`, they may ride a
     // pipe. Writes and approval::* stay refused.
@@ -177,13 +405,33 @@ fn forbidden_step(function_id: &str, approval_gate_running: bool) -> Option<&'st
         || function_id.starts_with("approval::")
     {
         return Some(
-            "only read-only session functions (session::get/list/messages*/get-message/\
-             get-attachment/list-attachments) are supported in a pipe — session writes and \
+            "only session reads (session::get/list/messages*/get-message/get-attachment/\
+             list-attachments/read-attachment) are supported in a pipe — session writes and \
              approval functions run with worker authority, which would bypass the agent-level \
              deny on them",
         );
     }
-    if function_id.starts_with("configuration::") || function_id.starts_with("oauth::") {
+    if function_id.starts_with("secrets::") && !SECRETS_READS.contains(&function_id) {
+        return Some(
+            "only secrets::list/get/status/detect are supported in a pipe — other secrets \
+             functions would run with worker authority, past the agent-level deny on them",
+        );
+    }
+    if function_id.starts_with("configuration::")
+        || function_id.starts_with("oauth::")
+        || matches!(
+            function_id,
+            "email::config-status"
+                | "claude::auth::status"
+                // A Claude Code account's access token (chat-projects phase 4).
+                | "tmux::accounts::credential"
+                | "pi::auth::status"
+                | "storage::getBucket"
+                | "storage::saveBucket"
+                | "storage::deleteBucket"
+                | "storage::testBucket"
+        )
+    {
         return Some(
             "credential/config functions are not supported in a pipe — steps run with worker \
              authority, which would bypass the agent-level deny on them",
@@ -191,14 +439,34 @@ fn forbidden_step(function_id: &str, approval_gate_running: bool) -> Option<&'st
     }
     if function_id.starts_with("router::") || function_id.starts_with("provider::") {
         return Some(
-            "LLM routing/provider functions are not supported in a pipe — model spend must \
-             stay under the harness loop's accounting",
+            "LLM routing/provider functions are not supported in a pipe (model spend stays in \
+             the harness loop); router::models::list/get/budget/supports and \
+             router::provider::list are allowed",
         );
     }
-    if function_id.starts_with("harness::") || function_id.starts_with("run::") {
+    if function_id.starts_with("harness::")
+        || function_id.starts_with("run::")
+        || matches!(function_id, "context::assemble" | "context::compact")
+    {
         return Some(
             "harness/turn-control functions are not supported in a pipe — steps run with \
              worker authority, which would bypass the agent-level deny on them",
+        );
+    }
+    // The harness hook stamps the caller's session and folder onto a direct
+    // workflow::start; a step skips it, so a forged folder would be trusted.
+    if function_id == "workflow::start" {
+        return Some(
+            "workflow::start is not supported in a pipe — steps run with worker authority, \
+             which would skip the caller stamp the pre-call hook puts on it",
+        );
+    }
+    // The same stamp names the node a workflow-result::submit delivers for; a
+    // step could deliver another node's result.
+    if function_id == "workflow-result::submit" {
+        return Some(
+            "workflow-result::submit is not supported in a pipe — steps run with worker \
+             authority, which would skip the caller stamp that names the submitting node",
         );
     }
     // `stream::*` is the deprecated iii-stream surface. Engines still host it,
@@ -206,6 +474,23 @@ fn forbidden_step(function_id: &str, approval_gate_running: bool) -> Option<&'st
     if function_id.starts_with("stream::")
         || function_id.starts_with("hook-fanout::")
         || function_id.starts_with("iii::")
+        || function_id.starts_with("mesh-node::")
+        || matches!(
+            function_id,
+            "mesh::auth"
+                | "mesh::middleware"
+                | "mesh::on-observer-registration"
+                | "mesh::on-config-change"
+                | "mesh::on-functions-change"
+                | "mesh::on-node-changed"
+                | "mesh::on-status-changed"
+                | "mesh::on-tunnel-change"
+                | "mesh::ui-content"
+                | "mesh::configuration-id"
+                // It calls any function_id later with the queue worker's
+                // authority, so a step could reach what this list refuses.
+                | "engine::queue::enqueue"
+        )
     {
         return Some("bus-internal functions are not supported in a pipe");
     }
@@ -222,86 +507,255 @@ fn forbidden_step(function_id: &str, approval_gate_running: bool) -> Option<&'st
              agent-level deny on them; call them directly",
         );
     }
-    if function_id.ends_with("::on-config-change") {
+    // After the database branch: its table entries are gate-only.
+    if ALLOWED_ON_PURPOSE.iter().any(|(id, _)| *id == function_id) {
+        return None;
+    }
+    // Event hooks: `on-config-change`, `on-secret-change`, `on_secret_changed`, …
+    // Only after a `::`, or the bare tail of a gate-only database hook would
+    // refuse it.
+    if whole
+        && function_id
+            .rsplit_once("::")
+            .is_some_and(|(_, last)| last.starts_with("on-") || last.starts_with("on_"))
+    {
         return Some("lifecycle hooks are engine-dispatched, never pipe steps");
+    }
+    if (whole && function_id.contains("::terminal::"))
+        || function_id.starts_with("shell::pty::")
+        || function_id.starts_with("shell::ui-state::")
+        || function_id.ends_with("::ui-content")
+        // A worker's native-app bundle, for the iii app (`<ns>::native-ui`).
+        || function_id.ends_with("::native-ui")
+        || matches!(
+            function_id,
+            "stories::ui-file"
+                | "browser::pick::start"
+                | "browser::pick::resolve"
+                | "browser::pick::stop"
+                | "browser::pick::hint"
+                | "browser::screencast::start"
+                | "browser::screencast::stop"
+                | "browser::frame"
+                | "computer::screencast::start"
+                | "computer::screencast::stop"
+                | "computer::frame"
+                | "ios-simulator::touch"
+                | "ios-simulator::watch"
+                | "ios-simulator::frame"
+                | "a2ui::action"
+                | "a2ui::binding::apply"
+                | "a2ui::stamp-session"
+                | "slack::interactions"
+        )
+    {
+        return Some(
+            "terminal and console UI functions are not supported in a pipe — steps run with \
+             worker authority, which would bypass the agent-level deny on them",
+        );
+    }
+    if function_id.starts_with("shell::scm::")
+        || function_id.starts_with("github::webhooks::")
+        || function_id.starts_with("ade::conversations::")
+        || matches!(
+            function_id,
+            "directory::pre-generate"
+                | "directory::hint-preview"
+                | "kanban::ticket::delete"
+                | "kanban::release::delete"
+                | "eval::step"
+                | "eval::sweep"
+                | "security-scan::execute"
+                | "sentinel::ingest"
+                | "ios-simulator::tenants::list"
+                | "worktree::land-step"
+                | "slack::events"
+                | "openwiki::cron::refresh-due"
+                // Reads the person's Claude Code transcripts (chat-projects phase 4).
+                | "tmux::usage::claude_outside"
+        )
+    {
+        return Some(
+            "the agent policy denies this function, so it is not supported in a pipe — steps \
+             run with worker authority, which would bypass that deny",
+        );
     }
     None
 }
 
-/// Static validation, separated from execution for testability.
+/// What a running gate refuses in a call that its absence admits: a database
+/// write, or a call in another namespace (the approver sees `via` in this
+/// worker's namespace only, so a call elsewhere would run unapproved there).
+/// Empty when the gate's state decides nothing about the call.
+pub(crate) fn gate_refusals(
+    function: &str,
+    namespace: Option<&str>,
+    own: &str,
+    via: &str,
+) -> Vec<String> {
+    let mut reasons = Vec::new();
+    if forbidden_step(function, false).is_none()
+        && let Some(reason) = forbidden_step(function, true)
+    {
+        reasons.push(reason.to_string());
+    }
+    if let Some(ns) = other_namespace(namespace, own) {
+        reasons.push(format!(
+            "a call in namespace {ns} must be approved in that namespace — call {function} \
+             directly with \"namespace\": \"{ns}\" instead of through {via}"
+        ));
+    }
+    reasons
+}
+
+/// Static validation, separated from execution for testability. Every
+/// problem in the request is collected before anything is refused, so one
+/// corrected resend is enough.
 fn validate_with_approval_gate(
     req: &PipeRequest,
     approval_gate_running: bool,
+    own_namespace: &str,
 ) -> Result<(), String> {
+    let mut problems = Vec::new();
     if req.through.is_empty() || req.through.len() > MAX_STEPS {
-        return Err(format!("a pipe takes 1..={MAX_STEPS} steps"));
+        problems.push(format!("a pipe takes 1..={MAX_STEPS} steps"));
     }
     for (i, step) in req.through.iter().enumerate() {
-        if let Some(reason) = forbidden_step(&step.function, approval_gate_running) {
-            return Err(format!("step {} ({}): {reason}", i + 1, step.function));
+        let gated = if approval_gate_running {
+            gate_refusals(
+                &step.function,
+                step.namespace.as_deref(),
+                own_namespace,
+                PIPE_ID,
+            )
+        } else {
+            Vec::new()
+        };
+        for reason in forbidden_step(&step.function, false)
+            .map(str::to_string)
+            .into_iter()
+            .chain(gated)
+        {
+            problems.push(format!("step {} ({}): {reason}", i + 1, step.function));
         }
         if is_scoped_step(&step.function) {
             if req.fs_scope.is_none() {
-                return Err(format!(
+                problems.push(format!(
                     "step {} ({}): filesystem-scoped steps (shell::*/coder::*) run only under a \
                      harness-stamped filesystem scope, and this call carries none (no session \
                      working directory, or a non-harness caller) — call the function directly",
                     i + 1,
                     step.function
                 ));
-            }
-            // Loud static refusal beats a silent overwrite by the stamp in
-            // `bus_step_args` — the pointer can only be a mistake or an attack.
-            let first_token = step
-                .into
-                .as_deref()
-                .and_then(|p| p.strip_prefix('/'))
-                .and_then(|p| p.split('/').next())
-                .map(|t| t.replace("~1", "/").replace("~0", "~"));
-            if first_token.as_deref() == Some("fs_scope") {
-                return Err(format!(
-                    "step {} ({}): `into` must not target `fs_scope` — that field is \
-                     harness-stamped, never threaded",
-                    i + 1,
-                    step.function
-                ));
+            } else {
+                // Loud static refusal beats a silent overwrite by the stamp in
+                // `bus_step_args` — the pointer can only be a mistake or an attack.
+                let first_token = step
+                    .into
+                    .as_deref()
+                    .and_then(|p| p.strip_prefix('/'))
+                    .and_then(|p| p.split('/').next())
+                    .map(|t| t.replace("~1", "/").replace("~0", "~"));
+                if first_token.as_deref() == Some("fs_scope") {
+                    problems.push(format!(
+                        "step {} ({}): `into` must not target `fs_scope` — that field is \
+                         harness-stamped, never threaded",
+                        i + 1,
+                        step.function
+                    ));
+                }
             }
         }
     }
     // Fail fast on an unseeded leading transform (live-tested trap: serde's
     // bare "missing field `value`" taught nothing). Only our own transforms
     // are statically checkable; a foreign first step just runs.
-    if let Some(first) = req.through.first() {
-        if util::is_transform(&first.function)
-            && first
-                .payload
-                .as_ref()
-                .and_then(|p| p.get("value"))
-                .is_none()
-        {
-            return Err(format!(
-                "step 1 ({}) receives no threaded input — seed it in the first step's payload \
+    if let Some(first) = req.through.first()
+        && util::is_transform(&first.function)
+        && first
+            .payload
+            .as_ref()
+            .and_then(|p| p.get("value"))
+            .is_none()
+    {
+        problems.push(format!(
+            "step 1 ({}) receives no threaded input — seed it in the first step's payload \
                  ({{\"value\": …}}), or start the pipe with a producing function (a fetch, a \
                  state::get)",
-                first.function
-            ));
-        }
+            first.function
+        ));
     }
-    Ok(())
+    refused("pipe", problems)
+}
+
+const MAX_LISTED_PROBLEMS: usize = 32;
+
+/// Longest text echoed for one listed problem. Problems carry caller-chosen
+/// function ids, so each item is cut to this length to keep a refusal bounded.
+const MAX_PROBLEM_CHARS: usize = 240;
+
+/// The one refusal for a request: the count first, then the first problems, so
+/// the caller can fix them in a single resend. The count covers every problem;
+/// the listing stops at `MAX_LISTED_PROBLEMS` so an oversized request cannot
+/// produce an unbounded refusal.
+pub(crate) fn refused(kind: &str, problems: Vec<String>) -> Result<(), String> {
+    if problems.is_empty() {
+        return Ok(());
+    }
+    let total = problems.len();
+    let mut listed: Vec<String> = problems
+        .into_iter()
+        .take(MAX_LISTED_PROBLEMS)
+        .map(bounded_problem)
+        .collect();
+    if total > MAX_LISTED_PROBLEMS {
+        listed.push(format!("and {} more", total - MAX_LISTED_PROBLEMS));
+    }
+    Err(format!(
+        "{kind} refused, {total} problem(s): {}",
+        listed.join("; ")
+    ))
+}
+
+/// Cuts one listed problem to `MAX_PROBLEM_CHARS` characters, marking the cut.
+fn bounded_problem(problem: String) -> String {
+    if problem.chars().count() <= MAX_PROBLEM_CHARS {
+        return problem;
+    }
+    let mut cut: String = problem.chars().take(MAX_PROBLEM_CHARS).collect();
+    cut.push_str("...");
+    cut
 }
 
 pub fn validate(req: &PipeRequest) -> Result<(), String> {
-    validate_with_approval_gate(req, true)
+    validate_with_approval_gate(req, true, &env_namespace())
 }
 
-async fn approval_gate_running(iii: &IIIClient) -> Result<bool, String> {
+/// The gate state for a pipe only the gate's answer splits. An unknown state
+/// refuses a step in another namespace, as `fp::batch` does; a pipe whose
+/// only gated step is a database write keeps the lookup error.
+fn split_gate(req: &PipeRequest, own: &str, lookup: Result<bool, String>) -> Result<bool, String> {
+    match lookup {
+        Err(_)
+            if req
+                .through
+                .iter()
+                .any(|s| other_namespace(s.namespace.as_deref(), own).is_some()) =>
+        {
+            Ok(true)
+        }
+        lookup => lookup,
+    }
+}
+
+pub(crate) async fn approval_gate_running(iii: &IIIClient) -> Result<bool, String> {
     // Presence must come from a signal RBAC cannot turn into a false
     // "absent": `functions::list` rows are RBAC-filtered per session, so a
     // gate hidden from THIS worker's session reads as unregistered and
     // writes ride through. `functions::info` checks RBAC BEFORE existence —
     // NOT_FOUND is only reachable when the session may see the id.
     match iii
-        .trigger(TriggerRequest {
+        .call(CallRequest {
             function_id: "engine::functions::info".into(),
             payload: json!({ "function_id": "approval::gate" }),
             action: None,
@@ -314,13 +768,19 @@ async fn approval_gate_running(iii: &IIIClient) -> Result<bool, String> {
     }
 }
 
-/// NOT_FOUND is the ONLY answer that unlocks database writes. FORBIDDEN —
-/// the id RBAC-hidden, or the info call itself denied — means presence is
-/// unknowable from here: treat the gate as present (fail closed). Anything
-/// else is infrastructure trouble, surfaced rather than converted to policy.
+/// The engine's "no namespace holds it" answer is the ONLY one that unlocks
+/// database writes. Every other NOT_FOUND (the bare id held by two or more
+/// non-default namespaces and not by `default`: "is ambiguous ...") means a
+/// gate runs somewhere, and fp cannot see its caller's namespace: present.
+/// FORBIDDEN — the id RBAC-hidden, or the info call itself denied — means
+/// presence is unknowable from here: treat the gate as present (fail closed).
+/// Anything else is infrastructure trouble, surfaced rather than converted to
+/// policy.
 fn gate_presence_from_error(error: &iii_sdk::Error) -> Result<bool, String> {
     match error {
-        iii_sdk::Error::Remote { code, .. } if code == "NOT_FOUND" => Ok(false),
+        iii_sdk::Error::Remote { code, message, .. } if code == "NOT_FOUND" => {
+            Ok(message != "Function 'approval::gate' is not registered.")
+        }
         iii_sdk::Error::Remote { code, .. } if code == "FORBIDDEN" => Ok(true),
         e => Err(format!("could not inspect approval-gate availability: {e}")),
     }
@@ -350,7 +810,7 @@ fn inject(payload: Value, pointer: &str, value: Value) -> Result<Value, String> 
             return Err(format!(
                 "step payload must be an object to receive `into`, got {}",
                 util::kind_of(&other)
-            ))
+            ));
         }
     };
     let mut cursor = &mut root;
@@ -372,12 +832,20 @@ fn inject(payload: Value, pointer: &str, value: Value) -> Result<Value, String> 
 /// `into` threading — so nothing authored or threaded survives at `/fs_scope`
 /// on a scoped step (full key replace: subkeys can't survive either).
 /// Non-scoped steps pass through untouched — the scope must not leak to
-/// arbitrary workers.
-fn bus_step_args(
+/// arbitrary workers. Remote scoped steps lose any model-supplied scope;
+/// the remote worker applies its own filesystem boundary.
+pub(crate) fn bus_step_args(
     function_id: &str,
     args: Value,
     fs_scope: Option<&Value>,
 ) -> Result<Value, String> {
+    if remote_scoped_step(function_id) {
+        let Value::Object(mut map) = args else {
+            return Ok(args);
+        };
+        map.remove("fs_scope");
+        return Ok(Value::Object(map));
+    }
     if !is_scoped_step(function_id) {
         return Ok(args);
     }
@@ -400,18 +868,64 @@ fn preview_len(requested: Option<u32>) -> usize {
         .min(MAX_PREVIEW_CHARS)
 }
 
-fn chars_of(value: &Value) -> usize {
+pub(crate) fn chars_of(value: &Value) -> usize {
     match value {
         Value::String(s) => s.chars().count(),
         other => other.to_string().chars().count(),
     }
 }
 
-fn preview_of(value: &Value, max_chars: usize) -> String {
+/// What a stream channel handle's `access_key` becomes in text fp returns
+/// (the harness's note for the handle objects it withholds, MOT-5827).
+const WITHHELD_ACCESS_KEY: &str = "<withheld: a turn cannot read a stream channel. For a file's \
+     text call coder::read-file, or in a sandbox cat it with sandbox::exec>";
+
+/// Push the `access_key` of each stream channel handle (an object with string
+/// `channel_id` and `access_key`, as `StreamChannelRef`) in `value`.
+pub(crate) fn stream_access_keys(value: &Value, keys: &mut Vec<String>) {
+    if value.get("channel_id").is_some_and(Value::is_string)
+        && let Some(Value::String(key)) = value.get("access_key")
+        && !key.is_empty()
+    {
+        keys.push(key.clone());
+    }
+    match value {
+        Value::Object(map) => map.values().for_each(|v| stream_access_keys(v, keys)),
+        Value::Array(items) => items.iter().for_each(|v| stream_access_keys(v, keys)),
+        _ => {}
+    }
+}
+
+/// `text` with each of `keys` replaced by [`WITHHELD_ACCESS_KEY`]. Run before
+/// a value's text leaves fp: the harness withholds handle objects but cannot
+/// look inside a string (MOT-5833). Matching the key's text, not the handle's
+/// shape, also catches a key a step moved out of its handle (fp::get, omit).
+/// shortcut: only the whole key is matched (engine keys are UUIDs, which JSON
+/// never escapes), so a step that cuts a key (fp::take, fp::split) shows its
+/// parts; withhold in those transforms if a pipe ever needs to cut one.
+pub(crate) fn withhold_access_keys(text: String, keys: &[String]) -> String {
+    if keys.is_empty() {
+        return text;
+    }
+    // One pass, longest key first: a key that holds another is never cut into
+    // pieces, and the inserted notes are never scanned again.
+    match AhoCorasick::builder()
+        .match_kind(MatchKind::LeftmostLongest)
+        .build(keys)
+    {
+        Ok(keys) => keys.replace_all(&text, &vec![WITHHELD_ACCESS_KEY; keys.patterns_len()]),
+        // Fail closed: text that could not be searched never leaves fp.
+        Err(_) => WITHHELD_ACCESS_KEY.to_string(),
+    }
+}
+
+fn preview_of(value: &Value, max_chars: usize, access_keys: &[String]) -> String {
     let s = match value {
         Value::String(s) => s.clone(),
         other => other.to_string(),
     };
+    // Before the cut, so a cut never shows part of a key.
+    let s = withhold_access_keys(s, access_keys);
     match s.char_indices().nth(max_chars) {
         Some((byte_idx, _)) => format!("{}…", &s[..byte_idx]),
         None => s,
@@ -437,26 +951,61 @@ fn step_error(i: usize, function: &str, msg: &str, receipts: &[StepReceipt]) -> 
     }
 }
 
+/// A bus step's call, in the namespace the step names (none: this worker's).
+fn step_request(step: &PipeStep, args: Value) -> CallRequestWithMetadata {
+    let request = CallRequest {
+        function_id: step.function.clone(),
+        payload: args,
+        action: None,
+        timeout_ms: Some(STEP_TIMEOUT_MS),
+    };
+    match named_namespace(step.namespace.as_deref()) {
+        Some(namespace) => request.namespace(namespace),
+        None => request.into(),
+    }
+}
+
 /// Execute a pipe: transforms inline, everything else over the bus. The first
 /// failing step stops the pipe with a teachable error carrying the trail.
 pub async fn run(iii: &IIIClient, req: PipeRequest) -> Result<PipeResponse, String> {
+    let own = iii.namespace().unwrap_or_else(|| "default".into());
     // Gate discovery is a bus round trip that couples every pipe to
     // engine::functions::info availability — pay it only when the gate
     // actually decides the verdict. Both static verdicts are computed first
     // (12 steps max, trivially cheap); agreeing verdicts are final as-is.
     match (
-        validate_with_approval_gate(&req, false),
-        validate_with_approval_gate(&req, true),
+        validate_with_approval_gate(&req, false, &own),
+        validate_with_approval_gate(&req, true, &own),
     ) {
         (Ok(()), Ok(())) => {}
-        (Err(e), Err(_)) => return Err(e),
-        _ => validate_with_approval_gate(&req, approval_gate_running(iii).await?)?,
+        (Err(_), Err(_)) => {
+            // The gate only decides database writes and steps in another
+            // namespace, so the complete list needs its real state when the
+            // pipe holds one. Pipes without one stay off the bus, and an
+            // unknown state fails closed.
+            let gate = if req.through.iter().any(|s| {
+                (s.function.starts_with("database::") && s.function != "database::query")
+                    || other_namespace(s.namespace.as_deref(), &own).is_some()
+            }) {
+                approval_gate_running(iii).await.unwrap_or(true)
+            } else {
+                false
+            };
+            validate_with_approval_gate(&req, gate, &own)?;
+        }
+        _ => {
+            let gate = split_gate(&req, &own, approval_gate_running(iii).await)?;
+            validate_with_approval_gate(&req, gate, &own)?
+        }
     }
     let preview_chars = preview_len(req.preview_chars);
 
     let mut receipts: Vec<StepReceipt> = Vec::with_capacity(req.through.len());
     let mut piped: Option<Value> = None;
     let mut short_circuited = false;
+    // Every handle key a step returned, so the preview withholds it however
+    // later steps reshape the handle.
+    let mut access_keys = Vec::new();
 
     for (i, step) in req.through.iter().enumerate() {
         let mut args = step.payload.clone().unwrap_or_else(|| json!({}));
@@ -496,6 +1045,7 @@ pub async fn run(iii: &IIIClient, req: PipeRequest) -> Result<PipeResponse, Stri
                 chars: chars_of(&value),
                 note: clobber_note,
             });
+            stream_access_keys(&value, &mut access_keys);
             piped = Some(value);
             if !passed {
                 short_circuited = true;
@@ -507,19 +1057,26 @@ pub async fn run(iii: &IIIClient, req: PipeRequest) -> Result<PipeResponse, Stri
         let value = match util::apply(&step.function, &args) {
             Some(result) => result.map_err(|msg| step_error(i, &step.function, &msg, &receipts))?,
             None => {
+                // The gate can register while an earlier step runs, so a step
+                // its state decides reads it again, mapped as at admission
+                // (`split_gate`); other steps skip the lookup.
+                // shortcut: the gate can still register between this read and
+                // the call; only the engine can close that, if it ever matters.
+                let gated = gate_refusals(&step.function, step.namespace.as_deref(), &own, PIPE_ID);
+                if !gated.is_empty()
+                    && split_gate(&req, &own, approval_gate_running(iii).await)
+                        .map_err(|e| step_error(i, &step.function, &e, &receipts))?
+                {
+                    return Err(step_error(i, &step.function, &gated.join("; "), &receipts));
+                }
                 // SECURITY: the stamp must be the LAST write to args before
                 // dispatch — after `into` threading above — or a threaded
                 // value at /fs_scope would reach the shell worker as trusted.
                 let args = bus_step_args(&step.function, args, req.fs_scope.as_ref())
                     .map_err(|msg| step_error(i, &step.function, &msg, &receipts))?;
-                iii.trigger(TriggerRequest {
-                    function_id: step.function.clone(),
-                    payload: args,
-                    action: None,
-                    timeout_ms: Some(STEP_TIMEOUT_MS),
-                })
-                .await
-                .map_err(|e| step_error(i, &step.function, &e.to_string(), &receipts))?
+                iii.call(step_request(step, args))
+                    .await
+                    .map_err(|e| step_error(i, &step.function, &e.to_string(), &receipts))?
             }
         };
 
@@ -528,6 +1085,7 @@ pub async fn run(iii: &IIIClient, req: PipeRequest) -> Result<PipeResponse, Stri
             chars: chars_of(&value),
             note: clobber_note,
         });
+        stream_access_keys(&value, &mut access_keys);
         piped = Some(value);
     }
 
@@ -536,7 +1094,7 @@ pub async fn run(iii: &IIIClient, req: PipeRequest) -> Result<PipeResponse, Stri
     // (e.g. state::set echoing the stored value) must never ride along, or
     // the receipt grows to the size of the value it exists to avoid.
     Ok(PipeResponse {
-        value_preview: Some(preview_of(&final_value, preview_chars)),
+        value_preview: Some(preview_of(&final_value, preview_chars, &access_keys)),
         steps: receipts,
         short_circuited,
     })
@@ -634,20 +1192,23 @@ mod tests {
         assert!(validate(&req).is_ok());
 
         // unknown step fields fail loudly, not silently
-        assert!(parse(json!({ "through": [
-            { "function": "a::b", "pick": "/content" },
-        ]}))
-        .unwrap_err()
-        .contains("pick"));
+        assert!(
+            parse(json!({ "through": [
+                { "function": "a::b", "pick": "/content" },
+            ]}))
+            .unwrap_err()
+            .contains("pick")
+        );
 
         // control / nested / worker-authority steps are refused with a
         // reason — mirroring every agent-policy hard-denied class
-        // (iii-permissions.yaml), state::* excepted on purpose
+        // (iii-permissions.yaml), the ALLOWED_ON_PURPOSE ids excepted on purpose
         for (function, needle) in [
             ("shell::config-status", "control-plane"),
+            ("shell::kill-session-jobs", "control-plane"),
             ("shell::workspace::roots", "control-plane"),
             ("fp::pipe", "nest"),
-            ("engine::register_trigger", "trigger control"),
+            ("engine::observers::dispose", "observer control"),
             ("session::append", "worker"),
             ("session::put-attachment", "worker"),
             ("session::store::get-attachment", "worker"),
@@ -655,18 +1216,25 @@ mod tests {
             ("approval::resolve", "worker"),
             ("configuration::get", "credential"),
             ("oauth::anthropic::login", "credential"),
+            ("secrets::resolve", "secrets::list/get/status/detect"),
+            ("secrets::on-changed", "secrets::list/get/status/detect"),
             ("router::chat", "routing"),
             ("provider::anthropic::chat", "routing"),
             ("harness::send", "turn-control"),
             ("run::start", "turn-control"),
+            ("workflow::start", "caller stamp"),
             ("stream::set", "bus-internal"),
             ("iii::durable::publish", "bus-internal"),
+            ("engine::queue::enqueue", "bus-internal"),
             ("storage::on-config-change", "lifecycle"),
             ("database::execute", "read-only"),
             ("database::transaction", "read-only"),
             ("database::transactionExecute", "read-only"),
             ("database::beginTransaction", "read-only"),
             ("database::runStatement", "read-only"),
+            ("mcp-client::servers::approve", "operator-only"),
+            ("mcp-client::login::start", "operator-only"),
+            ("laptop::mcp-client::servers::approve", "operator-only"),
         ] {
             let req = parse(json!({ "through": [{ "function": function }] })).unwrap();
             assert!(validate(&req).unwrap_err().contains(needle), "{function}");
@@ -679,6 +1247,22 @@ mod tests {
         .unwrap();
         assert!(validate(&ok).is_ok());
 
+        // Only the operator namespace is refused: the tools are ordinary steps,
+        // approved together with the pipe call that carries them.
+        let mcp = parse(json!({ "through": [
+            { "function": "mcp::linear::list_issues", "payload": {} },
+        ]}))
+        .unwrap();
+        assert!(validate(&mcp).is_ok());
+
+        // Only workflow::start is refused: reading or stopping a run is harmless.
+        let wf = parse(json!({ "through": [
+            { "function": "workflow::status", "payload": { "run_id": "r" } },
+            { "function": "workflow::stop", "payload": { "run_id": "r" } },
+        ]}))
+        .unwrap();
+        assert!(validate(&wf).is_ok());
+
         // Session READS are needs_approval, not hard-denied, so they ride a
         // pipe: pull an attachment out of the own session and thread it on.
         let reads = parse(json!({ "through": [
@@ -686,6 +1270,7 @@ mod tests {
               "payload": { "session_id": "s", "attachment_id": "a" } },
             { "function": "fp::get", "payload": { "path": "/data" } },
             { "function": "session::messages-tail", "payload": { "session_id": "s", "n": 5 } },
+            { "function": "session::read-attachment", "payload": { "attachment_id": "a" } },
         ]}))
         .unwrap();
         assert!(validate(&reads).is_ok());
@@ -702,8 +1287,8 @@ mod tests {
         ]}))
         .unwrap();
 
-        assert!(validate_with_approval_gate(&req, true).is_err());
-        assert!(validate_with_approval_gate(&req, false).is_ok());
+        assert!(validate_with_approval_gate(&req, true, "own").is_err());
+        assert!(validate_with_approval_gate(&req, false, "own").is_ok());
 
         // `run` consults engine::functions::info only when the two verdicts
         // above differ — a pipe with no database write, even a read-only
@@ -713,27 +1298,369 @@ mod tests {
             { "function": "database::query", "payload": { "db": "primary", "sql": "SELECT 1" } },
         ]}))
         .unwrap();
-        assert!(validate_with_approval_gate(&query_only, true).is_ok());
-        assert!(validate_with_approval_gate(&query_only, false).is_ok());
+        assert!(validate_with_approval_gate(&query_only, true, "own").is_ok());
+        assert!(validate_with_approval_gate(&query_only, false, "own").is_ok());
 
-        // Only a trustworthy NOT_FOUND unlocks writes; FORBIDDEN (RBAC hides
-        // the gate, or the info call itself) fails closed as "present", and
-        // infrastructure errors surface instead of deciding policy.
-        let remote = |code: &str| iii_sdk::Error::Remote {
+        // Only the engine's "registered nowhere" NOT_FOUND unlocks writes; a
+        // NOT_FOUND naming the namespaces that hold the gate (two non-default
+        // gates, none in `default`) and FORBIDDEN (RBAC hides the gate, or the
+        // info call itself) fail closed as "present", and infrastructure
+        // errors surface instead of deciding policy.
+        let remote = |code: &str, message: &str| iii_sdk::Error::Remote {
             code: code.into(),
-            message: String::new(),
+            message: message.into(),
             stacktrace: None,
         };
-        assert!(!gate_presence_from_error(&remote("NOT_FOUND")).unwrap());
-        assert!(gate_presence_from_error(&remote("FORBIDDEN")).unwrap());
+        let not_found = |message| gate_presence_from_error(&remote("NOT_FOUND", message));
+        assert!(!not_found("Function 'approval::gate' is not registered.").unwrap());
+        assert!(not_found(
+            "Function 'approval::gate' is ambiguous: it is registered in namespace(s): proj, proj2. \
+             Pass `namespace` to select one."
+        )
+        .unwrap());
+        assert!(not_found("").unwrap());
+        assert!(gate_presence_from_error(&remote("FORBIDDEN", "")).unwrap());
         // invoke-layer "target function missing" (old engine) is its own,
         // lowercase code — it must NOT read as gate absence
-        assert!(gate_presence_from_error(&remote("function_not_found")).is_err());
+        assert!(gate_presence_from_error(&remote("function_not_found", "")).is_err());
         assert!(gate_presence_from_error(&iii_sdk::Error::Timeout).is_err());
+    }
+
+    fn step_in(namespace: Option<&str>) -> PipeRequest {
+        parse(json!({ "through": [
+            { "function": "state::get", "namespace": namespace,
+              "payload": { "scope": "s", "key": "k" } },
+        ]}))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_step_in_another_namespace_is_refused_while_the_gate_runs_or_is_unknown() {
+        let req = step_in(Some("laptop"));
+        assert!(validate_with_approval_gate(&req, false, "own").is_ok());
+        let lost = || Err("could not inspect approval-gate availability".to_string());
+        for gate in [Ok(true), split_gate(&req, "own", lost())] {
+            let err = validate_with_approval_gate(&req, gate.unwrap(), "own").unwrap_err();
+            assert!(
+                err.contains(
+                    "step 1 (state::get): a call in namespace laptop must be approved in that \
+                     namespace — call state::get directly with \"namespace\": \"laptop\" \
+                     instead of through fp::pipe"
+                ),
+                "{err}"
+            );
+        }
+        assert_eq!(split_gate(&req, "own", Ok(false)), Ok(false));
+        // A database write alone keeps the lookup error: no write runs on a guess.
+        let write = parse(json!({ "through": [{ "function": "database::execute" }] })).unwrap();
+        assert!(split_gate(&write, "own", lost()).is_err());
+    }
+
+    #[test]
+    fn a_step_in_its_own_namespace_or_without_one_still_runs_under_the_gate() {
+        for namespace in [None, Some("own"), Some(" ")] {
+            assert!(
+                validate_with_approval_gate(&step_in(namespace), true, "own").is_ok(),
+                "{namespace:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_the_gate_decides_is_refused_with_the_up_front_reason() {
+        for (function, namespace) in [
+            ("database::execute", None),
+            ("state::get", Some("laptop")),
+            ("database::execute", Some("laptop")),
+        ] {
+            let req =
+                parse(json!({ "through": [{ "function": function, "namespace": namespace }] }))
+                    .unwrap();
+            let up_front = validate_with_approval_gate(&req, true, "own").unwrap_err();
+            let reasons = gate_refusals(function, namespace, "own", PIPE_ID);
+            assert!(!reasons.is_empty(), "{function}");
+            for reason in reasons {
+                let problem = format!("step 1 ({function}): {reason}");
+                assert!(up_front.contains(&problem), "{up_front}");
+            }
+        }
+        for (function, namespace) in [
+            ("database::query", None),
+            ("state::get", None),
+            ("state::get", Some("own")),
+            ("state::get", Some(" ")),
+            // Refused with or without the gate: its state decides nothing.
+            ("configuration::get", None),
+        ] {
+            let reasons = gate_refusals(function, namespace, "own", PIPE_ID);
+            assert!(reasons.is_empty(), "{function}: {reasons:?}");
+        }
+    }
+
+    #[test]
+    fn a_step_calls_in_the_namespace_it_names() {
+        for (namespace, expected) in [
+            (Some("laptop"), r#"namespace: Some("laptop")"#),
+            (None, "namespace: None"),
+            (Some(" "), "namespace: None"),
+        ] {
+            let request = format!(
+                "{:?}",
+                step_request(&step_in(namespace).through[0], json!({}))
+            );
+            assert!(request.contains(expected), "{request}");
+        }
     }
 
     fn scope() -> Value {
         json!({ "root": "/work/session-7", "grants": [], "boundary": "workspace" })
+    }
+
+    #[test]
+    fn remote_scoped_step_matches_harness_table() {
+        for (function_id, expected) in [
+            ("laptop::coder::read-file", true),
+            ("a::b::shell::exec", true),
+            ("coder::read-file", false),
+            ("laptop::shell::filesystem::read", false),
+        ] {
+            assert_eq!(remote_scoped_step(function_id), expected, "{function_id}");
+        }
+    }
+
+    #[test]
+    fn bus_step_args_strips_model_scope_on_node_prefixed_steps() {
+        for function in ["laptop::coder::read-file", "a::b::shell::exec"] {
+            for trusted in [Some(scope()), None] {
+                let out = bus_step_args(
+                    function,
+                    json!({ "path": "a", "fs_scope": { "root": "/evil" } }),
+                    trusted.as_ref(),
+                )
+                .unwrap();
+                assert_eq!(out, json!({ "path": "a" }), "{function}");
+                assert_eq!(
+                    bus_step_args(function, json!({ "path": "a" }), trusted.as_ref()).unwrap(),
+                    json!({ "path": "a" }),
+                    "{function}"
+                );
+                for args in [Value::Null, json!("a"), json!([1])] {
+                    assert_eq!(
+                        bus_step_args(function, args.clone(), trusted.as_ref()).unwrap(),
+                        args,
+                        "{function}"
+                    );
+                }
+            }
+            let req = parse(json!({ "through": [{ "function": function }] })).unwrap();
+            assert!(validate(&req).is_ok(), "{function}");
+        }
+        for function in ["laptop::browser::open", "laptop::shell::filesystem::read"] {
+            let args = json!({ "fs_scope": 1 });
+            assert_eq!(
+                bus_step_args(function, args.clone(), Some(&scope())).unwrap(),
+                args,
+                "{function}"
+            );
+        }
+    }
+
+    #[test]
+    fn forbidden_step_refuses_node_reserved_ids() {
+        for function in [
+            "shell::config-status",
+            "shell::kill-session-jobs",
+            "shell::workspace::reset",
+            "mesh-node::workers::apply",
+            "mesh::auth",
+            "mesh::middleware",
+            "mesh::on-observer-registration",
+            "mesh::on-config-change",
+            "mesh::on-functions-change",
+            "mesh::on-node-changed",
+            "mesh::on-status-changed",
+            "mesh::on-tunnel-change",
+            "mesh::ui-content",
+            "mesh::configuration-id",
+            "state::claim-namespace",
+            "provider-openai-codex::state::get",
+            "fp::pipe",
+            "fp::batch",
+            "engine::observers::dispose",
+            "session::append",
+            "session::store::get-attachment",
+            "approval::resolve",
+            "configuration::get",
+            "oauth::anthropic::login",
+            "secrets::resolve",
+            "secrets::access",
+            "secrets::set",
+            "secrets::compare-and-set",
+            "secrets::delete",
+            "secrets::import",
+            "secrets::on-config-change",
+            "secrets::on-changed",
+            "engine::queue::enqueue",
+            "router::chat",
+            "router::complete",
+            "router::route",
+            "router::count_tokens",
+            "router::provider::resolve",
+            "router::models::reconcile",
+            "router::models::list::x",
+            "harness::router::models::list",
+            "provider::list",
+            "provider::anthropic::chat",
+            "harness::send",
+            "run::start",
+            "stream::set",
+            "hook-fanout::dispatch",
+            "iii::durable::publish",
+            "storage::on-config-change",
+        ] {
+            for prefix in ["", "laptop::", "a::b::"] {
+                let id = format!("{prefix}{function}");
+                for gate in [false, true] {
+                    assert!(forbidden_step(&id, gate).is_some(), "{id}, gate={gate}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_pipe_refuses_every_iii_cloud_id_the_policy_denies_to_agents() {
+        let policy = include_str!("../../iii-permissions.yaml");
+        let denied: Vec<&str> = policy
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("- '!iii-cloud::"))
+            .filter_map(|l| l.strip_suffix('\''))
+            .collect();
+        assert!(denied.len() >= 20, "policy read wrong: {denied:?}");
+        for id in denied {
+            let id = format!("iii-cloud::{id}");
+            assert!(forbidden_step(&id, false).is_some(), "{id} is not refused");
+        }
+    }
+
+    #[test]
+    fn prefixed_forbidden_rules_preserve_existing_exceptions() {
+        for prefix in ["", "laptop::", "a::b::"] {
+            for function in [
+                "shell::exec",
+                "shell::filesystem::read",
+                "state::get",
+                "state::set",
+                "state::update",
+                "state::delete",
+                "kanban::ticket::restore",
+                "kanban::project::update",
+                "kanban::project::archive",
+                "kanban::project::restore",
+                "kanban::release::create",
+                "kanban::release::update",
+                "kanban::release::ship",
+                "kanban::release::reopen",
+                "kanban::label::convert",
+                "state::claim-namespace-info",
+                "provider-openai-codex::state-info",
+                "mesh::status",
+                "session::get",
+                "session::list",
+                "session::messages",
+                "session::messages-range",
+                "session::messages-tail",
+                "session::get-message",
+                "session::get-attachment",
+                "session::list-attachments",
+                "session::read-attachment",
+                "secrets::list",
+                "secrets::get",
+                "secrets::status",
+                "secrets::detect",
+                "router::models::list",
+                "router::models::get",
+                "router::models::budget",
+                "router::models::supports",
+                "router::provider::list",
+            ] {
+                let id = format!("{prefix}{function}");
+                for gate in [false, true] {
+                    assert!(forbidden_step(&id, gate).is_none(), "{id}, gate={gate}");
+                }
+            }
+            let query = format!("{prefix}database::query");
+            assert!(forbidden_step(&query, true).is_none(), "{query}");
+            assert!(forbidden_step(&query, false).is_none(), "{query}");
+            // Gate-only: the writes and the 7 policy-denied database ids run
+            // only while no approval gate runs.
+            for function in [
+                "database::execute",
+                "database::on-secret-change",
+                "database::saveConnection",
+                "database::deleteConnection",
+                "database::getConnection",
+                "database::testConnection",
+                "database::mention::search",
+                "database::mention::get",
+            ] {
+                let write = format!("{prefix}{function}");
+                assert!(forbidden_step(&write, true).is_some(), "{write}");
+                // The hook pattern sees the last segment of an old mesh spelling.
+                let hook = !prefix.is_empty() && function == "database::on-secret-change";
+                assert_eq!(forbidden_step(&write, false).is_some(), hook, "{write}");
+            }
+        }
+    }
+
+    #[test]
+    fn calls_the_policy_denies_are_refused_in_every_spelling() {
+        for (function, needle) in [
+            ("storage::saveBucket", "credential"),
+            ("storage::getBucket", "credential"),
+            ("email::config-status", "credential"),
+            ("claude::auth::status", "credential"),
+            ("tmux::accounts::credential", "credential"),
+            ("context::compact", "turn-control"),
+            ("judge-openai::on-secret-change", "lifecycle"),
+            ("telegram-bot::on-message-added", "lifecycle"),
+            ("context::on_message_added", "lifecycle"),
+            ("github::on-config-change", "lifecycle"),
+            ("claude::terminal::describe", "terminal"),
+            ("tmux::terminal::open", "terminal"),
+            ("shell::pty::open", "terminal"),
+            // No exception: the policy allows it bare but denies it prefixed.
+            ("shell::pty::sessions", "terminal"),
+            ("shell::ui-state::set", "console UI"),
+            ("kanban::ui-content", "console UI"),
+            ("system::native-ui", "console UI"),
+            ("stories::ui-file", "console UI"),
+            ("browser::pick::start", "console UI"),
+            ("computer::frame", "console UI"),
+            ("a2ui::action", "console UI"),
+            ("slack::interactions", "console UI"),
+            ("shell::scm::commit-message", "policy denies"),
+            ("github::webhooks::receive", "policy denies"),
+            ("ade::conversations::import", "policy denies"),
+            ("kanban::ticket::delete", "policy denies"),
+            ("kanban::release::delete", "policy denies"),
+            ("eval::step", "policy denies"),
+            ("security-scan::execute", "policy denies"),
+            ("ios-simulator::tenants::list", "policy denies"),
+            ("slack::events", "policy denies"),
+            ("openwiki::cron::refresh-due", "policy denies"),
+            ("tmux::usage::claude_outside", "policy denies"),
+        ] {
+            for prefix in ["", "laptop::", "a::b::", "laptop:::"] {
+                let id = format!("{prefix}{function}");
+                for gate in [false, true] {
+                    let reason = forbidden_step(&id, gate);
+                    let reason = reason.unwrap_or_else(|| panic!("{id}, gate={gate}"));
+                    assert!(reason.contains(needle), "{id}: {reason}");
+                    let problem = format!("call 12 ({id}): {reason}");
+                    assert!(problem.chars().count() <= MAX_PROBLEM_CHARS, "{problem}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -813,12 +1740,16 @@ mod tests {
         assert_eq!(out, json!({ "command": "ls", "fs_scope": trusted }));
 
         // fail closed: no stamp, or a non-object payload
-        assert!(bus_step_args("shell::exec", json!({}), None)
-            .unwrap_err()
-            .contains("without a harness fs_scope stamp"));
-        assert!(bus_step_args("shell::exec", json!("ls"), Some(&trusted))
-            .unwrap_err()
-            .contains("must be an object"));
+        assert!(
+            bus_step_args("shell::exec", json!({}), None)
+                .unwrap_err()
+                .contains("without a harness fs_scope stamp")
+        );
+        assert!(
+            bus_step_args("shell::exec", json!("ls"), Some(&trusted))
+                .unwrap_err()
+                .contains("must be an object")
+        );
 
         // non-scoped steps pass through untouched — the scope must not leak
         let args = json!({ "scope": "s", "key": "k" });
@@ -887,15 +1818,17 @@ mod tests {
             inject(json!({}), "/a~0b", json!(1)).unwrap(),
             json!({ "a~b": 1 })
         );
-        assert!(inject(json!({ "items": [] }), "/items/0", json!(1))
-            .unwrap_err()
-            .contains("non-object"));
+        assert!(
+            inject(json!({ "items": [] }), "/items/0", json!(1))
+                .unwrap_err()
+                .contains("non-object")
+        );
     }
 
     #[test]
     fn previews_and_errors_stay_small() {
-        assert_eq!(preview_of(&json!("abcdef"), 3), "abc…");
-        assert_eq!(preview_of(&json!("ab"), 3), "ab");
+        assert_eq!(preview_of(&json!("abcdef"), 3, &[]), "abc…");
+        assert_eq!(preview_of(&json!("ab"), 3, &[]), "ab");
 
         // an unbounded preview would defeat the receipt design — clamp it
         assert_eq!(preview_len(None), DEFAULT_PREVIEW_CHARS);
@@ -926,5 +1859,263 @@ mod tests {
         // composed `pick {paths:["value"]}` to unwrap between steps. The
         // published description must keep saying nothing threads wrapped.
         assert!(PIPE_DESC.contains("thread the bare value"));
+    }
+
+    #[test]
+    fn every_problem_is_reported_in_one_refusal() {
+        let req = parse(json!({ "through": [
+            { "function": "configuration::get" },
+            { "function": "harness::send" },
+            { "function": "fp::batch" },
+        ]}))
+        .unwrap();
+        let err = validate(&req).unwrap_err();
+        assert!(err.starts_with("pipe refused, 3 problem(s)"), "{err}");
+        for needle in [
+            "step 1 (configuration::get)",
+            "step 2 (harness::send)",
+            "step 3 (fp::batch)",
+        ] {
+            assert!(err.contains(needle), "{err}");
+        }
+    }
+
+    #[test]
+    fn an_oversized_pipe_still_reports_every_other_problem() {
+        let mut through = vec![json!({ "function": "configuration::get" })];
+        through.extend((0..12).map(|_| json!({ "function": "browser::fetch" })));
+        let req: PipeRequest = serde_json::from_value(json!({ "through": through })).unwrap();
+        let err = validate(&req).unwrap_err();
+        assert!(err.starts_with("pipe refused, 2 problem(s)"), "{err}");
+        assert!(err.contains("a pipe takes 1..=12 steps"), "{err}");
+        assert!(err.contains("step 1 (configuration::get)"), "{err}");
+    }
+
+    #[test]
+    fn an_oversized_refusal_stays_bounded_and_counts_everything() {
+        let through: Vec<Value> = (0..200)
+            .map(|_| json!({ "function": "shell::exec" }))
+            .collect();
+        let req: PipeRequest = serde_json::from_value(json!({ "through": through })).unwrap();
+        let err = validate(&req).unwrap_err();
+        assert!(err.starts_with("pipe refused, 201 problem(s)"), "{err}");
+        assert!(err.contains("and 169 more"), "{err}");
+        assert!(err.len() < 12_000, "{}", err.len());
+    }
+
+    #[test]
+    fn a_long_nested_function_id_is_judged_in_linear_time() {
+        // 100k `::` tails of a 300 KB id: a scan of the whole tail per suffix
+        // would read about 15 GB.
+        let id = format!("{}x", "a::".repeat(100_000));
+        let start = std::time::Instant::now();
+        assert!(forbidden_step(&id, false).is_none());
+        assert!(forbidden_step(&id, true).is_none());
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_long_function_id_cannot_inflate_a_refusal() {
+        let long_name = format!("configuration::{}", "x".repeat(100_000));
+        let req: PipeRequest = serde_json::from_value(json!({
+            "through": [{ "function": long_name }, { "function": "configuration::get" }]
+        }))
+        .unwrap();
+        let err = validate(&req).unwrap_err();
+        assert!(err.starts_with("pipe refused, 2 problem(s)"), "{err}");
+        assert!(err.contains("step 1"), "{err}");
+        assert!(err.len() < 12_000, "{}", err.len());
+    }
+
+    #[test]
+    fn a_gate_adds_problems_that_the_refusal_must_name() {
+        let req = parse(json!({ "through": [
+            { "function": "configuration::get" },
+            { "function": "database::execute", "payload": { "db": "primary", "sql": "DELETE FROM t" } },
+        ]}))
+        .unwrap();
+        // Without the gate only the configuration step is refused...
+        let without = validate_with_approval_gate(&req, false, "own").unwrap_err();
+        assert!(
+            without.starts_with("pipe refused, 1 problem(s)"),
+            "{without}"
+        );
+        // ...with it the database write is refused too, so the run path must
+        // consult the real gate state before reporting a complete list.
+        let with = validate_with_approval_gate(&req, true, "own").unwrap_err();
+        assert!(with.starts_with("pipe refused, 2 problem(s)"), "{with}");
+        assert!(with.contains("database::execute"), "{with}");
+    }
+
+    #[tokio::test]
+    async fn a_pipe_ending_in_a_stream_handle_withholds_its_key_in_the_preview() {
+        // Transforms never touch the bus, so a disconnected client is fine.
+        let iii = IIIClient::new("ws://127.0.0.1:1");
+        // What `shell::fs::read` returns: a handle to the file, not its text.
+        let read = json!({
+            "content": { "channel_id": "c1", "access_key": "secret-key", "direction": "read" },
+            "size": 16,
+        });
+        let req = parse(json!({ "through": [
+            { "function": "fp::get", "payload": { "value": read, "path": "" } },
+        ]}))
+        .unwrap();
+        let preview = run(&iii, req).await.unwrap().value_preview.unwrap();
+        assert!(!preview.contains("secret-key"), "{preview}");
+        assert!(preview.contains("coder::read-file"), "{preview}");
+        assert!(preview.contains(r#""channel_id":"c1""#), "{preview}");
+        assert!(preview.contains(r#""direction":"read""#), "{preview}");
+    }
+
+    #[tokio::test]
+    async fn a_pipe_that_reshapes_a_stream_handle_still_withholds_its_key() {
+        let iii = IIIClient::new("ws://127.0.0.1:1");
+        let read = json!({
+            "content": { "channel_id": "c1", "access_key": "secret-key", "direction": "read" },
+            "size": 16,
+        });
+        let first = json!({ "function": "fp::get", "payload": { "value": read, "path": "" } });
+        // Each tail leaves no handle shape behind: the bare key, a handle
+        // without its channel_id, and the key behind a default.
+        for tail in [
+            json!([{ "function": "fp::get", "payload": { "path": "/content/access_key" } }]),
+            json!([
+                { "function": "fp::get", "payload": { "path": "/content" } },
+                { "function": "fp::omit", "payload": { "paths": ["channel_id"] } },
+            ]),
+            json!([{ "function": "fp::getOr",
+                     "payload": { "path": "/content/access_key", "default": "none" } }]),
+        ] {
+            let mut through = vec![first.clone()];
+            through.extend(tail.as_array().unwrap().iter().cloned());
+            let req = parse(json!({ "through": through })).unwrap();
+            let preview = run(&iii, req).await.unwrap().value_preview.unwrap();
+            assert!(!preview.contains("secret-key"), "{tail}: {preview}");
+            assert!(preview.contains("coder::read-file"), "{tail}: {preview}");
+        }
+    }
+
+    #[test]
+    fn a_preview_withholds_nested_handle_keys_before_the_cut() {
+        let handle = json!({ "channel_id": "c1", "access_key": "secret-key", "direction": "read" });
+        let nested = json!([{ "reader": handle }, handle]);
+        let mut keys = Vec::new();
+        stream_access_keys(&nested, &mut keys);
+        let whole = preview_of(&nested, 1_000, &keys);
+        assert!(!whole.contains("secret-key"), "{whole}");
+        assert_eq!(whole.matches("coder::read-file").count(), 2, "{whole}");
+        // Keys sort, so `access_key` leads a handle: a cut at 30 chars lands in it.
+        let cut = preview_of(&nested, 30, &keys);
+        assert!(!cut.contains("secr"), "{cut}");
+        // Without a string channel_id it is the caller's data, not a handle;
+        // an empty key would otherwise match between every char.
+        let mut none = Vec::new();
+        stream_access_keys(&json!({ "access_key": "kept", "channel": "c1" }), &mut none);
+        stream_access_keys(&json!({ "channel_id": "c1", "access_key": "" }), &mut none);
+        assert!(none.is_empty(), "{none:?}");
+    }
+
+    #[test]
+    fn keys_are_withheld_longest_first_in_one_pass() {
+        // The short key is listed first; a key-by-key pass would leave "def".
+        let keys = ["abc".to_string(), "abcdef".to_string()];
+        let out = withhold_access_keys("x abcdef y abc abcdef".into(), &keys);
+        assert_eq!(out.matches(WITHHELD_ACCESS_KEY).count(), 3, "{out}");
+        assert!(!out.contains("abc") && !out.contains("def"), "{out}");
+        // A key that also occurs inside the note leaves the note whole.
+        let out = withhold_access_keys("k=read".into(), &["read".to_string()]);
+        assert_eq!(out, format!("k={WITHHELD_ACCESS_KEY}"));
+    }
+
+    /// fp follows the root iii-permissions.yaml by hand. A deny added there
+    /// fails this test until `forbidden_unprefixed_step` refuses it or
+    /// `ALLOWED_ON_PURPOSE` names a reason to accept it.
+    #[test]
+    fn every_call_the_root_policy_denies_is_refused_or_allowed_on_purpose() {
+        use approval_gate::permissions::{
+            Action, Decision, Permissions, compile_rule, parse_rules_from_config,
+        };
+        use approval_gate::types::PermissionMode;
+
+        #[derive(Deserialize)]
+        struct PolicyFile {
+            rules: Vec<Value>,
+        }
+        let file: PolicyFile =
+            serde_yaml_ng::from_str(include_str!("../../iii-permissions.yaml")).unwrap();
+        let specs = parse_rules_from_config(&Value::Array(file.rules.clone()));
+        // The parser drops an entry it cannot read, with no error.
+        assert_eq!(specs.len(), file.rules.len(), "a rule did not parse");
+        let policy = Permissions::compile(&specs).unwrap();
+        let denied = |id: &str| {
+            matches!(
+                policy.check(id, &json!({}), PermissionMode::Manual),
+                Decision::Deny { .. }
+            )
+        };
+
+        // Each deny rule's literal id or glob samples, every exact id the file
+        // names, and every id fp accepts on purpose; then all of them again
+        // under an old mesh prefix. An exception inside a denied glob
+        // (`zz::shell::pty::sessions`) is found only this way.
+        let mut samples = Vec::new();
+        for (index, spec) in specs.iter().enumerate() {
+            let rule = compile_rule(spec, index).unwrap();
+            let rule_samples = match rule.glob {
+                None => vec![rule.function_id.clone()],
+                Some(_) => vec![
+                    rule.function_id.replace('*', "zz"),
+                    rule.function_id.replace('*', "zz::yy"),
+                    rule.function_id.replace('*', "zz:"),
+                ],
+            };
+            if rule.action == Action::Deny {
+                assert!(
+                    rule_samples.iter().any(|s| denied(s)),
+                    "{}: no sample is denied, so this test cannot see it",
+                    rule.rule_id
+                );
+            } else if rule.glob.is_some() {
+                continue;
+            }
+            samples.extend(rule_samples);
+        }
+        let on_purpose = SESSION_READS
+            .iter()
+            .chain(SECRETS_READS)
+            .chain(ROUTER_READS)
+            .chain(&["database::query"])
+            .copied()
+            .chain(ALLOWED_ON_PURPOSE.iter().map(|(id, _)| *id));
+        samples.extend(on_purpose.map(str::to_string));
+        let prefixed: Vec<String> = samples.iter().map(|s| format!("zz::{s}")).collect();
+        samples.extend(prefixed);
+        samples.sort();
+        samples.dedup();
+
+        let mut accepted = Vec::new();
+        for sample in samples.iter().filter(|s| denied(s)) {
+            if ALLOWED_ON_PURPOSE.iter().any(|(id, _)| id == sample) {
+                continue;
+            }
+            // The old spelling pins fp's `::` suffix scan: the policy denies
+            // few ids under a prefix.
+            for id in [sample.clone(), format!("zz::{sample}")] {
+                if forbidden_step(&id, false).is_none() {
+                    accepted.push(id);
+                }
+            }
+        }
+        assert!(
+            accepted.is_empty(),
+            "the policy denies these, fp accepts them: {accepted:?}"
+        );
+        for (id, reason) in ALLOWED_ON_PURPOSE {
+            assert!(
+                denied(id),
+                "{id} is no longer denied: drop it from the table"
+            );
+            assert!(!reason.trim().is_empty(), "{id} needs a reason");
+        }
     }
 }

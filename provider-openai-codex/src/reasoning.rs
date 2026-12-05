@@ -46,8 +46,8 @@ fn supported_efforts(model: &str) -> &'static [&'static str] {
     if id.contains("pro") {
         return &["high"];
     }
-    // gpt-6 family (api/docs/models/gpt-6-*): Sol and Luna take `none`;
-    // 6.1 Sol and Astra 400 on it. Unknown gpt-6 ids stay on the safe side.
+    // gpt-6 family (api/docs/models/gpt-6-*): 6 Sol and 6 Luna take `none`;
+    // 6.1 Sol, 6.2 Sol and Astra 400 on it. Unknown gpt-6 ids stay on the safe side.
     if id.starts_with("gpt-6") {
         return if id.starts_with("gpt-6-sol") || id.starts_with("gpt-6-luna") {
             &["none", "low", "medium", "high", "xhigh"]
@@ -77,7 +77,7 @@ pub fn can_disable(model: &str) -> bool {
 }
 
 /// `gpt-5.<minor>…` → minor version number.
-fn gpt5_minor(id: &str) -> Option<u32> {
+pub(crate) fn gpt5_minor(id: &str) -> Option<u32> {
     let rest = id.strip_prefix("gpt-5.")?;
     let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
     digits.parse().ok()
@@ -142,17 +142,17 @@ pub fn native_reasoning_effort(
     else {
         return Err("reasoning_effort must be a non-empty string".into());
     };
-    if let Some(supported) = model_meta.and_then(|model| model.reasoning_efforts.as_ref()) {
-        if !supported.iter().any(|option| option.effort == effort) {
-            let allowed = supported
-                .iter()
-                .map(|option| option.effort.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(format!(
-                "reasoning effort {effort:?} is not supported by this model; choose one of: {allowed}"
-            ));
-        }
+    if let Some(supported) = model_meta.and_then(|model| model.reasoning_efforts.as_ref())
+        && !supported.iter().any(|option| option.effort == effort)
+    {
+        let allowed = supported
+            .iter()
+            .map(|option| option.effort.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "reasoning effort {effort:?} is not supported by this model; choose one of: {allowed}"
+        ));
     }
     Ok(Some(effort.to_string()))
 }
@@ -196,6 +196,16 @@ mod tests {
         );
         assert!(can_disable("gpt-6-sol"));
         assert!(!can_disable("gpt-6.1-sol"));
+        // GPT-6.2 Sol rejects `none`; its migration guide moves `minimal` to `low`.
+        assert!(!can_disable("gpt-6.2-sol"));
+        assert_eq!(
+            reasoning_effort_for(Some(ThinkingLevel::Off), "gpt-6.2-sol"),
+            None
+        );
+        assert_eq!(
+            reasoning_effort_for(Some(ThinkingLevel::Minimal), "gpt-6.2-sol"),
+            Some("low")
+        );
         assert!(!can_disable("o3"));
     }
 
@@ -297,6 +307,7 @@ mod tests {
             supports_structured_output: None,
             thinking_budgets: None,
             pricing: None,
+            speeds: None,
             speech: None,
         };
         assert_eq!(
@@ -306,11 +317,13 @@ mod tests {
             ),
             Ok(Some("ultra".into()))
         );
-        assert!(native_reasoning_effort(
-            Some(&serde_json::json!({ "reasoning_effort": "minimal" })),
-            Some(&model),
-        )
-        .unwrap_err()
-        .contains("choose one of: ultra"));
+        assert!(
+            native_reasoning_effort(
+                Some(&serde_json::json!({ "reasoning_effort": "minimal" })),
+                Some(&model),
+            )
+            .unwrap_err()
+            .contains("choose one of: ultra")
+        );
     }
 }

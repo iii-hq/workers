@@ -14,48 +14,91 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use iii_helpers::observability::opentelemetry::trace::FutureExt as _;
-use iii_sdk::helpers::create_channel;
-use iii_sdk::protocol::TriggerRequest;
 use iii_sdk::IIIClient;
-use serde_json::{json, Value};
+use iii_sdk::Pipe;
+use iii_sdk::protocol::CallRequest;
+use iii_sdk::protocol::ChannelItem;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
-use tokio::sync::{watch, Notify};
+use tokio::sync::{Notify, watch};
+
+#[path = "generation_capture.rs"]
+pub(crate) mod generation_capture;
 
 use crate::error::HarnessError;
 use crate::types::event::{
     AssistantMessageEvent, ErrorKind, FunctionCallArgumentsPreview, StopReason,
 };
-use crate::types::message::{empty_assistant, AssistantMessage};
+use crate::types::message::{AssistantMessage, ErrorDetails, empty_assistant};
 use crate::types::model::{AgentFunction, Model, ProviderDefaults, ThinkingLevel};
 
-/// Remove every attachment reference from a router-bound message list (wire
-/// JSON form of `AgentMessage`): `{"type":"file"}` blocks are dropped and
-/// `{"type":"image"}` blocks lose their `attachment_id` link (the inline
-/// bytes stay), recursing into `function_result` blocks. Mirrors [`crate::types::content::ContentBlock::strip_files`]
-/// for the `Value` shape the request carries: a non-empty content array
-/// never strips to empty — an all-file message gets a single
-/// `"(attachment)"` text block instead.
-pub(crate) fn strip_file_blocks(messages: &mut [Value]) {
+/// Rewrite every attachment reference in a router-bound message list (wire
+/// JSON form of `AgentMessage`) for the model: each `{"type":"file"}` block
+/// becomes, in place, its `<attachment>` text block naming
+/// `session::read-attachment` for `session_id`, and `{"type":"image"}` blocks
+/// lose their `attachment_id` link (the inline bytes stay), recursing into
+/// `function_result` blocks. The `Value` twin of
+/// [`crate::types::content::ContentBlock::strip_files`]: both produce the same
+/// blocks, file for file.
+pub(crate) fn strip_file_blocks(messages: &mut [Value], session_id: Option<&str>) {
     for message in messages.iter_mut() {
         if let Some(content) = message.get_mut("content") {
-            strip_file_blocks_in_content(content);
+            let mut twins = std::collections::HashSet::new();
+            collect_image_twins(content, &mut twins);
+            strip_file_blocks_in_content(content, session_id, &twins);
         }
     }
 }
 
-fn strip_file_blocks_in_content(content: &mut Value) {
+/// The `attachment_id` of every linked image in `content` (recursing into
+/// `function_result`): the files whose picture the message already carries.
+fn collect_image_twins(content: &Value, twins: &mut std::collections::HashSet<String>) {
+    let Some(blocks) = content.as_array() else {
+        return;
+    };
+    for block in blocks {
+        match block.get("type").and_then(Value::as_str) {
+            Some("image") => {
+                if let Some(id) = block.get("attachment_id").and_then(Value::as_str) {
+                    twins.insert(id.to_string());
+                }
+            }
+            Some("function_result") => {
+                if let Some(nested) = block.get("content") {
+                    collect_image_twins(nested, twins);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn strip_file_blocks_in_content(
+    content: &mut Value,
+    session_id: Option<&str>,
+    twins: &std::collections::HashSet<String>,
+) {
     let Some(blocks) = content.as_array_mut() else {
         return;
     };
-    if blocks.is_empty() {
-        return;
-    }
-    blocks.retain(|block| block.get("type").and_then(Value::as_str) != Some("file"));
     for block in blocks.iter_mut() {
         match block.get("type").and_then(Value::as_str) {
+            Some("file") => {
+                let field = |key: &str| block.get(key).and_then(Value::as_str).unwrap_or_default();
+                let attachment_id = field("attachment_id");
+                let text = crate::types::content::attachment_text(
+                    attachment_id,
+                    field("name"),
+                    field("mime"),
+                    block.get("size").and_then(Value::as_u64).unwrap_or(0),
+                    session_id,
+                    twins.contains(attachment_id),
+                );
+                *block = json!({ "type": "text", "text": text });
+            }
             Some("function_result") => {
                 if let Some(nested) = block.get_mut("content") {
-                    strip_file_blocks_in_content(nested);
+                    strip_file_blocks_in_content(nested, session_id, twins);
                 }
             }
             // The link only serves lazy transcript readers; providers get
@@ -68,12 +111,6 @@ fn strip_file_blocks_in_content(content: &mut Value) {
             _ => {}
         }
     }
-    if blocks.is_empty() {
-        blocks.push(json!({
-            "type": "text",
-            "text": crate::types::content::ATTACHMENT_PLACEHOLDER,
-        }));
-    }
 }
 
 /// Receives coalesced partial assistant messages as a stream progresses.
@@ -84,6 +121,10 @@ pub trait StreamSink: Send + Sync {
 
 /// Inputs for one `router::chat` turn.
 pub struct ChatParams {
+    /// Internal sidecar, never serialized into the provider request.
+    pub(crate) source_hints: generation_capture::SourceHints,
+    pub turn_id: String,
+    pub step: u64,
     pub request_id: String,
     pub session_id: String,
     pub model: String,
@@ -114,6 +155,9 @@ pub struct ChatError {
     pub detail: Option<String>,
     pub kind: Option<ErrorKind>,
     pub retryable: Option<bool>,
+    /// The error's details beyond its kind (D147): a usage limit, its window
+    /// and its reset.
+    pub error_details: Option<ErrorDetails>,
 }
 
 impl ChatError {
@@ -121,6 +165,7 @@ impl ChatError {
         mut self,
         terminal_detail: Option<&str>,
         terminal_kind: Option<ErrorKind>,
+        terminal_details: Option<&ErrorDetails>,
     ) -> Self {
         if self.detail.is_none() {
             self.detail = terminal_detail.map(str::to_string);
@@ -128,19 +173,64 @@ impl ChatError {
         if self.kind.is_none() {
             self.kind = terminal_kind;
         }
+        if self.error_details.is_none() {
+            self.error_details = terminal_details.cloned();
+        }
         if self.retryable.is_none() {
-            self.retryable = self.kind.map(ErrorKind::is_retryable);
+            self.retryable = retryable(self.kind, self.error_details.as_ref());
+        }
+        // A usage limit stays `rate_limited` (D147), yet no retry passes it
+        // before its reset, whatever the router said.
+        if ErrorDetails::usage_limit(self.error_details.as_ref()).is_some() {
+            self.retryable = Some(false);
         }
         self
     }
 }
 
+/// Whether an error of this kind may succeed on retry: a usage limit never
+/// does, though its kind is the retryable `rate_limited`.
+pub(crate) fn retryable(kind: Option<ErrorKind>, details: Option<&ErrorDetails>) -> Option<bool> {
+    kind.map(|kind| kind.is_retryable() && ErrorDetails::usage_limit(details).is_none())
+}
+
 /// The assembled result of one stream.
 pub struct ChatOutcome {
+    /// Internal dispatch identity, absent for a replay without a new dispatch.
+    pub generation_id: Option<String>,
     pub message: AssistantMessage,
     pub ok: bool,
     pub stop_reason: Option<StopReason>,
     pub error: Option<ChatError>,
+    /// A frame other than the terminal one arrived (a keepalive ping
+    /// included): the provider took the request and may have spent tokens.
+    pub streamed: bool,
+    /// What the attempts the router retried reported: spent on this send,
+    /// but not part of the message's usage.
+    pub retried_usage: Option<crate::types::event::Usage>,
+}
+
+impl ChatOutcome {
+    /// The provider refused the request before it took it: a sign-in, rate
+    /// or context-size refusal that came alone, with no output and no usage
+    /// (the empty `usage: {}` of an Anthropic or Claude Code refusal reports
+    /// none). It spent nothing, so it releases its budget reservation instead
+    /// of charging it.
+    pub fn refused_before_generation(&self) -> bool {
+        !self.ok
+            && !self.streamed
+            && self.retried_usage.is_none()
+            && self
+                .message
+                .usage
+                .as_ref()
+                .is_none_or(|usage| *usage == crate::types::event::Usage::default())
+            && self.message.content.is_empty()
+            && matches!(
+                self.error.as_ref().and_then(|error| error.kind),
+                Some(ErrorKind::AuthExpired | ErrorKind::RateLimited | ErrorKind::ContextOverflow)
+            )
+    }
 }
 
 fn response_chat_error(response: &Value) -> Option<ChatError> {
@@ -160,26 +250,150 @@ fn response_chat_error(response: &Value) -> Option<ChatError> {
             .cloned()
             .and_then(|value| serde_json::from_value(value).ok()),
         retryable: error.get("retryable").and_then(Value::as_bool),
+        error_details: error
+            .get("error_details")
+            .cloned()
+            .and_then(|value| serde_json::from_value(value).ok()),
     })
 }
 
 fn dispatch_chat_error(error: &iii_sdk::errors::Error) -> ChatError {
     match error {
-        iii_sdk::errors::Error::Remote { code, message, .. } => ChatError {
-            code: Some(code.clone()),
-            message: message.clone(),
-            detail: Some(error.to_string()),
-            kind: None,
-            retryable: None,
-        },
+        iii_sdk::errors::Error::Remote { code, message, .. } => {
+            // A router that has more to say than `{ code, message }` sends its
+            // ErrorShape as one JSON object in the message (the harness's own
+            // refusal convention): its `error_details` carry a usage limit.
+            let shape = serde_json::from_str::<Value>(message)
+                .ok()
+                .filter(Value::is_object);
+            let field = |name: &str| shape.as_ref().and_then(|shape| shape.get(name)).cloned();
+            let kind: Option<ErrorKind> =
+                field("kind").and_then(|value| serde_json::from_value(value).ok());
+            let error_details: Option<ErrorDetails> =
+                field("error_details").and_then(|value| serde_json::from_value(value).ok());
+            ChatError {
+                code: Some(code.clone()),
+                message: field("message")
+                    .and_then(|value| value.as_str().map(str::to_string))
+                    .unwrap_or_else(|| message.clone()),
+                detail: Some(error.to_string()),
+                kind,
+                retryable: field("retryable").and_then(|value| value.as_bool()),
+                error_details,
+            }
+        }
         _ => ChatError {
             code: None,
             message: "The model request could not be completed.".into(),
             detail: Some(error.to_string()),
             kind: None,
             retryable: None,
+            error_details: None,
         },
     }
+}
+
+/// The usage of the attempts the router retried, from the `router::chat`
+/// response.
+fn retried_usage(
+    response: &Result<Value, iii_sdk::errors::Error>,
+) -> Option<crate::types::event::Usage> {
+    let usage = response.as_ref().ok()?.get("retried_usage")?;
+    serde_json::from_value(usage.clone()).ok()
+}
+
+/// What one stream ended with, from its final message (when it sent one),
+/// its terminal error frame's text and the `router::chat` response: whether
+/// it failed, the message to keep, and the error. A usage limit's
+/// `error_details` survive from whichever of them carried it.
+fn settle_outcome(
+    final_message: Option<AssistantMessage>,
+    terminal_error: Option<String>,
+    response: &Result<Value, iii_sdk::errors::Error>,
+    provider: &str,
+    model: &str,
+) -> (bool, AssistantMessage, Option<ChatError>) {
+    let terminal_kind = final_message
+        .as_ref()
+        .and_then(|message| message.error_kind);
+    let terminal_details = final_message
+        .as_ref()
+        .and_then(|message| message.error_details.clone());
+    let (ok, response_error) = match response {
+        Ok(v) => {
+            let ok = v.get("ok").and_then(Value::as_bool).unwrap_or(true);
+            (ok, response_chat_error(v))
+        }
+        Err(e) => (false, Some(dispatch_chat_error(e))),
+    };
+    let response_error = response_error.map(|error| {
+        error.with_terminal_fallback(
+            terminal_error.as_deref(),
+            terminal_kind,
+            terminal_details.as_ref(),
+        )
+    });
+
+    let mut message = final_message.unwrap_or_else(|| {
+        let mut m = empty_assistant(provider, model);
+        m.stop_reason = StopReason::Error;
+        m.error_message = response_error
+            .as_ref()
+            .map(|error| error.message.clone())
+            .or_else(|| terminal_error.clone())
+            .or_else(|| Some("The provider rejected this request.".to_string()));
+        // A dispatch/ack rejection (e.g. provider unavailable) is
+        // authoritative — retrying in-turn cannot help. Only a
+        // frame-less-but-acked stream stays classified transient.
+        m.error_kind = Some(if let Some(error) = &response_error {
+            error.kind.unwrap_or_else(|| {
+                if error.retryable == Some(true) {
+                    ErrorKind::Transient
+                } else {
+                    ErrorKind::Permanent
+                }
+            })
+        } else {
+            ErrorKind::Transient
+        });
+        m.error_details = response_error
+            .as_ref()
+            .and_then(|error| error.error_details.clone());
+        m
+    });
+
+    // Error terminal frames can carry raw provider/transport text. Once the
+    // held-open chat response arrives, its ErrorShape message is the public
+    // copy; retain the terminal text only on ChatError.detail.
+    if let Some(error) = &response_error
+        && message.stop_reason == StopReason::Error
+    {
+        message.error_message = Some(error.message.clone());
+        message.error_kind = error.kind.or(message.error_kind);
+        if error.error_details.is_some() {
+            message.error_details = error.error_details.clone();
+        }
+    }
+
+    // A frame-less-but-acked stream synthesizes an Error message above
+    // with no terminal_error/response_error set — derive the outcome
+    // error from it so the turn fails instead of completing "ok" around
+    // an empty error-stopped message.
+    let failed = !ok || message.stop_reason == StopReason::Error;
+    let error = failed.then(|| {
+        response_error.unwrap_or_else(|| {
+            let kind = message.error_kind;
+            ChatError {
+                code: None,
+                message: fallback_chat_message(kind).to_string(),
+                detail: terminal_error.or_else(|| message.error_message.clone()),
+                kind,
+                retryable: retryable(kind, message.error_details.as_ref()),
+                error_details: message.error_details.clone(),
+            }
+        })
+    });
+    (failed, message, error)
 }
 
 fn fallback_chat_message(kind: Option<ErrorKind>) -> &'static str {
@@ -202,9 +416,28 @@ fn fallback_chat_message(kind: Option<ErrorKind>) -> &'static str {
 /// wait — the caller keeps its estimate.
 const COUNT_TOKENS_TIMEOUT_MS: u64 = 10_000;
 
+/// Cap on [`RouterClient::model_listed`], a diagnostic lookup on a turn that
+/// is already failing: a stalled catalog must not hold the session for a
+/// whole generation timeout. Past it the answer is unknown.
+const MODEL_LISTED_TIMEOUT_MS: u64 = 5_000;
+
+/// Whether a `router::models::list` page holds `id`, bare or as
+/// `provider/model`.
+fn catalog_lists(models: &[Value], id: &str) -> bool {
+    models.iter().any(|m| {
+        let model = m.get("id").and_then(Value::as_str);
+        let owner = m.get("provider").and_then(Value::as_str);
+        model == Some(id)
+            || owner
+                .zip(model)
+                .is_some_and(|(p, m)| id == format!("{p}/{m}"))
+    })
+}
+
 #[derive(Clone)]
 pub struct RouterClient {
     iii: Arc<IIIClient>,
+    capture_mode: generation_capture::CaptureMode,
     timeout_ms: u64,
     coalesce_ms: u64,
 }
@@ -213,6 +446,7 @@ impl RouterClient {
     pub fn new(iii: Arc<IIIClient>, timeout_ms: u64, coalesce_ms: u64) -> Self {
         Self {
             iii,
+            capture_mode: generation_capture::capture_mode(),
             timeout_ms,
             coalesce_ms,
         }
@@ -229,40 +463,69 @@ impl RouterClient {
         &self,
         params: ChatParams,
         sink: &dyn StreamSink,
-        mut abort_rx: watch::Receiver<bool>,
+        abort_rx: watch::Receiver<bool>,
     ) -> Result<ChatOutcome, HarnessError> {
-        let channel = create_channel(&self.iii, None)
+        // The capture witness exists only in capture mode.
+        let mut generation =
+            (self.capture_mode == generation_capture::CaptureMode::SyntheticIsolation).then(|| {
+                generation_capture::GenerationEvent::new(
+                    &params.session_id,
+                    &params.turn_id,
+                    params.step,
+                )
+            });
+        let result = self
+            .chat_dispatch(params, sink, abort_rx, generation.as_mut())
+            .await;
+        if let Some(generation) = generation.as_mut().filter(|g| g.phase == "request") {
+            let phase = match &result {
+                Ok(outcome) if outcome.stop_reason == Some(StopReason::Aborted) => "cancelled",
+                Ok(outcome) if outcome.ok => "success",
+                _ => "error",
+            };
+            generation.finish(&self.iii, phase).await;
+        }
+        result
+    }
+
+    async fn chat_dispatch(
+        &self,
+        params: ChatParams,
+        sink: &dyn StreamSink,
+        mut abort_rx: watch::Receiver<bool>,
+        mut generation: Option<&mut generation_capture::GenerationEvent>,
+    ) -> Result<ChatOutcome, HarnessError> {
+        let Pipe { input, output } = self
+            .iii
+            .pipe()
             .await
             .map_err(|e| HarnessError::Dependency(format!("create_channel: {e}")))?;
+        // The router writes to the pipe's write end; the payload carries its
+        // ref (a pipe end serializes to it).
+        let writer_ref = serde_json::to_value(&output)
+            .map_err(|e| HarnessError::Dependency(format!("create_channel: {e}")))?;
 
-        // Bridge the sync on_message callback into an async mpsc, and drive
-        // next_binary in a pump task (the reader only dispatches text frames
-        // while it is polled). The on_message closure holds the only live
-        // sender; reader EOF drops it and ends our consume loop.
+        // A pump task forwards the read end's text frames into an async mpsc;
+        // the end of the stream drops the sender and ends our consume loop.
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-        {
-            let cb_tx = tx.clone();
-            channel
-                .reader
-                .on_message(move |frame| {
-                    let _ = cb_tx.send(frame);
-                })
-                .await;
-        }
-        drop(tx);
-        let reader = channel.reader;
         let cancel = Arc::new(Notify::new());
         let cancel_pump = cancel.clone();
         let pump = tokio::spawn(async move {
+            use futures_util::StreamExt;
+            let mut frames = input.frames();
             loop {
                 tokio::select! {
-                    r = reader.next_binary() => {
-                        if !matches!(r, Ok(Some(_))) {
-                            break;
+                    frame = frames.next() => match frame {
+                        Some(Ok(ChannelItem::Text(text))) => {
+                            if tx.send(text).is_err() {
+                                break;
+                            }
                         }
-                    }
+                        Some(Ok(ChannelItem::Binary(_))) => {}
+                        _ => break,
+                    },
                     _ = cancel_pump.notified() => {
-                        let _ = reader.close().await;
+                        input.cancel().await;
                         break;
                     }
                 }
@@ -270,13 +533,14 @@ impl RouterClient {
         });
 
         let request_id = params.request_id.clone();
-        // Last line of defense: the model never receives `file` attachment
-        // references (assembly already stripped the transcript; hook appends
-        // and future callers are covered here).
+        // Last line of defense: the model never receives a raw `file`
+        // attachment reference, only its `<attachment>` block (assembly
+        // already rewrote the transcript; hook appends and future callers
+        // are covered here).
         let mut messages = params.messages;
-        strip_file_blocks(&mut messages);
+        strip_file_blocks(&mut messages, Some(&params.session_id));
         let mut payload = json!({
-            "writer_ref": channel.writer_ref,
+            "writer_ref": writer_ref,
             "request_id": params.request_id,
             "session_id": params.session_id,
             "model": params.model,
@@ -308,7 +572,23 @@ impl RouterClient {
             payload["provider_options"] = options.clone();
         }
 
-        // Run the held-open trigger concurrently with frame consumption.
+        if let Some(generation) = generation.as_deref_mut() {
+            generation.phase = "request".into();
+            if self.iii.is_observed(generation_capture::REQUEST)
+                && self.iii.is_observed(generation_capture::RESPONSE)
+            {
+                generation.capture(&payload);
+                generation.bind_sources(&payload, &params.source_hints);
+                generation
+                    .emit(&self.iii, generation_capture::REQUEST)
+                    .await;
+            } else {
+                generation.complete = false;
+            }
+        }
+        let generation_id = generation.map(|g| g.generation_id.clone());
+
+        // Run the held-open call concurrently with frame consumption.
         //
         // Carry the caller's OTel context into the spawned task so the SDK
         // injects the turn's traceparent and `router::chat` nests under
@@ -319,9 +599,9 @@ impl RouterClient {
         let iii = self.iii.clone();
         let timeout_ms = self.timeout_ms;
         let parent_cx = iii_helpers::observability::opentelemetry::Context::current();
-        let mut trigger = tokio::spawn(
+        let mut chat_call = tokio::spawn(
             async move {
-                iii.trigger(TriggerRequest {
+                iii.call(CallRequest {
                     function_id: "router::chat".into(),
                     payload,
                     action: None,
@@ -338,6 +618,7 @@ impl RouterClient {
             .unwrap_or_else(Instant::now);
         let mut final_message: Option<AssistantMessage> = None;
         let mut terminal_error: Option<String> = None;
+        let mut streamed = false;
         // Incremental tool-call arguments per call id. Block snapshots keep a
         // replay-safe placeholder until FunctioncallEnd; llm-router adds a
         // bounded identity preview so even an open `function`/`description`
@@ -349,11 +630,11 @@ impl RouterClient {
         let mut tracker = PartialTracker::default();
 
         // Consume frames until reader EOF — but ALSO watch the held-open
-        // trigger: when it resolves, the router is done (ack) or the dispatch
+        // call: when it resolves, the router is done (ack) or the dispatch
         // failed before a writer ever attached (e.g. provider unavailable).
         // In the failure case the channel never EOFs, so waiting on frames
         // alone would hang this turn forever with the session stuck "working".
-        // After the trigger resolves, drain already-buffered frames briefly,
+        // After the call resolves, drain already-buffered frames briefly,
         // then fall through to the outcome handling below.
         let mut response: Option<Result<Value, iii_sdk::errors::Error>> = None;
         let mut drain_deadline = Instant::now();
@@ -401,7 +682,7 @@ impl RouterClient {
                         let _ = pump.await;
                         // Kill the held-open router::chat task; the router's
                         // own teardown was already requested via router::abort.
-                        trigger.abort();
+                        chat_call.abort();
                         // Re-request the router abort: stop.rs's router::abort
                         // can race ahead of the router's stream registration
                         // and no-op — by now the stream is certainly
@@ -428,13 +709,16 @@ impl RouterClient {
                             });
                         message.stop_reason = StopReason::Aborted;
                         return Ok(ChatOutcome {
+                            generation_id,
                             ok: false,
                             stop_reason: Some(StopReason::Aborted),
                             message,
                             error: None,
+                            streamed,
+                            retried_usage: None,
                         });
                     }
-                    r = &mut trigger => {
+                    r = &mut chat_call => {
                         response = Some(r.map_err(|e| {
                             HarnessError::Internal(format!("router::chat task: {e}"))
                         })?);
@@ -466,6 +750,7 @@ impl RouterClient {
                     terminal_error.get_or_insert(msg);
                 }
                 other => {
+                    streamed = true;
                     if let AssistantMessageEvent::FunctioncallDelta {
                         partial,
                         delta,
@@ -493,101 +778,46 @@ impl RouterClient {
                         }
                     }
                     tracker.apply(&other);
-                    if other.is_content() && last_emit.elapsed() >= coalesce {
-                        if let Some(cum) = tracker.current() {
-                            match enrich_streaming_args(&cum, &args_acc) {
-                                Some(enriched) => sink.on_update(&enriched).await,
-                                None => sink.on_update(&cum).await,
-                            }
-                            last_emit = Instant::now();
+                    if other.is_content()
+                        && last_emit.elapsed() >= coalesce
+                        && let Some(cum) = tracker.current()
+                    {
+                        match enrich_streaming_args(&cum, &args_acc) {
+                            Some(enriched) => sink.on_update(&enriched).await,
+                            None => sink.on_update(&cum).await,
                         }
+                        last_emit = Instant::now();
                     }
                 }
             }
         }
 
-        // Stream drained; stop the pump and collect the trigger ack.
+        // Stream drained; stop the pump and collect the call ack.
         // notify_one: latched — safe even if the pump task hasn't polled yet.
         cancel.notify_one();
         let _ = pump.await;
         let response = match response {
             Some(r) => r,
-            None => trigger
+            None => chat_call
                 .await
                 .map_err(|e| HarnessError::Internal(format!("router::chat task: {e}")))?,
         };
 
-        let terminal_kind = final_message
-            .as_ref()
-            .and_then(|message| message.error_kind);
-        let (ok, response_error) = match &response {
-            Ok(v) => {
-                let ok = v.get("ok").and_then(Value::as_bool).unwrap_or(true);
-                (ok, response_chat_error(v))
-            }
-            Err(e) => (false, Some(dispatch_chat_error(e))),
-        };
-        let response_error = response_error
-            .map(|error| error.with_terminal_fallback(terminal_error.as_deref(), terminal_kind));
-
-        let mut message = final_message.unwrap_or_else(|| {
-            let mut m = empty_assistant(params.provider.as_deref().unwrap_or(""), &params.model);
-            m.stop_reason = StopReason::Error;
-            m.error_message = response_error
-                .as_ref()
-                .map(|error| error.message.clone())
-                .or_else(|| terminal_error.clone())
-                .or_else(|| Some("The provider rejected this request.".to_string()));
-            // A dispatch/ack rejection (e.g. provider unavailable) is
-            // authoritative — retrying in-turn cannot help. Only a
-            // frame-less-but-acked stream stays classified transient.
-            m.error_kind = Some(if let Some(error) = &response_error {
-                error.kind.unwrap_or_else(|| {
-                    if error.retryable == Some(true) {
-                        ErrorKind::Transient
-                    } else {
-                        ErrorKind::Permanent
-                    }
-                })
-            } else {
-                ErrorKind::Transient
-            });
-            m
-        });
-
-        // Error terminal frames can carry raw provider/transport text. Once the
-        // held-open chat response arrives, its ErrorShape message is the public
-        // copy; retain the terminal text only on ChatError.detail.
-        if let Some(error) = &response_error {
-            if message.stop_reason == StopReason::Error {
-                message.error_message = Some(error.message.clone());
-                message.error_kind = error.kind.or(message.error_kind);
-            }
-        }
-
-        let stop_reason = Some(message.stop_reason);
-        // A frame-less-but-acked stream synthesizes an Error message above
-        // with no terminal_error/response_error set — derive the outcome
-        // error from it so the turn fails instead of completing "ok" around
-        // an empty error-stopped message.
-        let failed = !ok || message.stop_reason == StopReason::Error;
-        let error = failed.then(|| {
-            response_error.unwrap_or_else(|| {
-                let kind = message.error_kind;
-                ChatError {
-                    code: None,
-                    message: fallback_chat_message(kind).to_string(),
-                    detail: terminal_error.or_else(|| message.error_message.clone()),
-                    kind,
-                    retryable: kind.map(ErrorKind::is_retryable),
-                }
-            })
-        });
+        let (failed, message, error) = settle_outcome(
+            final_message,
+            terminal_error,
+            &response,
+            params.provider.as_deref().unwrap_or(""),
+            &params.model,
+        );
         Ok(ChatOutcome {
+            generation_id,
             ok: !failed,
+            stop_reason: Some(message.stop_reason),
             message,
-            stop_reason,
             error,
+            streamed,
+            retried_usage: retried_usage(&response),
         })
     }
 
@@ -595,7 +825,7 @@ impl RouterClient {
     pub async fn abort(&self, request_id: &str) -> bool {
         let res = self
             .iii
-            .trigger(TriggerRequest {
+            .call(CallRequest {
                 function_id: "router::abort".into(),
                 payload: json!({ "request_id": request_id }),
                 action: None,
@@ -636,7 +866,7 @@ impl RouterClient {
         }
         let resp = self
             .iii
-            .trigger(TriggerRequest {
+            .call(CallRequest {
                 function_id: "router::count_tokens".into(),
                 payload,
                 action: None,
@@ -662,7 +892,7 @@ impl RouterClient {
         }
         let resp = self
             .iii
-            .trigger(TriggerRequest {
+            .call(CallRequest {
                 function_id: "router::models::get".into(),
                 payload,
                 action: None,
@@ -680,13 +910,48 @@ impl RouterClient {
         serde_json::from_value::<Model>(model).ok()
     }
 
+    /// Whether the router catalog lists this model: `Some(false)` only when
+    /// the router answered that it is not registered, `None` when the lookup
+    /// itself failed and the answer is unknown.
+    pub async fn model_listed(&self, provider: Option<&str>, id: &str) -> Option<bool> {
+        let mut payload = json!({ "id": id });
+        if let Some(p) = provider {
+            payload["provider"] = json!(p);
+        }
+        let resp = self.catalog_call("router::models::get", payload).await?;
+        if resp.get("model").is_some_and(|m| !m.is_null()) {
+            return Some(true);
+        }
+        if provider.is_some() {
+            return Some(false);
+        }
+        // Without a provider, `models::get` is also `null` for an id two
+        // providers serve: only the whole catalog says the id is absent.
+        let resp = self
+            .catalog_call("router::models::list", json!({ "modality": "any" }))
+            .await?;
+        Some(catalog_lists(resp.get("models")?.as_array()?, id))
+    }
+
+    async fn catalog_call(&self, function_id: &str, payload: Value) -> Option<Value> {
+        self.iii
+            .call(CallRequest {
+                function_id: function_id.into(),
+                payload,
+                action: None,
+                timeout_ms: Some(self.timeout_ms.min(MODEL_LISTED_TIMEOUT_MS)),
+            })
+            .await
+            .ok()
+    }
+
     /// One provider's declared starting point (`None` when the router is
     /// absent, the provider is unregistered, or it declares none — the
     /// caller keeps its old behaviour).
     pub async fn provider_defaults(&self, provider: &str) -> Option<ProviderDefaults> {
         let resp = self
             .iii
-            .trigger(TriggerRequest {
+            .call(CallRequest {
                 function_id: "router::provider::list".into(),
                 payload: json!({}),
                 action: None,
@@ -707,7 +972,7 @@ impl RouterClient {
     pub async fn models_supports(&self, provider: &str, id: &str, capability: &str) -> bool {
         let resp = self
             .iii
-            .trigger(TriggerRequest {
+            .call(CallRequest {
                 function_id: "router::models::supports".into(),
                 payload: json!({ "provider": provider, "id": id, "capability": capability }),
                 action: None,
@@ -988,7 +1253,7 @@ fn utf8_tail(s: &str, max: usize) -> &str {
 #[cfg(test)]
 mod attachment_strip_tests {
     use super::*;
-    use crate::types::content::{ContentBlock, ATTACHMENT_PLACEHOLDER};
+    use crate::types::content::{ContentBlock, attachment_text};
     use crate::types::message::{AgentMessage, UserMessage, UserRoleTag};
     use serde_json::json;
 
@@ -1001,16 +1266,38 @@ mod attachment_strip_tests {
         }
     }
 
+    fn report_text() -> String {
+        attachment_text(
+            "a_3f2e",
+            "report.pdf",
+            "application/pdf",
+            12345,
+            Some("s_1"),
+            false,
+        )
+    }
+
     fn user_with_attachment() -> AgentMessage {
         AgentMessage::User(UserMessage {
             role: UserRoleTag::User,
             content: vec![
                 ContentBlock::text("please read the attached report"),
                 file_block(),
+                ContentBlock::File {
+                    attachment_id: "a_9c1d".into(),
+                    name: "photo.png".into(),
+                    mime: "image/png".into(),
+                    size: 8,
+                },
                 ContentBlock::Image {
                     mime: "image/png".into(),
                     data: "iVBORw0KGgo=".into(),
                     attachment_id: Some("a_9c1d".into()),
+                },
+                ContentBlock::FunctionResult {
+                    function_call_id: "c1".into(),
+                    content: vec![file_block()],
+                    is_error: None,
                 },
             ],
             timestamp: 1,
@@ -1018,37 +1305,55 @@ mod attachment_strip_tests {
     }
 
     #[test]
-    fn router_bound_copy_drops_file_blocks_and_keeps_text_and_image() {
+    fn router_bound_copy_turns_file_blocks_into_attachment_text_in_place() {
         let persisted = user_with_attachment();
         let mut messages = vec![serde_json::to_value(&persisted).unwrap()];
 
-        strip_file_blocks(&mut messages);
+        strip_file_blocks(&mut messages, Some("s_1"));
 
         let sent = messages[0]["content"].as_array().unwrap();
-        assert_eq!(sent.len(), 2);
-        assert_eq!(sent[0]["type"], "text");
-        assert_eq!(sent[0]["text"], "please read the attached report");
-        assert_eq!(sent[1]["type"], "image");
-        assert_eq!(sent[1]["mime"], "image/png");
-        assert_eq!(sent[1]["data"], "iVBORw0KGgo=");
+        assert_eq!(sent.len(), 5);
+        assert_eq!(
+            sent[0],
+            json!({ "type": "text", "text": "please read the attached report" })
+        );
+        assert_eq!(sent[1], json!({ "type": "text", "text": report_text() }));
+        // The photo's file block knows its picture is in the message.
+        assert_eq!(
+            sent[2],
+            json!({ "type": "text", "text": attachment_text("a_9c1d", "photo.png", "image/png", 8, Some("s_1"), true) })
+        );
+        assert!(
+            sent[2]["text"]
+                .as_str()
+                .unwrap()
+                .contains("The picture is in this message")
+        );
         // The inline bytes travel; the link to the stored original does not.
-        assert!(sent[1].get("attachment_id").is_none());
+        assert_eq!(
+            sent[3],
+            json!({ "type": "image", "mime": "image/png", "data": "iVBORw0KGgo=" })
+        );
+        assert_eq!(
+            sent[4]["content"],
+            json!([{ "type": "text", "text": report_text() }])
+        );
         assert!(sent.iter().all(|b| b["type"] != "file"));
-        // The stripped copy still parses as a harness message.
+        // The rewritten copy still parses as a harness message.
         let parsed: AgentMessage = serde_json::from_value(messages[0].clone()).unwrap();
         let AgentMessage::User(user) = parsed else {
             panic!("expected a user message");
         };
-        assert!(!ContentBlock::contains_file(&user.content));
+        assert!(!ContentBlock::contains_attachment_refs(&user.content));
 
         // The original (what session-manager persists) is intact.
         let AgentMessage::User(original) = &persisted else {
             panic!("expected a user message");
         };
-        assert_eq!(original.content.len(), 3);
+        assert_eq!(original.content.len(), 5);
         assert_eq!(original.content[1], file_block());
         assert!(matches!(
-            &original.content[2],
+            &original.content[3],
             ContentBlock::Image { attachment_id: Some(id), .. } if id == "a_9c1d"
         ));
     }
@@ -1063,7 +1368,7 @@ mod attachment_strip_tests {
             ],
             "timestamp": 1
         })];
-        strip_file_blocks(&mut messages);
+        strip_file_blocks(&mut messages, Some("s_1"));
         assert_eq!(
             messages[0]["content"],
             json!([
@@ -1074,21 +1379,34 @@ mod attachment_strip_tests {
     }
 
     #[test]
-    fn all_file_message_becomes_a_placeholder_never_an_empty_array() {
+    fn an_all_file_message_becomes_its_attachment_blocks() {
         let mut messages = vec![json!({
             "role": "user",
             "content": [serde_json::to_value(file_block()).unwrap()],
             "timestamp": 1
         })];
-        strip_file_blocks(&mut messages);
+        strip_file_blocks(&mut messages, Some("s_1"));
         assert_eq!(
             messages[0]["content"],
-            json!([{ "type": "text", "text": ATTACHMENT_PLACEHOLDER }])
+            json!([{ "type": "text", "text": report_text() }])
+        );
+        // Without a session the call names the id alone.
+        let mut messages = vec![json!({
+            "role": "user",
+            "content": [serde_json::to_value(file_block()).unwrap()],
+            "timestamp": 1
+        })];
+        strip_file_blocks(&mut messages, None);
+        assert!(
+            messages[0]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(r#"session::read-attachment {"attachment_id":"a_3f2e"}"#)
         );
     }
 
     #[test]
-    fn nested_function_result_content_is_stripped_and_other_messages_untouched() {
+    fn nested_function_result_content_is_rewritten_and_other_messages_untouched() {
         let assistant = json!({
             "role": "assistant",
             "content": [],
@@ -1112,22 +1430,27 @@ mod attachment_strip_tests {
                 "timestamp": 3
             }),
         ];
-        strip_file_blocks(&mut messages);
+        strip_file_blocks(&mut messages, Some("s_1"));
         // An already-empty assistant placeholder stays empty (no fake text).
         assert_eq!(messages[0], assistant);
         assert_eq!(
             messages[1]["content"][0]["content"],
-            json!([{ "type": "text", "text": "ok" }])
+            json!([{ "type": "text", "text": report_text() }, { "type": "text", "text": "ok" }])
         );
     }
 
     #[test]
     fn typed_strip_on_agent_message_matches_the_wire_strip() {
         let mut typed = user_with_attachment();
-        typed.strip_file_blocks();
+        typed.strip_file_blocks(Some("s_1"));
         let mut wire = vec![serde_json::to_value(user_with_attachment()).unwrap()];
-        strip_file_blocks(&mut wire);
+        strip_file_blocks(&mut wire, Some("s_1"));
         assert_eq!(serde_json::to_value(&typed).unwrap(), wire[0]);
+        // Rewriting twice changes nothing (the router re-runs it on what
+        // assembly already rewrote).
+        let mut again = wire.clone();
+        strip_file_blocks(&mut again, Some("s_1"));
+        assert_eq!(again, wire);
     }
 }
 
@@ -1165,6 +1488,185 @@ mod error_contract_tests {
     }
 
     #[test]
+    fn a_usage_limit_passes_through_from_the_response_or_the_terminal_message() {
+        let limit = ErrorDetails {
+            usage_limit: true,
+            window: Some("week".into()),
+            resets_at_ms: Some(1_700_000_000_000),
+        };
+        let parsed = response_chat_error(&json!({
+            "ok": false,
+            "error": {
+                "code": "router/provider_rate_limited",
+                "message": "This account reached its usage limit.",
+                "kind": "rate_limited",
+                "retryable": false,
+                "error_details": {
+                    "usage_limit": true,
+                    "window": "week",
+                    "resets_at_ms": 1_700_000_000_000u64
+                }
+            }
+        }))
+        .expect("structured error");
+        assert_eq!(parsed.error_details.as_ref(), Some(&limit));
+
+        // An older router sends no details on its ErrorShape: the terminal
+        // message's own details stand in.
+        let legacy = response_chat_error(&json!({
+            "ok": false,
+            "error": { "code": "router/provider_rate_limited", "message": "Limited." }
+        }))
+        .expect("legacy error")
+        .with_terminal_fallback(None, Some(ErrorKind::RateLimited), Some(&limit));
+        assert_eq!(legacy.error_details, Some(limit.clone()));
+        assert_eq!(
+            legacy.retryable,
+            Some(false),
+            "a usage limit is never retryable, though its kind is"
+        );
+
+        // A router that calls the limit retryable is overruled.
+        let insisted = response_chat_error(&json!({
+            "ok": false,
+            "error": {
+                "message": "Limited.",
+                "kind": "rate_limited",
+                "retryable": true,
+                "error_details": { "usage_limit": true }
+            }
+        }))
+        .expect("structured error")
+        .with_terminal_fallback(None, None, None);
+        assert_eq!(insisted.retryable, Some(false));
+        assert_eq!(
+            retryable(Some(ErrorKind::RateLimited), None),
+            Some(true),
+            "a plain rate limit stays retryable"
+        );
+        assert_eq!(
+            retryable(Some(ErrorKind::RateLimited), Some(&limit)),
+            Some(false)
+        );
+    }
+
+    fn limit() -> ErrorDetails {
+        ErrorDetails {
+            usage_limit: true,
+            window: Some("five_hour".into()),
+            resets_at_ms: Some(1_800_000_000_000),
+        }
+    }
+
+    fn error_message(details: Option<ErrorDetails>) -> AssistantMessage {
+        let mut message = empty_assistant("claude-code", "claude-opus-4-8");
+        message.stop_reason = StopReason::Error;
+        message.error_message = Some("429 from the provider".into());
+        message.error_kind = Some(ErrorKind::RateLimited);
+        message.error_details = details;
+        message
+    }
+
+    #[test]
+    fn a_usage_limit_only_on_the_terminal_message_fails_the_turn_without_a_retry() {
+        // The router's ErrorShape says only rate_limited.
+        let response = Ok(json!({
+            "ok": false,
+            "error": {
+                "code": "router/provider_rate_limited",
+                "message": "The provider is rate-limiting requests.",
+                "kind": "rate_limited"
+            }
+        }));
+        let (failed, message, error) = settle_outcome(
+            Some(error_message(Some(limit()))),
+            Some("429 from the provider".into()),
+            &response,
+            "claude-code",
+            "claude-opus-4-8",
+        );
+        let error = error.expect("a failed stream has an error");
+        assert!(failed);
+        assert_eq!(error.error_details, Some(limit()));
+        assert_eq!(error.retryable, Some(false));
+        assert_eq!(message.error_details, Some(limit()));
+        assert_eq!(message.error_kind, Some(ErrorKind::RateLimited));
+    }
+
+    #[test]
+    fn a_usage_limit_only_on_the_error_shape_reaches_the_message() {
+        let response = Ok(json!({
+            "ok": false,
+            "error": {
+                "code": "router/provider_rate_limited",
+                "message": "This Claude Code account reached its usage limit.",
+                "kind": "rate_limited",
+                "error_details": {
+                    "usage_limit": true,
+                    "window": "five_hour",
+                    "resets_at_ms": 1_800_000_000_000u64
+                }
+            }
+        }));
+        let (failed, message, error) = settle_outcome(
+            Some(error_message(None)),
+            Some("429 from the provider".into()),
+            &response,
+            "claude-code",
+            "claude-opus-4-8",
+        );
+        let error = error.expect("a failed stream has an error");
+        assert!(failed);
+        assert_eq!(error.error_details, Some(limit()));
+        assert_eq!(error.retryable, Some(false));
+        assert_eq!(message.error_details, Some(limit()));
+    }
+
+    #[test]
+    fn a_usage_limit_only_on_a_dispatch_error_reaches_the_message() {
+        // No frame at all: the dispatch failed with the ErrorShape as JSON in
+        // the remote error's message.
+        let response = Err(Error::Remote {
+            code: "router/provider_rate_limited".into(),
+            message: json!({
+                "code": "router/provider_rate_limited",
+                "message": "This Claude Code account reached its usage limit.",
+                "kind": "rate_limited",
+                "error_details": {
+                    "usage_limit": true,
+                    "window": "five_hour",
+                    "resets_at_ms": 1_800_000_000_000u64
+                }
+            })
+            .to_string(),
+            stacktrace: None,
+        });
+        let (failed, message, error) =
+            settle_outcome(None, None, &response, "claude-code", "claude-opus-4-8");
+        let error = error.expect("a failed dispatch has an error");
+        assert!(failed);
+        assert_eq!(
+            error.message,
+            "This Claude Code account reached its usage limit."
+        );
+        assert_eq!(error.kind, Some(ErrorKind::RateLimited));
+        assert_eq!(error.error_details, Some(limit()));
+        assert_eq!(error.retryable, Some(false));
+        assert_eq!(message.error_kind, Some(ErrorKind::RateLimited));
+        assert_eq!(message.error_details, Some(limit()));
+
+        // A plain remote error keeps its text.
+        let plain = dispatch_chat_error(&Error::Remote {
+            code: "router/provider_unavailable".into(),
+            message: "No provider serves this model.".into(),
+            stacktrace: None,
+        });
+        assert_eq!(plain.message, "No provider serves this model.");
+        assert_eq!(plain.error_details, None);
+        assert_eq!(plain.kind, None);
+    }
+
+    #[test]
     fn legacy_response_keeps_code_and_message_and_uses_terminal_fallbacks() {
         let parsed = response_chat_error(&json!({
             "ok": false,
@@ -1177,6 +1679,7 @@ mod error_contract_tests {
         .with_terminal_fallback(
             Some("provider credentials are not configured"),
             Some(ErrorKind::Permanent),
+            None,
         );
 
         assert_eq!(parsed.code.as_deref(), Some("router/not_configured"));
@@ -1199,10 +1702,12 @@ mod error_contract_tests {
 
         assert_eq!(parsed.code.as_deref(), Some("router/ambiguous_model"));
         assert_eq!(parsed.message, "Choose a provider for this model.");
-        assert!(parsed
-            .detail
-            .as_deref()
-            .is_some_and(|detail| detail.contains("router/ambiguous_model")));
+        assert!(
+            parsed
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("router/ambiguous_model"))
+        );
     }
 
     #[test]
@@ -1211,6 +1716,78 @@ mod error_contract_tests {
             fallback_chat_message(Some(ErrorKind::Permanent)),
             "The provider rejected this request."
         );
+    }
+
+    /// Prevents: a send the provider refused before taking it (signed out,
+    /// usage limit, context too large) charging its worst-case reservation
+    /// to the run's ceiling, while a failure that may have generated (a frame
+    /// arrived first, output or usage came back) still does.
+    #[test]
+    fn only_a_lone_refusal_is_refused_before_generation() {
+        let outcome = |kind: ErrorKind, streamed: bool, edit: &dyn Fn(&mut AssistantMessage)| {
+            let mut terminal = error_message(None);
+            terminal.error_kind = Some(kind);
+            edit(&mut terminal);
+            let response = Ok(json!({
+                "ok": false,
+                "error": { "code": "router/provider_auth_expired", "message": "m" }
+            }));
+            let (failed, message, error) =
+                settle_outcome(Some(terminal), None, &response, "openai-codex", "gpt-6.1");
+            ChatOutcome {
+                generation_id: None,
+                ok: !failed,
+                stop_reason: Some(message.stop_reason),
+                message,
+                error,
+                streamed,
+                retried_usage: None,
+            }
+        };
+        let none = |_: &mut AssistantMessage| {};
+        for kind in [
+            ErrorKind::AuthExpired,
+            ErrorKind::RateLimited,
+            ErrorKind::ContextOverflow,
+        ] {
+            assert!(
+                outcome(kind, false, &none).refused_before_generation(),
+                "{kind:?}"
+            );
+            // A ping or a Start came first: the provider took the request.
+            assert!(
+                !outcome(kind, true, &none).refused_before_generation(),
+                "{kind:?}"
+            );
+        }
+        for kind in [ErrorKind::Transient, ErrorKind::Permanent] {
+            assert!(
+                !outcome(kind, false, &none).refused_before_generation(),
+                "{kind:?}"
+            );
+        }
+        // Anthropic and Claude Code put an empty usage on every refusal.
+        let empty_usage =
+            |m: &mut AssistantMessage| m.usage = serde_json::from_value(json!({})).unwrap();
+        assert!(outcome(ErrorKind::AuthExpired, false, &empty_usage).refused_before_generation());
+        let with_usage = |m: &mut AssistantMessage| {
+            m.usage = Some(crate::types::event::Usage {
+                input: Some(1),
+                ..Default::default()
+            })
+        };
+        assert!(!outcome(ErrorKind::AuthExpired, false, &with_usage).refused_before_generation());
+        // An attempt the router retried reported usage: the send spent it.
+        let mut retried = outcome(ErrorKind::AuthExpired, false, &none);
+        retried.retried_usage = retried_usage(&Ok(json!({ "retried_usage": { "input": 7 } })));
+        assert_eq!(retried.retried_usage.as_ref().unwrap().input, Some(7));
+        assert!(!retried.refused_before_generation());
+        let with_text = |m: &mut AssistantMessage| {
+            m.content = vec![crate::types::content::ContentBlock::Text {
+                text: "partial".into(),
+            }]
+        };
+        assert!(!outcome(ErrorKind::RateLimited, false, &with_text).refused_before_generation());
     }
 }
 
@@ -1225,7 +1802,7 @@ mod streaming_args_tests {
         let mut m = empty_assistant("p", "m");
         m.content = vec![ContentBlock::FunctionCall {
             id: "c1".into(),
-            function_id: "agent_trigger".into(),
+            function_id: "agent_call".into(),
             arguments: json!({ "function": "state::set" }),
         }];
 
@@ -1264,11 +1841,11 @@ mod streaming_args_tests {
     }
 
     #[test]
-    fn enrich_exposes_open_agent_trigger_identity_across_deltas() {
+    fn enrich_exposes_open_agent_call_identity_across_deltas() {
         let mut m = empty_assistant("p", "m");
         m.content = vec![ContentBlock::FunctionCall {
             id: "c1".into(),
-            function_id: "agent_trigger".into(),
+            function_id: "agent_call".into(),
             arguments: json!({}),
         }];
         let mut acc = HashMap::new();
@@ -1444,7 +2021,7 @@ mod streaming_args_tests {
             },
             ContentBlock::FunctionCall {
                 id: "c1".into(),
-                function_id: "agent_trigger".into(),
+                function_id: "agent_call".into(),
                 arguments: json!({}),
             },
         ];
@@ -1460,5 +2037,24 @@ mod streaming_args_tests {
         let cum = tracker.current().unwrap();
         assert_eq!(cum.content, with_call.content);
         assert_eq!(open_call_id(&cum), Some("c1"));
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+
+    /// Prevents: a provider-less id that two providers serve (`models::get`
+    /// answers `null`) reported as absent from the catalog.
+    #[test]
+    fn the_catalog_lists_a_shared_id_bare_or_qualified() {
+        let models = vec![
+            json!({ "id": "m1", "provider": "anthropic" }),
+            json!({ "id": "m1", "provider": "openrouter" }),
+        ];
+        assert!(catalog_lists(&models, "m1"));
+        assert!(catalog_lists(&models, "openrouter/m1"));
+        assert!(!catalog_lists(&models, "m2"));
+        assert!(!catalog_lists(&[], "m1"));
     }
 }

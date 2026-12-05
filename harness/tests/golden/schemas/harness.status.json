@@ -29,6 +29,49 @@
       }
     ],
     "definitions": {
+      "AccountRef": {
+        "description": "`account {id, source}`: what the verbose `harness::status` and the turn events show.",
+        "properties": {
+          "id": {
+            "description": "The tmux account id.",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/definitions/AccountSource"
+          }
+        },
+        "required": [
+          "id",
+          "source"
+        ],
+        "type": "object"
+      },
+      "AccountSource": {
+        "description": "Why a turn runs on its account (contract D).",
+        "oneOf": [
+          {
+            "description": "The conversation names it (`metadata.claude_account`).",
+            "enum": [
+              "session"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The conversation's project is pinned to it.",
+            "enum": [
+              "project"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It is the global account (nothing pins the conversation, or it names `\"global\"`).",
+            "enum": [
+              "global"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "AgentMessage": {
         "anyOf": [
           {
@@ -49,7 +92,7 @@
       "ArmedWake": {
         "description": "One armed wake as `harness::status` reports it — enough for a console or a poller to say \"parked on state operation_meta/status since T, deadline T2\" instead of showing a session that just looks quietly done.",
         "properties": {
-          "config": true,
+          "args": true,
           "created_at": {
             "format": "int64",
             "type": "integer"
@@ -61,20 +104,21 @@
               "null"
             ]
           },
-          "subscription_id": {
-            "type": "string"
-          },
-          "trigger_type": {
-            "description": "The registered trigger's type/config, read from the canonicalised registration request. Absent on records that predate it.",
+          "filters": true,
+          "function_id": {
+            "description": "The observed function and the observer's args and filters. Absent on records without a source.",
             "type": [
               "string",
               "null"
             ]
+          },
+          "observer_id": {
+            "type": "string"
           }
         },
         "required": [
           "created_at",
-          "subscription_id"
+          "observer_id"
         ],
         "type": "object"
       },
@@ -85,6 +129,17 @@
               "$ref": "#/definitions/ContentBlock"
             },
             "type": "array"
+          },
+          "error_details": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ErrorDetails"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a `rate_limited` error says beyond its kind (D147): a Claude Code account's usage limit, its window and its reset. Absent on any other message; a reader that predates it ignores the field."
           },
           "error_kind": {
             "anyOf": [
@@ -119,6 +174,10 @@
           },
           "stop_reason": {
             "$ref": "#/definitions/StopReason"
+          },
+          "streaming": {
+            "description": "The reply is still streaming into the transcript: `stop_reason` is a placeholder until the final write records the real one and the session store clears this flag. A streaming reply whose turn is no longer running (`harness::status`) was abandoned mid-stream.",
+            "type": "boolean"
           },
           "timestamp": {
             "format": "int64",
@@ -229,7 +288,7 @@
             "type": "object"
           },
           {
-            "description": "Reference to an original upload in the session-manager attachment store (resolvable with `session::get-attachment`). A REFERENCE ONLY: the bytes are never inline. Persisted verbatim on user messages and stripped from every model-bound copy (see [`ContentBlock::strip_files`]).",
+            "description": "Reference to an original upload in the session-manager attachment store (resolvable with `session::get-attachment`). A REFERENCE ONLY: the bytes are never inline. Persisted verbatim on user messages; every model-bound copy replaces it with an `<attachment>` text block naming the call that reads it (see [`ContentBlock::strip_files`]).",
             "properties": {
               "attachment_id": {
                 "type": "string"
@@ -364,6 +423,17 @@
       "ContextSnapshotV1": {
         "description": "One generation's context accounting. `free = usable - total`, floored at zero: once provider usage lands, `total` is what was billed, which can exceed the `usable` budget the window was fit into — that budget was derived before the generation from an estimate.",
         "properties": {
+          "autocompact": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SnapshotAutocompactV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The autocompact threshold the meters mark (chat-projects phase 3): the setting this step followed, where the end of a turn compacts and the inline budget context-manager applied. Absent from a harness that predates it."
+          },
           "categories": {
             "$ref": "#/definitions/SnapshotCategoriesV1"
           },
@@ -530,6 +600,42 @@
         ],
         "type": "string"
       },
+      "DeliveryChannel": {
+        "description": "How a message reached a session: `direct` from a person (or a client acting as one), `notification` from an observer or the system, `invoked-agent` as a sub-agent's opening task.",
+        "enum": [
+          "direct",
+          "invoked-agent",
+          "notification"
+        ],
+        "type": "string"
+      },
+      "ErrorDetails": {
+        "description": "The details of a provider error that its kind does not carry (chat-projects contract C). The kind stays `rate_limited`: a usage limit is that kind with `usage_limit: true`, and neither the router nor the harness's transient resume retries it.",
+        "properties": {
+          "resets_at_ms": {
+            "description": "When the window resets, in unix milliseconds.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "usage_limit": {
+            "default": false,
+            "description": "The account reached its plan's usage limit: retrying before the reset cannot succeed.",
+            "type": "boolean"
+          },
+          "window": {
+            "description": "The limit's window: `five_hour` or `week`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "ErrorKind": {
         "enum": [
           "auth_expired",
@@ -657,6 +763,17 @@
       "QueuedMessage": {
         "description": "One message parked while a step was streaming, waiting for the loop's drain to append it to the transcript (harness.md § Concurrency & steering).",
         "properties": {
+          "channel": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/DeliveryChannel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the message reached the session: `direct` is a person (or a client acting as one), `notification` an observer or system notice, `invoked-agent` a sub-agent's opening task. Absent on rows parked by a harness that predates the field. The console hides every row that is not `direct` from the person's queued-messages strip."
+          },
           "entry_id": {
             "description": "Deterministic transcript entry id the drain appends under, so a redelivered drain is a no-op.",
             "type": "string"
@@ -683,6 +800,94 @@
           "queued_at",
           "session_id"
         ],
+        "type": "object"
+      },
+      "Rule": {
+        "description": "The rule that decided a conversation's setting.",
+        "properties": {
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_name": {
+            "description": "The project's name when the rule was read.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "$ref": "#/definitions/RuleScope"
+          }
+        },
+        "required": [
+          "scope"
+        ],
+        "type": "object"
+      },
+      "RuleScope": {
+        "description": "Which level's setting applies.",
+        "oneOf": [
+          {
+            "enum": [
+              "global",
+              "project"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The conversation's own (a side chat's: its conversation's).",
+            "enum": [
+              "session"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "SnapshotAutocompactV1": {
+        "description": "`ContextSnapshotV1.autocompact`: the threshold the meters mark.",
+        "properties": {
+          "cap_tokens": {
+            "description": "The budget inside a turn, `setting + max(10 %, 20k)`; `null` without a setting. context-manager compacts inline at `min(usable, cap)`.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "effective_tokens": {
+            "description": "Where the conversation compacts at the end of a turn: the setting when it is below `usable`; `null` when the model's own limit applies.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "rule": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Rule"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The level that decided; `null` when none was resolved."
+          },
+          "setting_tokens": {
+            "description": "The resolved setting; `null` for off.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "SnapshotCategoriesV1": {
@@ -765,6 +970,18 @@
       },
       "StatusReport": {
         "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AccountRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The Claude Code account the turn runs on and why (`claude-code` turns, chat-projects phase 4). Verbose only."
+          },
           "armed_wakes": {
             "description": "WHAT the session is parked on, when `expects_wake`: each armed wake's watch and deadline, so \"parked 12m on state operation_meta/status — never written\" is readable from the outside instead of the session just looking quietly done.",
             "items": {
@@ -803,10 +1020,23 @@
           },
           "expects_wake": {
             "default": false,
-            "description": "The session owns an armed wake (a one-shot notify subscription): a completed turn here is NOT the run's outcome — a later turn in this session carries it. Mirrors the `terminal` flag on `harness::turn-completed` (`expects_wake == !terminal`). Pollers (e.g. workflow reconcile) must treat `completed && expects_wake` as still running.",
+            "description": "The session owns an armed wake (a one-shot notify subscription, claimed or not, until its delivery has seeded the woken turn), or its finished turn drained a queued message and is about to be reseeded: a completed turn here is NOT the run's outcome — a later turn in this session carries it. Mirrors the `terminal` flag on `harness::on-turn-completed` (`expects_wake == !terminal`). Pollers (e.g. workflow reconcile) must treat `completed && expects_wake` as still running.",
             "type": "boolean"
           },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TurnFailure"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Why a `failed` turn failed: `code`, and `retryable` when the failure is temporary, so a later send into this session may succeed. Present in the lean report too, only on a failed turn; its `details` (a usage limit's window, reset and account) are verbose only."
+          },
           "max_transient_resumes": {
+            "description": "The resumes allowed per run of consecutive retryable failures: a successful generation starts a fresh run. Verbose only.",
             "format": "uint32",
             "minimum": 0.0,
             "type": [
@@ -829,6 +1059,12 @@
               "integer",
               "null"
             ]
+          },
+          "open_asks": {
+            "default": 0,
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
           },
           "partial_result_available": {
             "type": [
@@ -882,6 +1118,7 @@
             ]
           },
           "transient_resumes": {
+            "description": "Transient resumes the turn spent in all. Verbose only.",
             "format": "uint32",
             "minimum": 0.0,
             "type": [
@@ -927,6 +1164,68 @@
           "error"
         ],
         "type": "string"
+      },
+      "TurnFailure": {
+        "description": "The failure a `failed` turn ended on.",
+        "properties": {
+          "code": {
+            "description": "The failure code, e.g. `router/provider_transient` or `harness.turn_internal`.",
+            "type": "string"
+          },
+          "details": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TurnFailureDetails"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the code alone does not say: for `llm.usage_limit`, the limit's window and reset and the account that hit it; for `harness.unknown_account`, the account that is gone."
+          },
+          "retryable": {
+            "description": "The failure is temporary, so a later send into the session may succeed: a provider outage, rate limit or cut stream that outlasted the turn's `max_transient_resumes` consecutive recovery generations, or a turn the harness could not schedule.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "retryable"
+        ],
+        "type": "object"
+      },
+      "TurnFailureDetails": {
+        "description": "[`TurnFailure::details`] (chat-projects contract D).",
+        "properties": {
+          "account": {
+            "description": "The tmux account id the turn ran on, or was pinned to.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resets_at_ms": {
+            "description": "When the limit's window resets, in unix milliseconds.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "usage_limit": {
+            "description": "The Claude Code account reached its plan's usage limit.",
+            "type": "boolean"
+          },
+          "window": {
+            "description": "The limit's window: `five_hour` or `week`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
       },
       "TurnStatus": {
         "description": "The coarse, harness-internal turn lifecycle (harness.md § API Reference). Finer-grained than the session's `status`, which the loop derives from it.",

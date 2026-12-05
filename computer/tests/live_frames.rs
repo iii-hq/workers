@@ -1,6 +1,6 @@
 //! Live end-to-end check of the frame pipeline against a running engine:
 //! the real `computer` binary, a fake guest-executor desktop, and consumer
-//! workers bound to `computer::frame-changed`. Opt-in (needs an engine):
+//! workers observing `computer::on-frame-changed`. Opt-in (needs an engine):
 //!
 //! ```sh
 //! COMPUTER_LIVE_III_URL=ws://127.0.0.1:49651 COMPUTER_LIVE_DESKTOP_PORT=49652 \
@@ -15,17 +15,17 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use iii_sdk::errors::Error;
-use iii_sdk::protocol::{RegisterTriggerInput, TriggerRequest};
-use iii_sdk::{register_worker, IIIClient, InitOptions, RegisterFunction};
-use serde_json::{json, Value};
+use iii_sdk::{
+    CallRequest, IIIClient, InitOptions, ObserverHandle, ObserverOptions, RegisterFunction, Source,
+    register_worker,
+};
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
-const FRAME_BYTES: usize = 96 * 1024;
-
 /// A desktop behind the guest-executor wire: answers `get_screen_size` and
-/// `screenshot` (a distinct ~96 KB JPEG-looking image each time), accepts
-/// every input command.
+/// `screenshot` (a PNG of a different colour each time, which the worker fits
+/// to a JPEG), accepts every input command.
 async fn fake_desktop(port: u16) {
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await
@@ -46,19 +46,30 @@ async fn fake_desktop(port: u16) {
                     let req: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
                     let reply = match req["command"].as_str() {
                         Some("get_screen_size") => {
-                            json!({ "success": true, "size": { "width": 1280, "height": 800 } })
+                            json!({ "success": true, "size": { "width": 320, "height": 200 } })
                         }
                         Some("screenshot") => {
                             n += 1;
-                            let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xE0];
-                            bytes.extend(std::iter::repeat_n((n % 251) as u8, FRAME_BYTES));
+                            let shade = (n % 251) as u8;
+                            let mut png = Vec::new();
+                            image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+                                320,
+                                200,
+                                image::Rgb([shade, shade, shade]),
+                            ))
+                            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                            .unwrap();
                             use base64::Engine;
-                            let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+                            let b64 = base64::engine::general_purpose::STANDARD.encode(png);
                             json!({ "success": true, "image_data": b64 })
                         }
                         _ => json!({ "success": true }),
                     };
-                    if ws.send(Message::Text(reply.to_string())).await.is_err() {
+                    if ws
+                        .send(Message::Text(reply.to_string().into()))
+                        .await
+                        .is_err()
+                    {
                         return;
                     }
                 }
@@ -88,16 +99,19 @@ fn viewer(iii: &IIIClient, function_id: &str, delay: Duration) -> Seen {
     seen
 }
 
-fn bind(iii: &IIIClient, function_id: &str, config: Value) -> iii_sdk::trigger::Trigger {
-    iii.register_trigger(RegisterTriggerInput {
-        trigger_type: "computer::frame-changed".to_string(),
-        function_id: function_id.to_string(),
-        config,
-        metadata: Some(json!({ "viewer": function_id })),
-        namespace: None,
-        trigger_namespace: None,
-    })
-    .expect("register frame-changed binding")
+/// An observer of `computer::on-frame-changed` with `args`, targeting the
+/// viewer `function_id`; active once the worker's added hook accepted it.
+async fn observe(iii: &IIIClient, function_id: &str, args: Value) -> ObserverHandle {
+    let handle = iii.observe_with(
+        Source::function("computer::on-frame-changed").args(args),
+        function_id,
+        ObserverOptions::default().metadata(json!({ "viewer": function_id })),
+    );
+    tokio::time::timeout(Duration::from_secs(10), handle.ready())
+        .await
+        .expect("frame observer never became active")
+        .expect("frame observer refused");
+    handle
 }
 
 /// The engine keeps one live worker per (namespace, name): name each client.
@@ -115,7 +129,7 @@ fn client(url: &str, name: &str) -> IIIClient {
 }
 
 async fn call(iii: &IIIClient, function_id: &str, payload: Value) -> Result<Value, String> {
-    iii.trigger(TriggerRequest {
+    iii.call(CallRequest {
         function_id: function_id.to_string(),
         payload,
         action: None,
@@ -167,6 +181,8 @@ async fn live_frames_without_iii_stream() {
         std::process::Command::new(env!("CARGO_BIN_EXE_computer"))
             .env("III_URL", &url)
             .env("RUST_LOG", "info,computer=debug")
+            // The worker writes an `iii ps` marker under $HOME/.iii/run.
+            .env("HOME", env!("CARGO_TARGET_TMPDIR"))
             .spawn()
             .expect("spawn computer worker"),
     );
@@ -219,7 +235,7 @@ async fn live_frames_without_iii_stream() {
         .to_string();
     eprintln!("[live] sessions {c1}, {c2}");
 
-    // A frame stored before anyone binds: only the initial read shows it.
+    // A frame stored before anyone observes: only the initial read shows it.
     call(
         &iii,
         "computer::screencast::start",
@@ -253,9 +269,9 @@ async fn live_frames_without_iii_stream() {
     let a = viewer(&consumer, "live::viewer-a", Duration::ZERO);
     let b = viewer(&consumer, "live::viewer-b", Duration::ZERO);
     let s = viewer(&consumer, "live::viewer-slow", Duration::from_millis(300));
-    let _ta = bind(&consumer, "live::viewer-a", json!({ "session_id": c1 }));
-    let _tb = bind(&consumer, "live::viewer-b", json!({ "session_id": c2 }));
-    let ts = bind(&consumer, "live::viewer-slow", json!({ "session_id": c1 }));
+    let _oa = observe(&consumer, "live::viewer-a", json!({ "session_id": c1 })).await;
+    let _ob = observe(&consumer, "live::viewer-b", json!({ "session_id": c2 })).await;
+    let os = observe(&consumer, "live::viewer-slow", json!({ "session_id": c1 })).await;
 
     wait_for("A notifications", Duration::from_secs(10), || {
         seqs(&a).len() >= 10
@@ -263,7 +279,10 @@ async fn live_frames_without_iii_stream() {
     .await;
     let note = a.lock().unwrap().last().cloned().unwrap();
     assert_eq!(note["session_id"], c1.as_str());
-    assert_eq!(note["bytes"], (FRAME_BYTES + 4) as u64);
+    assert!(
+        note["bytes"].as_u64().is_some_and(|bytes| bytes > 0),
+        "{note}"
+    );
     assert!(note.get("frame").is_none() && note.get("data").is_none());
     let note_len = note.to_string().len();
     eprintln!("[live] notification ({note_len} bytes): {note}");
@@ -298,16 +317,18 @@ async fn live_frames_without_iii_stream() {
         seqs(&b).len() >= 3
     })
     .await;
-    assert!(b
-        .lock()
-        .unwrap()
-        .iter()
-        .all(|p| p["session_id"] == c2.as_str()));
-    assert!(a
-        .lock()
-        .unwrap()
-        .iter()
-        .all(|p| p["session_id"] == c1.as_str()));
+    assert!(
+        b.lock()
+            .unwrap()
+            .iter()
+            .all(|p| p["session_id"] == c2.as_str())
+    );
+    assert!(
+        a.lock()
+            .unwrap()
+            .iter()
+            .all(|p| p["session_id"] == c1.as_str())
+    );
 
     // Slow consumer: coalesced, newest-first, no backlog.
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -330,7 +351,9 @@ async fn live_frames_without_iii_stream() {
         slow.len(),
         fast.len()
     );
-    ts.unregister();
+    os.dispose()
+        .await
+        .expect("dispose the slow viewer's observer");
 
     // Cleanup on session end: c1 stops -> `cleared`, the frame is gone.
     let stopped = call(

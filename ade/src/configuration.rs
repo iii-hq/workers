@@ -6,7 +6,7 @@
 //! the entry: it changes on every click, and the configuration YAML is meant
 //! to be committed. It lives in `<data_dir>/workspace.json` instead
 //! ([`crate::workspace_store`]); [`migrate_legacy_workspace`] moves the
-//! `workspace` section entries written by older Console versions still carry.
+//! `workspace` section entries written by older ADE versions still carry.
 //!
 //! The local YAML/CLI port is a first-registration seed and a fallback when the
 //! configuration worker is unavailable. Once stored, `http_port` is fetched
@@ -16,7 +16,7 @@
 //! untouched; a successful bind starts the replacement before gracefully
 //! draining the old listener.
 //!
-//! Configuration integration remains best-effort so a directly-run Console
+//! Configuration integration remains best-effort so a directly-run ADE worker
 //! can still serve when the configuration worker is disabled or unreachable.
 
 use std::collections::HashSet;
@@ -24,16 +24,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
-use iii_sdk::protocol::{RegisterTriggerInput, TriggerRequest};
-use iii_sdk::{IIIClient, RegisterFunction};
-use serde_json::{json, Value};
+use iii_sdk::{CallRequest, Capture, IIIClient, RegisterFunction, Source};
+use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
 use crate::server::{self, AppState, ServerControlCell};
 use crate::ui_assets::UiControl;
-use crate::workspace_store::{default_data_dir, WorkspaceStore};
+use crate::workspace_store::{WorkspaceStore, default_data_dir};
 
-/// Live port snapshot used by `console::status` and the rebind path.
+/// Live port snapshot used by `ade::status` and the rebind path.
 pub type PortCell = Arc<RwLock<u16>>;
 
 /// Serializes fetch → validate → bind → swap across overlapping update events.
@@ -98,8 +97,8 @@ const CONFIG_RETRY_BACKOFF_MS: u64 = 250;
 
 /// The `console` entry schema. `http_port` is strictly bounded to a TCP port
 /// and `data_dir` to a non-empty path; the UI-owned preference sections stay
-/// deliberately permissive so their detailed shapes can evolve without a
-/// console-worker redeploy. Only the preference envelope — `traces.views[]`
+/// deliberately permissive so their detailed shapes can evolve without an
+/// ADE worker redeploy. Only the preference envelope — `traces.views[]`
 /// entries carrying `id` and `name` — is pinned.
 fn schema() -> Value {
     json!({
@@ -115,8 +114,8 @@ fn schema() -> Value {
             "http_host": {
                 "type": "string",
                 "minLength": 1,
-                "default": "0.0.0.0",
-                "description": "Interface the ADE listens on: 0.0.0.0 (the default) for every interface, so other machines on the network can open it; 127.0.0.1 for this machine only. Applies at the next start."
+                "default": "127.0.0.1",
+                "description": "Interface the ADE listens on: 127.0.0.1 (the default) for this machine only; set 0.0.0.0 explicitly for remote access. This exposes the unauthenticated engine WebSocket proxy to reachable network clients. For remote access, use an authenticated TLS reverse proxy and restrict direct access to the ADE listener to that proxy. Applies at the next start."
             },
             "data_dir": {
                 "type": "string",
@@ -169,9 +168,23 @@ fn schema() -> Value {
                 },
                 "additionalProperties": true
             },
+            "tabs": {
+                "type": "object",
+                "description": "Workspace tab strip preferences.",
+                "properties": {
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 64,
+                        "default": 10,
+                        "description": "How many workspace tabs may be open at once. The new-tab controls disable at the limit; tabs already open above a lowered limit stay open. Changes apply live."
+                    }
+                },
+                "additionalProperties": true
+            },
             "injectableUi": {
                 "type": "object",
-                "description": "Injectable worker UI controls (console:script / console:style / console:module assets).",
+                "description": "Injectable worker UI controls (the assets workers ship as ade::ui::asset observers of kind script, style or module).",
                 "properties": {
                     "disabledWorkers": {
                         "type": "array",
@@ -220,6 +233,9 @@ fn default_value(http_port: u16, data_dir: &str) -> Value {
                 "hiddenWorkers": ["context-manager", "session-manager"]
             }
         },
+        "tabs": {
+            "limit": 10
+        },
         "injectableUi": {
             "disabledWorkers": []
         }
@@ -235,11 +251,11 @@ pub async fn register_console_config(
     seed_http_port: u16,
     seed_data_dir: &str,
 ) -> Result<(), String> {
-    iii_console_ui::register_configuration_identity(iii, "console", config_id());
+    iii_console_ui::register_configuration_identity(iii, "ade", config_id());
     let existing = existing_value(iii)
         .await
         .map_err(|error| format!("console configuration lookup failed: {error}"))?;
-    // Entries created by older Console versions already contain preferences
+    // Entries created by older ADE versions already contain preferences
     // but no port. Backfill the active local seed after the schema refresh so
     // the configuration form displays the listener's real value and future
     // restarts no longer depend on a possibly-changed local seed.
@@ -282,18 +298,23 @@ pub async fn register_console_config(
 /// Initialize atomically when supported, otherwise use the warned legacy path.
 async fn ensure_configuration(iii: &IIIClient, payload: serde_json::Value) -> Result<(), String> {
     initialization::ensure_with(payload, |function, payload| {
-        trigger_configuration_with_retry(iii, function, payload)
+        call_configuration_with_retry(iii, function, payload)
     })
     .await
 }
 
+// The shared module also carries `get_value_with`, which this worker does
+// not call (the ide worker does).
+#[allow(dead_code)]
 #[path = "../../crates/config-client/src/initialization.rs"]
 mod initialization;
 
-const CONFIG_CHANGE_FN_ID: &str = "console::on-config-change";
+const CONFIG_CHANGE_FN_ID: &str = "ade::on-config-change";
+/// The configuration worker's change event, observed for this entry.
+const ON_UPDATED_FN: &str = "configuration::on-updated";
 
 /// Fetch the runtime-owned fields from the authoritative entry. A missing
-/// `http_port` or `data_dir` (including entries created by older Console
+/// `http_port` or `data_dir` (including entries created by older ADE
 /// versions) retains the supplied seed/fallback value.
 pub async fn fetch_runtime_config(
     iii: &IIIClient,
@@ -318,7 +339,9 @@ fn runtime_config_from(
                 "stored `console.http_port` must be an integer from 0 to 65535".to_string()
             })?,
         Some(_) => {
-            return Err("stored `console.http_port` must be an integer from 0 to 65535".to_string())
+            return Err(
+                "stored `console.http_port` must be an integer from 0 to 65535".to_string(),
+            );
         }
     };
 
@@ -349,7 +372,7 @@ fn runtime_config_from(
 }
 
 /// One-time move of the `workspace` section (tabs, panes, active pointer)
-/// out of the configuration entry into the workspace store. Older Console
+/// out of the configuration entry into the workspace store. Older ADE
 /// versions persisted the layout there; it is ephemeral state and the YAML is
 /// meant to be committed. The stored layout is imported only when the file
 /// does not exist yet (a file already there is the newer truth); the section
@@ -390,10 +413,12 @@ pub async fn apply_runtime_ui(config: &RuntimeConfig, control: Option<&UiControl
     }
 }
 
-/// Register the configuration update handler and subscription. Every delivery
+/// Register the configuration update handler and observe
+/// `configuration::on-updated` for this entry with it. Every delivery
 /// re-fetches the authoritative value under `apply_lock`; the discoverable
-/// handler never trusts caller-supplied payload data.
-pub fn register_config_trigger(
+/// handler never trusts caller-supplied payload data. The observer stays
+/// `pending` while the configuration worker is absent.
+pub fn register_config_observer(
     iii: &Arc<IIIClient>,
     port: PortCell,
     state: AppState,
@@ -401,7 +426,7 @@ pub fn register_config_trigger(
     ui_control: Option<UiControl>,
     workspace: Arc<WorkspaceStore>,
     apply_lock: ApplyLock,
-) -> Result<(), Error> {
+) {
     let iii_for_fn = iii.clone();
     iii.register_function(
         CONFIG_CHANGE_FN_ID,
@@ -434,18 +459,27 @@ pub fn register_config_trigger(
         .metadata(json!({ "internal": true })),
     );
 
-    iii.register_trigger(RegisterTriggerInput::new(
-        "configuration".to_string(),
-        CONFIG_CHANGE_FN_ID.to_string(),
-        json!({
-            "configuration_id": config_id(),
-            "event_types": ["configuration:updated"],
-        }),
-    ))?;
-    Ok(())
+    // The observer lives as long as the worker's connection; dropping the
+    // handle does not dispose it.
+    iii.observe(
+        Source::function(ON_UPDATED_FN)
+            .namespace("default")
+            .filters(update_filters())
+            .capture([Capture::Output]),
+        CONFIG_CHANGE_FN_ID,
+    );
 }
 
-/// Catch up after trigger registration, and serve as the trigger handler body.
+/// Selects the `configuration:updated` events of the console entry.
+fn update_filters() -> Value {
+    json!({
+        "input.id": { "$eq": config_id() },
+        "input.event_type": { "$eq": "configuration:updated" },
+    })
+}
+
+/// Catch up once the observer is in place, and serve as the observer
+/// target's body.
 /// Errors are logged and keep the previous listener/runtime state intact.
 pub async fn apply_current_config(
     iii: &IIIClient,
@@ -475,14 +509,14 @@ pub async fn apply_current_config(
                 %error,
                 old = current_port,
                 new = candidate.http_port,
-                "console rebind failed; keeping previous port and listener"
+                "ADE rebind failed; keeping previous port and listener"
             );
             return;
         }
         tracing::info!(
             old = current_port,
             new = candidate.http_port,
-            "console server rebound after configuration change; old port shutting down"
+            "ADE server rebound after configuration change; old port shutting down"
         );
     }
 
@@ -490,14 +524,14 @@ pub async fn apply_current_config(
     if workspace.set_dir(next_data_dir.clone()).await {
         tracing::info!(
             data_dir = %next_data_dir.display(),
-            "console workspace store re-pointed after configuration change"
+            "ADE workspace store re-pointed after configuration change"
         );
     }
 
     apply_runtime_ui(&candidate, ui_control).await;
 }
 
-/// Rebind the Console listener with the HTTP worker's bind-new-before-stop-old
+/// Rebind the ADE listener with the HTTP worker's bind-new-before-stop-old
 /// ordering. All fallible work completes before the live port snapshot or
 /// current-server slot changes.
 async fn rebind(
@@ -513,7 +547,7 @@ async fn rebind(
         let mut current = control.lock().await;
         if current.is_none() {
             server::stop_old_server(new_control);
-            anyhow::bail!("console server is already shut down");
+            anyhow::bail!("ADE server is already shut down");
         }
 
         *port.write().await = new_port;
@@ -552,18 +586,16 @@ pub struct ConfigChangeRequest {}
 
 /// `Ok(None)` when the entry does not exist or holds `null`.
 pub(crate) async fn existing_value(iii: &IIIClient) -> Result<Option<Value>, String> {
-    match trigger_configuration_with_retry(iii, "configuration::get", json!({ "id": config_id() }))
-        .await
-    {
-        Ok(resp) => Ok(resp.get("value").filter(|v| !v.is_null()).cloned()),
-        Err(e) if is_not_found(&e) => Ok(None),
-        Err(e) => Err(e),
-    }
+    let stored = initialization::get_value_with(config_id(), |function, payload| {
+        call_configuration_with_retry(iii, function, payload)
+    })
+    .await?;
+    Ok(stored.filter(|value| !value.is_null()))
 }
 
 /// Replace the stored `console` entry wholesale (`configuration::set`).
 pub(crate) async fn set_value(iii: &IIIClient, value: Value) -> Result<(), String> {
-    trigger_configuration_with_retry(
+    call_configuration_with_retry(
         iii,
         "configuration::set",
         json!({ "id": config_id(), "value": value }),
@@ -572,7 +604,7 @@ pub(crate) async fn set_value(iii: &IIIClient, value: Value) -> Result<(), Strin
     .map(|_| ())
 }
 
-pub(crate) async fn trigger_configuration_with_retry(
+pub(crate) async fn call_configuration_with_retry(
     iii: &IIIClient,
     function_id: &str,
     payload: Value,
@@ -580,8 +612,8 @@ pub(crate) async fn trigger_configuration_with_retry(
     let mut last_err = String::new();
     for attempt in 1..=CONFIG_RETRIES {
         match iii
-            .trigger(
-                TriggerRequest {
+            .call(
+                CallRequest {
                     function_id: function_id.to_string(),
                     payload: payload.clone(),
                     action: None,
@@ -612,29 +644,6 @@ pub(crate) async fn trigger_configuration_with_retry(
     ))
 }
 
-/// `true` only when the error carries the configuration worker's standalone
-/// `NOT_FOUND` entry code, identified by the outermost `remote error (<code>)` envelope code rather than a substring or token scan of the message, so
-/// a compound code such as `RESOURCE_NOT_FOUND`/`STATEMENT_NOT_FOUND` or the
-/// engine's lowercase missing-FUNCTION code `function_not_found` still
-/// propagates as a failure instead of being read as "nothing stored yet".
-fn is_not_found(error: &str) -> bool {
-    // Anchor on the SDK's own rendering instead of scanning the whole string:
-    // a remote failure prints as `remote error ({code}): {message}`, and this
-    // worker wraps a retried get as
-    // `configuration::get failed after CONFIG_RETRIES attempts: {err}`. Peel
-    // exactly that one wrapper (never a foreign one or a different attempt
-    // count) and then require the NOT_FOUND envelope at the very start, so a
-    // NOT_FOUND code buried in an unrelated message, a nested envelope, or a
-    // different wrapper stays a real failure and propagates.
-    const RETRY_WRAPPER: &str = "configuration::get failed after 3 attempts: ";
-    const _: () = assert!(CONFIG_RETRIES == 3);
-    let raw = error.trim();
-    let raw = raw.strip_prefix(RETRY_WRAPPER).unwrap_or(raw);
-    raw == "NOT_FOUND"
-        || raw == "remote error (NOT_FOUND):"
-        || raw.starts_with("remote error (NOT_FOUND): ")
-}
-
 #[cfg(test)]
 mod tests {
     include!(concat!(
@@ -642,12 +651,16 @@ mod tests {
         "/../crates/config-client/tests/support/is_not_found_cases.rs"
     ));
 
-    /// The missing-entry classifier only seeds on the configuration worker's
-    /// standalone `NOT_FOUND` envelope; every unrelated failure or compound
-    /// code propagates instead of clobbering a stored value with a default.
     #[test]
-    fn is_not_found_matches_only_the_envelope_code() {
-        assert_missing_entry_contract(super::is_not_found);
+    fn shared_reader_matches_only_the_missing_entry_envelope_code() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        assert_missing_entry_contract(|error| {
+            runtime
+                .block_on(initialization::get_value_with(config_id(), |_, _| {
+                    std::future::ready(Err(error.to_string()))
+                }))
+                .is_ok_and(|value| value.is_none())
+        });
     }
 
     use super::*;
@@ -680,6 +693,22 @@ mod tests {
         let section = &s["properties"]["injectableUi"]["properties"]["disabledWorkers"];
         assert_eq!(section["type"], "array");
         assert_eq!(section["items"]["type"], "string");
+        let description = s["properties"]["injectableUi"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(description.contains("ade::ui::asset"), "{description}");
+    }
+
+    #[test]
+    fn schema_exposes_the_tab_limit() {
+        let limit = &schema()["properties"]["tabs"]["properties"]["limit"];
+        assert_eq!(limit["type"], "integer");
+        assert_eq!(limit["minimum"], 1);
+        assert_eq!(limit["maximum"], 64);
+        assert_eq!(limit["default"], 10);
+        // The out-of-the-box entry states the same number, so the form shows
+        // it rather than an empty field.
+        assert_eq!(default_value(3113, "data/ade")["tabs"]["limit"], 10);
     }
 
     #[test]
@@ -706,7 +735,7 @@ mod tests {
             runtime_config_from(Some(&json!({ "http_host": "localhost" })), 3113, "data/ade")
                 .is_err()
         );
-        assert_eq!(schema()["properties"]["http_host"]["default"], "0.0.0.0");
+        assert_eq!(schema()["properties"]["http_host"]["default"], "127.0.0.1");
     }
 
     #[test]
@@ -824,24 +853,12 @@ mod tests {
     fn seed_starts_with_no_disabled_workers() {
         let v = default_value(3113, "data/ade");
         assert!(disabled_workers_from(&v).is_empty());
-        assert!(v["injectableUi"]["disabledWorkers"]
-            .as_array()
-            .unwrap()
-            .is_empty());
-    }
-
-    fn two_free_ports() -> (u16, u16) {
-        loop {
-            let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let second = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let ports = (
-                first.local_addr().unwrap().port(),
-                second.local_addr().unwrap().port(),
-            );
-            if ports.0 != ports.1 {
-                return ports;
-            }
-        }
+        assert!(
+            v["injectableUi"]["disabledWorkers"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     async fn wait_for_connection(port: u16, expected: bool) -> bool {
@@ -859,18 +876,21 @@ mod tests {
 
     #[tokio::test]
     async fn rebind_starts_new_port_before_stopping_old_listener() {
-        let (old_port, new_port) = two_free_ports();
         let state = AppState::new(Arc::new("ws://127.0.0.1:1".to_string()), None, None, None);
-        let handle = server::start(old_port, state.clone()).await.unwrap();
+        // Let each listener retain its OS-assigned port from the first bind.
+        // Probing then releasing a free port races concurrent socket users.
+        let handle = server::start(0, state.clone()).await.unwrap();
+        let old_port = handle.local_addr.port();
         let port = new_port_cell(old_port);
 
         assert!(wait_for_connection(old_port, true).await);
-        rebind(&port, &state, &handle.control, new_port)
-            .await
-            .unwrap();
+        rebind(&port, &state, &handle.control, 0).await.unwrap();
 
-        assert_eq!(*port.read().await, new_port);
-        assert_eq!(handle.current_addr().await.unwrap().port(), new_port);
+        // The snapshot holds the requested setting; the handle has the
+        // actual ephemeral port selected while the old listener was bound.
+        assert_eq!(*port.read().await, 0);
+        let new_port = handle.current_addr().await.unwrap().port();
+        assert_ne!(new_port, old_port);
         assert!(wait_for_connection(new_port, true).await);
         assert!(wait_for_connection(old_port, false).await);
 
@@ -879,19 +899,22 @@ mod tests {
 
     #[tokio::test]
     async fn failed_rebind_keeps_old_port_and_listener() {
-        let (old_port, occupied_port) = two_free_ports();
         // Reserve the exact interface rebind uses. On macOS a wildcard
         // listener does not necessarily prevent a loopback bind to the same port.
-        let occupied = tokio::net::TcpListener::bind((server::bind_host(), occupied_port))
+        let occupied = tokio::net::TcpListener::bind((server::bind_host(), 0))
             .await
             .unwrap();
+        let occupied_port = occupied.local_addr().unwrap().port();
         let state = AppState::new(Arc::new("ws://127.0.0.1:1".to_string()), None, None, None);
-        let handle = server::start(old_port, state.clone()).await.unwrap();
+        let handle = server::start(0, state.clone()).await.unwrap();
+        let old_port = handle.local_addr.port();
         let port = new_port_cell(old_port);
 
-        assert!(rebind(&port, &state, &handle.control, occupied_port)
-            .await
-            .is_err());
+        assert!(
+            rebind(&port, &state, &handle.control, occupied_port)
+                .await
+                .is_err()
+        );
         assert_eq!(*port.read().await, old_port);
         assert_eq!(handle.current_addr().await.unwrap().port(), old_port);
         assert!(wait_for_connection(old_port, true).await);

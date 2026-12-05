@@ -6,7 +6,7 @@
  * chats are pre-filled with so files land where the user is working).
  */
 
-import { listHarnessProjects } from '@/lib/backend/projects'
+import { listSavedFolders } from '@/lib/backend/folders'
 import { functionRegistered } from '@/lib/function-presence'
 import { getIiiClient } from '@/lib/iii-client'
 import type { WorkingDirScope } from '@/types/chat'
@@ -25,7 +25,7 @@ interface HarnessFilesystemInfoResult {
 }
 
 /**
- * iii triggers reject with a plain object `{ code, message }`, not an Error,
+ * iii calls reject with a plain object `{ code, message }`, not an Error,
  * and the message is often a nested `handler error: {"code":"C211","message":"…"}`.
  * Pull out the human-readable inner message.
  */
@@ -65,7 +65,9 @@ export type WorkspaceValidation =
 export type WorkingDirActivation =
   | { status: 'valid'; path: string }
   | { status: 'recovered'; path: string | null }
-  | { status: 'unavailable'; path: string }
+  /** `missing`: the saved folder is confirmed gone, but no fallback could be
+   * resolved either (as opposed to the check itself being unavailable). */
+  | { status: 'unavailable'; path: string; missing?: true }
 
 export function workingDirRecoveryNotice(
   savedDir: string,
@@ -93,7 +95,9 @@ export function workingDirScopeNotice(scope: WorkingDirScope): {
       ? scope.path === null
         ? 'working directory cleared; this session is now unscoped — applies to the messages that follow'
         : `working directory changed to ${scope.path} — applies to the messages that follow`
-      : workingDirRecoveryNotice(previous ?? '(unknown)', scope.path)
+      : scope.cause === 'moved'
+        ? `the agent moved this session's work to ${scope.path}; shell and file operations already run there`
+        : workingDirRecoveryNotice(previous ?? '(unknown)', scope.path)
   return { content, scope }
 }
 
@@ -117,7 +121,7 @@ export async function validateWorkspaceDir(
   }
   try {
     const client = await getIiiClient()
-    const res = await client.trigger<WorkspaceValidateResult>(
+    const res = await client.call<WorkspaceValidateResult>(
       WORKSPACE_VALIDATE_FUNCTION_ID,
       { path: dir },
     )
@@ -139,40 +143,46 @@ let defaultWorkingDirPromise: Promise<string | null> | null = null
  * root (its launch folder), accepted only when the live shell validates it.
  * Resolves to `null` when the harness has no default, the folder is invalid
  * on the shell host, or either worker is unreachable — callers then leave the
- * chat unscoped exactly as before. Cached for the page's lifetime (the stack's
- * launch folder doesn't move).
+ * chat unscoped exactly as before. A resolved answer is cached for the page's
+ * lifetime (the stack's launch folder doesn't move); an unreachable harness or
+ * shell is not an answer, so the next call asks again. Otherwise a page opened
+ * while the stack was still starting (harness starts last) left every later
+ * new chat on "Choose folder" until a reload.
  */
 export function fetchDefaultWorkingDir(): Promise<string | null> {
   if (!defaultWorkingDirPromise) {
-    defaultWorkingDirPromise = resolveDefaultWorkingDir()
+    const pending: Promise<string | null> = resolveLiveDefaultWorkingDir().then(
+      (result) => {
+        if (result.status === 'resolved') return result.path
+        if (defaultWorkingDirPromise === pending)
+          defaultWorkingDirPromise = null
+        return null
+      },
+    )
+    defaultWorkingDirPromise = pending
   }
   return defaultWorkingDirPromise
 }
 
 /**
  * The working directory a NEW chat is pre-filled with: the most recently
- * used harness project (`data/harness-projects.json`, bumped on every pick),
+ * used saved folder (`harness::folders`, bumped on every pick),
  * shell-validated; when the catalog is empty, unreachable, or its top entry
  * no longer validates, the stack default from `fetchDefaultWorkingDir`.
- * Not cached: the last-used project moves with every selection.
+ * Not cached: the last-used folder moves with every selection.
  */
 export async function fetchNewChatWorkingDir(): Promise<string | null> {
   try {
-    const [latest] = await listHarnessProjects()
+    const [latest] = await listSavedFolders()
     if (latest) {
       const validated = await validateWorkspaceDir(latest.path)
       if (validated.ok) return validated.path
     }
   } catch {
-    // Older harness without the projects catalog, or a transient failure:
+    // Older harness without the folder catalogue, or a transient failure:
     // fall through to the stack default.
   }
   return fetchDefaultWorkingDir()
-}
-
-async function resolveDefaultWorkingDir(): Promise<string | null> {
-  const result = await resolveLiveDefaultWorkingDir()
-  return result.status === 'resolved' ? result.path : null
 }
 
 type DefaultWorkingDirResolution =
@@ -182,7 +192,7 @@ type DefaultWorkingDirResolution =
 async function resolveLiveDefaultWorkingDir(): Promise<DefaultWorkingDirResolution> {
   try {
     const client = await getIiiClient()
-    const info = await client.trigger<HarnessFilesystemInfoResult>(
+    const info = await client.call<HarnessFilesystemInfoResult>(
       HARNESS_FILESYSTEM_INFO_FUNCTION_ID,
       {},
     )
@@ -231,7 +241,7 @@ export async function activateWorkingDir(
 
   const fallback = await resolveLiveDefaultWorkingDir()
   if (fallback.status === 'unavailable') {
-    return { status: 'unavailable', path: savedDir }
+    return { status: 'unavailable', path: savedDir, missing: true }
   }
   defaultWorkingDirPromise = Promise.resolve(fallback.path)
   return { status: 'recovered', path: fallback.path }

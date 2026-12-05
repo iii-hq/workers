@@ -12,14 +12,16 @@ import type {
   ComposerControlRegistration,
   ConfigFormLayout,
   ConfigFormProps,
-  FunctionTriggerRenderer,
+  ContextSectionRegistration,
+  FunctionCallRenderer,
   MentionRendererRegistration,
+  MessageBlockRendererRegistration,
+  ObserverActivityRenderer,
   OverlayRegistration,
   PageRegistration,
   ProviderConfigFormProps,
   SessionChipRegistration,
   SessionTurnSummaryRegistration,
-  TriggerActivityRenderer,
 } from '@/types/injectable-ui'
 
 export interface RegisteredPage extends PageRegistration {
@@ -30,13 +32,13 @@ export interface RegisteredPage extends PageRegistration {
 }
 
 export interface RegisteredRenderer {
-  renderer: FunctionTriggerRenderer
+  renderer: FunctionCallRenderer
   scope: string
   path: string
 }
 
-export interface RegisteredTriggerActivityRenderer {
-  renderer: TriggerActivityRenderer
+export interface RegisteredObserverActivityRenderer {
+  renderer: ObserverActivityRenderer
   scope: string
   path: string
 }
@@ -72,6 +74,32 @@ export interface RegisteredSessionTurnSummary
   path: string
 }
 
+export interface RegisteredContextSection extends ContextSectionRegistration {
+  scope: string
+  path: string
+  /** Numbers each registration, so a replaced one renders afresh. */
+  registrationId: number
+}
+
+/** The Context panel's own sections, in their default order. */
+/**
+ * The Context panel's own sections in their default order (chat-projects
+ * D11): the common ones every surface shows first — Subagents, Pull
+ * requests, Links, Attachments, Images — then the ADE's own.
+ */
+export const CONTEXT_PANEL_GROUPS = [
+  'sidechats',
+  'subagents',
+  'prs',
+  'links',
+  'attachments',
+  'images',
+  'tracking',
+  'project',
+  'tickets',
+  'observers',
+] as const
+
 export interface RegisteredComposerAction extends ComposerActionRegistration {
   scope: string
   path: string
@@ -83,6 +111,13 @@ export interface RegisteredComposerControl extends ComposerControlRegistration {
 }
 
 export interface RegisteredOverlay extends OverlayRegistration {
+  scope: string
+  path: string
+}
+
+/** `render` comes pre-wrapped by the loader (scope element + ErrorBoundary). */
+export interface RegisteredMessageBlockRenderer
+  extends MessageBlockRendererRegistration {
   scope: string
   path: string
 }
@@ -157,16 +192,19 @@ export type UiAssetsStatus = 'loading' | 'ready' | 'unavailable'
 
 const pagesStore = createStore<RegisteredPage>()
 const renderersStore = createStore<RegisteredRenderer>()
-const triggerActivityRenderersStore =
-  createStore<RegisteredTriggerActivityRenderer>()
+const observerActivityRenderersStore =
+  createStore<RegisteredObserverActivityRenderer>()
 const configFormsStore = createStore<RegisteredConfigForm>()
 const providerConfigFormsStore = createStore<RegisteredProviderConfigForm>()
 const sessionChipsStore = createStore<RegisteredSessionChip>()
 const sessionTurnSummariesStore = createStore<RegisteredSessionTurnSummary>()
+const contextSectionsStore = createStore<RegisteredContextSection>()
+let lastContextSectionRegistration = 0
 const composerActionsStore = createStore<RegisteredComposerAction>()
 const composerControlsStore = createStore<RegisteredComposerControl>()
 const overlaysStore = createStore<RegisteredOverlay>()
 const mentionRenderersStore = createStore<RegisteredMentionRenderer>()
+const messageBlockRenderersStore = createStore<RegisteredMessageBlockRenderer>()
 const uiAssetsStatusStore = createValueStore<UiAssetsStatus>('unavailable')
 
 /**
@@ -189,10 +227,10 @@ export function registerExtRenderer(entry: RegisteredRenderer): () => void {
   return renderersStore.add(entry)
 }
 
-export function registerExtTriggerActivityRenderer(
-  entry: RegisteredTriggerActivityRenderer,
+export function registerExtObserverActivityRenderer(
+  entry: RegisteredObserverActivityRenderer,
 ): () => void {
-  return triggerActivityRenderersStore.add(entry)
+  return observerActivityRenderersStore.add(entry)
 }
 
 /** Duplicate configuration id: last registration wins in lookups. */
@@ -315,12 +353,48 @@ export function registerExtMentionRenderer(
   return mentionRenderersStore.add(entry)
 }
 
+/** Duplicate tag: last registration wins in `useExtMessageBlockRenderers`. */
+export function registerExtMessageBlockRenderer(
+  entry: RegisteredMessageBlockRenderer,
+): () => void {
+  const duplicate = messageBlockRenderersStore
+    .get()
+    .find((renderer) => renderer.tag === entry.tag)
+  if (duplicate && duplicate.path !== entry.path) {
+    console.warn(
+      `[iii-ui] duplicate message block renderer for '<${entry.tag}>' - ` +
+        `'${entry.path}' overrides '${duplicate.path}'`,
+    )
+  }
+  return messageBlockRenderersStore.add(entry)
+}
+
 export function getExtPages(): readonly RegisteredPage[] {
   return pagesStore.get()
 }
 
-export function getExtTriggerActivityRenderers(): readonly RegisteredTriggerActivityRenderer[] {
-  return triggerActivityRenderersStore.get()
+export function getExtObserverActivityRenderers(): readonly RegisteredObserverActivityRenderer[] {
+  return observerActivityRenderersStore.get()
+}
+
+/**
+ * Resolves `true` once a page with `id` is registered — at once when it
+ * already is — or `false` after `timeoutMs`. A worker that just connected
+ * registers its pages only when the console has loaded its script.
+ */
+export function whenExtPage(id: string, timeoutMs: number): Promise<boolean> {
+  if (getExtPage(id)) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    const finish = (found: boolean) => {
+      clearTimeout(timer)
+      unsubscribe()
+      resolve(found)
+    }
+    const unsubscribe = pagesStore.subscribe(() => {
+      if (getExtPage(id)) finish(true)
+    })
+    const timer = setTimeout(() => finish(false), timeoutMs)
+  })
 }
 
 /** Last registration wins for duplicate ids. */
@@ -414,6 +488,37 @@ export function useExtMentionRenderer(
   }, [renderers, provider])
 }
 
+function messageBlockRenderersByTag(
+  renderers: readonly RegisteredMessageBlockRenderer[],
+): ReadonlyMap<string, RegisteredMessageBlockRenderer> {
+  return new Map(renderers.map((renderer) => [renderer.tag, renderer]))
+}
+
+/** Message-block renderers by tag; last registration wins. */
+export function getExtMessageBlockRenderers(): ReadonlyMap<
+  string,
+  RegisteredMessageBlockRenderer
+> {
+  return messageBlockRenderersByTag(messageBlockRenderersStore.get())
+}
+
+/**
+ * Message-block renderers by tag, the last registration winning. Memoized on
+ * the store snapshot, so the lookup holds while the transcript re-renders per
+ * streamed token.
+ */
+export function useExtMessageBlockRenderers(): ReadonlyMap<
+  string,
+  RegisteredMessageBlockRenderer
+> {
+  const renderers = useSyncExternalStore(
+    messageBlockRenderersStore.subscribe,
+    messageBlockRenderersStore.get,
+    () => EMPTY,
+  )
+  return useMemo(() => messageBlockRenderersByTag(renderers), [renderers])
+}
+
 export function useExtPages(): readonly RegisteredPage[] {
   return useSyncExternalStore(pagesStore.subscribe, pagesStore.get, () => EMPTY)
 }
@@ -426,10 +531,10 @@ export function useExtRenderers(): readonly RegisteredRenderer[] {
   )
 }
 
-export function useExtTriggerActivityRenderers(): readonly RegisteredTriggerActivityRenderer[] {
+export function useExtObserverActivityRenderers(): readonly RegisteredObserverActivityRenderer[] {
   return useSyncExternalStore(
-    triggerActivityRenderersStore.subscribe,
-    triggerActivityRenderersStore.get,
+    observerActivityRenderersStore.subscribe,
+    observerActivityRenderersStore.get,
     () => EMPTY,
   )
 }
@@ -491,6 +596,50 @@ export function useExtSessionTurnSummaries(): readonly RegisteredSessionTurnSumm
     () => EMPTY,
   )
   return useMemo(() => dedupeSessionTurnSummaries(summaries), [summaries])
+}
+
+/**
+ * Duplicate section id: last registration wins in the Context panel. The
+ * panel's own ids are refused: a worker cannot replace them.
+ */
+export function registerExtContextSection(
+  entry: Omit<RegisteredContextSection, 'registrationId'>,
+): () => void {
+  if ((CONTEXT_PANEL_GROUPS as readonly string[]).includes(entry.id)) {
+    console.warn(
+      `[iii-ui] context section id '${entry.id}' from '${entry.path}' is ` +
+        "one of the panel's own; it is ignored",
+    )
+    return () => {}
+  }
+  const duplicate = contextSectionsStore
+    .get()
+    .find((section) => section.id === entry.id)
+  if (duplicate && duplicate.path !== entry.path) {
+    console.warn(
+      `[iii-ui] duplicate context section id '${entry.id}' - ` +
+        `'${entry.path}' overrides '${duplicate.path}'`,
+    )
+  }
+  lastContextSectionRegistration += 1
+  return contextSectionsStore.add({
+    ...entry,
+    registrationId: lastContextSectionRegistration,
+  })
+}
+
+/** Workers' Context panel sections deduplicated by id; last registration wins. */
+export function useExtContextSections(): readonly RegisteredContextSection[] {
+  const sections = useSyncExternalStore(
+    contextSectionsStore.subscribe,
+    contextSectionsStore.get,
+    () => EMPTY,
+  )
+  return useMemo(() => {
+    const byId = new Map<string, RegisteredContextSection>()
+    for (const section of sections) byId.set(section.id, section)
+    return [...byId.values()]
+  }, [sections])
 }
 
 function dedupeComposerActions(

@@ -133,6 +133,25 @@ workers:
         - build
         outputs:
         - dist
+      - workspace_root: .
+        source_path: browser/native-ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
     publish: true
   canvas:
     source:
@@ -178,12 +197,11 @@ workers:
         version: 22.20.0
       package_manager:
         name: pnpm
-        version: 10.18.2
+        version: 11.13.1
       lockfile: pnpm-lock.yaml
       install_command:
       - pnpm
       - install
-      - --ignore-workspace
       - --frozen-lockfile
       build_command:
       - pnpm
@@ -372,14 +390,7 @@ workers:
         name: rust
         version: 1.97.1
       binary: context-manager
-      targets:
-      - aarch64-apple-darwin
-      - x86_64-apple-darwin
-      - x86_64-unknown-linux-gnu
-      - x86_64-unknown-linux-musl
-      - aarch64-unknown-linux-gnu
-      - armv7-unknown-linux-gnueabihf
-      windows_exception: published releases have never included a Windows build
+      targets: *id001
       frontends:
       - workspace_root: .
         source_path: context-manager/ui
@@ -445,12 +456,11 @@ workers:
         version: 22.20.0
       package_manager:
         name: pnpm
-        version: 10.18.2
+        version: 11.13.1
       lockfile: pnpm-lock.yaml
       install_command:
       - pnpm
       - install
-      - --ignore-workspace
       - --frozen-lockfile
       build_command:
       - pnpm
@@ -737,6 +747,38 @@ workers:
       binary: http
       targets: *id001
     publish: true
+  iii-cloud:
+    source:
+      path: iii-cloud
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: iii-cloud
+      targets: *id001
+      frontends:
+      - workspace_root: .
+        source_path: iii-cloud/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+    publish: true
   iii-directory:
     source:
       path: iii-directory
@@ -769,37 +811,6 @@ workers:
         outputs:
         - dist
     publish: true
-  fixture-image-resize-demo:
-    source:
-      path: image-resize/example
-      package_manifest: package.json
-    artifact:
-      kind: javascript-bundle
-      workspace_root: image-resize/example
-      runtime:
-        name: node
-        version: 22.20.0
-      package_manager:
-        name: npm
-        version: 10.9.3
-      lockfile: package-lock.json
-      install_command:
-      - npm
-      - ci
-      - --ignore-scripts
-      build_command:
-      - npx
-      - --no-install
-      - tsc
-      - --noEmit
-      include:
-      - package.json
-      - src/hooks.ts
-      - src/iii.ts
-      - src/index.ts
-      - tsconfig.json
-      - iii.worker.yaml
-    publish: false
   image-resize:
     source:
       path: image-resize
@@ -811,6 +822,26 @@ workers:
         version: 1.97.1
       binary: image-resize
       targets: *id001
+      frontends:
+      - workspace_root: .
+        source_path: image-resize/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
     publish: true
   ios-simulator:
     source:
@@ -1172,6 +1203,25 @@ workers:
         - build
         outputs:
         - dist
+      - workspace_root: .
+        source_path: kanban/native-ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
     publish: true
   stories:
     source:
@@ -1256,16 +1306,48 @@ workers:
       - armv7-unknown-linux-gnueabihf
       windows_exception: not published to the Registry yet; no Windows build to restore
     publish: true
-  mcp:
+  mcp-client:
     source:
-      path: mcp
+      path: mcp-client
       package_manifest: Cargo.toml
     artifact:
       kind: rust-binary
       toolchain:
         name: rust
         version: 1.97.1
-      binary: mcp
+      binary: mcp-client
+      targets: *id001
+      frontends:
+      - workspace_root: .
+        source_path: mcp-client/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+    publish: true
+  mcp-server:
+    source:
+      path: mcp-server
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: mcp-server
       targets: *id001
     publish: true
   memory:
@@ -1352,12 +1434,11 @@ workers:
         version: 22.20.0
       package_manager:
         name: pnpm
-        version: 10.18.2
+        version: 11.13.1
       lockfile: pnpm-lock.yaml
       install_command:
       - pnpm
       - install
-      - --ignore-workspace
       - --frozen-lockfile
       build_command:
       - pnpm
@@ -1379,12 +1460,11 @@ workers:
         version: 22.20.0
       package_manager:
         name: pnpm
-        version: 10.18.2
+        version: 11.13.1
       lockfile: pnpm-lock.yaml
       install_command:
       - pnpm
       - install
-      - --ignore-workspace
       - --frozen-lockfile
       build_command:
       - pnpm
@@ -1406,12 +1486,11 @@ workers:
         version: 22.20.0
       package_manager:
         name: pnpm
-        version: 10.18.2
+        version: 11.13.1
       lockfile: pnpm-lock.yaml
       install_command:
       - pnpm
       - install
-      - --ignore-workspace
       - --frozen-lockfile
       build_command:
       - pnpm
@@ -1465,12 +1544,11 @@ workers:
         version: 22.20.0
       package_manager:
         name: pnpm
-        version: 10.18.2
+        version: 11.13.1
       lockfile: pnpm-lock.yaml
       install_command:
       - pnpm
       - install
-      - --ignore-workspace
       - --frozen-lockfile
       build_command:
       - pnpm
@@ -1491,26 +1569,24 @@ workers:
         version: 1.97.1
       binary: provider-anthropic
       targets: *id001
-      frontends:
-      - workspace_root: .
-        source_path: llm-router/ui
-        runtime:
-          name: node
-          version: 22.20.0
-        package_manager:
-          name: pnpm
-          version: 11.13.1
-        lockfile: pnpm-lock.yaml
-        install_command:
-        - pnpm
-        - install
-        - --frozen-lockfile
-        build_command:
-        - pnpm
-        - run
-        - build
-        outputs:
-        - dist
+    publish: true
+  provider-antigravity:
+    source:
+      path: provider-antigravity
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: provider-antigravity
+      targets:
+      - aarch64-apple-darwin
+      - x86_64-apple-darwin
+      - x86_64-unknown-linux-gnu
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-gnu
+      windows_exception: agy (the Antigravity CLI) ships for macOS and Linux only; the worker drives it over a Unix process group
     publish: true
   provider-claude-code:
     source:
@@ -1523,26 +1599,6 @@ workers:
         version: 1.97.1
       binary: provider-claude-code
       targets: *id001
-      frontends:
-      - workspace_root: .
-        source_path: llm-router/ui
-        runtime:
-          name: node
-          version: 22.20.0
-        package_manager:
-          name: pnpm
-          version: 11.13.1
-        lockfile: pnpm-lock.yaml
-        install_command:
-        - pnpm
-        - install
-        - --frozen-lockfile
-        build_command:
-        - pnpm
-        - run
-        - build
-        outputs:
-        - dist
     publish: true
   provider-command-code:
     source:
@@ -1555,26 +1611,6 @@ workers:
         version: 1.97.1
       binary: provider-command-code
       targets: *id001
-      frontends:
-      - workspace_root: .
-        source_path: llm-router/ui
-        runtime:
-          name: node
-          version: 22.20.0
-        package_manager:
-          name: pnpm
-          version: 11.13.1
-        lockfile: pnpm-lock.yaml
-        install_command:
-        - pnpm
-        - install
-        - --frozen-lockfile
-        build_command:
-        - pnpm
-        - run
-        - build
-        outputs:
-        - dist
     publish: true
   provider-deepseek:
     source:
@@ -1587,26 +1623,6 @@ workers:
         version: 1.97.1
       binary: provider-deepseek
       targets: *id001
-      frontends:
-      - workspace_root: .
-        source_path: llm-router/ui
-        runtime:
-          name: node
-          version: 22.20.0
-        package_manager:
-          name: pnpm
-          version: 11.13.1
-        lockfile: pnpm-lock.yaml
-        install_command:
-        - pnpm
-        - install
-        - --frozen-lockfile
-        build_command:
-        - pnpm
-        - run
-        - build
-        outputs:
-        - dist
     publish: true
   provider-elevenlabs:
     source:
@@ -1619,26 +1635,18 @@ workers:
         version: 1.97.1
       binary: provider-elevenlabs
       targets: *id001
-      frontends:
-      - workspace_root: .
-        source_path: llm-router/ui
-        runtime:
-          name: node
-          version: 22.20.0
-        package_manager:
-          name: pnpm
-          version: 11.13.1
-        lockfile: pnpm-lock.yaml
-        install_command:
-        - pnpm
-        - install
-        - --frozen-lockfile
-        build_command:
-        - pnpm
-        - run
-        - build
-        outputs:
-        - dist
+    publish: true
+  provider-gemini:
+    source:
+      path: provider-gemini
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: provider-gemini
+      targets: *id001
     publish: true
   provider-github-copilot:
     source:
@@ -1651,26 +1659,6 @@ workers:
         version: 1.97.1
       binary: provider-github-copilot
       targets: *id001
-      frontends:
-      - workspace_root: .
-        source_path: llm-router/ui
-        runtime:
-          name: node
-          version: 22.20.0
-        package_manager:
-          name: pnpm
-          version: 11.13.1
-        lockfile: pnpm-lock.yaml
-        install_command:
-        - pnpm
-        - install
-        - --frozen-lockfile
-        build_command:
-        - pnpm
-        - run
-        - build
-        outputs:
-        - dist
     publish: true
   provider-kimi:
     source:
@@ -1683,26 +1671,6 @@ workers:
         version: 1.97.1
       binary: provider-kimi
       targets: *id001
-      frontends:
-      - workspace_root: .
-        source_path: llm-router/ui
-        runtime:
-          name: node
-          version: 22.20.0
-        package_manager:
-          name: pnpm
-          version: 11.13.1
-        lockfile: pnpm-lock.yaml
-        install_command:
-        - pnpm
-        - install
-        - --frozen-lockfile
-        build_command:
-        - pnpm
-        - run
-        - build
-        outputs:
-        - dist
     publish: true
   provider-llamacpp:
     source:
@@ -1715,26 +1683,6 @@ workers:
         version: 1.97.1
       binary: provider-llamacpp
       targets: *id001
-      frontends:
-      - workspace_root: .
-        source_path: llm-router/ui
-        runtime:
-          name: node
-          version: 22.20.0
-        package_manager:
-          name: pnpm
-          version: 11.13.1
-        lockfile: pnpm-lock.yaml
-        install_command:
-        - pnpm
-        - install
-        - --frozen-lockfile
-        build_command:
-        - pnpm
-        - run
-        - build
-        outputs:
-        - dist
     publish: true
   provider-openai:
     source:
@@ -1748,25 +1696,6 @@ workers:
       binary: provider-openai
       targets: *id001
       frontends:
-      - workspace_root: .
-        source_path: llm-router/ui
-        runtime:
-          name: node
-          version: 22.20.0
-        package_manager:
-          name: pnpm
-          version: 11.13.1
-        lockfile: pnpm-lock.yaml
-        install_command:
-        - pnpm
-        - install
-        - --frozen-lockfile
-        build_command:
-        - pnpm
-        - run
-        - build
-        outputs:
-        - dist
       - workspace_root: .
         source_path: provider-openai/ui
         runtime:
@@ -1799,25 +1728,6 @@ workers:
       binary: provider-openai-codex
       targets: *id001
       frontends:
-      - workspace_root: .
-        source_path: llm-router/ui
-        runtime:
-          name: node
-          version: 22.20.0
-        package_manager:
-          name: pnpm
-          version: 11.13.1
-        lockfile: pnpm-lock.yaml
-        install_command:
-        - pnpm
-        - install
-        - --frozen-lockfile
-        build_command:
-        - pnpm
-        - run
-        - build
-        outputs:
-        - dist
       - workspace_root: .
         source_path: provider-openai-codex/ui
         runtime:
@@ -1881,26 +1791,6 @@ workers:
         version: 1.97.1
       binary: provider-openrouter
       targets: *id001
-      frontends:
-      - workspace_root: .
-        source_path: llm-router/ui
-        runtime:
-          name: node
-          version: 22.20.0
-        package_manager:
-          name: pnpm
-          version: 11.13.1
-        lockfile: pnpm-lock.yaml
-        install_command:
-        - pnpm
-        - install
-        - --frozen-lockfile
-        build_command:
-        - pnpm
-        - run
-        - build
-        outputs:
-        - dist
     publish: true
   provider-sarvam:
     source:
@@ -1913,26 +1803,6 @@ workers:
         version: 1.97.1
       binary: provider-sarvam
       targets: *id001
-      frontends:
-      - workspace_root: .
-        source_path: llm-router/ui
-        runtime:
-          name: node
-          version: 22.20.0
-        package_manager:
-          name: pnpm
-          version: 11.13.1
-        lockfile: pnpm-lock.yaml
-        install_command:
-        - pnpm
-        - install
-        - --frozen-lockfile
-        build_command:
-        - pnpm
-        - run
-        - build
-        outputs:
-        - dist
     publish: true
   provider-xai:
     source:
@@ -1945,26 +1815,6 @@ workers:
         version: 1.97.1
       binary: provider-xai
       targets: *id001
-      frontends:
-      - workspace_root: .
-        source_path: llm-router/ui
-        runtime:
-          name: node
-          version: 22.20.0
-        package_manager:
-          name: pnpm
-          version: 11.13.1
-        lockfile: pnpm-lock.yaml
-        install_command:
-        - pnpm
-        - install
-        - --frozen-lockfile
-        build_command:
-        - pnpm
-        - run
-        - build
-        outputs:
-        - dist
     publish: true
   provider-zai:
     source:
@@ -1977,26 +1827,6 @@ workers:
         version: 1.97.1
       binary: provider-zai
       targets: *id001
-      frontends:
-      - workspace_root: .
-        source_path: llm-router/ui
-        runtime:
-          name: node
-          version: 22.20.0
-        package_manager:
-          name: pnpm
-          version: 11.13.1
-        lockfile: pnpm-lock.yaml
-        install_command:
-        - pnpm
-        - install
-        - --frozen-lockfile
-        build_command:
-        - pnpm
-        - run
-        - build
-        outputs:
-        - dist
     publish: true
   pubsub:
     source:
@@ -2022,16 +1852,16 @@ workers:
       binary: queue
       targets: *id001
     publish: true
-  quick-tunnel:
+  tunnel:
     source:
-      path: quick-tunnel
+      path: tunnel
       package_manifest: Cargo.toml
     artifact:
       kind: rust-binary
       toolchain:
         name: rust
         version: 1.97.1
-      binary: quick-tunnel
+      binary: tunnel
       targets:
       - aarch64-apple-darwin
       - x86_64-apple-darwin
@@ -2086,6 +1916,32 @@ workers:
       - tsconfig.json
       - iii.worker.yaml
     publish: false
+  sandbox-libkrun:
+    source:
+      path: sandbox-libkrun
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: sandbox-libkrun
+      # Keep Intel macOS excluded: Hypervisor.framework microVMs are Apple Silicon only.
+      targets:
+      - aarch64-apple-darwin
+      - x86_64-unknown-linux-gnu
+      - aarch64-unknown-linux-gnu
+      windows_exception: microVMs need KVM or Hypervisor.framework
+      # The guest init and the libkrunfw blobs are embedded in the binary; the
+      # init is built for the target's arch before cargo runs.
+      features:
+      - embed-init
+      - embed-libkrunfw
+      prebuild:
+      - scripts/build-init.sh
+      # Ad-hoc signed at build time so the runtime self-sign never re-signs the cached binary.
+      macos_entitlements: entitlements.plist
+    publish: true
   sandbox-code-runner:
     source:
       path: sandbox-code-runner
@@ -2223,14 +2079,7 @@ workers:
         name: rust
         version: 1.97.1
       binary: ide
-      targets:
-      - aarch64-apple-darwin
-      - x86_64-apple-darwin
-      - x86_64-unknown-linux-gnu
-      - x86_64-unknown-linux-musl
-      - aarch64-unknown-linux-gnu
-      - armv7-unknown-linux-gnueabihf
-      windows_exception: published releases have never included a Windows build
+      targets: *id001
       frontends:
       - workspace_root: .
         source_path: ide/ui
@@ -2407,8 +2256,8 @@ workers:
       - src/cases-concurrency.ts
       - src/cases-edge.ts
       - src/cases-errors.ts
+      - src/cases-events.ts
       - src/cases-provider.ts
-      - src/cases-triggers.ts
       - src/cases.ts
       - src/runner.ts
       - src/worker.ts
@@ -2459,6 +2308,114 @@ workers:
       binary: telegram-bot
       targets: *id001
     publish: true
+  tmux:
+    source:
+      path: tmux
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: tmux
+      targets:
+      - aarch64-apple-darwin
+      - x86_64-apple-darwin
+      - x86_64-unknown-linux-gnu
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-gnu
+      - armv7-unknown-linux-gnueabihf
+      windows_exception: tmux is a POSIX terminal multiplexer with no Windows build
+      frontends:
+      - workspace_root: .
+        source_path: tmux/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+    publish: true
+  system:
+    source:
+      path: system
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: system
+      targets:
+      - aarch64-apple-darwin
+      - x86_64-apple-darwin
+      - x86_64-unknown-linux-gnu
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-gnu
+      - armv7-unknown-linux-gnueabihf
+      windows_exception: the system worker reads Linux's /proc and /sys or macOS's IOKit, with no Windows build
+      frontends:
+      - workspace_root: .
+        source_path: system/native-ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+    publish: true
+  control-plane:
+    source:
+      path: control-plane
+      package_manifest: package.json
+    artifact:
+      kind: javascript-bundle
+      workspace_root: control-plane
+      runtime:
+        name: node
+        version: 22.20.0
+      package_manager:
+        name: pnpm
+        version: 11.13.1
+      lockfile: pnpm-lock.yaml
+      install_command:
+      - pnpm
+      - install
+      - --frozen-lockfile
+      build_command:
+      - pnpm
+      - run
+      - build:bundle
+      include:
+      - dist/bundle/index.mjs
+      - dist/bundle/result.schema.json
+      - dist/bundle/page.js
+      - dist/bundle/styles.css
+      - dist/SKILL.md
+      - iii.worker.yaml
+    publish: true
   voice:
     source:
       path: voice
@@ -2469,11 +2426,12 @@ workers:
         name: rust
         version: 1.97.1
       binary: voice
+      # The pinned Windows transcribe.cpp CUDA/Vulkan releases are x64-only.
       targets:
       - x86_64-apple-darwin
       - aarch64-apple-darwin
       - x86_64-unknown-linux-gnu
-      windows_exception: the speech engine publishes static libraries for glibc Linux and macOS only; no musl, armv7 or Windows archive to link
+      - x86_64-pc-windows-msvc
       frontends:
       - workspace_root: .
         source_path: voice/ui
@@ -2507,12 +2465,11 @@ workers:
         version: 22.20.0
       package_manager:
         name: pnpm
-        version: 10.18.2
+        version: 11.13.1
       lockfile: pnpm-lock.yaml
       install_command:
       - pnpm
       - install
-      - --ignore-workspace
       - --frozen-lockfile
       build_command:
       - pnpm
@@ -2554,6 +2511,45 @@ workers:
         outputs:
         - dist
     publish: true
+  whatsapp:
+    source:
+      path: whatsapp
+      package_manifest: package.json
+    artifact:
+      kind: go-binary
+      toolchain:
+        name: go
+        version: 1.27.1
+      binary: whatsapp
+      targets:
+      - aarch64-apple-darwin
+      - x86_64-apple-darwin
+      - x86_64-unknown-linux-gnu
+      - aarch64-unknown-linux-gnu
+      windows_exception: session and inbox locking use POSIX flock and O_NOFOLLOW; Windows builds are unsupported
+    publish: true
+  mesh:
+    source:
+      path: mesh
+      package_manifest: package.json
+    artifact:
+      kind: go-binary
+      toolchain:
+        name: go
+        version: 1.27.1
+      binary: mesh
+      targets:
+      - x86_64-unknown-linux-gnu
+      - aarch64-unknown-linux-gnu
+      - x86_64-unknown-linux-musl
+      - x86_64-apple-darwin
+      - aarch64-apple-darwin
+      - x86_64-pc-windows-msvc
+      - aarch64-pc-windows-msvc
+      # Drops tailscale's peer API server, a host listener outside the tunnel.
+      tags:
+      - ts_omit_peerapiserver
+    publish: true
   workflow:
     source:
       path: workflow
@@ -2572,6 +2568,26 @@ workers:
       - aarch64-unknown-linux-gnu
       - armv7-unknown-linux-gnueabihf
       windows_exception: not published to the Registry yet; no Windows build to restore
+      frontends:
+      - workspace_root: .
+        source_path: workflow/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
     publish: true
   worktree:
     source:

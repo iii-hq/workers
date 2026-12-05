@@ -26,7 +26,9 @@ const neutralSelectionRules: Array<[path: string, selector: string]> = [
   ['ade/ui/styles.css', '.console-catalog-row[data-selected="true"]'],
   ['computer/ui/styles.css', '.cp-ui-rail-row.active::before'],
   ['memory/ui/styles.css', '.mem-ui-tagbtn.active'],
-  ['iii-directory/ui/styles.css', '.dir-ui-nav-row.active::before'],
+  // The Directory redesign (7a742b7e0) swapped the nav rows' edge rail for a
+  // wash across the selected library row.
+  ['iii-directory/ui/styles.css', '.dir-lib-row[aria-current="true"]'],
   ['worktree/ui/styles.css', '.wt-ui-edge.selected'],
   ['worktree/ui/styles.css', '.wt-ui-node.selected::before'],
   ['database/ui/styles.css', '.db-tree-row.active::before'],
@@ -35,16 +37,25 @@ const neutralSelectionRules: Array<[path: string, selector: string]> = [
   // selected tab and the toggled-on chrome control are the selection now.
   ['browser/ui/styles.css', '.br-ui-tab.is-active'],
   ['browser/ui/styles.css', '.br-ui-chrome-btn.is-on'],
+  // The browser settings rail became the shared line tabs, so its selected
+  // section is this recipe too.
   ['ade/web/src/styles/ui-recipes.css', '.iii-ui-tab[aria-selected="true"]'],
-  ['browser/ui/styles.css', '.br-cfg-nav-row.active::before'],
   ['github/ui/styles.css', '.gh-ui-node-selected'],
   ['github/ui/styles.css', '.gh-ui-graph-row.selected'],
-  ['eval/ui/styles.css', '.eval-ui-history-row.active'],
-  ['eval/ui/styles.css', '.eval-ui-session-option.selected'],
-  ['eval/ui/styles.css', '.eval-ui-run-card.selected'],
+  // The monitor rebuild (a8ed4889f) split eval/ui/styles.css into imports and
+  // dropped the history rows, session options and run cards; its rows are
+  // console-ui ListItems, and these are its own selected states now.
+  [
+    'eval/ui/src/styles/shell.css',
+    '.eval-ui-status-actions [aria-pressed="true"]',
+  ],
+  ['eval/ui/src/styles/shell.css', '.eval-ui-oa-compare[aria-pressed="true"]'],
+  ['eval/ui/src/styles/validation.css', '.eval-ui-rv-option[data-checked]'],
   ['ide/ui/styles.css', '.shui-etab.active'],
-  ['ide/ui/styles.css', '.shui-terminal-tab.active'],
-  ['ade/ui/styles.css', '.console-catalog-header-toggle[aria-pressed="true"]'],
+  // The terminal tabs mark the open one with an attribute since the tab-row
+  // redesign.
+  ['ide/ui/styles.css', '.shui-terminal-tab[data-active]'],
+  ['ade/ui/styles.css', '.console-catalog-filter[data-active]'],
   ['sandbox-code-runner/ui/src/styles/page.css', '.cr-page-toggle.on'],
 ]
 
@@ -69,9 +80,9 @@ describe('neutral selection contract', () => {
       'ade/web/src/components/chat/SessionAddonsPicker.tsx',
       'ade/web/src/components/chat/MemoryChip.tsx',
       'ade/web/src/pages/Configuration/index.tsx',
-      'ade/web/src/pages/TracesV2/components/ViewsDropdown.tsx',
-      'ade/web/src/pages/TracesV2/components/WaterfallChart.tsx',
-      'ade/web/src/pages/TracesV2/components/timeline/spanVisuals.tsx',
+      'packages/traces-ui/src/components/ViewsDropdown.tsx',
+      'packages/traces-ui/src/components/WaterfallChart.tsx',
+      'packages/traces-ui/src/components/timeline/spanVisuals.tsx',
     ].map((path) => readFileSync(join(repoRoot, path), 'utf8'))
 
     for (const source of sources) {
@@ -100,10 +111,20 @@ describe('neutral selection contract', () => {
       join(repoRoot, 'ade/web/src/lib/monaco.ts'),
       'utf8',
     )
-    expect(source).toContain("'editor.selectionBackground': surfaceSelected")
+    expect(source).toContain("'editor.selectionBackground': p.selection")
     expect(source).toContain(
-      "'editorSuggestWidget.selectedBackground': surfaceSelected",
+      "'editorSuggestWidget.selectedBackground': p.listSelected",
     )
-    expect(source).not.toMatch(/selectedBackground': `\$\{accent\}/)
+    // Every palette's selection colors are greys: equal r, g and b.
+    const values = [
+      ...source.matchAll(
+        /^\s*(?:selection|selectionInactive|listSelected): '#([0-9a-f]{6})/gm,
+      ),
+    ].map((match) => match[1])
+    expect(values.length).toBeGreaterThanOrEqual(6)
+    for (const hex of values) {
+      expect(hex.slice(0, 2), hex).toBe(hex.slice(2, 4))
+      expect(hex.slice(2, 4), hex).toBe(hex.slice(4, 6))
+    }
   })
 })

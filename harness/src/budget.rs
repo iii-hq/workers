@@ -1,24 +1,39 @@
-//! Durable hard-budget ledger shared by a root harness session and its
-//! in-turn sub-agents.
+//! Durable hard-budget ledgers. A root harness session and its in-turn
+//! sub-agents share a per-session ledger (`harness_budget`, keyed by the root
+//! session id). The sessions of one workflow run also share a run ledger
+//! (`harness_budget_ledger`, keyed by an opaque id) that only the workflow
+//! worker may join; a turn on both charges both.
 //!
 //! Each generation reserves its worst-case input/output usage before calling
 //! the router, then reconciles the reservation with the provider's actual
 //! usage. The existing per-key in-process lock serializes sibling sessions
-//! against the same root ledger; the state worker makes the counters durable.
+//! against the same ledger; the state worker makes the counters durable.
 
 use serde::{Deserialize, Serialize};
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::budget::{BudgetReport, CostAmounts, TokenAmounts};
 use crate::types::event::Usage;
 use crate::types::model::Pricing;
-use crate::types::turn::{TurnOptions, TurnRecord};
+use crate::types::turn::{BudgetLedger, TurnOptions, TurnRecord};
 
 const BUDGET_SCOPE: &str = "harness_budget";
+/// Apart from `harness_budget`: a session whose id equals a ledger id must
+/// never join that ledger.
+const LEDGER_SCOPE: &str = "harness_budget_ledger";
+// shortcut: the trusted worker name is fixed; a compose key other than
+// "workflow" refuses every join, make it a config list if operators rename the worker
+const LEDGER_WORKER: &str = "workflow";
+const MAX_LEDGER_ID_CHARS: usize = 128;
 const MICRO_USD_PER_USD: f64 = 1_000_000.0;
+/// How often a generation waiting on a run ledger re-reads it.
+const RESERVE_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct BudgetState {
+    /// The root session id, or the id of a run ledger (the name is kept so
+    /// stored rows parse).
     root_session_id: String,
     max_total_tokens: Option<u64>,
     used_tokens: u64,
@@ -28,30 +43,44 @@ struct BudgetState {
     reserved_cost_microusd: u64,
 }
 
+/// One ledger a turn charges: where it is stored and the limits it was
+/// frozen with.
+#[derive(PartialEq)]
+struct Target<'a> {
+    scope: &'static str,
+    key: &'a str,
+    max_total_tokens: Option<u64>,
+    max_cost_microusd: Option<u64>,
+}
+
 impl BudgetState {
-    fn new(root_session_id: &str, options: &TurnOptions) -> Result<Self, HarnessError> {
-        Ok(Self {
-            root_session_id: root_session_id.to_string(),
-            max_total_tokens: options.max_total_tokens,
+    fn new(target: &Target<'_>) -> Self {
+        Self {
+            root_session_id: target.key.to_string(),
+            max_total_tokens: target.max_total_tokens,
             used_tokens: 0,
             reserved_tokens: 0,
-            max_cost_microusd: options.max_cost_usd.map(cost_limit_microusd).transpose()?,
+            max_cost_microusd: target.max_cost_microusd,
             used_cost_microusd: 0,
             reserved_cost_microusd: 0,
-        })
+        }
     }
 
-    fn verify_limits(&self, options: &TurnOptions) -> Result<(), HarnessError> {
-        let requested_cost = options.max_cost_usd.map(cost_limit_microusd).transpose()?;
-        if self.max_total_tokens != options.max_total_tokens
-            || self.max_cost_microusd != requested_cost
+    fn verify_limits(&self, target: &Target<'_>) -> Result<(), HarnessError> {
+        if self.max_total_tokens == target.max_total_tokens
+            && self.max_cost_microusd == target.max_cost_microusd
         {
-            return Err(HarnessError::InvalidRequest(
-                "execution budgets are frozen when a root session starts and cannot be changed"
-                    .into(),
-            ));
+            return Ok(());
         }
-        Ok(())
+        if target.scope == LEDGER_SCOPE {
+            return Err(HarnessError::InvalidRequest(format!(
+                "budget ledger {} already exists with other limits; a ledger's limits are frozen when it is created",
+                target.key
+            )));
+        }
+        Err(HarnessError::InvalidRequest(
+            "execution budgets are frozen when a root session starts and cannot be changed".into(),
+        ))
     }
 
     fn reserve(
@@ -88,18 +117,25 @@ impl BudgetState {
         Ok(())
     }
 
+    /// True when the request fits beside what is already used: only other
+    /// holders' reservations stand in its way.
+    fn fits_once_settled(&self, requested_tokens: u64, requested_cost_microusd: u64) -> bool {
+        self.max_total_tokens
+            .is_none_or(|limit| self.used_tokens.saturating_add(requested_tokens) <= limit)
+            && self.max_cost_microusd.is_none_or(|limit| {
+                self.used_cost_microusd
+                    .saturating_add(requested_cost_microusd)
+                    <= limit
+            })
+    }
+
     fn reconcile(
         &mut self,
         reservation: &BudgetReservation,
         actual_tokens: u64,
         actual_cost_microusd: u64,
     ) {
-        self.reserved_tokens = self
-            .reserved_tokens
-            .saturating_sub(reservation.reserved_tokens);
-        self.reserved_cost_microusd = self
-            .reserved_cost_microusd
-            .saturating_sub(reservation.reserved_cost_microusd);
+        self.release(reservation);
         self.used_tokens = self.used_tokens.saturating_add(actual_tokens);
         self.used_cost_microusd = self.used_cost_microusd.saturating_add(actual_cost_microusd);
     }
@@ -112,11 +148,43 @@ impl BudgetState {
             .reserved_cost_microusd
             .saturating_sub(reservation.reserved_cost_microusd);
     }
+
+    fn report(&self) -> BudgetReport {
+        let remaining = |total: Option<u64>, used: u64, reserved: u64| {
+            total.map(|total| total.saturating_sub(used.saturating_add(reserved)))
+        };
+        let usd = |microusd: u64| microusd as f64 / MICRO_USD_PER_USD;
+        BudgetReport {
+            id: self.root_session_id.clone(),
+            tokens: TokenAmounts {
+                total: self.max_total_tokens,
+                used: self.used_tokens,
+                reserved: self.reserved_tokens,
+                remaining: remaining(
+                    self.max_total_tokens,
+                    self.used_tokens,
+                    self.reserved_tokens,
+                ),
+            },
+            cost_usd: CostAmounts {
+                total: self.max_cost_microusd.map(usd),
+                used: usd(self.used_cost_microusd),
+                reserved: usd(self.reserved_cost_microusd),
+                remaining: remaining(
+                    self.max_cost_microusd,
+                    self.used_cost_microusd,
+                    self.reserved_cost_microusd,
+                )
+                .map(usd),
+            },
+        }
+    }
 }
 
+/// What one generation holds: the same amounts on every ledger it charges.
 #[derive(Debug, Clone)]
 pub struct BudgetReservation {
-    root_session_id: String,
+    held: Vec<(&'static str, String)>,
     reserved_tokens: u64,
     reserved_cost_microusd: u64,
 }
@@ -140,20 +208,89 @@ pub enum ReserveOutcome {
     Unlimited,
     Reserved(BudgetReservation),
     Rejected(BudgetRejection),
+    /// The turn was stopped while its generation waited for a run ledger.
+    Cancelled,
 }
 
-/// Validate and freeze a root session's requested budget. Existing sessions
-/// inherit their first turn's ledger; they cannot acquire a budget after
-/// unmetered work has already happened or replace one mid-session.
+/// Why one ledger did not grant a reservation.
+enum Refusal {
+    /// A run ledger whose room other sessions' reservations hold: wait.
+    Busy,
+    Rejected(BudgetRejection),
+}
+
+/// True for the workflow worker's own call (the engine stamps the caller
+/// from its connection), never for an observer activation.
+pub(crate) fn caller_may_use_ledgers(ctx: Option<&iii_sdk::InvocationCtx>) -> bool {
+    ctx.is_some_and(|ctx| {
+        ctx.activation.is_none()
+            && ctx
+                .caller
+                .as_ref()
+                .and_then(|caller| caller.worker_name.as_deref())
+                == Some(LEDGER_WORKER)
+    })
+}
+
+/// Refuse `what` unless the current invocation is a `direct` call of the
+/// workflow worker's.
+pub(crate) fn require_ledger_caller(what: &str, direct: bool) -> Result<(), HarnessError> {
+    let ctx = iii_sdk::current_invocation();
+    if direct && caller_may_use_ledgers(ctx.as_ref()) {
+        return Ok(());
+    }
+    let caller = ctx
+        .and_then(|ctx| ctx.caller)
+        .and_then(|caller| caller.worker_name)
+        .unwrap_or_else(|| "unknown".into());
+    Err(HarnessError::InvalidRequest(format!(
+        "{what} is reserved for the workflow worker (caller: {caller})"
+    )))
+}
+
+/// Validate and freeze a root session's requested budget and run ledger.
+/// Existing sessions inherit their first turn's ledgers; they cannot acquire
+/// a budget after unmetered work has already happened or replace one
+/// mid-session. A session whose finished turn charged no run ledger joins
+/// one with its next turn, as delivery allows.
 pub async fn prepare_root(
     deps: &Deps,
     session_id: &str,
     options: &mut TurnOptions,
     previous: Option<&TurnRecord>,
+    ledger: Option<&BudgetLedger>,
 ) -> Result<(), HarnessError> {
     validate_options(options)?;
+    let ledger_target = ledger.map(run_target).transpose()?;
 
     if let Some(previous) = previous {
+        // In stored units: $0.2500001 and $0.25 are the same cap.
+        let stored = previous
+            .options
+            .budget_ledger
+            .as_ref()
+            .map(run_target)
+            .transpose()?;
+        match &ledger_target {
+            // That finished turn was never part of the run; refusing the join
+            // would let any plain send fail a workflow node.
+            Some(target) if stored.is_none() && previous.status.is_terminal() => {
+                if ledger.is_some_and(|l| l.max_cost_usd.is_some()) {
+                    require_pricing(deps, options).await?;
+                }
+                open(deps, target).await?;
+                options.budget_ledger = ledger.cloned();
+            }
+            Some(_) if ledger_target != stored => {
+                return Err(HarnessError::InvalidRequest(
+                    "a session's budget ledger is fixed by the first send that names one: it \
+                     cannot be changed, or added while the session's turn runs"
+                        .into(),
+                ));
+            }
+            _ => options.budget_ledger = previous.options.budget_ledger.clone(),
+        }
+
         let previous_budgeted = previous.options.budget_root_session_id.is_some();
         let requested_budgeted =
             options.max_total_tokens.is_some() || options.max_cost_usd.is_some();
@@ -188,41 +325,58 @@ pub async fn prepare_root(
         options.max_total_tokens = previous.options.max_total_tokens;
         options.max_cost_usd = previous.options.max_cost_usd;
         options.budget_root_session_id = previous.options.budget_root_session_id.clone();
-        let root = options.budget_root_session_id.as_deref().ok_or_else(|| {
+        let target = session_target(options)?.ok_or_else(|| {
             HarnessError::State("budgeted turn is missing its root session id".into())
         })?;
-        let _guard = deps.locks.guard(&budget_lock_key(root)).await;
-        let state = load_state(deps, root).await?.ok_or_else(|| {
-            HarnessError::State(format!("shared budget ledger {root} is missing"))
-        })?;
-        state.verify_limits(options)?;
-        return Ok(());
+        let _guard = deps.locks.guard(&lock_key(target.scope, target.key)).await;
+        let state = load_state(deps, target.scope, target.key)
+            .await?
+            .ok_or_else(|| missing(target.key))?;
+        return state.verify_limits(&target);
+    }
+
+    if options.max_cost_usd.is_some() || ledger.is_some_and(|l| l.max_cost_usd.is_some()) {
+        require_pricing(deps, options).await?;
+    }
+
+    if let Some(target) = &ledger_target {
+        open(deps, target).await?;
+        options.budget_ledger = ledger.cloned();
     }
 
     if options.max_total_tokens.is_none() && options.max_cost_usd.is_none() {
         return Ok(());
     }
-
-    // A cost budget fails closed at every reservation (`reserve`); refuse
-    // the send here instead of accepting it and failing the turn at step 0.
-    if options.max_cost_usd.is_some() {
-        let model = deps
-            .router()
-            .await
-            .models_get(options.provider.as_deref(), &options.model)
-            .await;
-        if model.and_then(|model| model.pricing).is_none() {
-            return Err(HarnessError::InvalidRequest(pricing_unavailable(
-                &options.model,
-            )));
-        }
-    }
-
     options.budget_root_session_id = Some(session_id.to_string());
-    let _guard = deps.locks.guard(&budget_lock_key(session_id)).await;
-    match load_state(deps, session_id).await? {
-        Some(state) => state.verify_limits(options),
-        None => save_state(deps, &BudgetState::new(session_id, options)?).await,
+    match session_target(options)? {
+        Some(target) => open(deps, &target).await,
+        None => Ok(()),
+    }
+}
+
+/// A cost budget fails closed at every reservation (`reserve`); refuse the
+/// send here instead of accepting it and failing the turn at step 0.
+async fn require_pricing(deps: &Deps, options: &TurnOptions) -> Result<(), HarnessError> {
+    let model = deps
+        .router()
+        .await
+        .models_get(options.provider.as_deref(), &options.model)
+        .await;
+    if model.and_then(|model| model.pricing).is_none() {
+        return Err(HarnessError::InvalidRequest(pricing_unavailable(
+            &options.model,
+        )));
+    }
+    Ok(())
+}
+
+/// Create the ledger with the target's limits, or check that the existing
+/// one has the same limits.
+async fn open(deps: &Deps, target: &Target<'_>) -> Result<(), HarnessError> {
+    let _guard = deps.locks.guard(&lock_key(target.scope, target.key)).await;
+    match load_state(deps, target.scope, target.key).await? {
+        Some(state) => state.verify_limits(target),
+        None => save_state(deps, target.scope, &BudgetState::new(target)).await,
     }
 }
 
@@ -235,19 +389,26 @@ fn pricing_unavailable(model: &str) -> String {
     )
 }
 
-/// Reserve one generation's maximum possible charge. Cost budgets fail closed
-/// when the selected model lacks usable catalog pricing.
+/// Reserve one generation's maximum possible charge on the per-session
+/// ledger and the run ledger; both must have room. Cost budgets fail closed
+/// when the selected model lacks usable catalog pricing. A run ledger whose
+/// room only other reservations hold is polled, holding nothing, until they
+/// settle or the turn is stopped.
 pub async fn reserve(
     deps: &Deps,
     record: &TurnRecord,
     input_tokens: u64,
     output_tokens: u64,
 ) -> Result<ReserveOutcome, HarnessError> {
-    let Some(root) = record.options.budget_root_session_id.as_deref() else {
+    let mut targets: Vec<Target<'_>> = session_target(&record.options)?.into_iter().collect();
+    if let Some(ledger) = record.options.budget_ledger.as_ref() {
+        targets.push(run_target(ledger)?);
+    }
+    if targets.is_empty() {
         return Ok(ReserveOutcome::Unlimited);
-    };
+    }
     let requested_tokens = input_tokens.saturating_add(output_tokens);
-    let requested_cost_microusd = if record.options.max_cost_usd.is_some() {
+    let requested_cost_microusd = if targets.iter().any(|t| t.max_cost_microusd.is_some()) {
         let model = deps
             .router()
             .await
@@ -263,68 +424,200 @@ pub async fn reserve(
             Err(reason) => {
                 return Ok(ReserveOutcome::Rejected(BudgetRejection::Unavailable(
                     reason,
-                )))
+                )));
             }
         }
     } else {
         0
     };
 
-    let _guard = deps.locks.guard(&budget_lock_key(root)).await;
-    let mut state = load_state(deps, root)
-        .await?
-        .ok_or_else(|| HarnessError::State(format!("shared budget ledger {root} is missing")))?;
-    state.verify_limits(&record.options)?;
-    match state.reserve(requested_tokens, requested_cost_microusd) {
-        Ok(()) => {
-            save_state(deps, &state).await?;
-            Ok(ReserveOutcome::Reserved(BudgetReservation {
-                root_session_id: root.to_string(),
-                reserved_tokens: requested_tokens,
-                reserved_cost_microusd: requested_cost_microusd,
-            }))
+    let mut reservation = BudgetReservation {
+        held: Vec::new(),
+        reserved_tokens: requested_tokens,
+        reserved_cost_microusd: requested_cost_microusd,
+    };
+    loop {
+        let mut refused = None;
+        for target in &targets {
+            match reserve_on(deps, target, &reservation).await {
+                Ok(None) => reservation
+                    .held
+                    .push((target.scope, target.key.to_string())),
+                outcome => {
+                    refused = Some(outcome);
+                    break;
+                }
+            }
         }
-        Err(rejection) => Ok(ReserveOutcome::Rejected(rejection)),
+        let Some(refused) = refused else {
+            return Ok(ReserveOutcome::Reserved(reservation));
+        };
+        // The other ledger must not keep what this one refused, nor hold it
+        // while this one waits.
+        release(deps, &reservation).await?;
+        reservation.held.clear();
+        if let Some(Refusal::Rejected(rejection)) = refused? {
+            // A stop that landed during this attempt's I/O is a cancellation,
+            // not a budget failure.
+            if deps.cancels.is_fired(&record.turn_id) {
+                return Ok(ReserveOutcome::Cancelled);
+            }
+            return Ok(ReserveOutcome::Rejected(rejection));
+        }
+        tokio::time::sleep(RESERVE_POLL).await;
+        if deps.cancels.is_fired(&record.turn_id) {
+            return Ok(ReserveOutcome::Cancelled);
+        }
     }
+}
+
+/// Reserve on one ledger: `Some` when it has no room or no longer exists.
+async fn reserve_on(
+    deps: &Deps,
+    target: &Target<'_>,
+    reservation: &BudgetReservation,
+) -> Result<Option<Refusal>, HarnessError> {
+    let _guard = deps.locks.guard(&lock_key(target.scope, target.key)).await;
+    let Some(mut state) = load_state(deps, target.scope, target.key).await? else {
+        if target.scope == LEDGER_SCOPE {
+            return Ok(Some(Refusal::Rejected(BudgetRejection::Unavailable(
+                format!(
+                    "budget ledger {} no longer exists: the run it belonged to has ended",
+                    target.key
+                ),
+            ))));
+        }
+        return Err(missing(target.key));
+    };
+    state.verify_limits(target)?;
+    let (tokens, cost) = (
+        reservation.reserved_tokens,
+        reservation.reserved_cost_microusd,
+    );
+    if let Err(rejection) = state.reserve(tokens, cost) {
+        // shortcut: a session's own ledger still fails at once (a crash-leaked
+        // reservation would hang its every later turn); wait there too if
+        // parallel sub-agents need it.
+        if target.scope == LEDGER_SCOPE && state.fits_once_settled(tokens, cost) {
+            return Ok(Some(Refusal::Busy));
+        }
+        return Ok(Some(Refusal::Rejected(rejection)));
+    }
+    save_state(deps, target.scope, &state).await?;
+    Ok(None)
 }
 
 /// Release a reservation when generation never reached the provider.
 pub async fn release(deps: &Deps, reservation: &BudgetReservation) -> Result<(), HarnessError> {
-    let root = &reservation.root_session_id;
-    let _guard = deps.locks.guard(&budget_lock_key(root)).await;
-    let mut state = load_state(deps, root)
-        .await?
-        .ok_or_else(|| HarnessError::State(format!("shared budget ledger {root} is missing")))?;
-    state.release(reservation);
-    save_state(deps, &state).await
+    settle(deps, reservation, |state| state.release(reservation)).await
 }
 
 /// Replace a worst-case reservation with actual provider usage. Missing or
 /// partial usage consumes the full reservation so a provider cannot silently
-/// bypass the hard limit.
+/// bypass the hard limit. `retried` is what the attempts the router retried
+/// reported, charged on top.
 pub async fn reconcile(
     deps: &Deps,
     reservation: &BudgetReservation,
     usage: Option<&Usage>,
+    retried: Option<&Usage>,
 ) -> Result<(), HarnessError> {
-    let actual_tokens = usage
+    let (actual_tokens, actual_cost_microusd) = charge(reservation, usage, retried);
+    settle(deps, reservation, |state| {
+        state.reconcile(reservation, actual_tokens, actual_cost_microusd)
+    })
+    .await
+}
+
+/// Settle a send's reservation by how the send ended: a refusal that spent
+/// nothing releases it, anything else is charged.
+pub async fn settle_send(
+    deps: &Deps,
+    reservation: &BudgetReservation,
+    outcome: &crate::clients::router::ChatOutcome,
+) -> Result<(), HarnessError> {
+    if outcome.refused_before_generation() {
+        return release(deps, reservation).await;
+    }
+    reconcile(
+        deps,
+        reservation,
+        outcome.message.usage.as_ref(),
+        outcome.retried_usage.as_ref(),
+    )
+    .await
+}
+
+/// The tokens and cost a settled send is charged.
+fn charge(
+    reservation: &BudgetReservation,
+    usage: Option<&Usage>,
+    retried: Option<&Usage>,
+) -> (u64, u64) {
+    let cost = |usage: Option<&Usage>| {
+        usage
+            .and_then(|usage| usage.cost_usd)
+            .and_then(|cost| observed_cost_microusd(cost).ok())
+    };
+    let tokens = usage
         .and_then(|usage| match (usage.input, usage.output) {
             (Some(input), Some(output)) => Some(input.saturating_add(output)),
             _ => None,
         })
         .unwrap_or(reservation.reserved_tokens);
-    let actual_cost_microusd = usage
-        .and_then(|usage| usage.cost_usd)
-        .and_then(|cost| observed_cost_microusd(cost).ok())
-        .unwrap_or(reservation.reserved_cost_microusd);
+    let retried_tokens = retried.map_or(0, |usage| {
+        usage
+            .input
+            .unwrap_or(0)
+            .saturating_add(usage.output.unwrap_or(0))
+    });
+    (
+        tokens.saturating_add(retried_tokens),
+        cost(usage)
+            .unwrap_or(reservation.reserved_cost_microusd)
+            .saturating_add(cost(retried).unwrap_or(0)),
+    )
+}
 
-    let root = &reservation.root_session_id;
-    let _guard = deps.locks.guard(&budget_lock_key(root)).await;
-    let mut state = load_state(deps, root)
+/// Apply `change` once to every ledger the reservation holds: one that fails
+/// must not strand the hold on the others. The error names the ledgers left
+/// unsettled; the settled ones are not touched again.
+async fn settle(
+    deps: &Deps,
+    reservation: &BudgetReservation,
+    change: impl Fn(&mut BudgetState),
+) -> Result<(), HarnessError> {
+    let mut failed = Vec::new();
+    for (scope, key) in &reservation.held {
+        if let Err(error) = update(deps, scope, key, &change).await {
+            failed.push(format!("{scope}/{key}: {error}"));
+        }
+    }
+    if failed.is_empty() {
+        return Ok(());
+    }
+    Err(HarnessError::State(format!(
+        "budget ledgers left unsettled: {}",
+        failed.join("; ")
+    )))
+}
+
+/// A run ledger's totals, or `None` when it does not exist.
+pub async fn report(deps: &Deps, id: &str) -> Result<Option<BudgetReport>, HarnessError> {
+    Ok(load_state(deps, LEDGER_SCOPE, id)
         .await?
-        .ok_or_else(|| HarnessError::State(format!("shared budget ledger {root} is missing")))?;
-    state.reconcile(reservation, actual_tokens, actual_cost_microusd);
-    save_state(deps, &state).await
+        .map(|state| state.report()))
+}
+
+/// Delete a run ledger; `false` when there was none.
+pub async fn delete_ledger(deps: &Deps, id: &str) -> Result<bool, HarnessError> {
+    let _guard = deps.locks.guard(&lock_key(LEDGER_SCOPE, id)).await;
+    if load_state(deps, LEDGER_SCOPE, id).await?.is_none() {
+        return Ok(false);
+    }
+    let cfg = deps.cfg().await;
+    crate::state::state_delete(&deps.iii, LEDGER_SCOPE, id, cfg.session_timeout_ms).await?;
+    Ok(true)
 }
 
 pub async fn purge(
@@ -332,8 +625,49 @@ pub async fn purge(
     root_session_id: &str,
     timeout_ms: u64,
 ) -> Result<(), HarnessError> {
-    let _guard = deps.locks.guard(&budget_lock_key(root_session_id)).await;
+    let _guard = deps
+        .locks
+        .guard(&lock_key(BUDGET_SCOPE, root_session_id))
+        .await;
     crate::state::state_delete(&deps.iii, BUDGET_SCOPE, root_session_id, timeout_ms).await
+}
+
+fn session_target(options: &TurnOptions) -> Result<Option<Target<'_>>, HarnessError> {
+    let Some(root) = options.budget_root_session_id.as_deref() else {
+        return Ok(None);
+    };
+    Ok(Some(Target {
+        scope: BUDGET_SCOPE,
+        key: root,
+        max_total_tokens: options.max_total_tokens,
+        max_cost_microusd: options.max_cost_usd.map(cost_limit_microusd).transpose()?,
+    }))
+}
+
+/// Validates the ledger's shape, the same rules as the per-session limits.
+fn run_target(ledger: &BudgetLedger) -> Result<Target<'_>, HarnessError> {
+    let chars = ledger.id.chars().count();
+    if chars == 0 || chars > MAX_LEDGER_ID_CHARS {
+        return Err(HarnessError::InvalidRequest(format!(
+            "options.budget_ledger.id must be 1 to {MAX_LEDGER_ID_CHARS} characters"
+        )));
+    }
+    if ledger.max_total_tokens.is_none() && ledger.max_cost_usd.is_none() {
+        return Err(HarnessError::InvalidRequest(
+            "options.budget_ledger needs max_total_tokens or max_cost_usd".into(),
+        ));
+    }
+    if ledger.max_total_tokens == Some(0) {
+        return Err(HarnessError::InvalidRequest(
+            "max_total_tokens must be greater than zero".into(),
+        ));
+    }
+    Ok(Target {
+        scope: LEDGER_SCOPE,
+        key: &ledger.id,
+        max_total_tokens: ledger.max_total_tokens,
+        max_cost_microusd: ledger.max_cost_usd.map(cost_limit_microusd).transpose()?,
+    })
 }
 
 fn validate_options(options: &TurnOptions) -> Result<(), HarnessError> {
@@ -415,22 +749,41 @@ fn display_microusd(value: u64) -> String {
     format!("${:.6}", value as f64 / MICRO_USD_PER_USD)
 }
 
-fn budget_lock_key(root_session_id: &str) -> String {
-    format!("budget:{root_session_id}")
+fn missing(key: &str) -> HarnessError {
+    HarnessError::State(format!("shared budget ledger {key} is missing"))
+}
+
+fn lock_key(scope: &str, key: &str) -> String {
+    format!("{scope}:{key}")
+}
+
+/// Apply `change` to an existing ledger under its lock.
+async fn update(
+    deps: &Deps,
+    scope: &'static str,
+    key: &str,
+    change: impl FnOnce(&mut BudgetState),
+) -> Result<(), HarnessError> {
+    let _guard = deps.locks.guard(&lock_key(scope, key)).await;
+    let Some(mut state) = load_state(deps, scope, key).await? else {
+        // The workflow worker deletes a run's ledger when the run ends, even
+        // with generations in flight: nothing is left to settle there.
+        if scope == LEDGER_SCOPE {
+            return Ok(());
+        }
+        return Err(missing(key));
+    };
+    change(&mut state);
+    save_state(deps, scope, &state).await
 }
 
 async fn load_state(
     deps: &Deps,
-    root_session_id: &str,
+    scope: &str,
+    key: &str,
 ) -> Result<Option<BudgetState>, HarnessError> {
     let cfg = deps.cfg().await;
-    let value = crate::state::state_get(
-        &deps.iii,
-        BUDGET_SCOPE,
-        root_session_id,
-        cfg.session_timeout_ms,
-    )
-    .await?;
+    let value = crate::state::state_get(&deps.iii, scope, key, cfg.session_timeout_ms).await?;
     if value.is_null() {
         return Ok(None);
     }
@@ -439,13 +792,13 @@ async fn load_state(
         .map_err(|error| HarnessError::State(format!("budget ledger parse: {error}")))
 }
 
-async fn save_state(deps: &Deps, state: &BudgetState) -> Result<(), HarnessError> {
+async fn save_state(deps: &Deps, scope: &str, state: &BudgetState) -> Result<(), HarnessError> {
     let cfg = deps.cfg().await;
     let value = serde_json::to_value(state)
         .map_err(|error| HarnessError::State(format!("budget ledger serialize: {error}")))?;
     crate::state::state_set(
         &deps.iii,
-        BUDGET_SCOPE,
+        scope,
         &state.root_session_id,
         value,
         cfg.session_timeout_ms,
@@ -488,7 +841,7 @@ mod tests {
         let mut ledger = state(Some(100), Some(1_000));
         ledger.reserve(60, 700).unwrap();
         let reservation = BudgetReservation {
-            root_session_id: "root".into(),
+            held: vec![(BUDGET_SCOPE, "root".into())],
             reserved_tokens: 60,
             reserved_cost_microusd: 700,
         };
@@ -498,6 +851,32 @@ mod tests {
         assert_eq!(ledger.used_tokens, 25);
         assert_eq!(ledger.used_cost_microusd, 300);
         assert!(ledger.reserve(75, 700).is_ok());
+    }
+
+    /// Prevents: a send charging its final attempt alone when the router
+    /// retried one that reported usage.
+    #[test]
+    fn the_usage_of_a_retried_attempt_is_charged_on_top() {
+        let reservation = BudgetReservation {
+            held: Vec::new(),
+            reserved_tokens: 60,
+            reserved_cost_microusd: 700_000,
+        };
+        let usage = |input, output, cost_usd| Usage {
+            input,
+            output,
+            cost_usd,
+            ..Usage::default()
+        };
+        let done = usage(Some(20), Some(5), Some(0.5));
+        let retried = usage(Some(20), None, Some(0.25));
+        assert_eq!(charge(&reservation, Some(&done), None), (25, 500_000));
+        assert_eq!(
+            charge(&reservation, Some(&done), Some(&retried)),
+            (45, 750_000)
+        );
+        // A final attempt with no usage still costs the whole reservation.
+        assert_eq!(charge(&reservation, None, Some(&retried)), (80, 950_000));
     }
 
     #[test]
@@ -518,22 +897,112 @@ mod tests {
             output: Some(10.0),
             ..Pricing::default()
         };
-        assert!(maximum_cost_microusd(1_000, 100, &no_input)
-            .unwrap_err()
-            .contains("input pricing"));
+        assert!(
+            maximum_cost_microusd(1_000, 100, &no_input)
+                .unwrap_err()
+                .contains("input pricing")
+        );
 
         let no_output = Pricing {
             input: Some(2.0),
             ..Pricing::default()
         };
-        assert!(maximum_cost_microusd(1_000, 100, &no_output)
-            .unwrap_err()
-            .contains("output pricing"));
+        assert!(
+            maximum_cost_microusd(1_000, 100, &no_output)
+                .unwrap_err()
+                .contains("output pricing")
+        );
     }
 
     #[test]
     fn configured_cost_rounds_down_and_observed_cost_rounds_up() {
         assert_eq!(cost_limit_microusd(0.000_001_9), Ok(1));
         assert_eq!(observed_cost_microusd(0.000_001_1), Ok(2));
+    }
+
+    fn invocation(worker: Option<&str>, activation: bool) -> iii_sdk::InvocationCtx {
+        iii_sdk::InvocationCtx {
+            function_id: "harness::send".into(),
+            invocation_id: "i".into(),
+            caller: Some(iii_sdk::Caller {
+                worker_name: worker.map(str::to_string),
+                ..Default::default()
+            }),
+            activation: activation.then(|| iii_sdk::Activation {
+                observer_id: "o".into(),
+                activation_id: None,
+            }),
+            observe_depth: 0,
+            metadata: None,
+            traceparent: None,
+            baggage: None,
+        }
+    }
+
+    #[test]
+    fn only_the_workflow_workers_own_call_may_use_ledgers() {
+        assert!(caller_may_use_ledgers(Some(&invocation(
+            Some("workflow"),
+            false
+        ))));
+        assert!(!caller_may_use_ledgers(Some(&invocation(
+            Some("harness"),
+            false
+        ))));
+        assert!(!caller_may_use_ledgers(Some(&invocation(None, false))));
+        assert!(!caller_may_use_ledgers(Some(&invocation(
+            Some("workflow"),
+            true
+        ))));
+        let mut no_caller = invocation(Some("workflow"), false);
+        no_caller.caller = None;
+        assert!(!caller_may_use_ledgers(Some(&no_caller)));
+        assert!(!caller_may_use_ledgers(None));
+    }
+
+    #[test]
+    fn a_ledger_report_has_every_amount_and_nulls_an_uncapped_one() {
+        let mut ledger = state(Some(100), None);
+        ledger.used_tokens = 30;
+        ledger.reserved_tokens = 20;
+        ledger.used_cost_microusd = 1_500_000;
+        let report = serde_json::to_value(ledger.report()).unwrap();
+        assert_eq!(
+            report,
+            serde_json::json!({
+                "id": "root",
+                "tokens": {"total": 100, "used": 30, "reserved": 20, "remaining": 50},
+                "cost_usd": {"total": null, "used": 1.5, "reserved": 0.0, "remaining": null},
+            })
+        );
+    }
+
+    #[test]
+    fn a_run_ledger_needs_a_bounded_id_and_a_limit() {
+        let ledger = |id: &str, tokens, cost| BudgetLedger {
+            id: id.into(),
+            max_total_tokens: tokens,
+            max_cost_usd: cost,
+        };
+        for (bad, text) in [
+            (ledger("", Some(1), None), "1 to 128 characters"),
+            (
+                ledger(&"x".repeat(129), Some(1), None),
+                "1 to 128 characters",
+            ),
+            (
+                ledger("wf:r", None, None),
+                "needs max_total_tokens or max_cost_usd",
+            ),
+            (ledger("wf:r", Some(0), None), "greater than zero"),
+            (ledger("wf:r", None, Some(-1.0)), "finite non-negative"),
+        ] {
+            let error = run_target(&bad).err().unwrap().to_string();
+            assert!(error.contains(text), "{error}");
+        }
+        let longest = ledger(&"x".repeat(128), None, Some(1.5));
+        let target = run_target(&longest).unwrap();
+        assert_eq!(target.scope, LEDGER_SCOPE);
+        assert_eq!(target.max_cost_microusd, Some(1_500_000));
     }
 }

@@ -13,12 +13,12 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use zeroize::Zeroizing;
 
 use crate::crypto::MasterKey;
-use crate::error::{codes, SecretsError};
+use crate::error::{SecretsError, codes};
 use crate::fsutil;
 use crate::secret::REDACTED;
 
@@ -40,11 +40,14 @@ impl fmt::Debug for EnvKey {
 
 impl EnvKey {
     /// Read `III_SECRETS_KEY` and remove it from this process's environment.
-    /// Call before any thread is spawned: removing a variable while another
-    /// thread reads the environment is unsound on some platforms.
-    pub fn take_from_process() -> Self {
+    ///
+    /// # Safety
+    /// The entire process must be single-threaded: removing a variable while
+    /// another thread reads the environment is unsound on some platforms.
+    pub unsafe fn take_from_process() -> Self {
         let value = std::env::var(KEY_ENV).ok();
-        std::env::remove_var(KEY_ENV);
+        // SAFETY: the caller guarantees the process is single-threaded.
+        unsafe { std::env::remove_var(KEY_ENV) };
         Self::from_value(value)
     }
 
@@ -139,13 +142,13 @@ pub fn load_master_key(request: KeyRequest<'_>) -> Result<LoadedKey, SecretsErro
             "no location for the key file: set HOME or XDG_CONFIG_HOME, the `key_file` setting, or {KEY_ENV}"
         ))
     })?;
-    if let Some(project) = request.project_dir {
-        if is_within(file, project) {
-            return Err(SecretsError::key(format!(
-                "key file {} is inside the project directory; point `key_file` outside it or set {KEY_ENV}",
-                file.display()
-            )));
-        }
+    if let Some(project) = request.project_dir
+        && is_within(file, project)
+    {
+        return Err(SecretsError::key(format!(
+            "key file {} is inside the project directory; point `key_file` outside it or set {KEY_ENV}",
+            file.display()
+        )));
     }
     for _ in 0..2 {
         match std::fs::read_to_string(file) {
@@ -189,7 +192,7 @@ pub fn load_master_key(request: KeyRequest<'_>) -> Result<LoadedKey, SecretsErro
                             key,
                             source: KeySource::File(file.to_path_buf()),
                             created: true,
-                        })
+                        });
                     }
                     // Someone else created it first: read theirs.
                     Ok(false) => continue,
@@ -198,7 +201,7 @@ pub fn load_master_key(request: KeyRequest<'_>) -> Result<LoadedKey, SecretsErro
                             "key file {} could not be created: {}",
                             file.display(),
                             error.kind()
-                        )))
+                        )));
                     }
                 }
             }
@@ -207,7 +210,7 @@ pub fn load_master_key(request: KeyRequest<'_>) -> Result<LoadedKey, SecretsErro
                     "key file {} could not be read: {}",
                     file.display(),
                     error.kind()
-                )))
+                )));
             }
         }
     }
@@ -227,18 +230,41 @@ fn verify(key: &MasterKey, key_check: Option<&str>, origin: &str) -> Result<(), 
     }
 }
 
-/// Whether `path` lies under `dir`, comparing canonical forms where the
-/// filesystem allows (the key file itself may not exist yet).
+/// Whether `path` lies under `dir`. Both are compared in canonical form: the
+/// nearest ancestor that exists is resolved (symlinks such as macOS's
+/// `/var` -> `/private/var` included) and the components that do not exist
+/// yet, like a key file and its directories, are appended to it.
 pub fn is_within(path: &Path, dir: &Path) -> bool {
-    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    let path = match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => parent
-            .canonicalize()
-            .map(|parent| parent.join(name))
-            .unwrap_or_else(|_| path.to_path_buf()),
-        _ => path.to_path_buf(),
-    };
-    path.starts_with(&dir)
+    canonical_prefix(path).starts_with(canonical_prefix(dir))
+}
+
+/// `path` with its nearest existing ancestor canonicalized and the missing
+/// rest appended, `.` and `..` resolved by name (a missing directory cannot
+/// be a symlink).
+fn canonical_prefix(path: &Path) -> PathBuf {
+    let components: Vec<Component> = path.components().collect();
+    for split in (0..=components.len()).rev() {
+        let head: PathBuf = components[..split].iter().collect();
+        // A relative path whose every component is missing starts at `.`.
+        let probe = if head.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            head.as_path()
+        };
+        if let Ok(mut resolved) = probe.canonicalize() {
+            for component in &components[split..] {
+                match component {
+                    Component::ParentDir => {
+                        resolved.pop();
+                    }
+                    Component::CurDir => {}
+                    other => resolved.push(other),
+                }
+            }
+            return resolved;
+        }
+    }
+    path.to_path_buf()
 }
 
 #[cfg(test)]
@@ -353,6 +379,47 @@ mod tests {
             codes::KEY_UNAVAILABLE
         );
         assert!(!file.exists());
+    }
+
+    // The project and the key file are compared through their nearest
+    // existing ancestors, so missing directories and symlinked prefixes
+    // (macOS's /var -> /private/var) cannot move a key file out of the project.
+    #[test]
+    fn containment_resolves_the_nearest_existing_ancestor() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        assert!(is_within(
+            &project.join("config/deep/secrets.key"),
+            &project
+        ));
+        assert!(is_within(
+            &project.join("config/secrets.key"),
+            &project.canonicalize().unwrap()
+        ));
+        assert!(!is_within(
+            &root.path().join("elsewhere/secrets.key"),
+            &project
+        ));
+        assert!(!is_within(
+            &root.path().join("project-two/secrets.key"),
+            &project
+        ));
+        assert!(!is_within(
+            &project.join("missing/../../elsewhere/secrets.key"),
+            &project
+        ));
+        assert!(is_within(
+            &root.path().join("missing/../project/config/secrets.key"),
+            &project
+        ));
+        #[cfg(unix)]
+        {
+            let link = root.path().join("link");
+            std::os::unix::fs::symlink(&project, &link).unwrap();
+            assert!(is_within(&link.join("config/secrets.key"), &project));
+            assert!(is_within(&project.join("config/secrets.key"), &link));
+        }
     }
 
     #[test]

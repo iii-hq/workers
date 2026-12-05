@@ -2,8 +2,8 @@
 
 [package]
 name = "code-runner"
-version = "0.1.12"
-edition = "2021"
+version = "0.2.9"
+edition = "2024"
 publish = false
 
 [[bin]]
@@ -14,8 +14,8 @@ path = "src/main.rs"
 path = "src/lib.rs"
 
 [dependencies]
-iii-sdk = "=0.23.0"
-iii-helpers = "=0.23.0"
+iii-sdk = "=0.27.0"
+iii-helpers = "=0.27.0"
 # The two engines, as libraries. Both are bus-free: this worker owns the only
 # connection and implements `iii_node_core::engine::Engine` against it.
 iii-node-core = { path = "../crates/node-core" }
@@ -30,7 +30,7 @@ arc-swap = "1"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yaml = "0.9"
+serde_yaml_ng = "0.10"
 # Must stay on the same schemars major as iii-sdk so derived schemas match
 # what RegisterFunction emits at registration time.
 schemars = "0.8"
@@ -38,4 +38,11 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
-uuid = { version = "1", features = ["v4"] }
+
+# Release profile for published binaries: thin LTO with one codegen unit runs
+# faster than Cargo's default, and strip drops the symbol table for a smaller
+# download at no runtime cost.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

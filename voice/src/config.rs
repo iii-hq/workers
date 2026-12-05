@@ -7,7 +7,7 @@
 //!
 //! Speech-to-text runs locally by default: a small streaming model is
 //! downloaded on first use into `models_dir` and nothing leaves the machine.
-//! `stt.backend` can also invoke a local `whisper-cli` process directly, use an
+//! `stt.backend` can also run embedded whisper.cpp, use an
 //! OpenAI-compatible audio endpoint, or route through llm-router.
 //! Read-aloud generates audio through the host command, local neural Piper,
 //! an OpenAI-compatible endpoint, or llm-router, and returns it to the caller.
@@ -25,6 +25,10 @@ pub struct WorkerConfig {
     /// Compose project directory (or the process directory when standalone).
     #[serde(default = "default_models_dir")]
     pub models_dir: String,
+
+    /// Whether the Voice setup has applied the selected models.
+    #[serde(default)]
+    pub setup_completed: bool,
 
     /// Speech-to-text settings: the local model and its endpointing, or an
     /// OpenAI-compatible transcription endpoint.
@@ -56,7 +60,7 @@ pub struct WorkerConfig {
 pub enum SttBackend {
     /// The bundled streaming recognizer with a model from `models_dir`.
     Local,
-    /// A local whisper.cpp `whisper-cli` process and GGML model.
+    /// Embedded whisper.cpp and a local GGML model, with an optional external command.
     WhisperCpp,
     /// An OpenAI-compatible `/v1/audio/transcriptions` endpoint.
     Openai,
@@ -115,6 +119,58 @@ pub struct SttConfig {
     /// Settings for the direct `whisper_cpp` backend.
     #[serde(default)]
     pub whisper_cpp: WhisperCppSttConfig,
+
+    /// The clean-up pass over a finished dictation: a language model through
+    /// llm-router fixes grammar, punctuation, misheard words and spoken
+    /// self-corrections, and drops fillers, before the text reaches the
+    /// composer.
+    #[serde(default)]
+    pub cleanup: CleanupConfig,
+}
+
+/// How a finished dictation is cleaned up before it is handed back.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CleanupConfig {
+    /// Run the clean-up pass when a dictation stops. Off hands back the
+    /// recognizer's text as it is.
+    #[serde(default = "default_cleanup_enabled")]
+    pub enabled: bool,
+
+    /// Chat model as llm-router lists it (`provider::model`, or a bare id the
+    /// router resolves). Empty uses the default model of the first configured
+    /// provider.
+    #[serde(default)]
+    pub model: String,
+
+    /// Milliseconds the pass may take before the raw transcript is handed
+    /// back instead.
+    #[serde(default = "default_cleanup_timeout_ms")]
+    pub timeout_ms: u64,
+
+    /// Extra guidance appended to the clean-up prompt: names, product terms,
+    /// spellings, a preferred style.
+    #[serde(default)]
+    pub instructions: String,
+}
+
+fn default_cleanup_enabled() -> bool {
+    true
+}
+
+fn default_cleanup_timeout_ms() -> u64 {
+    12_000
+}
+
+impl Default for CleanupConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_cleanup_enabled(),
+            model: String::new(),
+            timeout_ms: default_cleanup_timeout_ms(),
+            instructions: String::new(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, JsonSchema)]
@@ -155,22 +211,41 @@ pub struct OpenaiSttConfig {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WhisperCppSttConfig {
-    /// `whisper-cli` command name on PATH, or an explicit executable path.
+    /// Empty or the stock `whisper-cli` name selects the embedded runtime.
+    /// A different command name or explicit path selects an external process.
     #[serde(default = "default_whisper_cpp_command")]
     pub command: String,
+
+    /// Device preference for embedded Whisper.
+    #[serde(default)]
+    pub device: WhisperDevice,
 
     /// Catalog GGML model id (download via voice::models::download), or a
     /// custom model path relative to the Compose project directory.
     #[serde(default = "default_whisper_cpp_model")]
     pub model: String,
 
+    /// Saved paths to user-managed Whisper GGML files on the worker.
+    #[serde(default)]
+    pub custom_models: Vec<String>,
+
     /// ISO 639-1 language code such as `pt`; empty or `auto` detects it.
     #[serde(default = "default_whisper_cpp_language")]
     pub language: String,
 
-    /// Maximum seconds allowed for one `whisper-cli` process.
+    /// Maximum seconds allowed for one Whisper transcription.
     #[serde(default = "default_whisper_cpp_timeout_secs")]
     pub timeout_secs: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WhisperDevice {
+    /// Prefer Vulkan on Linux or Windows x64, or Metal on macOS. Use CPU when unavailable.
+    #[default]
+    Auto,
+    /// Use CPU even when a GPU is available.
+    Cpu,
 }
 
 /// Which read-aloud engine answers.
@@ -213,6 +288,11 @@ pub struct TtsConfig {
     /// Longest text, in characters, one `voice::speak` call will read.
     #[serde(default = "default_max_speak_chars")]
     pub max_speak_chars: usize,
+
+    /// Show the Read aloud, Read selection and Voice chat controls above the
+    /// chat composer. Off keeps read-aloud on the voice page only.
+    #[serde(default)]
+    pub chat_controls: bool,
 
     /// Settings for the local neural Piper backend.
     #[serde(default)]
@@ -391,7 +471,7 @@ fn default_max_utterance_secs() -> f64 {
 }
 
 fn default_whisper_cpp_command() -> String {
-    "whisper-cli".to_string()
+    String::new()
 }
 
 fn default_whisper_cpp_model() -> String {
@@ -434,6 +514,7 @@ impl Default for WorkerConfig {
     fn default() -> Self {
         Self {
             models_dir: default_models_dir(),
+            setup_completed: false,
             stt: SttConfig::default(),
             tts: TtsConfig::default(),
             max_audio_bytes: default_max_audio_bytes(),
@@ -456,6 +537,7 @@ impl Default for SttConfig {
             openai: OpenaiSttConfig::default(),
             router: RouterSttConfig::default(),
             whisper_cpp: WhisperCppSttConfig::default(),
+            cleanup: CleanupConfig::default(),
         }
     }
 }
@@ -464,7 +546,9 @@ impl Default for WhisperCppSttConfig {
     fn default() -> Self {
         Self {
             command: default_whisper_cpp_command(),
+            device: WhisperDevice::default(),
             model: default_whisper_cpp_model(),
+            custom_models: Vec::new(),
             language: default_whisper_cpp_language(),
             timeout_secs: default_whisper_cpp_timeout_secs(),
         }
@@ -489,6 +573,7 @@ impl Default for TtsConfig {
             voice: String::new(),
             rate_wpm: 0,
             max_speak_chars: default_max_speak_chars(),
+            chat_controls: false,
             piper: PiperTtsConfig::default(),
             openai: OpenaiTtsConfig::default(),
             router: RouterTtsConfig::default(),
@@ -515,7 +600,7 @@ impl WorkerConfig {
     pub fn from_yaml(yaml: &str) -> Result<Self, String> {
         let expanded = expand_env(yaml);
         let parsed: Self =
-            serde_yaml::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))?;
+            serde_yaml_ng::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))?;
         parsed.validate()
     }
 
@@ -540,9 +625,6 @@ impl WorkerConfig {
             return Err("stt.num_threads must be at least 1".to_string());
         }
         if self.stt.backend == SttBackend::WhisperCpp {
-            if self.stt.whisper_cpp.command.trim().is_empty() {
-                return Err("stt.whisper_cpp.command must not be empty".to_string());
-            }
             if self.stt.whisper_cpp.model.trim().is_empty() {
                 return Err("stt.whisper_cpp.model must not be empty".to_string());
             }
@@ -577,6 +659,9 @@ impl WorkerConfig {
         }
         if self.tts.max_speak_chars == 0 {
             return Err("tts.max_speak_chars must be at least 1".to_string());
+        }
+        if self.stt.cleanup.enabled && self.stt.cleanup.timeout_ms < 1_000 {
+            return Err("stt.cleanup.timeout_ms must be at least 1000".to_string());
         }
         Ok(self)
     }
@@ -669,6 +754,7 @@ mod tests {
     fn an_empty_object_is_the_full_default() {
         let parsed = WorkerConfig::from_json(&serde_json::json!({})).expect("parses");
         assert_eq!(parsed, WorkerConfig::default());
+        assert!(!parsed.setup_completed);
         assert_eq!(parsed.stt.backend, SttBackend::Local);
         assert_eq!(parsed.tts.backend, TtsBackend::Host);
     }
@@ -694,6 +780,26 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_is_on_by_default_and_the_chat_footer_controls_are_off() {
+        let cfg = WorkerConfig::from_json(&serde_json::json!({})).unwrap();
+        assert!(cfg.stt.cleanup.enabled);
+        assert_eq!(cfg.stt.cleanup.model, "");
+        assert_eq!(cfg.stt.cleanup.timeout_ms, 12_000);
+        assert!(!cfg.tts.chat_controls);
+        let json = cfg.to_json();
+        assert_eq!(json["stt"]["cleanup"]["enabled"], true);
+        assert_eq!(json["tts"]["chat_controls"], false);
+    }
+
+    #[test]
+    fn a_cleanup_timeout_under_a_second_is_rejected_only_while_enabled() {
+        let too_short = serde_json::json!({"stt": {"cleanup": {"timeout_ms": 200}}});
+        assert!(WorkerConfig::from_json(&too_short).is_err());
+        let off = serde_json::json!({"stt": {"cleanup": {"enabled": false, "timeout_ms": 200}}});
+        assert!(WorkerConfig::from_json(&off).is_ok());
+    }
+
+    #[test]
     fn unknown_keys_are_rejected() {
         let err = WorkerConfig::from_json(&serde_json::json!({ "modle": "x" })).unwrap_err();
         assert!(err.contains("unknown field"), "{err}");
@@ -712,7 +818,28 @@ mod tests {
 
     #[test]
     fn yaml_seed_expands_env() {
-        std::env::set_var("VOICE_TEST_KEY", "secret");
+        const CHILD: &str = "III_EDITION_2024_ENV_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let module = module_path!().split_once("::").unwrap().1;
+            let test_name = format!("{module}::yaml_seed_expands_env");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &test_name, "--nocapture"])
+                .env(CHILD, "1")
+                .env("VOICE_TEST_KEY", "secret")
+                .output()
+                .expect("start isolated environment test");
+            assert!(
+                output.status.success(),
+                "isolated environment test failed: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "isolated test did not execute"
+            );
+            return;
+        }
         let cfg = WorkerConfig::from_yaml(
             "stt:\n  backend: openai\n  openai:\n    api_key: ${VOICE_TEST_KEY}\n",
         )
@@ -729,6 +856,16 @@ mod tests {
         .expect("parses");
         assert_eq!(cfg.stt.backend, SttBackend::WhisperCpp);
         assert_eq!(cfg.stt.whisper_cpp.language, "pt");
+        assert_eq!(cfg.stt.whisper_cpp.device, WhisperDevice::Auto);
+    }
+
+    #[test]
+    fn whisper_cpp_can_force_cpu() {
+        let cfg = WorkerConfig::from_json(&serde_json::json!({
+            "stt": { "backend": "whisper_cpp", "whisper_cpp": { "device": "cpu" } }
+        }))
+        .unwrap();
+        assert_eq!(cfg.stt.whisper_cpp.device, WhisperDevice::Cpu);
     }
 
     #[test]

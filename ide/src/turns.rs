@@ -1,7 +1,7 @@
 //! Durable per-session change history.
 //!
 //! The console's review pane learned about an agent's edits from two live-only
-//! channels: the `shell::changed` watcher, which carries no session, and the
+//! channels: the `shell::on-changed` watcher, which carries no session, and the
 //! harness turn events, which only reach a page that is open at the time. A
 //! chat reopened later had nothing to show. This module records every write
 //! that crosses the bus through a shell or coder function, tagged with the
@@ -9,8 +9,8 @@
 //! `state` worker before anything else happens, so a surface that opens after
 //! the work can still ask what a session did.
 //!
-//! Two harness hooks do the work. `pre-trigger` reads the file the call is
-//! about to change and keeps that pre-image aside; `post-trigger` records the
+//! Two harness hooks do the work. `on-pre-call` reads the file the call is
+//! about to change and keeps that pre-image aside; `on-post-call` records the
 //! change together with it. Both are advisory and fail open: a viewer must
 //! never be able to block a write. Writes that bypass these functions (a
 //! `sed -i` through `shell::exec`, a formatter) are not seen here.
@@ -27,20 +27,23 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use iii_sdk::errors::Error;
-use iii_sdk::protocol::RegisterTriggerInput;
-use iii_sdk::{IIIClient, RegisterFunction};
+use iii_sdk::{Capture, IIIClient, RegisterFunction, Source};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+use crate::observed::{Delivered, delivered_event};
 use tokio::sync::Mutex;
 
 use crate::code::functions::create_file::content_revision;
 use crate::config::TurnsConfig;
-use crate::turn_snapshot::{ref_name, rel_under, Body, Side, SnapshotRepo};
+use crate::turn_snapshot::{Body, Side, SnapshotRepo, ref_name, rel_under};
 
-const PRE_HOOK_FN_ID: &str = "shell::turns::on-pre-trigger";
-const POST_HOOK_FN_ID: &str = "shell::turns::on-post-trigger";
+mod maintenance;
+
+const PRE_HOOK_FN_ID: &str = "shell::turns::on-pre-call";
+const POST_HOOK_FN_ID: &str = "shell::turns::on-post-call";
 const STARTED_FN_ID: &str = "shell::turns::on-turn-started";
 const COMPLETED_FN_ID: &str = "shell::turns::on-turn-completed";
 const ADOPT_ROOT_FN_ID: &str = "shell::turns::adopt-root";
@@ -200,6 +203,8 @@ pub struct SessionRecord {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct HookCall {
+    #[serde(default)]
+    pub id: String,
     pub function_id: String,
     #[serde(default)]
     pub arguments: Value,
@@ -209,14 +214,14 @@ pub struct HookCall {
 pub struct HookResult {
     #[serde(default)]
     pub is_error: bool,
-    /// The call's return value (`post_trigger` only). `touches` reads the
+    /// The call's return value (`on-post-call` only). `touches` reads the
     /// files `coder::scaffold-worker` wrote from it.
     #[serde(default)]
     pub details: Value,
 }
 
 /// The part of the harness hook envelope this module reads. One shape
-/// serves every hook point: `call` and `result` are the trigger hooks'
+/// serves every hook point: `call` and `result` are the call hooks'
 /// (`result` as `{ is_error, details }`), while the `post_turn` envelope puts the
 /// turn's own result under `result`, whatever JSON that is, so that field
 /// is read leniently rather than typed.
@@ -253,12 +258,27 @@ where
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct HookOutput {
     pub decision: &'static str,
+    /// on-post-call: `{ fs_scope: { root } }` when the call moved the
+    /// session into a git worktree (see `worktree_follow`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mutations: Option<Value>,
+}
+
+impl HookOutput {
+    /// The on-post-call reply; the harness reads `mutations.fs_scope.root`.
+    fn moved_to(root: Option<String>) -> Self {
+        Self {
+            mutations: root.map(|root| json!({ "fs_scope": { "root": root } })),
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for HookOutput {
     fn default() -> Self {
         Self {
             decision: "continue",
+            mutations: None,
         }
     }
 }
@@ -307,8 +327,8 @@ pub struct Touch {
 /// array of path strings (or a single `path`). A one-file assumption would
 /// silently drop every file but the first.
 ///
-/// `details` is the call's return value, which only the post-trigger hook
-/// has (the pre-trigger hook passes `None`). `coder::scaffold-worker` names
+/// `details` is the call's return value, which only the post-call hook
+/// has (the pre-call hook passes `None`). `coder::scaffold-worker` names
 /// its files only there, as `files: [{path}]`; before the call its target
 /// folder is missing or empty, so there is no pre-image to take.
 pub fn touches(call: &HookCall, details: Option<&Value>) -> Vec<Touch> {
@@ -688,7 +708,9 @@ fn image_from_body(body: &Body, budget: &mut usize) -> PreImage {
             missing: true,
             ..blank
         },
-        Body::TooLarge => PreImage {
+        // Excluded paths are skipped before they get here; either way the
+        // body is unknown, never absent.
+        Body::TooLarge | Body::Excluded => PreImage {
             truncated: true,
             ..blank
         },
@@ -754,6 +776,10 @@ pub struct TurnStore {
     dir: PathBuf,
     max_blob_bytes: u64,
     blob_bytes: Mutex<Option<u64>>,
+    /// Largest file a turn snapshot takes (`turns.snapshot_max_file_bytes`).
+    snapshot_max_file_bytes: u64,
+    /// Free space a turn snapshot needs on the store's disk.
+    snapshot_min_free_bytes: u64,
 }
 
 impl TurnStore {
@@ -762,7 +788,21 @@ impl TurnStore {
             dir,
             max_blob_bytes,
             blob_bytes: Mutex::new(None),
+            snapshot_max_file_bytes: crate::config::DEFAULT_SNAPSHOT_MAX_FILE_BYTES,
+            snapshot_min_free_bytes: crate::turn_snapshot::MIN_FREE_BYTES,
         }
+    }
+
+    /// Tests snapshot on whatever disk they run on.
+    #[cfg(test)]
+    pub fn with_snapshot_min_free_bytes(mut self, bytes: u64) -> Self {
+        self.snapshot_min_free_bytes = bytes;
+        self
+    }
+
+    pub fn with_snapshot_max_file_bytes(mut self, bytes: u64) -> Self {
+        self.snapshot_max_file_bytes = bytes;
+        self
     }
 
     fn session_path(&self, session_id: &str) -> PathBuf {
@@ -913,6 +953,10 @@ struct Activity {
 
 pub struct TurnLog {
     store: TurnStore,
+    /// Reconciliation must not see a ref between its creation and record write.
+    snapshot_gate: tokio::sync::RwLock<()>,
+    /// Resume authority checks after a bounded batch of lookup failures.
+    maintenance_cursor: Mutex<Option<PathBuf>>,
     pending: Mutex<HashMap<PendingKey, ReadImage>>,
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Sub-agent session → the (session, turn) that spawned it, learned
@@ -927,7 +971,7 @@ pub struct TurnLog {
     /// one ended; what a contested workspace watch consults before it
     /// records a write under the session.
     activity: std::sync::Mutex<HashMap<String, Activity>>,
-    /// The `shell::turns::changed` feed, told of every stored record; unset
+    /// The `shell::turns::on-changed` feed, told of every stored record; unset
     /// in unit tests.
     changes: std::sync::OnceLock<Arc<crate::turn_events::TurnsChanged>>,
 }
@@ -960,6 +1004,8 @@ impl TurnLog {
     pub fn new(store: TurnStore) -> Self {
         Self {
             store,
+            snapshot_gate: tokio::sync::RwLock::new(()),
+            maintenance_cursor: Mutex::new(None),
             pending: Mutex::new(HashMap::new()),
             locks: Mutex::new(HashMap::new()),
             parents: std::sync::Mutex::new(HashMap::new()),
@@ -969,7 +1015,7 @@ impl TurnLog {
         }
     }
 
-    /// Wake `shell::turns::changed` bindings whenever a record is stored.
+    /// Call `shell::turns::on-changed` whenever a record is stored.
     pub fn notify_changes(&self, feed: Arc<crate::turn_events::TurnsChanged>) {
         let _ = self.changes.set(feed);
     }
@@ -1238,10 +1284,16 @@ impl TurnLog {
                 continue;
             };
             let bodies = repo
-                .bodies(tree, &paths, MAX_RESPONSE_BODY_BYTES as u64)
+                .bodies(
+                    tree,
+                    &paths,
+                    MAX_RESPONSE_BODY_BYTES as u64,
+                    self.store.snapshot_max_file_bytes,
+                )
                 .await;
             for (index, rel) in &rels {
-                let Some(body) = bodies.get(rel) else {
+                // A path the snapshots leave out keeps what the hooks saw.
+                let Some(body) = bodies.get(rel).filter(|b| !matches!(b, Body::Excluded)) else {
                     continue;
                 };
                 let file = &mut turn.files[*index];
@@ -1294,6 +1346,7 @@ impl TurnLog {
     where
         F: FnOnce(&mut SessionRecord),
     {
+        let _snapshot_guard = self.snapshot_gate.read().await;
         let lock = self.session_lock(session_id).await;
         let _guard = lock.lock().await;
         self.update_locked(session_id, apply).await
@@ -1305,39 +1358,14 @@ impl TurnLog {
         F: FnOnce(&mut SessionRecord),
     {
         let mut record = self.store.load(session_id).await?;
-        let pinned: Vec<(String, TurnSnapshot)> = record
-            .turns
-            .iter()
-            .filter_map(|turn| Some((turn.turn_id.clone(), turn.snapshot.clone()?)))
-            .collect();
         apply(&mut record);
         enforce_budgets(&mut record);
         self.store.store(&record).await?;
         if let Some(feed) = self.changes.get() {
             feed.notify(session_id);
         }
-        // A turn the cap dropped takes its trees with it.
-        let dropped: Vec<(String, TurnSnapshot)> = pinned
-            .into_iter()
-            .filter(|(turn_id, _)| !record.turns.iter().any(|turn| &turn.turn_id == turn_id))
-            .collect();
-        if !dropped.is_empty() {
-            let repos_dir = self.repos_dir();
-            let store_dir = self.store.dir.clone();
-            let stem = session_file_stem(session_id);
-            tokio::spawn(async move {
-                for (turn_id, snapshot) in dropped {
-                    let Some(repo) =
-                        SnapshotRepo::open(&repos_dir, Path::new(&snapshot.root), &store_dir).await
-                    else {
-                        continue;
-                    };
-                    for side in [Side::Before, Side::After] {
-                        repo.drop_ref(&ref_name(&stem, &turn_id, side)).await;
-                    }
-                }
-            });
-        }
+        // Maintenance releases obsolete refs from these durable records.
+        // Git cleanup must not extend the session lock or delay a turn hook.
         Ok(())
     }
 
@@ -1381,6 +1409,7 @@ impl TurnLog {
     }
 
     async fn snapshot_turn(&self, target: &RootTurn, root: &str, side: Side) {
+        let _snapshot_guard = self.snapshot_gate.read().await;
         let lock = self.session_lock(&target.session_id).await;
         let _guard = lock.lock().await;
         if side == Side::Before {
@@ -1409,7 +1438,14 @@ impl TurnLog {
         };
         let stem = session_file_stem(&target.session_id);
         let taken_at = now_ms();
-        let tree = match repo.snapshot(&stem).await {
+        let tree = match repo
+            .snapshot(
+                &stem,
+                self.store.snapshot_max_file_bytes,
+                self.store.snapshot_min_free_bytes,
+            )
+            .await
+        {
             Ok(tree) => tree,
             Err(e) => {
                 tracing::warn!(
@@ -1524,7 +1560,8 @@ impl TurnLog {
             entry.last_end = entry.last_end.max(at);
         }
         self.update(session_id, |record| {
-            turn_mut(record, turn_id, at).ended_at = Some(at);
+            // A stopped turn with a wake armed completes twice; it ended at the first.
+            turn_mut(record, turn_id, at).ended_at.get_or_insert(at);
         })
         .await
     }
@@ -1565,7 +1602,7 @@ impl TurnLog {
                         path,
                         root: Some(root.clone()),
                         kind: "created".into(),
-                        cause: "console::working-directory::propose".into(),
+                        cause: "ade::working-directory::propose".into(),
                         first_seen: at,
                         last_seen: at,
                         from: None,
@@ -1588,7 +1625,7 @@ impl TurnLog {
         Ok(count)
     }
 
-    pub async fn on_pre_trigger(&self, input: HookInput) {
+    pub async fn on_pre_call(&self, input: HookInput) {
         let (Some(session_id), Some(turn_id), Some(call)) =
             (input.session_id, input.turn_id, input.call)
         else {
@@ -1622,7 +1659,7 @@ impl TurnLog {
         }
     }
 
-    pub async fn on_post_trigger(&self, input: HookInput) {
+    pub async fn on_post_call(&self, input: HookInput) {
         let (Some(session_id), Some(turn_id), Some(call)) =
             (input.session_id, input.turn_id, input.call)
         else {
@@ -1777,39 +1814,50 @@ pub fn register(
     iii: &IIIClient,
     config: &TurnsConfig,
     resolver: crate::code::state::ResolverCell,
+    runtime: Arc<tokio::sync::RwLock<crate::configuration::ShellRuntime>>,
 ) -> Arc<TurnLog> {
     let data_dir = config.resolved_data_dir();
-    let log = Arc::new(TurnLog::new(TurnStore::new(
-        data_dir.clone(),
-        config.max_blob_bytes,
-    )));
+    let log = Arc::new(TurnLog::new(
+        TurnStore::new(data_dir.clone(), config.max_blob_bytes)
+            .with_snapshot_max_file_bytes(config.snapshot_max_file_bytes),
+    ));
     // Surfaces that list a session's turns hear each stored record instead
     // of asking again on a timer.
-    log.notify_changes(crate::turn_events::register_turns_changed_trigger(iii));
+    log.notify_changes(crate::turn_events::register_turns_changed(iii));
+    maintenance::register(iii, log.clone());
     let observers = crate::turn_observe::TurnObservers::new(log.clone(), data_dir);
+    let follow = Arc::new(crate::worktree_follow::WorktreeFollow::default());
 
     {
         let log = log.clone();
         let observers = observers.clone();
+        let follow = follow.clone();
         iii.register_function(
             PRE_HOOK_FN_ID,
             RegisterFunction::new_async(move |input: HookInput| {
                 let log = log.clone();
                 let observers = observers.clone();
+                let follow = follow.clone();
                 async move {
+                    // First, as `observers.ensure` can outlive the hook
+                    // timeout. A holder sorted after this hook leaves the
+                    // snapshot from before its hold: only a worktree the
+                    // command names can still be adopted.
+                    follow.on_pre(&input).await;
                     if let (Some(session_id), Some(turn_id)) =
                         (input.session_id.as_deref(), input.turn_id.as_deref())
                     {
                         let root = session_root(input.metadata.as_ref());
                         observers.ensure(session_id, turn_id, root.as_deref()).await;
                     }
-                    log.on_pre_trigger(input).await;
+                    log.on_pre_call(input).await;
                     Ok::<HookOutput, Error>(HookOutput::default())
                 }
             })
             .description(
                 "Internal: keeps the pre-image of a file a shell or coder call is about to \
-                 change. Observes only; always continues.",
+                 change, and the git worktree list before a `worktree` exec. Observes only; \
+                 always continues.",
             )
             .metadata(json!({ "internal": true, "trace_hidden": true })),
         );
@@ -1820,14 +1868,19 @@ pub fn register(
             POST_HOOK_FN_ID,
             RegisterFunction::new_async(move |input: HookInput| {
                 let log = log.clone();
+                let follow = follow.clone();
+                let runtime = runtime.clone();
                 async move {
-                    log.on_post_trigger(input).await;
-                    Ok::<HookOutput, Error>(HookOutput::default())
+                    let cfg = runtime.read().await.config.clone();
+                    let root = follow.on_post(&input, cfg).await;
+                    log.on_post_call(input).await;
+                    Ok::<HookOutput, Error>(HookOutput::moved_to(root))
                 }
             })
             .description(
                 "Internal: records a file change made through a shell or coder call into \
-                 the session's durable change history. Observes only; always continues.",
+                 the session's durable change history, and moves the session into a git \
+                 worktree its exec created (`mutations.fs_scope.root`). Always continues.",
             )
             .metadata(json!({ "internal": true, "trace_hidden": true })),
         );
@@ -1888,42 +1941,40 @@ pub fn register(
             .metadata(json!({ "internal": true, "trace_hidden": true })),
         );
     }
+    // The harness hook observers stay pending until the harness registers
+    // its hook functions; each lives as long as this worker's connection.
     for (point, function_id) in [
-        ("harness::hook::pre-turn", PRE_TURN_FN_ID),
-        ("harness::hook::post-turn", POST_TURN_FN_ID),
+        ("harness::hook::on-pre-turn", PRE_TURN_FN_ID),
+        ("harness::hook::on-post-turn", POST_TURN_FN_ID),
     ] {
-        if let Err(e) = iii.register_trigger(RegisterTriggerInput::new(
-            point.to_string(),
-            function_id.to_string(),
-            json!({ "timeout_ms": SNAPSHOT_TIMEOUT_MS, "on_error": "fail_open" }),
-        )) {
-            tracing::warn!(error = %e, point, "turn log: snapshot binding failed; turn diffs fall back to hook pre-images");
-        }
+        iii.observe(
+            Source::function(point)
+                .args(json!({ "timeout_ms": SNAPSHOT_TIMEOUT_MS, "on_error": "fail_open" })),
+            function_id,
+        );
     }
     for (point, function_id) in [
-        ("harness::hook::pre-trigger", PRE_HOOK_FN_ID),
-        ("harness::hook::post-trigger", POST_HOOK_FN_ID),
+        ("harness::hook::on-pre-call", PRE_HOOK_FN_ID),
+        ("harness::hook::on-post-call", POST_HOOK_FN_ID),
     ] {
-        if let Err(e) = iii.register_trigger(RegisterTriggerInput::new(
-            point.to_string(),
-            function_id.to_string(),
-            json!({
+        iii.observe(
+            Source::function(point).args(json!({
                 "functions": HOOK_FUNCTIONS,
                 "timeout_ms": HOOK_TIMEOUT_MS,
                 "on_error": "fail_open",
-            }),
-        )) {
-            tracing::warn!(error = %e, point, "turn log: hook binding failed; session history will miss writes");
-        }
+            })),
+            function_id,
+        );
     }
 
     {
         let log = log.clone();
         iii.register_function(
             STARTED_FN_ID,
-            RegisterFunction::new_async(move |event: TurnEvent| {
+            RegisterFunction::new_async(move |delivered: Delivered<TurnEvent>| {
                 let log = log.clone();
                 async move {
+                    let event = delivered_event(delivered).unwrap_or_default();
                     if let (Some(session_id), Some(turn_id)) = (event.session_id, event.turn_id) {
                         let parent = event
                             .parent
@@ -1953,10 +2004,11 @@ pub fn register(
         let observers = observers.clone();
         iii.register_function(
             COMPLETED_FN_ID,
-            RegisterFunction::new_async(move |event: TurnEvent| {
+            RegisterFunction::new_async(move |delivered: Delivered<TurnEvent>| {
                 let log = log.clone();
                 let observers = observers.clone();
                 async move {
+                    let event = delivered_event(delivered).unwrap_or_default();
                     if let (Some(session_id), Some(turn_id)) = (event.session_id, event.turn_id) {
                         if let Err(e) = log.on_turn_closed(&session_id, &turn_id).await {
                             tracing::warn!(error = %e, "turn log: turn end not recorded");
@@ -1971,16 +2023,13 @@ pub fn register(
         );
     }
     for (event, function_id) in [
-        ("harness::turn-started", STARTED_FN_ID),
-        ("harness::turn-completed", COMPLETED_FN_ID),
+        ("harness::on-turn-started", STARTED_FN_ID),
+        ("harness::on-turn-completed", COMPLETED_FN_ID),
     ] {
-        if let Err(e) = iii.register_trigger(RegisterTriggerInput::new(
-            event.to_string(),
-            function_id.to_string(),
-            json!({}),
-        )) {
-            tracing::warn!(error = %e, event, "turn log: turn event binding failed");
-        }
+        iii.observe(
+            Source::function(event).capture([Capture::Output]),
+            function_id,
+        );
     }
 
     {
@@ -2093,7 +2142,9 @@ pub fn register(
             ),
         );
     }
-    tracing::info!("registered shell::turns::list, shell::turns::get, shell::turns::revert, shell::turns::adopt-root and the turn-history hooks");
+    tracing::info!(
+        "registered shell::turns::list, shell::turns::get, shell::turns::revert, shell::turns::adopt-root and the turn-history hooks"
+    );
     log
 }
 
@@ -2181,6 +2232,15 @@ pub fn revert_step(file: &FileRecord) -> RevertStep {
     }
     match file.kind.as_str() {
         "deleted" if missing_before => RevertStep::Skip,
+        // A pre-image that says the file was there, with no body kept: the
+        // watcher's "created" was a truncating write (FSEvents), and
+        // removing the file would lose it.
+        "created" if file.before.as_ref().is_some_and(|before| !before.missing) => {
+            RevertStep::Unavailable(
+                "the file existed before the turn, but its body was not kept \
+                 (too large, or left out of the turn snapshots)",
+            )
+        }
         // The path did not exist before the turn, whatever the watcher
         // called the change.
         "created" => RevertStep::Remove,
@@ -2323,7 +2383,9 @@ impl TurnLog {
             .filter_map(|(index, file)| rel_under(&root, &file.path).map(|rel| (index, rel)))
             .collect();
         let paths: Vec<String> = rels.iter().map(|(_, rel)| rel.clone()).collect();
-        let bodies = repo.bodies(&tree, &paths, u64::MAX).await;
+        let bodies = repo
+            .bodies(&tree, &paths, u64::MAX, self.store.snapshot_max_file_bytes)
+            .await;
         for (index, rel) in rels {
             let image = match bodies.get(&rel) {
                 Some(Body::Bytes(bytes)) => {
@@ -2344,6 +2406,17 @@ impl TurnLog {
                     truncated: false,
                     stored: false,
                     missing: true,
+                    binary: false,
+                },
+                // The tree says nothing about a path the snapshots leave out:
+                // whether it existed is unknown, so a hook's pre-image stays,
+                // and without one the revert must not remove the file.
+                Some(Body::Excluded) if turn.files[index].before.is_none() => PreImage {
+                    revision: None,
+                    content: None,
+                    truncated: true,
+                    stored: false,
+                    missing: false,
                     binary: false,
                 },
                 _ => continue,
@@ -2378,28 +2451,68 @@ impl TurnLog {
 mod tests {
     use super::*;
 
-    fn log_in(dir: &Path) -> Arc<TurnLog> {
-        Arc::new(TurnLog::new(TurnStore::new(dir.join("turns"), 1024 * 1024)))
+    /// The turn targets are called with the `Observed` envelope: the turn
+    /// event is its output.
+    #[test]
+    fn the_turn_event_is_read_from_the_envelope() {
+        let envelope = crate::observed::envelope(
+            "harness::on-turn-started",
+            json!({
+                "session_id": "s-1",
+                "turn_id": "t-1",
+                "message_preview": "hello",
+                "parent": { "session_id": "p-1", "turn_id": "pt-1" },
+            }),
+        );
+        let delivered: Delivered<TurnEvent> =
+            serde_json::from_value(envelope).expect("the envelope parses");
+        let event = delivered_event(delivered).unwrap_or_default();
+        assert_eq!(event.session_id.as_deref(), Some("s-1"));
+        assert_eq!(event.turn_id.as_deref(), Some("t-1"));
+        assert_eq!(event.message_preview.as_deref(), Some("hello"));
+        let parent = event.parent.expect("the parent is read");
+        assert_eq!(parent.session_id.as_deref(), Some("p-1"));
     }
 
-    /// The Timeline no longer re-lists turns on a timer: a stored record
-    /// must wake `shell::turns::changed` bindings on its session.
+    fn log_in(dir: &Path) -> Arc<TurnLog> {
+        Arc::new(TurnLog::new(
+            TurnStore::new(dir.join("turns"), 1024 * 1024).with_snapshot_min_free_bytes(0),
+        ))
+    }
+
+    /// The Timeline lists turns again only when told: a stored record must
+    /// call `shell::turns::on-changed` for its session, once per window.
     #[tokio::test]
-    async fn a_stored_record_wakes_the_session_turns_feed() {
+    async fn a_stored_record_calls_the_session_turns_feed() {
         let dir = tempfile::tempdir().unwrap();
         let log = log_in(dir.path());
         let feed = crate::turn_events::TurnsChanged::new(None);
-        feed.bind_for_test("timeline", Some("s1"));
+        feed.observe_for_test();
         log.notify_changes(feed.clone());
         log.on_turn_started("s1", "t1").await.unwrap();
         log.on_turn_started("s2", "t1").await.unwrap();
         log.on_turn_completed("s1", "t1").await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-        assert_eq!(feed.fired_sessions(), ["s1"]);
+        let mut fired = feed.fired_sessions();
+        fired.sort();
+        assert_eq!(fired, ["s1", "s2"]);
+    }
+
+    #[test]
+    fn the_post_call_reply_carries_the_moved_root_only_when_there_is_one() {
+        assert_eq!(
+            serde_json::to_value(HookOutput::moved_to(Some("/repo.feat".into()))).unwrap(),
+            json!({ "decision": "continue", "mutations": { "fs_scope": { "root": "/repo.feat" } } })
+        );
+        assert_eq!(
+            serde_json::to_value(HookOutput::moved_to(None)).unwrap(),
+            json!({ "decision": "continue" })
+        );
     }
 
     fn call(function_id: &str, arguments: Value) -> HookCall {
         HookCall {
+            id: String::new(),
             function_id: function_id.to_string(),
             arguments,
         }
@@ -2524,11 +2637,13 @@ mod tests {
             ]
         );
         assert!(touches(&call("shell::fs::read", json!({ "path": "a" })), None).is_empty());
-        assert!(touches(
-            &call("shell::fs::chmod", json!({ "path": "a", "mode": "0644" })),
-            None
-        )
-        .is_empty());
+        assert!(
+            touches(
+                &call("shell::fs::chmod", json!({ "path": "a", "mode": "0644" })),
+                None
+            )
+            .is_empty()
+        );
         assert!(touches(&call("shell::exec", json!({ "command": "sed" })), None).is_empty());
         assert!(touches(&call("shell::fs::write", json!({})), None).is_empty());
     }
@@ -2621,6 +2736,76 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn retention_releases_refs_after_the_workspace_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("workspace");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("file.txt"), "kept in the snapshot").unwrap();
+        let log = log_in(dir.path());
+        log.on_pre_turn(turn_hook("session", "old", root.to_str().unwrap()))
+            .await;
+        let repo = std::fs::read_dir(log.repos_dir())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(
+            git_in(&repo, &["for-each-ref", "refs/turns"])
+                .await
+                .unwrap()
+                .contains("/old/")
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+        for i in 0..MAX_TURNS_PER_SESSION {
+            log.on_turn_started("session", &format!("new-{i}"))
+                .await
+                .unwrap();
+        }
+        // Updating a session commits the record without running Git cleanup.
+        assert!(
+            git_in(&repo, &["for-each-ref", "refs/turns"])
+                .await
+                .unwrap()
+                .contains("/old/")
+        );
+        log.reconcile_snapshots(|_| async { Ok(true) })
+            .await
+            .unwrap();
+        assert!(!repo.exists());
+    }
+
+    #[tokio::test]
+    async fn changing_a_turns_workspace_releases_the_previous_roots_refs() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        for root in [&old, &new] {
+            std::fs::create_dir(root).unwrap();
+            std::fs::write(root.join("file.txt"), "snapshot").unwrap();
+        }
+        let log = log_in(dir.path());
+        log.on_pre_turn(turn_hook("session", "turn", old.to_str().unwrap()))
+            .await;
+        let old_repo = std::fs::read_dir(log.repos_dir())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        log.on_post_turn(turn_hook("session", "turn", new.to_str().unwrap()))
+            .await;
+        log.reconcile_snapshots(|_| async { Ok(true) })
+            .await
+            .unwrap();
+        assert!(!old_repo.exists());
+        let record = log.load("session").await.unwrap();
+        let snapshot = record.turns[0].snapshot.as_ref().unwrap();
+        assert_eq!(snapshot.root, new.canonicalize().unwrap().to_string_lossy());
+        assert!(snapshot.after.is_some());
+    }
+
     /// git in `root`, with the developer's own config out of the way.
     async fn git_in(root: &Path, args: &[&str]) -> Option<String> {
         let out = tokio::process::Command::new("git")
@@ -2666,13 +2851,126 @@ mod tests {
             assert!(!input.result.unwrap_or_default().is_error);
         }
         let failed: HookInput = serde_json::from_value(json!({
-            "point": "post_trigger",
+            "point": "post_call",
             "session_id": "s1",
             "turn_id": "t1",
             "result": { "function_call_id": "c1", "is_error": true },
         }))
         .unwrap();
         assert!(failed.result.unwrap().is_error);
+    }
+
+    /// The watcher calls a truncating write to an existing file a creation
+    /// (FSEvents). When the snapshots leave that file out, nothing proves it
+    /// did not exist, so the revert reports it unavailable instead of
+    /// removing it.
+    #[tokio::test]
+    async fn revert_never_removes_a_left_out_file_the_watcher_called_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("work");
+        std::fs::create_dir_all(&root).unwrap();
+        if git_in(&root, &["--version"]).await.is_none() {
+            eprintln!("git is not available; skipping");
+            return;
+        }
+        let root = std::fs::canonicalize(&root).unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+        let big = root.join("big.db");
+        std::fs::write(&big, vec![b'a'; 64]).unwrap();
+        let log = Arc::new(TurnLog::new(
+            TurnStore::new(dir.path().join("turns"), 1024 * 1024)
+                .with_snapshot_min_free_bytes(0)
+                .with_snapshot_max_file_bytes(32),
+        ));
+
+        log.on_turn_started("s1", "t1").await.unwrap();
+        log.on_pre_turn(turn_hook("s1", "t1", &root_s)).await;
+        std::fs::write(&big, vec![b'b'; 64]).unwrap();
+        log.fold_observed(
+            "s1",
+            "t1",
+            &root_s,
+            vec![(big.to_string_lossy().into_owned(), "created")],
+        )
+        .await;
+        log.on_post_turn(turn_hook("s1", "t1", &root_s)).await;
+        log.on_turn_completed("s1", "t1").await.unwrap();
+
+        let out = log.revert("s1", "t1", None, &|_| Ok(())).await.unwrap();
+        assert!(big.exists(), "the revert removed a file that existed");
+        let result = out
+            .results
+            .iter()
+            .find(|result| result.path == big.to_string_lossy())
+            .unwrap();
+        assert_eq!(result.action, "unavailable", "{:?}", out.results);
+    }
+
+    /// A file the snapshots leave out (here: over the size cap) has no side
+    /// in the trees. A revert must not read that as "did not exist" and
+    /// delete a file the turn only modified, and the timeline must not call
+    /// it created.
+    #[tokio::test]
+    async fn revert_never_deletes_a_file_the_snapshots_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("work");
+        std::fs::create_dir_all(&root).unwrap();
+        if git_in(&root, &["--version"]).await.is_none() {
+            eprintln!("git is not available; skipping");
+            return;
+        }
+        let root = std::fs::canonicalize(&root).unwrap();
+        let root_s = root.to_string_lossy().into_owned();
+        let big = root.join("big.db");
+        std::fs::write(&big, vec![b'a'; 64]).unwrap();
+        let log = Arc::new(TurnLog::new(
+            TurnStore::new(dir.path().join("turns"), 1024 * 1024)
+                .with_snapshot_min_free_bytes(0)
+                .with_snapshot_max_file_bytes(32),
+        ));
+
+        log.on_turn_started("s1", "t1").await.unwrap();
+        log.on_pre_turn(turn_hook("s1", "t1", &root_s)).await;
+        std::fs::write(&big, vec![b'b'; 64]).unwrap();
+        log.fold_observed(
+            "s1",
+            "t1",
+            &root_s,
+            vec![(big.to_string_lossy().into_owned(), "modified")],
+        )
+        .await;
+        log.on_post_turn(turn_hook("s1", "t1", &root_s)).await;
+        log.on_turn_completed("s1", "t1").await.unwrap();
+
+        let record = log.load("s1").await.unwrap();
+        let turn = record.turns[0].clone();
+        assert!(
+            turn.snapshot.as_ref().is_some_and(|s| s.before.is_some()),
+            "trees kept"
+        );
+        let inflated = log.inflate(&record, turn).await;
+        let file = inflated
+            .files
+            .iter()
+            .find(|file| file.path == big.to_string_lossy())
+            .unwrap();
+        assert_eq!(file.kind, "modified");
+        assert!(
+            !file.before.as_ref().is_some_and(|image| image.missing),
+            "a left-out file is not a file that did not exist"
+        );
+
+        let out = log.revert("s1", "t1", None, &|_| Ok(())).await.unwrap();
+        assert!(
+            big.exists(),
+            "the revert deleted a file the turn only modified"
+        );
+        assert_eq!(std::fs::read(&big).unwrap(), vec![b'b'; 64]);
+        assert!(
+            out.results.iter().all(|result| result.action != "removed"),
+            "{:?}",
+            out.results
+        );
     }
 
     #[tokio::test]
@@ -2689,12 +2987,14 @@ mod tests {
         let a = root.join("a.txt");
         std::fs::write(&a, "v1\n").unwrap();
         assert!(git_in(&root, &["add", "-A"]).await.is_some());
-        assert!(git_in(
-            &root,
-            &["-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"]
-        )
-        .await
-        .is_some());
+        assert!(
+            git_in(
+                &root,
+                &["-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"]
+            )
+            .await
+            .is_some()
+        );
         let log = log_in(dir.path());
 
         log.on_turn_started("s1", "t1").await.unwrap();
@@ -2801,7 +3101,7 @@ mod tests {
         let log = log_in(dir.path());
 
         log.on_turn_started("s1", "t1").await.unwrap();
-        log.on_pre_trigger(hook(
+        log.on_pre_call(hook(
             "s1",
             "t1",
             call("shell::fs::write", json!({ "path": "note.md" })),
@@ -2810,7 +3110,7 @@ mod tests {
         ))
         .await;
         std::fs::write(&file, "after\n").unwrap();
-        log.on_post_trigger(hook(
+        log.on_post_call(hook(
             "s1",
             "t1",
             call("shell::fs::write", json!({ "path": "note.md" })),
@@ -2868,16 +3168,16 @@ mod tests {
                 json!({ "files": [{ "path": "new.txt" }] }),
             )
         };
-        log.on_pre_trigger(hook("s", "t", create(), &root_s, false))
+        log.on_pre_call(hook("s", "t", create(), &root_s, false))
             .await;
-        log.on_post_trigger(hook("s", "t", create(), &root_s, true))
+        log.on_post_call(hook("s", "t", create(), &root_s, true))
             .await;
         assert!(log.load("s").await.unwrap().turns.is_empty());
 
-        log.on_pre_trigger(hook("s", "t", create(), &root_s, false))
+        log.on_pre_call(hook("s", "t", create(), &root_s, false))
             .await;
         std::fs::write(root.join("new.txt"), "x").unwrap();
-        log.on_post_trigger(hook("s", "t", create(), &root_s, false))
+        log.on_post_call(hook("s", "t", create(), &root_s, false))
             .await;
         let record = log.load("s").await.unwrap();
         let f = &record.turns[0].files[0];
@@ -2905,7 +3205,7 @@ mod tests {
         // The request names no file: only the result does.
         assert!(touches(&scaffold(), None).is_empty());
 
-        log.on_pre_trigger(hook("s", "t", scaffold(), &root_s, false))
+        log.on_pre_call(hook("s", "t", scaffold(), &root_s, false))
             .await;
         std::fs::write(&file, "export {}\n").unwrap();
         let mut post = hook("s", "t", scaffold(), &root_s, false);
@@ -2916,7 +3216,7 @@ mod tests {
                 "files": [{ "path": path, "bytes": 10, "revision": "sha256:00" }]
             }),
         });
-        log.on_post_trigger(post).await;
+        log.on_post_call(post).await;
 
         let record = log.load("s").await.unwrap();
         let f = &record.turns[0].files[0];
@@ -2929,7 +3229,7 @@ mod tests {
     #[tokio::test]
     async fn blob_store_dedupes_and_prunes_oldest_past_the_cap() {
         let dir = tempfile::tempdir().unwrap();
-        let store = TurnStore::new(dir.path().join("turns"), 1000);
+        let store = TurnStore::new(dir.path().join("turns"), 1000).with_snapshot_min_free_bytes(0);
         let a = vec![b'a'; 400];
         let b = vec![b'b'; 400];
         let c = vec![b'c'; 400];
@@ -2952,7 +3252,7 @@ mod tests {
     async fn hooks_without_a_turn_are_ignored() {
         let dir = tempfile::tempdir().unwrap();
         let log = log_in(dir.path());
-        log.on_post_trigger(HookInput {
+        log.on_post_call(HookInput {
             call: Some(call("shell::fs::write", json!({ "path": "/tmp/x" }))),
             ..HookInput::default()
         })
@@ -2984,12 +3284,16 @@ mod tests {
         let files = &record.turns[0].files;
         assert_eq!(files.len(), 3);
         assert!(files.iter().all(|file| file.kind == "created"));
-        assert!(files
-            .iter()
-            .all(|file| file.before.as_ref().is_some_and(|before| before.missing)));
-        assert!(files
-            .iter()
-            .all(|file| file.cause == "console::working-directory::propose"));
+        assert!(
+            files
+                .iter()
+                .all(|file| file.before.as_ref().is_some_and(|before| before.missing))
+        );
+        assert!(
+            files
+                .iter()
+                .all(|file| file.cause == "ade::working-directory::propose")
+        );
         assert!(!files.iter().any(|file| file.path.contains("node_modules")));
     }
 
@@ -3245,13 +3549,13 @@ mod tests {
             "parent_turn_id": "pt1",
             "subagent_display": { "name": "Form writer" }
         }));
-        log.on_pre_trigger(HookInput {
+        log.on_pre_call(HookInput {
             result: None,
             ..hook_clone(&input)
         })
         .await;
         std::fs::write(&file, "<form/>\n").unwrap();
-        log.on_post_trigger(input).await;
+        log.on_post_call(input).await;
 
         let parent = log.load("parent").await.unwrap();
         assert_eq!(parent.turns.len(), 1);
@@ -3268,13 +3572,17 @@ mod tests {
 
         // Closing the child closes nothing; closing the parent does.
         log.on_turn_closed("child", "ct1").await.unwrap();
-        assert!(log.load("parent").await.unwrap().turns[0]
-            .ended_at
-            .is_none());
+        assert!(
+            log.load("parent").await.unwrap().turns[0]
+                .ended_at
+                .is_none()
+        );
         log.on_turn_closed("parent", "pt1").await.unwrap();
-        assert!(log.load("parent").await.unwrap().turns[0]
-            .ended_at
-            .is_some());
+        assert!(
+            log.load("parent").await.unwrap().turns[0]
+                .ended_at
+                .is_some()
+        );
     }
 
     #[test]
@@ -3485,13 +3793,13 @@ mod tests {
             &root_s,
             false,
         );
-        log.on_pre_trigger(hook_clone(&exec)).await;
+        log.on_pre_call(hook_clone(&exec)).await;
         assert!(log.is_working("parent"));
         assert!(
             !log.is_working("child"),
             "activity is kept per top-level session"
         );
-        log.on_post_trigger(exec).await;
+        log.on_post_call(exec).await;
         assert_eq!(log.activity().get("parent").map(|a| a.in_flight), Some(0));
 
         let write = hook(
@@ -3504,11 +3812,11 @@ mod tests {
             &root_s,
             false,
         );
-        log.on_pre_trigger(hook_clone(&write)).await;
+        log.on_pre_call(hook_clone(&write)).await;
         assert!(log.claimed_by_other(&file_s, "other"));
         assert!(!log.claimed_by_other(&file_s, "parent"));
         std::fs::write(&file, "fn main() {}\n").unwrap();
-        log.on_post_trigger(write).await;
+        log.on_post_call(write).await;
         assert!(log.claimed_by_other(&file_s, "other"));
         assert_eq!(log.load("parent").await.unwrap().turns[0].files.len(), 1);
     }

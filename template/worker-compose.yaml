@@ -7,6 +7,20 @@ engine:
   url: ws://127.0.0.1:${III_ENGINE_PORT:-49134}
 
 containers:
+  # Serves the engine's sandbox::* calls in microVMs, behind computer's sandbox
+  # sessions. Operator-declared and unmarked, so Compose never removes it while
+  # computer needs it. `desktop` is the console's default image.
+  sandbox-libkrun:
+    worker: package://sandbox-libkrun
+    version: '^0.3'
+    config_override:
+      auto_install: true
+      image_allowlist: [desktop, anthropic]
+      custom_images:
+        desktop: ghcr.io/trycua/linux:24.04-slim-20261013-36bc520
+        # Firefox and LibreOffice; give it computer's sandbox_memory_mb >= 2048.
+        anthropic: ghcr.io/anthropics/anthropic-quickstarts:computer-use-demo-latest
+
   queue:
     worker: path://../queue
     env_file:
@@ -203,6 +217,16 @@ containers:
     scripts:
       run: cargo run --bin judge
 
+  computer:
+    worker: path://../computer
+    env_file:
+      - ${WORKERS_DEV_ENV_FILE:-workers-dev.env.example}
+    environment:
+      RUST_LOG: info
+      CI: "true"
+    scripts:
+      run: cargo run --bin computer
+
   harness:
     worker: path://../harness
     env_file:
@@ -225,6 +249,8 @@ containers:
       - browser
       - judge-typesafe
       - judge
+      - computer
+      - sandbox-libkrun
     environment:
       RUST_LOG: info
       CI: "true"

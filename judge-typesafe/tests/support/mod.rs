@@ -5,9 +5,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use iii_sdk::protocol::TriggerRequest;
-use iii_sdk::{register_worker, IIIClient, InitOptions};
-use serde_json::{json, Value};
+use iii_sdk::{CallRequest, IIIClient, InitOptions, register_worker};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 pub struct Engine {
@@ -49,6 +48,8 @@ impl Engine {
             .args(["--no-update-check", "--config"])
             .arg(config)
             .current_dir(root.path())
+            // The engine writes an `iii ps` marker under $HOME/.iii/run.
+            .env("HOME", root.path())
             .env_remove("TYPESAFE_API_KEY")
             .env("RUST_LOG", "info")
             .env("OTEL_ENABLED", "false")
@@ -101,7 +102,7 @@ pub async fn invoke(
     function_id: &str,
     payload: Value,
 ) -> Result<Value, iii_sdk::errors::Error> {
-    iii.trigger(TriggerRequest {
+    iii.call(CallRequest {
         function_id: function_id.into(),
         payload,
         action: None,
@@ -119,10 +120,9 @@ pub async fn wait_for(iii: &IIIClient, function_id: &str) {
                 json!({"include_internal": true}),
             )
             .await
+                && value.to_string().contains(&format!("\"{function_id}\""))
             {
-                if value.to_string().contains(&format!("\"{function_id}\"")) {
-                    return;
-                }
+                return;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }

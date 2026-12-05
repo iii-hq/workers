@@ -1,7 +1,7 @@
 //! `harness::sweep-pending` — the cron-bound expiry sweep for parked pending
-//! calls (harness.md § Deferred trigger). Resolves calls past their
+//! calls (harness.md, deferred calls). Resolves calls past their
 //! `pending_timeout_ms` with an error so a lost child or abandoned approval
-//! can never park a turn forever. Full resolution lands with deferred trigger.
+//! can never park a turn forever. Full resolution lands with deferred calls.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -11,8 +11,7 @@ use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
 
 pub const SWEEP_PENDING_ID: &str = "harness::sweep-pending";
-pub const SWEEP_PENDING_DESC: &str =
-    "Internal cron sweep: resolve pending function calls past their timeout and re-enqueue the \
+pub const SWEEP_PENDING_DESC: &str = "Internal cron sweep: resolve pending function calls past their timeout and re-enqueue the \
      step of running turns left without one, so a turn never wedges; then move finished turn \
      records' inline prompts to shared bodies and delete unused bodies. Not called directly.";
 

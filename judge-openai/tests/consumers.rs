@@ -2,11 +2,11 @@
 //! search, harness argument reconciliation, browser::run), checked against the
 //! exact Decisions body and against the strictest consumer reply rule.
 use judge_contract::{EvaluateRequest, EvaluateResponse};
-use judge_openai::{DecisionsClient, DEFAULT_MODEL};
-use serde_json::{json, Value};
+use judge_openai::{DEFAULT_MODEL, DecisionsClient};
+use serde_json::{Value, json};
 use wiremock::{
-    matchers::{method, path},
     Mock, MockServer, Request, ResponseTemplate,
+    matchers::{method, path},
 };
 
 /// Answers like the API: two-decimal probabilities that sum to 1.00 and the
@@ -97,8 +97,12 @@ fn browser_accepts(answer: &Value, keys: &[&str]) {
     assert!(probabilities[choice].as_f64().unwrap() >= top - 1e-6);
 }
 
+/// The expected body: these small object states travel as one JSON part.
 fn body(input: &Value, questions: Value) -> Value {
-    json!({"model": "gpt-6-luna", "input": input.to_string(), "questions": questions})
+    assert!(input.is_object(), "{input}");
+    json!({"model": "gpt-6-luna",
+           "input": [{"role": "user", "content": [{"type": "input_json", "data": input}]}],
+           "questions": questions})
 }
 
 #[tokio::test]

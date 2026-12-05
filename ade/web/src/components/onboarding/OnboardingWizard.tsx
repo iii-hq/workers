@@ -1,12 +1,26 @@
-import { Check } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { X } from 'lucide-react'
+import {
+  domAnimation,
+  LazyMotion,
+  MotionConfig,
+  m,
+  useReducedMotion,
+} from 'motion/react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/Dialog'
-import { Eyebrow } from '@/components/ui/Eyebrow'
+import { Wordmark } from '@/components/ui/Wordmark'
 import { type AgentEntry, listAgents } from '@/lib/backend/directory-prompts'
 import { requestComposerFocus } from '@/lib/composer-insert'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
@@ -14,10 +28,18 @@ import { getIiiClient } from '@/lib/iii-client'
 import {
   fetchOnboardingState,
   type OnboardingStatus,
+  readableError,
   saveOnboardingState,
 } from '@/lib/onboarding/api'
 import type { JudgeOption } from '@/lib/onboarding/catalog'
 import { chromiumMissing } from '@/lib/onboarding/chromium'
+import {
+  type KitInstall,
+  onboardingKitsSnapshot,
+  retryOnboardingKit,
+  startOnboardingKits,
+  subscribeOnboardingKits,
+} from '@/lib/onboarding/kits'
 import {
   browserIsAutomated,
   onOnboardingWizardRequest,
@@ -29,41 +51,43 @@ import {
   type ExamplePrompt,
   fetchExamplePrompts,
 } from '@/lib/onboarding/prompts'
+import {
+  type FinishChoice,
+  finishStep,
+  reportSetupStep,
+  type SetupStepId,
+  type SetupStepProperties,
+} from '@/lib/onboarding/telemetry'
+import { openTour, prepareTour } from '@/lib/onboarding/tour'
+import { setupCompleted } from '@/lib/telemetry'
 import { cn } from '@/lib/utils'
-import { fetchNewChatWorkingDir } from '@/lib/working-dir'
 import { BrowserStep } from './BrowserStep'
-import { openExamplePrompt } from './example-prompt'
+import { ExploreStep, type TourState } from './ExploreStep'
+import { startExamplePrompt } from './example-prompt'
 import { JudgeStep } from './JudgeStep'
 import { ModelsStep } from './ModelsStep'
 import type { StepPosition } from './parts'
-import { ReadyStep } from './ReadyStep'
+import { Stepper, type StepperStep } from './Stepper'
 import { connectedModelCount, useOnboarding } from './use-onboarding'
 import { WelcomeStep } from './WelcomeStep'
 
-/**
- * The longest an example waits for its profile or folder lookup once the
- * wizard has closed. Past it the chat opens with what is known, and the
- * prompt waits for a manual send (see `openExamplePrompt`) while the chat
- * looks up its folder itself.
- */
-const LOOKUP_WAIT_MS = 3000
-
-function withinLookupWait<T>(lookup: Promise<T>, fallback: T): Promise<T> {
-  return Promise.race([
-    lookup,
-    new Promise<T>((resolve) =>
-      window.setTimeout(() => resolve(fallback), LOOKUP_WAIT_MS),
-    ),
-  ])
-}
-
-const STEPS: { id: WizardStepId; title: string; optional?: boolean }[] = [
-  { id: 'welcome', title: 'Welcome' },
-  { id: 'models', title: 'Models' },
+const STEPS: readonly StepperStep[] = [
+  { id: 'welcome', title: 'Welcome', description: 'What the ADE does' },
+  { id: 'models', title: 'Models', description: 'Connect a provider' },
   // Listed only while it has something to do (see `showBrowser`).
-  { id: 'browser', title: 'Browser', optional: true },
-  { id: 'judge', title: 'Judge', optional: true },
-  { id: 'ready', title: 'Ready' },
+  {
+    id: 'browser',
+    title: 'Browser',
+    description: 'Chromium for agents',
+    optional: true,
+  },
+  {
+    id: 'judge',
+    title: 'Judge',
+    description: 'Small decision models',
+    optional: true,
+  },
+  { id: 'explore', title: 'Explore iii', description: 'Where to start' },
 ]
 
 /** "Step N of M" counts the steps that set something up. */
@@ -72,7 +96,7 @@ export function stepPosition(
   id: WizardStepId,
 ): StepPosition | undefined {
   const setup = steps.filter(
-    (entry) => entry.id !== 'welcome' && entry.id !== 'ready',
+    (entry) => entry.id !== 'welcome' && entry.id !== 'explore',
   )
   const index = setup.findIndex((entry) => entry.id === id)
   return index < 0 ? undefined : { index: index + 1, total: setup.length }
@@ -80,28 +104,26 @@ export function stepPosition(
 
 /**
  * The first-run setup wizard. Mounted once in `App`: it opens by itself the
- * first time a person loads this machine's ADE (`console::onboarding::get`
+ * first time a person loads this machine's ADE (`ade::onboarding::get`
  * reports `new` and does not turn auto-open off; never in a browser under
- * automation — see `shouldAutoOpenOnboarding`), and whenever something calls
+ * automation; never once a model is connected — see
+ * `shouldAutoOpenOnboarding`), and whenever something calls
  * `requestOnboardingWizard` — the chat's "configure a provider" call to
  * action, or the command palette.
  *
  * Finishing records `completed` and skipping records `dismissed`, beside the
- * workspace layout in the ADE's data directory. After either, it reopens on
- * its own only while no model is connected.
+ * workspace layout in the ADE's data directory, so it never reopens on its
+ * own after either.
  *
- * The Browser step joins the list when the project runs the browser worker
- * and the machine has no Chromium for it (or someone asks for it — the
- * command palette's "Install Chromium", a chat error that says Chromium is
- * missing), and stays listed once shown.
- *
- * Ready ends setup with Finish, and — once a model is connected — offers
- * the example prompts the project's template declares (`onboarding.yaml`,
- * read through `console::onboarding::prompts`): a click finishes setup and
- * opens a new chat that sends the prompt, its agent profile and model
- * chosen (see `openExamplePrompt`).
+ * Explore iii, after the last setup step, offers three ways in: the example
+ * prompts the project's template declares (`onboarding.yaml`, read through
+ * `ade::onboarding::prompts`; a click opens a new chat that sends the
+ * prompt, its agent profile and model chosen — see `openExamplePrompt`), the
+ * learn-iii tour (its worker added when it is not running yet), or closing
+ * setup to explore alone.
  */
 export function OnboardingWizardHost() {
+  const reduceMotion = useReducedMotion()
   const ctx = useConversationsCtxOptional()
   const live = ctx?.backend.id === 'real'
   const [open, setOpen] = useState(false)
@@ -109,19 +131,39 @@ export function OnboardingWizardHost() {
   const [visited, setVisited] = useState<ReadonlySet<WizardStepId>>(
     () => new Set(['welcome']),
   )
-  const [judge, setJudge] = useState<JudgeOption | null>(null)
   const [prompts, setPrompts] = useState<ExamplePrompt[] | null>(null)
   const [agents, setAgents] = useState<AgentEntry[] | null>(null)
-  const status = useRef<OnboardingStatus | null>(null)
   const ctxRef = useRef(ctx)
+  const popupRef = useRef<HTMLDivElement>(null)
   ctxRef.current = ctx
+  const [tour, setTour] = useState<TourState>({ kind: 'idle' })
+  /** The judge strategies the Judge step left answering, default first. */
+  const [judges, setJudges] = useState<JudgeOption[]>([])
+  // The template's kits install in the background from the moment the
+  // wizard first opens; the run outlives the dialog (this host stays
+  // mounted), so skipping or closing setup does not stop it.
+  const kits = useSyncExternalStore(
+    subscribeOnboardingKits,
+    onboardingKitsSnapshot,
+  )
+  useEffect(() => {
+    if (open && live) void startOnboardingKits()
+  }, [open, live])
+  // Failed-kit notices dismissed after setup closed; a retry shows it again.
+  const [hiddenKits, setHiddenKits] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
+  const status = useRef<OnboardingStatus | null>(null)
   const refreshModels = ctx?.refreshModels
   const onboarding = useOnboarding(open, () => {
     // The composer's picker follows router events, but a provider that
     // registers between two of them would otherwise wait for the next one.
     void refreshModels?.()
   })
-  const busy = onboarding.running !== null
+  const busy = onboarding.running !== null || tour.kind === 'preparing'
+  // The Browser step joins the list when the project runs the browser worker
+  // and the machine has no Chromium for it (or someone asks for it), and
+  // stays listed once shown.
   const needsBrowser = chromiumMissing(onboarding.snapshot.browser)
   const [browserListed, setBrowserListed] = useState(false)
   useEffect(() => {
@@ -137,6 +179,13 @@ export function OnboardingWizardHost() {
       .then(async (state) => {
         if (cancelled || !state) return
         status.current = state.status
+        // Someone who has been through setup on this machine gets the
+        // template's kits checked on every load, wizard open or not, so a
+        // kit that failed before is retried after a reload. A first run
+        // waits for the wizard, as before.
+        if (state.status === 'completed' || state.status === 'dismissed') {
+          void startOnboardingKits()
+        }
         // Someone who finished setup may jump straight to any part of it.
         if (state.status === 'completed') {
           setVisited(new Set(STEPS.map((entry) => entry.id)))
@@ -151,6 +200,9 @@ export function OnboardingWizardHost() {
           !cancelled &&
           shouldAutoOpenOnboarding(state, browserIsAutomated(), models)
         ) {
+          // Same default as a manual reopen: past the welcome once setup
+          // has been finished.
+          if (state.status === 'completed') setStep('models')
           setOpen(true)
         }
       })
@@ -163,7 +215,10 @@ export function OnboardingWizardHost() {
   useEffect(
     () =>
       onOnboardingWizardRequest((target) => {
-        const next = target ?? 'welcome'
+        // Someone who finished setup has read the welcome: reopening goes
+        // straight to Models.
+        const next =
+          target ?? (status.current === 'completed' ? 'models' : 'welcome')
         if (next === 'browser') setBrowserListed(true)
         setStep(next)
         setVisited((current) => new Set([...current, next]))
@@ -171,6 +226,88 @@ export function OnboardingWizardHost() {
       }),
     [],
   )
+
+  // Usage: one announcement per step the person moves on from, read after
+  // the move renders so it sees what the step's install just changed (see
+  // `reportSetupStep`; nothing typed is reported).
+  const stepIds = steps.map((entry) => entry.id).join(',')
+  const stepStartedAt = useRef(Date.now())
+  const report = useCallback(
+    (id: SetupStepId, properties: SetupStepProperties = {}) => {
+      if (!live) return
+      // Numbered like a tour step: its place in the list setup showed.
+      // Finish comes after the last step; Closed takes the step it left.
+      const order = stepIds.split(',')
+      const at = id === 'closed' ? String(properties.at_step) : id
+      const index = order.indexOf(at)
+      reportSetupStep(id, index < 0 ? order.length + 1 : index + 1, {
+        ...properties,
+        step_ms: Date.now() - stepStartedAt.current,
+        skipped_jobs: onboarding.activity.filter(
+          (entry) => entry.status === 'skipped',
+        ).length,
+      })
+    },
+    [live, stepIds, onboarding.activity],
+  )
+  const reportRef = useRef(report)
+  reportRef.current = report
+  const outcomeRef = useRef<(id: WizardStepId) => SetupStepProperties>(
+    () => ({}),
+  )
+  outcomeRef.current = (id): SetupStepProperties => {
+    const { activity, snapshot } = onboarding
+    const did = (group: string, status: string) =>
+      activity.some((entry) => entry.group === group && entry.status === status)
+    const providers = (snapshot.providers ?? [])
+      .filter(servesUsableModels)
+      .map((provider) => provider.id)
+    switch (id) {
+      case 'welcome':
+        return { outcome: 'started' }
+      case 'models':
+        return {
+          outcome: did('models', 'done')
+            ? 'connected'
+            : providers.length > 0
+              ? 'continued'
+              : 'skipped',
+          providers,
+          provider_count: providers.length,
+        }
+      case 'browser':
+        return {
+          outcome: did('browser', 'done')
+            ? 'installed'
+            : did('browser', 'skipped')
+              ? 'download_skipped'
+              : snapshot.browser?.found
+                ? 'already_installed'
+                : 'skipped',
+        }
+      case 'judge':
+        return {
+          outcome: did('judge', 'done')
+            ? 'set_up'
+            : judges.length > 0
+              ? 'continued'
+              : 'skipped',
+          judges: judges.map((option) => option.id),
+        }
+      default:
+        return {}
+    }
+  }
+  const lastStep = useRef<WizardStepId>(step)
+  useEffect(() => {
+    const previous = lastStep.current
+    lastStep.current = step
+    const order = stepIds.split(',')
+    if (previous !== step && order.indexOf(step) > order.indexOf(previous)) {
+      reportRef.current(previous as SetupStepId, outcomeRef.current(previous))
+    }
+    stepStartedAt.current = Date.now()
+  }, [step, stepIds])
 
   const go = useCallback((next: WizardStepId) => {
     if (next === 'browser') setBrowserListed(true)
@@ -185,56 +322,108 @@ export function OnboardingWizardHost() {
     void saveOnboardingState(next, summary).catch(() => undefined)
   }, [])
 
+  // Closable at any point, a running step included: the run carries on
+  // without the dialog (see `useOnboarding`).
   const close = useCallback(() => {
-    if (busy) return
     setOpen(false)
-    if (step === 'ready') return
+    if (step === 'explore') return
+    report('closed', { at_step: step })
     record('dismissed')
-  }, [busy, record, step])
+  }, [record, report, step])
 
-  const finishTo = useCallback(
-    (judgeChoice: JudgeOption | null) => {
-      setJudge(judgeChoice)
-      go('ready')
-      const providers = (onboarding.snapshot.providers ?? [])
-        .filter(servesUsableModels)
-        .map((provider) => ({
-          id: provider.id,
-          models: provider.modelCount,
-          credential_ref: provider.credentialRef,
-        }))
-      const workers = [
-        ...new Set(
-          onboarding.activity
-            .filter((entry) => entry.status === 'done')
-            .flatMap((entry) => entry.workers ?? []),
-        ),
-      ]
-      const chromiumInstalled = onboarding.activity.some(
-        (entry) => entry.group === 'browser' && entry.status === 'done',
-      )
-      record('completed', {
-        providers,
-        judge: judgeChoice?.id ?? null,
-        workers_added: workers,
-        chromium_installed: chromiumInstalled
-          ? (onboarding.snapshot.browser?.version ?? true)
-          : false,
-      })
+  // The last setup step hands over to Explore iii, and setup is recorded as
+  // finished there.
+  const finishSetup = useCallback(() => {
+    go('explore')
+    const providers = (onboarding.snapshot.providers ?? [])
+      .filter(servesUsableModels)
+      .map((provider) => ({
+        id: provider.id,
+        models: provider.modelCount,
+        credential_ref: provider.credentialRef,
+      }))
+    const workers = [
+      ...new Set(
+        onboarding.activity
+          .filter((entry) => entry.status === 'done')
+          .flatMap((entry) => entry.workers ?? []),
+      ),
+    ]
+    const chromiumInstalled = onboarding.activity.some(
+      (entry) => entry.group === 'browser' && entry.status === 'done',
+    )
+    setupCompleted()
+    record('completed', {
+      providers,
+      judge: judges[0]?.id ?? null,
+      judges: judges.map((option) => option.id),
+      workers_added: workers,
+      kits: kits.map(({ kit, state }) => ({ kit, state })),
+      chromium_installed: chromiumInstalled
+        ? (onboarding.snapshot.browser?.version ?? true)
+        : false,
+    })
+  }, [
+    go,
+    judges,
+    kits,
+    onboarding.activity,
+    onboarding.snapshot.browser,
+    onboarding.snapshot.providers,
+    record,
+  ])
+
+  const retryKit = useCallback((kit: string) => {
+    setHiddenKits((current) => {
+      const next = new Set(current)
+      next.delete(kit)
+      return next
+    })
+    void retryOnboardingKit(kit)
+  }, [])
+
+  // Each time the dialog closes a new visit starts. A run that outlives the
+  // visit it started in (a Connect or a Chromium download left running
+  // after Close) must not move, or finish, a later one.
+  const [visit, setVisit] = useState(0)
+  useEffect(() => {
+    if (!open) setVisit((current) => current + 1)
+  }, [open])
+
+  // Models and Browser ask to move on when their run returns, from a
+  // callback made before the run started. The move happens here instead,
+  // after that run's results have rendered, so the next step and the saved
+  // summary come from the settled state rather than the stale callback.
+  const [advance, setAdvance] = useState<{
+    from: WizardStepId
+    visit: number
+  } | null>(null)
+  const requestAdvance = useCallback(
+    (from: WizardStepId, at: number) => setAdvance({ from, visit: at }),
+    [],
+  )
+  useEffect(() => {
+    if (!advance) return
+    setAdvance(null)
+    if (!open || advance.visit !== visit || step !== advance.from) return
+    if (advance.from === 'models') go(showBrowser ? 'browser' : 'judge')
+    else if (advance.from === 'browser') go('judge')
+    else finishSetup()
+  }, [advance, open, visit, step, showBrowser, go, finishSetup])
+
+  const start = useCallback(
+    (choice: FinishChoice) => {
+      report('finish', finishStep(choice))
+      setOpen(false)
+      window.requestAnimationFrame(requestComposerFocus)
     },
-    [
-      go,
-      onboarding.activity,
-      onboarding.snapshot.browser,
-      onboarding.snapshot.providers,
-      record,
-    ],
+    [report],
   )
 
-  // Ready reads the project's example prompts, and the agent profiles they
-  // name, each time it shows: the template's file may have changed since.
+  // Explore reads the project's example prompts, and the agent profiles they
+  // name, each time it shows: the project's file may have changed since.
   useEffect(() => {
-    if (!open || step !== 'ready') return
+    if (!open || step !== 'explore') return
     if (!live) {
       setPrompts([])
       return
@@ -257,28 +446,6 @@ export function OnboardingWizardHost() {
     }
   }, [open, step, live])
 
-  const agentNames = useMemo(
-    () =>
-      new Map(
-        (agents ?? []).map((entry) => [
-          entry.id,
-          entry.name.trim() || entry.id,
-        ]),
-      ),
-    [agents],
-  )
-
-  /** Close setup for good: it is complete, whichever way Ready was left. */
-  const finish = useCallback(() => {
-    setOpen(false)
-    if (status.current !== 'completed') record('completed')
-  }, [record])
-
-  const start = useCallback(() => {
-    finish()
-    window.requestAnimationFrame(requestComposerFocus)
-  }, [finish])
-
   // One example per visit: a second click while the dialog animates out
   // would start (and send) a second chat.
   const starting = useRef(false)
@@ -286,36 +453,42 @@ export function OnboardingWizardHost() {
     if (open) starting.current = false
   }, [open])
 
+  /** Close setup and open a new chat that sends the prompt. */
   const startPrompt = useCallback(
     async (prompt: ExamplePrompt) => {
       if (starting.current) return
       starting.current = true
-      finish()
-      const [profiles, workingDir] = await Promise.all([
-        // Profiles still loading (a quick click): ask for them once more.
-        agents ??
-          withinLookupWait(
-            getIiiClient()
-              .then(listAgents)
-              .catch(() => []),
-            [],
-          ),
-        // `undefined` = the lookup did not finish, timed out or failed (not:
-        // it found none).
-        withinLookupWait<string | null | undefined>(
-          fetchNewChatWorkingDir().catch(() => undefined),
-          undefined,
-        ),
-      ])
+      reportRef.current(
+        'finish',
+        finishStep({ kind: 'example', title: prompt.title }),
+      )
+      setOpen(false)
       const api = ctxRef.current
       if (!api) return
-      openExamplePrompt(api, prompt, profiles, workingDir)
+      await startExamplePrompt(api, prompt, agents)
       window.requestAnimationFrame(requestComposerFocus)
     },
-    [agents, finish],
+    [agents],
   )
 
-  const index = steps.findIndex((entry) => entry.id === step)
+  const startTour = useCallback(async () => {
+    setTour({ kind: 'preparing' })
+    try {
+      // Adding the tour's worker changes the project: the step says which
+      // worker, and how far the add has got, while it runs.
+      await prepareTour((progress) =>
+        setTour({ kind: 'preparing', ...progress }),
+      )
+    } catch (error) {
+      setTour({ kind: 'failed', error: readableError(error) })
+      return
+    }
+    setTour({ kind: 'idle' })
+    reportRef.current('finish', finishStep({ kind: 'tour' }))
+    setOpen(false)
+    openTour()
+  }, [])
+
   const content = useRef<HTMLDivElement>(null)
   // A new step moves the caret to its primary action, so the keyboard path
   // through setup is Enter, Enter, Enter.
@@ -323,175 +496,266 @@ export function OnboardingWizardHost() {
   useEffect(() => {
     if (!open) return
     const frame = window.requestAnimationFrame(() =>
-      focusPrimary(content.current),
+      primaryAction(content.current)?.focus(),
     )
     return () => window.cancelAnimationFrame(frame)
   }, [open, step])
 
+  // Enter with the focus on nothing in particular (the body, the dialog,
+  // plain text) takes the step's primary action. A button that had the focus
+  // and was then disabled or removed (Connect while it runs) leaves the focus
+  // there, and Enter must still move setup on. Controls keep their own Enter.
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key !== 'Enter' ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      ) {
+        return
+      }
+      const target = event.target instanceof Element ? event.target : null
+      const popup = popupRef.current
+      if (!popup) return
+      if (target && target !== document.body && !popup.contains(target)) return
+      if (
+        target?.closest(
+          'input, textarea, select, button, a[href], [role="radio"], [role="checkbox"], [role="option"], [contenteditable="true"]',
+        )
+      ) {
+        return
+      }
+      // The step's real primary button is the last one in its footer. While
+      // it is disabled (Check again while a check runs), Enter does nothing:
+      // it must never fall back to Skip or Back.
+      const buttons =
+        content.current?.querySelectorAll<HTMLButtonElement>('footer button')
+      const primary = buttons?.[buttons.length - 1]
+      if (!primary || primary.disabled) return
+      event.preventDefault()
+      primary.click()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [open])
+
+  // Finished steps stay a click away throughout, Explore iii included: setup
+  // is recorded on reaching Explore, and going back after that only
+  // re-records it on the way forward.
+  const reachable = new Set<WizardStepId>(busy ? [] : visited)
+
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) close()
-      }}
-    >
-      <DialogContent
-        className="@container flex h-[min(920px,calc(100dvh-24px))] max-h-none w-[min(960px,calc(100vw-24px))] max-w-none flex-row overflow-hidden p-0"
-        onOpenAutoFocus={(event) => {
-          // Land on the step's primary action, not the first button in it.
-          event.preventDefault()
-          focusPrimary(event.currentTarget)
-        }}
-        onEscapeKeyDown={(event) => {
-          if (busy) event.preventDefault()
-        }}
-        onPointerDownOutside={(event) => event.preventDefault()}
-        onInteractOutside={(event) => event.preventDefault()}
-      >
-        <DialogTitle className="sr-only">Set up the harness</DialogTitle>
-        <DialogDescription className="sr-only">
-          Connect a model provider and see what the harness can do.
-        </DialogDescription>
-        <nav
-          aria-label="Setup steps"
-          className="hidden w-[208px] shrink-0 flex-col gap-1 bg-sidebar px-3 py-6 @2xl:flex"
+    <LazyMotion features={domAnimation} strict>
+      <MotionConfig reducedMotion="user">
+        <Dialog
+          open={open}
+          onOpenChange={(next) => {
+            if (!next) close()
+          }}
+          // Setup is a commitment: a click on the backdrop does not dismiss it.
+          disablePointerDismissal
         >
-          <Eyebrow className="mb-3 px-2 text-[12px] text-ink">
-            Set up the harness
-          </Eyebrow>
-          {steps.map((entry, position) => {
-            const current = entry.id === step
-            const done = position < index || (entry.id === 'ready' && current)
-            const reachable = !busy && visited.has(entry.id) && step !== 'ready'
-            return (
-              <button
-                key={entry.id}
-                type="button"
-                disabled={!reachable || current}
-                aria-current={current ? 'step' : undefined}
-                onClick={() => go(entry.id)}
-                className={cn(
-                  'flex h-9 items-center gap-2.5 rounded-sm px-2 text-left font-sans text-[14px] text-ink',
-                  current && 'bg-surface-selected text-ink',
-                  reachable &&
-                    !current &&
-                    'hover:bg-surface-hover hover:text-ink',
-                  'disabled:cursor-default',
-                )}
+          <DialogContent
+            className=" flex h-[min(660px,calc(100dvh-32px))] max-h-none w-[min(1260px,calc(100vw-32px))] max-w-none flex-row overflow-hidden rounded-xl bg-dialog-surface p-0 font-sans text-sm font-normal leading-normal tracking-normal text-ink shadow-floating [&>button:last-child]:hidden"
+            ref={popupRef}
+            // Land on the step's primary action, not the first button in it.
+            initialFocus={() => primaryAction(popupRef.current)}
+          >
+            <DialogTitle className="sr-only">Set up the harness</DialogTitle>
+            <DialogDescription className="sr-only">
+              Connect a model provider and see what the harness can do.
+            </DialogDescription>
+            <aside className="hidden w-[200px] shrink-0 flex-col border-r border-border bg-muted px-5 pt-5 pb-5 @lg:flex">
+              <div
+                aria-hidden
+                className="flex h-6 items-center gap-2 text-body font-medium leading-none text-ink"
               >
-                <StepMark done={done && !current} current={current} />
-                <span className="min-w-0 flex-1 truncate">{entry.title}</span>
-                {entry.optional ? (
-                  <span className="font-sans text-[12px] text-ink">
-                    optional
-                  </span>
-                ) : null}
-              </button>
-            )
-          })}
-          <ChangesCounter count={onboarding.activity.length} />
-        </nav>
-        <div ref={content} className="flex min-w-0 flex-1 flex-col">
-          <div className="flex items-center gap-3 px-5 pt-4 pr-14 @2xl:hidden">
-            <Eyebrow className="text-[12px] text-ink">
-              Set up the harness
-            </Eyebrow>
-            <span
-              role="progressbar"
-              aria-label="Setup progress"
-              aria-valuemin={1}
-              aria-valuemax={steps.length}
-              aria-valuenow={index + 1}
-              className="h-1 flex-1 overflow-hidden rounded-full bg-surface"
-            >
-              <span
-                className="block h-full rounded-full bg-ink transition-[width] duration-300"
-                style={{ width: `${((index + 1) / steps.length) * 100}%` }}
+                <Wordmark className="size-4" />
+                Set up the harness
+              </div>
+              <Stepper
+                orientation="vertical"
+                steps={steps}
+                current={step}
+                reachable={reachable}
+                onSelect={go}
+                className="mt-7"
               />
-            </span>
-          </div>
-          {step === 'welcome' ? (
-            <WelcomeStep
-              onStart={() => go('models')}
-              onSkip={() => {
-                setOpen(false)
-                record('dismissed')
-              }}
-            />
-          ) : step === 'models' ? (
-            <ModelsStep
-              onboarding={onboarding}
-              position={stepPosition(steps, 'models')}
-              onBack={() => go('welcome')}
-              onNext={() => go(showBrowser ? 'browser' : 'judge')}
-            />
-          ) : step === 'browser' ? (
-            <BrowserStep
-              onboarding={onboarding}
-              position={stepPosition(steps, 'browser')}
-              onBack={() => go('models')}
-              onNext={() => go('judge')}
-            />
-          ) : step === 'judge' ? (
-            <JudgeStep
-              onboarding={onboarding}
-              position={stepPosition(steps, 'judge')}
-              onBack={() => go(showBrowser ? 'browser' : 'models')}
-              onNext={finishTo}
-            />
-          ) : (
-            <ReadyStep
-              onboarding={onboarding}
-              judge={judge}
-              prompts={prompts}
-              agentNames={agentNames}
-              onPrompt={(prompt) => void startPrompt(prompt)}
-              onFinish={start}
-            />
+            </aside>
+            <div ref={content} className="flex min-w-0 flex-1 flex-col">
+              {/* The close button's own strip: the body scrolls below it, never under it. */}
+              <div className="hidden h-12 shrink-0 items-start justify-end px-4 pt-4 @lg:flex">
+                <CloseButton />
+              </div>
+              <header className="flex shrink-0 flex-col gap-3 border-b border-border px-4 pt-3 pb-3.5 @md:px-6 @lg:hidden">
+                <div className="flex h-8 items-center gap-2 text-body font-medium leading-none text-ink">
+                  <Wordmark className="size-4" aria-hidden />
+                  <span aria-hidden>Set up the harness</span>
+                  <CloseButton className="ml-auto" />
+                </div>
+                <Stepper
+                  steps={steps}
+                  current={step}
+                  reachable={reachable}
+                  onSelect={go}
+                />
+              </header>
+              <m.div
+                key={step}
+                initial={reduceMotion ? false : { opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{
+                  duration: reduceMotion ? 0 : 0.16,
+                  ease: [0.2, 0, 0, 1],
+                }}
+                className="flex min-h-0 flex-1 flex-col"
+              >
+                {step === 'welcome' ? (
+                  <WelcomeStep
+                    onStart={() => go('models')}
+                    onSkip={() => {
+                      report('welcome', { outcome: 'skipped_setup' })
+                      setOpen(false)
+                      record('dismissed')
+                    }}
+                  />
+                ) : step === 'models' ? (
+                  <ModelsStep
+                    onboarding={onboarding}
+                    onBack={() => go('welcome')}
+                    onNext={() => requestAdvance('models', visit)}
+                  />
+                ) : step === 'browser' ? (
+                  <BrowserStep
+                    onboarding={onboarding}
+                    position={stepPosition(steps, 'browser')}
+                    onBack={() => go('models')}
+                    onNext={() => requestAdvance('browser', visit)}
+                  />
+                ) : step === 'judge' ? (
+                  <JudgeStep
+                    onboarding={onboarding}
+                    position={stepPosition(steps, 'judge')}
+                    onBack={() => go(showBrowser ? 'browser' : 'models')}
+                    onNext={(choices) => {
+                      setJudges(choices)
+                      requestAdvance('judge', visit)
+                    }}
+                  />
+                ) : (
+                  <ExploreStep
+                    connected={
+                      (onboarding.snapshot.providers ?? []).filter(
+                        servesUsableModels,
+                      ).length > 0
+                    }
+                    prompts={prompts}
+                    onPrompt={(prompt) => void startPrompt(prompt)}
+                    tour={tour}
+                    onTour={() => void startTour()}
+                    onOwn={() => start({ kind: 'own' })}
+                    onFinish={() => start({ kind: 'finish' })}
+                    onBack={() => go('judge')}
+                    failedKits={kits.filter(
+                      (install) => install.state === 'failed',
+                    )}
+                    onRetryKit={(kit) => retryKit(kit)}
+                  />
+                )}
+              </m.div>
+            </div>
+          </DialogContent>
+        </Dialog>
+      </MotionConfig>
+      {!open ? (
+        <FailedKitsNotice
+          kits={kits.filter(
+            (install) =>
+              install.state === 'failed' && !hiddenKits.has(install.kit),
           )}
-        </div>
-      </DialogContent>
-    </Dialog>
+          onRetry={(kit) => retryKit(kit)}
+          onDismiss={(kit) =>
+            setHiddenKits((current) => new Set([...current, kit]))
+          }
+        />
+      ) : null}
+    </LazyMotion>
   )
 }
 
-/** Focus the step footer's primary action (the last enabled footer button). */
-function focusPrimary(root: EventTarget | HTMLElement | null) {
-  if (!(root instanceof HTMLElement)) return
+/**
+ * Template kits whose install failed before the Directory saved a plan have
+ * no row in Directory → Kits, so once setup is closed they would fail
+ * silently. This stays in the corner until each is retried or dismissed;
+ * a reload retries them anyway (see the host's kit effects).
+ */
+function FailedKitsNotice({
+  kits,
+  onRetry,
+  onDismiss,
+}: {
+  kits: readonly KitInstall[]
+  onRetry: (kit: string) => void
+  onDismiss: (kit: string) => void
+}) {
+  if (kits.length === 0) return null
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed right-4 bottom-4 z-50 flex w-[min(380px,calc(100vw-32px))] flex-col gap-2 rounded-xl border border-alert/30 bg-alert-muted px-3.5 py-3 font-sans text-sm leading-5 text-ink shadow-floating"
+    >
+      {kits.map((install) => (
+        <div key={install.kit} className="flex items-start gap-3">
+          <span className="min-w-0 flex-1 text-pretty">
+            The {install.kit} kit could not be installed
+            {install.message ? `: ${install.message}` : '.'}
+          </span>
+          <button
+            type="button"
+            className="shrink-0 rounded-field px-2 py-0.5 font-medium text-ink underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            onClick={() => onRetry(install.kit)}
+          >
+            Try again
+          </button>
+          <button
+            type="button"
+            aria-label={`Dismiss the ${install.kit} kit notice`}
+            className="flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            onClick={() => onDismiss(install.kit)}
+          >
+            <X className="size-4" aria-hidden />
+          </button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function CloseButton({ className }: { className?: string }) {
+  return (
+    <DialogClose
+      aria-label="Close"
+      className={cn(
+        'flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-offset-2 focus-visible:ring-offset-white',
+        className,
+      )}
+    >
+      <X className="size-4" aria-hidden />
+    </DialogClose>
+  )
+}
+
+/** The step footer's primary action (the last enabled footer button). */
+function primaryAction(root: HTMLElement | null): HTMLElement | null {
+  if (!root) return null
   const buttons = root.querySelectorAll<HTMLButtonElement>(
     'footer button:not([disabled])',
   )
-  buttons[buttons.length - 1]?.focus()
-}
-
-function StepMark({ done, current }: { done: boolean; current: boolean }) {
-  if (done) {
-    return (
-      <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-ok-muted text-ok">
-        <Check className="size-4 p-0.5" aria-hidden />
-      </span>
-    )
-  }
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        'flex size-4 shrink-0 items-center justify-center rounded-full',
-        current ? 'bg-ink' : 'bg-surface-active',
-      )}
-    >
-      {current ? <span className="size-1.5 rounded-full bg-bg" /> : null}
-    </span>
-  )
-}
-
-/** The rail's running tally of what setup changed, so none of it is hidden. */
-function ChangesCounter({ count }: { count: number }) {
-  return (
-    <p className="mt-auto px-2 font-sans text-[13px] leading-relaxed text-ink">
-      {count === 0
-        ? 'Nothing changed yet.'
-        : `${count} ${count === 1 ? 'change' : 'changes'} made — each one is listed in its step.`}
-    </p>
-  )
+  return buttons[buttons.length - 1] ?? null
 }

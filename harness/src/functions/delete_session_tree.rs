@@ -5,11 +5,11 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use iii_sdk::protocol::TriggerRequest;
-use iii_sdk::TriggerAction;
+use iii_sdk::CallAction;
+use iii_sdk::protocol::CallRequest;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -204,10 +204,10 @@ pub(crate) async fn ensure_live(deps: &Deps, session_id: &str) -> Result<(), Har
 
 async fn enqueue(deps: &Deps, id: &str) -> Result<(), HarnessError> {
     deps.iii
-        .trigger(TriggerRequest {
+        .call(CallRequest {
             function_id: RUN_ID.into(),
             payload: json!({"operation_id": id}),
-            action: Some(TriggerAction::Enqueue {
+            action: Some(CallAction::Enqueue {
                 queue: QUEUE.into(),
             }),
             timeout_ms: Some(deps.cfg().await.session_timeout_ms),
@@ -225,13 +225,13 @@ pub async fn handle(deps: &Deps, req: DeleteRequest) -> Result<Snapshot, Harness
     // A pending/completed read must not wait behind the cancellation lifetime.
     // It never writes state. A retry/first acceptance re-reads under the SAME
     // lock as run, so an old runner cannot overwrite a newer attempt.
-    if let Some(op) = load(deps, &id).await? {
-        if op.snapshot.status != DeletionStatus::Failed {
-            if op.snapshot.status == DeletionStatus::Deleting {
-                enqueue(deps, &id).await?;
-            }
-            return Ok(op.snapshot);
+    if let Some(op) = load(deps, &id).await?
+        && op.snapshot.status != DeletionStatus::Failed
+    {
+        if op.snapshot.status == DeletionStatus::Deleting {
+            enqueue(deps, &id).await?;
         }
+        return Ok(op.snapshot);
     }
     let _lock = deps.deletion_commands.guard(&id).await;
     let mut op = match load(deps, &id).await? {
@@ -355,12 +355,11 @@ async fn release_unplanned_ancestors(deps: &Deps, op: &Operation) -> Result<(), 
         if let Some(owner) = guard
             .as_str()
             .filter(|owner| *owner != op.snapshot.operation_id)
+            && let Some(ancestor) = load(deps, owner).await?
+            && !ancestor.planned
+            && ancestor.snapshot.session_id == parent
         {
-            if let Some(ancestor) = load(deps, owner).await? {
-                if !ancestor.planned && ancestor.snapshot.session_id == parent {
-                    release_guard(deps, &parent, owner).await?;
-                }
-            }
+            release_guard(deps, &parent, owner).await?;
         }
         current = parent;
     }
@@ -369,7 +368,10 @@ async fn release_unplanned_ancestors(deps: &Deps, op: &Operation) -> Result<(), 
 
 /// Bidirectional conflict check BEFORE a root tombstone. The lock order is
 /// operation -> topology; regular session work never acquires an operation lock.
-/// Planned members supplement the live tree on partial-delete recovery.
+/// Planned members supplement the live tree on partial-delete recovery. An
+/// attempt refused before it planned never owned its candidates (P29): they
+/// are left out, or a side chat's tombstone, kept once its own deletion
+/// completed, would refuse every retry of its conversation's deletion.
 async fn reserve_root(deps: &Deps, op: &Operation) -> Result<(), HarnessError> {
     release_unplanned_ancestors(deps, op).await?;
     let mut conflict = guard_owner_uncached(deps, &op.snapshot.session_id)
@@ -384,7 +386,7 @@ async fn reserve_root(deps: &Deps, op: &Operation) -> Result<(), HarnessError> {
             .sessions
             .into_iter()
             .map(|node| node.session_id)
-            .chain(op.members.iter().cloned())
+            .chain(op.members.iter().filter(|_| op.planned).cloned())
             .collect();
         let timeout = deps.cfg().await.session_timeout_ms;
         for id in ids {
@@ -435,14 +437,14 @@ pub async fn recover(deps: &Deps) -> Result<(), HarnessError> {
                 continue;
             }
         };
-        if op.snapshot.status == DeletionStatus::Deleting {
-            if let Err(error) = enqueue(deps, &op.snapshot.operation_id).await {
-                tracing::warn!(
-                    operation_id = %op.snapshot.operation_id,
-                    %error,
-                    "could not re-enqueue session deletion during recovery"
-                );
-            }
+        if op.snapshot.status == DeletionStatus::Deleting
+            && let Err(error) = enqueue(deps, &op.snapshot.operation_id).await
+        {
+            tracing::warn!(
+                operation_id = %op.snapshot.operation_id,
+                %error,
+                "could not re-enqueue session deletion during recovery"
+            );
         }
     }
     Ok(())
@@ -496,7 +498,11 @@ async fn prepare(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
         if metadata.is_some() && !tree.complete {
             return Err(failure("incomplete durable session tree"));
         }
-        op.members = tree.sessions.into_iter().map(|n| n.session_id).collect();
+        let members = tree.sessions.into_iter().map(|n| n.session_id).collect();
+        // A conversation's side chats go with it (chat-projects §2.2). They
+        // become the operation's members only once validated below: a
+        // refused attempt records no members it does not own (P29).
+        let members = with_side_chats(deps, members).await?;
         op.parent = metadata
             .as_ref()
             .and_then(|m| m.get("parent_session_id"))
@@ -512,12 +518,13 @@ async fn prepare(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
             .unwrap_or_else(|| op.snapshot.session_id.clone());
         // Validate the whole set before claiming descendants: overlapping
         // operations fail observably rather than erase or notify twice.
-        for id in &op.members {
+        for id in &members {
             let guard = state::state_get(&deps.iii, GUARDS, id, timeout).await?;
             if !guard.is_null() && guard.as_str() != Some(&op.snapshot.operation_id) {
                 return Err(failure(format!("overlapping deletion of {id}: {guard}")));
             }
         }
+        op.members = members;
         op.planned = true;
         save(deps, op).await?;
     }
@@ -547,6 +554,7 @@ async fn prepare(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
                 super::stop::StopRequest {
                     session_id: record.session_id.clone(),
                     turn_id: Some(record.turn_id.clone()),
+                    ..Default::default()
                 },
             )
             .await
@@ -580,7 +588,7 @@ async fn prepare(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
                 if record
                     .calls
                     .values()
-                    .any(|c| c.state == CallState::Triggered)
+                    .any(|c| c.state == CallState::Dispatched)
                 {
                     return Err(failure(format!(
                         "{id} has a tool with unknown completion; data retained"
@@ -632,15 +640,15 @@ async fn erase(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
         // is refused. Holding it across cleanup and session::delete would
         // stall every topology writer in the process for those RPCs.
         drop(deps.topology.lock().await);
-        if let Some(record) = state::get_turn_unhydrated(&deps.iii, &id, timeout).await? {
-            if !record.status.is_terminal() {
-                return Err(failure(format!("{id} became nonterminal; refusing erase")));
-            }
+        if let Some(record) = state::get_turn_unhydrated(&deps.iii, &id, timeout).await?
+            && !record.status.is_terminal()
+        {
+            return Err(failure(format!("{id} became nonterminal; refusing erase")));
         }
         cleanup(deps, &id).await?;
         let response = deps
             .iii
-            .trigger(TriggerRequest {
+            .call(CallRequest {
                 function_id: "session::delete".into(),
                 payload: json!({"session_id": id}),
                 action: None,
@@ -673,7 +681,7 @@ async fn erase(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
 }
 
 async fn cleanup(deps: &Deps, id: &str) -> Result<(), HarnessError> {
-    deps.hooks.unregister_session(id);
+    deps.hooks.dispose_session(id).await;
     let timeout = deps.cfg().await.session_timeout_ms;
     let store = deps.bindings().await;
     for binding in
@@ -682,22 +690,13 @@ async fn cleanup(deps: &Deps, id: &str) -> Result<(), HarnessError> {
             .into_iter()
             .filter(|binding| binding.owner.session_id == id)
     {
-        if let Some(trigger) = &binding.trigger_id {
-            if trigger.starts_with(super::subscribe::SDK_TRIGGER_ID_PREFIX) {
-                if !super::subscribe::unregister_engine_trigger(deps, trigger).await {
-                    return Err(failure(format!("failed to unregister {trigger}")));
-                }
-            } else {
-                deps.iii
-                    .trigger(TriggerRequest {
-                        function_id: "engine::unregister_trigger".into(),
-                        payload: json!({"id":trigger}),
-                        action: None,
-                        timeout_ms: Some(timeout),
-                    })
-                    .await
-                    .map_err(|e| HarnessError::Dependency(format!("unregister {trigger}: {e}")))?;
-            }
+        if binding.observer_id.is_some()
+            && !crate::bindings::dispose_observer(deps, &binding.id).await
+        {
+            return Err(failure(format!(
+                "failed to dispose observer {}",
+                binding.id
+            )));
         }
         store.delete(&binding.id).await?;
     }
@@ -718,16 +717,28 @@ async fn cleanup(deps: &Deps, id: &str) -> Result<(), HarnessError> {
     for row in state::list_queued(&deps.iii, id, timeout).await? {
         state::delete_queued(&deps.iii, id, &row.id, timeout).await?;
     }
+    crate::hooks::recall::purge(deps, id).await;
     crate::filesystem_grants::purge(&deps.iii, id, timeout).await?;
     crate::budget::purge(deps, id, timeout).await?;
     crate::context_snapshot::delete(&deps.iii, id, timeout).await?;
+    crate::ask_settlement::purge(deps, id, timeout).await?;
+    crate::ask_store::purge(deps, id).await?;
+    crate::side_chat::delete_lock(deps, id).await?;
     // Approval owns its data. Its existing purge is best effort; explicitly
     // read the inbox afterwards so a failed purge cannot be reported completed.
+    // No approval gate on this stack: nothing of it to purge (as the
+    // `function_not_found` arm below), and no engine error for the call.
+    if deps
+        .function_known_absent("approval::on-session-deleted")
+        .await
+    {
+        return Ok(());
+    }
     let purge = deps
         .iii
-        .trigger(TriggerRequest {
+        .call(CallRequest {
             function_id: "approval::on-session-deleted".into(),
-            payload: json!({"session_id": id}),
+            payload: approval_purge_payload(id),
             action: None,
             timeout_ms: Some(timeout),
         })
@@ -738,12 +749,12 @@ async fn cleanup(deps: &Deps, id: &str) -> Result<(), HarnessError> {
         Err(e) => {
             return Err(HarnessError::Dependency(format!(
                 "approval cleanup {id}: {e}"
-            )))
+            )));
         }
         Ok(_) => {
             let pending = deps
                 .iii
-                .trigger(TriggerRequest {
+                .call(CallRequest {
                     function_id: "approval::list-pending".into(),
                     payload: json!({"session_id": id, "limit": 1}),
                     action: None,
@@ -760,7 +771,7 @@ async fn cleanup(deps: &Deps, id: &str) -> Result<(), HarnessError> {
             }
             let settings = deps
                 .iii
-                .trigger(TriggerRequest {
+                .call(CallRequest {
                     function_id: "approval::get-settings".into(),
                     payload: json!({"session_id":id}),
                     action: None,
@@ -780,9 +791,82 @@ async fn cleanup(deps: &Deps, id: &str) -> Result<(), HarnessError> {
     Ok(())
 }
 
+/// What `approval::on-session-deleted` is called with (P14). Since Observe v2
+/// it is an observer target of `session::on-deleted` and reads the
+/// `Observed` envelope its observer delivers (approval-gate 1.1.7:
+/// `observer_id`, `activation_id`, `function_id`, `invocation_id`,
+/// `status`, `started_at_ms`, `duration_ms` required, the event in
+/// `output`); a gate from before reads the bare event. This payload is both:
+/// the envelope of a successful `session::on-deleted` whose output is the
+/// event, with the event's `session_id` beside it, which neither shape
+/// rejects (neither denies unknown fields).
+pub(crate) fn approval_purge_payload(session_id: &str) -> Value {
+    json!({
+        "observer_id": "harness::delete-session-tree",
+        "activation_id": format!("harness-delete-{session_id}"),
+        "function_id": "session::on-deleted",
+        "invocation_id": format!("harness-delete-{session_id}"),
+        "status": "success",
+        "started_at_ms": AgentMessage::now_ms().max(0),
+        "duration_ms": 0.0,
+        "output": { "session_id": session_id },
+        "session_id": session_id,
+    })
+}
+
+/// The sessions to delete with `members`: each session whose `side_chat_of`
+/// names one of them, with its own subtree, and theirs in turn. They come
+/// after `members`, so the erase (children first, from the end) deletes them
+/// before the conversation they belong to.
+async fn with_side_chats(
+    deps: &Deps,
+    mut members: Vec<String>,
+) -> Result<Vec<String>, HarnessError> {
+    use futures_util::{StreamExt, stream};
+    let session = deps.session().await;
+    let mut seen: BTreeSet<String> = members.iter().cloned().collect();
+    let mut next = 0;
+    while next < members.len() {
+        let level: Vec<String> = members[next..].to_vec();
+        next = members.len();
+        let listed = stream::iter(level.into_iter().map(|id| {
+            let session = session.clone();
+            async move { crate::side_chat::side_chats_of(&session, &id).await }
+        }))
+        .buffered(16)
+        .collect::<Vec<_>>()
+        .await;
+        for side_chats in listed {
+            for side_chat in side_chats? {
+                if seen.contains(&side_chat.session_id) {
+                    continue;
+                }
+                let tree = super::session_tree::collect(deps, &side_chat.session_id).await?;
+                if !tree.complete && !tree.sessions.is_empty() {
+                    return Err(failure(format!(
+                        "incomplete durable session tree of side chat {}",
+                        side_chat.session_id
+                    )));
+                }
+                for node in tree.sessions {
+                    if seen.insert(node.session_id.clone()) {
+                        members.push(node.session_id);
+                    }
+                }
+            }
+        }
+    }
+    Ok(members)
+}
+
 fn notification(op: &Operation) -> String {
-    format!("User-requested cancellation and deletion of session {} ({}) and its subtree: {}. All turns have stopped; these sessions are being deleted. Do not await their results and do not recreate them automatically. Your history, execution and other children are preserved. Operation: {}.",
-        op.name, op.snapshot.session_id, op.members.join(", "), op.snapshot.operation_id)
+    format!(
+        "User-requested cancellation and deletion of session {} ({}) and its subtree: {}. All turns have stopped; these sessions are being deleted. Do not await their results and do not recreate them automatically. Your history, execution and other children are preserved. Operation: {}.",
+        op.name,
+        op.snapshot.session_id,
+        op.members.join(", "),
+        op.snapshot.operation_id
+    )
 }
 
 async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), HarnessError> {
@@ -817,6 +901,7 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
         entry_id: entry_id.clone(),
         message: AgentMessage::user_text(notification(op)),
         origin: Some(json!({"deletion_operation_id": op.snapshot.operation_id})),
+        channel: Some(crate::functions::send::DeliveryChannel::Notification),
         queued_at: AgentMessage::now_ms(),
     };
     state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
@@ -960,7 +1045,7 @@ pub(crate) async fn end_dispatch(deps: &Deps, ticket: &DispatchTicket) -> Result
             return Err(failure(format!(
                 "dispatch witness {} changed under its dispatch: {current}",
                 ticket.id
-            )))
+            )));
         }
     }
     deps.deletion_changed.notify_waiters();

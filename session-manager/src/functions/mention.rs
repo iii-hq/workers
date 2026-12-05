@@ -8,8 +8,8 @@
 //! its transcript through `session::messages-tail`.
 
 use mention_contract::{
-    color, tone, MentionField, MentionGetRequest, MentionItem, MentionOpen, MentionProvider,
-    MentionSearchRequest, MentionSearchResponse, MentionView,
+    MentionField, MentionGetRequest, MentionItem, MentionOpen, MentionProvider,
+    MentionSearchRequest, MentionSearchResponse, MentionView, color, tone,
 };
 use serde_json::Value;
 
@@ -302,6 +302,7 @@ mod tests {
             status: SessionStatus::Idle,
             status_reason: None,
             kind: SessionKind::User,
+            harness: None,
             metadata: None,
             forked_from: None,
             draft: None,
@@ -380,10 +381,11 @@ mod tests {
                 session: "s_child".into()
             })
         );
-        assert!(view
-            .fields
-            .iter()
-            .any(|f| f.label == "Parent" && f.value == "s_new"));
+        assert!(
+            view.fields
+                .iter()
+                .any(|f| f.label == "Parent" && f.value == "s_new")
+        );
         assert_eq!(
             view.summary.as_deref(),
             Some(

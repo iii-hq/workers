@@ -20,9 +20,7 @@ interface SandboxErrorViewProps {
  */
 export function SandboxErrorView({ display }: SandboxErrorViewProps) {
   const props = errorCardProps(display)
-  return (
-    <ErrorCard {...props} />
-  )
+  return <ErrorCard {...props} />
 }
 
 function errorCardProps(display: SandboxErrorDisplay): ErrorCardProps {
@@ -40,7 +38,7 @@ function wireErrorCardProps(error: SandboxErrorWire): ErrorCardProps {
   const streams = execStreamsFromFix(error)
   return {
     badge: error.code,
-    title: error.code === 'S200' ? 'Command timed out' : 'Tool failed',
+    title: error.code === 'S200' ? 'Command timed out' : 'Function failed',
     category: humanize(error.type),
     message: error.message,
     retryable: error.retryable === true,
@@ -119,9 +117,10 @@ function dispatchDeniedCardProps(
         <ul className="list-disc space-y-1.5 pl-5">
           <li>
             <span className="font-medium text-ink">Workflow node</span> — add
-            the function to <code className="text-ink">agent.functions</code>,
-            widen <code className="text-ink">default_functions</code>, or remove
-            the narrowing to inherit the run’s allowed functions
+            the function to the node’s{' '}
+            <code className="text-ink">functions</code>, widen{' '}
+            <code className="text-ink">default_functions</code>, or remove the
+            narrowing to inherit the run’s allowed functions
           </li>
           <li>
             <span className="font-medium text-ink">Chat or session</span> — add

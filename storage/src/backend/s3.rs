@@ -4,12 +4,16 @@
 //! varying endpoint URL and credentials.
 
 use super::*;
+use crate::material::Stage;
+use aws_config::retry::RetryConfig;
 use aws_config::{BehaviorVersion, Region};
 use aws_credential_types::Credentials;
+use aws_sdk_s3::Client;
 use aws_sdk_s3::config::SharedCredentialsProvider;
+use aws_sdk_s3::error::SdkError;
 use aws_sdk_s3::presigning::PresigningConfig;
 use aws_sdk_s3::primitives::ByteStream;
-use aws_sdk_s3::Client;
+use aws_sdk_s3::types::{BucketLocationConstraint, CreateBucketConfiguration};
 use aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use chrono::TimeZone;
 use std::time::Duration;
@@ -20,6 +24,14 @@ pub struct S3Backend {
     bucket: String,
     /// Provider tag for error envelopes — `"s3"`, `"r2"`, or `"local"`.
     provider_tag: &'static str,
+    /// The `LocationConstraint` a CreateBucket sends: the region, except
+    /// AWS's default `us-east-1` (which must be sent without one) and R2's
+    /// `auto`.
+    location_constraint: Option<String>,
+    /// Two buckets with the same scope (provider, endpoint, region,
+    /// addressing and access key) are reachable with one set of credentials,
+    /// so one can `CopyObject` from the other.
+    copy_scope: String,
 }
 
 pub struct S3BackendOpts<'a> {
@@ -32,6 +44,9 @@ pub struct S3BackendOpts<'a> {
     pub force_path_style: bool,
     /// What to call this backend in error envelopes.
     pub provider_tag: &'static str,
+    /// One attempt per call, no retries: for `storage::testBucket`, which
+    /// must answer within its budget with the first failure.
+    pub fast_fail: bool,
 }
 
 pub struct S3StaticCreds {
@@ -42,6 +57,17 @@ pub struct S3StaticCreds {
 
 impl S3Backend {
     pub async fn build(opts: S3BackendOpts<'_>, bucket: String) -> Result<Self, BackendError> {
+        let copy_scope = format!(
+            "{}|{}|{}|{}|{}",
+            opts.provider_tag,
+            opts.endpoint_url.as_deref().unwrap_or(""),
+            opts.region.trim(),
+            opts.force_path_style,
+            opts.credentials
+                .as_ref()
+                .map(|creds| creds.access_key_id.as_str())
+                .unwrap_or("credential chain"),
+        );
         let mut loader = aws_config::defaults(BehaviorVersion::latest())
             .region(Region::new(opts.region.to_string()));
         if let Some(creds) = opts.credentials {
@@ -54,6 +80,9 @@ impl S3Backend {
             );
             loader = loader.credentials_provider(SharedCredentialsProvider::new(static_creds));
         }
+        if opts.fast_fail {
+            loader = loader.retry_config(RetryConfig::standard().with_max_attempts(1));
+        }
         let sdk_config = loader.load().await;
         let mut s3_config = aws_sdk_s3::config::Builder::from(&sdk_config);
         if let Some(url) = opts.endpoint_url {
@@ -63,16 +92,279 @@ impl S3Backend {
             s3_config = s3_config.force_path_style(true);
         }
         let client = Client::from_conf(s3_config.build());
+        let region = opts.region.trim();
+        let location_constraint = (opts.provider_tag == "s3"
+            && !region.is_empty()
+            && !region.eq_ignore_ascii_case("us-east-1")
+            && !region.eq_ignore_ascii_case("auto"))
+        .then(|| region.to_string());
         Ok(Self {
             client,
             bucket,
             provider_tag: opts.provider_tag,
+            location_constraint,
+            copy_scope,
         })
+    }
+
+    /// A ranged GET. The total size comes from `Content-Range`; a range
+    /// that starts at (or past) the end answers 416, and a HEAD then tells
+    /// an empty read at the end from an offset past it.
+    async fn get_range(
+        &self,
+        key: String,
+        version_id: Option<String>,
+        range: ByteRange,
+        cap: Option<u64>,
+    ) -> Result<GetResp, BackendError> {
+        if range.length == Some(0) {
+            return self.empty_read(key, version_id, range).await;
+        }
+        let header = match range.length {
+            Some(length) => format!(
+                "bytes={}-{}",
+                range.offset,
+                range.offset.saturating_add(length - 1)
+            ),
+            None => format!("bytes={}-", range.offset),
+        };
+        let mut g = self
+            .client
+            .get_object()
+            .bucket(&self.bucket)
+            .key(&key)
+            .range(header);
+        if let Some(v) = version_id.clone() {
+            g = g.version_id(v);
+        }
+        let resp = match g.send().await {
+            Ok(resp) => resp,
+            Err(error) if status_of(&error) == Some(416) => {
+                return self.empty_read(key, version_id, range).await;
+            }
+            Err(error) => return Err(map_s3_error(error)),
+        };
+        let content_length = resp.content_length.filter(|n| *n >= 0).map(|n| n as u64);
+        // A server that ignored the Range header answers 200 with the whole
+        // object (no Content-Range): its size is the content length.
+        let partial = resp.content_range.as_deref().and_then(parse_content_range);
+        let (served_start, size) = match partial {
+            Some((start, total)) => (start, total),
+            None => (
+                0,
+                content_length.ok_or_else(|| BackendError::Provider {
+                    inner_code: None,
+                    message: "GET response missing Content-Length and Content-Range".into(),
+                })?,
+            ),
+        };
+        let (start, end) = range.span(size)?;
+        ByteRange::check_cap(start, end, cap)?;
+        if partial.is_none() {
+            // The whole object comes back; refuse to buffer more than the cap.
+            ByteRange::check_cap(0, size, cap)?;
+        }
+        let last_modified = resp
+            .last_modified
+            .and_then(|dt| {
+                chrono::Utc
+                    .timestamp_opt(dt.secs(), dt.subsec_nanos())
+                    .single()
+            })
+            .unwrap_or_else(Utc::now);
+        let content_type = resp
+            .content_type
+            .clone()
+            .unwrap_or_else(|| "application/octet-stream".to_string());
+        let etag = resp.e_tag.clone().unwrap_or_default();
+        let bytes = resp
+            .body
+            .collect()
+            .await
+            .map_err(|e| BackendError::Provider {
+                inner_code: None,
+                message: format!("read body: {e}"),
+            })?
+            .into_bytes();
+        let from = (start - served_start.min(start)) as usize;
+        let to = (from + (end - start) as usize).min(bytes.len());
+        Ok(GetResp {
+            body: bytes[from.min(to)..to].to_vec(),
+            content_type,
+            etag,
+            last_modified,
+            size,
+            offset: start,
+        })
+    }
+
+    /// No bytes to read: the metadata, after checking the offset.
+    async fn empty_read(
+        &self,
+        key: String,
+        version_id: Option<String>,
+        range: ByteRange,
+    ) -> Result<GetResp, BackendError> {
+        let head = self
+            .head(HeadReq {
+                key,
+                version_id,
+                checksum_mode: false,
+            })
+            .await?;
+        let (start, _) = range.span(head.size)?;
+        Ok(GetResp {
+            body: Vec::new(),
+            content_type: head.content_type,
+            etag: head.etag,
+            last_modified: head.last_modified,
+            size: head.size,
+            offset: start,
+        })
+    }
+}
+
+/// Prefix an error's message with the operation that failed.
+fn with_operation(operation: &str, error: BackendError) -> BackendError {
+    match error {
+        BackendError::AuthFailed(message) => {
+            BackendError::AuthFailed(format!("{operation}: {message}"))
+        }
+        BackendError::Provider {
+            inner_code,
+            message,
+        } => BackendError::Provider {
+            inner_code,
+            message: format!("{operation}: {message}"),
+        },
+        other => other,
+    }
+}
+
+/// `bytes <start>-<end>/<total>` → `(start, total)`.
+fn parse_content_range(value: &str) -> Option<(u64, u64)> {
+    let rest = value.trim().strip_prefix("bytes")?.trim_start();
+    let (span, total) = rest.split_once('/')?;
+    let (start, _) = span.split_once('-')?;
+    Some((start.trim().parse().ok()?, total.trim().parse().ok()?))
+}
+
+fn status_of<E>(error: &SdkError<E, aws_smithy_runtime_api::http::Response>) -> Option<u16> {
+    match error {
+        SdkError::ServiceError(svc) => Some(svc.raw().status().as_u16()),
+        _ => None,
+    }
+}
+
+/// A short, value-free description of an SDK failure: the service's code
+/// and message, or the transport error's cause chain.
+fn describe_sdk_error<E>(error: &SdkError<E, aws_smithy_runtime_api::http::Response>) -> String
+where
+    E: std::error::Error + ProvideErrorMetadata + Send + Sync + 'static,
+{
+    match error {
+        SdkError::ServiceError(svc) => {
+            let status = svc.raw().status().as_u16();
+            let code = svc.err().code().unwrap_or("");
+            let message = svc.err().message().unwrap_or("");
+            match (code.is_empty(), message.is_empty()) {
+                (false, false) => format!("HTTP {status} {code}: {message}"),
+                (false, true) => format!("HTTP {status} {code}"),
+                _ => format!("HTTP {status}"),
+            }
+        }
+        other => error_chain(other),
+    }
+}
+
+/// Whether the failure is the credential provider having nothing to sign
+/// with (no keys and no AWS default chain on the engine host).
+fn credentials_missing(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(e) = current {
+        if e.downcast_ref::<aws_credential_types::provider::error::CredentialsError>()
+            .is_some()
+        {
+            return true;
+        }
+        current = e.source();
+    }
+    false
+}
+
+/// Classify a failed probe request for `storage::testBucket`.
+fn probe_failure<E>(error: SdkError<E, aws_smithy_runtime_api::http::Response>) -> ProbeFailure
+where
+    E: std::error::Error + ProvideErrorMetadata + Send + Sync + 'static,
+{
+    let message = describe_sdk_error(&error);
+    if credentials_missing(&error) {
+        return ProbeFailure::new(
+            Stage::Auth,
+            format!(
+                "no credentials to sign with: set access_key_id and secret_access_key, or \
+                 configure the AWS default credential chain on the engine host ({message})"
+            ),
+        );
+    }
+    match &error {
+        SdkError::DispatchFailure(_) | SdkError::TimeoutError(_) | SdkError::ResponseError(_) => {
+            ProbeFailure::new(Stage::Endpoint, message)
+        }
+        SdkError::ConstructionFailure(_) => ProbeFailure::new(Stage::Config, message),
+        SdkError::ServiceError(svc) => {
+            let status = svc.raw().status().as_u16();
+            match svc.err().code().unwrap_or("") {
+                "NoSuchBucket" => ProbeFailure::missing(message),
+                "PermanentRedirect"
+                | "AuthorizationHeaderMalformed"
+                | "IllegalLocationConstraintException" => ProbeFailure::new(
+                    Stage::Bucket,
+                    format!(
+                        "{message} (the bucket lives in another region or needs another endpoint)"
+                    ),
+                ),
+                "AccessDenied" => ProbeFailure::new(
+                    Stage::Auth,
+                    format!(
+                        "{message} (the key may not list this bucket; a key limited to some \
+                         buckets is also denied a bucket that does not exist)"
+                    ),
+                ),
+                "InvalidAccessKeyId"
+                | "SignatureDoesNotMatch"
+                | "ExpiredToken"
+                | "InvalidToken"
+                | "TokenRefreshRequired"
+                | "InvalidSecurity"
+                | "Unauthorized" => ProbeFailure::new(Stage::Auth, message),
+                _ if status == 404 => ProbeFailure::missing(message),
+                _ if status == 401 || status == 403 => ProbeFailure::new(Stage::Auth, message),
+                _ if status == 301 => ProbeFailure::new(
+                    Stage::Bucket,
+                    format!(
+                        "{message} (the bucket lives in another region or needs another endpoint)"
+                    ),
+                ),
+                _ => ProbeFailure::new(Stage::List, message),
+            }
+        }
+        _ => ProbeFailure::new(Stage::List, message),
     }
 }
 
 #[async_trait]
 impl Backend for S3Backend {
+    async fn head_bucket(&self) -> Result<(), BackendError> {
+        self.client
+            .head_bucket()
+            .bucket(&self.bucket)
+            .send()
+            .await
+            .map(|_| ())
+            .map_err(map_s3_error)
+    }
+
     async fn put(&self, req: PutReq) -> Result<PutResp, BackendError> {
         let body = ByteStream::from(req.body.clone());
         let size = req.body.len() as u64;
@@ -98,6 +390,11 @@ impl Backend for S3Backend {
     }
 
     async fn get(&self, req: GetReq) -> Result<GetResp, BackendError> {
+        if let Some(range) = req.range {
+            return self
+                .get_range(req.key, req.version_id, range, req.max_inline_bytes)
+                .await;
+        }
         let mut g = self.client.get_object().bucket(&self.bucket).key(&req.key);
         if let Some(v) = req.version_id {
             g = g.version_id(v);
@@ -135,13 +432,13 @@ impl Backend for S3Backend {
                 0
             }
         };
-        if let Some(cap) = req.max_inline_bytes {
-            if size > cap {
-                return Err(BackendError::ObjectTooLarge {
-                    actual_size: size,
-                    cap,
-                });
-            }
+        if let Some(cap) = req.max_inline_bytes
+            && size > cap
+        {
+            return Err(BackendError::ObjectTooLarge {
+                actual_size: size,
+                cap,
+            });
         }
         let body = resp
             .body
@@ -159,7 +456,181 @@ impl Backend for S3Backend {
             etag,
             last_modified,
             size,
+            offset: 0,
         })
+    }
+
+    async fn multipart_create(
+        &self,
+        req: &crate::handlers::multipart::CreateReq,
+    ) -> Result<crate::handlers::multipart::CreateResp, BackendError> {
+        use aws_sdk_s3::types::{ChecksumAlgorithm, ChecksumType};
+        let r = self
+            .client
+            .create_multipart_upload()
+            .bucket(&self.bucket)
+            .key(&req.key)
+            .content_type(&req.content_type)
+            .set_metadata(Some(req.metadata.clone()))
+            .checksum_algorithm(ChecksumAlgorithm::Sha256)
+            .checksum_type(ChecksumType::Composite)
+            .send()
+            .await
+            .map_err(map_s3_error)?;
+        Ok(crate::handlers::multipart::CreateResp {
+            upload_id: r
+                .upload_id()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| multipart_invalid("missing upload id"))?
+                .into(),
+        })
+    }
+    async fn multipart_presign(
+        &self,
+        req: &crate::handlers::multipart::PresignReq,
+    ) -> Result<crate::handlers::multipart::PresignResp, BackendError> {
+        let cfg = PresigningConfig::expires_in(Duration::from_secs(req.expires_in_seconds))
+            .map_err(|e| multipart_invalid(&e.to_string()))?;
+        let size = i64::try_from(req.size).map_err(|_| multipart_invalid("invalid size"))?;
+        let signed = self
+            .client
+            .upload_part()
+            .bucket(&self.bucket)
+            .key(&req.key)
+            .upload_id(&req.upload_id)
+            .part_number(req.part_number as i32)
+            .content_length(size)
+            .checksum_sha256(&req.checksum_sha256)
+            .presigned(cfg)
+            .await
+            .map_err(map_s3_error)?;
+        let mut headers = HashMap::new();
+        for (name, value) in signed.headers() {
+            if !name.eq_ignore_ascii_case("host") && !name.eq_ignore_ascii_case("content-length") {
+                headers.insert(name.to_string(), value.to_string());
+            }
+        }
+        Ok(crate::handlers::multipart::PresignResp {
+            url: signed.uri().to_string(),
+            headers,
+            expires_at: Utc::now() + chrono::Duration::seconds(req.expires_in_seconds as i64),
+        })
+    }
+    async fn multipart_list(
+        &self,
+        req: &crate::handlers::multipart::Identity,
+    ) -> Result<crate::handlers::multipart::ListResp, BackendError> {
+        let mut parts = Vec::new();
+        let mut marker = None;
+        loop {
+            let r = self
+                .client
+                .list_parts()
+                .bucket(&self.bucket)
+                .key(&req.key)
+                .upload_id(&req.upload_id)
+                .set_part_number_marker(marker.clone())
+                .send()
+                .await
+                .map_err(map_s3_error)?;
+            for p in r.parts() {
+                let part_number = p
+                    .part_number()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| multipart_invalid("missing part number"))?;
+                let size = p
+                    .size()
+                    .and_then(|n| u64::try_from(n).ok())
+                    .ok_or_else(|| multipart_invalid("missing part size"))?;
+                parts.push(crate::handlers::multipart::ListedPart {
+                    part_number,
+                    size,
+                    etag: p
+                        .e_tag()
+                        .ok_or_else(|| multipart_invalid("missing ETag"))?
+                        .into(),
+                    checksum_sha256: p.checksum_sha256().map(str::to_owned),
+                });
+            }
+            if !r.is_truncated().unwrap_or(false) {
+                break;
+            }
+            let next = r
+                .next_part_number_marker()
+                .ok_or_else(|| multipart_invalid("missing list marker"))?
+                .to_string();
+            if marker.as_ref() == Some(&next) {
+                return Err(multipart_invalid("repeated list marker"));
+            }
+            marker = Some(next);
+        }
+        Ok(crate::handlers::multipart::ListResp { parts })
+    }
+    async fn multipart_complete(
+        &self,
+        req: &crate::handlers::multipart::CompleteReq,
+    ) -> Result<crate::handlers::multipart::CompleteResp, BackendError> {
+        use aws_sdk_s3::types::{CompletedMultipartUpload, CompletedPart};
+        let parts = req
+            .parts
+            .iter()
+            .map(|p| {
+                CompletedPart::builder()
+                    .part_number(p.part_number as i32)
+                    .e_tag(&p.etag)
+                    .checksum_sha256(&p.checksum_sha256)
+                    .build()
+            })
+            .collect();
+        let r = self
+            .client
+            .complete_multipart_upload()
+            .bucket(&self.bucket)
+            .key(&req.key)
+            .upload_id(&req.upload_id)
+            .if_none_match("*")
+            .multipart_upload(
+                CompletedMultipartUpload::builder()
+                    .set_parts(Some(parts))
+                    .build(),
+            )
+            .send()
+            .await
+            .map_err(map_s3_error)?;
+        let checksum = r
+            .checksum_sha256()
+            .ok_or_else(|| multipart_invalid("missing completion checksum"))?;
+        composite_checksum(
+            checksum,
+            r.checksum_type().map(|v| v.as_str()),
+            Some(req.parts.len()),
+        )?;
+        Ok(crate::handlers::multipart::CompleteResp {
+            etag: r
+                .e_tag()
+                .ok_or_else(|| multipart_invalid("missing completion ETag"))?
+                .into(),
+            checksum_sha256: checksum.into(),
+            checksum_type: "COMPOSITE".into(),
+        })
+    }
+    async fn multipart_abort(
+        &self,
+        req: &crate::handlers::multipart::Identity,
+    ) -> Result<(), BackendError> {
+        match self
+            .client
+            .abort_multipart_upload()
+            .bucket(&self.bucket)
+            .key(&req.key)
+            .upload_id(&req.upload_id)
+            .send()
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(e) if e.as_service_error().and_then(|e| e.code()) == Some("NoSuchUpload") => Ok(()),
+            Err(e) => Err(map_s3_error(e)),
+        }
     }
 
     async fn head(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
@@ -167,7 +638,20 @@ impl Backend for S3Backend {
         if let Some(v) = req.version_id {
             h = h.version_id(v);
         }
+        if req.checksum_mode {
+            h = h.checksum_mode(aws_sdk_s3::types::ChecksumMode::Enabled);
+        }
         let resp = h.send().await.map_err(map_s3_error)?;
+        let kind = resp.checksum_type.as_ref().map(|v| v.as_str());
+        let checksum_type = if resp
+            .checksum_sha256
+            .as_deref()
+            .is_some_and(|v| composite_checksum(v, kind, None).is_ok())
+        {
+            Some("COMPOSITE".to_string())
+        } else {
+            kind.map(str::to_string)
+        };
         let last_modified = resp
             .last_modified
             .and_then(|dt| {
@@ -185,6 +669,9 @@ impl Backend for S3Backend {
             _ => 0,
         };
         Ok(HeadResp {
+            metadata: resp.metadata.clone(),
+            checksum_sha256: resp.checksum_sha256.clone(),
+            checksum_type,
             content_type,
             etag,
             last_modified,
@@ -289,21 +776,206 @@ impl Backend for S3Backend {
         Ok(PresignResp { url, expires_at })
     }
 
+    async fn copy_from(
+        &self,
+        source: &dyn Backend,
+        req: &CopyReq,
+    ) -> Result<Option<CopyResp>, BackendError> {
+        let Some(source) = source.as_any().downcast_ref::<S3Backend>() else {
+            return Ok(None);
+        };
+        if source.copy_scope != self.copy_scope {
+            return Ok(None);
+        }
+        // The CopyObject answer carries no size, and REPLACE needs the
+        // source's content type and metadata: read them, and pin the copy to
+        // the object they describe.
+        let head = source
+            .head(HeadReq {
+                key: req.source_key.clone(),
+                ..Default::default()
+            })
+            .await?;
+        let mut copy = self
+            .client
+            .copy_object()
+            .bucket(&self.bucket)
+            .key(&req.key)
+            .copy_source(copy_source(&source.bucket, &req.source_key));
+        if !head.etag.is_empty() {
+            copy = copy.copy_source_if_match(&head.etag);
+        }
+        if !req.keeps_headers() {
+            copy = copy
+                .metadata_directive(aws_sdk_s3::types::MetadataDirective::Replace)
+                .content_type(
+                    req.content_type
+                        .clone()
+                        .unwrap_or_else(|| head.content_type.clone()),
+                );
+            if let Some(cache_control) = &req.cache_control {
+                copy = copy.cache_control(cache_control);
+            }
+            let metadata = req
+                .metadata
+                .clone()
+                .or_else(|| head.metadata.clone())
+                .unwrap_or_default();
+            for (name, value) in metadata {
+                copy = copy.metadata(name, value);
+            }
+        }
+        let resp = copy.send().await.map_err(map_s3_error)?;
+        let etag = resp
+            .copy_object_result
+            .and_then(|result| result.e_tag)
+            .unwrap_or(head.etag);
+        Ok(Some(CopyResp {
+            etag,
+            size: head.size,
+            version_id: resp.version_id,
+        }))
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
     fn provider(&self) -> &'static str {
         self.provider_tag
+    }
+
+    async fn probe(&self) -> Result<(), ProbeFailure> {
+        self.client
+            .list_objects_v2()
+            .bucket(&self.bucket)
+            .delimiter("/")
+            .max_keys(1)
+            .send()
+            .await
+            .map(|_| ())
+            .map_err(probe_failure)
+    }
+
+    async fn ensure_bucket(&self) -> Result<bool, BackendError> {
+        match self.client.head_bucket().bucket(&self.bucket).send().await {
+            Ok(_) => return Ok(false),
+            // A HEAD answer has no body, so no error code: say what a
+            // status means.
+            Err(error) => match status_of(&error) {
+                Some(404) => {}
+                Some(401 | 403) => {
+                    return Err(BackendError::AuthFailed(format!(
+                        "HeadBucket: HTTP {} (the key may not read this bucket, or another \
+                         account owns the name)",
+                        status_of(&error).unwrap_or(403)
+                    )));
+                }
+                Some(301) => {
+                    return Err(BackendError::Provider {
+                        inner_code: Some("PermanentRedirect".into()),
+                        message: "HeadBucket: HTTP 301 (the bucket lives in another region or \
+                                  needs another endpoint)"
+                            .into(),
+                    });
+                }
+                _ => return Err(with_operation("HeadBucket", map_s3_error(error))),
+            },
+        }
+        let mut create = self.client.create_bucket().bucket(&self.bucket);
+        if let Some(region) = &self.location_constraint {
+            create = create.create_bucket_configuration(
+                CreateBucketConfiguration::builder()
+                    .location_constraint(BucketLocationConstraint::from(region.as_str()))
+                    .build(),
+            );
+        }
+        match create.send().await {
+            Ok(_) => Ok(true),
+            Err(error) => {
+                let code = error
+                    .as_service_error()
+                    .and_then(ProvideErrorMetadata::code)
+                    .unwrap_or("")
+                    .to_string();
+                let message = describe_sdk_error(&error);
+                match code.as_str() {
+                    "BucketAlreadyOwnedByYou" => Ok(false),
+                    "BucketAlreadyExists" => Err(BackendError::Provider {
+                        inner_code: Some(code.clone()),
+                        message: format!(
+                            "CreateBucket: {message} (another account owns this name; pick \
+                             another provider-side bucket)"
+                        ),
+                    }),
+                    "AccessDenied" => Err(BackendError::AuthFailed(format!(
+                        "CreateBucket: {message} (the key may not create buckets)"
+                    ))),
+                    _ => Err(with_operation("CreateBucket", map_s3_error(error))),
+                }
+            }
+        }
     }
 }
 
 /// Map an aws-sdk-s3 SdkError into a BackendError. NoSuchKey/NotFound responses
 /// fold into BackendError::NotFound; auth issues into AuthFailed; everything
 /// else surfaces with a stable code in `inner_code`.
+fn composite_checksum(
+    value: &str,
+    kind: Option<&str>,
+    expected_parts: Option<usize>,
+) -> Result<(), BackendError> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let (digest, count) = value
+        .rsplit_once('-')
+        .ok_or_else(|| multipart_invalid("invalid composite checksum"))?;
+    let bytes = STANDARD
+        .decode(digest)
+        .map_err(|_| multipart_invalid("invalid composite checksum"))?;
+    let parts = count
+        .parse::<usize>()
+        .map_err(|_| multipart_invalid("invalid composite checksum"))?;
+    if kind.is_some_and(|k| k != "COMPOSITE")
+        || bytes.len() != 32
+        || STANDARD.encode(&bytes) != digest
+        || !(1..=10000).contains(&parts)
+        || count != parts.to_string()
+        || expected_parts.is_some_and(|n| n != parts)
+    {
+        return Err(multipart_invalid("invalid composite checksum"));
+    }
+    Ok(())
+}
+
+fn multipart_invalid(message: &str) -> BackendError {
+    BackendError::Provider {
+        inner_code: Some("INVALID_INTEGRITY".into()),
+        message: message.into(),
+    }
+}
+
+/// `x-amz-copy-source`: the source bucket and its key, the key
+/// percent-encoded except for its slashes.
+fn copy_source(bucket: &str, key: &str) -> String {
+    const KEY: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'/')
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'.')
+        .remove(b'~');
+    format!(
+        "{bucket}/{}",
+        percent_encoding::utf8_percent_encode(key, KEY)
+    )
+}
+
 fn map_s3_error<E>(
     err: aws_sdk_s3::error::SdkError<E, aws_smithy_runtime_api::http::Response>,
 ) -> BackendError
 where
     E: std::error::Error + ProvideErrorMetadata + Send + Sync + 'static,
 {
-    use aws_sdk_s3::error::SdkError;
     match &err {
         SdkError::ServiceError(svc) => {
             let raw = svc.raw();
@@ -313,21 +985,21 @@ where
             // changes its derive(Debug) output.
             let inner_code = svc.err().code().map(|s| s.to_string());
             match status {
-                404 => BackendError::NotFound,
-                401 | 403 => BackendError::AuthFailed(format!("{}", err)),
+                404 if inner_code.as_deref() != Some("NoSuchUpload") => BackendError::NotFound,
+                401 | 403 => BackendError::AuthFailed(describe_sdk_error(&err)),
                 _ => BackendError::Provider {
                     inner_code,
-                    message: format!("{err}"),
+                    message: describe_sdk_error(&err),
                 },
             }
         }
         SdkError::TimeoutError(_) => BackendError::Provider {
             inner_code: Some("Timeout".into()),
-            message: format!("{err}"),
+            message: describe_sdk_error(&err),
         },
         _ => BackendError::Provider {
             inner_code: None,
-            message: format!("{err}"),
+            message: describe_sdk_error(&err),
         },
     }
 }
@@ -335,6 +1007,191 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn r2(access_key_id: &str) -> S3Backend {
+        S3Backend::build(
+            S3BackendOpts {
+                region: "auto",
+                credentials: Some(S3StaticCreds {
+                    access_key_id: access_key_id.into(),
+                    secret_access_key: "s".into(),
+                    session_token: None,
+                }),
+                endpoint_url: Some(
+                    "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com".into(),
+                ),
+                force_path_style: false,
+                provider_tag: "r2",
+                fast_fail: true,
+            },
+            "bucket".into(),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[test]
+    fn the_copy_source_encodes_the_key_but_its_slashes() {
+        assert_eq!(
+            copy_source("workers-staging", "staging/1f/iii app+1 (1).dmg"),
+            "workers-staging/staging/1f/iii%20app%2B1%20%281%29.dmg"
+        );
+        assert_eq!(copy_source("b", "a/b_c-d.e~f"), "b/a/b_c-d.e~f");
+    }
+
+    #[tokio::test]
+    async fn buckets_on_other_credentials_or_providers_do_not_copy_server_side() {
+        let target = r2("key-a").await;
+        let req = CopyReq {
+            source_key: "a".into(),
+            key: "b".into(),
+            ..Default::default()
+        };
+        let other_key = r2("key-b").await;
+        assert!(target.copy_from(&other_key, &req).await.unwrap().is_none());
+        let mock = crate::backend::mock::MockBackend::default();
+        assert!(target.copy_from(&mock, &req).await.unwrap().is_none());
+        assert_eq!(target.copy_scope, r2("key-a").await.copy_scope);
+    }
+
+    #[test]
+    fn composite_checksum_requires_canonical_digest_and_consistent_type_and_count() {
+        let value = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=-2";
+        assert!(composite_checksum(value, None, Some(2)).is_ok());
+        assert!(composite_checksum(value, Some("COMPOSITE"), None).is_ok());
+        assert!(composite_checksum(value, Some("FULL_OBJECT"), Some(2)).is_err());
+        assert!(composite_checksum(value, None, Some(1)).is_err());
+        assert!(composite_checksum("invalid-2", None, None).is_err());
+        assert!(
+            composite_checksum("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", None, None).is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn head_preserves_full_object_sha256_in_both_modes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 4096];
+                let _ = stream.read(&mut buf).await.unwrap();
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Type: text/plain\r\nx-amz-checksum-sha256: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\nx-amz-checksum-type: FULL_OBJECT\r\nConnection: close\r\n\r\n").await.unwrap();
+            }
+        });
+        let backend = S3Backend::build(
+            S3BackendOpts {
+                region: "us-east-1",
+                credentials: Some(S3StaticCreds {
+                    access_key_id: "test".into(),
+                    secret_access_key: "test".into(),
+                    session_token: None,
+                }),
+                endpoint_url: Some(format!("http://{addr}")),
+                force_path_style: true,
+                provider_tag: "s3",
+                fast_fail: true,
+            },
+            "bucket".into(),
+        )
+        .await
+        .unwrap();
+        for mode in [false, true] {
+            let head = backend
+                .head(HeadReq {
+                    key: "key".into(),
+                    version_id: None,
+                    checksum_mode: mode,
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                head.checksum_sha256.as_deref(),
+                Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+            );
+            assert_eq!(head.checksum_type.as_deref(), Some("FULL_OBJECT"));
+        }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn multipart_list_consumes_all_pages_with_optional_checksums() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for number in 1..=2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut bytes = Vec::new();
+                loop {
+                    let mut buf = [0; 4096];
+                    let n = stream.read(&mut buf).await.unwrap();
+                    assert!(n > 0);
+                    bytes.extend_from_slice(&buf[..n]);
+                    if bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let request = String::from_utf8(bytes).unwrap();
+                if number == 2 {
+                    assert!(request.contains("part-number-marker=1"));
+                }
+                let body = format!(
+                    "<ListPartsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><IsTruncated>{}</IsTruncated>{}<Part><PartNumber>{}</PartNumber><ETag>\"opaque{}\"</ETag><Size>1</Size>{}</Part></ListPartsResult>",
+                    number == 1,
+                    if number == 1 {
+                        "<NextPartNumberMarker>1</NextPartNumberMarker>"
+                    } else {
+                        ""
+                    },
+                    number,
+                    number,
+                    if number == 1 {
+                        "<ChecksumSHA256>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</ChecksumSHA256>"
+                    } else {
+                        ""
+                    }
+                );
+                stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).as_bytes()).await.unwrap();
+            }
+        });
+        let backend = S3Backend::build(
+            S3BackendOpts {
+                region: "us-east-1",
+                credentials: Some(S3StaticCreds {
+                    access_key_id: "test".into(),
+                    secret_access_key: "test".into(),
+                    session_token: None,
+                }),
+                endpoint_url: Some(format!("http://{addr}")),
+                force_path_style: true,
+                provider_tag: "s3",
+                fast_fail: true,
+            },
+            "bucket".into(),
+        )
+        .await
+        .unwrap();
+        let result = backend
+            .multipart_list(&crate::handlers::multipart::Identity {
+                bucket: "alias".into(),
+                key: "key".into(),
+                upload_id: "id".into(),
+            })
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(result.parts.len(), 2);
+        assert_eq!(result.parts[0].etag, "\"opaque1\"");
+        assert_eq!(result.parts[1].part_number, 2);
+        let wire = serde_json::to_value(&result).unwrap();
+        assert_eq!(
+            wire["parts"][0]["checksum_sha256"],
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        );
+        assert!(wire["parts"][1].get("checksum_sha256").is_none());
+    }
 
     #[tokio::test]
     async fn build_with_static_creds_does_not_panic() {
@@ -350,6 +1207,7 @@ mod tests {
                 endpoint_url: None,
                 force_path_style: false,
                 provider_tag: "s3",
+                fast_fail: false,
             },
             "test-bucket".into(),
         )
@@ -371,10 +1229,43 @@ mod tests {
                 endpoint_url: Some("http://127.0.0.1:9000".into()),
                 force_path_style: true,
                 provider_tag: "local",
+                fast_fail: false,
             },
             "scratch".into(),
         )
         .await;
         assert!(r.is_ok());
+    }
+
+    #[test]
+    fn content_range_gives_start_and_total() {
+        assert_eq!(parse_content_range("bytes 0-99/1234"), Some((0, 1234)));
+        assert_eq!(parse_content_range("bytes 100-199/200"), Some((100, 200)));
+        assert_eq!(parse_content_range("bytes */1234"), None);
+        assert_eq!(parse_content_range("items 0-1/2"), None);
+    }
+
+    #[tokio::test]
+    async fn the_location_constraint_follows_the_aws_rule() {
+        let build = |region: &'static str, tag: &'static str| async move {
+            S3Backend::build(
+                S3BackendOpts {
+                    region,
+                    credentials: None,
+                    endpoint_url: None,
+                    force_path_style: false,
+                    provider_tag: tag,
+                    fast_fail: true,
+                },
+                "b".into(),
+            )
+            .await
+            .unwrap()
+            .location_constraint
+        };
+        assert_eq!(build("us-east-1", "s3").await, None);
+        assert_eq!(build("eu-west-1", "s3").await.as_deref(), Some("eu-west-1"));
+        assert_eq!(build("auto", "r2").await, None);
+        assert_eq!(build("eu-west-1", "r2").await, None);
     }
 }

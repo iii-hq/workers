@@ -39,10 +39,22 @@ describe('translateTurnSource — approvals', () => {
         functionId: 'shell::fs::write',
         input: { path: '/tmp/x' },
         pendingApproval: true,
-        functionTriggerId: 'fc-1',
+        functionCallId: 'fc-1',
         sessionId: 'sess-a',
       },
     ])
+  })
+
+  it('carries the record namespace onto the pending fcall-start', () => {
+    const [start] = translateTurnSource({
+      kind: 'approval-created',
+      record: pendingRecord({ namespace: 'laptop' }),
+    })
+    expect(start).toMatchObject({
+      kind: 'fcall-start',
+      functionId: 'shell::fs::write',
+      namespace: 'laptop',
+    })
   })
 
   it('defaults input to {} when the record omits arguments_excerpt', () => {
@@ -56,7 +68,7 @@ describe('translateTurnSource — approvals', () => {
         functionId: 'shell::fs::write',
         input: {},
         pendingApproval: true,
-        functionTriggerId: 'fc-1',
+        functionCallId: 'fc-1',
         sessionId: 'sess-a',
       },
     ])
@@ -81,7 +93,7 @@ describe('translateTurnSource — approvals', () => {
         functionId: 'shell::fs::read',
         input: { path: '/tmp/x' },
         pendingApproval: true,
-        functionTriggerId: 'fc-1',
+        functionCallId: 'fc-1',
         sessionId: 'sess-a',
         filesystemAccess: {
           requestedRoot: '/abs/existing/dir',
@@ -92,7 +104,38 @@ describe('translateTurnSource — approvals', () => {
     ])
   })
 
-  it('omits filesystemAccess for a plain function-trigger record (kind absent)', () => {
+  it.each([
+    [
+      'another namespace',
+      { namespace: 'laptop', implicit_namespace: 'main' },
+      true,
+    ],
+    ['no implicit namespace', { namespace: 'laptop' }, true],
+    [
+      'the implicit namespace',
+      { namespace: 'main', implicit_namespace: 'main' },
+      false,
+    ],
+    ['no namespace', {}, false],
+  ])('filesystemAccess.onceOnly for %s', (_n, extra, once) => {
+    const [t] = translateTurnSource({
+      kind: 'approval-created',
+      record: pendingRecord({
+        kind: 'filesystem_access',
+        access_request: {
+          requested_root: '/abs/d',
+          attempted_path: '/abs/d/f',
+          error_code: 'S215',
+        },
+        ...extra,
+      }),
+    })
+    const fa = (t as { filesystemAccess: { onceOnly?: boolean } })
+      .filesystemAccess
+    expect(fa.onceOnly).toBe(once ? true : undefined)
+  })
+
+  it('omits filesystemAccess for a plain function-call record (kind absent)', () => {
     const event: TurnSourceEvent = {
       kind: 'approval-created',
       record: pendingRecord(),
@@ -126,7 +169,7 @@ describe('translateTurnSource — approvals', () => {
     expect(translateTurnSource(event)).toEqual([
       {
         kind: 'fcall-approval-cleared',
-        functionTriggerId: 'fc-1',
+        functionCallId: 'fc-1',
         running: true,
       },
     ])
@@ -148,7 +191,7 @@ describe('translateTurnSource — approvals', () => {
     expect(translateTurnSource(event)).toEqual([
       {
         kind: 'fcall-approval-cleared',
-        functionTriggerId: 'fc-1',
+        functionCallId: 'fc-1',
         running: false,
       },
     ])

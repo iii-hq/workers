@@ -1,5 +1,5 @@
 //! `ios-simulator` binary entry: connect, register configuration + fetch the
-//! authoritative value, register the trigger types and functions, start the
+//! authoritative value, register the event sources and functions, start the
 //! device watcher and sweep, then sleep until Ctrl+C / SIGTERM.
 
 use std::sync::Arc;
@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{register_worker, InitOptions};
+use iii_sdk::{InitOptions, register_worker};
 
 use ios_simulator::bridge::Bridges;
 use ios_simulator::config::WorkerConfig;
@@ -41,7 +41,7 @@ async fn wait_for_shutdown_signal() -> Result<()> {
 fn read_seed(path: &str) -> Option<WorkerConfig> {
     let parsed = std::fs::read_to_string(path)
         .map_err(|e| e.to_string())
-        .and_then(|s| serde_yaml::from_str::<serde_json::Value>(&s).map_err(|e| e.to_string()))
+        .and_then(|s| serde_yaml_ng::from_str::<serde_json::Value>(&s).map_err(|e| e.to_string()))
         .and_then(|v| WorkerConfig::from_json(&v));
     match parsed {
         Ok(cfg) => Some(cfg),
@@ -109,7 +109,7 @@ async fn main() -> Result<()> {
     );
     let shared = cfg.into_shared();
 
-    // Trigger types before functions, so every emit has its binding tables.
+    // Observable functions before the functions that emit them.
     let events = Events::register(&iii);
     let sim = Sim::new(
         shared.clone(),
@@ -123,8 +123,7 @@ async fn main() -> Result<()> {
         "ios-simulator",
         configuration::config_id(),
     );
-    configuration::register_config_trigger(&iii, shared)
-        .context("registering configuration change trigger")?;
+    configuration::observe_config_changes(&iii, shared);
     ui::register(&iii);
 
     let watcher = tokio::spawn(sim.clone().watch_loop());

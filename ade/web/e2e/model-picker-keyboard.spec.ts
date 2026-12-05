@@ -31,12 +31,17 @@ async function runtime() {
 }
 
 async function openModelPicker(page: Page) {
-  const settings = page.getByRole('button', { name: 'chat settings' })
+  const settings = page.getByRole('button', {
+    name: 'attach files, model and settings',
+  })
   if (await settings.count()) {
     await settings.click()
     await page.locator('[aria-labelledby="chat-settings-model"] button').click()
   } else {
     await page.locator('button[aria-label^="model"]:visible').first().click()
+    // The desktop menu shows the favorites; the provider catalog (and its
+    // Configure links) lives in the library dialog behind Manage models.
+    await page.getByRole('button', { name: 'Manage models' }).click()
   }
 }
 
@@ -68,7 +73,7 @@ async function installSchemaFailure(page: Page, configurationId: string) {
       __providerConfigurationSchemaFailure?: boolean
       __providerConfigurationClientState?: {
         client: {
-          trigger: (
+          call: (
             functionId: string,
             payload?: Record<string, unknown>,
             options?: { timeoutMs?: number; namespace?: string },
@@ -85,13 +90,13 @@ async function installSchemaFailure(page: Page, configurationId: string) {
     const { getIiiClient } = await import(/* @vite-ignore */ modulePath)
     const client = await getIiiClient()
     if (!target.__providerConfigurationClientState) {
-      type Trigger = (
+      type Call = (
         functionId: string,
         payload?: Record<string, unknown>,
         options?: { timeoutMs?: number; namespace?: string },
       ) => Promise<unknown>
-      const original: Trigger = client.trigger.bind(client) as Trigger
-      client.trigger = async (
+      const original: Call = client.call.bind(client) as Call
+      client.call = async (
         functionId: string,
         payload?: Record<string, unknown>,
         options?: { timeoutMs?: number; namespace?: string },
@@ -116,13 +121,13 @@ async function restoreSchemaFailure(page: Page) {
     const target = window as Window & {
       __providerConfigurationSchemaFailure?: boolean
       __providerConfigurationClientState?: {
-        client: { trigger: (...args: never[]) => Promise<unknown> }
+        client: { call: (...args: never[]) => Promise<unknown> }
         original: (...args: never[]) => Promise<unknown>
       }
     }
     target.__providerConfigurationSchemaFailure = false
     if (target.__providerConfigurationClientState) {
-      target.__providerConfigurationClientState.client.trigger =
+      target.__providerConfigurationClientState.client.call =
         target.__providerConfigurationClientState.original
     }
   })
@@ -153,7 +158,7 @@ test.describe('Provider configuration ModelPicker keyboard journeys', () => {
     const live = await runtime()
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto(live.consoleUrl)
-    await expect(page).toHaveTitle(/iii Console/i)
+    await expect(page).toHaveTitle(/iii ADE/i)
     const group = await openProvider(page)
 
     const afterConfigure = await activeElement(page)
@@ -204,7 +209,7 @@ test.describe('Provider configuration ModelPicker keyboard journeys', () => {
     const live = await runtime()
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto(live.consoleUrl)
-    await expect(page).toHaveTitle(/iii Console/i)
+    await expect(page).toHaveTitle(/iii ADE/i)
     await installSchemaFailure(page, live.configurationId)
     try {
       await openProvider(page, { expectHealthy: false })
@@ -249,7 +254,7 @@ test.describe('Provider configuration ModelPicker keyboard journeys', () => {
     const live = await runtime()
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(live.consoleUrl)
-    await expect(page).toHaveTitle(/iii Console/i)
+    await expect(page).toHaveTitle(/iii ADE/i)
     const group = await openProvider(page)
     await expect(
       page.getByRole('button', { name: 'back to models' }),

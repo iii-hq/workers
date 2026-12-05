@@ -1,8 +1,8 @@
 //! `storage::headObject` — fetch object metadata without downloading the body.
 
-use super::{err_to_str, AppState};
+use super::{AppState, err_to_str, validate_key};
 use crate::backend::HeadReq as BackendHeadReq;
-use crate::error::{backend_error_to_storage, StorageError};
+use crate::error::backend_error_to_storage;
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -12,10 +12,18 @@ pub struct HeadReq {
     pub bucket: String,
     pub key: String,
     pub version_id: Option<String>,
+    #[serde(default)]
+    pub checksum_mode: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct HeadResp {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<std::collections::HashMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checksum_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checksum_type: Option<String>,
     pub content_type: String,
     pub etag: String,
     pub last_modified: DateTime<Utc>,
@@ -23,16 +31,13 @@ pub struct HeadResp {
 }
 
 pub async fn handle(state: &AppState, req: HeadReq) -> Result<HeadResp, String> {
-    if req.key.is_empty() {
-        return Err(err_to_str(StorageError::ConfigError {
-            message: "key must not be empty".into(),
-        }));
-    }
+    validate_key(&req.key).map_err(err_to_str)?;
     let backend = state.backend(&req.bucket).await.map_err(err_to_str)?;
     let resp = backend
         .head(BackendHeadReq {
             key: req.key.clone(),
             version_id: req.version_id,
+            checksum_mode: req.checksum_mode,
         })
         .await
         .map_err(|e| {
@@ -44,6 +49,9 @@ pub async fn handle(state: &AppState, req: HeadReq) -> Result<HeadResp, String> 
             ))
         })?;
     Ok(HeadResp {
+        metadata: resp.metadata,
+        checksum_sha256: resp.checksum_sha256,
+        checksum_type: resp.checksum_type,
         content_type: resp.content_type,
         etag: resp.etag,
         last_modified: resp.last_modified,
@@ -79,6 +87,9 @@ mod tests {
     async fn happy_path_returns_metadata() {
         let now = Utc::now();
         let (st, _m) = state_with(Some(Ok(BackendHeadResp {
+            metadata: None,
+            checksum_sha256: None,
+            checksum_type: None,
             content_type: "image/png".into(),
             etag: "\"abc123\"".into(),
             last_modified: now,
@@ -125,6 +136,9 @@ mod tests {
     #[tokio::test]
     async fn version_id_is_threaded_to_backend() {
         let (st, mock) = state_with(Some(Ok(BackendHeadResp {
+            metadata: None,
+            checksum_sha256: None,
+            checksum_type: None,
             content_type: "application/octet-stream".into(),
             etag: String::new(),
             last_modified: Utc::now(),

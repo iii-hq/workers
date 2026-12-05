@@ -1,23 +1,32 @@
 import {
   Activity,
-  Blocks,
-  Boxes,
-  Braces,
-  BrainCircuit,
+  Box,
+  Brain,
+  Clock,
   Code,
   Database,
   FileText,
-  FolderTree,
+  FolderKanban,
   Gauge,
   GitBranch,
   GitPullRequest,
   Globe,
+  HardDrive,
+  Library,
   type LucideIcon,
   MessageSquareText,
+  Mic,
+  Milestone,
   Monitor,
+  Puzzle,
+  RadioTower,
+  SquareCode,
+  SquareFunction,
+  SquareKanban,
   SquareTerminal,
+  Ticket,
 } from 'lucide-react'
-import { TriggerIcon } from '@/components/ui/TriggerIcon'
+import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { buildViewOptions } from '@/lib/nav-options'
 import { useExtPages } from '@/lib/ui-slots'
 import {
@@ -32,6 +41,8 @@ export interface ScreenOption {
   icon: LucideIcon
   description?: string
   keywords?: string[]
+  /** The worker scope that injected the page; absent for console pages. */
+  source?: string
 }
 
 interface PagePresentation {
@@ -54,7 +65,7 @@ const EXT_PAGE_PRESENTATION: Readonly<Record<string, PagePresentation>> = {
     description: 'Database connections and queries.',
   },
   directory: {
-    icon: FolderTree,
+    icon: Library,
     description: 'Skills and agent profiles.',
     keywords: ['skills', 'agents', 'agent profiles', 'profiles'],
   },
@@ -62,12 +73,22 @@ const EXT_PAGE_PRESENTATION: Readonly<Record<string, PagePresentation>> = {
     icon: Code,
     description: 'Files and code editing.',
   },
+  cron: {
+    icon: Clock,
+    description: 'Scheduled jobs.',
+    keywords: ['schedule', 'jobs'],
+  },
   'eval-benchmarks': {
     icon: Gauge,
     description: 'Evaluation runs and benchmarks.',
   },
+  ide: {
+    icon: SquareCode,
+    description: 'Files, editor, git and terminal.',
+    keywords: ['editor', 'code', 'files', 'git'],
+  },
   functions: {
-    icon: Braces,
+    icon: SquareFunction,
     description: 'Registered runtime functions.',
   },
   github: {
@@ -75,8 +96,28 @@ const EXT_PAGE_PRESENTATION: Readonly<Record<string, PagePresentation>> = {
     description: 'Repositories and pull requests.',
   },
   memory: {
-    icon: BrainCircuit,
+    icon: Brain,
     description: 'Stored agent memory.',
+  },
+  'kanban-board': {
+    icon: SquareKanban,
+    description: 'Tickets by status, assigned to agents.',
+    keywords: ['board', 'tickets', 'issues', 'tasks', 'todo'],
+  },
+  'kanban-ticket': {
+    icon: Ticket,
+    description: 'One ticket, opened from the board.',
+    keywords: ['issue', 'task'],
+  },
+  'kanban-releases': {
+    icon: Milestone,
+    description: 'Releases, target dates and progress.',
+    keywords: ['milestones', 'versions', 'roadmap'],
+  },
+  'kanban-projects': {
+    icon: FolderKanban,
+    description: 'Projects and their tickets.',
+    keywords: ['epics'],
   },
   'pdf-reader': {
     icon: FileText,
@@ -87,16 +128,26 @@ const EXT_PAGE_PRESENTATION: Readonly<Record<string, PagePresentation>> = {
     description: 'Files, git, search and terminal.',
   },
   state: {
-    icon: Database,
+    icon: HardDrive,
     description: 'Shared runtime state.',
+  },
+  'control-plane': {
+    icon: RadioTower,
+    description: 'Project progress, runs, and what needs you.',
+    keywords: ['overview', 'runs', 'approvals'],
   },
   'state-manager': {
-    icon: Database,
+    icon: HardDrive,
     description: 'Shared runtime state.',
   },
-  triggers: {
-    icon: TriggerIcon,
-    description: 'Event and schedule triggers.',
+  observers: {
+    icon: ObserverIcon,
+    description: 'Observers and the functions they observe.',
+  },
+  voice: {
+    icon: Mic,
+    description: 'Dictation and voice input.',
+    keywords: ['microphone', 'speech', 'dictation'],
   },
   worktree: {
     icon: GitBranch,
@@ -107,7 +158,7 @@ const EXT_PAGE_PRESENTATION: Readonly<Record<string, PagePresentation>> = {
 /**
  * Every screen a workspace tab can attach: the chat view, the first-party
  * pages, and the worker-injected pages (whose presence already tracks
- * worker connectedness via trigger GC). Configuration is absent by
+ * worker connectedness through their scripts' observers). Configuration is absent by
  * design — console settings open as an overlay page, not a tab screen.
  */
 export function useScreenOptions(): {
@@ -120,7 +171,7 @@ export function useScreenOptions(): {
       value: CHAT_SCREEN,
       label: 'chat',
       icon: MessageSquareText,
-      description: 'Conversations and tools.',
+      description: 'Conversations and functions.',
       keywords: ['assistant', 'agent'],
     },
     ...buildViewOptions().map((option): ScreenOption => {
@@ -134,21 +185,22 @@ export function useScreenOptions(): {
       }
       return {
         ...option,
-        icon: Boxes,
+        icon: Box,
         description: 'Connected runtime workers.',
         keywords: ['runtimes', 'services'],
       }
     }),
     ...extPages.map((page) => {
       const presentation = EXT_PAGE_PRESENTATION[page.id] ?? {
-        icon: Blocks,
-        description: 'Worker-provided page.',
+        icon: Puzzle,
+        description: `From the ${page.scope} worker.`,
       }
       return {
         value: screenForExtPage(page.id),
         label: page.title,
         ...presentation,
         keywords: [page.id, page.scope, ...(presentation.keywords ?? [])],
+        source: page.scope,
       }
     }),
   ]

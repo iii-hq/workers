@@ -5,30 +5,235 @@
   min-width: 0;
 }
 
-[data-iii-ui='judge'] .judge-ui-session-trigger {
+/* The default judge, picked from a list with each judge's mark (the same
+   rows as the chat's picker), not a bare select of worker ids. */
+[data-iii-ui='judge'] .judge-ui-form-judges {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: inset 0 0 0 1px var(--color-card-edge);
+}
+
+[data-iii-ui='judge'] .judge-ui-form-judge {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-duration-fast);
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (hover: hover) {
+  [data-iii-ui='judge'] .judge-ui-form-judge:hover {
+    background: color-mix(in oklab, var(--color-surface-hover) 60%, transparent);
+  }
+}
+
+[data-iii-ui='judge'] .judge-ui-form-judge:active {
+  background: var(--color-surface-active);
+}
+
+[data-iii-ui='judge'] .judge-ui-form-judge:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: -2px;
+}
+
+[data-iii-ui='judge'] .judge-ui-form-judge-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+}
+
+[data-iii-ui='judge'] .judge-ui-form-judge-label,
+[data-iii-ui='judge'] .judge-ui-form-judge-description {
+  overflow: hidden;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-iii-ui='judge'] .judge-ui-form-judge-label {
+  font-weight: 500;
+}
+
+[data-iii-ui='judge'] .judge-ui-form-judge-description {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--color-ink-faint);
+}
+
+[data-iii-ui='judge'] .judge-ui-form-judge-check {
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-ink);
+}
+
+/* A setting that is a switch: its name and the switch on one line, what
+   it costs under them, the whole row a target. */
+[data-iii-ui='judge'] .judge-ui-form-switch {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 12px;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: inset 0 0 0 1px var(--color-card-edge);
+  cursor: pointer;
+}
+
+[data-iii-ui='judge'] .judge-ui-form-switch-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+}
+
+[data-iii-ui='judge'] .judge-ui-form-switch-description {
+  color: var(--color-ink-faint);
+  font-size: var(--text-body);
+  line-height: 18px;
+  text-wrap: pretty;
+}
+
+/* Under the rows: a quiet way to ask the engine again. */
+[data-iii-ui='judge'] .judge-ui-form-refresh {
   display: inline-flex;
   align-items: center;
-  min-width: 0;
-  max-width: 12rem;
-  height: 28px;
-  padding: 0 8px;
+  gap: 8px;
+  align-self: flex-start;
+  height: 32px;
+  margin-top: 2px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--color-ink-faint);
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition: background-color var(--motion-duration-fast), color var(--motion-duration-fast);
+}
+
+@media (hover: hover) {
+  [data-iii-ui='judge'] .judge-ui-form-refresh:hover {
+    background: color-mix(in oklab, var(--color-surface-hover) 60%, transparent);
+    color: var(--color-ink);
+  }
+}
+
+[data-iii-ui='judge'] .judge-ui-form-refresh:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+[data-iii-ui='judge'] .judge-ui-form-refresh:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: -2px;
+}
+
+[data-iii-ui='judge'] .judge-ui-form-refresh > svg {
+  flex: 0 0 auto;
+}
+
+[data-iii-ui='judge'] .judge-ui-form-empty {
+  margin: 0;
+  padding: 10px;
+  color: var(--color-ink-faint);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  line-height: 20px;
+}
+
+/* The composer toolbar's picker look, shared with the model and agent
+   pickers beside it: a 16px glyph, the choice in 14px Inter, a chevron,
+   on the same 32px row. */
+[data-iii-ui='judge'] .judge-ui-session-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 14rem;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: var(--color-ink-faint);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   cursor: pointer;
   transition: color var(--motion-duration-fast), background-color var(--motion-duration-fast);
 }
 
 [data-iii-ui='judge'] .judge-ui-session-trigger:hover,
-[data-iii-ui='judge'] .judge-ui-session-trigger[data-state='open'] {
+[data-iii-ui='judge'] .judge-ui-session-trigger[data-state='open'],
+[data-iii-ui='judge'] .judge-ui-session-trigger[data-popup-open] {
   background: var(--color-surface-hover);
   color: var(--color-ink);
+}
+
+[data-iii-ui='judge'] .judge-ui-session-trigger-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-iii-ui='judge'] .judge-ui-session-trigger > svg,
+[data-iii-ui='judge'] .judge-ui-session-trigger > .judge-ui-session-glyph {
+  flex: 0 0 auto;
+}
+
+/* The session's judge would not be used: not running, or no usable key.
+   A 6px amber dot says so beside its mark, here and on its row. */
+[data-iii-ui='judge'] .judge-ui-session-dot {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  margin-inline-end: 2px;
+  border-radius: var(--radius-full);
+  background: var(--color-warn);
+}
+
+/* A composer too narrow for three named pickers (the composer is its own
+   container, so this is its width, not the pane's): the judge gives way
+   first, to its glyph (the choice stays in the title and the accessible
+   name), so the model's name keeps its room. The ADE folds memory and
+   permissions before it (40rem) and the agent after it (30rem). */
+@container (max-width: 36rem) {
+  [data-iii-ui='judge'] .judge-ui-session-trigger-label,
+  [data-iii-ui='judge'] .judge-ui-session-trigger > svg:last-child {
+    display: none;
+  }
+
+  [data-iii-ui='judge'] .judge-ui-session-trigger {
+    justify-content: center;
+    min-width: 32px;
+  }
 }
 
 [data-iii-ui='judge'] .judge-ui-session-trigger:focus-visible {
@@ -36,17 +241,26 @@
   outline-offset: 1px;
 }
 
-/* The session picker, built like the composer's model picker: pages that
-   slide (judges, add a judge, a judge's settings) in one fixed panel. */
+/* The session picker, built like the agent picker beside it: one 22rem
+   panel on the popover surface, edged by a 1px ring in the shadow stack
+   under the floating elevation; forced-colors mode still draws the
+   transparent border. Pages slide (judges, add, settings) and the page on
+   screen gives the panel its height. */
 [data-iii-ui='judge'] .judge-ui-session-menu {
   display: flex;
   flex-direction: column;
-  width: min(400px, calc(100vw - 24px));
-  height: min(60vh, 540px);
+  width: min(24rem, calc(100vw - 2rem));
+  /* Never taller than the room the positioner found: a detail page that
+     grew past the top of the window hid its own Back button. */
+  max-height: min(70vh, 34rem, var(--available-height, 100vh));
+  transition: width var(--motion-duration-panel) var(--motion-ease-standard);
   padding: 0;
   overflow: hidden;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-lg);
+  border: 1px solid transparent;
+  border-radius: var(--radius-xl);
+  background: var(--color-popover-surface);
+  box-shadow: 0 0 0 1px var(--color-popover-edge), var(--shadow-floating);
+  font-family: var(--font-sans);
 }
 
 [data-iii-ui='judge'] .judge-ui-session-pages {
@@ -58,182 +272,200 @@
 }
 
 [data-iii-ui='judge'] .judge-ui-session-page {
-  position: absolute;
-  inset: 0;
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
   --picker-page-offset: var(--distance-base);
 }
 
+/* A page that is leaving sits over the one arriving, then stays mounted
+   but inert. */
+[data-iii-ui='judge'] .judge-ui-session-page[data-active='false'] {
+  position: absolute;
+  inset: 0;
+}
+
+/* The detail pages need room of their own: a settings form, the registry. */
+[data-iii-ui='judge'] .judge-ui-session-page[data-page='add'][data-active='true'],
+[data-iii-ui='judge'] .judge-ui-session-page[data-page='configure'][data-active='true'] {
+  height: min(70vh, 34rem, var(--available-height, 100vh));
+}
+
+/* A settings form needs more room than a list: the panel widens for it. */
+[data-iii-ui='judge'] .judge-ui-session-menu[data-page='configure'] {
+  width: min(28rem, calc(100vw - 2rem));
+}
+
 /* The root page leaves to the left; the detail pages leave to the right. */
 [data-iii-ui='judge'] .judge-ui-session-page[data-page='judges'] {
-  padding-top: 16px;
   --picker-page-offset: calc(var(--distance-base) * -1);
 }
 
-[data-iii-ui='judge'] .judge-ui-session-filter {
-  flex: 0 0 auto;
-  padding: 0 12px 12px;
-}
-
-[data-iii-ui='judge'] .judge-ui-session-filter input {
-  width: 100%;
-  height: 36px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  box-shadow: inset 0 0 0 1px var(--color-edge);
-  color: var(--color-ink);
-  font-family: var(--font-sans);
-  font-size: 14px;
-  outline: none;
-}
-
-[data-iii-ui='judge'] .judge-ui-session-filter input::placeholder {
-  color: var(--color-ink-ghost);
-}
-
-[data-iii-ui='judge'] .judge-ui-session-filter input:focus-visible {
-  box-shadow: inset 0 0 0 1px var(--color-rule-focus);
-}
-
-[data-iii-ui='judge'] .judge-ui-session-browse {
-  display: flex;
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
-/* One glyph per group, in list order, then the add button. */
-[data-iii-ui='judge'] .judge-ui-session-rail {
+/* The head: a 12px label naming the picker, and when a choice applies,
+   on one 40px row (the agent picker's head). */
+[data-iii-ui='judge'] .judge-ui-session-head {
   display: flex;
   flex: 0 0 auto;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  width: 48px;
-  padding: 0 4px 12px 8px;
-  overflow-y: auto;
-}
-
-[data-iii-ui='judge'] .judge-ui-session-rail-button {
-  width: 36px;
-  height: 36px;
-  color: var(--color-ink-faint);
-}
-
-[data-iii-ui='judge'] .judge-ui-session-rail-button[aria-current='true'] {
-  background: var(--color-surface-selected);
-  color: var(--color-ink);
-}
-
-[data-iii-ui='judge'] .judge-ui-session-list {
-  position: relative;
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: 16px;
-  min-width: 0;
-  min-height: 0;
-  padding: 0 12px 12px 4px;
-  overflow-y: auto;
-}
-
-[data-iii-ui='judge'] .judge-ui-session-group-head {
-  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 4px 8px;
+  height: 40px;
+  padding: 0 16px;
 }
 
-[data-iii-ui='judge'] .judge-ui-session-group-label {
-  display: flex;
+[data-iii-ui='judge'] .judge-ui-session-head-title,
+[data-iii-ui='judge'] .judge-ui-session-head-note {
   min-width: 0;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  color: var(--color-ink-ghost);
-  font-family: var(--font-sans);
-  font-size: 11px;
-  font-weight: 500;
-}
-
-[data-iii-ui='judge'] .judge-ui-session-group-label > svg {
-  flex: 0 0 auto;
-  color: var(--color-ink-faint);
-}
-
-[data-iii-ui='judge'] .judge-ui-session-group-label > span:last-child {
   overflow: hidden;
+  color: var(--color-ink-faint);
+  font-size: var(--text-xs);
+  line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-[data-iii-ui='judge'] .judge-ui-session-configure {
-  flex: 0 0 auto;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: none;
-  color: var(--color-accent);
-  font-family: var(--font-sans);
-  font-size: 12px;
+[data-iii-ui='judge'] .judge-ui-session-head-title {
   font-weight: 500;
+}
+
+/* Off is a switch under the head, on the same inset and type as the rows.
+   Off, the choices below dim: the chat asks no judge until it is on. */
+[data-iii-ui='judge'] .judge-ui-session-toggle {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px 10px;
+  border-bottom: 1px solid var(--color-popover-edge);
+}
+
+[data-iii-ui='judge'] .judge-ui-session-toggle-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
   cursor: pointer;
 }
 
-[data-iii-ui='judge'] .judge-ui-session-configure:hover {
-  color: var(--color-accent-hover);
+[data-iii-ui='judge'] .judge-ui-session-options[data-off] {
+  opacity: 0.5;
+  transition: opacity var(--motion-duration-fast);
 }
 
-[data-iii-ui='judge'] .judge-ui-session-configure:focus-visible {
-  outline: 2px solid var(--color-rule-focus);
-  outline-offset: 2px;
-}
-
-/* A group's rows: one card split by rules, as the model picker shows a
-   provider's models. */
-[data-iii-ui='judge'] .judge-ui-session-card {
-  margin: 0;
-  padding: 0;
-  overflow: hidden;
-  border-radius: var(--radius-lg);
-  background: var(--color-surface);
-  box-shadow: inset 0 0 0 1px var(--color-edge);
-  list-style: none;
-}
-
-[data-iii-ui='judge'] .judge-ui-session-card > * + * {
-  border-top: 1px solid var(--color-edge);
-}
-
-[data-iii-ui='judge'] .judge-ui-session-option {
+/* The filter, only once there are enough rows to need one: a glyph and a
+   bare field under a rule. 16px on a coarse pointer, so iOS does not zoom. */
+/* The model picker's search row: edge to edge, 44px, one quiet rule under
+   it. The caret shows focus; a lit inset rule read as a stray bar. */
+[data-iii-ui='judge'] .judge-ui-session-filter {
   display: flex;
-  width: 100%;
-  min-height: 40px;
+  flex: 0 0 auto;
   align-items: center;
-  gap: 12px;
-  padding: 8px 12px;
+  gap: 8px;
+  height: 44px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--color-popover-edge);
+  color: var(--color-ink-faint);
+}
+
+[data-iii-ui='judge'] .judge-ui-session-filter > svg {
+  flex: 0 0 auto;
+}
+
+[data-iii-ui='judge'] .judge-ui-session-filter input {
+  min-width: 0;
+  flex: 1 1 auto;
+  height: 100%;
+  padding: 0;
   border: 0;
   background: transparent;
   color: var(--color-ink);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--text-sm);
+  outline: none;
+}
+
+@media (pointer: coarse) {
+  [data-iii-ui='judge'] .judge-ui-session-filter input {
+    font-size: var(--text-base);
+  }
+}
+
+[data-iii-ui='judge'] .judge-ui-session-filter input::placeholder {
+  color: var(--color-ink-faint);
+}
+
+[data-iii-ui='judge'] .judge-ui-session-filter input::-webkit-search-cancel-button {
+  display: none;
+}
+
+/* The rows sit inside a 6px inset, like the agent picker's: the first
+   row's wash stays clear of the rule above it, the last of the rule below. */
+[data-iii-ui='judge'] .judge-ui-session-list {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* The rows' own box (the listbox, once there is a filter), so the empty
+   and status notes after it sit outside it. */
+[data-iii-ui='judge'] .judge-ui-session-options {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* A row: the choice and its settings on one wash. */
+[data-iii-ui='judge'] .judge-ui-session-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 2px;
+  padding-inline-end: 4px;
+  border-radius: var(--radius-md);
+  transition: background-color var(--motion-duration-fast);
+}
+
+/* The keyboard's row and, on a pointer that can hover, the pointer's.
+   The session's choice is the check, not a wash: one highlight at a time. */
+[data-iii-ui='judge'] .judge-ui-session-row:has(> [data-highlighted]) {
+  background: color-mix(in oklab, var(--color-surface-hover) 60%, transparent);
+}
+
+@media (hover: hover) {
+  [data-iii-ui='judge'] .judge-ui-session-row:hover {
+    background: color-mix(in oklab, var(--color-surface-hover) 60%, transparent);
+  }
+}
+
+[data-iii-ui='judge'] .judge-ui-session-option {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
   text-align: left;
   cursor: pointer;
-}
-
-/* Hover and the keyboard share the lighter wash; the session's choice keeps
-   the stronger one, so it stays legible while the pointer roams. */
-[data-iii-ui='judge'] .judge-ui-session-option:hover,
-[data-iii-ui='judge'] .judge-ui-session-option[data-highlighted] {
-  background: var(--color-surface-hover);
-}
-
-[data-iii-ui='judge'] .judge-ui-session-option[data-selected] {
-  background: var(--color-surface-selected);
+  -webkit-tap-highlight-color: transparent;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-option:active {
@@ -241,12 +473,34 @@
 }
 
 [data-iii-ui='judge'] .judge-ui-session-option:focus-visible {
-  outline: none;
-  box-shadow: inset 0 0 0 2px var(--color-rule-focus);
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: -2px;
 }
 
-[data-iii-ui='judge'] .judge-ui-session-option > svg {
+/* A judge's mark, 16px on the first line's 20px: its logo as a mask filled
+   with the current colour (the brand's where it has one), or a glyph. */
+[data-iii-ui='judge'] .judge-ui-session-glyph {
+  display: inline-flex;
   flex: 0 0 auto;
+  width: 16px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-ink-faint);
+}
+
+[data-iii-ui='judge'] .judge-ui-session-mark-image {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  background-color: currentColor;
+  -webkit-mask: var(--judge-mark) center / contain no-repeat;
+  mask: var(--judge-mark) center / contain no-repeat;
+}
+
+/* The trigger paints its mark in the pill's own colour, like the model's. */
+[data-iii-ui='judge'] .judge-ui-session-trigger > .judge-ui-session-glyph {
+  color: inherit;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-option-copy {
@@ -254,6 +508,7 @@
   min-width: 0;
   flex: 1 1 auto;
   flex-direction: column;
+  gap: 2px;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-option-label,
@@ -261,15 +516,86 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  line-height: 20px;
 }
 
+/* One weight everywhere: a selected or hovered row never reflows. */
 [data-iii-ui='judge'] .judge-ui-session-option-label {
   font-weight: 500;
 }
 
+/* The designation, the model, or what is wrong, in the same quiet ink:
+   the amber sits on the glyph, where it reads at any size. */
 [data-iii-ui='judge'] .judge-ui-session-option-description {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   color: var(--color-ink-faint);
-  font-size: 12px;
+}
+
+/* The check column is always there, so names never shift. */
+[data-iii-ui='judge'] .judge-ui-session-option-check {
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-ink);
+}
+
+/* A row's settings: out of the way until the row is pointed at or
+   focused; a touch screen has no hover, so there it always shows. */
+[data-iii-ui='judge'] .judge-ui-session-row-configure {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  color: var(--color-ink-faint);
+  transition: color var(--motion-duration-fast), opacity var(--motion-duration-fast);
+}
+
+@media (hover: hover) {
+  [data-iii-ui='judge'] .judge-ui-session-row-configure {
+    opacity: 0;
+  }
+
+  [data-iii-ui='judge'] .judge-ui-session-row:hover .judge-ui-session-row-configure,
+  [data-iii-ui='judge'] .judge-ui-session-row:focus-within .judge-ui-session-row-configure,
+  [data-iii-ui='judge'] .judge-ui-session-row:has(> [data-highlighted]) .judge-ui-session-row-configure {
+    opacity: 1;
+  }
+
+  [data-iii-ui='judge'] .judge-ui-session-row-configure:hover {
+    color: var(--color-ink);
+  }
+}
+
+[data-iii-ui='judge'] .judge-ui-session-row-configure:focus-visible {
+  color: var(--color-ink);
+}
+
+/* Remove is destructive: it turns alert-red under the pointer, never at rest. */
+@media (hover: hover) {
+  [data-iii-ui='judge'] .judge-ui-session-row-remove:hover {
+    color: var(--color-alert);
+  }
+}
+
+[data-iii-ui='judge'] .judge-ui-session-row-remove:focus-visible {
+  color: var(--color-alert);
+}
+
+[data-iii-ui='judge'] .judge-ui-session-tip {
+  display: flex;
+  max-width: 18rem;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  text-wrap: pretty;
+}
+
+[data-iii-ui='judge'] .judge-ui-session-tip-action {
+  color: var(--color-ink-faint);
 }
 
 [data-iii-ui='judge'] .judge-ui-session-empty,
@@ -279,57 +605,123 @@
   align-items: flex-start;
   gap: 12px;
   margin: 0;
-  padding: 16px 12px;
-  border-radius: var(--radius-lg);
-  background: var(--color-surface);
+  padding: 10px;
   color: var(--color-ink-faint);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: var(--text-sm);
+  line-height: 20px;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-notice p {
   margin: 0;
 }
 
-[data-iii-ui='judge'] .judge-ui-session-footer {
+/* The foot, as the agent picker's: the judge settings on the left, the
+   way to add a judge on the right, under a rule. */
+[data-iii-ui='judge'] .judge-ui-session-foot {
+  display: flex;
   flex: 0 0 auto;
-  padding: 0 16px;
-  border-top: 1px solid var(--color-edge);
-  background: var(--color-surface);
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 44px;
+  padding: 0 6px;
+  border-top: 1px solid var(--color-popover-edge);
 }
 
-/* A detail page: back, then its title and what it holds. */
+[data-iii-ui='judge'] .judge-ui-session-foot-action {
+  display: inline-flex;
+  min-width: 0;
+  height: 32px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-ink-faint);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--motion-duration-fast), color var(--motion-duration-fast), scale var(--motion-duration-fast);
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (hover: hover) {
+  [data-iii-ui='judge'] .judge-ui-session-foot-action:hover {
+    background: color-mix(in oklab, var(--color-surface-hover) 60%, transparent);
+    color: var(--color-ink);
+  }
+}
+
+[data-iii-ui='judge'] .judge-ui-session-foot-action:active {
+  background: var(--color-surface-active);
+  color: var(--color-ink);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-iii-ui='judge'] .judge-ui-session-foot-action:active {
+    scale: 0.96;
+  }
+}
+
+[data-iii-ui='judge'] .judge-ui-session-foot-action:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: -2px;
+}
+
+[data-iii-ui='judge'] .judge-ui-session-foot-action > svg {
+  flex: 0 0 auto;
+}
+
+/* A detail page's head: back, then its name and what it holds, on the
+   same quiet row as the root page's head. */
 [data-iii-ui='judge'] .judge-ui-session-subheader {
   display: flex;
   flex: 0 0 auto;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 12px 16px;
+  align-items: center;
+  gap: 4px;
+  min-height: 40px;
+  padding: 6px 10px 6px 6px;
+  border-bottom: 1px solid var(--color-popover-edge);
+}
+
+[data-iii-ui='judge'] .judge-ui-session-subheader > button {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  color: var(--color-ink-faint);
 }
 
 [data-iii-ui='judge'] .judge-ui-session-subheader-copy {
   display: flex;
   min-width: 0;
+  flex: 1 1 auto;
   flex-direction: column;
-  padding-top: 2px;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-subtitle {
   margin: 0;
+  overflow: hidden;
   color: var(--color-ink);
   font-family: var(--font-sans);
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 28px;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-subdescription {
   margin: 0;
+  overflow: hidden;
   color: var(--color-ink-faint);
   font-family: var(--font-sans);
-  font-size: 14px;
-  line-height: 20px;
-  text-wrap: pretty;
+  font-size: var(--text-xs);
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Leaving a judge's settings with edits not saved. */
@@ -340,14 +732,14 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin: 0 16px 12px;
+  margin: 10px 12px 0;
   padding: 8px 8px 8px 12px;
   border-radius: var(--radius-md);
   background: var(--color-surface);
-  box-shadow: inset 0 0 0 1px var(--color-edge);
+  box-shadow: inset 0 0 0 1px var(--color-popover-edge);
   color: var(--color-ink);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 [data-iii-ui='judge'] .judge-ui-session-discard-actions {
@@ -361,24 +753,81 @@
   min-height: 0;
 }
 
-/* Add a judge: registry rows, the compose::add note. */
+/* A worker's settings form inside the panel: the sections keep their
+   structure but take the panel's scale (14px titles, 13px copy, 16px inset)
+   instead of the Settings page's, and the save bar sits on the same inset. */
+[data-iii-ui='judge'] .judge-ui-session-settings .iii-ui-settings-section {
+  gap: 12px;
+}
+
+[data-iii-ui='judge'] .judge-ui-session-settings .iii-ui-settings-section__title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 20px;
+}
+
+[data-iii-ui='judge'] .judge-ui-session-settings .iii-ui-settings-section__description,
+[data-iii-ui='judge'] .judge-ui-session-settings .iii-ui-settings-row__description {
+  font-size: var(--text-body);
+  line-height: 18px;
+}
+
+[data-iii-ui='judge'] .judge-ui-session-settings .iii-ui-settings-row__label {
+  font-size: var(--text-sm);
+  line-height: 20px;
+}
+
+/* The panel is narrow, not a phone: controls keep the desktop size. */
+[data-iii-ui='judge'] .judge-ui-session-settings .iii-ui-settings-section__action :is(button, [role='button']),
+[data-iii-ui='judge'] .judge-ui-session-settings .iii-ui-settings-row__control :is(button, [role='button']) {
+  min-height: 32px;
+}
+
+[data-iii-ui='judge']
+  .judge-ui-session-settings
+  [data-settings-field-control]
+  :is(input:not([type='hidden']), button, select, textarea, [role='combobox']) {
+  min-height: 36px;
+  font-size: var(--text-sm);
+}
+
+/* The chip under a title: one line, its own width, never past the edge. */
+[data-iii-ui='judge'] .judge-ui-session-settings .iii-ui-settings-row__meta > * {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Add a judge: registry rows on the same inset as the choices. */
 [data-iii-ui='judge'] .judge-ui-session-scroll {
   flex: 1 1 auto;
   min-height: 0;
-  padding: 0 12px 12px;
+  padding: 6px;
   overflow-y: auto;
+}
+
+[data-iii-ui='judge'] .judge-ui-session-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-add-row {
   display: flex;
-  min-height: 64px;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
-  padding: 10px 12px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
 }
 
-[data-iii-ui='judge'] .judge-ui-session-add-row[data-failed] {
-  align-items: flex-start;
+[data-iii-ui='judge'] .judge-ui-session-add-row > button,
+[data-iii-ui='judge'] .judge-ui-session-add-row > .judge-ui-session-status {
+  flex: 0 0 auto;
+  margin-top: -2px;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-add-copy {
@@ -394,10 +843,14 @@
   min-width: 0;
   align-items: baseline;
   gap: 8px;
+  overflow: hidden;
   color: var(--color-ink);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--text-sm);
   font-weight: 500;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-add-description {
@@ -405,89 +858,82 @@
   overflow: hidden;
   color: var(--color-ink-faint);
   font-family: var(--font-sans);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--text-sm);
+  line-height: 20px;
+  text-wrap: pretty;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
 
-[data-iii-ui='judge'] .judge-ui-session-mark {
-  display: inline-flex;
-  flex: 0 0 auto;
-  width: 20px;
-  height: 20px;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-xs);
-  background: var(--color-surface-hover);
+/* What the judge needs (its key, or the download it makes once). */
+[data-iii-ui='judge'] .judge-ui-session-add-runs {
+  display: -webkit-box;
+  overflow: hidden;
   color: var(--color-ink-faint);
   font-family: var(--font-sans);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-[data-iii-ui='judge'] .judge-ui-session-worker {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--color-ink-ghost);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 400;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: var(--text-xs);
+  line-height: 16px;
+  text-wrap: pretty;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-status {
   display: inline-flex;
-  flex: 0 0 auto;
+  height: 32px;
   align-items: center;
   gap: 6px;
+  padding: 0 4px;
   color: var(--color-ink-faint);
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: var(--text-sm);
   white-space: nowrap;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-error {
   color: var(--color-alert);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  word-break: break-all;
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  line-height: 20px;
+  text-wrap: pretty;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-skeleton-mark {
-  width: 20px;
+  width: 16px;
   height: 20px;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-skeleton-title {
-  width: 8rem;
-  height: 16px;
+  width: 6rem;
+  height: 14px;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-skeleton-line {
-  width: 66%;
+  width: 70%;
   height: 14px;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-skeleton-action {
-  width: 4rem;
-  height: 32px;
+  width: 3.5rem;
+  height: 28px;
 }
 
+/* The footnote under the registry: what Add does. */
 [data-iii-ui='judge'] .judge-ui-session-hint {
   flex: 0 0 auto;
   margin: 0;
-  padding: 0 16px 12px;
-  color: var(--color-ink-ghost);
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--color-popover-edge);
+  color: var(--color-ink-faint);
   font-family: var(--font-sans);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--text-xs);
+  line-height: 16px;
+  text-wrap: pretty;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-hint code {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 /* The composer control: the picker, then a quiet help button for what the
@@ -498,11 +944,13 @@
   align-items: center;
 }
 
+/* The help glyph is a footnote to the picker, not a peer: a light stroke
+   and a 24px target keep it from reading as a fourth control. */
 [data-iii-ui='judge'] .judge-ui-session-help-button {
   flex: 0 0 auto;
-  width: 28px;
-  height: 28px;
-  color: var(--color-ink-ghost);
+  width: 24px;
+  height: 24px;
+  color: var(--color-ink-faint);
 }
 
 /* A tooltip needs hover: on touch screens the icon would only take width
@@ -519,36 +967,59 @@
 
 [data-iii-ui='judge'] .judge-ui-session-help {
   display: flex;
-  max-width: 18rem;
+  width: 20rem;
+  max-width: calc(100vw - 2rem);
   flex-direction: column;
-  gap: 6px;
-  padding: 4px 2px;
+  gap: 10px;
+  padding: 6px 4px;
   color: var(--color-ink-faint);
   font-family: var(--font-sans);
-  font-size: 12px;
-  line-height: 17px;
+  font-size: var(--text-body);
+  line-height: 18px;
+  text-wrap: pretty;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-help-title {
   color: var(--color-ink);
-  font-size: 13px;
+  font-size: var(--text-sm);
   font-weight: 600;
+  line-height: 20px;
 }
 
+/* What the judge does here: three rows, a glyph each, the same three the
+   setup wizard names. */
 [data-iii-ui='judge'] .judge-ui-session-help-list {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding-left: 10px;
-  border-left: 1px solid var(--color-edge);
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-iii-ui='judge'] .judge-ui-session-help-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+[data-iii-ui='judge'] .judge-ui-session-help-item > svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
   color: var(--color-ink);
 }
 
-[data-iii-ui='judge'] .judge-ui-session-help code {
-  font-family: var(--font-mono);
-  font-size: 11px;
+[data-iii-ui='judge'] .judge-ui-session-help-item-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+[data-iii-ui='judge'] .judge-ui-session-help-item-title {
+  color: var(--color-ink);
+  font-weight: 500;
 }
 
 [data-iii-ui='judge'] .judge-ui-session-help-foot {
-  color: var(--color-ink-ghost);
+  color: var(--color-ink-faint);
 }

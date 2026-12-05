@@ -1,7 +1,7 @@
 //! Prompt extraction + config loading tests.
 
 use codex::config::Config;
-use codex::functions::types::{extract_prompt, RunRequest};
+use codex::functions::types::{RunRequest, extract_prompt};
 use serde_json::json;
 
 #[test]
@@ -95,10 +95,10 @@ fn config_merges_partial_file() {
 }
 
 #[test]
-fn retired_stream_keys_still_load_and_are_ignored() {
-    // A config stored before the move to owned trigger types still carries the
-    // stream names; it must keep loading (from the configuration worker and
-    // from a seed file) and the keys are dropped on the next write.
+fn stream_name_keys_load_and_are_ignored() {
+    // A config with events_stream / raw_events_stream loads (from the
+    // configuration worker and from a seed file) and the keys are dropped on
+    // the next write.
     let stored = json!({
         "defaults": { "sandbox_mode": "read-only" },
         "events_stream": "agent::events",
@@ -130,10 +130,12 @@ fn schema_and_manifest_carry_no_stream_keys() {
     let defaults = manifest["default_config"].as_object().unwrap();
     assert!(!defaults.contains_key("events_stream"));
     assert!(!defaults.contains_key("raw_events_stream"));
-    assert!(!manifest["description"]
-        .as_str()
-        .unwrap()
-        .contains("agent::events"));
+    assert!(
+        !manifest["description"]
+            .as_str()
+            .unwrap()
+            .contains("agent::events")
+    );
     // the seed file shipped next to the binary parses and matches the defaults
     let seed = Config::load(concat!(env!("CARGO_MANIFEST_DIR"), "/config.yaml")).unwrap();
     assert_eq!(seed.to_json(), Config::default().to_json());

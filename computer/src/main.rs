@@ -1,7 +1,7 @@
 //! `computer` binary entry: connect, register configuration + fetch the
-//! authoritative value, register the `computer::*` trigger types and
-//! functions, restore any durable sessions, start the idle sweep, then sleep
-//! until Ctrl+C / SIGTERM.
+//! authoritative value, register the `computer::on-*` event functions and the
+//! `computer::*` functions, restore any durable sessions, start the idle
+//! sweep, then sleep until Ctrl+C / SIGTERM.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,10 +9,10 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{register_worker, InitOptions};
+use iii_sdk::{InitOptions, register_worker};
 
 use computer::config::WorkerConfig;
-use computer::events::{self, IiiDeliverer};
+use computer::events::{self, IiiEventSink};
 use computer::session::Sessions;
 use computer::{configuration, functions, manifest};
 
@@ -97,7 +97,7 @@ async fn main() -> Result<()> {
                 return None;
             }
         };
-        match serde_yaml::from_str::<serde_json::Value>(&contents) {
+        match serde_yaml_ng::from_str::<serde_json::Value>(&contents) {
             Ok(v) => match WorkerConfig::from_json(&v) {
                 Ok(cfg) => Some(cfg),
                 Err(e) => {
@@ -128,14 +128,13 @@ async fn main() -> Result<()> {
     );
     let shared = cfg.into_shared();
 
-    // Trigger types before functions, so handlers capture live subscriber sets.
-    let sets = events::register_trigger_types(&iii);
-    let emitter = Arc::new(events::Emitter::new(
-        sets,
-        Arc::new(IiiDeliverer::new(iii.clone())),
-    ));
+    // Event functions before the functions that emit them.
+    events::register(&iii);
+    let emitter = Arc::new(events::Emitter::new(Arc::new(IiiEventSink::new(
+        iii.clone(),
+    ))));
 
-    let frames = computer::frames::register_frame_trigger_type(&iii);
+    let frames = computer::frames::register(&iii);
 
     let sessions = Sessions::new(shared.clone(), emitter, frames, iii.clone());
 
@@ -146,8 +145,7 @@ async fn main() -> Result<()> {
 
     functions::register_all(&iii, &sessions);
 
-    configuration::register_config_trigger(&iii, shared.clone())
-        .context("registering configuration change trigger")?;
+    configuration::observe_config_changes(&iii, shared.clone());
 
     // Injectable console UI — after the computer::* functions so the console
     // can attribute the assets.
@@ -179,16 +177,29 @@ mod tests {
 
     #[test]
     fn cli_reads_iii_url_from_environment() {
-        let previous = std::env::var_os("III_URL");
-        std::env::set_var("III_URL", "ws://127.0.0.1:49234");
-
-        let cli = Cli::try_parse_from(["computer"]).expect("parse computer CLI");
-
-        if let Some(value) = previous {
-            std::env::set_var("III_URL", value);
-        } else {
-            std::env::remove_var("III_URL");
+        const CHILD: &str = "III_EDITION_2024_ENV_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let module = module_path!().split_once("::").unwrap().1;
+            let test_name = format!("{module}::cli_reads_iii_url_from_environment");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &test_name, "--nocapture"])
+                .env(CHILD, "1")
+                .env("III_URL", "ws://127.0.0.1:49234")
+                .output()
+                .expect("start isolated environment test");
+            assert!(
+                output.status.success(),
+                "isolated environment test failed: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "isolated test did not execute"
+            );
+            return;
         }
+        let cli = Cli::try_parse_from(["computer"]).expect("parse computer CLI");
 
         assert_eq!(cli.url, "ws://127.0.0.1:49234");
     }

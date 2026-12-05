@@ -6,10 +6,11 @@
  */
 
 import type {
+  CallRequest,
   InitOptions,
   ISdk,
+  ObserveSource,
   RemoteFunctionHandler,
-  TriggerRequest,
 } from 'iii-browser-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -21,7 +22,9 @@ import {
 
 function fakeSdk() {
   const functions = new Map<string, RemoteFunctionHandler>()
-  const triggers: TriggerRequest[] = []
+  const calls: CallRequest[] = []
+  const observed: Array<{ source: ObserveSource; target: unknown }> = []
+  const disposed: string[] = []
   const sdk = {
     registerFunction(id: string, handler: RemoteFunctionHandler) {
       // Mirror iii-browser-sdk's duplicate guard (dist/index.mjs:291).
@@ -34,18 +37,34 @@ function fakeSdk() {
         },
       }
     },
-    registerTrigger: () => ({ unregister: () => {} }),
-    trigger: async (request: TriggerRequest) => {
-      triggers.push(request)
+    call: async (request: CallRequest) => {
+      calls.push(request)
       return null
+    },
+    observe: (source: ObserveSource, target: unknown) => {
+      const id = `obs-${observed.length + 1}`
+      observed.push({ source, target })
+      return {
+        id,
+        dispose: async () => {
+          disposed.push(id)
+        },
+      }
     },
     addConnectionStateListener: () => () => {},
     shutdown: async () => {},
   } as unknown as ISdk
-  return { sdk, functions, triggers }
+  return { sdk, functions, calls, observed, disposed }
 }
 
 const BROWSER_ID = 'console-test'
+
+function namespaceOf(request: CallRequest): string | undefined {
+  return 'namespace' in request ? request.namespace : undefined
+}
+// What an injected UI built against an older console still passes: the
+// host must translate it to capture, never forward it.
+const LEGACY_DELIVER_INPUT = 'input' as const
 const FN = 'iii::console::turn_completed'
 const SDK_ID = `${FN}::${BROWSER_ID}`
 
@@ -163,20 +182,290 @@ describe('namespaced browser connection', () => {
   })
 
   it('inherits project calls and routes engine control-plane calls to default', async () => {
-    const { sdk, triggers } = fakeSdk()
+    const { sdk, calls } = fakeSdk()
     const client = wrapSdk(sdk, BROWSER_ID)
 
-    await client.trigger('router::models::list', {})
-    await client.trigger('engine::functions::list', {})
-    await client.trigger('configuration::get', {})
-    await client.trigger('worker::list', {})
+    await client.call('router::models::list', {})
+    await client.call('engine::functions::list', {})
+    await client.call('configuration::get', {})
+    await client.call('worker::list', {})
+    await client.call('sandbox::catalog::list', {})
+    await client.call('sandbox-code-runner::run', {})
 
-    expect(triggers.map((request) => request.namespace)).toEqual([
+    expect(
+      calls.map((request) =>
+        'namespace' in request ? request.namespace : undefined,
+      ),
+    ).toEqual([
       undefined,
       'default',
       'default',
       'default',
+      'default',
+      undefined,
     ])
+  })
+
+  it("routes compose::* to the Compose daemon's namespace", async () => {
+    const { sdk, calls, observed } = fakeSdk()
+    const client = wrapSdk(sdk, BROWSER_ID, {
+      wsUrl: 'ws://console.test/ws',
+      namespace: 'default',
+      composeNamespace: 'my-project',
+    })
+
+    await client.call('compose::add', { workers: ['provider-anthropic'] })
+    await client.call('compose::list', {}, { namespace: 'other' })
+    await client.call('router::models::list', {})
+    client.observe(
+      { function_id: 'compose::on-operation-progress' },
+      `${FN}::${BROWSER_ID}`,
+    )
+
+    expect(calls.map(namespaceOf)).toEqual(['my-project', 'other', undefined])
+    expect(observed[0]?.source.namespace).toBe('my-project')
+  })
+
+  it("sends compose::add and compose::remove to the ADE's own compose file", async () => {
+    const { sdk, calls } = fakeSdk()
+    const client = wrapSdk(sdk, BROWSER_ID, {
+      wsUrl: 'ws://console.test/ws',
+      composeFile: '/home/me/project/worker-compose.yaml',
+    })
+
+    await client.call('compose::add', { workers: ['provider-openai'] })
+    await client.call('compose::remove', { file: '/elsewhere.yaml' })
+    await client.call('compose::list', {})
+
+    expect(calls.map((request) => request.payload)).toEqual([
+      {
+        file: '/home/me/project/worker-compose.yaml',
+        workers: ['provider-openai'],
+      },
+      { file: '/elsewhere.yaml' },
+      {},
+    ])
+  })
+
+  it('follows the namespace the engine names when compose::* misses', async () => {
+    const { sdk, observed } = fakeSdk()
+    const sent: Array<string | undefined> = []
+    sdk.call = (async (request: CallRequest) => {
+      sent.push(namespaceOf(request))
+      if (namespaceOf(request) === undefined) {
+        throw {
+          code: 'function_not_found',
+          message:
+            'Function compose::add not found in namespace default. It is registered in namespace(s): my-project.',
+        }
+      }
+      return { operation_id: 'op-1' }
+    }) as ISdk['call']
+    const client = wrapSdk(sdk, BROWSER_ID)
+
+    await expect(client.call('compose::add', {})).resolves.toEqual({
+      operation_id: 'op-1',
+    })
+    // Remembered: the next compose call and observer go there first.
+    await client.call('compose::operation', {})
+    client.observe('compose::on-operation-progress', `${FN}::${BROWSER_ID}`)
+
+    expect(sent).toEqual([undefined, 'my-project', 'my-project'])
+    expect(observed[0]?.source.namespace).toBe('my-project')
+  })
+
+  it('rethrows a compose miss the engine cannot place', async () => {
+    const { sdk } = fakeSdk()
+    const missing = {
+      code: 'function_not_found',
+      message: 'Function compose::add not found in namespace default.',
+    }
+    let attempts = 0
+    sdk.call = (async () => {
+      attempts += 1
+      throw missing
+    }) as ISdk['call']
+    const client = wrapSdk(sdk, BROWSER_ID)
+
+    await expect(client.call('compose::add', {})).rejects.toBe(missing)
+    expect(attempts).toBe(1)
+  })
+
+  it('reads the Compose namespace from the runtime endpoint', async () => {
+    const { sdk } = fakeSdk()
+    vi.stubGlobal('window', {
+      location: { href: 'http://console.test/#/chat' },
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          namespace: null,
+          compose_namespace: 'alpha',
+          compose_file: '/b/worker-compose.yaml',
+        }),
+      })),
+    )
+    __setIiiClientDepsForTests({
+      resolveWsUrl: () => 'ws://console.test/ws',
+      makeBrowserId: () => BROWSER_ID,
+      registerWorker: () => sdk,
+    })
+
+    const client = await getIiiClient()
+
+    expect(client.connection.composeNamespace).toBe('alpha')
+    expect(client.connection.composeFile).toBe('/b/worker-compose.yaml')
+  })
+
+  it('observes with capture, never deliver, and resolves engine sources in default', () => {
+    const { sdk, observed } = fakeSdk()
+    const client = wrapSdk(sdk, BROWSER_ID)
+
+    client.observe('session::on-created', `${FN}::${BROWSER_ID}`)
+    client.observe(
+      // An injected UI built against an older console still passes deliver.
+      { function_id: 'observability::on-span', deliver: LEGACY_DELIVER_INPUT },
+      `${FN}::${BROWSER_ID}`,
+    )
+    client.observe(
+      {
+        function_id: 'harness::on-turn-completed',
+        filters: { 'input.session_id': { $eq: 's1' } },
+      },
+      `${FN}::${BROWSER_ID}`,
+    )
+    client.observe(
+      { function_id: 'payments::charge', capture: ['input', 'error'] },
+      `${FN}::${BROWSER_ID}`,
+    )
+
+    expect(observed.map(({ source }) => source)).toEqual([
+      { function_id: 'session::on-created', capture: ['output'] },
+      {
+        function_id: 'observability::on-span',
+        capture: ['input'],
+        namespace: 'default',
+      },
+      {
+        function_id: 'harness::on-turn-completed',
+        filters: { 'input.session_id': { $eq: 's1' } },
+        capture: ['output'],
+      },
+      { function_id: 'payments::charge', capture: ['input', 'error'] },
+    ])
+    expect(observed.some(({ source }) => 'deliver' in source)).toBe(false)
+    expect(observed.every(({ target }) => target === SDK_ID)).toBe(true)
+  })
+
+  function envelope(observerId: string, fields: Record<string, unknown>) {
+    return {
+      observer_id: observerId,
+      activation_id: `act-${observerId}`,
+      function_id: 'session::on-created',
+      invocation_id: 'inv-1',
+      status: 'success',
+      started_at_ms: 1,
+      duration_ms: 2,
+      ...fields,
+    }
+  }
+
+  it('hands a default observer the observed output, as it always did', async () => {
+    const { sdk, functions } = fakeSdk()
+    const client = wrapSdk(sdk, BROWSER_ID)
+    const seen: unknown[] = []
+    client.on(FN, (p) => void seen.push(p))
+    client.observe('session::on-created', SDK_ID)
+
+    await functions.get(SDK_ID)?.(
+      envelope('obs-1', { output: { session_id: 's1' } }),
+    )
+    expect(seen).toEqual([{ session_id: 's1' }])
+  })
+
+  it('hands a legacy deliver-input observer the observed input', async () => {
+    const { sdk, functions } = fakeSdk()
+    const client = wrapSdk(sdk, BROWSER_ID)
+    const seen: unknown[] = []
+    client.on(FN, (p) => void seen.push(p))
+    client.observe(
+      { function_id: 'observability::on-span', deliver: LEGACY_DELIVER_INPUT },
+      SDK_ID,
+    )
+
+    await functions.get(SDK_ID)?.(envelope('obs-1', { input: { span: 1 } }))
+    expect(seen).toEqual([{ span: 1 }])
+  })
+
+  it('hands an observer that names its capture the whole envelope', async () => {
+    const { sdk, functions } = fakeSdk()
+    const client = wrapSdk(sdk, BROWSER_ID)
+    const seen: unknown[] = []
+    client.on(FN, (p) => void seen.push(p))
+    client.observe(
+      { function_id: 'payments::charge', capture: ['input'] },
+      SDK_ID,
+    )
+
+    const event = envelope('obs-1', { input: { amount: 3 } })
+    await functions.get(SDK_ID)?.(event)
+    expect(seen).toEqual([event])
+  })
+
+  it('projects per observer when observers share one target', async () => {
+    const { sdk, functions } = fakeSdk()
+    const client = wrapSdk(sdk, BROWSER_ID)
+    const seen: unknown[] = []
+    client.on(FN, (p) => void seen.push(p))
+    client.observe('session::on-created', SDK_ID)
+    client.observe(
+      { function_id: 'payments::charge', capture: ['input'] },
+      SDK_ID,
+    )
+
+    const raw = envelope('obs-2', { input: { amount: 3 } })
+    await functions.get(SDK_ID)?.(envelope('obs-1', { output: 'o' }))
+    await functions.get(SDK_ID)?.(raw)
+    expect(seen).toEqual(['o', raw])
+  })
+
+  it('an output observer whose call carried no output receives null', async () => {
+    const { sdk, functions } = fakeSdk()
+    const client = wrapSdk(sdk, BROWSER_ID)
+    const seen: unknown[] = []
+    client.on(FN, (p) => void seen.push(p))
+    client.observe('session::on-created', SDK_ID)
+
+    await functions.get(SDK_ID)?.(envelope('obs-1', { status: 'error' }))
+    expect(seen).toEqual([null])
+  })
+
+  it('passes a payload that is not an envelope of its observers through', async () => {
+    const { sdk, functions } = fakeSdk()
+    const client = wrapSdk(sdk, BROWSER_ID)
+    const seen: unknown[] = []
+    client.on(FN, (p) => void seen.push(p))
+    client.observe('session::on-created', SDK_ID)
+
+    await functions.get(SDK_ID)?.({ session_id: 'direct' })
+    const foreign = envelope('obs-other', { output: 'x' })
+    await functions.get(SDK_ID)?.(foreign)
+    expect(seen).toEqual([{ session_id: 'direct' }, foreign])
+  })
+
+  it('disposes every observer on dispose, once', async () => {
+    const { sdk, disposed } = fakeSdk()
+    const client = wrapSdk(sdk, BROWSER_ID)
+
+    const off = client.observe('engine::on-workers-changed', SDK_ID)
+    client.observe('engine::on-functions-changed', SDK_ID)
+    off()
+    off()
+    await client.dispose()
+
+    expect(disposed).toEqual(['obs-1', 'obs-2'])
   })
 
   it('refuses to connect when runtime namespace discovery fails', async () => {

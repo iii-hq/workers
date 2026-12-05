@@ -1,29 +1,30 @@
 //! `approval::evaluate` — what would `approval::gate` decide for this call,
 //! WITHOUT deciding it.
 //!
-//! The gate is a `pre_trigger` hook: it can only answer while a turn is
+//! The gate is a `pre_call` hook: it can only answer while a turn is
 //! dispatching, and a `needs_approval` verdict WRITES a pending record for a
 //! human to resolve. Callers that need the verdict ahead of time — the
-//! harness, when an agent asks to bind a trigger to an ordinary function —
-//! cannot use it: a trigger-fired call dispatches with worker authority
-//! outside the turn loop, so it never reaches the gate at all, and probing
-//! the gate itself would spawn phantom pendings nobody asked for.
+//! harness, when an agent asks to observe a function with an ordinary
+//! function as the target — cannot use it: an observer's target runs with
+//! worker authority outside the turn loop, so it never reaches the gate at
+//! all, and probing the gate itself would spawn phantom pendings nobody asked
+//! for.
 //!
 //! This runs the SAME decision ladder as [`super::gate`] (human-only defense,
 //! mode/always-allow short-circuit, then the configured rules) and reports the
 //! verdict. It never writes: no pending record, no settings seeding.
 //!
 //! SECURITY: the point of the probe is the invariant "a reaction may not do
-//! what a direct call could not do unapproved". A binding is only safe when
+//! what a direct call could not do unapproved". An observer is only safe when
 //! this answers `allow`; `needs_approval` means the deployment wants a human
-//! in the loop, and a fired trigger has no way to ask one.
+//! in the loop, and an observer's target has no way to ask one.
 
 use super::Deps;
 use crate::decision;
 use crate::error::ApprovalError;
 use crate::permissions::Decision;
 use crate::settings;
-use crate::types::{validate_id, EvaluateRequest, EvaluateResponse, EvaluateVerdict};
+use crate::types::{EvaluateRequest, EvaluateResponse, EvaluateVerdict, validate_id};
 
 pub async fn handle(deps: &Deps, req: EvaluateRequest) -> Result<EvaluateResponse, ApprovalError> {
     validate_id("session_id", &req.session_id)?;
@@ -51,7 +52,12 @@ pub async fn handle(deps: &Deps, req: EvaluateRequest) -> Result<EvaluateRespons
     let stored = settings::read_tolerant(deps.iii.as_ref(), &req.session_id).await;
     let (effective, _) = settings::effective(stored, &cfg);
 
-    if decision::pre_policy_allow(&effective, &req.function_id) {
+    if decision::pre_policy_allow(
+        &effective,
+        req.namespace.as_deref(),
+        req.implicit_namespace.as_deref(),
+        &req.function_id,
+    ) {
         return Ok(EvaluateResponse {
             verdict: EvaluateVerdict::Allow,
             reason: None,
@@ -62,10 +68,13 @@ pub async fn handle(deps: &Deps, req: EvaluateRequest) -> Result<EvaluateRespons
         .arguments
         .clone()
         .unwrap_or_else(|| serde_json::json!({}));
-    let verdict = match cfg
-        .permissions()
-        .check(&req.function_id, &arguments, effective.mode)
-    {
+    let verdict = match cfg.permissions().check_call(
+        req.namespace.as_deref(),
+        req.implicit_namespace.as_deref(),
+        &req.function_id,
+        &arguments,
+        effective.mode,
+    ) {
         Decision::Allow { .. } => EvaluateResponse {
             verdict: EvaluateVerdict::Allow,
             reason: None,
@@ -93,7 +102,7 @@ mod tests {
     use super::*;
     use crate::functions::{add_always_allow, approve_always, set_mode};
     use crate::settings::SETTINGS_SCOPE;
-    use crate::testkit::{state_get, with_stack, BootOpts};
+    use crate::testkit::{BootOpts, state_get, with_stack};
     use crate::types::{
         AlwaysAllowMutationRequest, ApproveAlwaysRequest, PermissionMode, SetModeRequest,
     };
@@ -102,6 +111,8 @@ mod tests {
         EvaluateRequest {
             session_id: "s_1".into(),
             function_id: function_id.into(),
+            namespace: None,
+            implicit_namespace: None,
             arguments: None,
         }
     }
@@ -112,8 +123,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn reports_the_gate_ladder_and_never_writes() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
-            // Unlisted under a needs-approval deployment: the verdict a
-            // trigger binding must be refused on.
+            // Unlisted under a needs-approval deployment: the verdict an
+            // agent's observer must be refused on.
             let out = handle(&stack.deps, req("fp::pipe")).await.unwrap();
             assert_eq!(out.verdict, EvaluateVerdict::NeedsApproval);
             assert!(out.reason.unwrap().contains("human approval"));
@@ -123,11 +134,12 @@ mod tests {
 
             // An auto-mode trust-list entry does NOT flip a manual-mode
             // session: `always_allow` only short-circuits in auto mode, so the
-            // binding stays refused here.
+            // observer stays refused here.
             add_always_allow::handle(
                 &stack.deps,
                 AlwaysAllowMutationRequest {
                     session_id: "s_1".into(),
+                    namespace: None,
                     function_id: "fp::pipe".into(),
                 },
             )
@@ -139,11 +151,12 @@ mod tests {
             );
 
             // A remembered human decision ("approve always") applies in EVERY
-            // mode — a human was in the loop, so the binding is safe.
+            // mode — a human was in the loop, so the observer is safe.
             approve_always::handle(
                 &stack.deps,
                 ApproveAlwaysRequest {
                     session_id: "s_1".into(),
+                    namespace: None,
                     function_id: "fp::pipe".into(),
                 },
             )
@@ -187,9 +200,45 @@ mod tests {
             let bad_session = EvaluateRequest {
                 session_id: String::new(),
                 function_id: "fp::pipe".into(),
+                namespace: None,
+                implicit_namespace: None,
                 arguments: None,
             };
             assert!(handle(&stack.deps, bad_session).await.is_err());
+        })
+        .await;
+    }
+
+    /// `namespace` (the call's) and `implicit_namespace` (the caller's) are
+    /// different fields: a grant for the implicit one must not release a call
+    /// in the explicit one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_grant_is_matched_on_the_call_namespace_not_the_implicit_one() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let grant = |ns: &str| ApproveAlwaysRequest {
+                session_id: "s_1".into(),
+                namespace: Some(ns.into()),
+                function_id: "fp::pipe".into(),
+            };
+            let probe = || EvaluateRequest {
+                namespace: Some("zz-a".into()),
+                implicit_namespace: Some("default".into()),
+                ..req("fp::pipe")
+            };
+            approve_always::handle(&stack.deps, grant("default"))
+                .await
+                .unwrap();
+            assert_eq!(
+                handle(&stack.deps, probe()).await.unwrap().verdict,
+                EvaluateVerdict::NeedsApproval
+            );
+            approve_always::handle(&stack.deps, grant("zz-a"))
+                .await
+                .unwrap();
+            assert_eq!(
+                handle(&stack.deps, probe()).await.unwrap().verdict,
+                EvaluateVerdict::Allow
+            );
         })
         .await;
     }

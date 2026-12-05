@@ -4,86 +4,128 @@
    every injected render (the dialog portal keeps the scope). */
 
 /* --- session chip (context) ------------------------------------------ */
+/* Sans, like the header it sits in: the chip is a control with a number,
+   not a machine read-out. The ring carries proportion, the counts the
+   number you act on, the caret the promise of more. */
 [data-iii-ui="harness"] .harness-ui-chip {
   display: flex;
   align-items: center;
   align-self: stretch;
-  gap: 6px;
-  font-family: var(--font-mono);
-  font-size: 11px;
+  font-family: var(--font-sans);
+  font-size: 12px;
   color: var(--color-ink-faint);
   min-height: 24px;
 }
-[data-iii-ui="harness"] .harness-ui-chip-empty {
-  color: var(--color-ink-ghost);
-}
 /* `align-self: stretch` so the hit box is the header group's full height,
-   not the 11px glyph run (WCAG 2.2 SC 2.5.8 asks for 24px). */
+   not the 12px glyph run (WCAG 2.2 SC 2.5.8 asks for 24px). */
 [data-iii-ui="harness"] .harness-ui-chip-btn {
   display: flex;
   align-items: center;
   align-self: stretch;
   gap: 6px;
+  padding: 0 2px;
   background: transparent;
   border: 0;
-  padding: 0;
+  border-radius: var(--radius-sm);
   cursor: pointer;
-  font-family: inherit;
-  font-size: inherit;
+  font: inherit;
   color: inherit;
+  transition: color var(--motion-duration-control) var(--motion-ease-standard);
+}
+[data-iii-ui="harness"] .harness-ui-chip-btn:hover,
+[data-iii-ui="harness"] .harness-ui-chip-btn[data-open] {
+  color: var(--color-ink);
 }
 /* Match the console's focus ring — an injected control that invents its own
    makes one tab pass across the header look like three different widgets. */
 [data-iii-ui="harness"] .harness-ui-chip-btn:focus-visible {
   outline: 2px solid var(--color-rule-focus);
   outline-offset: 2px;
-  border-radius: var(--radius-sm);
 }
-/* `surface-active` reads against the header group's own `surface` fill;
-   plain `surface` would vanish into it. */
-[data-iii-ui="harness"] .harness-ui-chip-bar {
-  position: relative;
-  display: block;
-  width: 56px;
-  height: 6px;
-  background: var(--color-surface-active);
-  overflow: hidden;
+[data-iii-ui="harness"] .harness-ui-chip-ring {
+  display: flex;
+  flex: none;
 }
-[data-iii-ui="harness"] .harness-ui-chip-fill {
+[data-iii-ui="harness"] .harness-ui-chip-ring > svg {
   display: block;
-  height: 100%;
-  transition:
-    width var(--motion-duration-panel) var(--motion-ease-standard),
-    background-color var(--motion-duration-panel) var(--motion-ease-standard);
 }
 /* `ink-faint` (5.1:1 on panel-raised), not `ink-ghost` (2.4:1 — under the
-   4.5:1 AA floor). These are the numbers you read before compacting. */
+   4.5:1 AA floor). These are the numbers you read before compacting. The
+   `-strong` status pair holds AA at 12px where the base tone would not. */
 [data-iii-ui="harness"] .harness-ui-chip-counts {
-  color: var(--color-ink-faint);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+[data-iii-ui="harness"] .harness-ui-chip-sep {
+  margin: 0 3px;
+  color: var(--color-ink-ghost);
+}
+[data-iii-ui="harness"] .harness-ui-chip[data-tone="warn"] .harness-ui-chip-counts {
+  color: var(--color-warn-strong);
+}
+[data-iii-ui="harness"] .harness-ui-chip[data-tone="alert"] .harness-ui-chip-counts {
+  color: var(--color-alert-strong);
+}
+[data-iii-ui="harness"] .harness-ui-chip-empty {
+  color: var(--color-ink-ghost);
 }
 [data-iii-ui="harness"] .harness-ui-chip-caret {
   flex: none;
   color: var(--color-ink-ghost);
+  transition: transform var(--motion-duration-control) var(--motion-ease-standard);
+}
+[data-iii-ui="harness"] .harness-ui-chip-btn[data-open] .harness-ui-chip-caret {
+  transform: rotate(180deg);
+}
+/* Auto-compact (chat-projects §3.3.3): "· auto 160k" after the counts, in
+   mono Faint like the console's own meter; "Compacts after this turn" in
+   the warning tone while a running turn is past the size. */
+[data-iii-ui="harness"] .harness-ui-chip-auto {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="harness"] .harness-ui-chip-auto[data-after-turn] {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--color-warn-strong);
 }
 /* Pane width, not viewport: the chat root (`ChatView`'s `@container`
    section) is the nearest container — the `data-iii-ui` wrapper is
    `display: contents`, so it is not one. Under 30rem, the design system's
    narrow-container threshold (a phone, or a narrow split), the chip keeps
-   what you act on: the counts and the caret. The bar and the `ctx` eyebrow
-   go; the button's aria-label still says all of it. Only the states that
-   carry counts (`data-has-counts`) compact — the waiting `ctx —` keeps its
-   eyebrow, since a bare dash says nothing. */
+   what you act on — the ring and the counts — and drops the caret; the
+   button's aria-label still says all of it. */
 @container (max-width: 30rem) {
-  [data-iii-ui="harness"] .harness-ui-chip[data-has-counts] .harness-ui-chip-label,
-  [data-iii-ui="harness"] .harness-ui-chip[data-has-counts] .harness-ui-chip-bar {
+  [data-iii-ui="harness"] .harness-ui-chip-caret {
+    display: none;
+  }
+  /* The auto-compact label is for wide surfaces; the ring keeps its tick. */
+  [data-iii-ui="harness"] .harness-ui-chip-auto {
+    display: none;
+  }
+}
+/* Under 24rem (a phone held narrow, a pane squeezed by a split) the counts
+   go too: the header's back arrow and the chat's title come first, and the
+   ring alone still shows how full the window is; the label says the rest.
+   Same threshold as the console's own meter (ContextUsage). */
+@container (max-width: 24rem) {
+  [data-iii-ui="harness"] .harness-ui-chip-counts {
     display: none;
   }
 }
 
 /* --- context breakdown (dialog on desktop, sheet on phones) ----------- */
+/* One card: headline, thin bar, legend, the recent steps as bars, three
+   stats and a footer line. Sans throughout, numbers tabular; the only mono
+   is the model id and the session id. Half the viewport tall at most. */
 [data-iii-ui="harness"] .harness-ui-dialog {
-  max-width: 22rem;
+  max-width: 26rem;
+  /* Tall enough for the whole card on a laptop; it scrolls below that. */
+  max-height: min(85vh, 36rem);
+  padding: 20px;
 }
 [data-iii-ui="harness"] .harness-ui-sheet .harness-ui-pop {
   min-height: 0;
@@ -94,26 +136,138 @@
 [data-iii-ui="harness"] .harness-ui-pop {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  font-size: 12px;
+  gap: 14px;
+  font-family: var(--font-sans);
+  font-size: 13px;
   color: var(--color-ink);
 }
+[data-iii-ui="harness"] .harness-ui-strong {
+  font-weight: 500;
+  color: var(--color-ink);
+  font-variant-numeric: tabular-nums;
+}
+/* Title over the model line; room after it for the dialog's own close. */
 [data-iii-ui="harness"] .harness-ui-pop-head {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  /* Room for the dialog's own close affordance. */
   padding-right: 32px;
+}
+[data-iii-ui="harness"] .harness-ui-pop-model {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="harness"] .harness-ui-pop-model-id {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+[data-iii-ui="harness"] .harness-ui-pop-provider {
+  flex: none;
 }
 [data-iii-ui="harness"] .harness-ui-pop-usage {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
+[data-iii-ui="harness"] .harness-ui-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+[data-iii-ui="harness"] .harness-ui-section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 16px;
+}
+[data-iii-ui="harness"] .harness-ui-section-head > h3 {
+  flex: 1;
+  margin: 0;
+}
+[data-iii-ui="harness"] .harness-ui-section-meta {
+  font-size: 12px;
+  color: var(--color-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+[data-iii-ui="harness"] .harness-ui-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+/* The headline number and its share. */
+[data-iii-ui="harness"] .harness-ui-hero {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 2px;
+}
+[data-iii-ui="harness"] .harness-ui-hero-main {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+[data-iii-ui="harness"] .harness-ui-hero-num {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 26px;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+[data-iii-ui="harness"] .harness-ui-hero-of {
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+/* "auto 160k" beside the window, as on the chip; the warning tone while the
+   running turn will compact. */
+[data-iii-ui="harness"] .harness-ui-hero-auto {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="harness"] .harness-ui-hero-auto[data-after-turn] {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--color-warn-strong);
+}
+[data-iii-ui="harness"] .harness-ui-pill {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink);
+}
+[data-iii-ui="harness"] .harness-ui-pill[data-tone="warn"] {
+  background: var(--color-warn-muted);
+  color: var(--color-warn-strong);
+}
+[data-iii-ui="harness"] .harness-ui-pill[data-tone="alert"] {
+  background: var(--color-alert-muted);
+  color: var(--color-alert-strong);
+}
+/* The bar: 4px, one rounded segment per category with a 2px gap; the empty
+   track is the Free row's swatch colour. */
 [data-iii-ui="harness"] .harness-ui-stack {
   display: flex;
+  column-gap: 2px;
   width: 100%;
-  height: 8px;
-  background: var(--color-surface);
+  height: 4px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-active);
   overflow: hidden;
   box-sizing: border-box;
 }
@@ -121,84 +275,640 @@
   display: block;
   height: 100%;
   flex: none;
+  border-radius: var(--radius-full);
 }
+/* The auto-compact mark: 2px of Warning standing 4px over and under the
+   bar, which clips its segments, so the mark sits on a frame around it. */
+[data-iii-ui="harness"] .harness-ui-stack-frame {
+  position: relative;
+}
+[data-iii-ui="harness"] .harness-ui-stack-tick {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: var(--radius-full);
+  background: var(--color-warn);
+  pointer-events: none;
+}
+/* Before the first reply: a raised card in the live layout's shape. The
+   hero number is the window size; the badge sits where the share pill will;
+   the ghost bar is the stacked bar's own hues at low strength over the free
+   track, breathing on the shared pulse recipe so it reads as waiting, not
+   broken; then a legend of what will fill it. */
+[data-iii-ui="harness"] .harness-ui-empty {
+  gap: 12px;
+  padding: 14px 16px 16px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+}
+[data-iii-ui="harness"] .harness-ui-empty .harness-ui-hero {
+  margin-top: 0;
+}
+[data-iii-ui="harness"] .harness-ui-empty-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-full);
+  background: var(--color-panel-raised);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="harness"] .harness-ui-empty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-ok);
+}
+[data-iii-ui="harness"] .harness-ui-empty-track {
+  display: flex;
+  column-gap: 2px;
+  width: 100%;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-active);
+  overflow: hidden;
+}
+[data-iii-ui="harness"] .harness-ui-empty-track > span {
+  display: block;
+  flex: 0 0 auto;
+  height: 100%;
+  border-radius: var(--radius-full);
+  opacity: 0.4;
+}
+/* Two columns of swatch + name: what each hue in the bar will stand for. */
+[data-iii-ui="harness"] .harness-ui-empty-legend {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui="harness"] .harness-ui-empty-legend > li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--color-ink-faint);
+  white-space: nowrap;
+}
+[data-iii-ui="harness"] .harness-ui-empty-text {
+  margin: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-edge);
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--color-ink-faint);
+  text-wrap: pretty;
+}
+/* Legend: 28px rows, no rules. Swatch, label, tokens, share. */
 [data-iii-ui="harness"] .harness-ui-legend {
   display: flex;
   flex-direction: column;
-  gap: 4px;
 }
 [data-iii-ui="harness"] .harness-ui-legend-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 11.5px;
+  gap: 10px;
+  min-height: 26px;
 }
 [data-iii-ui="harness"] .harness-ui-swatch {
   flex: none;
   width: 8px;
   height: 8px;
+  border-radius: 0;
 }
-[data-iii-ui="harness"] .harness-ui-legend-label {
+[data-iii-ui="harness"] .harness-ui-legend-text {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--color-ink-faint);
+  color: var(--color-ink);
 }
-[data-iii-ui="harness"] .harness-ui-legend-val,
-[data-iii-ui="harness"] .harness-ui-legend-pct {
-  font-family: var(--font-mono);
+[data-iii-ui="harness"] .harness-ui-legend-val {
+  flex: none;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 [data-iii-ui="harness"] .harness-ui-legend-pct {
   flex: none;
-  width: 36px;
+  width: 2.5rem;
   text-align: right;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: var(--color-ink-ghost);
 }
-[data-iii-ui="harness"] .harness-ui-pop-foot {
+/* Per step: an eyebrow with the pace (or the hovered step) on the right,
+   then one bar per recent step; a compacted step is drawn hollow. */
+[data-iii-ui="harness"] .harness-ui-steps {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding-top: 8px;
-  font-size: 11px;
-  /* Provenance, actuals, cache and cost are findings, not chrome: they stay
-     at reading weight instead of the ghost tint used for decoration. */
-  color: var(--color-ink);
+  gap: 8px;
+  padding-top: 4px;
 }
-
-[data-iii-ui="harness"] .harness-ui-pop-session {
+[data-iii-ui="harness"] .harness-ui-steps-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 16px;
+}
+[data-iii-ui="harness"] .harness-ui-steps-meta {
+  font-size: 12px;
+  color: var(--color-ink-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+[data-iii-ui="harness"] .harness-ui-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 36px;
+}
+[data-iii-ui="harness"] .harness-ui-bars-skeleton {
+  display: block;
+  width: 100%;
+  height: 36px;
+}
+[data-iii-ui="harness"] .harness-ui-bar {
+  display: flex;
+  flex: 1;
+  align-items: flex-end;
+  align-self: stretch;
+  min-width: 0;
+}
+[data-iii-ui="harness"] .harness-ui-bar > span {
+  display: block;
+  width: 100%;
+  background: color-mix(in srgb, var(--color-ink) 22%, transparent);
+  transition: background-color var(--motion-duration-fast) var(--motion-ease-standard);
+}
+[data-iii-ui="harness"] .harness-ui-bar[data-compacted] > span {
+  background: color-mix(in srgb, var(--color-ink) 10%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--color-ink) 30%, transparent);
+  outline-offset: -1px;
+}
+[data-iii-ui="harness"] .harness-ui-bar[data-hover] > span {
+  background: color-mix(in srgb, var(--color-ink) 60%, transparent);
+}
+/* Three stats, each a label, a number and a thin bar; a dashed track for
+   an uncapped one. */
+[data-iii-ui="harness"] .harness-ui-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui="harness"] .harness-ui-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+[data-iii-ui="harness"] .harness-ui-tile-label {
   display: flex;
   align-items: center;
   gap: 6px;
+  font-size: 12px;
+  color: var(--color-ink-faint);
 }
-
-[data-iii-ui="harness"] .harness-ui-pop-session-id {
-  font-family: var(--font-mono);
-  /* Flex items refuse to shrink past their content without this, so a long
-     session id would push the copy button out of the popover instead of
-     ellipsing. */
+[data-iii-ui="harness"] .harness-ui-tile-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+}
+[data-iii-ui="harness"] .harness-ui-tile-dot[data-tone="ok"] {
+  background: var(--color-ok);
+}
+[data-iii-ui="harness"] .harness-ui-tile-dot[data-tone="warn"] {
+  background: var(--color-warn);
+}
+[data-iii-ui="harness"] .harness-ui-tile-val {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+[data-iii-ui="harness"] .harness-ui-tile-of {
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="harness"] .harness-ui-tile-bar {
+  display: flex;
+  height: 3px;
+  margin-top: 4px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-active);
+  overflow: hidden;
+}
+[data-iii-ui="harness"] .harness-ui-tile-bar > span {
+  display: block;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--color-ink) 70%, transparent);
+}
+[data-iii-ui="harness"] .harness-ui-tile-bar[data-dashed] {
+  background: repeating-linear-gradient(
+    to right,
+    var(--color-surface-active) 0 4px,
+    transparent 4px 7px
+  );
+}
+/* The footer line, flush with the card's edges: what is left and how much
+   work it was, and the session id's copy button. */
+[data-iii-ui="harness"] .harness-ui-pop-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 2px -20px -8px;
+  padding: 8px 14px 0 20px;
+  border-top: 1px solid var(--color-edge);
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="harness"] .harness-ui-pop-footer-text {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 2px 6px;
   min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+[data-iii-ui="harness"] .harness-ui-skeleton {
+  display: inline-block;
+  width: 40px;
+  height: 12px;
+  vertical-align: middle;
+}
+[data-iii-ui="harness"] .harness-ui-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* Models (only when the conversation mixed more than one): the shared
+   table, each cell stacking its cost over its steps. */
+[data-iii-ui="harness"] .harness-ui-table {
+  font-size: 12px;
+}
+[data-iii-ui="harness"] .harness-ui-table th,
+[data-iii-ui="harness"] .harness-ui-table td {
+  padding: 5px 0;
+  line-height: 18px;
+}
+[data-iii-ui="harness"] .harness-ui-table th + *,
+[data-iii-ui="harness"] .harness-ui-table td + * {
+  padding-left: 12px;
+}
+[data-iii-ui="harness"] .harness-ui-table thead th {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-ink-ghost);
+  white-space: nowrap;
+}
+[data-iii-ui="harness"] .harness-ui-table .harness-ui-num {
+  width: 1%;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+[data-iii-ui="harness"] .harness-ui-models tbody th,
+[data-iii-ui="harness"] .harness-ui-models tbody td {
+  vertical-align: top;
+}
+/* The name takes what the value columns leave, and truncates there. */
+[data-iii-ui="harness"] .harness-ui-models tbody th {
+  max-width: 0;
+  font-weight: 400;
+  text-align: left;
+  color: var(--color-ink);
+}
+[data-iii-ui="harness"] .harness-ui-model,
+[data-iii-ui="harness"] .harness-ui-model-cell {
+  display: flex;
+  flex-direction: column;
+}
+[data-iii-ui="harness"] .harness-ui-model-cell {
+  align-items: flex-end;
+}
+[data-iii-ui="harness"] .harness-ui-models td.harness-ui-num {
+  white-space: normal;
+}
+[data-iii-ui="harness"] .harness-ui-model-steps > span {
+  white-space: nowrap;
+}
+[data-iii-ui="harness"] .harness-ui-model-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+[data-iii-ui="harness"] .harness-ui-model-id {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+[data-iii-ui="harness"] .harness-ui-model-name > :not(.harness-ui-model-id) {
+  flex: none;
+}
+[data-iii-ui="harness"] .harness-ui-model-provider,
+[data-iii-ui="harness"] .harness-ui-model-steps {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="harness"] .harness-ui-model-cell [data-unpriced] {
+  color: var(--color-ink-faint);
+}
+/* Sub-agent rows (cost ranking and the sub-agents page). */
+[data-iii-ui="harness"] .harness-ui-sub-id {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 400;
+}
+/* The ListItem trailing slot is a block: cost and chevron sit side by side. */
+[data-iii-ui="harness"] .harness-ui-sub-trailing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+[data-iii-ui="harness"] .harness-ui-sub-icon {
+  flex: none;
+  color: var(--color-ink-ghost);
+}
+[data-iii-ui="harness"] .harness-ui-sub-cost {
+  flex: none;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink);
+}
+[data-iii-ui="harness"] .harness-ui-sub-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="harness"] .harness-ui-sub-cost[data-unpriced] {
+  color: var(--color-ink-faint);
+}
+/* A lower bound: some session left the counter unreported. */
+[data-iii-ui="harness"] .harness-ui-bound {
+  color: var(--color-ink-faint);
+  font-weight: 400;
+}
+[data-iii-ui="harness"] .harness-ui-footnote {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 16px;
+}
+[data-iii-ui="harness"] .harness-ui-footnote > svg {
+  flex: none;
+  margin-top: 0;
+}
+/* Where the cost went: ranked rows, each with a bar of its share. They
+   bleed into the dialog padding so the hover fill frames the text. */
+[data-iii-ui="harness"] .harness-ui-cost-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0 -12px;
+}
+[data-iii-ui="harness"] .harness-ui-cost-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-height: 44px;
+  padding: 7px 12px 8px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+[data-iii-ui="harness"] button.harness-ui-cost-row {
+  cursor: pointer;
+  transition: background-color var(--motion-duration-fast) var(--motion-ease-standard);
+}
+[data-iii-ui="harness"] button.harness-ui-cost-row:hover {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui="harness"] button.harness-ui-cost-row:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: -2px;
+}
+[data-iii-ui="harness"] .harness-ui-cost-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+[data-iii-ui="harness"] .harness-ui-cost-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+[data-iii-ui="harness"] .harness-ui-cost-label {
+  font-size: 12px;
+  font-weight: 500;
+}
+[data-iii-ui="harness"] .harness-ui-cost-share {
+  flex: none;
+  width: 34px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="harness"] .harness-ui-cost-bar {
+  display: flex;
+  height: 3px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-active);
+  overflow: hidden;
+}
+[data-iii-ui="harness"] .harness-ui-cost-bar[data-indent] {
+  margin-left: 24px;
+}
+[data-iii-ui="harness"] .harness-ui-cost-bar > span {
+  display: block;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--color-ink) 55%, transparent);
+}
+[data-iii-ui="harness"] .harness-ui-all {
+  align-self: flex-start;
+  margin-top: 4px;
+}
+/* The sub-agents page: back, title, filter and sort, then the groups. */
+[data-iii-ui="harness"] .harness-ui-pop-root {
+  display: contents;
+}
+[data-iii-ui="harness"] .harness-ui-page-head {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
+  margin-left: -6px;
+}
+[data-iii-ui="harness"] .harness-ui-page-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding-top: 4px;
+}
+[data-iii-ui="harness"] .harness-ui-page-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+[data-iii-ui="harness"] .harness-ui-page-search {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+[data-iii-ui="harness"] .harness-ui-group {
+  display: flex;
+  flex-direction: column;
+}
+[data-iii-ui="harness"] .harness-ui-group-rows {
+  display: flex;
+  flex-direction: column;
+  padding: 0 0 6px 20px;
+}
+/* Footer: the session id with copy, and the conversation that spawned it. */
+[data-iii-ui="harness"] .harness-ui-pop-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+[data-iii-ui="harness"] .harness-ui-field-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+[data-iii-ui="harness"] .harness-ui-field-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 28px;
+  min-width: 0;
+}
+[data-iii-ui="harness"] .harness-ui-field-label {
+  flex: none;
+  width: 76px;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="harness"] .harness-ui-field {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  height: 32px;
+  padding-left: 10px;
+  box-sizing: border-box;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+[data-iii-ui="harness"] .harness-ui-field:has(.harness-ui-field-input:focus) {
+  box-shadow: inset 0 0 0 1px var(--color-rule-focus);
+}
+[data-iii-ui="harness"] .harness-ui-field-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+[data-iii-ui="harness"] .harness-ui-copy[data-copy="copied"] {
+  color: var(--color-ok);
+}
+[data-iii-ui="harness"] .harness-ui-copy-failed {
+  margin: 0 0 0 88px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--color-warn-strong);
+}
+[data-iii-ui="harness"] .harness-ui-parent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-ink-faint);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+[data-iii-ui="harness"] button.harness-ui-parent {
+  cursor: pointer;
+}
+[data-iii-ui="harness"] button.harness-ui-parent:hover {
+  color: var(--color-ink);
+}
+[data-iii-ui="harness"] button.harness-ui-parent:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+[data-iii-ui="harness"] .harness-ui-parent-id {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-[data-iii-ui="harness"] .harness-ui-cache-hit {
-  font-variant-numeric: tabular-nums;
-  color: var(--color-ink);
+/* Phones get the sheet (the dialog never renders there): 16px in the field
+   so focusing it never zooms the page. */
+[data-iii-ui="harness"] .harness-ui-sheet .harness-ui-pop-footer {
+  margin-left: -16px;
+  margin-right: -16px;
+  padding-left: 16px;
+  padding-right: 16px;
+}
+[data-iii-ui="harness"] .harness-ui-sheet .harness-ui-field {
+  height: 44px;
+}
+[data-iii-ui="harness"] .harness-ui-sheet .harness-ui-field-input {
+  font-size: 16px;
+}
+[data-iii-ui="harness"] .harness-ui-sheet .harness-ui-cost-row {
+  min-height: 48px;
 }
 
-[data-iii-ui="harness"] .harness-ui-cache-hit[data-tone="ok"] {
-  color: var(--color-ok);
-}
-
-[data-iii-ui="harness"] .harness-ui-cache-hit[data-tone="warn"] {
-  color: var(--color-warn-strong);
-}
-
-/* --- function-trigger message (chat / traces card) ------------------- */
+/* --- function-call message (chat / traces card) ---------------------- */
 [data-iii-ui="harness"] .harness-ui-msg {
   background: var(--color-bg);
 }
@@ -235,15 +945,15 @@
 /* --- harness::ask card ------------------------------------------------ */
 /* The chat feed's display slot. Hierarchy is surfaces only: the card sits on
    the canvas tone like the metrics card; an option row takes the hover and
-   selected washes. Radios and checkboxes reuse the shared checkbox recipe;
-   only the radio's round shape and dot are drawn here. */
+   selected washes. Every option is the shared checkbox recipe, single- and
+   multi-select alike. */
 [data-iii-ui="harness"] .harness-ui-ask {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
   min-width: 0;
   padding: 12px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-xl);
   background: var(--color-bg);
   font-family: var(--font-sans);
   color: var(--color-ink);
@@ -257,20 +967,99 @@
   padding: 0;
   border: 0;
 }
+/* A hairline between questions, so the person can see where one ends and
+   the next begins. Its own element: a fieldset's legend notches a border. */
+[data-iii-ui="harness"] .harness-ui-ask-divider {
+  width: 100%;
+  height: 0;
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--color-edge);
+}
 [data-iii-ui="harness"] .harness-ui-ask-legend {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 8px;
-  margin: 0 0 4px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  margin: 0 0 2px;
   padding: 0;
+}
+/* "Question 2 of 3 · Header": a label, not a control. */
+[data-iii-ui="harness"] .harness-ui-ask-eyebrow {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="harness"] .harness-ui-ask-count {
+  flex: none;
+}
+[data-iii-ui="harness"] .harness-ui-ask-count + .harness-ui-ask-header::before {
+  content: "·";
+  margin-inline-end: 6px;
+}
+/* A long header ends in an ellipsis; its title shows the whole text. */
+[data-iii-ui="harness"] .harness-ui-ask-header {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 [data-iii-ui="harness"] .harness-ui-ask-question {
   min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+/* The context after the question: smaller, and three lines until opened. */
+[data-iii-ui="harness"] .harness-ui-ask-detail-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+[data-iii-ui="harness"] .harness-ui-ask-detail {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-ink-faint);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+[data-iii-ui="harness"] .harness-ui-ask-detail[data-folded] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+/* A text link, not a button chip: it belongs to the paragraph above. */
+[data-iii-ui="harness"] .harness-ui-ask-more {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
   font-size: 13px;
   font-weight: 500;
   line-height: 1.55;
-  overflow-wrap: anywhere;
+  color: var(--color-ink);
+  cursor: pointer;
+}
+[data-iii-ui="harness"] .harness-ui-ask-more:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+[data-iii-ui="harness"] .harness-ui-ask-more:focus-visible {
+  border-radius: var(--radius-sm);
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
 }
 [data-iii-ui="harness"] .harness-ui-ask-note {
   margin: 0;
@@ -278,18 +1067,41 @@
   line-height: 1.5;
   color: var(--color-ink-faint);
 }
+/* The "Choose one." line with the Skip toggle at its end. */
+[data-iii-ui="harness"] .harness-ui-ask-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+[data-iii-ui="harness"] .harness-ui-ask-row .harness-ui-ask-note {
+  flex: 1;
+  min-width: 0;
+}
+[data-iii-ui="harness"] .harness-ui-ask-skip {
+  flex: none;
+}
+/* A skipped question keeps its options on screen, locked and faded, so the
+   person can still see what they passed on and take it back. */
+[data-iii-ui="harness"] .harness-ui-ask-q[data-skipped] .harness-ui-ask-options,
+[data-iii-ui="harness"] .harness-ui-ask-q[data-skipped] .harness-ui-ask-other {
+  opacity: 0.45;
+}
 [data-iii-ui="harness"] .harness-ui-ask-options {
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
+/* No block padding: the row is as tall as its checkbox (32px here, the
+   console's 48px touch target on a phone), never that plus padding. */
 [data-iii-ui="harness"] .harness-ui-ask-option {
   display: flex;
   flex-direction: column;
   justify-content: center;
   gap: 2px;
   min-height: 32px;
-  padding: 6px 8px;
+  padding: 0 8px;
   border-radius: var(--radius-sm);
   transition: background-color var(--motion-duration-control) var(--motion-ease-standard);
 }
@@ -300,13 +1112,12 @@
 [data-iii-ui="harness"] .harness-ui-ask-option:has(input:checked) {
   background: var(--color-surface-selected);
 }
+/* The box centres on its label's first line: a phone's 48px touch row
+   centres the label, so a top-pinned box sat above the word it ticks. */
 [data-iii-ui="harness"] .harness-ui-ask-choice {
   display: flex;
   width: 100%;
-  align-items: flex-start;
-}
-[data-iii-ui="harness"] .harness-ui-ask-choice .iii-ui-checkbox__control {
-  margin-top: 1px;
+  align-items: center;
 }
 [data-iii-ui="harness"] .harness-ui-ask-choice .iii-ui-checkbox__label {
   overflow-wrap: anywhere;
@@ -319,30 +1130,14 @@
   color: var(--color-ink-faint);
   overflow-wrap: anywhere;
 }
-[data-iii-ui="harness"] .harness-ui-ask-radio .iii-ui-checkbox__control {
-  border-radius: 9999px;
+/* An unticked box keeps a visible edge on the card in both themes (the recipe's
+   control edge is a 7% white hairline in dark), a step stronger on hover. */
+[data-iii-ui="harness"] .harness-ui-ask-choice .iii-ui-checkbox__control:not(:has(input:checked)) {
+  border-color: var(--color-ink-ghost);
+  background: transparent;
 }
-/* A radio matches `:indeterminate` while no radio in its group is checked,
-   and the checkbox recipe paints indeterminate with the accent fill. An
-   unchecked radio keeps the resting box, and the hover wash the recipe
-   withholds from indeterminate boxes. */
-[data-iii-ui="harness"] .harness-ui-ask-radio .iii-ui-checkbox__control:not(:has(input:checked)) {
-  border-color: var(--color-edge);
-  background: var(--color-surface);
-}
-[data-iii-ui="harness"] .harness-ui-ask-radio:hover .iii-ui-checkbox__control:not(:has(input:checked)) {
-  background: var(--color-surface-hover);
-}
-[data-iii-ui="harness"] .harness-ui-ask-dot {
-  display: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 9999px;
-  background: var(--color-accent-fg);
-  pointer-events: none;
-}
-[data-iii-ui="harness"] .harness-ui-ask-radio .iii-ui-checkbox__control:has(input:checked) .harness-ui-ask-dot {
-  display: block;
+[data-iii-ui="harness"] .harness-ui-ask-option:hover .harness-ui-ask-choice .iii-ui-checkbox__control:not(:has(input:checked)) {
+  border-color: var(--color-ink-faint);
 }
 [data-iii-ui="harness"] .harness-ui-ask-other {
   display: flex;
@@ -361,15 +1156,28 @@
   flex: 1 1 auto;
   min-width: 0;
 }
+/* The buttons answer the whole card, so they sit under their own hairline
+   rather than reading as part of the last question. */
 [data-iii-ui="harness"] .harness-ui-ask-foot {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-edge);
 }
+/* The note keeps at least 12rem beside the buttons; with less, it takes its
+   own line and the buttons stay at the end of the next one, instead of the
+   note squeezing into a column a word wide. An empty note claims nothing. */
 [data-iii-ui="harness"] .harness-ui-ask-foot .harness-ui-ask-note {
-  flex: 1;
+  flex: 1 1 12rem;
   min-width: 0;
+}
+[data-iii-ui="harness"] .harness-ui-ask-foot .harness-ui-ask-note:empty {
+  flex-basis: 0;
+}
+[data-iii-ui="harness"] .harness-ui-ask-foot .harness-ui-ask-note + * {
+  margin-inline-start: auto;
 }
 /* Read-only questions (answered, or no composer to send through). */
 [data-iii-ui="harness"] .harness-ui-ask-summary {
@@ -421,15 +1229,27 @@
   white-space: nowrap;
   border: 0;
 }
-/* Narrow pane (a phone or a narrow split): touch-sized option rows, and the
-   Other field under its label. Same container threshold as the chip. */
+/* Narrow pane (a narrow split): every control keeps a 44px touch target,
+   but nothing adds height on top of it. An option row is exactly its hit
+   area, and Other stays on one line beside its label. Same container
+   threshold as the chip. */
 @container (max-width: 30rem) {
+  [data-iii-ui="harness"] .harness-ui-ask {
+    gap: 10px;
+  }
+  [data-iii-ui="harness"] .harness-ui-ask-options {
+    gap: 0;
+  }
   [data-iii-ui="harness"] .harness-ui-ask-option {
     min-height: 44px;
   }
-  [data-iii-ui="harness"] .harness-ui-ask-other {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 4px;
+  [data-iii-ui="harness"] .harness-ui-ask-skip,
+  [data-iii-ui="harness"] .harness-ui-ask-more,
+  [data-iii-ui="harness"] .harness-ui-ask-foot button {
+    min-height: 44px;
   }
+}
+/* A described option keeps room around its two lines at any width. */
+[data-iii-ui="harness"] .harness-ui-ask-option:has(.harness-ui-ask-desc) {
+  padding-block: 6px;
 }

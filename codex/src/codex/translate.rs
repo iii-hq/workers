@@ -1,16 +1,16 @@
 //! Pure translation of the Codex JSONL event stream into the AgentEvent frames
-//! emitted on `codex::agent-event`, plus the running turn state (thread id, usage,
+//! emitted on `codex::on-agent-event`, plus the running turn state (thread id, usage,
 //! result text, stop reason). Kept free of I/O so the full per-turn sequence is
 //! unit-testable without a live engine — the stream loop in `mod.rs` only does
 //! the reads/writes around `step`.
 
 use std::collections::HashSet;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::events_types::{ThreadEvent, ThreadItemDetails};
 use crate::map;
-use crate::wire::{assistant_message, ContentBlock, Usage};
+use crate::wire::{ContentBlock, Usage, assistant_message};
 
 #[derive(Default)]
 pub struct TurnState {
@@ -34,7 +34,7 @@ impl TurnState {
     }
 }
 
-/// Advance the turn by one event, returning the `codex::agent-event` frames to emit
+/// Advance the turn by one event, returning the `codex::on-agent-event` frames to emit
 /// (in order). Updates `state` in place.
 pub fn step(state: &mut TurnState, event: ThreadEvent) -> Vec<Value> {
     match event {

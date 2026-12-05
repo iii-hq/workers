@@ -4,12 +4,12 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
+use iii_sdk::CallRequest;
 use iii_sdk::errors::Error;
-use iii_sdk::protocol::TriggerRequest;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use source::{ConversationSummary, ExternalMessage, Source, Transcript};
 
@@ -29,9 +29,15 @@ pub struct Selection {
 #[derive(Serialize, JsonSchema)]
 pub struct Preview {
     pub conversation: ConversationSummary,
+    /// The latest entries of the history, at most `PREVIEW_LIMIT`.
     pub messages: Vec<ExternalMessage>,
+    /// Whether older entries were left out of `messages`; the import still carries them.
+    pub truncated: bool,
     pub warnings: Vec<String>,
 }
+
+/// Entries one preview carries: enough to recognise a conversation, not to read it all.
+const PREVIEW_LIMIT: usize = 50;
 
 #[derive(Serialize, JsonSchema)]
 pub struct ImportResult {
@@ -50,7 +56,7 @@ fn handler_error(error: impl std::fmt::Display) -> Error {
 
 pub fn register(iii: &Arc<IIIClient>) {
     iii.register_function(
-        "console::conversations::discover",
+        "ade::conversations::discover",
         RegisterFunction::new_async(|req: DiscoverRequest| async move {
             tokio::task::spawn_blocking(move || {
                 source::discover(req.source, req.query.as_deref(), req.cursor.as_deref())
@@ -64,24 +70,23 @@ pub fn register(iii: &Arc<IIIClient>) {
     );
 
     iii.register_function(
-        "console::conversations::preview",
+        "ade::conversations::preview",
         RegisterFunction::new_async(|req: Selection| async move {
             let mut transcript =
                 tokio::task::spawn_blocking(move || source::read(req.source, &req.id))
                     .await
                     .map_err(handler_error)?
                     .map_err(handler_error)?;
-            if transcript.messages.len() > 50 {
-                transcript.warnings.push(
-                    "Preview shows the last 50 messages; import includes the full history.".into(),
-                );
+            let truncated = transcript.messages.len() > PREVIEW_LIMIT;
+            if truncated {
                 transcript.messages = transcript
                     .messages
-                    .split_off(transcript.messages.len() - 50);
+                    .split_off(transcript.messages.len() - PREVIEW_LIMIT);
             }
             Ok::<_, Error>(Preview {
                 conversation: transcript.conversation,
                 messages: transcript.messages,
+                truncated,
                 warnings: transcript.warnings,
             })
         })
@@ -91,7 +96,7 @@ pub fn register(iii: &Arc<IIIClient>) {
 
     let client = iii.clone();
     iii.register_function(
-        "console::conversations::import",
+        "ade::conversations::import",
         RegisterFunction::new_async(move |req: Selection| {
             let client = client.clone();
             async move {
@@ -116,7 +121,7 @@ pub fn register(iii: &Arc<IIIClient>) {
 const APPEND_BATCH: usize = 200;
 
 async fn rpc(iii: &IIIClient, function_id: &str, payload: Value) -> Result<Value> {
-    iii.trigger(TriggerRequest {
+    iii.call(CallRequest {
         function_id: function_id.into(),
         payload,
         action: None,
@@ -270,8 +275,8 @@ mod tests {
     #[ignore = "requires ADE_IMPORT_TEST_ENGINE_URL pointing at an isolated iii engine"]
     async fn imports_create_independent_native_sessions_and_remove_failed_copies() {
         use std::collections::HashMap;
-        use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Mutex;
+        use std::sync::atomic::{AtomicBool, Ordering};
         use std::time::Duration;
 
         let url = std::env::var("ADE_IMPORT_TEST_ENGINE_URL").expect("isolated engine URL");
@@ -334,6 +339,8 @@ mod tests {
                 cwd: Some("/external/project".into()),
                 created_at: 1,
                 updated_at: 2,
+                message_count: 1,
+                command_count: 0,
             },
             messages: vec![ExternalMessage::new(
                 "original-message",

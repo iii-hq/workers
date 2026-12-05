@@ -26,12 +26,17 @@ async function runtime() {
 }
 
 async function openModelPicker(page: Page) {
-  const settings = page.getByRole('button', { name: 'chat settings' })
+  const settings = page.getByRole('button', {
+    name: 'attach files, model and settings',
+  })
   if (await settings.count()) {
     await settings.click()
     await page.locator('[aria-labelledby="chat-settings-model"] button').click()
   } else {
     await page.locator('button[aria-label^="model"]:visible').first().click()
+    // The desktop menu shows the favorites; the provider catalog (and its
+    // Configure links) lives in the library dialog behind Manage models.
+    await page.getByRole('button', { name: 'Manage models' }).click()
   }
 }
 
@@ -42,7 +47,7 @@ async function installLongSchemaFailure(page: Page, configurationId: string) {
       __providerConfigurationSchemaFailure?: boolean
       __providerConfigurationClientState?: {
         client: {
-          trigger: (...args: never[]) => Promise<unknown>
+          call: (...args: never[]) => Promise<unknown>
         }
         original: (...args: never[]) => Promise<unknown>
       }
@@ -52,13 +57,13 @@ async function installLongSchemaFailure(page: Page, configurationId: string) {
     const { getIiiClient } = await import(/* @vite-ignore */ modulePath)
     const client = await getIiiClient()
     if (!target.__providerConfigurationClientState) {
-      type Trigger = (
+      type Call = (
         functionId: string,
         payload?: Record<string, unknown>,
         options?: { timeoutMs?: number; namespace?: string },
       ) => Promise<unknown>
-      const original: Trigger = client.trigger.bind(client) as Trigger
-      client.trigger = async (
+      const original: Call = client.call.bind(client) as Call
+      client.call = async (
         functionId: string,
         payload?: Record<string, unknown>,
         options?: { timeoutMs?: number; namespace?: string },
@@ -84,13 +89,13 @@ async function restore(page: Page) {
     const target = window as Window & {
       __providerConfigurationSchemaFailure?: boolean
       __providerConfigurationClientState?: {
-        client: { trigger: (...args: never[]) => Promise<unknown> }
+        client: { call: (...args: never[]) => Promise<unknown> }
         original: (...args: never[]) => Promise<unknown>
       }
     }
     target.__providerConfigurationSchemaFailure = false
     if (target.__providerConfigurationClientState) {
-      target.__providerConfigurationClientState.client.trigger =
+      target.__providerConfigurationClientState.client.call =
         target.__providerConfigurationClientState.original
     }
   })
@@ -104,7 +109,7 @@ async function openErrorPanel(
   await installLongSchemaFailure(page, live.configurationId)
   await openModelPicker(page)
   if (pickerSurface === 'menu') {
-    await expect(page.getByRole('menu')).toBeVisible()
+    await expect(page.locator('[aria-label="model library"]')).toBeVisible()
   } else {
     await expect(page.locator('[role="dialog"]')).toBeVisible()
   }
@@ -219,7 +224,7 @@ for (const item of visualCases) {
       localStorage.setItem('iii-theme', theme)
     }, item.theme)
     await page.goto(live.consoleUrl)
-    await expect(page).toHaveTitle(/iii Console/i)
+    await expect(page).toHaveTitle(/iii ADE/i)
     try {
       await openErrorPanel(page, live, item.pickerSurface)
       await expect(page.locator('html')).toHaveAttribute(

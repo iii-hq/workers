@@ -4,12 +4,13 @@
 
 ### Added
 
-- **No polling in the IDE page.** Two new trigger types replace every timer
-  and focus re-read: `shell::git-changed` (bind `{ path }`; one event per
-  ~200 ms batch naming what moved in the repository — `head`, `index`,
-  `refs`, `worktrees`, `repository` — including a `.git` appearing in a
-  folder that had none) and `shell::turns::changed` (bind
-  `{ session_id }`; fires when the session's change history is stored).
+- **No polling in the IDE page.** Two new observable functions replace
+  every timer and focus re-read: `shell::on-git-changed` (observe with args
+  `{ path }`; one call per ~200 ms batch naming what moved in the
+  repository — `head`, `index`, `refs`, `worktrees`, `repository` —
+  including a `.git` appearing in a folder that had none) and
+  `shell::turns::on-changed` (filter on `input.session_id`; called when the
+  session's change history is stored).
   The branch chip no longer runs three gits on every click and focus
   change: it reads again when the worker says the repository moved, reads
   only `git status` when files change, and leaves a folder in no repository
@@ -18,7 +19,8 @@
   worker's word instead of every 1.5 s, the Source Control status follows
   stages and commits made in a terminal, and "Add to stack" (and the chat
   card of a `coder::scaffold-worker` that started its worker) follows the
-  `compose-operation` events of an operation bound before it starts
+  `compose::on-operation-progress` calls of an operation observed before it
+  starts
   instead of polling `compose::operation` and `compose::status` every
   second.
 - **Branch actions in the branch menu.** The IDE header's branch chip (the
@@ -152,7 +154,7 @@
   another. A diff that cannot load gets the same shape of state.
 - **Several Shell panes in one workspace tab.** The console passes a
   `paneId` to every page; the explorer keys its persisted state, its
-  terminal leases and the engine functions its live triggers call on it, so
+  terminal leases and the functions its live observers call on it, so
   two panes can browse two folders with separate terminal sessions and
   neither hears the other's file changes.
 - **A new empty pane.** The wordmark, the folder sentence with the picker,
@@ -169,6 +171,32 @@
 
 ### Changed
 
+- **iii observe v2 (iii-sdk 0.26.0).** The worker's event sources are
+  private functions whose handler returns the event, observed with
+  `iii.observe` (agents use `harness::observe`): `shell::on-changed` (args
+  `{ path, include_ignored? }`), `shell::on-git-changed` (args `{ path }`),
+  `shell::on-job-finished` (args `{ job_id? }`) and
+  `shell::turns::on-changed` (no args; filter on `input.session_id`).
+  Consumers of `shell::changed`, `shell::git-changed` and
+  `shell::job-finished` pass their old config as args; consumers of
+  `shell::turns::changed` filter on `input.session_id`. Each
+  watch starts with its first observer and stops with its last; a call
+  reaches the observers of its watch or path through the function's match
+  keys, and the observers of its job through its match predicate. An
+  observer of a job added after the job finished receives the retained
+  completion from a call with metadata `{ for_observer: <observer id> }`,
+  which the match hook gives to it alone, delivered with its `deliver`,
+  filters and `on` like a live one; each observer of a job receives the
+  completion once each time iii adds it, and an observer added again after
+  its worker's connection dropped and came back receives a retained
+  completion from a replay. The worker observes
+  `configuration::on-updated`, `harness::hook::on-pre-turn`, `on-post-turn`,
+  `on-pre-call` and
+  `on-post-call` (its handlers are `shell::turns::on-pre-call` and
+  `shell::turns::on-post-call`), and `harness::on-turn-started` /
+  `on-turn-completed`, and calls every function with `iii.call`. The console
+  page observes the same functions and renders `shell::*` calls through
+  `host.functionCalls`.
 - **Dot entries show in the explorer by default** (`.github`, `.gitignore`,
   `.cargo`…), as in other IDEs; the eye in the header still hides them, and
   git's own `.git` folder stays out. The choice is saved as `hideDotfiles`;
@@ -177,8 +205,8 @@
 
 - **Renamed: `shell` → `ide`.** The worker name, binary, Cargo package and
   registry entry carry the new name and dependents pin `ide`; the `shell::*`
-  function ids, the `shell::changed` trigger, the `shell` configuration entry,
-  the `data/shell/` directory and the `#/ext/shell` page are unchanged.
+  function ids, the `shell` configuration entry, the `data/shell/` directory
+  and the `#/ext/shell` page are unchanged.
 - **The explorer's per-pane state moved out of the `configuration` store
   and into the worker's data directory.** What a developer has open in a
   console pane (browsed folder, open tabs, expanded folders, view, diff
@@ -217,6 +245,55 @@
 
 ### Fixed
 
+- **A scrubbed `shell::exec` environment keeps the telemetry opt-outs.** With
+  `env.inherit: false`, a command got only the `env.allow` keys, so an `iii`
+  it started saw neither `III_TELEMETRY_ENABLED`/`III_TELEMETRY_DEV` nor the
+  CI markers (`CI`, `GITHUB_ACTIONS`, …) and reported telemetry for a user or
+  CI run that had opted out. `shell::exec` and `shell::exec_bg` now forward
+  those keys whenever they are set, whatever `env.allow` lists.
+- **Turn snapshots no longer copy the stack's own state, or fill the disk.**
+  A session without a workspace root gets the stack's launch folder (the
+  harness default), and the turn history photographs that root before and
+  after every turn. The folder holds the Compose project's `data/` — every
+  worker's databases, the trace store, session files — which the stack
+  rewrites during each turn, so every snapshot re-hashed it and stored a new
+  copy: on a dev stack each turn took ~17 s before and ~27 s after the model
+  (~16 s of CPU) and added hundreds of MB, until the disk reached 0 B and
+  every worker's writes failed. The project's `data/` and `config/` (the two
+  folders `iii project init` ignores) are now always left out when the
+  project sits under the root, whatever the root's `.gitignore` says; that
+  root's snapshot went from ~17 GB to 390 files and ~24 ms. Three bounds
+  apply to any root:
+  - files over `turns.snapshot_max_file_bytes` (16 MiB) stay out of the
+    trees, committed ones included: databases, media, disk images and logs;
+  - a snapshot is skipped while the turn store's disk has less than 2 GiB
+    free, instead of taking it to 0 B;
+  - blobs of dropped turns leave at the next `gc --auto` instead of after
+    git's default two weeks.
+
+  A path the snapshots leave out is no longer read as "did not exist" when
+  a turn is shown or reverted: the revert of a turn that modified a file
+  under `config/`, or one over the cap, used to delete it as if the turn had
+  created it, and the Timeline called it created. Such a file now keeps the
+  side the hooks recorded, or its revert is reported unavailable.
+
+  The exclude rules used to be written only when a root's snapshot
+  repository was created, so later fixes (like `.iii/compose/` below) never
+  reached existing ones. They are now checked on every open; a repository
+  from an older build switches to the current rules, and its session
+  indexes, which still hold the paths now left out, are rebuilt once. A
+  store that already grew keeps the blobs older turns pin until those turns
+  are dropped; delete `repos/<id>` under the turn store to reclaim it at
+  once (those turns lose their trees and fall back to the hooks'
+  pre-images).
+- **Stopping a session kills its background jobs.** A `sleep 300` started
+  with `shell::exec_bg` kept running after `harness::stop` stopped the agent
+  that started it, and nothing could tell whose job it was. Each job now
+  remembers the harness session that started it (the harness stamps it on
+  the call), and the new harness-internal `shell::kill-session-jobs
+  { session_ids }` kills the running jobs those sessions own; `harness::stop`
+  calls it for the whole stopped tree. Jobs of other sessions, and jobs
+  started outside a harness session, are untouched. Models cannot call it.
 - **A fresh project no longer fails on its first restart.** On the first boot
   the worker looked for a stored value before offering its default, found the
   default the stack injects for the entry, and offered nothing, so the engine

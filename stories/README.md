@@ -21,7 +21,7 @@ records an actions log. `play` functions, MDX and addons are ignored.
 ## Install
 
 ```bash
-iii trigger compose::add worker=stories
+iii call compose::add worker=stories
 ```
 
 Requirements on the host: `git`, Node 22+ with `npm` on `PATH` (the compiler
@@ -35,7 +35,7 @@ dependencies installed (`react` and `react-dom` 18+); a project with its own
 | Field | Default | Meaning |
 |---|---|---|
 | `data_path` | `data/stories` | Lines, content-addressed files, renders, history, the compiler. |
-| `console_url` | unset | Console origin the browser worker navigates to for renders. Unset: the ADE's address from `console::status`. |
+| `console_url` | unset | Console origin the browser worker navigates to for renders. Unset: the ADE's address from `ade::status`. |
 | `watch` | `true` | Rebuild the working tree when a story input changes. |
 | `keep_lines` | `12` | Built ref/turn lines kept per workspace before pruning. |
 | `viewport` | `1024×768 @1` | Default render viewport. |
@@ -64,9 +64,34 @@ project that imports it. `base` is the ref changes are classified against
 | `stories::diff` | One state across two lines: tree changes, pixel regions mapped to elements, verdict `identical` / `invisible` / `visual` / `unexplained`. |
 | `stories::history` | Versions of one component seen by working-tree builds. |
 
-Triggers: `stories:changed` fires after a working-tree rebuild with the
-classified changes (`{ workspace?, project?, kinds? }`); `stories:build`
-fires on every build state transition.
+## Event functions
+
+Two private functions carry the worker's events: only the worker calls them,
+any worker or console page observes them, and each handler returns the event
+it is called with.
+
+| Function | Args | Delivery | Event |
+|---|---|---|---|
+| `stories::on-changed` | `{ workspace?, project?, kinds? }` (`kinds`: `direct`, `indirect`, `new`, `removed`) | The worker delivers it: each observer whose filters match receives the `ChangedEvent` narrowed to its args, fire-and-forget; an observer left with no change receives nothing. `capture` does not apply. | `ChangedEvent { workspace, line, base, summary, changes, at }`, called after a working-tree rebuild that changed at least one component |
+| `stories::on-build` | none; filter on `input.workspace` | iii delivers every call to each observer whose filters match. | `BuildEvent { workspace, build_id, status: queued \| running \| done \| failed, line, message?, at }`, called on every build state transition of any line |
+
+```ts
+// direct and indirect changes in one workspace
+iii.observe(
+  { function_id: 'stories::on-changed', args: { workspace: 'web', kinds: ['direct', 'indirect'] } },
+  'review::components-changed',
+)
+
+// build progress of one workspace; the target reads the event at payload.output
+iii.observe(
+  { function_id: 'stories::on-build', filters: { 'input.workspace': { $eq: 'web' } }, capture: ['output'] },
+  'review::build-progress',
+)
+```
+
+An observer of `stories::on-changed` passes any metadata it wants on its
+target's calls as the observer's `metadata` option; its args take only the
+three fields above (`INVALID_ARGS` otherwise).
 
 The review workflow for agents lives in [`skills/`](skills/).
 
@@ -89,7 +114,7 @@ hash of every input's content, so a component unchanged between two lines
 shares the same render cache.
 
 Story documents are served to the console through `stories::ui-file` behind
-the console's `/ui-files/stories/<workspace>/<line>/<path>` route; the page
+the ADE worker's `/ui-files/stories/<workspace>/<line>/<path>` route; the page
 embeds them in a same-origin iframe.
 
 ## Development

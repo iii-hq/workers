@@ -1,0 +1,134 @@
+{
+  "description": "Called after each iii-cloud record changes (connection, project, check, run, secret, deploy, alerts); returns the event. Takes no args; observe it with filters on input.kind and input.terminal. Only the iii-cloud worker calls it.",
+  "function_id": "iii-cloud::on-change",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "EventKind": {
+        "oneOf": [
+          {
+            "enum": [
+              "agent",
+              "connection",
+              "project",
+              "check",
+              "run",
+              "secret",
+              "deploy"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The current alerts changed: the record is `Alerts`.",
+            "enum": [
+              "alerts"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "`iii-cloud::on-change` event: one record changed.",
+    "properties": {
+      "id": {
+        "description": "The record's id (`current` for `connection` and `project`).",
+        "type": "string"
+      },
+      "kind": {
+        "$ref": "#/definitions/EventKind"
+      },
+      "record": {
+        "description": "Connection, Project, Check, Run, SecretRequest, Deploy or Alerts."
+      },
+      "rev": {
+        "description": "Grows with every event, across restarts (µs since the epoch, one more when two share it). Events can arrive out of order: a page keeps a record's newest.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "summary": {
+        "description": "One line, e.g. \"deploy 7a1f3b2 failed at workers: OOMKilled\".",
+        "type": "string"
+      },
+      "terminal": {
+        "description": "A run or deploy finished, a secret resolved, the connection settled.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "id",
+      "kind",
+      "record",
+      "rev",
+      "summary",
+      "terminal"
+    ],
+    "title": "ChangeEvent",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "EventKind": {
+        "oneOf": [
+          {
+            "enum": [
+              "agent",
+              "connection",
+              "project",
+              "check",
+              "run",
+              "secret",
+              "deploy"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The current alerts changed: the record is `Alerts`.",
+            "enum": [
+              "alerts"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "`iii-cloud::on-change` event: one record changed.",
+    "properties": {
+      "id": {
+        "description": "The record's id (`current` for `connection` and `project`).",
+        "type": "string"
+      },
+      "kind": {
+        "$ref": "#/definitions/EventKind"
+      },
+      "record": {
+        "description": "Connection, Project, Check, Run, SecretRequest, Deploy or Alerts."
+      },
+      "rev": {
+        "description": "Grows with every event, across restarts (µs since the epoch, one more when two share it). Events can arrive out of order: a page keeps a record's newest.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "summary": {
+        "description": "One line, e.g. \"deploy 7a1f3b2 failed at workers: OOMKilled\".",
+        "type": "string"
+      },
+      "terminal": {
+        "description": "A run or deploy finished, a secret resolved, the connection settled.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "id",
+      "kind",
+      "record",
+      "rev",
+      "summary",
+      "terminal"
+    ],
+    "title": "ChangeEvent",
+    "type": "object"
+  }
+}

@@ -1,0 +1,297 @@
+/**
+ * The harnesses that can run a conversation (chat harnesses, workers
+ * `tech-specs/2026-12-chat-harnesses`): the agent loop, its tools and its
+ * sign-in. `harness::harnesses::list` names them, `iii` (the `harness`
+ * worker's own loop) first and the default; each agent worker that describes
+ * itself (`<ns>::harness::describe`) follows. Part 1 of the project ships
+ * with iii as the only harness on a real engine.
+ *
+ * An engine without the catalogue (`harness::harnesses::list` absent) has iii
+ * alone: no chip, no marks, no Settings section, and the composer keeps every
+ * control (`useChatCapabilities().harnesses`).
+ *
+ * One store for the whole tab. The catalogue is read when the engine has it,
+ * then again whenever the selector opens or Settings › Harnesses shows (the
+ * harness calls every describe function on each read, so a worker that
+ * registered or left since shows or goes). A failed read keeps the last answer.
+ */
+import { useEffect, useSyncExternalStore } from 'react'
+import { getIiiClient } from '@/lib/iii-client'
+import type { SessionMeta } from '@/lib/sessions/types'
+
+/** The harness a session without one runs on (D6), and the catalogue's default. */
+export const DEFAULT_HARNESS_ID = 'iii'
+
+export const HARNESS_LIST_FN = 'harness::harnesses::list'
+
+/** Whether a harness can run a new conversation now (`detail` says what to do otherwise). */
+export type HarnessState = 'ready' | 'sign_in' | 'install' | 'soon'
+
+/** The composer controls a harness takes (D10). */
+export interface HarnessCapabilities {
+  /** The model picker, from `harness::harnesses::models`. */
+  model: boolean
+  /** The reasoning-effort control. */
+  effort: boolean
+  /** The agent profile picker (profiles and kits hold only on iii, D2). */
+  profiles: boolean
+  /** Attaching files and images. */
+  attachments: boolean
+  /** `/compact`. */
+  compact: boolean
+  /** Stopping a running turn. */
+  stop: boolean
+}
+
+export interface HarnessEntry {
+  id: string
+  name: string
+  description: string
+  /** The worker that runs it (`harness` for iii). */
+  worker: string
+  state: HarnessState
+  /** What to do about the state ("Run claude login on this computer"). */
+  detail?: string
+  capabilities: HarnessCapabilities
+}
+
+export interface HarnessCatalog {
+  /** The harness a new conversation starts on. */
+  default: string
+  harnesses: HarnessEntry[]
+}
+
+export const ALL_HARNESS_CAPABILITIES: HarnessCapabilities = {
+  model: true,
+  effort: true,
+  profiles: true,
+  attachments: true,
+  compact: true,
+  stop: true,
+}
+
+/**
+ * iii as an engine without the catalogue has it: its own loop, every
+ * control. Also the catalogue's first row until the first read answers.
+ */
+export const BUILT_IN_HARNESS: HarnessEntry = {
+  id: DEFAULT_HARNESS_ID,
+  name: 'iii',
+  description: 'Built in: any model, this engine’s functions, profiles',
+  worker: 'harness',
+  state: 'ready',
+  capabilities: ALL_HARNESS_CAPABILITIES,
+}
+
+export const BUILT_IN_CATALOG: HarnessCatalog = {
+  default: DEFAULT_HARNESS_ID,
+  harnesses: [BUILT_IN_HARNESS],
+}
+
+const STATES = new Set<HarnessState>(['ready', 'sign_in', 'install', 'soon'])
+
+function text(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
+function capabilitiesOf(value: unknown): HarnessCapabilities {
+  const row =
+    value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
+  return {
+    model: row.model === true,
+    effort: row.effort === true,
+    profiles: row.profiles === true,
+    attachments: row.attachments === true,
+    compact: row.compact === true,
+    stop: row.stop === true,
+  }
+}
+
+/**
+ * The rows of a `harness::harnesses::list` answer. A row without an id is
+ * left out, an unknown state reads as `soon` (a newer harness's state this
+ * console can't act on), a missing control as unsupported. The default is
+ * the answer's, else iii.
+ */
+export function parseHarnessCatalog(response: unknown): HarnessCatalog {
+  const body =
+    response && typeof response === 'object'
+      ? (response as Record<string, unknown>)
+      : {}
+  const harnesses: HarnessEntry[] = []
+  const seen = new Set<string>()
+  if (Array.isArray(body.harnesses)) {
+    for (const raw of body.harnesses) {
+      if (!raw || typeof raw !== 'object') continue
+      const row = raw as Record<string, unknown>
+      const id = text(row.id)
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      const state = text(row.state)
+      harnesses.push({
+        id,
+        name: text(row.name) ?? id,
+        description: text(row.description) ?? '',
+        worker: text(row.worker) ?? id,
+        state:
+          state && STATES.has(state as HarnessState)
+            ? (state as HarnessState)
+            : 'soon',
+        ...(text(row.detail) ? { detail: text(row.detail) } : {}),
+        capabilities: capabilitiesOf(row.capabilities),
+      })
+    }
+  }
+  if (harnesses.length === 0) return BUILT_IN_CATALOG
+  return { default: text(body.default) ?? DEFAULT_HARNESS_ID, harnesses }
+}
+
+/** The harness a session runs on: its own, else the agent that made it, else iii (D6). */
+export function sessionHarnessId(
+  meta: Pick<SessionMeta, 'harness' | 'metadata'>,
+): string | undefined {
+  const own = text(meta.harness)
+  if (own) return own
+  return text(meta.metadata?.agent)
+}
+
+/** The harness a conversation runs on, `iii` when it names none. */
+export function conversationHarnessId(conversation: {
+  harness?: string
+}): string {
+  return conversation.harness || DEFAULT_HARNESS_ID
+}
+
+/**
+ * The catalogue's row for `id`. A harness the catalogue doesn't list (a
+ * session a worker that no longer describes itself made) reads as its id,
+ * with every control: what the Chat did with it before harnesses.
+ */
+export function harnessEntry(
+  catalog: HarnessCatalog,
+  id: string,
+): HarnessEntry {
+  const own = catalog.harnesses.find((h) => h.id === id)
+  if (own) return own
+  if (id === DEFAULT_HARNESS_ID) return BUILT_IN_HARNESS
+  return {
+    id,
+    name: id,
+    description: '',
+    worker: id,
+    state: 'ready',
+    capabilities: ALL_HARNESS_CAPABILITIES,
+  }
+}
+
+/** Whether the selector lets a person start a conversation on it. */
+export function harnessPickable(entry: HarnessEntry): boolean {
+  return entry.state === 'ready'
+}
+
+/** The state as the selector and Settings show it. */
+export function harnessStateLabel(
+  entry: HarnessEntry,
+  defaultId: string,
+): string {
+  switch (entry.state) {
+    case 'ready':
+      return entry.id === defaultId ? 'Default' : 'Ready'
+    case 'sign_in':
+      return 'Sign in'
+    case 'install':
+      return 'Install'
+    default:
+      return 'Soon'
+  }
+}
+
+/** The line under a new chat's composer: who runs it. */
+export function harnessRunsLine(entry: HarnessEntry): string {
+  if (entry.id === DEFAULT_HARNESS_ID) {
+    return 'iii runs this chat: the harness worker’s own loop, with this engine’s functions as tools and approvals here.'
+  }
+  return `${entry.name} runs this chat through the ${entry.worker} worker. iii relays every turn and keeps the transcript.`
+}
+
+// ── The store ───────────────────────────────────────────────────────────────
+
+let current: HarnessCatalog = BUILT_IN_CATALOG
+let read = false
+let frozen = false
+let readSeq = 0
+let inflight: Promise<HarnessCatalog> | null = null
+const listeners = new Set<() => void>()
+
+function set(next: HarnessCatalog): void {
+  if (JSON.stringify(next) === JSON.stringify(current)) {
+    read = true
+    return
+  }
+  current = next
+  read = true
+  for (const listener of listeners) listener()
+}
+
+/** Read the catalogue now; a newer read wins and a failed one keeps the last answer. */
+export function refreshHarnessCatalog(): Promise<HarnessCatalog> {
+  if (frozen) return Promise.resolve(current)
+  if (inflight) return inflight
+  const seq = ++readSeq
+  inflight = (async () => {
+    try {
+      const client = await getIiiClient()
+      const response = await client.call(HARNESS_LIST_FN, {})
+      if (seq === readSeq && !frozen) set(parseHarnessCatalog(response))
+    } catch {
+      // keep the last known answer
+    } finally {
+      inflight = null
+    }
+    return current
+  })()
+  return inflight
+}
+
+export function getHarnessCatalog(): HarnessCatalog {
+  return current
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+/**
+ * The catalogue. `enabled` is the engine's `harnesses` capability: without
+ * it nothing is read and the answer is iii alone.
+ */
+export function useHarnessCatalog(enabled: boolean): HarnessCatalog {
+  useEffect(() => {
+    if (enabled && !read) void refreshHarnessCatalog()
+  }, [enabled])
+  const catalog = useSyncExternalStore(
+    subscribe,
+    getHarnessCatalog,
+    getHarnessCatalog,
+  )
+  return enabled ? catalog : BUILT_IN_CATALOG
+}
+
+/** Tests and stories: pin an answer (no engine reads until reset). */
+export function setHarnessCatalogForTests(next: HarnessCatalog | null): void {
+  readSeq++
+  inflight = null
+  if (next === null) {
+    frozen = false
+    read = false
+    current = BUILT_IN_CATALOG
+  } else {
+    frozen = true
+    read = true
+    current = next
+  }
+  for (const listener of listeners) listener()
+}

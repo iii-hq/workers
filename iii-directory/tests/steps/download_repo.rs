@@ -12,8 +12,8 @@ use std::process::Command;
 use std::sync::Mutex;
 
 use cucumber::{given, then, when};
-use iii_sdk::protocol::TriggerRequest;
-use serde_json::{json, Value};
+use iii_sdk::CallRequest;
+use serde_json::{Value, json};
 
 use crate::common::world::IiiSkillsWorld;
 
@@ -150,7 +150,8 @@ impl ScopedGitConfig {
         .expect("write temporary Git config");
 
         let previous = std::env::var_os("GIT_CONFIG_GLOBAL");
-        std::env::set_var("GIT_CONFIG_GLOBAL", &config_path);
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var("GIT_CONFIG_GLOBAL", &config_path) };
         Self { previous }
     }
 }
@@ -158,14 +159,16 @@ impl ScopedGitConfig {
 impl Drop for ScopedGitConfig {
     fn drop(&mut self) {
         match &self.previous {
-            Some(value) => std::env::set_var("GIT_CONFIG_GLOBAL", value),
-            None => std::env::remove_var("GIT_CONFIG_GLOBAL"),
+            // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+            Some(value) => unsafe { std::env::set_var("GIT_CONFIG_GLOBAL", value) },
+            // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+            None => unsafe { std::env::remove_var("GIT_CONFIG_GLOBAL") },
         }
     }
 }
 
-#[when(regex = r#"^I trigger directory::skills::download with repo=local skill="([^"]+)"$"#)]
-async fn trigger_download_repo(world: &mut IiiSkillsWorld, skill: String) {
+#[when(regex = r#"^I call directory::skills::download with repo=local skill="([^"]+)"$"#)]
+async fn call_download_repo(world: &mut IiiSkillsWorld, skill: String) {
     world.stash.remove(LAST_OK);
     world.stash.remove(LAST_ERR);
     let Some(iii) = world.iii.clone() else {
@@ -175,7 +178,7 @@ async fn trigger_download_repo(world: &mut IiiSkillsWorld, skill: String) {
     let url = repo_url(world);
     let _git_config = ScopedGitConfig::rewrite_fixture_url(&repo, &url);
     match iii
-        .trigger(TriggerRequest {
+        .call(CallRequest {
             function_id: "directory::skills::download".to_string(),
             payload: json!({ "repo": url, "skill": skill }),
             action: None,
@@ -195,9 +198,9 @@ async fn trigger_download_repo(world: &mut IiiSkillsWorld, skill: String) {
 }
 
 #[when(
-    regex = r#"^I trigger directory::skills::download with both repo="([^"]+)" and worker="([^"]+)" and tag="([^"]+)"$"#
+    regex = r#"^I call directory::skills::download with both repo="([^"]+)" and worker="([^"]+)" and tag="([^"]+)"$"#
 )]
-async fn trigger_download_conflicting(
+async fn call_download_conflicting(
     world: &mut IiiSkillsWorld,
     repo: String,
     worker: String,
@@ -209,7 +212,7 @@ async fn trigger_download_conflicting(
         return;
     };
     match iii
-        .trigger(TriggerRequest {
+        .call(CallRequest {
             function_id: "directory::skills::download".to_string(),
             payload: json!({
                 "repo": repo,

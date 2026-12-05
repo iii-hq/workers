@@ -46,14 +46,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::config::{SharedConfig, SkillsConfig};
+use crate::events;
 use crate::fs_source::{self, FsAgent, FsSkill};
-use crate::functions::error::{invalid_input_message, not_found_message, NextAction};
+use crate::functions::error::{NextAction, invalid_input_message, not_found_message};
 use crate::functions::prompts::validate_name;
 use crate::functions::skills::{
-    find_fs_skill_in, resolve_visible_skills, RegisteredWorkersCache, SKILL_BODY_MAX_BYTES,
+    RegisteredWorkersCache, SKILL_BODY_MAX_BYTES, find_fs_skill_in, resolve_visible_skills,
 };
+use crate::kits::origin::{AgentSource, OriginIndex, SourceKind};
 use crate::sources::{mark_self_write, write_file_atomic};
-use crate::trigger_types;
 
 /// Recovery pointer attached to a `directory::agents::get` / write miss.
 const AGENT_NOT_FOUND_NEXT: &[NextAction] = &[NextAction::new(
@@ -131,6 +132,11 @@ pub struct AgentEntry {
     /// harness refuses to run it until the chain is fixed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inheritance_error: Option<String>,
+    /// Where the file came from: an installed kit (`kits.lock`), a worker's
+    /// skills bundle (its completion marker), the project itself (`local`),
+    /// the user-global root (`global`) or the worker binary (`builtin`).
+    /// `modified` says whether a kit's or worker's file was edited here.
+    pub source: AgentSource,
     /// File mtime as RFC 3339; empty for a bundled profile.
     pub modified_at: String,
 }
@@ -182,6 +188,14 @@ pub struct AgentGetOutput {
     /// harness skips them; an empty list also results when the engine could
     /// not be asked.
     pub unknown_functions: Vec<String>,
+    /// ENFORCED function policy (`functions_policy:`), resolved through
+    /// `extends` per field (`allow` nearest-wins, `deny` the chain's union):
+    /// the harness narrows every session running as this
+    /// profile to it — allow intersected with the send's, deny added (deny
+    /// wins). A missing `allow` keeps the send's allow-list. Omitted when no
+    /// profile in the chain sets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub functions_policy: Option<fs_source::AgentFunctionsPolicy>,
     /// Model id for sessions using this profile, resolved through `extends`;
     /// `null` = the send decides. Served verbatim — resolution against the
     /// live model catalog happens where it is used.
@@ -190,6 +204,11 @@ pub struct AgentGetOutput {
     /// through `extends`; `null` = the model/provider default. Served
     /// verbatim and validated at use time.
     pub reasoning_effort: Option<String>,
+    /// `false` = sessions running as this profile start without the
+    /// names-only skills index (`<available_skills>`), resolved through
+    /// `extends`; omitted when no profile in the chain sets it (on).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skills_index: Option<bool>,
     /// Harness subagent icon token (closed set, validated at write
     /// time); `null` = caller picks.
     pub icon: Option<String>,
@@ -205,6 +224,10 @@ pub struct AgentGetOutput {
     /// profile's own value, never inherited; omitted when absent or blank.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub composer_placeholder: Option<String>,
+    /// The profile's own composer run settings (`options:`), never inherited
+    /// through `extends`; omitted when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<fs_source::AgentOption>,
     /// Bundled with the worker, no file behind it (see `list`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub builtin: bool,
@@ -218,6 +241,8 @@ pub struct AgentGetOutput {
     /// excluded). Present only when the request set `raw: true`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw: Option<String>,
+    /// Where the file came from (see `list`).
+    pub source: AgentSource,
     /// File mtime as RFC 3339; empty for a bundled profile.
     pub modified_at: String,
 }
@@ -299,16 +324,16 @@ pub struct AgentDeleteOutput {
 pub fn register(
     iii: &Arc<IIIClient>,
     cfg: &SharedConfig,
-    subs: &super::Subscribers,
+    sources: &super::ChangeSources,
     cache: &Arc<RegisteredWorkersCache>,
 ) {
     register_list(iii, cfg);
     register_get(iii, cfg, cache);
-    register_create(iii, cfg, &subs.agents);
-    register_update(iii, cfg, &subs.agents);
-    register_delete(iii, cfg, &subs.agents);
-    register_functions_add(iii, cfg, &subs.agents);
-    register_functions_remove(iii, cfg, &subs.agents);
+    register_create(iii, cfg, sources.agents);
+    register_update(iii, cfg, sources.agents);
+    register_delete(iii, cfg, sources.agents);
+    register_functions_add(iii, cfg, sources.agents);
+    register_functions_remove(iii, cfg, sources.agents);
 }
 
 fn register_list(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
@@ -322,7 +347,8 @@ fn register_list(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
         .description(
             "List agent profiles (id, name, description, logo, icon, color, model, \
              reasoning_effort, skill_count, function_count, extends, hidden, composer_placeholder, \
-             modified_at) from the agents folder plus the bundled ones (`builtin: true`). \
+             source, modified_at) from the agents folder plus the bundled ones (`builtin: true`). \
+             `source` says where each file came from: kit, worker, local, global or builtin. \
              Inherited fields resolve through `extends` (composer_placeholder never inherits); skill_count null means no preloaded skills, \
              function_count counts the preloaded functions (contracts injected into new sessions).",
         ),
@@ -351,26 +377,27 @@ fn register_get(iii: &Arc<IIIClient>, cfg: &SharedConfig, cache: &Arc<Registered
              `extends` chain, display fields, preloaded `skills` (skill ids whose bodies \
              the harness pre-loads into the session prompt) plus `unknown_skills`, preloaded `functions` (engine \
              function ids the harness pre-loads into the session prompt) plus \
-             `unknown_functions`, model, reasoning_effort, and `inheritance_error` when \
+             `unknown_functions`, `functions_policy` (the enforced allow/deny ceiling the \
+             harness narrows sessions to), model, reasoning_effort, `skills_index` (false = sessions \
+             start without the skills index), the profile's own `options` (composer run \
+             settings: key, label, choices; never inherited, omitted when none), and `inheritance_error` when \
              the chain does not resolve. Pass raw: true for the exact on-disk file to \
              edit with directory::agents::update.",
         ),
     );
 }
 
-fn register_create(iii: &Arc<IIIClient>, cfg: &SharedConfig, subs: &trigger_types::SubscriberSet) {
+fn register_create(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: events::ChangeSource) {
     let cfg_inner = cfg.clone();
     let iii_inner = iii.clone();
-    let subs_inner = subs.clone();
     iii.register_function(
         "directory::agents::create",
         RegisterFunction::new_async(move |req: AgentCreateInput| {
             let cfg = cfg_inner.load_full();
             let iii = iii_inner.clone();
-            let subs = subs_inner.clone();
             async move {
                 let out = create_agent(&cfg, &req).map_err(Error::Handler)?;
-                trigger_types::dispatch(&iii, &subs, json!({ "op": "create", "name": out.id }))
+                events::emit(&iii, source, json!({ "op": "create", "name": out.id }))
                     .await;
                 Ok::<_, Error>(out)
             }
@@ -378,27 +405,26 @@ fn register_create(iii: &Arc<IIIClient>, cfg: &SharedConfig, subs: &trigger_type
         .description(
             "Create a new agent profile at <agents_folder>/<id>.md from full-file \
              markdown (frontmatter with a non-empty `name`, emoji-only `logo`, optional \
-             `skills:` filter and `functions:` list of engine function ids to pre-load \
-             into sessions; the body is the system prompt and may be empty). Rejects ids \
+             `skills:` preloads, `skills_index: false` to start sessions without the skills \
+             index, `functions:` list of engine function ids to pre-load into sessions, and \
+             `functions_policy: {allow, deny}` to limit what sessions may call; the body is the system prompt and may be empty). Rejects ids \
              or paths that already exist; a bundled id is shadowed.",
         )
         .metadata(json!({"tool": {"label": "Create agent profile"}})),
     );
 }
 
-fn register_update(iii: &Arc<IIIClient>, cfg: &SharedConfig, subs: &trigger_types::SubscriberSet) {
+fn register_update(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: events::ChangeSource) {
     let cfg_inner = cfg.clone();
     let iii_inner = iii.clone();
-    let subs_inner = subs.clone();
     iii.register_function(
         "directory::agents::update",
         RegisterFunction::new_async(move |req: AgentUpdateInput| {
             let cfg = cfg_inner.load_full();
             let iii = iii_inner.clone();
-            let subs = subs_inner.clone();
             async move {
                 let out = update_agent(&cfg, &req).map_err(Error::Handler)?;
-                trigger_types::dispatch(&iii, &subs, json!({ "op": "update", "name": out.id }))
+                events::emit(&iii, source, json!({ "op": "update", "name": out.id }))
                     .await;
                 Ok::<_, Error>(out)
             }
@@ -406,7 +432,7 @@ fn register_update(iii: &Arc<IIIClient>, cfg: &SharedConfig, subs: &trigger_type
         .description(
             "Overwrite one existing agent profile with full-file markdown \
              (frontmatter with a non-empty `name`, emoji-only `logo`, optional `skills:` \
-             and `functions:` lists; the body is the system prompt and may be empty). \
+             and `functions:` lists, `functions_policy` and `skills_index`; the body is the system prompt and may be empty). \
              Updating a bundled profile creates a local file that shadows it. To change \
              only the preloaded functions, prefer directory::agents::functions::add / remove.",
         )
@@ -414,20 +440,17 @@ fn register_update(iii: &Arc<IIIClient>, cfg: &SharedConfig, subs: &trigger_type
     );
 }
 
-fn register_delete(iii: &Arc<IIIClient>, cfg: &SharedConfig, subs: &trigger_types::SubscriberSet) {
+fn register_delete(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: events::ChangeSource) {
     let cfg_inner = cfg.clone();
     let iii_inner = iii.clone();
-    let subs_inner = subs.clone();
     iii.register_function(
         "directory::agents::delete",
         RegisterFunction::new_async(move |req: AgentDeleteInput| {
             let cfg = cfg_inner.load_full();
             let iii = iii_inner.clone();
-            let subs = subs_inner.clone();
             async move {
                 let out = delete_agent(&cfg, &req).map_err(Error::Handler)?;
-                trigger_types::dispatch(&iii, &subs, json!({ "op": "delete", "name": out.id }))
-                    .await;
+                events::emit(&iii, source, json!({ "op": "delete", "name": out.id })).await;
                 Ok::<_, Error>(out)
             }
         })
@@ -440,25 +463,18 @@ fn register_delete(iii: &Arc<IIIClient>, cfg: &SharedConfig, subs: &trigger_type
     );
 }
 
-fn register_functions_add(
-    iii: &Arc<IIIClient>,
-    cfg: &SharedConfig,
-    subs: &trigger_types::SubscriberSet,
-) {
+fn register_functions_add(iii: &Arc<IIIClient>, cfg: &SharedConfig, source: events::ChangeSource) {
     let cfg_inner = cfg.clone();
     let iii_inner = iii.clone();
-    let subs_inner = subs.clone();
     iii.register_function(
         "directory::agents::functions::add",
         RegisterFunction::new_async(move |req: AgentFunctionsInput| {
             let cfg = cfg_inner.load_full();
             let iii = iii_inner.clone();
-            let subs = subs_inner.clone();
             async move {
                 let out = add_agent_functions(&cfg, &req).map_err(Error::Handler)?;
                 if !out.unchanged {
-                    trigger_types::dispatch(&iii, &subs, json!({ "op": "update", "name": out.id }))
-                        .await;
+                    events::emit(&iii, source, json!({ "op": "update", "name": out.id })).await;
                 }
                 Ok::<_, Error>(out)
             }
@@ -478,22 +494,19 @@ fn register_functions_add(
 fn register_functions_remove(
     iii: &Arc<IIIClient>,
     cfg: &SharedConfig,
-    subs: &trigger_types::SubscriberSet,
+    source: events::ChangeSource,
 ) {
     let cfg_inner = cfg.clone();
     let iii_inner = iii.clone();
-    let subs_inner = subs.clone();
     iii.register_function(
         "directory::agents::functions::remove",
         RegisterFunction::new_async(move |req: AgentFunctionsInput| {
             let cfg = cfg_inner.load_full();
             let iii = iii_inner.clone();
-            let subs = subs_inner.clone();
             async move {
                 let out = remove_agent_functions(&cfg, &req).map_err(Error::Handler)?;
                 if !out.unchanged {
-                    trigger_types::dispatch(&iii, &subs, json!({ "op": "update", "name": out.id }))
-                        .await;
+                    events::emit(&iii, source, json!({ "op": "update", "name": out.id })).await;
                 }
                 Ok::<_, Error>(out)
             }
@@ -521,7 +534,7 @@ async fn probe_unknown_functions(iii: &IIIClient, functions: &[String]) -> Vec<S
     let mut unknown = Vec::new();
     for chunk in functions.chunks(INFO_BATCH_MAX) {
         let response = iii
-            .trigger(iii_sdk::protocol::TriggerRequest {
+            .call(iii_sdk::CallRequest {
                 function_id: "engine::functions::info".into(),
                 payload: json!({ "function_ids": chunk }),
                 action: None,
@@ -631,9 +644,12 @@ fn resolve_chain<'a>(
     (chain, None)
 }
 
-/// What a profile inherits through its `extends` chain. `model` and
-/// `reasoning_effort` are single values: the nearest chain member that sets
-/// one wins. `skills` and `functions` are lists and inherit ADDITIVELY: the
+/// What a profile inherits through its `extends` chain. `model`,
+/// `reasoning_effort` and `skills_index` are single values: the nearest chain
+/// member that sets one wins. `functions_policy` resolves per field: `allow`
+/// from the nearest member that sets it, `deny` the chain's union (root first),
+/// so a deny-only child keeps its parent's allow-list and cannot drop a parent's
+/// deny. `skills` and `functions` are lists and inherit ADDITIVELY: the
 /// resolved list is the union of every list along the chain, root first and
 /// first occurrence kept, so a child extends what its parents allow / preload
 /// instead of replacing it — an empty list means "adds nothing here", never
@@ -644,14 +660,25 @@ struct Inherited {
     functions: Vec<String>,
     model: Option<String>,
     reasoning_effort: Option<String>,
+    skills_index: Option<bool>,
+    functions_policy: Option<fs_source::AgentFunctionsPolicy>,
 }
 
 fn inherit(chain: &[&FsAgent]) -> Inherited {
+    let policies: Vec<_> = chain
+        .iter()
+        .filter_map(|a| a.functions_policy.as_ref())
+        .collect();
     Inherited {
         skills: union_root_first(chain.iter().rev().map(|a| a.skills.as_slice())),
         functions: union_root_first(chain.iter().rev().map(|a| a.functions.as_slice())),
         model: chain.iter().find_map(|a| a.model.clone()),
         reasoning_effort: chain.iter().find_map(|a| a.reasoning_effort.clone()),
+        skills_index: chain.iter().find_map(|a| a.skills_index),
+        functions_policy: (!policies.is_empty()).then(|| fs_source::AgentFunctionsPolicy {
+            allow: policies.iter().find_map(|p| p.allow.clone()),
+            deny: union_root_first(policies.iter().rev().map(|p| p.deny.as_slice())),
+        }),
     }
 }
 
@@ -720,8 +747,27 @@ fn compose_prompt(chain: &[&FsAgent]) -> Result<String, String> {
     Ok(prompt.unwrap_or_default())
 }
 
+/// Origin index for `source`: the project's `kits.lock` plus worker markers.
+fn origin_index(cfg: &SkillsConfig) -> OriginIndex {
+    OriginIndex::load(
+        crate::kits::lock::KitsLock::read_lenient(&crate::kits::paths::kits_lock()),
+        &cfg.resolved_skills_folder(),
+    )
+}
+
+fn agent_source(cfg: &SkillsConfig, index: &OriginIndex, agent: &FsAgent) -> AgentSource {
+    if agent.builtin {
+        return AgentSource::simple(SourceKind::Builtin);
+    }
+    if !agent.abs_path.starts_with(cfg.resolved_agents_folder()) {
+        return AgentSource::simple(SourceKind::Global);
+    }
+    index.classify_project_agent(&agent.name, &agent.abs_path)
+}
+
 pub fn list_agents(cfg: &SkillsConfig) -> ListAgentsOutput {
     let catalog = catalog(cfg);
+    let origins = origin_index(cfg);
     let agents = catalog
         .iter()
         .map(|a| {
@@ -744,6 +790,7 @@ pub fn list_agents(cfg: &SkillsConfig) -> ListAgentsOutput {
                 composer_placeholder: a.composer_placeholder.clone(),
                 builtin: a.builtin,
                 inheritance_error,
+                source: agent_source(cfg, &origins, a),
             }
         })
         .collect();
@@ -792,16 +839,20 @@ pub fn get_agent(
         // Filled by the registered handler, which can ask the engine; the
         // engine-free core serves an empty list.
         unknown_functions: Vec::new(),
+        functions_policy: inherited.functions_policy,
         model: inherited.model,
         reasoning_effort: inherited.reasoning_effort,
+        skills_index: inherited.skills_index,
         icon: agent.icon.clone(),
         color: agent.color.clone(),
         extends: agent.extends.clone(),
         hidden: agent.hidden,
         composer_placeholder: agent.composer_placeholder.clone(),
+        options: agent.options.clone(),
         builtin: agent.builtin,
         inheritance_error,
         raw,
+        source: agent_source(cfg, &origin_index(cfg), agent),
     })
 }
 
@@ -926,7 +977,7 @@ fn edit_agent_functions(
 ) -> Result<AgentFunctionsOutput, String> {
     validate_name(&req.id)?;
     for function_id in &req.functions {
-        fs_source::validate_function_id(function_id)
+        fs_source::validate_function_id(function_id, "functions")
             .map_err(|e| invalid_input_message("D416", &e, AGENT_FUNCTIONS_NEXT))?;
     }
     let requested = fs_source::normalize_function_ids(req.functions.clone());
@@ -1185,12 +1236,16 @@ mod tests {
         let by_id = |id: &str| out.agents.iter().find(|a| a.id == id).unwrap();
         assert!(by_id("ghost").hidden);
         assert!(!by_id("seen").hidden);
-        assert!(serde_json::to_string(by_id("ghost"))
-            .unwrap()
-            .contains("\"hidden\":true"));
-        assert!(!serde_json::to_string(by_id("seen"))
-            .unwrap()
-            .contains("hidden"));
+        assert!(
+            serde_json::to_string(by_id("ghost"))
+                .unwrap()
+                .contains("\"hidden\":true")
+        );
+        assert!(
+            !serde_json::to_string(by_id("seen"))
+                .unwrap()
+                .contains("hidden")
+        );
     }
 
     /// `composer_placeholder` survives create → get → an update of another
@@ -1296,6 +1351,153 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("composer_placeholder"), "got: {err}");
         assert!(!tmp.path().join("agents/long.md").exists());
+    }
+
+    /// `skills_index` is a single value: the nearest chain member that sets it
+    /// wins, `true` in a child turns the index back on, and `get` omits it when
+    /// no profile in the chain sets it. Preloaded skills are unaffected.
+    #[test]
+    fn skills_index_inherits_nearest_and_is_omitted_when_unset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(tmp.path());
+        write_fixture(
+            tmp.path(),
+            "agents/base.md",
+            "---\nname: Base\nskills_index: false\nskills:\n  - a\n---\nBase.\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "agents/child.md",
+            "---\nname: Child\nextends: base\n---\nChild.\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "agents/back.md",
+            "---\nname: Back\nextends: child\nskills_index: true\n---\nBack.\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "agents/plain.md",
+            "---\nname: Plain\n---\nPlain.\n",
+        );
+        let get = |id: &str| {
+            get_agent(
+                &cfg,
+                AgentGetInput {
+                    id: id.into(),
+                    raw: None,
+                },
+                &[],
+            )
+            .unwrap()
+        };
+        let base = get("base");
+        assert_eq!(base.skills_index, Some(false));
+        assert_eq!(base.skills, vec!["a".to_string()], "preloads still serve");
+        assert_eq!(get("child").skills_index, Some(false));
+        assert_eq!(get("back").skills_index, Some(true));
+        let plain = get("plain");
+        assert_eq!(plain.skills_index, None);
+        assert!(
+            !serde_json::to_string(&plain)
+                .unwrap()
+                .contains("skills_index")
+        );
+    }
+
+    /// Like `hidden`, a non-boolean value makes the profile invalid: a scan
+    /// skips it and a write is refused.
+    #[test]
+    fn a_non_boolean_skills_index_makes_the_profile_invalid() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(tmp.path());
+        write_fixture(
+            tmp.path(),
+            "agents/bad.md",
+            "---\nname: Bad\nskills_index: no\n---\nBad.\n",
+        );
+        assert!(list_agents(&cfg).agents.iter().all(|a| a.id != "bad"));
+        let err = create_agent(
+            &cfg,
+            &AgentCreateInput {
+                id: "worse".into(),
+                content: "---\nname: Worse\nskills_index: \"false\"\n---\nWorse.\n".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("skills_index"), "got: {err}");
+    }
+
+    /// `functions_policy` resolves per field: `get` serves it, a child without
+    /// the key inherits the parent's, a deny-only child keeps the parent's
+    /// allow-list and adds its deny, a child's own `allow` replaces the
+    /// parent's but never drops a parent deny, and the field is omitted when
+    /// no profile in the chain sets it.
+    #[test]
+    fn functions_policy_inherits_allow_nearest_and_deny_unioned() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(tmp.path());
+        write_fixture(
+            tmp.path(),
+            "agents/base.md",
+            "---\nname: Base\nfunctions_policy:\n  allow: [state::get]\n  deny: [shell::*]\n---\nBase.\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "agents/child.md",
+            "---\nname: Child\nextends: base\n---\nChild.\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "agents/narrower.md",
+            "---\nname: Narrower\nextends: child\nfunctions_policy:\n  deny: [fp::*, shell::*]\n---\nNarrower.\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "agents/open.md",
+            "---\nname: Open\nextends: base\nfunctions_policy:\n  allow: [\"*\"]\n---\nOpen.\n",
+        );
+        write_fixture(
+            tmp.path(),
+            "agents/plain.md",
+            "---\nname: Plain\n---\nPlain.\n",
+        );
+        let get = |id: &str| {
+            get_agent(
+                &cfg,
+                AgentGetInput {
+                    id: id.into(),
+                    raw: None,
+                },
+                &[],
+            )
+            .unwrap()
+        };
+        let policy = |allow: &[&str], deny: &[&str]| {
+            Some(fs_source::AgentFunctionsPolicy {
+                allow: Some(allow.iter().map(|s| s.to_string()).collect()),
+                deny: deny.iter().map(|s| s.to_string()).collect(),
+            })
+        };
+        assert_eq!(
+            get("base").functions_policy,
+            policy(&["state::get"], &["shell::*"])
+        );
+        assert_eq!(
+            get("child").functions_policy,
+            policy(&["state::get"], &["shell::*"])
+        );
+        assert_eq!(
+            get("narrower").functions_policy,
+            policy(&["state::get"], &["shell::*", "fp::*"])
+        );
+        assert_eq!(get("open").functions_policy, policy(&["*"], &["shell::*"]));
+        let plain = serde_json::to_value(get("plain")).unwrap();
+        assert!(plain.get("functions_policy").is_none());
+        assert_eq!(
+            serde_json::to_value(get("narrower")).unwrap()["functions_policy"],
+            json!({ "allow": ["state::get"], "deny": ["shell::*", "fp::*"] })
+        );
     }
 
     /// Profile-local: a child that sets no example does not inherit its
@@ -1508,9 +1710,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(updated.name, "Captain v2");
-        assert!(std::fs::read_to_string(&dest)
-            .unwrap()
-            .contains("New prompt."));
+        assert!(
+            std::fs::read_to_string(&dest)
+                .unwrap()
+                .contains("New prompt.")
+        );
 
         delete_agent(
             &cfg,
@@ -1550,6 +1754,11 @@ mod tests {
             (
                 "---\nname: X\ncolor: ultraviolet\n---\nbody\n",
                 "`color` must be one of",
+            ),
+            ("---\nname: X\noptions: nope\n---\nbody\n", "options"),
+            (
+                "---\nname: X\noptions:\n  - key: Bad\n    label: B\n    choices:\n      - { value: x, label: X }\n---\nbody\n",
+                "`options`: key",
             ),
         ] {
             let err = create_agent(
@@ -1745,6 +1954,100 @@ mod tests {
         )
     }
 
+    const WITH_OPTIONS: &str = "---\nname: Flow\noptions:\n  - key: finish\n    label: Finish\n    default_help: Asks at the end\n    choices:\n      - { value: pr, label: Open a PR, help: \"Push and open a pull request\" }\n      - { value: keep, label: Keep the branch }\n---\nFlow.\n";
+
+    #[test]
+    fn options_round_trip_through_create_and_get() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(tmp.path());
+        create_agent(
+            &cfg,
+            &AgentCreateInput {
+                id: "flow".into(),
+                content: WITH_OPTIONS.into(),
+            },
+        )
+        .unwrap();
+        let got = get(&cfg, "flow", true).unwrap();
+        assert_eq!(got.options.len(), 1);
+        assert_eq!(got.options[0].key, "finish");
+        let values: Vec<&str> = got.options[0]
+            .choices
+            .iter()
+            .map(|c| c.value.as_str())
+            .collect();
+        assert_eq!(values, ["pr", "keep"]);
+        let json = serde_json::to_value(&got).unwrap();
+        assert_eq!(json["options"][0]["default_help"], "Asks at the end");
+        assert_eq!(
+            json["options"][0]["choices"][0]["help"],
+            "Push and open a pull request"
+        );
+        assert_eq!(
+            json["options"][0]["choices"][1],
+            serde_json::json!({ "value": "keep", "label": "Keep the branch" })
+        );
+        // a raw edit of another field keeps the block
+        let edited = got.raw.unwrap().replace("name: Flow", "name: Flow Two");
+        update_agent(
+            &cfg,
+            &AgentUpdateInput {
+                id: "flow".into(),
+                content: edited,
+            },
+        )
+        .unwrap();
+        assert_eq!(get(&cfg, "flow", false).unwrap().options.len(), 1);
+        // list is unchanged, and a profile without options serves no key
+        let listed = list_agents(&cfg);
+        let row = listed.agents.iter().find(|a| a.id == "flow").unwrap();
+        assert!(serde_json::to_value(row).unwrap().get("options").is_none());
+        write_fixture(
+            tmp.path(),
+            "agents/plain.md",
+            "---\nname: Plain\n---\nHi.\n",
+        );
+        assert!(
+            serde_json::to_value(get(&cfg, "plain", false).unwrap())
+                .unwrap()
+                .get("options")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn options_are_not_inherited() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(tmp.path());
+        write_fixture(
+            tmp.path(),
+            "agents/parent.md",
+            &WITH_OPTIONS.replace("name: Flow", "name: Parent"),
+        );
+        write_fixture(
+            tmp.path(),
+            "agents/child.md",
+            "---\nname: Child\nextends: parent\n---\nChild.\n",
+        );
+        let child = get(&cfg, "child", false).unwrap();
+        assert!(child.inheritance_error.is_none());
+        assert!(child.options.is_empty());
+        assert_eq!(get(&cfg, "parent", false).unwrap().options.len(), 1);
+    }
+
+    #[test]
+    fn an_invalid_options_block_hides_the_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(tmp.path());
+        write_fixture(
+            tmp.path(),
+            "agents/bad.md",
+            "---\nname: Bad\noptions:\n  - key: Bad\n    label: B\n    choices:\n      - { value: x, label: X }\n---\nBad.\n",
+        );
+        assert!(list_agents(&cfg).agents.iter().all(|a| a.id != "bad"));
+        assert!(get(&cfg, "bad", false).is_err());
+    }
+
     #[test]
     fn extends_composes_parent_first_and_inherits_omitted_fields() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1866,10 +2169,12 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(get(&cfg, "orphan2", false)
-            .unwrap()
-            .inheritance_error
-            .is_some());
+        assert!(
+            get(&cfg, "orphan2", false)
+                .unwrap()
+                .inheritance_error
+                .is_some()
+        );
     }
 
     #[test]

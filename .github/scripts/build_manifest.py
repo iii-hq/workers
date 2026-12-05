@@ -2,11 +2,18 @@
 """Write the content-addressed manifest that hands a build to Release Control.
 
 `build.yml` only builds and uploads immutable bytes. This manifest is its single
-hand-off: it names every GitHub release asset under `build-<source_sha>` and the
-published OCI index digest, and embeds the descriptor, the captured interface
+hand-off: it names every GitHub release asset under `build-<worker>-<source_sha>`
+and the published OCI index digest, and embeds the descriptor, the captured interface
 and the evidence inventory so Release Control can assemble the Registry publish
 payload later (see build_publish_payload.build_payload) without re-running
 anything in a runner.
+
+When the descriptor lists screenshots, the manifest carries them too, as
+`screenshots`: each image is a release asset `<worker>-screenshot-<name>` that
+Release Control registers on the version's Registry release and lists in
+`POST /publish` under `<name>` (build_publish_payload.publish_screenshots). The
+field is absent exactly when the descriptor has no `screenshots` (the version
+inherits the previous version's), and `[]` clears them.
 """
 
 from __future__ import annotations
@@ -19,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import deployment_train
+import worker_screenshots
 
 SCHEMA = "workers-build-manifest/1"
 SOURCE_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -27,21 +35,46 @@ RUN_ID_RE = re.compile(r"^[1-9][0-9]*$")
 BUNDLE_KINDS = {"javascript-bundle", "python-bundle"}
 
 
-def release_tag(source_sha: str) -> str:
+def _checked_sha(source_sha: str) -> str:
     if not SOURCE_SHA_RE.fullmatch(source_sha):
         raise SystemExit("source_sha must be exactly 40 lowercase hex characters")
-    return f"build-{source_sha}"
+    return source_sha
+
+
+def image_tag(source_sha: str) -> str:
+    """The OCI index tag: the image lives in the worker's own ghcr.io repository."""
+    return f"build-{_checked_sha(source_sha)}"
+
+
+def release_tag(worker: str, source_sha: str) -> str:
+    """The GitHub release of one worker's bytes for one source SHA.
+
+    One release per worker, not per SHA: GitHub caps a release at 1000 assets,
+    and a Rust worker uploads 16, so a shared `build-<sha>` filled up with ~60
+    workers and every later upload of that SHA failed with HTTP 422.
+    """
+    return f"build-{worker}-{_checked_sha(source_sha)}"
 
 
 def asset_name(worker: str, name: str) -> str:
-    """One release per source SHA is shared by every worker, so each asset carries its worker."""
+    """Each asset carries its worker (a holdover from the shared `build-<sha>` release, kept so names stay stable)."""
     if name == worker or name.startswith(f"{worker}-") or name.startswith(f"{worker}."):
         return name
     return f"{worker}-{name}"
 
 
-def asset_url(repository: str, source_sha: str, asset: str) -> str:
-    return f"https://github.com/{repository}/releases/download/{release_tag(source_sha)}/{asset}"
+def screenshot_asset_name(worker: str, name: str) -> str:
+    """The release asset of one screenshot."""
+    return f"{worker}-screenshot-{name}"
+
+
+def screenshot_prepared_name(name: str) -> str:
+    """Where the prepared directory carries a screenshot, relative to it."""
+    return f"{deployment_train.PREPARED_SCREENSHOTS}/{name}"
+
+
+def asset_url(repository: str, worker: str, source_sha: str, asset: str) -> str:
+    return f"https://github.com/{repository}/releases/download/{release_tag(worker, source_sha)}/{asset}"
 
 
 def _read_object(path: Path, label: str) -> dict[str, Any]:
@@ -57,24 +90,48 @@ def _check_identity(document: dict[str, Any], expected: dict[str, Any], label: s
 
 
 def plan(args: argparse.Namespace) -> int:
-    """Print `prepared name, release asset name, sha256, size` rows for the upload job."""
+    """Print `prepared name, release asset name, sha256, size` rows for the upload job.
+
+    One row per prepared artifact, then one per descriptor screenshot (its
+    prepared name is `screenshots/<name>`), so both go up the same way.
+    """
+    descriptor = deployment_train.verify_descriptor(_read_object(args.descriptor, "deployment descriptor"))
+    if descriptor["worker"] != args.worker:
+        raise SystemExit("deployment descriptor belongs to another worker")
     prepared = _read_object(args.prepared, "prepared artifact inventory")
-    for artifact in prepared["artifacts"]:
-        name = str(artifact["name"])
-        print("\t".join([name, asset_name(args.worker, name), str(artifact["sha256"]), str(artifact["size"])]))
+    rows = [
+        (str(artifact["name"]), asset_name(args.worker, str(artifact["name"])), artifact["sha256"], artifact["size"])
+        for artifact in prepared["artifacts"]
+    ]
+    rows.extend(
+        (
+            screenshot_prepared_name(entry["name"]),
+            screenshot_asset_name(args.worker, entry["name"]),
+            entry["sha256"],
+            entry["size"],
+        )
+        for entry in descriptor.get("screenshots") or []
+    )
+    for row in rows:
+        print("\t".join(str(value) for value in row))
     return 0
 
 
-def _artifacts(
-    descriptor: dict[str, Any], prepared: dict[str, Any], prepared_dir: Path,
-    receipt: dict[str, Any], repository: str,
-) -> list[dict[str, Any]]:
-    targets = {str(unit["id"]): unit.get("target") or unit.get("platform") for unit in descriptor["build_units"]}
+def _uploaded(receipt: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The receipt's rows by prepared name."""
     uploaded: dict[str, dict[str, Any]] = {}
     for row in receipt.get("assets", []):
         if not isinstance(row, dict) or not isinstance(row.get("name"), str) or row["name"] in uploaded:
             raise SystemExit("upload receipt assets must be objects with unique prepared names")
         uploaded[row["name"]] = row
+    return uploaded
+
+
+def _artifacts(
+    descriptor: dict[str, Any], prepared: dict[str, Any], prepared_dir: Path,
+    uploaded: dict[str, dict[str, Any]], repository: str,
+) -> list[dict[str, Any]]:
+    targets = {str(unit["id"]): unit.get("target") or unit.get("platform") for unit in descriptor["build_units"]}
     worker = str(descriptor["worker"])
     result: list[dict[str, Any]] = []
     for artifact in prepared["artifacts"]:
@@ -98,9 +155,45 @@ def _artifacts(
             "target": targets[artifact["unit"]],
             "sha256": artifact["sha256"],
             "size": artifact["size"],
-            "url": asset_url(repository, str(descriptor["source_sha"]), asset),
+            "url": asset_url(repository, worker, str(descriptor["source_sha"]), asset),
             "upload_state": row.get("state"),
         })
+    return result
+
+
+def _screenshots(
+    descriptor: dict[str, Any], prepared_dir: Path, uploaded: dict[str, dict[str, Any]], repository: str,
+) -> list[dict[str, Any]] | None:
+    """The manifest's `screenshots`, or None when the descriptor has none (inherit).
+
+    The prepared bytes are checked against the descriptor again, and the
+    receipt must show each uploaded as its namespaced asset with those bytes.
+    """
+    if "screenshots" not in descriptor:
+        return None
+    worker = str(descriptor["worker"])
+    result: list[dict[str, Any]] = []
+    for entry in descriptor["screenshots"]:
+        name = str(entry["name"])
+        prepared_name = screenshot_prepared_name(name)
+        try:
+            worker_screenshots.verify_file(prepared_dir / prepared_name, entry)
+        except worker_screenshots.ScreenshotError as error:
+            raise SystemExit(f"prepared screenshot bytes differ from the deployment descriptor: {error}") from None
+        asset = screenshot_asset_name(worker, name)
+        row = uploaded.get(prepared_name)
+        if row is None:
+            raise SystemExit(f"upload receipt has no entry for screenshot {name}")
+        if row.get("asset") != asset or row.get("sha256") != entry["sha256"] or row.get("size") != entry["size"]:
+            raise SystemExit(f"upload receipt for screenshot {name} differs from the deployment descriptor")
+        shot: dict[str, Any] = {"name": name, "release_asset": asset, "platform": entry["platform"]}
+        if "caption" in entry:
+            shot["caption"] = entry["caption"]
+        shot.update(
+            sha256=entry["sha256"], size=entry["size"], width=entry["width"], height=entry["height"],
+            url=asset_url(repository, worker, str(descriptor["source_sha"]), asset),
+        )
+        result.append(shot)
     return result
 
 
@@ -115,7 +208,7 @@ def _image(descriptor: dict[str, Any], receipt: dict[str, Any]) -> dict[str, str
     repository, tag, digest = image.get("repository"), image.get("tag"), image.get("digest")
     if not isinstance(repository, str) or not repository.endswith(f"/{descriptor['worker']}"):
         raise SystemExit("OCI repository must be the worker's own ghcr.io repository")
-    if tag != release_tag(str(descriptor["source_sha"])):
+    if tag != image_tag(str(descriptor["source_sha"])):
         raise SystemExit("OCI index tag must be the content-addressed build tag")
     if not isinstance(digest, str) or not IMAGE_DIGEST_RE.fullmatch(digest):
         raise SystemExit("OCI index digest must be sha256:<64 hex>")
@@ -125,7 +218,7 @@ def _image(descriptor: dict[str, Any], receipt: dict[str, Any]) -> dict[str, str
 def _registry_artifacts(kind: str, artifacts: list[dict[str, Any]], image: dict[str, str] | None) -> dict[str, Any]:
     """The `--artifacts-json` document build_publish_payload.py consumes, precomputed."""
     payload_artifacts = [artifact for artifact in artifacts if artifact["role"] != "checksum"]
-    if kind == "rust-binary":
+    if kind in {"rust-binary", "go-binary"}:
         binaries: dict[str, dict[str, str]] = {}
         for artifact in payload_artifacts:
             target = artifact["target"]
@@ -149,18 +242,18 @@ def _interface(descriptor: dict[str, Any], snapshot: dict[str, Any], identity: d
     _check_identity(snapshot, {"contract": "deployment-interface", **identity, "interface_capture": policy}, "captured interface")
     captured = snapshot.get("interface")
     if policy == "required":
-        if not isinstance(captured, dict) or set(captured) != {"functions", "triggers"}:
-            raise SystemExit("captured interface must contain only functions and triggers")
-        if not captured["functions"] and not captured["triggers"]:
-            raise SystemExit("required interface capture must contain a function or trigger")
+        if not isinstance(captured, dict) or set(captured) != {"functions"}:
+            raise SystemExit("captured interface must contain only functions")
+        if not captured["functions"]:
+            raise SystemExit("required interface capture must contain a function")
         return captured
     if captured is not None:
         raise SystemExit("skipped interface capture must remain null")
-    return {"functions": [], "triggers": []}
+    return {"functions": []}
 
 
 def write(args: argparse.Namespace) -> int:
-    tag = release_tag(args.source_sha)
+    tag = release_tag(args.worker, args.source_sha)
     if not RUN_ID_RE.fullmatch(args.descriptor_run_id):
         raise SystemExit("descriptor_run_id must be a positive integer")
     if not re.fullmatch(r"[^/\s]+/[^/\s]+", args.repository):
@@ -183,7 +276,14 @@ def write(args: argparse.Namespace) -> int:
     if not isinstance(release, dict) or release.get("tag") != tag:
         raise SystemExit(f"upload receipt release tag differs from {tag}")
 
-    artifacts = _artifacts(descriptor, prepared, prepared_dir, receipt, args.repository)
+    uploaded = _uploaded(receipt)
+    artifacts = _artifacts(descriptor, prepared, prepared_dir, uploaded, args.repository)
+    screenshots = _screenshots(descriptor, prepared_dir, uploaded, args.repository)
+    claimed = {artifact["prepared_name"] for artifact in artifacts}
+    claimed.update(screenshot_prepared_name(shot["name"]) for shot in screenshots or [])
+    if set(uploaded) != claimed:
+        stray = sorted(set(uploaded) - claimed)
+        raise SystemExit(f"upload receipt names assets the prepared release does not have: {stray}")
     image = _image(descriptor, receipt)
     kind = str(descriptor["artifact"]["kind"])
     manifest = {
@@ -208,6 +308,8 @@ def write(args: argparse.Namespace) -> int:
         "evidence": evidence,
         "descriptor": descriptor,
     }
+    if screenshots is not None:
+        manifest["screenshots"] = screenshots
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     summary = {key: value for key, value in manifest.items() if key not in {"descriptor", "evidence", "interface"}}
@@ -221,6 +323,7 @@ def make_parser() -> argparse.ArgumentParser:
     plan_parser = sub.add_parser("plan")
     plan_parser.set_defaults(handler=plan)
     plan_parser.add_argument("--worker", required=True)
+    plan_parser.add_argument("--descriptor", type=Path, required=True)
     plan_parser.add_argument("--prepared", type=Path, required=True)
     write_parser = sub.add_parser("write")
     write_parser.set_defaults(handler=write)

@@ -1,0 +1,42 @@
+/* StageBar: a deployment's stages to one time scale. Status is a mark, never a stripe: done is
+   neutral, the stage going on is ink (live), a stop is alert. Every rule starts with [data-iii-ui='iii-cloud']. */
+[data-iii-ui='iii-cloud'] .iii-cloud-sbar {
+  display: flex;
+  gap: 2px;
+  width: 100%;
+  height: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sbar[data-size='card'] {
+  height: 8px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sbar[data-size='row'] {
+  height: 6px;
+  gap: 1px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sbar-part {
+  flex-shrink: 0;
+  min-width: 4px;
+  height: 100%;
+  overflow: hidden;
+  border-radius: var(--radius-xs);
+  background: var(--color-ink-ghost);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sbar[data-size='row'] .iii-cloud-sbar-part {
+  border-radius: var(--radius-xs);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sbar[data-past] .iii-cloud-sbar-part[data-state='done'] {
+  background: color-mix(in oklab, var(--color-ink-ghost) 35%, var(--color-edge));
+}
+/* Not run yet: the edge token, which reads against the card (the surface fill nearly vanished). */
+[data-iii-ui='iii-cloud'] .iii-cloud-sbar-part[data-state='next'],
+[data-iii-ui='iii-cloud'] .iii-cloud-sbar-part[data-state='run'] {
+  background: var(--color-edge);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sbar-part[data-state='failed'] {
+  background: var(--color-alert);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-sbar-fill {
+  display: block;
+  height: 100%;
+  background: var(--color-ink);
+}

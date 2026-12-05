@@ -3,16 +3,16 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{register_worker, InitOptions};
+use iii_sdk::{InitOptions, register_worker};
 use tokio::sync::RwLock;
 
+use telegram_bot::WorkerConfig;
 use telegram_bot::approval_gate::{self, ApprovalGateStatus};
 use telegram_bot::clients::telegram;
 use telegram_bot::configuration::{self, ConfigCell};
 use telegram_bot::deps::Deps;
 use telegram_bot::functions;
 use telegram_bot::ingress;
-use telegram_bot::WorkerConfig;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -101,23 +101,10 @@ async fn main() -> Result<()> {
         tracing::info!("approval-gate absent — approval prompts disabled");
     }
 
-    functions::bind_triggers(&iii);
-    if approval_gate.is_available() {
-        functions::bind_approval_triggers(&iii);
-    }
-
-    let iii_for_bind = iii.clone();
-    approval_gate::start_watch(
-        iii.clone(),
-        approval_gate.clone(),
-        Arc::new(move || functions::bind_approval_triggers(&iii_for_bind)),
-    );
-
-    functions::bind_http_triggers(&iii);
-
-    configuration::register_config_trigger(&iii, cell, deps.clone())
-        .map_err(anyhow::Error::msg)
-        .context("binding configuration trigger")?;
+    functions::observe_events(&iii);
+    approval_gate::start_watch(iii.clone(), approval_gate.clone());
+    functions::observe_control_routes(&iii);
+    configuration::observe_config_changes(&iii, cell, deps.clone());
 
     ingress::start(&deps).await;
 

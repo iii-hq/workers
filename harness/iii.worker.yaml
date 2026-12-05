@@ -2,6 +2,7 @@ iii: v1
 name: harness
 language: rust
 deploy: binary
+iii_engine_version: ">=0.26.0"
 manifest: Cargo.toml
 license: Apache-2.0
 bin: harness
@@ -24,3 +25,5 @@ dependencies:
   provider-openai: "latest"
   ide: "latest"
   ade: "latest"
+  fp: "latest"
+  document: "latest"

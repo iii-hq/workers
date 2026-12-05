@@ -2,8 +2,8 @@
 
 [package]
 name = "provider-deepseek"
-version = "0.1.20"
-edition = "2021"
+version = "0.2.4"
+edition = "2024"
 publish = false
 license = "Apache-2.0"
 description = "DeepSeek Chat Completions provider worker behind llm-router."
@@ -18,7 +18,7 @@ path = "src/lib.rs"
 [dependencies]
 llm-router = { path = "../llm-router", default-features = false }
 # Must match llm-router's pin (one iii-sdk per graph).
-iii-sdk = "=0.22.1-alpha.25"
+iii-sdk = "=0.27.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Must stay on the same schemars major as iii-sdk so the derived
@@ -33,3 +33,11 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 
 [dev-dependencies]
 uuid = { version = "1", features = ["v4"] }
+
+# Release profile for published binaries: thin LTO with one codegen unit runs
+# faster than Cargo's default, and strip drops the symbol table for a smaller
+# download at no runtime cost.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

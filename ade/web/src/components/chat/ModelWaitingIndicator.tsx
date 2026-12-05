@@ -74,11 +74,18 @@ export function ModelWaitingIndicator({
   label = 'thinking…',
   active = true,
   turnKey,
+  calm = false,
 }: {
   label?: string
   active?: boolean
   /** Resets the elapsed clock only when a genuinely new turn starts. */
   turnKey?: string
+  /**
+   * The chat waits on the person, not on a model (a question card is open):
+   * the mark holds still, the label does not shimmer, and there is no
+   * elapsed clock, since nothing is running late.
+   */
+  calm?: boolean
 }) {
   const resolvedLabel = label.trim() || 'thinking…'
   const elapsed = useModelWaitElapsed(active, turnKey)
@@ -88,11 +95,7 @@ export function ModelWaitingIndicator({
     outgoing: null,
     revision: 0,
   }))
-  const [longestLabel, setLongestLabel] = useState(resolvedLabel)
   useEffect(() => {
-    setLongestLabel((current) =>
-      resolvedLabel.length > current.length ? resolvedLabel : current,
-    )
     setLabelState((current) => {
       if (current.current === resolvedLabel) {
         return active ? current : { ...current, outgoing: null }
@@ -134,6 +137,7 @@ export function ModelWaitingIndicator({
       aria-hidden={!active}
       aria-label={resolvedLabel}
       data-active={active}
+      data-calm={calm || undefined}
       data-model-waiting=""
       className="chat-model-waiting flex max-w-full min-w-0 items-center gap-2.5"
     >
@@ -142,7 +146,15 @@ export function ModelWaitingIndicator({
         aria-hidden="true"
         className="chat-model-waiting__label-stack min-w-0 font-sans text-base font-medium sm:text-[0.8125rem]"
       >
-        <span className="chat-model-waiting__label-sizer">{longestLabel}</span>
+        {/* Sized to the label on screen (the longer of the two while they
+ swap), so the timer sits right after it instead of after the
+ longest label the turn has shown. */}
+        <span className="chat-model-waiting__label-sizer">
+          {labelState.outgoing &&
+          labelState.outgoing.length > labelState.current.length
+            ? labelState.outgoing
+            : labelState.current}
+        </span>
         {labelState.outgoing ? (
           <span
             key={`outgoing-${labelState.revision}`}
@@ -160,12 +172,14 @@ export function ModelWaitingIndicator({
           {labelState.current}
         </span>
       </div>
-      <div
-        aria-hidden="true"
-        className="min-w-[7ch] shrink-0 text-right font-mono text-base text-ink-ghost tabular-nums sm:text-[0.75rem]"
-      >
-        {elapsed}
-      </div>
+      {calm ? null : (
+        <div
+          aria-hidden="true"
+          className="shrink-0 font-mono text-base text-ink-ghost tabular-nums sm:text-[0.75rem]"
+        >
+          {elapsed}
+        </div>
+      )}
     </div>
   )
 }

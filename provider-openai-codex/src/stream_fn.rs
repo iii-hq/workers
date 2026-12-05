@@ -1,20 +1,22 @@
 //! Resolve the provider session, build a Responses request, and relay frames.
 use crate::config::build_config;
+use crate::discovery::PRIORITY_TIER;
 use crate::errors::classify_bus_error;
 use crate::reasoning::{is_reasoning_model, native_reasoning_effort, reasoning_effort_for};
-use crate::request::{build_body, build_headers, resolve_cache_routing, BodyArgs};
+use crate::request::{BodyArgs, build_body, build_headers, resolve_cache_routing};
 use crate::session::AuthManager;
 use crate::sse::synthetic_error_event;
-use crate::upstream::{spawn_upstream, UpstreamArgs};
+use crate::upstream::{UpstreamArgs, spawn_upstream};
 use crate::{router_client, state};
 use futures::future::BoxFuture;
-use iii_sdk::errors::Error;
 use iii_sdk::IIIClient;
+use iii_sdk::errors::Error;
 use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
+use llm_router::chat::speed::{FAST, SpeedDecision, StandardFallback, decide_speed};
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
-use llm_router::provider_scaffold::pump::{pump, pump_abortable, send_event, PING_INTERVAL};
+use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, send_event};
 use llm_router::types::events::ErrorKind;
 use llm_router::types::router::{
     CredentialSource, ProviderResolveResponse, ProviderStreamInput, ProviderStreamOutput,
@@ -28,9 +30,9 @@ pub fn make_stream(
     aborts: StreamAborts,
     auth: Arc<AuthManager>,
 ) -> impl Fn(ProviderStreamInput) -> BoxFuture<'static, Result<ProviderStreamOutput, Error>>
-       + Send
-       + Sync
-       + 'static {
++ Send
++ Sync
++ 'static {
     move |input: ProviderStreamInput| {
         let (iii, http, cache, aborts) = (iii.clone(), http.clone(), cache.clone(), aborts.clone());
         let auth = auth.clone();
@@ -122,7 +124,7 @@ async fn run_stream_call(
         Err(e) => {
             let _ = send_event(
                 sink,
-                &synthetic_error_event(&e.to_string(), &model, ErrorKind::Permanent),
+                &synthetic_error_event(&e.to_string(), &model, e.kind()),
             );
             return;
         }
@@ -169,6 +171,22 @@ async fn run_stream_call(
         None
     };
 
+    // Fast mode = the backend's `priority` tier, offered per model by the
+    // Codex catalog (`service_tiers`); never sent without a catalog row.
+    let fast = match decide_speed(
+        input.provider_options.as_ref(),
+        &model,
+        model_meta.as_ref(),
+        |_| false,
+    ) {
+        SpeedDecision::Standard => false,
+        SpeedDecision::Route(_) => true,
+        SpeedDecision::Unsupported { warning } => {
+            warnings.push(warning);
+            false
+        }
+    };
+
     let system_prompt = input.system_prompt.unwrap_or_default();
     let (affinity_headers, prompt_cache_key) = resolve_cache_routing(
         input.provider_options.as_ref(),
@@ -192,7 +210,11 @@ async fn run_stream_call(
         supports_thinking,
         reasoning_effort,
         prompt_cache_key,
+        service_tier: fast.then_some(PRIORITY_TIER),
     });
+    let standard_fallback = fast
+        .then(|| StandardFallback::without(&body, "service_tier", FAST))
+        .flatten();
 
     // Aborted while we were setting up — never start the upstream request.
     if abort_reg.is_some_and(|g| g.is_fired()) {
@@ -206,6 +228,7 @@ async fn run_stream_call(
             body,
             headers,
             warnings,
+            standard_fallback,
         },
         Some(auth),
     );

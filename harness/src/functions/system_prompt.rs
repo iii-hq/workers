@@ -96,23 +96,38 @@ pub async fn handle(
         filesystem_root.as_deref(),
         deps.filesystem_boundary("shell::exec").await,
         response_language,
+        record
+            .as_ref()
+            .and_then(|record| record.options.composer_args.as_deref()),
         policy,
+        record
+            .as_ref()
+            .filter(|_| cfg.co_author)
+            .map(|record| record.options.model.as_str()),
         seeded,
     );
     let skills = record
         .as_ref()
         .and_then(|record| record.options.skill_context.as_ref())
         .and_then(|context| context.baseline.clone());
+    // The injections the session's next step selects, as the turn loop
+    // selects them.
+    let selection = match record.as_ref() {
+        Some(record) => deps.hooks.static_injection_input(record, record.step),
+        None => serde_json::json!({
+            "point": crate::hooks::HookPoint::PreGenerate.input_name(),
+            "session_id": req.session_id,
+        }),
+    };
     let injections = deps
         .hooks
-        .pre_generate
-        .ordered()
+        .static_injections(&selection)
         .into_iter()
         .filter_map(|binding| {
             let body = binding.inject_prompt?;
             Some(SystemPromptPart {
                 kind: SystemPromptPartKind::Injected,
-                name: Some(worker_name(&binding.function_id)),
+                name: Some(worker_name(&binding.target)),
                 body,
             })
         })
@@ -173,17 +188,17 @@ fn build_parts(
     let selected = selected.filter(|prompt| !prompt.body.is_empty());
     let strategy = selected.as_ref().map(|prompt| prompt.strategy);
     let mut parts = Vec::new();
-    if let Some(built_in) = built_in {
-        if !matches!(
+    if let Some(built_in) = built_in
+        && !matches!(
             strategy,
             Some(SystemPromptStrategy::Override | SystemPromptStrategy::Disabled)
-        ) {
-            parts.push(SystemPromptPart {
-                kind: SystemPromptPartKind::BuiltIn,
-                name: Some(built_in_name),
-                body: built_in,
-            });
-        }
+        )
+    {
+        parts.push(SystemPromptPart {
+            kind: SystemPromptPartKind::BuiltIn,
+            name: Some(built_in_name),
+            body: built_in,
+        });
     }
     if let Some(prompt) =
         selected.filter(|prompt| prompt.strategy != SystemPromptStrategy::Disabled)
@@ -201,12 +216,13 @@ fn build_parts(
             body,
         });
     }
+    // Hook prompts sit in the stable prefix, before the per-session context.
+    parts.extend(injections);
     parts.push(SystemPromptPart {
         kind: SystemPromptPartKind::Runtime,
         name: None,
         body: runtime,
     });
-    parts.extend(injections);
     parts
 }
 
@@ -264,11 +280,11 @@ mod tests {
                 SystemPromptPartKind::BuiltIn,
                 SystemPromptPartKind::Selected,
                 SystemPromptPartKind::Skills,
-                SystemPromptPartKind::Runtime,
                 SystemPromptPartKind::Injected,
+                SystemPromptPartKind::Runtime,
             ]
         );
-        assert_eq!(parts[4].name.as_deref(), Some("fp"));
+        assert_eq!(parts[3].name.as_deref(), Some("fp"));
         assert_eq!(parts[2].body, "skill index");
     }
 

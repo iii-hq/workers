@@ -1,9 +1,8 @@
 /**
  * claude::* function registrations. `claude::run` accepts either a bare
  * `prompt` string or the shared agent entrypoint shape (`messages` array of
- * role/content-block messages), so anything that can drive
- * `run::start_and_wait` — the acp worker, the console, another worker — can
- * drive Claude Code unchanged.
+ * role/content-block messages), so the acp worker (`--brain-fn claude::run`)
+ * or another worker can drive Claude Code unchanged.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -13,7 +12,9 @@ import { z } from 'zod';
 import type { Config } from './config.js';
 import type { Emit } from './agent-feed.js';
 import { fetchIiiContext } from './iii-context.js';
-import { localPluginDir } from './local-plugin.js';
+import { headlessPlugin } from './iii-plugin/headless.js';
+import { pluginLoaded } from './iii-plugin/install.js';
+import { headlessTools } from './iii-plugin/shared/mode.js';
 import {
   lastAssistant,
   makeAssistantMessage,
@@ -25,12 +26,16 @@ import {
 } from './map.js';
 import { listSessions, loadSession, saveSession } from './state.js';
 import {
-  appendTranscript,
+  childSessionOwnership,
   linkChildSession,
   recordTaskOutcome,
   setSessionStatus,
+  settleSessionStatus,
+  type Ownership,
 } from './session-link.js';
+import { ChildTranscript, type TurnSink } from './session-writer.js';
 import { runTurnSpan } from './trace.js';
+import { markHeadless, recordTurn, type TurnSettle } from './turns.js';
 import type { AgentMessage, FunctionResultMessage, SessionRecord } from './types.js';
 
 const ContentBlockSchema = z.object({ type: z.string() }).passthrough();
@@ -43,12 +48,22 @@ const RunPayloadSchema = z.object({
   session_id: z
     .string()
     .optional()
-    .describe('iii session id; reuse to resume the same Claude Code conversation'),
+    .describe(
+      'iii session id. Choose one to observe its settle before the call, or reuse one to resume that Claude Code conversation. Minted when omitted.',
+    ),
   parent_session_id: z
     .string()
     .optional()
     .describe(
       'The session delegating this run. Written to the child session metadata, which is what nests it under its parent in the console — the same link a harness sub-agent carries.',
+    ),
+  turn_id: z
+    .string()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe(
+      'Names this turn; echoed in its claude_turns settle so an observer registered before the call can filter on it. Minted when omitted.',
     ),
   prompt: z.string().optional().describe('The user prompt for this turn'),
   messages: z
@@ -95,7 +110,7 @@ export { RunPayloadSchema };
 
 /**
  * A delegated task. Same shape as a run, except the work is named `task` and
- * required: an orchestrator firing a trigger has one thing to say, and a
+ * required: an orchestrator handing off work has one thing to say, and a
  * sub-agent with no task is a bug rather than an empty turn.
  */
 const TaskPayloadSchema = RunPayloadSchema.omit({ prompt: true, messages: true }).extend({
@@ -114,7 +129,7 @@ const SessionIdSchema = z.object({
 // The registry's publish validator has no `$schema` meta-schema registered, so
 // the draft-2020-12 `$schema` key z.toJSONSchema stamps at the root fails
 // publish. Strip it; the schema body is what the engine + registry consume.
-function jsonSchema(schema: z.ZodType): Record<string, unknown> {
+export function jsonSchema(schema: z.ZodType): Record<string, unknown> {
   const out = z.toJSONSchema(schema) as Record<string, unknown>;
   delete out.$schema;
   return out;
@@ -140,10 +155,13 @@ const SessionRecordSchema = z.object({
   total_cost_usd: z.number(),
   usage: UsageSchema.nullable(),
   updated_at_ms: z.number(),
+  turn_id: z.string().optional(),
+  stop_reason: z.string().optional(),
 });
 const RUN_RESPONSE_FORMAT = jsonSchema(
   z.object({
     session_id: z.string(),
+    turn_id: z.string().optional(),
     claude_session_id: z.string().nullable().optional(),
     result: z.string().optional(),
     stop_reason: z.string().optional(),
@@ -156,7 +174,15 @@ const RUN_RESPONSE_FORMAT = jsonSchema(
   }),
 );
 const START_RESPONSE_FORMAT = jsonSchema(
-  z.object({ session_id: z.string(), started: z.boolean() }),
+  z.object({
+    session_id: z.string(),
+    turn_id: z.string().optional(),
+    started: z.boolean(),
+    // A follow-up while the previous run is still saving, or while another
+    // process has the conversation open: not started.
+    busy: z.boolean().optional(),
+    reason: z.string().optional(),
+  }),
 );
 const STOP_RESPONSE_FORMAT = jsonSchema(
   z.object({ session_id: z.string(), stopped: z.boolean(), reason: z.string().optional() }),
@@ -166,8 +192,34 @@ const STATUS_RESPONSE_FORMAT = jsonSchema(
 );
 const SESSIONS_RESPONSE_FORMAT = jsonSchema(z.object({ sessions: z.array(SessionRecordSchema) }));
 
-type LiveRun = { interrupt: () => Promise<void> };
+/**
+ * A run's slot. `interrupt` is a placeholder until the query exists; a stop
+ * that arrives before then sets `stopped`, which the run checks just before
+ * creating the query, so the stop is honored rather than lost.
+ */
+type LiveRun = { interrupt: () => Promise<void>; stopped?: boolean };
 const live = new Map<string, LiveRun>();
+
+/** Sessions this worker has run a turn in since it started, kept until the
+ *  startup scan ends: that scan must not settle any of them. */
+const ranSinceBoot = new Set<string>();
+let trackingSinceBoot = true;
+
+/** Whether this worker has run (or is running) a turn in `sessionId` since it started. */
+export function ranSinceStart(sessionId: string): boolean {
+  return live.has(sessionId) || ranSinceBoot.has(sessionId);
+}
+
+/** Whether a run holds `sessionId`'s slot right now. */
+export function isLive(sessionId: string): boolean {
+  return live.has(sessionId);
+}
+
+/** The startup scan is over: stop remembering. */
+export function startupScanDone(): void {
+  trackingSinceBoot = false;
+  ranSinceBoot.clear();
+}
 
 /** Best-effort: flip a session record to `error` so a failed background run
  *  never leaves it stuck in `working`. Swallows its own failure. */
@@ -199,7 +251,7 @@ export function extractPrompt(payload: RunPayload): string {
 function gatedCanUseTool(iii: IIIClient, session_id: string) {
   return async (toolName: string, input: Record<string, unknown>): Promise<PermissionResult> => {
     try {
-      const res = await iii.trigger<unknown, { decision?: string; behavior?: string }>({
+      const res = await iii.call<unknown, { decision?: string; behavior?: string }>({
         function_id: 'policy::check_permissions',
         payload: { session_id, function_id: `claude-code::${toolName}`, args: input },
         timeoutMs: 5_000,
@@ -229,8 +281,11 @@ export async function executeRun(
   emit: Emit,
   emitRaw: Emit,
   payload: RunPayload,
+  /** Why this turn may not resume its conversation; never rejects. */
+  refusal?: Promise<string | undefined>,
 ): Promise<Record<string, unknown>> {
   const session_id = payload.session_id ?? randomUUID();
+  const turn_id = payload.turn_id ?? randomUUID();
   const prompt = extractPrompt(payload);
   // One live run per session. Reserve the slot atomically: the has-check and
   // the set happen with NO await between them, so two concurrent same-session
@@ -240,21 +295,74 @@ export async function executeRun(
   if (live.has(session_id)) {
     return { session_id, busy: true, reason: 'a run is already active for this session' };
   }
-  const handle: LiveRun = { interrupt: async () => {} };
+  const handle: LiveRun = {
+    interrupt: async () => {
+      handle.stopped = true;
+    },
+  };
   live.set(session_id, handle);
+  // With the slot held: a stop meanwhile is honored, and a terminal opening
+  // the session meanwhile sees it live.
+  const refused = await refusal;
+  if (refused) {
+    live.delete(session_id);
+    return { session_id, busy: true, reason: refused };
+  }
+  if (trackingSinceBoot) ranSinceBoot.add(session_id);
 
+  let settle: Omit<TurnSettle, 'id' | 'source' | 'turn_id' | 'settled_at_ms'> = {
+    status: 'error',
+  };
   try {
     // A run that names a parent is a sub-agent: give it a linked session first,
     // because `parent_session_id` only applies on creation, and that link is
-    // what nests it in the console.
-    const linked = payload.parent_session_id
+    // what nests it in the console. A later turn on the same child (resumed
+    // with its session id alone) stays a child.
+    const link = payload.parent_session_id
       ? await linkChildSession(iii, {
           sessionId: session_id,
           parentSessionId: payload.parent_session_id,
           task: prompt,
         })
-      : { linked: false, detail: '' };
-    if (linked.linked) await setSessionStatus(iii, session_id, 'working');
+      : undefined;
+    // Ownership, not the link's success, decides: `session::ensure` adopts an
+    // existing session without comparing owners, but it does answer with the
+    // stored metadata — the evidence used first. Only a session this worker
+    // created is ever written to.
+    let ownership: Ownership =
+      link && link.owner !== 'unknown' ? link.owner : await childSessionOwnership(iii, session_id);
+    if (ownership === 'child') await setSessionStatus(iii, session_id, 'working');
+    // The feeds are a live tape: a window opened after the run has nothing to
+    // replay from them. A child's turn is written to session-manager AS IT
+    // HAPPENS — the prompt now, each message streaming in place — so the
+    // console renders it like any chat, whichever entrypoint started it. When
+    // ownership could not be read yet, the writer only keeps the turn and
+    // asks again at the end.
+    const writer =
+      ownership === 'other'
+        ? undefined
+        : new ChildTranscript(iii, session_id, ownership === 'child', prompt);
+    const finish = async (status: 'done' | 'error', reason?: string) => {
+      if (!writer) return;
+      const written = await writer.finish(async () => {
+        ownership = await childSessionOwnership(iii, session_id);
+        if (ownership !== 'child') return false;
+        await setSessionStatus(iii, session_id, 'working');
+        return true;
+      });
+      if (!written.write) return;
+      // Transcript first, status second: the console opens a child on `done`,
+      // and a transcript that could not be written whole is never `done`.
+      if (written.complete) await settleSessionStatus(iii, session_id, status, reason);
+      else {
+        await settleSessionStatus(
+          iii,
+          session_id,
+          'error',
+          reason ?? 'the transcript could not be saved in full',
+        );
+      }
+    };
     // One turn, one traced scope. The identity keys are the harness's own, so
     // a headless Claude Code turn groups and labels itself in the console's
     // trace views like a native turn — and every call the turn makes inherits
@@ -263,20 +371,75 @@ export async function executeRun(
       'claude::run turn',
       {
         sessionId: session_id,
-        turnId: randomUUID(),
+        turnId: turn_id,
         kind: 'claude.run',
         message: prompt,
       },
-      () => runReserved(iii, cfg, emit, emitRaw, payload, session_id, prompt, handle),
+      () =>
+        runReserved(
+          iii,
+          cfg,
+          emit,
+          emitRaw,
+          { ...payload, turn_id },
+          session_id,
+          prompt,
+          handle,
+          writer,
+        ),
     ).catch(async (err) => {
-      if (linked.linked) await setSessionStatus(iii, session_id, 'error', String(err));
+      writer?.note('error', String(err));
+      await finish('error', String(err));
       throw err;
     });
-    if (linked.linked) await setSessionStatus(iii, session_id, 'done');
-    return result;
+    const stop = String(result.stop_reason ?? 'end');
+    const said =
+      typeof result.result === 'string' && result.result
+        ? result.result
+        : `Claude Code stopped: ${stop}`;
+    // A turn that hit a cap or failed ends with how it ended: entries already
+    // written cannot have their stop reason rewritten.
+    if (stop !== 'end') writer?.note(stop, said);
+    await finish(
+      result.is_error === true ? 'error' : 'done',
+      result.is_error === true ? said : stop === 'interrupted' ? 'stopped' : undefined,
+    );
+    const stopped = stop === 'interrupted';
+    settle = {
+      status: stopped ? 'stopped' : result.is_error === true ? 'error' : 'completed',
+      stop_reason: stop,
+      ...(typeof result.claude_session_id === 'string'
+        ? { claude_session_id: result.claude_session_id }
+        : {}),
+      ...(typeof result.result === 'string' ? { result: result.result } : {}),
+      ...(!stopped && result.is_error === true ? { error: said } : {}),
+    };
+    return { ...result, turn_id };
+  } catch (err) {
+    settle = { status: 'error', error: String(err) };
+    throw err;
   } finally {
     if (live.get(session_id) === handle) live.delete(session_id);
+    // Last, after the final status and the slot: an observer woken by it can
+    // start the next turn on this session at once.
+    await recordTurn(iii, {
+      id: session_id,
+      source: 'run',
+      turn_id,
+      ...settle,
+      settled_at_ms: Date.now(),
+    });
   }
+}
+
+function publishing(feed: Emit, name: string): Emit {
+  return async (sessionId, event) => {
+    try {
+      await feed(sessionId, event);
+    } catch (err) {
+      console.warn(`claude-code: ${name} delivery failed for ${sessionId}: ${String(err)}`);
+    }
+  };
 }
 
 async function runReserved(
@@ -288,9 +451,14 @@ async function runReserved(
   session_id: string,
   prompt: string,
   handle: LiveRun,
+  sink?: TurnSink,
 ): Promise<Record<string, unknown>> {
   const prior = await loadSession(iii, session_id);
   const d = cfg.defaults;
+  // A feed is a live view: one that cannot deliver must never end the turn or
+  // cost the child transcript a message.
+  const agentFeed = publishing(emit, 'claude::on-agent-event');
+  const rawFeed = publishing(emitRaw, 'claude::on-raw-event');
 
   const record: SessionRecord = prior ?? {
     session_id,
@@ -311,163 +479,249 @@ async function runReserved(
   // worker keeps no copy of the prompt or of the skills index.
   const iiiContext = payload.iii_context ?? cfg.iii_context;
   const context = iiiContext ? await fetchIiiContext(iii) : null;
-  const append = [context?.text ?? '', userAppend].filter(Boolean).join('\n\n');
-  // The same plugin the terminal half loads: the SDK turns a local plugin into
-  // the CLI's own `--plugin-dir`, so a headless turn gets the identical hooks
-  // and the identical iii skill.
-  const plugin = iiiContext ? await localPluginDir(iii) : { dir: '', detail: '' };
-  const options: Options = {
-    ...(plugin.dir ? { plugins: [{ type: 'local' as const, path: plugin.dir }] } : {}),
-    ...(record.model ? { model: record.model } : {}),
-    ...(record.cwd ? { cwd: record.cwd } : {}),
-    ...(prior?.claude_session_id ? { resume: prior.claude_session_id } : {}),
-    maxTurns: payload.max_turns ?? d.max_turns,
-    // with the approval gate on, the operator wants every tool call routed
-    // through canUseTool; bypassPermissions skips it, so the gate forces a
-    // mode that keeps canUseTool authoritative regardless of the caller
-    permissionMode: cfg.approval_gate ? 'default' : (payload.permission_mode ?? d.permission_mode),
-    allowedTools: [
-      ...(payload.allowed_tools ?? d.allowed_tools),
-      // the iii context teaches discovery through the CLI; the matching
-      // allow rule is what lets those calls run headless
-      ...(iiiContext ? ['Bash(iii *)'] : []),
-    ],
-    disallowedTools: payload.disallowed_tools ?? d.disallowed_tools,
-    systemPrompt: payload.system_prompt
-      ? payload.system_prompt
-      : { type: 'preset', preset: 'claude_code', ...(append ? { append } : {}) },
-    settingSources: [],
-    ...(cfg.claude_executable ? { pathToClaudeCodeExecutable: cfg.claude_executable } : {}),
-    ...callerOptions(payload, cfg),
-    ...(cfg.approval_gate ? { canUseTool: gatedCanUseTool(iii, session_id) } : {}),
-  };
+  // The published `iii` plugin, installed in the folder the turn runs in when
+  // it is not (iii-plugin/headless.ts), and the turn's environment read now:
+  // III_MCP_URL (the http worker's current address plus /mcp) and III_CLI.
+  const plugin = await headlessPlugin(iii, cfg, record.cwd, iiiContext);
+  if (plugin.detail) console.warn(`claude-code: ${plugin.detail}`);
+  const loaded = pluginLoaded(plugin.status);
+  const withMcp = plugin.mcp.available;
+  {
+    // The default profile is appended to Claude Code's own system prompt: an agent
+    // (`--agent`) would replace it, and with it Claude Code's operating rules.
+    // The runtime text teaches the `iii` CLI as the only way in: with
+    // mcp-server, the default profile and its engine guide (both ways in) take its place.
+    const runtime = iiiContext && withMcp ? '' : (context?.text ?? '');
+    const append = [runtime, plugin.mode, userAppend].filter(Boolean).join('\n\n');
+    const options: Options = {
+      env: plugin.env,
+      ...(record.model ? { model: record.model } : {}),
+      ...(record.cwd ? { cwd: record.cwd } : {}),
+      ...(prior?.claude_session_id ? { resume: prior.claude_session_id } : {}),
+      maxTurns: payload.max_turns ?? d.max_turns,
+      // with the approval gate on, the operator wants every tool call routed
+      // through canUseTool; bypassPermissions skips it, so the gate forces a
+      // mode that keeps canUseTool authoritative regardless of the caller
+      permissionMode: cfg.approval_gate
+        ? 'default'
+        : (payload.permission_mode ?? d.permission_mode),
+      allowedTools: [
+        ...(payload.allowed_tools ?? d.allowed_tools),
+        // the iii context teaches discovery through the CLI; the matching
+        // allow rule is what lets those calls run headless
+        ...(iiiContext ? ['Bash(iii *)'] : []),
+        // With mcp-server, the iii tools run without a prompt nobody would
+        // answer: rbac-proxy is what bounds them.
+        ...(iiiContext && withMcp ? headlessTools(cfg.approval_gate) : []),
+      ],
+      disallowedTools: payload.disallowed_tools ?? d.disallowed_tools,
+      systemPrompt: payload.system_prompt
+        ? payload.system_prompt
+        : { type: 'preset', preset: 'claude_code', ...(append ? { append } : {}) },
+      // The plugin is installed in the folder's local settings: read them
+      // only when it is there, so a turn without it reads no settings.
+      settingSources: loaded ? ['local'] : [],
+      ...(cfg.claude_executable ? { pathToClaudeCodeExecutable: cfg.claude_executable } : {}),
+      // A child session renders its turn live: ask for the stream. Before the
+      // caller's options, so a caller can still turn it off.
+      ...(sink?.streaming ? { includePartialMessages: true } : {}),
+      ...callerOptions(payload, cfg),
+      ...(cfg.approval_gate ? { canUseTool: gatedCanUseTool(iii, session_id) } : {}),
+    };
 
-  const q = query({ prompt, options });
-  // promote the placeholder to the real interrupt now that the query exists.
-  // Its answer is discarded on purpose: a caller of `claude::stop` learns
-  // whether a run WAS live from the stop response, and the SDK's control
-  // reply adds nothing a caller can act on.
-  handle.interrupt = async () => {
-    await q.interrupt();
-  };
+    // A stop that arrived during setup: start no query. The turn ends like an
+    // interrupted one (stop_reason `interrupted`, not an error). No await sits
+    // between this check and the handle's promotion, so no stop slips between.
+    const stoppedEarly = handle.stopped === true;
+    const q = stoppedEarly ? null : query({ prompt, options });
+    // promote the placeholder to the real interrupt now that the query exists.
+    // Its answer is discarded on purpose: a caller of `claude::stop` learns
+    // whether a run WAS live from the stop response, and the SDK's control
+    // reply adds nothing a caller can act on.
+    if (q) {
+      handle.interrupt = async () => {
+        await q.interrupt();
+      };
+    }
 
-  // persist `working` only once the query + live handle exist, so a throw
-  // during setup never leaves the record stuck in `working`
-  record.status = 'working';
-  record.updated_at_ms = Date.now();
-  await saveSession(iii, record);
+    // persist `working` only once the query + live handle exist, so a throw
+    // during setup never leaves the record stuck in `working`
+    record.status = 'working';
+    record.turn_id = payload.turn_id;
+    record.updated_at_ms = Date.now();
+    await saveSession(iii, record);
 
-  const transcript: AgentMessage[] = [];
-  const pendingResults: FunctionResultMessage[] = [];
-  const calls: ToolCallIndex = new Map();
-  let resultText = '';
-  let stopReason = 'end';
-  let isError = false;
+    const transcript: AgentMessage[] = [];
+    const pendingResults: FunctionResultMessage[] = [];
+    const calls: ToolCallIndex = new Map();
+    let resultText = '';
+    let stopReason = 'end';
+    let isError = false;
+    /** Whether a claude::stop had landed when the turn's outcome arrived: a
+     *  stop after an SDK error result must not hide that failure. */
+    let stoppedAtOutcome = false;
 
-  try {
-    for await (const msg of q) {
-      await emitRaw(session_id, msg);
-      if (msg.type === 'system' && msg.subtype === 'init') {
-        record.claude_session_id = msg.session_id;
-        await saveSession(iii, record);
-      } else if (msg.type === 'assistant') {
-        const usage = mapUsage(msg.message.usage);
-        const content = mapAssistantContent(msg.message.content as never, calls);
-        const assistant = makeAssistantMessage(content, msg.message.model ?? record.model, usage);
-        transcript.push(assistant);
-        await emit(session_id, { type: 'message_complete', message: assistant });
-        for (const block of content) {
-          if (block.type === 'function_call') {
-            await emit(session_id, {
-              type: 'function_execution_start',
-              function_call_id: block.id,
-              function_id: block.function_id,
-              args: block.arguments,
+    if (stoppedEarly) {
+      stopReason = 'interrupted';
+      resultText = 'Stopped before the turn started.';
+    }
+    try {
+      for await (const msg of q ?? []) {
+        // The child transcript sees every event before the feeds or the record
+        // do, so neither failing can lose what the turn produced.
+        if (msg.type === 'stream_event') sink?.streamEvent((msg as { event?: unknown }).event);
+        if (msg.type === 'result') stoppedAtOutcome = handle.stopped === true;
+        await rawFeed(session_id, msg);
+        if (msg.type === 'system' && msg.subtype === 'init') {
+          markHeadless(msg.session_id);
+          record.claude_session_id = msg.session_id;
+          await saveSession(iii, record);
+        } else if (msg.type === 'assistant') {
+          const usage = mapUsage(msg.message.usage);
+          const content = mapAssistantContent(msg.message.content as never, calls);
+          const assistant = makeAssistantMessage(content, msg.message.model ?? record.model, usage);
+          sink?.assistant(
+            (msg.message as { id?: string }).id,
+            content,
+            msg.message.model ?? record.model,
+            usage,
+          );
+          transcript.push(assistant);
+          await agentFeed(session_id, { type: 'message_complete', message: assistant });
+          for (const block of content) {
+            if (block.type === 'function_call') {
+              await agentFeed(session_id, {
+                type: 'function_execution_start',
+                function_call_id: block.id,
+                function_id: block.function_id,
+                args: block.arguments,
+              });
+            }
+          }
+        } else if (msg.type === 'user') {
+          const blocks = Array.isArray(msg.message.content) ? msg.message.content : [];
+          for (const b of blocks as unknown as Array<Record<string, unknown>>) {
+            if (b.type !== 'tool_result') continue;
+            const callId = String(b.tool_use_id ?? '');
+            const call = calls.get(callId);
+            const content = mapToolResultContent(b.content);
+            const fr = makeFunctionResult(
+              callId,
+              call?.function_id ?? 'claude-code::unknown',
+              content,
+              b.is_error === true,
+            );
+            sink?.functionResult(fr);
+            transcript.push(fr);
+            pendingResults.push(fr);
+            await agentFeed(session_id, {
+              type: 'function_execution_end',
+              function_call_id: callId,
+              function_id: fr.function_id,
+              result: { content, details: null },
+              is_error: fr.is_error,
+              duration_ms: call ? Date.now() - call.started_at : 0,
             });
           }
+        } else if (msg.type === 'result') {
+          record.claude_session_id = msg.session_id ?? record.claude_session_id;
+          record.turns += msg.num_turns ?? 1;
+          record.total_cost_usd += msg.total_cost_usd ?? 0;
+          record.usage = mapUsage(msg.usage);
+          isError = msg.is_error === true;
+          stopReason = msg.subtype === 'success' ? 'end' : msg.subtype;
+          // A failed result may carry its reason only in `errors`.
+          resultText =
+            'result' in msg && typeof msg.result === 'string' && msg.result
+              ? msg.result
+              : 'errors' in msg && Array.isArray(msg.errors) && msg.errors.length
+                ? msg.errors.map(String).join('; ')
+                : '';
         }
-      } else if (msg.type === 'user') {
-        const blocks = Array.isArray(msg.message.content) ? msg.message.content : [];
-        for (const b of blocks as unknown as Array<Record<string, unknown>>) {
-          if (b.type !== 'tool_result') continue;
-          const callId = String(b.tool_use_id ?? '');
-          const call = calls.get(callId);
-          const content = mapToolResultContent(b.content);
-          const fr = makeFunctionResult(
-            callId,
-            call?.function_id ?? 'claude-code::unknown',
-            content,
-            b.is_error === true,
-          );
-          transcript.push(fr);
-          pendingResults.push(fr);
-          await emit(session_id, {
-            type: 'function_execution_end',
-            function_call_id: callId,
-            function_id: fr.function_id,
-            result: { content, details: null },
-            is_error: fr.is_error,
-            duration_ms: call ? Date.now() - call.started_at : 0,
-          });
-        }
-      } else if (msg.type === 'result') {
-        record.claude_session_id = msg.session_id ?? record.claude_session_id;
-        record.turns += msg.num_turns ?? 1;
-        record.total_cost_usd += msg.total_cost_usd ?? 0;
-        record.usage = mapUsage(msg.usage);
-        isError = msg.is_error === true;
-        stopReason = msg.subtype === 'success' ? 'end' : msg.subtype;
-        resultText = 'result' in msg && typeof msg.result === 'string' ? msg.result : '';
       }
+    } catch (err) {
+      stoppedAtOutcome = handle.stopped === true;
+      isError = true;
+      stopReason = 'error';
+      resultText = String(err);
     }
-  } catch (err) {
-    isError = true;
-    stopReason = 'error';
-    resultText = String(err);
-  }
-  // slot release is handled by executeRun's finally (covers setup throws too)
+    // A requested stop: the interrupted query answers with an error result (or
+    // throws), which is how it was stopped, not a failure. A turn that finished
+    // before the stop landed keeps its own outcome.
+    if (stoppedAtOutcome && !stoppedEarly && (isError || stopReason !== 'end')) {
+      isError = false;
+      stopReason = 'interrupted';
+      resultText = 'Stopped by claude::stop.';
+    }
+    // slot release is handled by executeRun's finally (covers setup throws too)
 
-  record.status = isError ? 'error' : 'done';
-  record.updated_at_ms = Date.now();
-  await saveSession(iii, record);
+    record.status = isError ? 'error' : 'done';
+    record.stop_reason = stopReason;
+    record.updated_at_ms = Date.now();
+    await saveSession(iii, record);
 
-  if (transcript.length === 0) {
-    transcript.push(
-      makeAssistantMessage(
+    if (transcript.length === 0) {
+      const closing = makeAssistantMessage(
         [{ type: 'text', text: resultText }],
         record.model,
         record.usage,
         stopReason,
-      ),
-    );
-  }
-  await emit(session_id, {
-    type: 'turn_end',
-    message: lastAssistant(transcript),
-    function_results: pendingResults,
-  });
-  await emit(session_id, { type: 'agent_end', messages: transcript });
+      );
+      sink?.terminal(closing);
+      transcript.push(closing);
+    }
+    await agentFeed(session_id, {
+      type: 'turn_end',
+      message: lastAssistant(transcript),
+      function_results: pendingResults,
+    });
+    await agentFeed(session_id, { type: 'agent_end', messages: transcript });
 
-  return {
-    session_id,
-    claude_session_id: record.claude_session_id,
-    result: resultText,
-    stop_reason: stopReason,
-    is_error: isError,
-    num_turns: record.turns,
-    total_cost_usd: record.total_cost_usd,
-    usage: record.usage,
-  };
+    return {
+      session_id,
+      claude_session_id: record.claude_session_id,
+      result: resultText,
+      stop_reason: stopReason,
+      is_error: isError,
+      num_turns: record.turns,
+      total_cost_usd: record.total_cost_usd,
+      usage: record.usage,
+    };
+  }
 }
 
-export function register(iii: IIIClient, getCfg: () => Config, emit: Emit, emitRaw: Emit): void {
+export function register(
+  iii: IIIClient,
+  getCfg: () => Config,
+  emit: Emit,
+  emitRaw: Emit,
+  heldElsewhere: (claudeSessionId: string) => Promise<boolean> = async () => false,
+): void {
+  // A turn resumes its conversation beside any process that has it open, and
+  // both would write one transcript. `live` only knows the runs of this worker.
+  const refuse = async (session_id: string | undefined, options: RunPayload['options']) => {
+    if (!session_id || options?.resume || options?.forkSession) return undefined;
+    try {
+      const record = await loadSession(iii, session_id);
+      if (record?.claude_session_id && (await heldElsewhere(record.claude_session_id))) {
+        return 'the conversation is open in another process, such as a terminal; exit Claude there, or pass options.forkSession: true to continue in a copy';
+      }
+    } catch (err) {
+      console.warn(`claude-code: could not check who has ${session_id} open: ${String(err)}`);
+    }
+    return undefined;
+  };
+
   iii.registerFunction(
     'claude::run',
-    async (payload: unknown) =>
-      executeRun(iii, getCfg(), emit, emitRaw, RunPayloadSchema.parse(payload ?? {})),
+    async (payload: unknown) => {
+      const parsed = RunPayloadSchema.parse(payload ?? {});
+      const refusal = refuse(parsed.session_id, parsed.options);
+      return executeRun(iii, getCfg(), emit, emitRaw, parsed, refusal);
+    },
     {
       description:
-        'Run one Claude Code turn and wait for the result. Accepts `prompt` or a `messages` array plus a raw SDK `options` pass-through; publishes raw Claude Code messages on the claude::raw-event trigger type and AgentEvent frames on claude::agent-event (bind with { session_id }), and returns {session_id, result, usage, total_cost_usd}.',
+        'Run one Claude Code turn and wait for the result. Accepts `prompt` or a `messages` array plus a raw SDK `options` pass-through; publishes raw Claude Code messages on claude::on-raw-event and AgentEvent frames on claude::on-agent-event (observe with args { session_id }), writes the turn settle to state scope `claude_turns` (key: session_id), and returns {session_id, turn_id, result, usage, total_cost_usd}.',
       request_format: RUN_REQUEST_FORMAT,
       response_format: RUN_RESPONSE_FORMAT,
     },
@@ -478,33 +732,50 @@ export function register(iii: IIIClient, getCfg: () => Config, emit: Emit, emitR
     async (payload: unknown) => {
       const parsed = RunPayloadSchema.parse(payload ?? {});
       const session_id = parsed.session_id ?? randomUUID();
-      void executeRun(iii, getCfg(), emit, emitRaw, { ...parsed, session_id }).catch(
-        async (err) => {
-          console.error(`claude::start background run failed for ${session_id}: ${String(err)}`);
-          // never leave the record stuck in `working`: a failure inside the
-          // turn's own terminal save lands here, so mark it error best-effort
-          await markSessionError(iii, session_id);
-        },
-      );
-      return { session_id, started: true };
+      const turn_id = parsed.turn_id ?? randomUUID();
+      // Refuse here, not in the background: a busy result from executeRun
+      // would be discarded and the caller told `started: true` for a prompt
+      // that never runs (a follow-up sent on `agent_end` lands in the window
+      // where the previous turn is still writing its transcript).
+      if (live.has(session_id)) {
+        return {
+          session_id,
+          started: false,
+          busy: true,
+          reason: 'a run is already active for this session',
+        };
+      }
+      const refusal = refuse(parsed.session_id, parsed.options);
+      const run: RunPayload = { ...parsed, session_id, turn_id };
+      void executeRun(iii, getCfg(), emit, emitRaw, run, refusal).catch(async (err) => {
+        console.error(`claude::start background run failed for ${session_id}: ${String(err)}`);
+        // never leave the record stuck in `working`: a failure inside the
+        // turn's own terminal save lands here, so mark it error best-effort
+        await markSessionError(iii, session_id);
+      });
+      const reason = await refusal;
+      if (reason) return { session_id, started: false, busy: true, reason };
+      return { session_id, turn_id, started: true };
     },
     {
       description:
-        'Start a Claude Code turn and return immediately; bind claude::agent-event with { session_id } for progress and turn_end.',
+        'Start a Claude Code turn and return immediately with {session_id, turn_id}; observe claude::on-agent-event with args { session_id } for progress. To be woken when it ends: choose a session_id and a turn_id, observe state::on-changed with filters { "input.scope": { "$eq": "claude_turns" }, "input.key": { "$eq": session_id }, "input.new_value.turn_id": { "$eq": turn_id } } BEFORE calling, then pass both ids here. An id you leave out is minted, and that observer never fires. The event\'s new_value is the settle: status, result, error.',
       request_format: RUN_REQUEST_FORMAT,
       response_format: START_RESPONSE_FORMAT,
     },
   );
 
-  // The sub-agent entrypoint an orchestrator FIRES rather than calls: a trigger
-  // bound to this id delivers a task, the ids come back at once, and the
-  // outcome arrives the way a harness sub-agent's does — on `claude::agent-event`,
-  // in the child session, never as a return value the caller waits for.
+  // The sub-agent entrypoint an orchestrator hands work to without waiting: a
+  // call (or an observer targeting this id) delivers a task, the ids come back
+  // at once, and the outcome arrives the way a harness sub-agent's does — on
+  // `claude::on-agent-event`, in the child session, never as a return value
+  // the caller waits for.
   iii.registerFunction(
     'claude::task',
     async (payload: unknown) => {
       const parsed = TaskPayloadSchema.parse(payload ?? {});
       const session_id = parsed.session_id ?? randomUUID();
+      const turn_id = parsed.turn_id ?? randomUUID();
       if (live.has(session_id)) {
         return {
           session_id,
@@ -516,36 +787,33 @@ export function register(iii: IIIClient, getCfg: () => Config, emit: Emit, emitR
       const run: RunPayload = {
         ...parsed,
         session_id,
+        turn_id,
         prompt: parsed.task,
       };
       // Fire-and-forget, and REACTIVE: the caller is not held open for the
       // length of an agent run. When the task settles, its outcome is written
       // to state under `agent_tasks/<session id>`, which is what an
-      // orchestrator binds a `state` trigger to and gets woken by — the same
+      // orchestrator observes (`state::on-changed`) and gets woken by — the same
       // shape a harness sub-agent uses, with no polling and no blocking call.
-      // The turn is persisted as well as published. `claude::agent-event` is a
-      // live tape — a console window opened after the run has nothing to replay
-      // from it, which is why a finished sub-agent rendered blank with
-      // `message_count: 0`. The session manager is the durable side, so the
-      // transcript is written there when the turn ends.
-      const transcript: unknown[] = [];
-      const record: Emit = async (sid, event) => {
-        await emit(sid, event);
-        if ((event as { type?: string }).type === 'agent_end') {
-          const messages = (event as { messages?: unknown[] }).messages ?? [];
-          transcript.push(...messages);
-        }
-      };
-      void executeRun(iii, getCfg(), record, emitRaw, run)
+      // The transcript itself is persisted by executeRun, like any linked run.
+      const refusal = refuse(parsed.session_id, parsed.options);
+      void executeRun(iii, getCfg(), emit, emitRaw, run, refusal)
         .then(async (result) => {
-          await appendTranscript(iii, session_id, parsed.task, transcript);
+          // Refused, as answered below: no task ran, so there is no outcome.
+          if (result.busy === true) return;
+          // An SDK error result resolves normally: the outcome follows it,
+          // since the orchestrator reads this record as the task's outcome.
+          const text = typeof result.result === 'string' ? result.result : undefined;
+          const failed = result.is_error === true;
           await recordTaskOutcome(iii, {
             session_id,
             parent_session_id: parsed.parent_session_id,
             agent: 'claude-code',
             task: parsed.task,
-            status: 'done',
-            result: typeof result.result === 'string' ? result.result : undefined,
+            status: failed ? 'error' : 'done',
+            ...(failed
+              ? { error: text || `Claude Code stopped: ${String(result.stop_reason ?? 'error')}` }
+              : { result: text }),
             updated_at_ms: Date.now(),
           });
         })
@@ -562,11 +830,13 @@ export function register(iii: IIIClient, getCfg: () => Config, emit: Emit, emitR
             updated_at_ms: Date.now(),
           });
         });
-      return { session_id, started: true };
+      const reason = await refusal;
+      if (reason) return { session_id, started: false, busy: true, reason };
+      return { session_id, turn_id, started: true };
     },
     {
       description:
-        'Delegate one task to Claude Code and return its session id immediately — the sub-agent shape: it never parks the caller. The outcome is written to state under scope `agent_tasks`, key the child session id, so bind a `state` trigger on that BEFORE calling and be woken by it; progress arrives on claude::agent-event (bind with { session_id }). Pass `parent_session_id` to nest the child under the session that delegated it.',
+        'Delegate one task to Claude Code and return its session id and turn id immediately — the sub-agent shape: it never parks the caller. To be woken when it ends: choose a session_id and a turn_id, observe state::on-changed with filters { "input.scope": { "$eq": "claude_turns" }, "input.key": { "$eq": session_id }, "input.new_value.turn_id": { "$eq": turn_id } } BEFORE calling, then pass both ids here with the task. An id you leave out is minted, and that observer never fires. The event\'s new_value is the settle: status, result, error; a worker restart settles it too. Progress arrives on claude::on-agent-event (observe with args { session_id }). Pass `parent_session_id` to nest the child under the session that delegated it.',
       request_format: TASK_REQUEST_FORMAT,
       response_format: START_RESPONSE_FORMAT,
     },
@@ -578,6 +848,8 @@ export function register(iii: IIIClient, getCfg: () => Config, emit: Emit, emitR
       const { session_id } = SessionIdSchema.parse(payload ?? {});
       const run = live.get(session_id);
       if (!run) return { session_id, stopped: false, reason: 'no live run' };
+      // Marked first: the run reads it to tell a requested stop from a failure.
+      run.stopped = true;
       await run.interrupt();
       return { session_id, stopped: true };
     },
@@ -609,18 +881,6 @@ export function register(iii: IIIClient, getCfg: () => Config, emit: Emit, emitR
       description: 'List every Claude Code session this worker has run.',
       request_format: { type: 'object', properties: {} },
       response_format: SESSIONS_RESPONSE_FORMAT,
-    },
-  );
-
-  iii.registerFunction(
-    'run::start_and_wait',
-    async (payload: unknown) =>
-      executeRun(iii, getCfg(), emit, emitRaw, RunPayloadSchema.parse(payload ?? {})),
-    {
-      description:
-        'Alias for claude::run under the shared agent entrypoint: run a turn for {session_id, messages} and return when it ends.',
-      request_format: RUN_REQUEST_FORMAT,
-      response_format: RUN_RESPONSE_FORMAT,
     },
   );
 }

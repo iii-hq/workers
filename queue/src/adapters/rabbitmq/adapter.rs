@@ -6,7 +6,7 @@
 //! Port of `engine/src/workers/queue/adapters/rabbitmq/adapter.rs`. Seams
 //! applied for the standalone worker (mirrors every other adapter in this
 //! crate, e.g. `adapters/redis.rs`):
-//! - `Arc<Engine>` -> `Arc<dyn crate::trigger::Invoker>`.
+//! - `Arc<Engine>` -> `Arc<dyn crate::subscribers::Invoker>`.
 //! - The engine's `make_adapter`/`register_adapter!` factory-registration
 //!   macro (which plugs into the engine's own adapter registry) has no
 //!   equivalent here; instead this module exposes
@@ -49,16 +49,16 @@ use std::{
     collections::HashMap,
     str::FromStr,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
 use async_trait::async_trait;
-use lapin::{message::Delivery, options::*, Channel, Connection, ConnectionProperties};
+use lapin::{Channel, Connection, ConnectionProperties, message::Delivery, options::*};
 use serde_json::Value;
 use tokio::{
-    sync::{oneshot, Mutex, RwLock},
+    sync::{Mutex, RwLock, oneshot, watch},
     task::JoinHandle,
 };
 use uuid::Uuid;
@@ -66,17 +66,29 @@ use uuid::Uuid;
 use crate::adapter::{FunctionQueueConfig, QueueAdapter, QueueMessage, TopicInfo};
 use crate::store::TopicStats;
 use crate::subscriber_config::SubscriberQueueConfig;
-use crate::trigger::Invoker;
+use crate::subscribers::{Invoker, Subscriber};
 
 use super::naming::{FnQueueNames, RabbitNames};
 use super::publisher::Publisher;
 use super::retry::RetryHandler;
 use super::topology::TopologyManager;
-use super::types::{priority_from_data, Job, QueueMode, RabbitMQConfig};
+use super::types::{Job, QueueMode, RabbitMQConfig, priority_from_data};
 use super::worker::Worker;
+use crate::runtime::RECONNECT_CONNECT_TIMEOUT;
+
+/// How often [`RabbitMQAdapter::connection_lost`] re-checks the connection
+/// status, in case the error hook never fires.
+const CONNECTION_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub struct RabbitMQAdapter {
     connection: Arc<Connection>,
+    /// Flips to `true` from the connection's error hook. The connection never
+    /// recovers on its own: the worker rebuilds the adapter (see
+    /// `boot::supervise_connection`).
+    lost: watch::Receiver<bool>,
+    /// Carries every channel but the shared `channel`, see [`OpsConnection`].
+    /// Opened on first use, so boot and reconnect need one connection only.
+    ops: Mutex<Option<OpsConnection>>,
     publisher: Arc<Publisher>,
     retry_handler: Arc<RetryHandler>,
     topology: Arc<TopologyManager>,
@@ -89,6 +101,66 @@ pub struct RabbitMQAdapter {
     function_consumer_counter: AtomicU64,
     function_consumer_tasks: RwLock<Vec<FunctionConsumerHandle>>,
     function_queue_configs: RwLock<HashMap<String, FunctionQueueConfig>>,
+}
+
+/// A second connection for the per-call channels: inspection, DLQ browsing
+/// and function-queue topology. Those calls can make RabbitMQ close their
+/// channel (NOT_FOUND on a passive declare of a queue that was never made, a
+/// conflicting declare), and lapin reports that as an error of the whole
+/// connection. On the consumer connection it would rebuild the adapter, and a
+/// rebuild requeues every unacked delivery, so jobs still running would run
+/// again (#1919). lapin also keeps a closed channel's id unusable for the
+/// connection's life, so after such an error the connection is replaced (see
+/// [`OpsConnection::usable`]); the old one closes when its last channel is
+/// dropped.
+struct OpsConnection {
+    connection: Connection,
+    errored: Arc<AtomicBool>,
+    /// Channels opened on `connection`.
+    opened: u32,
+}
+
+impl OpsConnection {
+    async fn connect(amqp_url: &str) -> anyhow::Result<Self> {
+        let connection = Connection::connect(amqp_url, ConnectionProperties::default())
+            .await
+            // Never the URL: it carries the password.
+            .map_err(|e| anyhow::anyhow!("Failed to connect to RabbitMQ: {}", e))?;
+        let errored = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&errored);
+        let mut events = Box::pin(connection.events_listener());
+        tokio::spawn(async move {
+            use futures::StreamExt;
+            while let Some(event) = events.next().await {
+                if let lapin::Event::Error(_) = event {
+                    flag.store(true, Ordering::Release);
+                    return;
+                }
+            }
+        });
+        Ok(Self {
+            connection,
+            errored,
+            opened: 0,
+        })
+    }
+
+    fn usable(&self) -> bool {
+        self.connection.status().connected()
+            && !replace_due(
+                self.errored.load(Ordering::Acquire),
+                self.opened,
+                self.connection.configuration().channel_max(),
+            )
+    }
+}
+
+/// lapin hands channel ids out in a cycle of `channel_max`, and a poisoned id
+/// fails, then stays taken, when the cycle comes back to it. After an error
+/// the connection is replaced before that: half a cycle leaves room for ids
+/// skipped while still in use. Without an error, ids recycle fine.
+fn replace_due(errored: bool, opened: u32, channel_max: u16) -> bool {
+    errored && opened >= u32::from(channel_max).max(2) / 2
 }
 
 struct FunctionQueueDelivery {
@@ -132,11 +204,42 @@ impl RabbitMQAdapter {
         Self::resolve_dlq_name(topic, is_function_queue)
     }
 
+    fn is_connected(&self) -> bool {
+        self.connection.status().connected()
+            && self.channel.status().connected()
+            && !*self.lost.borrow()
+    }
+
+    /// Fails fast and says why while the connection is down, instead of a
+    /// channel error per call.
+    fn ensure_connected(&self) -> anyhow::Result<()> {
+        if self.is_connected() {
+            Ok(())
+        } else {
+            anyhow::bail!("RabbitMQ connection is down; the queue worker is reconnecting")
+        }
+    }
+
     async fn operation_channel(&self, operation: &str) -> anyhow::Result<Channel> {
-        self.connection
-            .create_channel()
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to create channel for {}: {}", operation, e))
+        self.ensure_connected()?;
+        // One deadline for the wait on the lock, the connect and the channel
+        // open, so a call queued behind a stalled connect fails in time too:
+        // the broker client has no deadline of its own, and `queue::define`
+        // waits on this under the runtime's apply lock.
+        tokio::time::timeout(RECONNECT_CONNECT_TIMEOUT, async {
+            let mut guard = self.ops.lock().await;
+            let ops = match &mut *guard {
+                Some(ops) if ops.usable() => ops,
+                slot => slot.insert(OpsConnection::connect(&self.config.amqp_url).await?),
+            };
+            ops.opened = ops.opened.saturating_add(1);
+            ops.connection
+                .create_channel()
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to create channel for {}: {}", operation, e))
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("opening a RabbitMQ channel for {} timed out", operation))?
     }
 
     async fn passive_queue_count(&self, queue_name: &str) -> u64 {
@@ -245,17 +348,28 @@ impl RabbitMQAdapter {
     }
 
     pub async fn new(config: RabbitMQConfig, invoker: Arc<dyn Invoker>) -> anyhow::Result<Self> {
+        // Both `ring` and `aws-lc-rs` are compiled in, so rustls panics on the
+        // first amqps:// connect unless a default is installed. Err means one
+        // is already installed, which is fine.
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let connection = Arc::new(
             Connection::connect(&config.amqp_url, ConnectionProperties::default())
                 .await
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "Failed to connect to RabbitMQ at {}: {}",
-                        config.amqp_url,
-                        e
-                    )
-                })?,
+                // Never the URL: it carries the password.
+                .map_err(|e| anyhow::anyhow!("Failed to connect to RabbitMQ: {}", e))?,
         );
+        let (lost_tx, lost) = watch::channel(false);
+        let mut events = Box::pin(connection.events_listener());
+        tokio::spawn(async move {
+            use futures::StreamExt;
+            while let Some(event) = events.next().await {
+                if let lapin::Event::Error(err) = event {
+                    tracing::error!(error = %err, "RabbitMQ connection lost; the queue worker will reconnect");
+                    let _ = lost_tx.send(true);
+                    return;
+                }
+            }
+        });
 
         let channel = connection
             .create_channel()
@@ -284,6 +398,8 @@ impl RabbitMQAdapter {
 
         Ok(Self {
             connection,
+            lost,
+            ops: Mutex::new(None),
             publisher,
             retry_handler,
             topology,
@@ -342,6 +458,10 @@ impl QueueAdapter for RabbitMQAdapter {
         // the priority is resolved once here from the adapter-level
         // `priority_field`. Each subscriber queue honors it only if declared with
         // `max_priority`, and clamps it to its own `x-max-priority`.
+        if let Err(e) = self.ensure_connected() {
+            tracing::error!(error = %e, topic = %topic, "Message not published to RabbitMQ");
+            return;
+        }
         let priority = priority_from_data(&data, self.config.priority_field.as_deref());
         let job = Job::new(topic, data, self.config.max_attempts, traceparent, baggage)
             .with_priority(priority);
@@ -374,15 +494,12 @@ impl QueueAdapter for RabbitMQAdapter {
         &self,
         topic: &str,
         id: &str,
-        function_id: &str,
-        metadata: Option<Value>,
-        condition_function_id: Option<String>,
+        subscriber: Subscriber,
         queue_config: Option<SubscriberQueueConfig>,
-        namespace: Option<String>,
     ) {
         let topic = topic.to_string();
         let id = id.to_string();
-        let function_id = function_id.to_string();
+        let subscriber_id = subscriber.id().to_string();
         let subscriptions = Arc::clone(&self.subscriptions);
 
         // Hold the write lock from the duplicate check through the insert:
@@ -397,7 +514,21 @@ impl QueueAdapter for RabbitMQAdapter {
             return;
         }
 
-        if let Err(e) = self.topology.setup_topic(&topic).await {
+        // Declared on an operation channel: a queue made earlier with other
+        // arguments (another max_priority) fails this subscribe only, instead
+        // of closing the shared channel and rebuilding the adapter, which
+        // would run every running job again and repeat on resubscribe. With
+        // no operations connection (refused, timed out) the shared channel
+        // declares as before, so the subscription is not dropped for good:
+        // nothing would retry it while the consumer connection is healthy.
+        let topology = match self.operation_channel("subscriber topology").await {
+            Ok(channel) => Arc::new(TopologyManager::new(Arc::new(channel))),
+            Err(e) => {
+                tracing::warn!(error = %e, topic = %topic, "Declaring the subscription on the shared RabbitMQ channel");
+                Arc::clone(&self.topology)
+            }
+        };
+        if let Err(e) = topology.setup_topic(&topic).await {
             tracing::error!(
                 error = ?e,
                 topic = %topic,
@@ -407,8 +538,7 @@ impl QueueAdapter for RabbitMQAdapter {
         }
 
         let subscriber_max_priority = queue_config.as_ref().and_then(|c| c.max_priority);
-        if let Err(e) = self
-            .topology
+        if let Err(e) = topology
             .setup_subscriber_queue(&topic, &id, subscriber_max_priority)
             .await
         {
@@ -447,7 +577,6 @@ impl QueueAdapter for RabbitMQAdapter {
 
         let topic_clone = topic.clone();
         let id_clone = id.clone();
-        let function_id_clone = function_id.clone();
         let consumer_tag_clone = consumer_tag.clone();
         let queue_name_clone = subscriber_queue.clone();
         let (cancel, cancelled) = oneshot::channel();
@@ -457,10 +586,7 @@ impl QueueAdapter for RabbitMQAdapter {
                 .run(
                     topic_clone,
                     id_clone,
-                    function_id_clone,
-                    metadata,
-                    namespace,
-                    condition_function_id,
+                    subscriber,
                     consumer_tag_clone,
                     queue_name_clone,
                     cancelled,
@@ -479,13 +605,15 @@ impl QueueAdapter for RabbitMQAdapter {
 
         tracing::debug!(
             topic = %topic,
-            function_id = %function_id,
+            subscriber = %subscriber_id,
             queue = %subscriber_queue,
             "Subscribed to RabbitMQ per-subscription queue"
         );
     }
 
-    async fn unsubscribe(&self, topic: &str, id: &str) {
+    /// `_retain` does not apply: the subscriber's queue stays bound to the
+    /// topic's exchange, so it keeps receiving the topic whatever `_retain`.
+    async fn unsubscribe(&self, topic: &str, id: &str, _retain: std::time::Duration) {
         let subscriptions = Arc::clone(&self.subscriptions);
         let key = (topic.to_string(), id.to_string());
 
@@ -518,7 +646,7 @@ impl QueueAdapter for RabbitMQAdapter {
             // same-id resubscribe exists to drain. The worker task is
             // DETACHED, not awaited: it finishes its in-flight deliveries
             // (acking or republishing) and exits on its own, while the
-            // caller — which may hold the trigger handler's registrations
+            // caller — which may hold the subscribers' registrations
             // lock — returns after the broker-side consumer cancel instead
             // of blocking for up to one whole invocation.
             drop(sub_info.task_handle);
@@ -887,6 +1015,7 @@ impl QueueAdapter for RabbitMQAdapter {
         namespace: Option<String>,
         priority: Option<u8>,
     ) -> anyhow::Result<()> {
+        self.ensure_connected()?;
         let names = FnQueueNames::new(queue_name);
 
         let payload = serde_json::to_vec(&data).map_err(|err| {
@@ -960,11 +1089,7 @@ impl QueueAdapter for RabbitMQAdapter {
         // Provision named queues on a disposable channel so a conflicting
         // declaration closes only that channel, not the shared channel used
         // by every live publisher and consumer in this adapter.
-        let channel = self
-            .connection
-            .create_channel()
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to create topology channel: {e}"))?;
+        let channel = self.operation_channel("function queue topology").await?;
         TopologyManager::new(Arc::new(channel))
             .setup_function_queue(queue_name, config.backoff_ms, config.max_priority)
             .await
@@ -1123,14 +1248,12 @@ impl QueueAdapter for RabbitMQAdapter {
             if task_cancelled
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
-            {
-                if let Err(err) = channel
+                && let Err(err) = channel
                     .basic_cancel(&task_consumer_tag, BasicCancelOptions::default())
                     .await
-                {
-                    task_cancelled.store(false, Ordering::Release);
-                    tracing::warn!(queue = %task_queue_name, error = %err, "failed to cancel RabbitMQ function queue consumer");
-                }
+            {
+                task_cancelled.store(false, Ordering::Release);
+                tracing::warn!(queue = %task_queue_name, error = %err, "failed to cancel RabbitMQ function queue consumer");
             }
             if let Err(err) = requeue_rabbitmq_deliveries(&delivery_map, Some(consumer_id)).await {
                 tracing::error!(queue = %task_queue_name, error = %err, "failed to requeue RabbitMQ function queue deliveries after consumer stopped");
@@ -1166,32 +1289,37 @@ impl QueueAdapter for RabbitMQAdapter {
             matching
         };
 
+        // Once the connection is gone the broker has already dropped these
+        // consumers and requeued their unacked deliveries, so cancel and
+        // requeue failures are expected and must not block the rebuild.
+        let connected = self.is_connected();
         let mut errors = Vec::new();
         for handle in &matching {
             if handle
                 .cancelled
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
-            {
-                if let Err(err) = self
+                && let Err(err) = self
                     .channel
                     .basic_cancel(&handle.consumer_tag, BasicCancelOptions::default())
                     .await
-                {
-                    handle.cancelled.store(false, Ordering::Release);
-                    errors.push(format!(
-                        "failed to cancel RabbitMQ function queue consumer '{}': {err}",
-                        handle.consumer_tag
-                    ));
-                }
+                    .map_err(|err| err.to_string())
+                    .or_else(|err| if connected { Err(err) } else { Ok(()) })
+            {
+                handle.cancelled.store(false, Ordering::Release);
+                errors.push(format!(
+                    "failed to cancel RabbitMQ function queue consumer '{}': {err}",
+                    handle.consumer_tag
+                ));
             }
             handle.task.abort();
         }
 
         for handle in matching {
             let _ = handle.task.await;
-            if let Err(err) =
-                requeue_rabbitmq_deliveries(&self.delivery_map, Some(handle.consumer_id)).await
+            if connected
+                && let Err(err) =
+                    requeue_rabbitmq_deliveries(&self.delivery_map, Some(handle.consumer_id)).await
             {
                 errors.push(err.to_string());
             }
@@ -1226,6 +1354,35 @@ impl QueueAdapter for RabbitMQAdapter {
             .await
             .map(|_| ())
             .map_err(|e| anyhow::anyhow!("Failed to ack: {}", e))?;
+        delivery.settled.store(true, Ordering::Release);
+        self.delivery_map.write().await.remove(&delivery_id);
+        Ok(())
+    }
+
+    async fn release_function_queue(
+        &self,
+        queue_name: &str,
+        delivery_id: u64,
+    ) -> anyhow::Result<()> {
+        let delivery = self.delivery_map.read().await.get(&delivery_id).cloned();
+        let Some(delivery) = delivery else {
+            return Ok(());
+        };
+        let _operation = delivery.operation.lock().await;
+        if delivery.settled.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if delivery.queue_name != queue_name {
+            anyhow::bail!("delivery {delivery_id} does not belong to queue '{queue_name}'");
+        }
+        delivery
+            .delivery
+            .nack(BasicNackOptions {
+                requeue: true,
+                ..BasicNackOptions::default()
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to requeue: {}", e))?;
         delivery.settled.store(true, Ordering::Release);
         self.delivery_map.write().await.remove(&delivery_id);
         Ok(())
@@ -1446,6 +1603,23 @@ impl QueueAdapter for RabbitMQAdapter {
             .collect())
     }
 
+    async fn connection_lost(&self) {
+        let mut lost = self.lost.clone();
+        loop {
+            if !self.is_connected() {
+                return;
+            }
+            tokio::select! {
+                changed = lost.changed() => {
+                    if changed.is_err() {
+                        tokio::time::sleep(CONNECTION_CHECK_INTERVAL).await;
+                    }
+                }
+                _ = tokio::time::sleep(CONNECTION_CHECK_INTERVAL) => {}
+            }
+        }
+    }
+
     async fn shutdown(&self) {
         let subs = self
             .subscriptions
@@ -1548,6 +1722,17 @@ async fn requeue_rabbitmq_deliveries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ops_connection_is_replaced_after_an_error_before_channel_ids_wrap() {
+        assert!(
+            !replace_due(false, 100_000, 2047),
+            "without an error ids recycle"
+        );
+        assert!(!replace_due(true, 1022, 2047));
+        assert!(replace_due(true, 1023, 2047));
+        assert!(replace_due(true, 4, 8));
+    }
 
     #[test]
     fn bare_function_queue_name_resolves_to_function_dlq() {

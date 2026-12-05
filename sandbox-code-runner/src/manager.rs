@@ -27,12 +27,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::config::CodeRunnerConfig;
 use crate::engine::{Engine, UnregisterFn};
 use crate::error::{
-    classify_probe_error, classify_sandbox_error, CodeRunnerError, ProbeOutcome, SandboxFailure,
+    CodeRunnerError, ProbeOutcome, SandboxFailure, classify_probe_error, classify_sandbox_error,
 };
 use crate::events::{Emitter, Event};
 use crate::functions::list_runtimes::{ListRuntimesResponse, RuntimeSummary};
@@ -41,12 +41,16 @@ use crate::functions::run::{RunRequest, RunResponse};
 use crate::functions::teardown::{TeardownRequest, TeardownResponse};
 use crate::runner::Lang;
 
-/// Trigger timeout for `sandbox::create` — a cold image pull can take tens
+/// Call timeout for `sandbox::create` — a cold image pull can take tens
 /// of seconds; the daemon docs recommend 300s.
 const CREATE_TIMEOUT_MS: u64 = 300_000;
-/// Trigger timeout for `sandbox::fs::*` and `sandbox::stop` — local to the
+/// Call timeout for `sandbox::fs::*` and `sandbox::stop` — local to the
 /// daemon, no meaningful timeout pressure.
 const FS_TIMEOUT_MS: u64 = 30_000;
+/// The Python SDK a Python runtime installs for its `iii` global: the same
+/// release line as the Node bundle (`ui/package.json`), so guests in both
+/// languages have `iii.call` and `iii.observe`.
+const GUEST_PYTHON_SDK: &str = "iii-sdk>=0.27.0";
 /// In-guest deadline for `create`'s `pip install iii-sdk` step — a cold
 /// PyPI fetch of pydantic-core and friends can take a while on a slow
 /// link, and killing it just corrupts a partial site-packages.
@@ -193,7 +197,7 @@ pub struct RuntimeManager {
     /// Guards a single process only — `engine::functions::info` is what
     /// covers a collision across two sandbox-code-runner processes on one bus.
     claims: Mutex<HashMap<String, String>>,
-    /// `sandbox-code-runner::event` emitter, wired once by `main` via
+    /// `sandbox-code-runner::on-event` emitter, wired once by `main` via
     /// [`Self::set_events`]. Unset in unit tests that don't observe
     /// emissions — every emit is then a no-op.
     events: OnceLock<Emitter>,
@@ -244,16 +248,15 @@ impl RuntimeManager {
         })
     }
 
-    /// Wire the `sandbox-code-runner::event` emitter — once, from `main`,
+    /// Wire the `sandbox-code-runner::on-event` emitter — once, from `main`,
     /// before any caller-facing function is invoked. A second call is
     /// ignored.
     pub fn set_events(&self, events: Emitter) {
         let _ = self.events.set(events);
     }
 
-    /// Fire a lifecycle event when an emitter is wired. Fan-out inside the
-    /// emitter is fire-and-forget — this never blocks or fails the calling
-    /// handler.
+    /// Fire a lifecycle event when an emitter is wired. The emitter's call is
+    /// fire-and-forget — this never blocks or fails the calling handler.
     fn emit(&self, event: Event) {
         if let Some(events) = self.events.get() {
             events.emit(event);
@@ -396,7 +399,7 @@ impl RuntimeManager {
     /// record. Idempotent — a second Gone for the same id finds nothing. Does
     /// NOT call `sandbox::stop` — the whole premise is that the daemon
     /// already reaped or lost the VM, so there is nothing left to stop.
-    /// Emits the same `teardown` event a real teardown does: subscribers
+    /// Emits the same `teardown` event a real teardown does: observers
     /// must learn about reaper-driven removal too.
     pub(crate) fn expire(&self, runtime_id: &str) {
         let record = self.runtimes.lock().unwrap().remove(runtime_id);
@@ -490,17 +493,16 @@ impl RuntimeManager {
                     FS_TIMEOUT_MS,
                 )
                 .await
+                && !matches!(classify_sandbox_error(&stop_raw), SandboxFailure::Gone)
             {
-                if !matches!(classify_sandbox_error(&stop_raw), SandboxFailure::Gone) {
-                    // No caller ever received this runtime's id, so a
-                    // failed stop here leaks a daemon slot for the full
-                    // idle TTL silently.
-                    tracing::warn!(
-                        error = %stop_raw,
-                        "sandbox::stop failed after a failed runner plant; it will hold a \
-                         daemon slot until its own idle TTL"
-                    );
-                }
+                // No caller ever received this runtime's id, so a
+                // failed stop here leaks a daemon slot for the full
+                // idle TTL silently.
+                tracing::warn!(
+                    error = %stop_raw,
+                    "sandbox::stop failed after a failed runner plant; it will hold a \
+                     daemon slot until its own idle TTL"
+                );
             }
             return Err(Self::map_failure(&raw));
         }
@@ -522,7 +524,7 @@ impl RuntimeManager {
                         "args": [
                             "-m", "pip", "install",
                             "--quiet", "--disable-pip-version-check",
-                            "iii-sdk",
+                            GUEST_PYTHON_SDK,
                         ],
                         "timeout_ms": SDK_INSTALL_TIMEOUT_MS,
                     }),
@@ -597,14 +599,14 @@ impl RuntimeManager {
 
         if let Some(id) = &req.runtime_id {
             let record = self.get(id)?;
-            if let Some(lang) = req.lang {
-                if lang != record.lang {
-                    return Err(CodeRunnerError::InvalidRequest(format!(
-                        "this runtime runs {:?}; omit `lang` or pass the matching one — \
+            if let Some(lang) = req.lang
+                && lang != record.lang
+            {
+                return Err(CodeRunnerError::InvalidRequest(format!(
+                    "this runtime runs {:?}; omit `lang` or pass the matching one — \
                          languages cannot be mixed in one runtime",
-                        record.lang
-                    )));
-                }
+                    record.lang
+                )));
             }
             let mut resp = self.run_into(id, &record, &req.code, timeout_ms).await?;
             resp.runtime_id = Some(id.clone());
@@ -802,13 +804,12 @@ impl RuntimeManager {
                 FS_TIMEOUT_MS,
             )
             .await
+            && !matches!(classify_sandbox_error(&raw), SandboxFailure::Gone)
         {
-            if !matches!(classify_sandbox_error(&raw), SandboxFailure::Gone) {
-                tracing::warn!(
-                    error = %raw,
-                    "sandbox::stop failed during teardown; the daemon's idle reaper is the backstop"
-                );
-            }
+            tracing::warn!(
+                error = %raw,
+                "sandbox::stop failed during teardown; the daemon's idle reaper is the backstop"
+            );
         }
 
         Ok(unregistered)
@@ -968,13 +969,13 @@ impl RuntimeManager {
         let mut namespace = record.namespace.lock().unwrap();
         let functions = record.functions.lock().unwrap();
 
-        if let Some(existing) = namespace.as_ref() {
-            if existing != ns {
-                return Err(CodeRunnerError::InvalidRequest(format!(
-                    "registered id {function_id:?} must start with this runtime's namespace \
+        if let Some(existing) = namespace.as_ref()
+            && existing != ns
+        {
+            return Err(CodeRunnerError::InvalidRequest(format!(
+                "registered id {function_id:?} must start with this runtime's namespace \
                      {existing:?} — rename the id, or use a runtime whose namespace covers it"
-                )));
-            }
+            )));
         }
         if claims.contains_key(function_id) {
             return Err(CodeRunnerError::InvalidRequest(format!(
@@ -1032,12 +1033,12 @@ impl RuntimeManager {
                 "function id is longer than {MAX_FUNCTION_ID_BYTES} bytes"
             )));
         }
-        if let Some(d) = &req.description {
-            if d.len() > MAX_DESCRIPTION_BYTES {
-                return Err(CodeRunnerError::InvalidRequest(format!(
-                    "description is longer than {MAX_DESCRIPTION_BYTES} bytes"
-                )));
-            }
+        if let Some(d) = &req.description
+            && d.len() > MAX_DESCRIPTION_BYTES
+        {
+            return Err(CodeRunnerError::InvalidRequest(format!(
+                "description is longer than {MAX_DESCRIPTION_BYTES} bytes"
+            )));
         }
         let ns = namespace_of(&req.function_id).map_err(CodeRunnerError::InvalidRequest)?;
 
@@ -1131,7 +1132,7 @@ impl RuntimeManager {
                 return Err(CodeRunnerError::InvalidRequest(format!(
                     "function id {} is already registered on the bus",
                     req.function_id
-                )))
+                )));
             }
             Err(raw) => {
                 // `classify_probe_error` distinguishes "the target id is
@@ -1421,10 +1422,12 @@ mod tests {
                 args[0], "/opt/sandbox-code-runner/run.mjs",
                 "code runs UNDER THE RUN WRAPPER, never the bare interpreter"
             );
-            assert!(args[1]
-                .as_str()
-                .unwrap()
-                .starts_with("/tmp/sandbox-code-runner/run-"));
+            assert!(
+                args[1]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("/tmp/sandbox-code-runner/run-")
+            );
             Ok(ok_exec())
         });
         let m = RuntimeManager::new(cfg(), fake.clone(), "ws://127.0.0.1:1");
@@ -1513,7 +1516,7 @@ mod tests {
             assert_eq!(payload["cmd"], "python3");
             if args[0] == "-m" {
                 assert_eq!(args[1], "pip");
-                assert!(args.iter().any(|a| a == "iii-sdk"), "{args:?}");
+                assert!(args.iter().any(|a| a == GUEST_PYTHON_SDK), "{args:?}");
             } else {
                 assert_eq!(args[0], "/opt/sandbox-code-runner/run.py");
             }
@@ -2316,7 +2319,7 @@ mod tests {
         assert_eq!(m.runtimes.lock().unwrap().len(), 1);
     }
 
-    /// The full trigger path: the proxy execs the runner with the payload on
+    /// The full call path: the proxy execs the runner with the payload on
     /// stdin and a per-call sentinel, and returns the JSON after the
     /// sentinel.
     #[tokio::test]
@@ -2328,10 +2331,12 @@ mod tests {
             let args = payload["args"].as_array().expect("argv array");
             assert_eq!(args.len(), 2, "the sentinel must NOT be in argv: {args:?}");
             assert_eq!(args[0], "/opt/sandbox-code-runner/invoke.mjs");
-            assert!(args[1]
-                .as_str()
-                .unwrap()
-                .starts_with("/opt/sandbox-code-runner/fns/"));
+            assert!(
+                args[1]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("/opt/sandbox-code-runner/fns/")
+            );
             let env = decode_envelope(payload);
             let sentinel = env["sentinel"]
                 .as_str()
@@ -3023,7 +3028,7 @@ mod tests {
     // events: lifecycle emissions.
     // ---------------------------------------------------------------
 
-    use crate::events::{EventDeliverer, SubscriberSet};
+    use crate::events::EventDeliverer;
 
     #[derive(Default)]
     struct RecordingDeliverer {
@@ -3031,18 +3036,20 @@ mod tests {
     }
 
     impl EventDeliverer for RecordingDeliverer {
+        fn is_observed(&self, _function_id: &str) -> bool {
+            true
+        }
+
         fn deliver(&self, _function_id: &str, payload: Value) {
             self.seen.lock().unwrap().push(payload);
         }
     }
 
-    /// Wire a recording emitter with one subscriber, so every emission is
-    /// captured synchronously — no spawn, no bus.
+    /// Wire a recording emitter whose event function counts as observed, so
+    /// every emission is captured synchronously — no spawn, no bus.
     fn record_events(m: &RuntimeManager) -> Arc<RecordingDeliverer> {
-        let subscribers = SubscriberSet::new();
-        subscribers.insert("t1".to_string(), "console::recv".to_string());
         let recorder = Arc::new(RecordingDeliverer::default());
-        m.set_events(Emitter::new(subscribers, recorder.clone()));
+        m.set_events(Emitter::new(recorder.clone()));
         recorder
     }
 
@@ -3130,8 +3137,9 @@ mod tests {
         let seen = recorder.seen.lock().unwrap();
         assert_eq!(seen.len(), 2);
         assert!(seen.iter().all(|e| e["kind"] == "teardown"));
-        assert!(seen
-            .iter()
-            .all(|e| e["runtime_id"].as_str().unwrap().starts_with("rt-")));
+        assert!(
+            seen.iter()
+                .all(|e| e["runtime_id"].as_str().unwrap().starts_with("rt-"))
+        );
     }
 }

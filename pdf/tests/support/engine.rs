@@ -12,9 +12,9 @@ use std::io::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iii_sdk::protocol::TriggerRequest;
-use iii_sdk::{register_worker, IIIClient, InitOptions};
-use serde_json::{json, Value};
+use iii_sdk::runtime::WorkerMetadata;
+use iii_sdk::{CallRequest, IIIClient, InitOptions, register_worker};
+use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
 use pdf::config::WorkerConfig;
@@ -60,7 +60,7 @@ fn free_port() -> u16 {
 /// nonexistent id still proves it is serving, which is what we need to know.
 async fn configuration_serving(probe: &IIIClient) -> bool {
     match probe
-        .trigger(TriggerRequest {
+        .call(CallRequest {
             function_id: "configuration::get".into(),
             payload: json!({ "id": "__readiness_probe__" }),
             action: None,
@@ -108,13 +108,20 @@ async fn spawn_engine() -> Option<Engine> {
         .arg("--config")
         .arg(&config_path)
         .current_dir(&dir)
+        // The engine writes an `iii ps` marker under $HOME/.iii/run.
+        .env("HOME", &dir)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .ok()?;
+    // Owned from here on, so every early return kills and reaps the engine.
+    let engine = Engine {
+        url: format!("ws://127.0.0.1:{port}"),
+        child,
+        dir,
+    };
 
-    let url = format!("ws://127.0.0.1:{port}");
-    let probe = register_worker(&url, InitOptions::default());
+    let probe = register_worker(&engine.url, InitOptions::default());
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         // The engine core must be up AND the configuration worker serving:
@@ -122,7 +129,7 @@ async fn spawn_engine() -> Option<Engine> {
         // starting before it is ready would fail spuriously. Any response to
         // the probe id counts, including a not-found.
         let core_ready = probe
-            .trigger(TriggerRequest {
+            .call(CallRequest {
                 function_id: "engine::workers::list".into(),
                 payload: json!({}),
                 action: None,
@@ -142,7 +149,7 @@ async fn spawn_engine() -> Option<Engine> {
     }
     probe.shutdown_async().await;
 
-    Some(Engine { url, child, dir })
+    Some(engine)
 }
 
 pub struct Stack {
@@ -155,7 +162,7 @@ impl Stack {
     /// would.
     pub async fn call(&self, function_id: &str, payload: Value) -> Result<Value, String> {
         self.iii
-            .trigger(TriggerRequest {
+            .call(CallRequest {
                 function_id: function_id.to_string(),
                 payload,
                 action: None,
@@ -166,14 +173,27 @@ impl Stack {
     }
 }
 
-/// Boot an engine and register this worker against it, or `None` when no
-/// engine binary is available.
+/// Boot an engine and register this worker against it the way the binary
+/// does (named `pdf`: its functions, its console UI, its configuration
+/// observer), or `None` when no engine binary is available.
 pub async fn boot() -> Option<Stack> {
     let engine = spawn_engine().await?;
-    let iii = Arc::new(register_worker(&engine.url, InitOptions::default()));
+    let iii = Arc::new(register_worker(
+        &engine.url,
+        InitOptions {
+            metadata: Some(WorkerMetadata {
+                runtime: "rust".to_string(),
+                name: "pdf".to_string(),
+                ..WorkerMetadata::default()
+            }),
+            ..InitOptions::default()
+        },
+    ));
 
     let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(WorkerConfig::default())));
     pdf::functions::register_all(&iii, &cell);
+    pdf::ui::register(&iii);
+    pdf::configuration::register_config_observer(&iii, cell.clone());
 
     // Let the registrations land before the first call.
     tokio::time::sleep(Duration::from_millis(500)).await;

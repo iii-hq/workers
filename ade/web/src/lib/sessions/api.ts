@@ -41,9 +41,38 @@ export const TRANSCRIPT_OLDER_PAGE_LIMIT = 25
 /** Sidebar page size (one page; `updated_desc` keeps recent chats first). */
 const LIST_PAGE_LIMIT = 200
 
+/**
+ * The last `session::list` page had a `next_cursor`: older sessions aren't
+ * listed here, so counts made from the list are lower bounds ("12+").
+ */
+let listHasMore = false
+const listHasMoreListeners = new Set<() => void>()
+
+function setListHasMore(next: boolean): void {
+  if (next === listHasMore) return
+  listHasMore = next
+  for (const listener of listHasMoreListeners) listener()
+}
+
+export function sessionListHasMore(): boolean {
+  return listHasMore
+}
+
+export function subscribeSessionListHasMore(listener: () => void): () => void {
+  listHasMoreListeners.add(listener)
+  return () => {
+    listHasMoreListeners.delete(listener)
+  }
+}
+
+/** Tests and stories: say whether the list stopped at its page. */
+export function setSessionListHasMoreForTests(next: boolean): void {
+  setListHasMore(next)
+}
+
 export async function listSessions(): Promise<SessionMeta[]> {
   const client = await getIiiClient()
-  const resp = await client.trigger<{
+  const resp = await client.call<{
     sessions?: SessionMeta[]
     next_cursor?: string | null
   }>(
@@ -51,14 +80,58 @@ export async function listSessions(): Promise<SessionMeta[]> {
     { limit: LIST_PAGE_LIMIT, order: 'updated_desc' },
     { timeoutMs: 10_000 },
   )
+  setListHasMore(Boolean(resp?.next_cursor))
   return resp?.sessions ?? []
+}
+
+/** A half-open `[start, end)` slice of a string, in UTF-16 code units. */
+export type TextRange = readonly [number, number]
+
+/** One `session::search` hit: a chat and why it matched. */
+export interface SessionSearchHit {
+  session_id: string
+  title: string
+  updated_at: number
+  matched_in: 'title' | 'content'
+  title_ranges: TextRange[]
+  /** The best-matching message, when the messages answered. */
+  snippet?: {
+    entry_id: string
+    role: 'user' | 'assistant'
+    text: string
+    ranges: TextRange[]
+  }
+}
+
+/**
+ * Find chats by what was said in them: fuzzy (word starts and typos match)
+ * over titles and message text, best first. A session-manager that predates
+ * `session::search` answers with an empty list rather than an error, so the
+ * palette falls back to its title match.
+ */
+export async function searchSessions(
+  query: string,
+  options: { limit?: number; timeoutMs?: number } = {},
+): Promise<SessionSearchHit[]> {
+  const client = await getIiiClient()
+  try {
+    const resp = await client.call<{ results?: SessionSearchHit[] }>(
+      'session::search',
+      { query, limit: options.limit ?? 20 },
+      { timeoutMs: options.timeoutMs ?? 5_000 },
+    )
+    return resp?.results ?? []
+  } catch (err) {
+    if (isMissingFunctionError(err)) return []
+    throw err
+  }
 }
 
 export async function getSession(
   sessionId: string,
 ): Promise<SessionMeta | null> {
   const client = await getIiiClient()
-  const resp = await client.trigger<{ meta: SessionMeta } | null>(
+  const resp = await client.call<{ meta: SessionMeta } | null>(
     'session::get',
     { session_id: sessionId },
     { timeoutMs: 10_000 },
@@ -76,9 +149,14 @@ export async function ensureSession(input: {
   metadata?: Record<string, unknown>
   /** Applied on creation only; the store defaults it to `user`. */
   kind?: SessionKind
+  /**
+   * The harness that runs the session, applied on creation only (chat
+   * harnesses D14). Sent only to an engine with the harness catalogue.
+   */
+  harness?: string
 }): Promise<{ meta: SessionMeta; created: boolean }> {
   const client = await getIiiClient()
-  return client.trigger('session::ensure', input)
+  return client.call('session::ensure', input)
 }
 
 /**
@@ -92,7 +170,25 @@ export async function setSessionMeta(input: {
   metadata?: Record<string, unknown>
 }): Promise<{ meta: SessionMeta }> {
   const client = await getIiiClient()
-  return client.trigger('session::set-meta', input)
+  return client.call('session::set-meta', input)
+}
+
+/**
+ * Merge metadata keys on the server (`session::patch-meta`, chat-projects
+ * D9): each key in `set` is replaced whole, each key in `unset` removed, and
+ * every other key is left as it is, so two writers never lose each other's
+ * keys. A key in both is refused (`bad_request`). Only on engines that list
+ * the function (`ChatCapabilities.patchMeta`); `setSessionMeta` otherwise.
+ */
+export async function patchSessionMeta(input: {
+  session_id: string
+  title?: string
+  description?: string
+  set?: Record<string, unknown>
+  unset?: string[]
+}): Promise<{ meta: SessionMeta }> {
+  const client = await getIiiClient()
+  return client.call('session::patch-meta', input)
 }
 
 /** `session::set-draft`'s answer: what is parked after the write. */
@@ -117,7 +213,7 @@ export async function setSessionDraft(
   attachmentIds?: string[],
 ): Promise<SetDraftResponse> {
   const client = await getIiiClient()
-  return client.trigger<SetDraftResponse>('session::set-draft', {
+  return client.call<SetDraftResponse>('session::set-draft', {
     session_id: sessionId,
     ...(draft ? { draft } : {}),
     ...(attachmentIds !== undefined ? { attachment_ids: attachmentIds } : {}),
@@ -128,7 +224,7 @@ export async function deleteSession(
   sessionId: string,
 ): Promise<{ deleted: boolean }> {
   const client = await getIiiClient()
-  return client.trigger('session::delete', { session_id: sessionId })
+  return client.call('session::delete', { session_id: sessionId })
 }
 
 export async function setSessionStatus(
@@ -137,7 +233,7 @@ export async function setSessionStatus(
   reason?: string,
 ): Promise<void> {
   const client = await getIiiClient()
-  await client.trigger('session::set-status', {
+  await client.call('session::set-status', {
     session_id: sessionId,
     status,
     ...(reason ? { reason } : {}),
@@ -157,7 +253,7 @@ export async function appendCustomEntry(input: {
   entry_id?: string
 }): Promise<{ entry_id: string; parent_id: string | null; timestamp: number }> {
   const client = await getIiiClient()
-  return client.trigger<{
+  return client.call<{
     entry_id: string
     parent_id: string | null
     timestamp: number
@@ -182,7 +278,7 @@ export async function putAttachment(input: {
   data: string
 }): Promise<PutAttachmentResponse> {
   const client = await getIiiClient()
-  return client.trigger('session::put-attachment', input)
+  return client.call('session::put-attachment', input)
 }
 
 /**
@@ -196,7 +292,7 @@ export async function getAttachment(input: {
   include_data?: boolean
 }): Promise<GetAttachmentResponse | null> {
   const client = await getIiiClient()
-  const resp = await client.trigger<GetAttachmentResponse | null>(
+  const resp = await client.call<GetAttachmentResponse | null>(
     'session::get-attachment',
     input,
   )
@@ -214,7 +310,7 @@ export async function deleteAttachment(input: {
   attachment_id: string
 }): Promise<{ deleted: boolean }> {
   const client = await getIiiClient()
-  return client.trigger('session::delete-attachment', input)
+  return client.call('session::delete-attachment', input)
 }
 
 /**
@@ -240,7 +336,7 @@ export async function fetchTranscript(
   const items: TranscriptItem[] = []
   let cursor: string | undefined
   for (;;) {
-    const resp = await client.trigger<{
+    const resp = await client.call<{
       messages?: TranscriptItem[]
       next_cursor?: string | null
     }>(
@@ -305,7 +401,7 @@ export async function fetchTranscriptTail(
   },
 ): Promise<TranscriptTailPage> {
   const client = await getIiiClient()
-  const resp = await client.trigger<{
+  const resp = await client.call<{
     messages?: TranscriptItem[]
     has_more?: boolean
     oldest_entry_id?: string | null
@@ -359,7 +455,7 @@ export async function fetchTranscriptRange(
       : { from_entry_id: selector.fromEntryId, to_entry_id: selector.toEntryId }
   let cursor: string | undefined
   for (;;) {
-    const resp = await client.trigger<{
+    const resp = await client.call<{
       messages?: TranscriptItem[]
       next_cursor?: string | null
     }>(

@@ -51,4 +51,15 @@ describe('parseShellPanelContext', () => {
   it('opens the New worker dialog on request', () => {
     expect(parseShellPanelContext({ type: 'new-worker' })).toEqual({ type: 'new-worker' })
   })
+  it('opens source control on a folder, and only with one', () => {
+    expect(parseShellPanelContext({ type: 'source-control', cwd: '/repo' })).toEqual({ type: 'source-control', cwd: '/repo' })
+    expect(parseShellPanelContext({ type: 'source-control', cwd: '' })).toBeNull()
+    expect(parseShellPanelContext({ type: 'source-control' })).toBeNull()
+  })
+  it('opens a commit on a folder and a sha, and only with both', () => {
+    expect(parseShellPanelContext({ type: 'commit', cwd: '/repo', sha: 'abc1234' })).toEqual({ type: 'commit', cwd: '/repo', sha: 'abc1234' })
+    expect(parseShellPanelContext({ type: 'commit', cwd: '/repo', sha: '--oops' })).toBeNull()
+    expect(parseShellPanelContext({ type: 'commit', cwd: '', sha: 'abc1234' })).toBeNull()
+    expect(parseShellPanelContext({ type: 'commit', cwd: '/repo' })).toBeNull()
+  })
 })

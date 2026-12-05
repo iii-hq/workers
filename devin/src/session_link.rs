@@ -1,9 +1,9 @@
 //! Mirror a `devin::run` turn into `session-manager`, so a Devin run shows up
 //! in the console's session list and transcript like a harness session.
 //!
-//! `devin::agent-event` / `devin::raw-event` are a live tape: they are not
-//! stored or replayed, so a console window opened after the run has nothing
-//! to read from them, and with no binding they deliver nothing. The session
+//! `devin::on-agent-event` / `devin::on-raw-event` are a live tape: they are
+//! not stored or replayed, so a console window opened after the run has
+//! nothing to read from them, and with no observer they deliver nothing. The session
 //! manager is the durable side
 //! the console reads (`session::list`, `session::messages`), so a turn writes
 //! the same records a harness turn does:
@@ -26,9 +26,8 @@
 //! console's views, not of running Devin: when it is not installed the link
 //! logs that once and the run continues unrecorded.
 
-use iii_sdk::protocol::TriggerRequest;
-use iii_sdk::IIIClient;
-use serde_json::{json, Value};
+use iii_sdk::{CallRequest, IIIClient};
+use serde_json::{Value, json};
 
 use crate::optional::OptionalDependency;
 use crate::wire::{assistant_message, now_ms};
@@ -99,7 +98,12 @@ pub fn ensure_payload(session_id: &str, prompt: &str, parent_session_id: Option<
         "metadata": { "agent": "devin" },
     });
     match parent_session_id.filter(|p| !p.is_empty()) {
-        Some(parent) => payload["metadata"]["parent_session_id"] = json!(parent),
+        Some(parent) => {
+            payload["metadata"]["parent_session_id"] = json!(parent);
+            // A sub-agent: `session::list { roots: true }` leaves it out of
+            // the top-level conversations, as it does the harness's own.
+            payload["metadata"]["spawned_by"] = json!("agent");
+        }
         None => payload["kind"] = json!(AUTOMATION_KIND),
     }
     payload
@@ -169,7 +173,7 @@ async fn call(
     function_id: &str,
     payload: Value,
 ) -> Result<Value, iii_sdk::errors::Error> {
-    iii.trigger(TriggerRequest {
+    iii.call(CallRequest {
         function_id: function_id.to_string(),
         payload,
         action: None,
@@ -365,6 +369,7 @@ mod tests {
         assert_eq!(with_parent["title"], "do X");
         assert_eq!(with_parent["metadata"]["agent"], "devin");
         assert_eq!(with_parent["metadata"]["parent_session_id"], "s_parent");
+        assert_eq!(with_parent["metadata"]["spawned_by"], "agent");
         assert!(with_parent.get("kind").is_none());
     }
 
@@ -376,6 +381,7 @@ mod tests {
             assert_eq!(bare["kind"], "automation");
             assert_eq!(bare["metadata"]["agent"], "devin");
             assert!(bare["metadata"].get("parent_session_id").is_none());
+            assert!(bare["metadata"].get("spawned_by").is_none());
         }
     }
 
@@ -434,9 +440,11 @@ mod tests {
             status_request("s1", "done", Some("stopped")),
             json!({ "session_id": "s1", "status": "done", "reason": "stopped" })
         );
-        assert!(status_request("s1", "working", None)
-            .get("reason")
-            .is_none());
+        assert!(
+            status_request("s1", "working", None)
+                .get("reason")
+                .is_none()
+        );
     }
 
     #[test]

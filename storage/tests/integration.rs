@@ -4,18 +4,20 @@
 //! `III_ENGINE_BIN` nor an `iii` binary on `PATH` is available.
 //!
 //! What we exercise: a `storage::putObject` round-trip against the native
-//! local backend (no cloud credentials or sidecar needed), then a `getObject`
-//! to confirm the bytes round-trip.
+//! local backend (no cloud credentials or sidecar needed), a `getObject` to
+//! confirm the bytes round-trip, an observer of
+//! `storage::on-object-created` for the bucket receiving the next write, the
+//! credential functions refusing observers, and removing the bucket rejecting
+//! its observer.
 
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-use iii_sdk::protocol::TriggerRequest;
-use iii_sdk::{register_worker, InitOptions};
-use serde_json::json;
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+use iii_sdk::{CallRequest, InitOptions, ObserverState, RegisterFunction, Source, register_worker};
+use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
 struct Harness {
@@ -57,6 +59,8 @@ async fn boot() -> Option<Harness> {
         .arg("--config")
         .arg(&engine_config_path)
         .current_dir(directory.path())
+        // Engine and worker write `iii ps` markers under $HOME/.iii/run.
+        .env("HOME", directory.path())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -74,6 +78,7 @@ async fn boot() -> Option<Harness> {
     // leave a stray engine bound to the test port.
     let worker = match Command::new(worker_bin)
         .args(["--url", &url, "--config", &config_path])
+        .env("HOME", directory.path())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -107,7 +112,7 @@ async fn put_when_ready(
     while std::time::Instant::now() < deadline {
         match timeout(
             Duration::from_secs(5),
-            client.trigger(TriggerRequest {
+            client.call(CallRequest {
                 function_id: "storage::putObject".into(),
                 payload: payload.clone(),
                 action: None,
@@ -124,7 +129,7 @@ async fn put_when_ready(
                 }
                 last_err = Some(msg);
             }
-            Err(_) => last_err = Some("trigger timed out".into()),
+            Err(_) => last_err = Some("call timed out".into()),
         }
         sleep(Duration::from_millis(500)).await;
     }
@@ -162,7 +167,7 @@ async fn put_then_get_round_trips_via_native_local_storage() {
 
     let get: serde_json::Value = timeout(
         Duration::from_secs(10),
-        client.trigger(TriggerRequest {
+        client.call(CallRequest {
             function_id: "storage::getObject".into(),
             payload: json!({
                 "bucket": "scratch",
@@ -182,5 +187,353 @@ async fn put_then_get_round_trips_via_native_local_storage() {
     let got = B64.decode(got_b64).expect("response body is valid base64");
     assert_eq!(got, body, "round-tripped body must match");
 
+    // storage::copyObject: two local buckets copy server-side.
+    let copy: serde_json::Value = timeout(
+        Duration::from_secs(10),
+        client.call(CallRequest {
+            function_id: "storage::copyObject".into(),
+            payload: json!({
+                "source_bucket": "scratch",
+                "source_key": "integration/hello.txt",
+                "bucket": "scratch",
+                "key": "integration/copy/hello.txt",
+                "cache_control": "public, max-age=31536000, immutable"
+            }),
+            action: None,
+            timeout_ms: Some(8_000),
+        }),
+    )
+    .await
+    .expect("copyObject timed out")
+    .expect("copyObject failed");
+    assert_eq!(copy["size"], body.len() as u64);
+    assert_eq!(copy["server_side"], true);
+    let copied: serde_json::Value = timeout(
+        Duration::from_secs(10),
+        client.call(CallRequest {
+            function_id: "storage::getObject".into(),
+            payload: json!({ "bucket": "scratch", "key": "integration/copy/hello.txt" }),
+            action: None,
+            timeout_ms: Some(8_000),
+        }),
+    )
+    .await
+    .expect("getObject of the copy timed out")
+    .expect("getObject of the copy failed");
+    assert_eq!(copied["content_type"], "text/plain");
+    assert_eq!(
+        B64.decode(copied["body_base64"].as_str().unwrap()).unwrap(),
+        body,
+        "the copy has the source's bytes"
+    );
+
+    // The local backend calls storage::on-object-created once per write; an
+    // observer of the bucket receives the event, and its null result acks it.
+    let (tx, mut created) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    client.register_function(
+        "integration::on-object-created",
+        RegisterFunction::new_async(move |event: Value| {
+            let tx = tx.clone();
+            async move {
+                let _ = tx.send(event);
+                Ok::<Value, iii_sdk::Error>(Value::Null)
+            }
+        }),
+    );
+    let observer = client.observe(
+        Source::function("storage::on-object-created").args(json!({ "bucket": "scratch" })),
+        "integration::on-object-created",
+    );
+    timeout(Duration::from_secs(10), observer.ready())
+        .await
+        .expect("observer becomes active")
+        .expect("storage admits an observer of a local bucket");
+    put_when_ready(
+        &client,
+        json!({
+            "bucket": "scratch",
+            "key": "integration/observed.txt",
+            "body": B64.encode(b"observed"),
+            "content_type": "text/plain"
+        }),
+    )
+    .await;
+    let event = timeout(Duration::from_secs(10), created.recv())
+        .await
+        .expect("object event delivered")
+        .expect("channel open");
+    assert_eq!(event["bucket"], "scratch");
+    assert_eq!(event["key"], "integration/observed.txt");
+    assert_eq!(event["size"], 8);
+
+    // A bucket without a notifications source is refused.
+    let refused = client.observe(
+        Source::function("storage::on-object-created").args(json!({ "bucket": "missing" })),
+        "integration::on-object-created",
+    );
+    let error = timeout(Duration::from_secs(10), refused.ready())
+        .await
+        .expect("the observe is answered")
+        .unwrap_err();
+    assert!(error.to_string().contains("CONFIG_ERROR"), "{error}");
+
+    // Their input may carry credentials: nobody may observe them.
+    for function in ["storage::saveBucket", "storage::testBucket"] {
+        let refused = client.observe(function, "integration::on-object-created");
+        let error = timeout(Duration::from_secs(10), refused.ready())
+            .await
+            .expect("the observe is answered")
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("NOT_OBSERVABLE"),
+            "{function}: {error}"
+        );
+    }
+
+    // Removing the bucket from the configuration rejects its observer.
+    let deleted = timeout(
+        Duration::from_secs(10),
+        client.call(CallRequest {
+            function_id: "storage::deleteBucket".into(),
+            payload: json!({ "name": "scratch" }),
+            action: None,
+            timeout_ms: Some(8_000),
+        }),
+    )
+    .await
+    .expect("deleteBucket timed out")
+    .expect("deleteBucket failed");
+    assert_eq!(deleted["deleted"], true, "{deleted}");
+    timeout(Duration::from_secs(10), async {
+        while !matches!(
+            observer.state(),
+            ObserverState::Error | ObserverState::Disposed
+        ) {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the observer of the removed bucket is rejected");
+    let reason = observer.reason().expect("a rejection carries its reason");
+    assert_eq!(reason.code, "CONFIG_ERROR", "{reason:?}");
+
     client.shutdown_async().await;
+}
+
+#[tokio::test]
+#[ignore = "explicit isolated S3 fixture required"]
+async fn multipart_controls_contract() {
+    use sha2::{Digest, Sha256};
+    use std::{collections::HashMap, sync::Arc};
+    use storage::backend::{
+        Backend,
+        s3::{S3Backend, S3BackendOpts, S3StaticCreds},
+    };
+    use storage::handlers::{AppState, head_object, multipart};
+    let endpoint = std::env::var("S3_TEST_ENDPOINT").unwrap();
+    let bucket = std::env::var("S3_TEST_BUCKET").unwrap();
+    let region = std::env::var("S3_TEST_REGION").unwrap();
+    let backend = S3Backend::build(
+        S3BackendOpts {
+            region: &region,
+            credentials: Some(S3StaticCreds {
+                access_key_id: std::env::var("AWS_ACCESS_KEY_ID").unwrap(),
+                secret_access_key: std::env::var("AWS_SECRET_ACCESS_KEY").unwrap(),
+                session_token: std::env::var("AWS_SESSION_TOKEN").ok(),
+            }),
+            endpoint_url: Some(endpoint),
+            force_path_style: true,
+            provider_tag: "s3",
+            fast_fail: true,
+        },
+        bucket,
+    )
+    .await
+    .unwrap();
+    let mut backends: HashMap<String, Arc<dyn Backend>> = HashMap::new();
+    backends.insert("test".into(), Arc::new(backend));
+    let state = AppState::new(backends);
+    let key = format!("qa/control/{}", hex::encode(rand::random::<[u8; 16]>()));
+    let create = multipart::create(
+        &state,
+        multipart::CreateReq {
+            bucket: "test".into(),
+            key: key.clone(),
+            content_type: "video/mp4".into(),
+            metadata: HashMap::from([("token".into(), "example".into())]),
+        },
+    )
+    .await
+    .unwrap();
+    let id = create.upload_id;
+    let data = b"multipart-control";
+    let checksum = B64.encode(Sha256::digest(data));
+    let signed = multipart::presign(
+        &state,
+        multipart::PresignReq {
+            bucket: "test".into(),
+            key: key.clone(),
+            upload_id: id.clone(),
+            part_number: 1,
+            size: data.len() as u64,
+            checksum_sha256: checksum.clone(),
+            expires_in_seconds: 60,
+        },
+    )
+    .await
+    .unwrap();
+    let mut request = reqwest::Client::new().put(&signed.url).body(data.to_vec());
+    for (name, value) in &signed.headers {
+        request = request.header(name, value);
+    }
+    let response = request
+        .send()
+        .await
+        .unwrap_or_else(|_| panic!("signed upload request failed"));
+    assert!(
+        response.status().is_success(),
+        "signed upload failed with {}",
+        response.status()
+    );
+    let identity = || multipart::Identity {
+        bucket: "test".into(),
+        key: key.clone(),
+        upload_id: id.clone(),
+    };
+    let listed = multipart::list(&state, identity()).await.unwrap();
+    assert_eq!(listed.parts.len(), 1);
+    if let Some(observed) = &listed.parts[0].checksum_sha256 {
+        assert_eq!(observed, &checksum);
+    }
+    let manifest = vec![multipart::Part {
+        part_number: 1,
+        size: data.len() as u64,
+        etag: response
+            .headers()
+            .get("etag")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .into(),
+        checksum_sha256: checksum.clone(),
+    }];
+    assert_eq!(listed.parts[0].part_number, manifest[0].part_number);
+    assert_eq!(listed.parts[0].size, manifest[0].size);
+    assert_eq!(listed.parts[0].etag, manifest[0].etag);
+    let mut wrong = manifest.clone();
+    wrong[0].etag = "\"wrong\"".into();
+    let error = multipart::complete(
+        &state,
+        multipart::CompleteReq {
+            bucket: "test".into(),
+            key: key.clone(),
+            upload_id: id.clone(),
+            parts: wrong,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.contains("InvalidPart"),
+        "unexpected completion error: {error}"
+    );
+    let completed = multipart::complete(
+        &state,
+        multipart::CompleteReq {
+            bucket: "test".into(),
+            key: key.clone(),
+            upload_id: id.clone(),
+            parts: manifest,
+        },
+    )
+    .await;
+    let head = head_object::handle(
+        &state,
+        head_object::HeadReq {
+            bucket: "test".into(),
+            key: key.clone(),
+            version_id: None,
+            checksum_mode: true,
+        },
+    )
+    .await
+    .unwrap();
+    eprintln!(
+        "completion ok: {}; HEAD checksum present: {}; HEAD checksum type: {:?}",
+        completed.is_ok(),
+        head.checksum_sha256.is_some(),
+        head.checksum_type
+    );
+    state
+        .backend("test")
+        .await
+        .unwrap()
+        .delete(storage::backend::DeleteReq {
+            key: key.clone(),
+            version_id: None,
+        })
+        .await
+        .unwrap();
+    let aborted_key = format!("{}/aborted", key);
+    let aborted = multipart::create(
+        &state,
+        multipart::CreateReq {
+            bucket: "test".into(),
+            key: aborted_key.clone(),
+            content_type: "video/mp4".into(),
+            metadata: HashMap::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let abort_identity = || multipart::Identity {
+        bucket: "test".into(),
+        key: aborted_key.clone(),
+        upload_id: aborted.upload_id.clone(),
+    };
+    assert!(
+        multipart::abort(&state, abort_identity())
+            .await
+            .unwrap()
+            .aborted
+    );
+    assert!(
+        multipart::abort(&state, abort_identity())
+            .await
+            .unwrap()
+            .aborted
+    );
+    let error = multipart::list(&state, abort_identity()).await.unwrap_err();
+    assert!(
+        error.contains("NoSuchUpload"),
+        "unexpected list error: {error}"
+    );
+    let error = multipart::complete(
+        &state,
+        multipart::CompleteReq {
+            bucket: "test".into(),
+            key: aborted_key,
+            upload_id: aborted.upload_id,
+            parts: vec![multipart::Part {
+                part_number: 1,
+                size: data.len() as u64,
+                etag: "\"opaque\"".into(),
+                checksum_sha256: checksum.clone(),
+            }],
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.contains("NoSuchUpload"),
+        "unexpected completion error: {error}"
+    );
+    let completed = completed.unwrap();
+    assert_eq!(completed.checksum_type, "COMPOSITE");
+    assert_eq!(head.metadata.unwrap().get("token").unwrap(), "example");
+    assert_eq!(
+        head.checksum_sha256.as_deref(),
+        Some(completed.checksum_sha256.as_str())
+    );
+    assert_eq!(head.checksum_type.as_deref(), Some("COMPOSITE"));
 }

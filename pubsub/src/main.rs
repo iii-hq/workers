@@ -2,7 +2,8 @@
 //!
 //! Boot: parse CLI, connect to the engine, register the `pubsub` configuration
 //! schema, fetch the authoritative value, start the hub via `boot::start`,
-//! wire the `configuration:updated` reload trigger, then sleep until Ctrl+C.
+//! observe `configuration::on-updated` for live reloads, then sleep until
+//! Ctrl+C.
 //! The optional `--config` YAML file is a seed only.
 
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{register_worker, InitOptions};
+use iii_sdk::{InitOptions, register_worker};
 
 use iii_pubsub::config::PubSubConfig;
 use iii_pubsub::configuration;
@@ -59,7 +60,7 @@ async fn main() -> Result<()> {
     let seed: Option<PubSubConfig> = match cli.config.as_deref() {
         Some(path) => match std::fs::read_to_string(path)
             .map_err(|e| e.to_string())
-            .and_then(|s| serde_yaml::from_str::<PubSubConfig>(&s).map_err(|e| e.to_string()))
+            .and_then(|s| serde_yaml_ng::from_str::<PubSubConfig>(&s).map_err(|e| e.to_string()))
         {
             Ok(c) => {
                 tracing::info!(path = %path, "loaded seed config");
@@ -99,15 +100,13 @@ async fn main() -> Result<()> {
     // re-running this.
     iii_pubsub::deprecation::warn_worker_startup();
 
-    configuration::register_config_trigger(
+    configuration::observe_config_changes(
         &iii,
         boot.hub.clone(),
-        boot.invoker.clone(),
+        boot.relay.clone(),
         boot.config.clone(),
         boot.apply_lock.clone(),
-    )
-    .map_err(anyhow::Error::msg)
-    .context("binding configuration trigger")?;
+    );
 
     tokio::signal::ctrl_c().await?;
     tracing::info!("iii-pubsub shutting down");

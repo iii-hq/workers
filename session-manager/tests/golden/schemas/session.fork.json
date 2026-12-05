@@ -118,6 +118,13 @@
               "null"
             ]
           },
+          "harness": {
+            "description": "The harness that runs the session: the agent loop, its tools and its sign-in. `iii` is the harness worker's own loop; an agent worker that runs sessions names itself (`claude-code`). Fixed at creation — `session::set-meta` never changes it. Absent on records written before this field existed and on sessions created without one: such a session runs in the harness its `metadata.agent` names, else in `iii` (what `session::list` `harnesses` matches on).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "kind": {
             "allOf": [
               {
@@ -135,7 +142,7 @@
           },
           "metadata": {
             "additionalProperties": true,
-            "description": "App-defined; the tenancy hook (e.g. `{ \"owner\": \"u_1\" }`) that `session::list` and every trigger config can filter on.",
+            "description": "App-defined; the tenancy hook (e.g. `{ \"owner\": \"u_1\" }`) that `session::list` filters on and every session event carries as `session_metadata`.",
             "type": [
               "object",
               "null"

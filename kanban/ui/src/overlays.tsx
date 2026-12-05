@@ -1,16 +1,18 @@
 import {
   Button,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
+  Chip,
   Input,
-  List,
   ListItem,
   RawValueInput,
   Select,
-  Selector,
   SettingsDeck,
+  ShadcnButton,
+  ShadcnDialog,
+  ShadcnDialogContent,
+  ShadcnDialogDescription,
+  ShadcnDialogTitle,
+  ShadcnSwitch,
+  ShadcnTextarea,
   SettingsField,
   SettingsList,
   SettingsRow,
@@ -20,15 +22,19 @@ import {
   type Host,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Plus, Trash2 } from 'lucide-react'
+import { ChevronRight, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import {
+  PLAN_CHANGED_EVENT,
   api,
+  statusLabel,
   type AgentProfile,
   type Column,
   type ConfigInfo,
   type Ticket,
 } from './shared'
+import { NO_FACETS, laneName, resolveDefaults, type Facets, type NewTicketDefaults, type Plan } from './subtask-rules'
+import { AssigneePicker, ParentPicker, PriorityMenu, ProjectPicker, ReleasePicker, StatusMenu } from './ui/properties'
 
 type CreateTicketDialogProps = {
   open: boolean
@@ -38,7 +44,13 @@ type CreateTicketDialogProps = {
   priorities: string[]
   agents: AgentProfile[]
   defaultStatus: string
-  onCreated: (ticket: Ticket) => void
+  /** For the status glyphs: the board's done and canceled columns. */
+  doneStatus?: string
+  canceledStatus?: string | null
+  /** Opened from a swimlane cell: the column and the project, release or parent the new ticket starts with. */
+  defaults?: NewTicketDefaults
+  /** `keepOpen`: "Create more" is on — the dialog stays open for the next ticket. */
+  onCreated: (ticket: Ticket, options?: { keepOpen?: boolean }) => void
 }
 
 export function CreateTicketDialog({
@@ -49,26 +61,97 @@ export function CreateTicketDialog({
   priorities,
   agents,
   defaultStatus,
+  doneStatus = '',
+  canceledStatus = null,
+  defaults,
   onCreated,
 }: CreateTicketDialogProps) {
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
-  const [status, setStatus] = useState(defaultStatus)
+  const [status, setStatus] = useState(defaults?.status ?? defaultStatus)
   const [priority, setPriority] = useState(priorities[0] ?? 'medium')
   const [assignee, setAssignee] = useState<string | undefined>(undefined)
+  const [facets, setFacets] = useState<Facets>(NO_FACETS)
+  // What the swimlane put in the facets, for the hint under them; null until the board is read.
+  const [seeded, setSeeded] = useState<Facets>(NO_FACETS)
+  // The swimlane's own name, kept from the opening so the closing dialog doesn't change its sentence.
+  const [laneLabel, setLaneLabel] = useState<string | null>(null)
+  const [plan, setPlan] = useState<Plan | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Linear's "Create more": the dialog stays open, cleared, for the next ticket.
+  const [createMore, setCreateMore] = useState(false)
+  const titleRef = useRef<HTMLInputElement>(null)
+  // The board hands over fresh objects on every reload: only opening the dialog reads them, so a reload while
+  // it is open never wipes what was typed.
+  const defaultsRef = useRef(defaults)
+  defaultsRef.current = defaults
+  const defaultStatusRef = useRef(defaultStatus)
+  defaultStatusRef.current = defaultStatus
+  const prioritiesRef = useRef(priorities)
+  prioritiesRef.current = priorities
 
   useEffect(() => {
     if (!open) return
     setTitle('')
     setDescription('')
-    setStatus(defaultStatus)
-    setPriority(priorities[0] ?? 'medium')
+    setStatus(defaultsRef.current?.status ?? defaultStatusRef.current)
+    // The worker files a ticket without a priority under the first configured one.
+    setPriority(prioritiesRef.current[0] ?? 'medium')
     setAssignee(undefined)
+    setFacets(NO_FACETS)
+    setSeeded(NO_FACETS)
+    setLaneLabel(defaultsRef.current?.lane ?? null)
+    setPlan(null)
     setError(null)
     setBusy(false)
-  }, [open, defaultStatus, priorities])
+  }, [open])
+
+  // Projects, releases and the tickets a new one can hang from: read when the dialog opens and again when a
+  // project or release is written elsewhere. Only the first read seeds the facets; later ones keep the user's
+  // picks and drop what is gone or closed to new tickets.
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    let seeding = true
+    let latest = 0
+    const read = () => {
+      const request = ++latest
+      void api
+        .board(host.iii)
+        .then((board) => {
+          if (cancelled || request !== latest) return
+          const next = {
+            projects: board.projects ?? [],
+            releases: board.releases ?? [],
+            tickets: board.columns.flatMap((column) => column.tickets),
+          }
+          setPlan(next)
+          if (seeding) {
+            seeding = false
+            const seed = resolveDefaults(next, defaultsRef.current)
+            setFacets(seed)
+            setSeeded(seed)
+          } else {
+            setFacets((now) => resolveDefaults(next, now))
+          }
+        })
+        // Without the board the facets stay empty; the ticket can still be created.
+        .catch(() => {
+          if (!cancelled && request === latest && seeding) setPlan({ projects: [], releases: [], tickets: [] })
+        })
+    }
+    read()
+    window.addEventListener(PLAN_CHANGED_EVENT, read)
+    return () => {
+      cancelled = true
+      window.removeEventListener(PLAN_CHANGED_EVENT, read)
+    }
+  }, [open, host])
+
+  const setFacet = (kind: keyof Facets, next: string | null) => setFacets((now) => ({ ...now, [kind]: next }))
+  const prefilled = (kind: keyof Facets) => Boolean(seeded[kind]) && seeded[kind] === facets[kind]
+  const lane = plan ? laneName(plan, seeded, laneLabel) : laneLabel
 
   const submit = async () => {
     const trimmed = title.trim()
@@ -82,9 +165,19 @@ export function CreateTicketDialog({
         status,
         priority,
         assignee: assignee ?? null,
+        ...(facets.project ? { project: facets.project } : {}),
+        ...(facets.release ? { release: facets.release } : {}),
+        ...(facets.parent ? { parent: facets.parent } : {}),
         actor: 'user',
       })
-      onCreated(ticket)
+      if (createMore) {
+        onCreated(ticket, { keepOpen: true })
+        setTitle('')
+        setDescription('')
+        titleRef.current?.focus()
+      } else {
+        onCreated(ticket)
+      }
     } catch (caught) {
       setError(errorMessage(caught))
     } finally {
@@ -92,83 +185,109 @@ export function CreateTicketDialog({
     }
   }
 
+  const prefilledAny = (['project', 'release', 'parent'] as const).some(prefilled)
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogContent className="kanban-dialog">
-        <DialogTitle>New ticket</DialogTitle>
-        <DialogDescription>
-          It is added to the board, and the ticket opens beside it.
-        </DialogDescription>
+    <ShadcnDialog onOpenChange={onOpenChange} open={open}>
+      <ShadcnDialogContent className="kb-dialog kb-new-ticket">
+        <header className="kb-new-ticket__top">
+          <span className="kb-new-ticket__crumb">
+            <span className="kb-new-ticket__crumb-root">Kanban</span>
+            {lane ? (
+              <>
+                <ChevronRight aria-hidden="true" size={16} />
+                <span className="kb-new-ticket__crumb-root">{lane}</span>
+              </>
+            ) : null}
+            <ChevronRight aria-hidden="true" size={16} />
+            <span>New ticket</span>
+          </span>
+        </header>
+        <ShadcnDialogTitle className="kb-sr-only">New ticket</ShadcnDialogTitle>
+        <ShadcnDialogDescription className="kb-sr-only">
+          {lane
+            ? `Opened from the ${lane} swimlane, in the ${statusLabel(columns, status)} column.`
+            : `Added to the ${statusLabel(columns, status)} column; the ticket opens beside the board.`}
+        </ShadcnDialogDescription>
         <div
-          className="kanban-dialog__form"
+          className="kb-new-ticket__body"
           onKeyDown={(event) => {
+            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault()
+              void submit()
+              return
+            }
             if (event.key === 'Enter' && !event.shiftKey && event.target instanceof HTMLInputElement) {
               event.preventDefault()
               void submit()
             }
           }}
         >
-          <label className="kanban-field">
-            <span className="kanban-field__label">Title</span>
-            <Input autoFocus onChange={setTitle} placeholder="What needs doing?" value={title} />
-          </label>
-          <label className="kanban-field">
-            <span className="kanban-field__label">Description</span>
-            <textarea
-              className="kanban-field__textarea"
-              onChange={(event) => setDescription(event.target.value)}
-              placeholder="Markdown supported"
-              rows={4}
-              value={description}
-            />
-          </label>
-          <div className="kanban-dialog__grid">
-            <label className="kanban-field">
-              <span className="kanban-field__label">Status</span>
-              <Select
-                onChange={setStatus}
-                options={columns.map((column) => ({ value: column.id, label: column.label }))}
-                value={status}
-              />
-            </label>
-            <label className="kanban-field">
-              <span className="kanban-field__label">Priority</span>
-              <Select
-                onChange={setPriority}
-                options={priorities.map((value) => ({ value, label: value }))}
-                value={priority}
-              />
-            </label>
-            <div className="kanban-field">
-              <span className="kanban-field__label">Assignee</span>
-              <Selector
-                allowEmpty
-                aria-label="Assignee"
-                emptyLabel="Unassigned"
-                onChange={setAssignee}
-                onClear={() => setAssignee(undefined)}
-                options={agents.map((agent) => ({
-                  value: agent.id,
-                  label: `${agent.logo ? `${agent.logo} ` : ''}${agent.name}`,
-                  description: agent.description ?? undefined,
-                }))}
-                placeholder="Unassigned"
-                value={assignee}
-              />
-            </div>
+          <input
+            aria-label="Title"
+            autoFocus
+            className="kb-new-ticket__title"
+            onChange={(event) => setTitle(event.target.value)}
+            placeholder="Ticket title"
+            ref={titleRef}
+            value={title}
+          />
+          <ShadcnTextarea
+            aria-label="Description"
+            className="kb-new-ticket__description"
+            onChange={(event) => setDescription(event.target.value)}
+            placeholder="Add description…"
+            rows={4}
+            value={description}
+          />
+        </div>
+        <div aria-label="Properties" className="kb-new-ticket__props" role="group">
+          <StatusMenu
+            canceledStatus={canceledStatus}
+            columns={columns}
+            doneStatus={doneStatus}
+            onChange={setStatus}
+            status={status}
+          />
+          <PriorityMenu onChange={setPriority} priorities={priorities} priority={priority} />
+          <AssigneePicker agents={agents} onChange={(next) => setAssignee(next ?? undefined)} value={assignee ?? null} />
+          <ProjectPicker onChange={(next) => setFacet('project', next)} projects={plan?.projects ?? null} value={facets.project} />
+          <ReleasePicker onChange={(next) => setFacet('release', next)} releases={plan?.releases ?? null} value={facets.release} />
+          <ParentPicker
+            current={null}
+            onChange={(next) => setFacet('parent', next)}
+            selfId={null}
+            tickets={plan?.tickets ?? null}
+            value={facets.parent}
+          />
+        </div>
+        {prefilledAny || error ? (
+          <div className="kb-new-ticket__notes">
+            {prefilledAny ? <p className="kb-field__hint">Project, release or parent prefilled from the swimlane.</p> : null}
+            {error ? (
+              <p className="kb-field__error" role="alert">
+                {error}
+              </p>
+            ) : null}
           </div>
-          {error ? <p className="kanban-field__error">{error}</p> : null}
-        </div>
-        <div className="kanban-dialog__foot">
-          <Button onClick={() => onOpenChange(false)} variant="ghost">
+        ) : null}
+        <footer className="kb-new-ticket__foot">
+          <label className="kb-new-ticket__more">
+            <ShadcnSwitch checked={createMore} onCheckedChange={setCreateMore} />
+            Create more
+          </label>
+          <span className="kb-new-ticket__spacer" />
+          <ShadcnButton onClick={() => onOpenChange(false)} size="sm" type="button" variant="ghost">
             Cancel
-          </Button>
-          <Button disabled={busy || title.trim().length === 0} onClick={() => void submit()} variant="primary">
+          </ShadcnButton>
+          <ShadcnButton disabled={busy || title.trim().length === 0} onClick={() => void submit()} size="sm" type="button">
             {busy ? 'Creating…' : 'Create ticket'}
-          </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
+            <span aria-hidden="true" className="kb-new-ticket__kbd">
+              ⌘↵
+            </span>
+          </ShadcnButton>
+        </footer>
+      </ShadcnDialogContent>
+    </ShadcnDialog>
   )
 }
 
@@ -205,6 +324,24 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
   const agentsPath = typeof record.agents_path === 'string' ? record.agents_path : ''
   const idPrefix = typeof record.id_prefix === 'string' ? record.id_prefix : ''
   const defaultStatus = typeof record.default_status === 'string' ? record.default_status : ''
+  // Read the way the worker repairs them, so the form shows what the board uses. Canceled: a missing key means the
+  // `canceled` column, null or empty means none.
+  const requestedCanceled =
+    record.canceled_status === undefined
+      ? 'canceled'
+      : typeof record.canceled_status === 'string'
+        ? record.canceled_status.trim()
+        : ''
+  // Done: unset, or a column that is gone, falls to the last column that is not the canceled one.
+  const storedDone = typeof record.done_status === 'string' ? record.done_status.trim() : ''
+  const doneFallback =
+    [...columns].reverse().find((column) => column.id !== requestedCanceled) ?? columns[columns.length - 1]
+  const doneStatus = columns.some((column) => column.id === storedDone) ? storedDone : (doneFallback?.id ?? '')
+  // A canceled id that names no column, or the done one, means none.
+  const canceledStatus =
+    requestedCanceled !== doneStatus && columns.some((column) => column.id === requestedCanceled)
+      ? requestedCanceled
+      : ''
   const [info, setInfo] = useState<ConfigInfo | null>(null)
   const [activeColumn, setActiveColumn] = useState<number | null>(null)
   const consumed = useRef<string | null>(null)
@@ -238,14 +375,22 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
     const next = columns.map((column, position) =>
       position === index ? { ...column, ...changes } : column,
     )
-    update({ columns: next })
+    // Renaming the done, canceled or default column's id keeps it that column.
+    const renamed = changes.id !== undefined ? columns[index]?.id : undefined
+    update({
+      columns: next,
+      ...(renamed !== undefined && renamed === doneStatus ? { done_status: changes.id } : {}),
+      ...(renamed !== undefined && renamed === canceledStatus ? { canceled_status: changes.id } : {}),
+      ...(renamed !== undefined && renamed === defaultStatus ? { default_status: changes.id } : {}),
+    })
   }
 
   const addColumn = () => {
     let suffix = columns.length + 1
     while (columns.some((column) => column.id === `column_${suffix}`)) suffix += 1
     const next = [...columns, { id: `column_${suffix}`, label: `Column ${suffix}` }]
-    update({ columns: next })
+    // Done is the last column while done_status is unset (or gone): write it down, or the new column takes it.
+    update({ columns: next, ...(doneStatus && storedDone !== doneStatus ? { done_status: doneStatus } : {}) })
     setActiveColumn(next.length - 1)
   }
 
@@ -323,6 +468,47 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
                 onChange={(next) => update({ default_status: next })}
                 options={columns.map((column) => ({ value: column.id, label: column.label }))}
                 value={defaultStatus}
+              />
+            )}
+          />
+          <SettingsField
+            data-field="done_status"
+            description="Progress, subtask counts and releases count a ticket as done only in this column. In review is not done."
+            error={errors?.get('/done_status')}
+            field={fieldFocus('done_status')}
+            id="kanban-done-status"
+            label="Done column"
+            renderControl={(controlProps) => (
+              <Select
+                {...controlProps}
+                // The done column cannot also be the canceled one: the worker would drop the canceled one anyway.
+                onChange={(next) =>
+                  update({ done_status: next, ...(next === canceledStatus ? { canceled_status: null } : {}) })
+                }
+                options={columns.map((column) => ({ value: column.id, label: column.label }))}
+                value={doneStatus}
+              />
+            )}
+          />
+          <SettingsField
+            data-field="canceled_status"
+            description="Tickets here are canceled: they leave progress and release totals and never hold a release open."
+            error={errors?.get('/canceled_status')}
+            field={fieldFocus('canceled_status')}
+            id="kanban-canceled-status"
+            label="Canceled column"
+            renderControl={(controlProps) => (
+              <Select
+                {...controlProps}
+                allowEmpty
+                emptyLabel="None"
+                onChange={(next) => update({ canceled_status: next })}
+                onClear={() => update({ canceled_status: null })}
+                options={columns
+                  .filter((column) => column.id !== doneStatus)
+                  .map((column) => ({ value: column.id, label: column.label }))}
+                placeholder="None"
+                value={canceledStatus || undefined}
               />
             )}
           />
@@ -441,6 +627,15 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
                   key={`${column.id}-${index}`}
                   label={column.label}
                   onClick={() => setActiveColumn(index)}
+                  trailing={
+                    column.id === defaultStatus || column.id === doneStatus || column.id === canceledStatus ? (
+                      <>
+                        {column.id === defaultStatus ? <Chip>Default column</Chip> : null}
+                        {column.id === doneStatus ? <Chip>Done column</Chip> : null}
+                        {column.id === canceledStatus ? <Chip>Canceled column</Chip> : null}
+                      </>
+                    ) : undefined
+                  }
                 />
               ))}
             </SettingsList>
@@ -476,7 +671,11 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
             meta="agents_path_resolved"
           />
           <SettingsRow
-            description={info ? `${info.columns.length} columns · ${info.priorities.length} priorities` : 'Resolving…'}
+            description={
+              info
+                ? `${info.columns.length} columns · ${info.priorities.length} priorities · done is ${statusLabel(info.columns, info.done_status)}${info.canceled_status ? ` · canceled is ${statusLabel(info.columns, info.canceled_status)}` : ' · no canceled column'}`
+                : 'Resolving…'
+            }
             label="Effective board"
             layout="stacked"
           />

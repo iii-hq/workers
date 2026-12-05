@@ -15,7 +15,7 @@
 
 mod support;
 
-use ide::code::functions::{catalog, FunctionSpec};
+use ide::code::functions::{FunctionSpec, catalog};
 
 /// `coder::read-file` -> `coder.read-file.json` (no `::` in filenames so
 /// the goldens stay portable across filesystems).
@@ -199,7 +199,7 @@ fn search_example_round_trips() {
 #[test]
 fn search_regex_example_round_trips() {
     let input: ide::code::functions::search::SearchInput = example_as("coder::search", 1);
-    assert_eq!(input.query, "registerTrigger|registerFunction");
+    assert_eq!(input.query, "observe|registerFunction");
     assert!(input.regex, "second example demonstrates regex: true");
     assert_eq!(input.path, "src");
     assert!(!input.search_paths);
@@ -239,10 +239,12 @@ fn create_file_example_round_trips_with_relative_and_absolute_entries() {
     );
     assert!(!input.files[0].overwrite);
     assert!(input.files[1].overwrite);
-    assert!(input
-        .files
-        .iter()
-        .all(|file| file.expected_revision.is_none()));
+    assert!(
+        input
+            .files
+            .iter()
+            .all(|file| file.expected_revision.is_none())
+    );
 }
 
 #[test]

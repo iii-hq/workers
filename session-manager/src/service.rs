@@ -14,8 +14,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -41,20 +41,25 @@ use crate::functions::get_attachment::{GetAttachmentRequest, GetAttachmentRespon
 use crate::functions::get_message::{GetMessageRequest, GetMessageResponse};
 use crate::functions::list::{ListOrder, ListRequest, ListResponse};
 use crate::functions::list_attachments::{ListAttachmentsRequest, ListAttachmentsResponse};
-use crate::functions::messages::{MessageItem, MessagesRequest, MessagesResponse};
+use crate::functions::messages::{
+    ContentProjection, MessageItem, MessagesRequest, MessagesResponse,
+};
 use crate::functions::messages_range::{MessagesRangeRequest, MessagesRangeResponse};
 use crate::functions::messages_tail::{MessagesTailRequest, MessagesTailResponse, TailItem};
+use crate::functions::patch_meta::{PatchMetaRequest, PatchMetaResponse};
 use crate::functions::put_attachment::{PutAttachmentRequest, PutAttachmentResponse};
+use crate::functions::search::{MatchedIn, SearchHit, SearchRequest, SearchResponse};
 use crate::functions::set_active_leaf::{SetActiveLeafRequest, SetActiveLeafResponse};
 use crate::functions::set_draft::{SetDraftRequest, SetDraftResponse};
 use crate::functions::set_meta::{SetMetaRequest, SetMetaResponse};
 use crate::functions::set_status::{SetStatusRequest, SetStatusResponse};
 use crate::functions::update_message::{UpdateMessageRequest, UpdateMessageResponse};
 use crate::pagination::{self, BlockKind};
+use crate::search::{self as text_search, SearchDoc, Tier};
 use crate::store::SessionStore;
 use crate::types::{
-    metadata_matches, AgentMessage, AttachmentMeta, ContentBlock, CustomPayload, SessionEntry,
-    SessionMeta, SessionStatus,
+    AgentMessage, AttachmentMeta, ContentBlock, CustomPayload, SessionEntry, SessionKind,
+    SessionMeta, SessionStatus, metadata_matches, validate_harness_id,
 };
 
 /// Id generation, injected for deterministic tests.
@@ -100,10 +105,36 @@ impl Clock for SystemClock {
     }
 }
 
+/// A session's search text, keyed by what it was built from: the session's
+/// `(updated_at, message_count)` and this instance's write generation for it.
+type CachedSearchDoc = ((i64, u64), u64, Arc<SearchDoc>);
+
+/// Bumps a session's search generation when dropped, so every exit from a
+/// transcript write (success or error, after any partial write) leaves the
+/// cached search text stale. Held under the session lock, after the store
+/// write, so a search that read entries before the write never caches them
+/// under the new generation.
+struct SearchDocInvalidation<'a> {
+    generations: &'a Mutex<HashMap<String, u64>>,
+    session_id: String,
+}
+
+impl Drop for SearchDocInvalidation<'_> {
+    fn drop(&mut self) {
+        let mut generations = self
+            .generations
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        *generations
+            .entry(std::mem::take(&mut self.session_id))
+            .or_default() += 1;
+    }
+}
+
 type ServiceResult<T> = Result<(T, Vec<EmittableEvent>), SessionError>;
 
 /// Wrap a config value in a fresh, standalone [`ConfigCell`] (not shared with
-/// a configuration-change trigger). Used by the non-production constructors.
+/// the configuration-change handler). Used by the non-production constructors.
 fn new_config_cell(cfg: &WorkerConfig) -> ConfigCell {
     Arc::new(RwLock::new(Arc::new(cfg.clone())))
 }
@@ -113,13 +144,21 @@ pub struct SessionService {
     ids: Arc<dyn IdGen>,
     clock: Arc<dyn Clock>,
     /// Hot-swappable config snapshot shared with the configuration-change
-    /// trigger; `list` / `messages` read the current list limits per call so
+    /// handler; `list` / `messages` read the current list limits per call so
     /// a `configuration::set` of the limits applies without a restart.
     config: ConfigCell,
     /// Per-session mutation locks. Entries are kept for the worker
     /// lifetime (tens of bytes per touched session) — never removed, so
     /// two waiters can never end up serialized on different locks.
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// `session::search`'s per-session text, keyed by session id and
+    /// stamped with the `(updated_at, message_count)` it was built from: a
+    /// search re-reads only the sessions that changed since the last one.
+    search_docs: Mutex<HashMap<String, CachedSearchDoc>>,
+    /// Per-session count of transcript writes on this instance. The stamp
+    /// alone misses an edit landing in the same millisecond as the build
+    /// (`update_message` keeps `message_count` and may keep `updated_at`).
+    search_generations: Mutex<HashMap<String, u64>>,
 }
 
 impl SessionService {
@@ -128,7 +167,7 @@ impl SessionService {
     }
 
     /// Production constructor: shares the hot-swappable [`ConfigCell`] with the
-    /// configuration-change trigger, so a live `configuration::set` of the
+    /// configuration-change handler, so a live `configuration::set` of the
     /// list limits is picked up without a restart.
     pub fn with_config_cell(store: Arc<dyn SessionStore>, config: ConfigCell) -> Self {
         Self::with_parts_cell(store, Arc::new(UuidIds), Arc::new(SystemClock), config)
@@ -157,6 +196,8 @@ impl SessionService {
             clock,
             config,
             locks: Mutex::new(HashMap::new()),
+            search_docs: Mutex::new(HashMap::new()),
+            search_generations: Mutex::new(HashMap::new()),
         }
     }
 
@@ -192,6 +233,7 @@ impl SessionService {
     // -----------------------------------------------------------------
 
     pub async fn create(&self, req: CreateRequest) -> ServiceResult<CreateResponse> {
+        let harness = checked_harness(req.harness)?;
         let now = self.clock.now_ms();
         let meta = SessionMeta {
             session_id: self.ids.session_id(),
@@ -200,6 +242,7 @@ impl SessionService {
             status: SessionStatus::Idle,
             status_reason: None,
             kind: req.kind.unwrap_or_default(),
+            harness,
             metadata: req.metadata,
             forked_from: None,
             draft: None,
@@ -225,6 +268,9 @@ impl SessionService {
                 "session_id must not be empty".into(),
             ));
         }
+        // Checked before the lookup, so a malformed id fails the same way
+        // whether or not the session exists.
+        let harness = checked_harness(req.harness)?;
         let _guard = self.lock_session(&req.session_id).await;
 
         if let Some(meta) = self.store.get_meta(&req.session_id).await? {
@@ -246,6 +292,7 @@ impl SessionService {
             status: SessionStatus::Idle,
             status_reason: None,
             kind: req.kind.unwrap_or_default(),
+            harness,
             metadata: req.metadata,
             forked_from: None,
             draft: None,
@@ -285,6 +332,127 @@ impl SessionService {
         Ok(self.store.list_metas().await?)
     }
 
+    /// `session::search`: every session of the asked kinds whose title and
+    /// messages hold every query word (exact, prefix or one typo away),
+    /// best tier first and newest first within a tier.
+    pub async fn search(&self, req: SearchRequest) -> Result<SearchResponse, SessionError> {
+        let Some(query) =
+            text_search::Query::parse(&req.query).map_err(SessionError::InvalidRequest)?
+        else {
+            return Ok(SearchResponse {
+                results: Vec::new(),
+            });
+        };
+        let limit = req
+            .limit
+            .unwrap_or(crate::functions::search::DEFAULT_LIMIT)
+            .clamp(1, crate::functions::search::MAX_LIMIT);
+        let kinds = req.kinds.unwrap_or_else(|| vec![SessionKind::User]);
+        let roots = req.roots == Some(true);
+        let origin = req.origin.filter(|want| !want.is_empty());
+
+        let all = self.store.list_metas().await?;
+        let all_ids: HashSet<&str> = all.iter().map(|m| m.session_id.as_str()).collect();
+        let mut metas: Vec<&SessionMeta> = all.iter().filter(|m| kinds.contains(&m.kind)).collect();
+        if roots {
+            metas.retain(|m| {
+                m.metadata
+                    .as_ref()
+                    .is_none_or(|metadata| !metadata.contains_key("spawned_by"))
+            });
+        }
+
+        let mut hits: Vec<(Tier, SearchHit)> = Vec::new();
+        for meta in metas {
+            let doc = self.search_doc(meta).await?;
+            let found = match &origin {
+                Some(want) => text_search::match_scoped(&query, &doc, want),
+                None => text_search::match_doc(&query, &meta.title, &doc),
+            };
+            let Some(found) = found else {
+                continue;
+            };
+            let matched_in = if found.snippet.is_some() {
+                MatchedIn::Content
+            } else {
+                MatchedIn::Title
+            };
+            hits.push((
+                found.tier,
+                SearchHit {
+                    session_id: meta.session_id.clone(),
+                    title: meta.title.clone(),
+                    status: meta.status,
+                    kind: meta.kind,
+                    updated_at: meta.updated_at,
+                    matched_in,
+                    title_ranges: found.title_ranges,
+                    snippet: found.snippet,
+                },
+            ));
+        }
+        // Forget sessions that are gone, so a deleted chat's text does not
+        // linger in memory.
+        self.search_docs
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .retain(|id, _| all_ids.contains(id.as_str()));
+        hits.sort_by(|(a_tier, a), (b_tier, b)| {
+            a_tier
+                .cmp(b_tier)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| a.session_id.cmp(&b.session_id))
+        });
+        hits.truncate(limit);
+        Ok(SearchResponse {
+            results: hits.into_iter().map(|(_, hit)| hit).collect(),
+        })
+    }
+
+    /// The searchable text of one session, rebuilt only when the session
+    /// changed since it was last read.
+    async fn search_doc(&self, meta: &SessionMeta) -> Result<Arc<SearchDoc>, SessionError> {
+        let stamp = (meta.updated_at, meta.message_count);
+        // Read before the entries: a write that lands while they load bumps
+        // past this value, so the doc built from them is never reused.
+        let generation = self.search_generation(&meta.session_id);
+        if let Some((cached, cached_generation, doc)) = self
+            .search_docs
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&meta.session_id)
+            && *cached == stamp
+            && *cached_generation == generation
+        {
+            return Ok(doc.clone());
+        }
+        let entries = self.store.list_entries(&meta.session_id).await?;
+        let doc = Arc::new(SearchDoc::from_entries(&entries));
+        self.search_docs
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(meta.session_id.clone(), (stamp, generation, doc.clone()));
+        Ok(doc)
+    }
+
+    fn search_generation(&self, session_id: &str) -> u64 {
+        self.search_generations
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(session_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Declare right after taking the session lock in every method that
+    /// writes transcript entries; see [`SearchDocInvalidation`].
+    fn invalidate_search_doc_on_exit(&self, session_id: &str) -> SearchDocInvalidation<'_> {
+        SearchDocInvalidation {
+            generations: &self.search_generations,
+            session_id: session_id.to_string(),
+        }
+    }
+
     pub async fn list(&self, req: ListRequest) -> ServiceResult<ListResponse> {
         let order = req.order.unwrap_or_default();
         let limit = self.clamp_limit(req.limit).await;
@@ -295,6 +463,16 @@ impl SessionService {
         }
         if let Some(kinds) = &req.kinds {
             metas.retain(|m| kinds.contains(&m.kind));
+        }
+        if let Some(harnesses) = &req.harnesses {
+            metas.retain(|m| harnesses.iter().any(|h| h == m.harness_id()));
+        }
+        if req.roots == Some(true) {
+            metas.retain(|m| {
+                m.metadata
+                    .as_ref()
+                    .is_none_or(|metadata| !metadata.contains_key("spawned_by"))
+            });
         }
         if let Some(want) = &req.metadata {
             metas.retain(|m| metadata_matches(want, m.metadata.as_ref()));
@@ -380,6 +558,66 @@ impl SessionService {
         Ok((SetMetaResponse { meta }, vec![event]))
     }
 
+    /// Merge metadata keys under the session's write lock: each `set` key is
+    /// replaced whole, each `unset` key removed, every other key kept. One
+    /// `session::on-meta-updated` with the merged map; nothing is written
+    /// (and nothing emitted) when the patch changes nothing. `touch: false`
+    /// keeps `updated_at`.
+    pub async fn patch_meta(&self, req: PatchMetaRequest) -> ServiceResult<PatchMetaResponse> {
+        let set = req.set.unwrap_or_default();
+        let unset = req.unset.unwrap_or_default();
+        if let Some(key) = unset.iter().find(|key| set.contains_key(key.as_str())) {
+            return Err(SessionError::InvalidRequest(format!(
+                "metadata key `{key}` is named in both `set` and `unset`"
+            )));
+        }
+        let _guard = self.lock_session(&req.session_id).await;
+        let mut meta = self.meta_or_not_found(&req.session_id).await?;
+
+        let mut next = meta.clone();
+        if let Some(title) = req.title {
+            next.title = title;
+        }
+        if let Some(description) = req.description {
+            next.description = description;
+        }
+        if !set.is_empty() || !unset.is_empty() {
+            let mut metadata = next.metadata.take().unwrap_or_default();
+            for key in &unset {
+                metadata.remove(key);
+            }
+            for (key, value) in set {
+                metadata.insert(key, value);
+            }
+            next.metadata = Some(metadata);
+        }
+        let unchanged = next.title == meta.title
+            && next.description == meta.description
+            && next.metadata.clone().unwrap_or_default()
+                == meta.metadata.clone().unwrap_or_default();
+        if unchanged {
+            return Ok((PatchMetaResponse { meta }, vec![]));
+        }
+        meta = next;
+        let now = self.clock.now_ms();
+        if req.touch.unwrap_or(true) {
+            meta.updated_at = now;
+        }
+        self.store.put_meta(&meta).await?;
+
+        let event = EmittableEvent {
+            event: SessionEvent::MetaUpdated(MetaUpdatedEvent {
+                session_id: meta.session_id.clone(),
+                title: meta.title.clone(),
+                description: meta.description.clone(),
+                metadata: meta.metadata.clone(),
+                timestamp: now,
+            }),
+            session_metadata: meta.metadata.clone(),
+        };
+        Ok((PatchMetaResponse { meta }, vec![event]))
+    }
+
     pub async fn set_draft(&self, req: SetDraftRequest) -> ServiceResult<SetDraftResponse> {
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
@@ -401,7 +639,7 @@ impl SessionService {
 
         // Deliberately no `updated_at` bump and no event: drafts are saved at
         // keystroke cadence, and a save must neither re-order `session::list`
-        // nor spam meta-updated subscribers. Consumers read the draft back
+        // nor spam `session::on-meta-updated` observers. Consumers read the draft back
         // from `session::get` / `session::list`.
         meta.draft = draft;
         meta.draft_attachments = draft_attachments;
@@ -489,6 +727,7 @@ impl SessionService {
 
     pub async fn delete(&self, req: DeleteRequest) -> ServiceResult<DeleteResponse> {
         let _guard = self.lock_session(&req.session_id).await;
+        let _search = self.invalidate_search_doc_on_exit(&req.session_id);
 
         let Some(meta) = self.store.get_meta(&req.session_id).await? else {
             return Ok((DeleteResponse { deleted: false }, vec![]));
@@ -514,8 +753,18 @@ impl SessionService {
     // Messages
     // -----------------------------------------------------------------
 
-    pub async fn append(&self, req: AppendRequest) -> ServiceResult<AppendResponse> {
+    /// Append one entry. The `session::on-message-added` event is built only
+    /// when `wants_event` holds (the sink's [`EventSink::wants`]); otherwise
+    /// no event is returned and nothing is copied for one.
+    ///
+    /// [`EventSink::wants`]: crate::events::EventSink::wants
+    pub async fn append(
+        &self,
+        req: AppendRequest,
+        wants_event: bool,
+    ) -> ServiceResult<AppendResponse> {
         let _guard = self.lock_session(&req.session_id).await;
+        let _search = self.invalidate_search_doc_on_exit(&req.session_id);
         self.meta_or_not_found(&req.session_id).await?;
         let parent_explicit = req.parent_id.is_some();
 
@@ -529,7 +778,7 @@ impl SessionService {
             _ => {
                 return Err(SessionError::InvalidRequest(
                     "exactly one of `message` / `custom` must be supplied".into(),
-                ))
+                ));
             }
         };
 
@@ -587,62 +836,51 @@ impl SessionService {
             .await?;
         let meta = committed.meta;
         let entry = committed.entry;
-        let entry_id = entry.id().to_string();
-        let parent_id = entry.parent_id().map(str::to_string);
-        let now = entry.timestamp();
-        if !committed.committed {
-            return Ok((
-                AppendResponse {
-                    entry_id,
-                    parent_id,
-                    timestamp: now,
-                },
-                vec![],
-            ));
+        let response = AppendResponse {
+            entry_id: entry.id().to_string(),
+            parent_id: entry.parent_id().map(str::to_string),
+            timestamp: entry.timestamp(),
+        };
+        if !committed.committed || !wants_event {
+            return Ok((response, vec![]));
         }
-        let (event_message, event_custom, origin) = match &entry {
+        // The stored entry and the metadata move into the event.
+        let (event_message, event_custom, origin) = match entry {
             SessionEntry::Message {
                 message, origin, ..
-            } => (Some((**message).clone()), None, origin.clone()),
+            } => (Some(*message), None, origin),
             SessionEntry::Custom {
                 custom_type,
                 data,
                 origin,
                 ..
-            } => (
-                None,
-                Some(CustomPayload {
-                    custom_type: custom_type.clone(),
-                    data: data.clone(),
-                }),
-                origin.clone(),
-            ),
+            } => (None, Some(CustomPayload { custom_type, data }), origin),
         };
 
         let event = EmittableEvent {
             event: SessionEvent::MessageAdded(MessageAddedEvent {
-                session_id: req.session_id.clone(),
-                entry_id: entry_id.clone(),
-                parent_id: parent_id.clone(),
+                session_id: req.session_id,
+                entry_id: response.entry_id.clone(),
+                parent_id: response.parent_id.clone(),
                 message: event_message,
                 custom: event_custom,
                 origin,
-                timestamp: now,
+                timestamp: response.timestamp,
             }),
-            session_metadata: meta.metadata.clone(),
+            session_metadata: meta.metadata,
         };
-        Ok((
-            AppendResponse {
-                entry_id,
-                parent_id,
-                timestamp: now,
-            },
-            vec![event],
-        ))
+        Ok((response, vec![event]))
     }
 
-    pub async fn append_many(&self, req: AppendManyRequest) -> ServiceResult<AppendManyResponse> {
+    /// Append several messages in order. `wants_event` as for
+    /// [`Self::append`].
+    pub async fn append_many(
+        &self,
+        req: AppendManyRequest,
+        wants_event: bool,
+    ) -> ServiceResult<AppendManyResponse> {
         let _guard = self.lock_session(&req.session_id).await;
+        let _search = self.invalidate_search_doc_on_exit(&req.session_id);
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
         if req.messages.is_empty() {
@@ -671,7 +909,7 @@ impl SessionService {
 
         let now = self.clock.now_ms();
         let mut entry_ids = Vec::with_capacity(req.messages.len());
-        let mut events = Vec::with_capacity(req.messages.len());
+        let mut events = Vec::with_capacity(if wants_event { req.messages.len() } else { 0 });
 
         for message in req.messages {
             let entry_id = self.ids.entry_id();
@@ -681,25 +919,37 @@ impl SessionService {
                 timestamp: now,
                 revision: 0,
                 origin: req.origin.clone(),
-                message: Box::new(message.clone()),
+                message: Box::new(message),
             };
             self.store.put_entry(&req.session_id, &entry).await?;
-
-            events.push(EmittableEvent {
-                event: SessionEvent::MessageAdded(MessageAddedEvent {
-                    session_id: req.session_id.clone(),
-                    entry_id: entry_id.clone(),
-                    parent_id: parent_id.clone(),
-                    message: Some(message),
-                    custom: None,
-                    origin: req.origin.clone(),
-                    timestamp: now,
-                }),
-                session_metadata: meta.metadata.clone(),
-            });
-
             parent_id = Some(entry_id.clone());
             entry_ids.push(entry_id);
+
+            if !wants_event {
+                continue;
+            }
+            // The stored entry moves into the event.
+            if let SessionEntry::Message {
+                id,
+                parent_id: entry_parent_id,
+                origin,
+                message,
+                ..
+            } = entry
+            {
+                events.push(EmittableEvent {
+                    event: SessionEvent::MessageAdded(MessageAddedEvent {
+                        session_id: req.session_id.clone(),
+                        entry_id: id,
+                        parent_id: entry_parent_id,
+                        message: Some(*message),
+                        custom: None,
+                        origin,
+                        timestamp: now,
+                    }),
+                    session_metadata: meta.metadata.clone(),
+                });
+            }
         }
 
         let last_entry_id = entry_ids
@@ -722,11 +972,17 @@ impl SessionService {
         ))
     }
 
+    /// Replace a message entry's content. The `session::on-message-updated`
+    /// event is built only when `wants_event` holds: every streaming delta
+    /// lands here, and an unobserved one copies neither the message nor the
+    /// session metadata.
     pub async fn update_message(
         &self,
         req: UpdateMessageRequest,
+        wants_event: bool,
     ) -> ServiceResult<UpdateMessageResponse> {
         let _guard = self.lock_session(&req.session_id).await;
+        let _search = self.invalidate_search_doc_on_exit(&req.session_id);
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
         let entry = self
@@ -757,27 +1013,46 @@ impl SessionService {
 
         // Optimistic concurrency: on mismatch nothing is written and the
         // current revision is returned.
-        if let Some(expected) = req.expected_revision {
-            if expected != revision {
-                return Ok((
-                    UpdateMessageResponse {
-                        updated: false,
-                        revision,
-                    },
-                    vec![],
-                ));
-            }
+        if let Some(expected) = req.expected_revision
+            && expected != revision
+        {
+            return Ok((
+                UpdateMessageResponse {
+                    updated: false,
+                    revision,
+                },
+                vec![],
+            ));
         }
 
         message.set_content(req.content);
-        if let Some(new_usage) = req.usage {
-            if !message.set_usage(new_usage) {
-                return Err(SessionError::InvalidEntryKind(format!(
-                    "entry {} has role {:?}; `usage` applies only to assistant messages",
-                    req.entry_id,
-                    message.role()
-                )));
-            }
+        if let Some(new_timestamp) = req.timestamp {
+            message.set_timestamp(new_timestamp);
+        }
+        if let Some(new_usage) = req.usage
+            && !message.set_usage(new_usage)
+        {
+            return Err(SessionError::InvalidEntryKind(format!(
+                "entry {} has role {:?}; `usage` applies only to assistant messages",
+                req.entry_id,
+                message.role()
+            )));
+        }
+        if req.streaming && !message.mark_streaming() {
+            return Err(SessionError::InvalidEntryKind(format!(
+                "entry {} has role {:?}; `streaming` applies only to assistant messages",
+                req.entry_id,
+                message.role()
+            )));
+        }
+        if let Some(reason) = req.stop_reason
+            && !message.set_stop_reason(reason)
+        {
+            return Err(SessionError::InvalidEntryKind(format!(
+                "entry {} has role {:?}; `stop_reason` applies only to assistant messages",
+                req.entry_id,
+                message.role()
+            )));
         }
         if let Some(new_details) = req.details {
             match message.as_mut() {
@@ -788,7 +1063,7 @@ impl SessionService {
                         "entry {} has role {:?}; `details` applies to function_result and custom messages",
                         req.entry_id,
                         message.role()
-                    )))
+                    )));
                 }
             }
         }
@@ -800,7 +1075,7 @@ impl SessionService {
             timestamp,
             revision: new_revision,
             origin,
-            message: message.clone(),
+            message,
         };
         self.store
             .put_entry(&req.session_id, &updated_entry)
@@ -810,23 +1085,27 @@ impl SessionService {
         meta.updated_at = now;
         self.store.put_meta(&meta).await?;
 
-        let event = EmittableEvent {
-            event: SessionEvent::MessageUpdated(MessageUpdatedEvent {
-                session_id: req.session_id.clone(),
-                entry_id: req.entry_id.clone(),
-                message: *message,
-                revision: new_revision,
-                origin: req.origin,
-                timestamp: now,
-            }),
-            session_metadata: meta.metadata.clone(),
+        // The stored message and the metadata move into the event.
+        let events = match (wants_event, updated_entry) {
+            (true, SessionEntry::Message { message, .. }) => vec![EmittableEvent {
+                event: SessionEvent::MessageUpdated(MessageUpdatedEvent {
+                    session_id: req.session_id,
+                    entry_id: req.entry_id,
+                    message: *message,
+                    revision: new_revision,
+                    origin: req.origin,
+                    timestamp: now,
+                }),
+                session_metadata: meta.metadata,
+            }],
+            _ => vec![],
         };
         Ok((
             UpdateMessageResponse {
                 updated: true,
                 revision: new_revision,
             },
-            vec![event],
+            events,
         ))
     }
 
@@ -871,7 +1150,14 @@ impl SessionService {
                 },
                 // A `roles` filter is an explicit narrowing to message
                 // roles, so it also drops custom entries.
-                SessionEntry::Custom { .. } => include_custom && req.roles.is_none(),
+                SessionEntry::Custom { custom_type, .. } => {
+                    include_custom
+                        && req.roles.is_none()
+                        && req
+                            .custom_types
+                            .as_ref()
+                            .is_none_or(|types| types.contains(custom_type))
+                }
             })
             .collect();
 
@@ -926,6 +1212,7 @@ impl SessionService {
         // skip them, and only images that have somewhere else to be loaded
         // from (an `attachment_id`) are blanked.
         let elide_images = !req.include_image_data.unwrap_or(true);
+        let usage_only = req.content == Some(ContentProjection::Usage);
         let items = page
             .iter()
             .map(|entry| match entry {
@@ -936,14 +1223,16 @@ impl SessionService {
                     ..
                 } => {
                     let mut message = (**message).clone();
-                    if elide_images {
+                    if usage_only {
+                        message.project_usage();
+                    } else if elide_images {
                         ContentBlock::elide_image_data(message.content_mut());
                     }
                     MessageItem {
                         entry_id: id.clone(),
                         message: Some(message),
                         custom: None,
-                        origin: origin.clone(),
+                        origin: if usage_only { None } else { origin.clone() },
                     }
                 }
                 SessionEntry::Custom {
@@ -981,10 +1270,10 @@ impl SessionService {
         };
         // Same opt-out as `session::messages`, so a reader that pages the
         // transcript without image bytes can refresh one entry the same way.
-        if !req.include_image_data.unwrap_or(true) {
-            if let SessionEntry::Message { message, .. } = &mut entry {
-                ContentBlock::elide_image_data(message.content_mut());
-            }
+        if !req.include_image_data.unwrap_or(true)
+            && let SessionEntry::Message { message, .. } = &mut entry
+        {
+            ContentBlock::elide_image_data(message.content_mut());
         }
         Ok(Some(GetMessageResponse { entry }))
     }
@@ -1163,7 +1452,7 @@ impl SessionService {
 
     /// Store original bytes for a session. Event-silent: the attachment
     /// surfaces through the message that embeds the returned `file` block,
-    /// and that append fires `session::message-added` on its own.
+    /// and that append calls `session::on-message-added` on its own.
     pub async fn put_attachment(
         &self,
         req: PutAttachmentRequest,
@@ -1292,6 +1581,69 @@ impl SessionService {
         Ok(ListAttachmentsResponse { attachments })
     }
 
+    /// The session holding `attachment_id`: `session_hint` when it holds it,
+    /// else the first holder (a fork's copy under the same id is
+    /// byte-identical). `None` when no session does. O(1) on the fs store
+    /// once its index is warm.
+    async fn attachment_owner(
+        &self,
+        attachment_id: &str,
+        session_hint: Option<&str>,
+    ) -> Result<Option<String>, SessionError> {
+        let owners = self.store.attachment_owners(attachment_id).await?;
+        if let Some(hint) = session_hint
+            && owners.iter().any(|s| s == hint)
+        {
+            return Ok(Some(hint.to_string()));
+        }
+        Ok(owners.into_iter().next())
+    }
+
+    /// One attachment's metadata by id alone (`session_hint` picks among a
+    /// fork's copies); `None` when unknown. Never loads the bytes.
+    pub async fn find_attachment_meta(
+        &self,
+        attachment_id: &str,
+        session_hint: Option<&str>,
+    ) -> Result<Option<AttachmentMeta>, SessionError> {
+        let Some(owner) = self.attachment_owner(attachment_id, session_hint).await? else {
+            return Ok(None);
+        };
+        Ok(self
+            .store
+            .list_attachments(&owner)
+            .await?
+            .into_iter()
+            .find(|m| m.attachment_id == attachment_id))
+    }
+
+    /// One attachment's metadata and bytes by id alone; `None` when unknown.
+    pub async fn find_attachment(
+        &self,
+        attachment_id: &str,
+        session_hint: Option<&str>,
+    ) -> Result<Option<(AttachmentMeta, Vec<u8>)>, SessionError> {
+        let Some(owner) = self.attachment_owner(attachment_id, session_hint).await? else {
+            return Ok(None);
+        };
+        Ok(self.store.get_attachment(&owner, attachment_id).await?)
+    }
+
+    /// A session's attachments, newest first; empty for an unknown session
+    /// (the `@attachment` menu of a chat that has none yet).
+    pub async fn session_attachments(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<AttachmentMeta>, SessionError> {
+        let mut attachments = self.store.list_attachments(session_id).await?;
+        attachments.sort_by(|a, b| {
+            b.created_at
+                .cmp(&a.created_at)
+                .then_with(|| b.attachment_id.cmp(&a.attachment_id))
+        });
+        Ok(attachments)
+    }
+
     // -----------------------------------------------------------------
     // Branching
     // -----------------------------------------------------------------
@@ -1414,6 +1766,8 @@ impl SessionService {
             status_reason: None,
             // A fork of an automation/e2e run is still that kind of run.
             kind: source.kind,
+            // A fork continues the same transcript, so the same harness runs it.
+            harness: source.harness.clone(),
             // Tenancy propagates: the fork belongs to the same owner.
             metadata: source.metadata.clone(),
             forked_from: Some(req.session_id.clone()),
@@ -1602,7 +1956,19 @@ fn referenced_attachment_ids(path: &[&SessionEntry]) -> Vec<String> {
     ids
 }
 
-/// The `session::created` event for a session's metadata. Shared with the
+/// A `harness` given to create or ensure, checked: `None` stays unrecorded
+/// (read as `metadata.agent`, then `iii`; see [`SessionMeta::harness_id`]).
+fn checked_harness(harness: Option<String>) -> Result<Option<String>, SessionError> {
+    match harness {
+        None => Ok(None),
+        Some(id) => match validate_harness_id(&id) {
+            Ok(()) => Ok(Some(id)),
+            Err(message) => Err(SessionError::InvalidRequest(message)),
+        },
+    }
+}
+
+/// The `session::on-created` event for a session's metadata. Shared with the
 /// post-reload [`resync`](crate::resync) replay so a swap re-announces sessions
 /// through the exact event shape a real create fires.
 pub(crate) fn created_event(meta: &SessionMeta) -> EmittableEvent {
@@ -1613,6 +1979,7 @@ pub(crate) fn created_event(meta: &SessionMeta) -> EmittableEvent {
             description: meta.description.clone(),
             status: meta.status,
             forked_from: meta.forked_from.clone(),
+            harness: meta.harness.clone(),
             created_at: meta.created_at,
         }),
         session_metadata: meta.metadata.clone(),
@@ -1682,6 +2049,7 @@ fn cmp_in_order<A: AsRef<str>, B: AsRef<str>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::JsonMap;
 
     #[test]
     fn cursor_roundtrip() {
@@ -1708,6 +2076,393 @@ mod tests {
             decode_cursor::<SessionsCursor>(&not_json),
             Err(SessionError::InvalidCursor(_))
         ));
+    }
+
+    /// A clock frozen at one millisecond: every write shares a timestamp.
+    struct FrozenClock;
+    impl Clock for FrozenClock {
+        fn now_ms(&self) -> i64 {
+            1_000
+        }
+    }
+
+    fn user_text(text: &str) -> AgentMessage {
+        AgentMessage::User {
+            content: vec![ContentBlock::Text { text: text.into() }],
+            timestamp: 1_000,
+        }
+    }
+
+    async fn search_ids(service: &SessionService, query: &str) -> Vec<String> {
+        service
+            .search(SearchRequest {
+                query: query.into(),
+                limit: None,
+                kinds: None,
+                roots: None,
+                origin: None,
+            })
+            .await
+            .expect("search")
+            .results
+            .into_iter()
+            .map(|hit| hit.session_id)
+            .collect()
+    }
+
+    /// An edit in the same millisecond keeps `updated_at` and
+    /// `message_count`, so the stamp alone would serve the text from before
+    /// it; the write generation is what makes the next search re-read.
+    #[tokio::test]
+    async fn search_sees_an_edit_made_in_the_same_millisecond() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let service = SessionService::with_parts(
+            store,
+            Arc::new(UuidIds),
+            Arc::new(FrozenClock),
+            &WorkerConfig::default(),
+        );
+        let (created, _) = service
+            .create(CreateRequest {
+                title: Some("notes".into()),
+                description: None,
+                kind: None,
+                harness: None,
+                metadata: None,
+            })
+            .await
+            .expect("create");
+        let id = created.session_id;
+        let (appended, _) = service
+            .append(
+                AppendRequest {
+                    session_id: id.clone(),
+                    message: Some(user_text("the walrus plan")),
+                    custom: None,
+                    parent_id: None,
+                    entry_id: None,
+                    origin: None,
+                },
+                false,
+            )
+            .await
+            .expect("append");
+        assert_eq!(
+            search_ids(&service, "walrus").await,
+            std::slice::from_ref(&id)
+        );
+
+        service
+            .update_message(
+                UpdateMessageRequest {
+                    session_id: id.clone(),
+                    entry_id: appended.entry_id,
+                    content: vec![ContentBlock::Text {
+                        text: "the narwhal plan".into(),
+                    }],
+                    details: None,
+                    usage: None,
+                    stop_reason: None,
+                    streaming: false,
+                    timestamp: None,
+                    expected_revision: None,
+                    origin: None,
+                },
+                false,
+            )
+            .await
+            .expect("update");
+        assert_eq!(search_ids(&service, "narwhal").await, [id]);
+        assert!(search_ids(&service, "walrus").await.is_empty());
+    }
+
+    /// The final write records the real stop reason and ends the stream,
+    /// in the store and on the event; `streaming: true` reopens it; both
+    /// fields refuse a non-assistant entry.
+    #[tokio::test]
+    async fn update_message_ends_and_reopens_a_stream() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let service = SessionService::new(store, &WorkerConfig::default());
+        let (created, _) = service
+            .create(CreateRequest {
+                title: None,
+                description: None,
+                kind: None,
+                harness: None,
+                metadata: None,
+            })
+            .await
+            .expect("create");
+        let id = created.session_id;
+        let assistant: AgentMessage = serde_json::from_value(serde_json::json!({
+            "role": "assistant", "content": [], "stop_reason": "end",
+            "streaming": true, "model": "m", "provider": "p", "timestamp": 1
+        }))
+        .unwrap();
+        let mut entry_ids = vec![];
+        for message in [assistant, user_text("hi")] {
+            let (appended, _) = service
+                .append(
+                    AppendRequest {
+                        session_id: id.clone(),
+                        message: Some(message),
+                        custom: None,
+                        parent_id: None,
+                        entry_id: None,
+                        origin: None,
+                    },
+                    false,
+                )
+                .await
+                .expect("append");
+            entry_ids.push(appended.entry_id);
+        }
+        let update = |entry_id: &str, stop_reason, streaming| UpdateMessageRequest {
+            session_id: id.clone(),
+            entry_id: entry_id.into(),
+            content: vec![],
+            details: None,
+            usage: None,
+            stop_reason,
+            streaming,
+            timestamp: None,
+            expected_revision: None,
+            origin: None,
+        };
+        let stored = |entry: SessionEntry| match entry {
+            SessionEntry::Message { message, .. } => serde_json::to_value(*message).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let get = || GetMessageRequest {
+            session_id: id.clone(),
+            entry_id: entry_ids[0].clone(),
+            include_image_data: None,
+        };
+
+        let (_, events) = service
+            .update_message(
+                update(&entry_ids[0], Some(crate::types::StopReason::Length), false),
+                true,
+            )
+            .await
+            .expect("final write");
+        let SessionEvent::MessageUpdated(event) = &events[0].event else {
+            panic!("{:?}", events[0].event);
+        };
+        let on_event = serde_json::to_value(&event.message).unwrap();
+        assert_eq!(on_event["stop_reason"], "length");
+        assert!(on_event.get("streaming").is_none());
+        let message = stored(service.get_message(get()).await.unwrap().unwrap().entry);
+        assert_eq!(message["stop_reason"], "length");
+        assert!(message.get("streaming").is_none());
+
+        service
+            .update_message(update(&entry_ids[0], None, true), false)
+            .await
+            .expect("reopen");
+        let message = stored(service.get_message(get()).await.unwrap().unwrap().entry);
+        assert_eq!(message["streaming"], true);
+
+        for (stop_reason, streaming) in [(Some(crate::types::StopReason::End), false), (None, true)]
+        {
+            let err = service
+                .update_message(update(&entry_ids[1], stop_reason, streaming), false)
+                .await
+                .expect_err("a user entry has no stream");
+            assert!(matches!(err, SessionError::InvalidEntryKind(_)), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn search_refuses_an_oversized_query() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        let service = SessionService::new(store, &WorkerConfig::default());
+        let err = service
+            .search(SearchRequest {
+                query: "word ".repeat(40),
+                limit: None,
+                kinds: None,
+                roots: None,
+                origin: None,
+            })
+            .await
+            .expect_err("17+ words are refused");
+        assert!(matches!(err, SessionError::InvalidRequest(_)), "{err}");
+    }
+
+    /// A clock one millisecond further on every read, so later sessions are
+    /// newer.
+    struct TickClock(std::sync::atomic::AtomicI64);
+    impl Clock for TickClock {
+        fn now_ms(&self) -> i64 {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    fn ticking_service(dir: &tempfile::TempDir) -> SessionService {
+        let store = Arc::new(crate::store::FsStore::new(dir.path()).expect("store"));
+        SessionService::with_parts(
+            store,
+            Arc::new(UuidIds),
+            Arc::new(TickClock(std::sync::atomic::AtomicI64::new(1_000))),
+            &WorkerConfig::default(),
+        )
+    }
+
+    fn bank(name: &str) -> JsonMap {
+        serde_json::json!({ "memory_bank": name })
+            .as_object()
+            .expect("object")
+            .clone()
+    }
+
+    /// A session titled `title` holding one `(person, answer, bank)`
+    /// exchange per row, each answer stamped `{memory_bank, turn_id}`.
+    async fn stamped_session(
+        service: &SessionService,
+        title: &str,
+        exchanges: &[(&str, &str, &str)],
+    ) -> String {
+        let (created, _) = service
+            .create(CreateRequest {
+                title: Some(title.into()),
+                description: None,
+                kind: None,
+                harness: None,
+                metadata: None,
+            })
+            .await
+            .expect("create");
+        let id = created.session_id;
+        for (turn, &(person, answer, name)) in exchanges.iter().enumerate() {
+            let mut origin = bank(name);
+            origin.insert("turn_id".into(), format!("t{turn}").into());
+            let answer = AgentMessage::Assistant {
+                content: vec![ContentBlock::Text {
+                    text: answer.into(),
+                }],
+                stop_reason: crate::types::StopReason::End,
+                native_stop_reason: None,
+                error_message: None,
+                error_kind: None,
+                warnings: None,
+                usage: None,
+                agent: None,
+                model: "m".into(),
+                provider: "p".into(),
+                timestamp: 1_000,
+                streaming: false,
+            };
+            for (message, origin) in [(user_text(person), None), (answer, Some(origin))] {
+                service
+                    .append(
+                        AppendRequest {
+                            session_id: id.clone(),
+                            message: Some(message),
+                            custom: None,
+                            parent_id: None,
+                            entry_id: None,
+                            origin,
+                        },
+                        false,
+                    )
+                    .await
+                    .expect("append");
+            }
+        }
+        id
+    }
+
+    async fn search_in(
+        service: &SessionService,
+        query: &str,
+        limit: Option<usize>,
+        origin: Option<JsonMap>,
+    ) -> Vec<SearchHit> {
+        service
+            .search(SearchRequest {
+                query: query.into(),
+                limit,
+                kinds: None,
+                roots: None,
+                origin,
+            })
+            .await
+            .expect("search")
+            .results
+    }
+
+    #[tokio::test]
+    async fn an_origin_filter_returns_only_its_messages_with_proof() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let mixed = stamped_session(
+            &service,
+            "notes",
+            &[
+                ("the walrus plan", "noted", "a"),
+                ("the walrus budget", "noted", "b"),
+            ],
+        )
+        .await;
+        stamped_session(&service, "other", &[("a walrus elsewhere", "ok", "c")]).await;
+
+        let hits = search_in(&service, "walrus", None, Some(bank("b"))).await;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session_id, mixed);
+        assert_eq!(hits[0].matched_in, MatchedIn::Content);
+        let snippet = hits[0].snippet.as_ref().expect("snippet");
+        assert_eq!(snippet.text, "the walrus budget");
+        assert_eq!(snippet.origin, Some(bank("b")), "only the filter's keys");
+
+        assert!(
+            search_in(&service, "walrus", None, Some(bank("z")))
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_title_only_match_is_excluded_under_a_filter() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        stamped_session(&service, "walrus", &[("hello", "hi", "a")]).await;
+        assert_eq!(search_in(&service, "walrus", None, None).await.len(), 1);
+        assert!(
+            search_in(&service, "walrus", None, Some(bank("a")))
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_filter_applies_before_the_limit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let old = stamped_session(&service, "s", &[("the walrus plan", "ok", "a")]).await;
+        for _ in 0..3 {
+            stamped_session(&service, "s", &[("the walrus plan", "ok", "b")]).await;
+        }
+        let hits = search_in(&service, "walrus", Some(1), Some(bank("a"))).await;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session_id, old);
+    }
+
+    #[tokio::test]
+    async fn an_empty_or_absent_filter_is_no_filter() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        stamped_session(&service, "walrus", &[("hello", "hi", "a")]).await;
+        stamped_session(&service, "notes", &[("the walrus plan", "ok", "b")]).await;
+        let json = |hits: Vec<SearchHit>| serde_json::to_value(hits).expect("serialize");
+        let none = json(search_in(&service, "walrus", None, None).await);
+        let empty = json(search_in(&service, "walrus", None, Some(JsonMap::new())).await);
+        assert_eq!(none, empty);
+        assert_eq!(none.as_array().map(Vec::len), Some(2));
+        assert!(!none.to_string().contains("\"origin\""), "{none}");
     }
 
     #[test]

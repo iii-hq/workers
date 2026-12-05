@@ -3,10 +3,10 @@ use std::future::Future;
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
-use iii_sdk::protocol::{RegisterTriggerInput, TriggerRequest};
-use iii_sdk::{IIIClient, RegisterFunction};
+use iii_sdk::protocol::CallRequest;
+use iii_sdk::{Capture, IIIClient, RegisterFunction, Source};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -17,7 +17,8 @@ use crate::types::turn::{SkillAck, SkillContext};
 pub(crate) const SKILLS_GET_ID: &str = "directory::skills::get";
 const SKILLS_LIST_ID: &str = "directory::skills::list";
 const SKILLS_CHANGE_FN_ID: &str = "harness::on-skills-change";
-const SKILLS_CHANGE_TRIGGER: &str = "directory::skills::on-change";
+/// iii-directory calls it when a skill is added, changed or removed.
+const SKILLS_ON_CHANGE_FN: &str = "directory::skills::on-change";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Skill {
@@ -85,12 +86,54 @@ fn view_ack(view: &EffectiveView) -> Option<SkillAck> {
         EffectiveView::Removed { generation } => Some(SkillAck {
             generation: *generation,
             fingerprint: None,
+            ids: None,
         }),
         EffectiveView::Available(view) => Some(SkillAck {
             generation: view.generation,
             fingerprint: Some(view.fingerprint.clone()),
+            ids: listed_ids(&view.body),
         }),
     }
+}
+
+/// The skill ids a rendered `<available_skills>` body lists, in order.
+#[allow(clippy::box_collection)]
+pub(crate) fn listed_ids(body: &str) -> Option<Box<Vec<String>>> {
+    let ids: Vec<String> = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("- **"))
+        .filter_map(|rest| rest.split_once("** — ").map(|(id, _)| id.to_string()))
+        .collect();
+    (!ids.is_empty()).then(|| Box::new(ids))
+}
+
+/// One short line naming the skill ids that joined or left since the list
+/// the session last saw; `None` when only descriptions changed.
+fn change_notice(previous: &[String], next: &[String]) -> Option<String> {
+    let added: Vec<&str> = next
+        .iter()
+        .filter(|id| !previous.contains(id))
+        .map(String::as_str)
+        .collect();
+    let removed: Vec<&str> = previous
+        .iter()
+        .filter(|id| !next.contains(id))
+        .map(String::as_str)
+        .collect();
+    if added.is_empty() && removed.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if !added.is_empty() {
+        parts.push(format!("added {}", added.join(", ")));
+    }
+    if !removed.is_empty() {
+        parts.push(format!("removed {}", removed.join(", ")));
+    }
+    Some(format!(
+        "Available skills changed: {}. Load one with `directory::skills::get` only if the task needs it.",
+        parts.join("; ")
+    ))
 }
 
 pub(crate) fn plan_sync(
@@ -113,6 +156,15 @@ pub(crate) fn plan_sync(
             ack: next,
         },
         (None, _, EffectiveView::Removed { .. }) => SyncPlan::Acknowledge(next),
+        (Some(previous), true, EffectiveView::Available(_)) if previous.fingerprint.is_some() => {
+            match change_notice(
+                previous.ids.as_deref().map_or(&[], Vec::as_slice),
+                next.ids.as_deref().map_or(&[], Vec::as_slice),
+            ) {
+                Some(message) => SyncPlan::Append { message, ack: next },
+                None => SyncPlan::Acknowledge(next),
+            }
+        }
         (_, _, EffectiveView::Available(view)) => SyncPlan::Append {
             message: format!(
                 "The available skills have changed. This list supersedes the previous\navailable skills list.\n{}",
@@ -121,8 +173,9 @@ pub(crate) fn plan_sync(
             ack: next,
         },
         (_, _, EffectiveView::Removed { .. }) => SyncPlan::Append {
-            message: "Skill guidance is no longer available. Do not use any previously listed skill."
-                .to_string(),
+            message:
+                "Skill guidance is no longer available. Do not use any previously listed skill."
+                    .to_string(),
             ack: next,
         },
         (_, _, EffectiveView::Unavailable) => SyncPlan::None,
@@ -366,7 +419,7 @@ struct DirectoryClient {
 impl DirectoryClient {
     async fn skills_list(&self) -> Result<Value, String> {
         self.iii
-            .trigger(TriggerRequest {
+            .call(CallRequest {
                 function_id: SKILLS_LIST_ID.to_string(),
                 payload: json!({ "include_description": true }),
                 action: None,
@@ -428,7 +481,10 @@ pub async fn refresh(iii: &Arc<IIIClient>, cell: &SkillsCell, timeout_ms: u64) {
     reload(iii, cell, timeout_ms).await;
 }
 
-pub fn register_trigger(iii: &Arc<IIIClient>, cell: SkillsCell, timeout_ms: u64) {
+/// Register the internal refresh handler and observe
+/// `directory::skills::on-change` with it. The observer stays `pending` while
+/// iii-directory is away; worker announces refresh the catalog as well.
+pub fn observe_skill_changes(iii: &Arc<IIIClient>, cell: SkillsCell, timeout_ms: u64) {
     let handler_iii = iii.clone();
     iii.register_function(
         SKILLS_CHANGE_FN_ID,
@@ -445,13 +501,13 @@ pub fn register_trigger(iii: &Arc<IIIClient>, cell: SkillsCell, timeout_ms: u64)
         .metadata(json!({ "internal": true })),
     );
 
-    if let Err(error) = iii.register_trigger(RegisterTriggerInput::new(
-        SKILLS_CHANGE_TRIGGER.to_string(),
-        SKILLS_CHANGE_FN_ID.to_string(),
-        json!({}),
-    )) {
-        tracing::warn!(error = %error, "binding directory::skills::on-change failed; relying on worker-announce refreshes");
-    }
+    let iii = iii.clone();
+    let _observer = crate::observers::keep(move || {
+        iii.observe(
+            Source::function(SKILLS_ON_CHANGE_FN).capture([Capture::Output]),
+            SKILLS_CHANGE_FN_ID,
+        )
+    });
 }
 
 #[cfg(test)]
@@ -478,6 +534,7 @@ mod tests {
         ids.iter()
             .map(|id| FunctionDescriptor {
                 function_id: (*id).to_string(),
+                namespace: "default".into(),
                 description: None,
                 parameters: None,
             })
@@ -595,10 +652,12 @@ mod tests {
             "sha256:655f1be2c82922f76c03a7a0b3ae9c6857f96acdd3e681b38a3c8aac47f4c55b"
         );
 
-        assert!(parse_observation(&json!({"skills": [{
-            "id": " ", "title": "x", "description": "x", "disable_model_invocation": false
-        }]}))
-        .is_err());
+        assert!(
+            parse_observation(&json!({"skills": [{
+                "id": " ", "title": "x", "description": "x", "disable_model_invocation": false
+            }]}))
+            .is_err()
+        );
         assert_eq!(
             parse_observation(&json!({"skills": [
                 {"id": "same", "title": "x", "description": "x", "disable_model_invocation": false},
@@ -611,10 +670,12 @@ mod tests {
             }],
             "a duplicate id keeps the first row instead of failing the reload"
         );
-        assert!(parse_observation(&json!({"skills": [{
-            "id": "x", "title": "x", "disable_model_invocation": false
-        }]}))
-        .is_err());
+        assert!(
+            parse_observation(&json!({"skills": [{
+                "id": "x", "title": "x", "disable_model_invocation": false
+            }]}))
+            .is_err()
+        );
     }
 
     #[test]
@@ -631,11 +692,13 @@ mod tests {
             }]
         );
 
-        assert!(parse_observation(&json!({"skills": [{
-            "id": "bad", "title": "Bad", "description": "Bad row",
-            "disable_model_invocation": "false"
-        }]}))
-        .is_err());
+        assert!(
+            parse_observation(&json!({"skills": [{
+                "id": "bad", "title": "Bad", "description": "Bad row",
+                "disable_model_invocation": "false"
+            }]}))
+            .is_err()
+        );
     }
 
     #[tokio::test]
@@ -674,9 +737,11 @@ mod tests {
         admit(&cell, noisy_reversed).await.unwrap();
         assert_eq!(cell.read().await.generation, 1);
 
-        assert!(admit(&cell, json!({"skills": [{"id": "broken"}]}))
-            .await
-            .is_err());
+        assert!(
+            admit(&cell, json!({"skills": [{"id": "broken"}]}))
+                .await
+                .is_err()
+        );
         let snapshot = cell.read().await.clone();
         assert_eq!(snapshot.generation, 1);
         assert_eq!(snapshot.skills[0].id, "one");
@@ -755,6 +820,7 @@ mod tests {
         let admitted = SkillAck {
             generation: 2,
             fingerprint: Some("sha256:one".into()),
+            ids: Some(Box::new(vec!["one".into()])),
         };
         let moved_without_view_change = EffectiveView::Available(RenderedView {
             generation: 3,
@@ -767,7 +833,8 @@ mod tests {
             plan_sync(Some(&admitted), true, &moved_without_view_change),
             SyncPlan::Acknowledge(SkillAck {
                 generation: 3,
-                fingerprint: Some("sha256:one".into())
+                fingerprint: Some("sha256:one".into()),
+                ids: Some(Box::new(vec!["one".into()])),
             })
         );
 
@@ -787,6 +854,7 @@ mod tests {
         let removed = SkillAck {
             generation: 3,
             fingerprint: None,
+            ids: None,
         };
         assert!(matches!(
             plan_sync(Some(&removed), true, &available),
@@ -795,10 +863,58 @@ mod tests {
     }
 
     #[test]
+    fn a_started_turn_appends_only_the_changed_skill_ids() {
+        let view = |ids: &[&str], fingerprint: &str| {
+            let skills: Vec<Skill> = ids
+                .iter()
+                .map(|id| Skill {
+                    id: (*id).into(),
+                    description: "Does it".into(),
+                })
+                .collect();
+            EffectiveView::Available(RenderedView {
+                fingerprint: fingerprint.into(),
+                generation: 2,
+                ..render(&skills, None)
+            })
+        };
+        let shown = SkillAck {
+            generation: 1,
+            fingerprint: Some("sha256:old".into()),
+            ids: Some(Box::new(vec!["one".into(), "two".into()])),
+        };
+
+        let SyncPlan::Append { message, ack } =
+            plan_sync(Some(&shown), true, &view(&["one", "three"], "sha256:new"))
+        else {
+            panic!("a changed id set must be named");
+        };
+        assert_eq!(
+            message,
+            "Available skills changed: added three; removed two. Load one with `directory::skills::get` only if the task needs it."
+        );
+        assert!(!message.contains("<available_skills>"));
+        assert_eq!(
+            ack.ids.as_deref().map(Vec::as_slice),
+            Some(&["one".to_string(), "three".to_string()][..])
+        );
+
+        assert!(matches!(
+            plan_sync(
+                Some(&shown),
+                true,
+                &view(&["one", "two"], "sha256:reworded")
+            ),
+            SyncPlan::Acknowledge(_)
+        ));
+    }
+
+    #[test]
     fn a_send_time_baseline_change_before_generation_is_still_a_transcript_correction() {
         let baseline = SkillAck {
             generation: 1,
             fingerprint: Some("sha256:baseline".into()),
+            ids: None,
         };
         let current = EffectiveView::Available(RenderedView {
             body: "<available_skills>current</available_skills>".into(),

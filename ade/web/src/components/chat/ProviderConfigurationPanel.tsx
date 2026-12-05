@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusPanel } from '@/components/ui/StatusPanel'
+import { CLAUDE_CODE_PROVIDER } from '@/lib/backend/claude-accounts'
 import { resolveConfigurationFamily } from '@/lib/configuration-family'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { fetchProviderList, type ProviderListEntry } from '@/lib/models-catalog'
@@ -28,6 +29,7 @@ import {
   SaveBar,
   type SaveStatus,
 } from '@/pages/Configuration/tabs/WorkersTab/SaveBar'
+import { ClaudeCodeAccountsSection } from './ClaudeAccountsDialog'
 import { providerForModel } from './model-picker-presentation'
 import { ProviderSettingsForm } from './ProviderSettingsForm'
 
@@ -673,7 +675,10 @@ export function ProviderConfigurationPanel({
         className,
       )}
     >
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5 font-inter">
+        {providerId === CLAUDE_CODE_PROVIDER ? (
+          <ClaudeCodeAccountsSection />
+        ) : null}
         {configurationsQuery.error ? (
           loadErrorPanel(
             'Could not resolve router configuration',
@@ -757,7 +762,7 @@ export function ProviderConfigurationPanel({
             onCredentialChange={applyCredential}
           />
         ) : (
-          <div className="rounded-lg bg-surface px-3 py-4 font-sans text-base text-ink-faint sm:text-sm">
+          <div className="rounded-xl bg-surface px-5 py-4 text-[15px] leading-relaxed text-ink-faint ring-1 ring-inset ring-edge">
             {draft !== undefined && !isJsonObject(draft)
               ? 'This provider value is opaque; its provider-owned form must handle the value explicitly.'
               : 'This provider does not expose editable configuration.'}

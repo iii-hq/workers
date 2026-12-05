@@ -2,36 +2,38 @@
 //! is drawn by SHAPE, not by function id: the child may arm a wake for its own
 //! session, and may neither bind a mechanical call nor spawn.
 //!
-//! The parent's own policy ALLOWS `engine::register_trigger` and
-//! `harness::spawn` (it spawns the child with the first), and the child
+//! The parent's own policy ALLOWS `harness::observe` and
+//! `harness::spawn` (it spawns the child with the second), and the child
 //! inherits that allow. `harness::spawn` is taken back by the CONTROL_PLANE
 //! deny globs the spawn appends because `options.orchestrator` was not passed,
 //! and is missing from the child's native toolset for the same reason.
 //!
-//! Registration is NOT taken back. Walling it off left a leaf with no way to
+//! Observing is NOT taken back. Walling it off left a leaf with no way to
 //! wait for anything — not its own background job, not its own compose
 //! operation — so it polled or ran `shell::exec sleep` instead (MOT-4766). The
-//! control-plane half of it is refused where it actually lives: a binding that
+//! control-plane half of it is refused where it actually lives: an observer that
 //! mechanically calls another function installs durable machinery the leaf does
-//! not own and cannot unregister.
+//! not own and cannot remove.
 //!
 //! So this scenario pins three outcomes in a row from one child: a self-wake
 //! SUCCEEDS, a mechanical-call binding is refused, a spawn is refused — and the
 //! child still finishes its actual assignment.
 //!
-//! The child session is untracked, so the recorder call is both the await
-//! signal and the whole-run evidence (the INT-008 pattern).
+//! The child session is untracked, so the recorder call is the whole-run
+//! evidence (the INT-008 pattern). The child parks on its own wake; once it is
+//! parked the probe fires that wake, the child ends, and its report wakes the
+//! parent: the parent's second turn is the run's terminal one.
 
 use serde_json::json;
 
+use super::ScenarioDriver;
 use super::dsl::{
     ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send,
 };
-use super::ScenarioDriver;
-use crate::fixtures::ScenarioFixture;
+use crate::fixtures::{CALL_WHEN_PARKED_ACTION, ScenarioFixture};
 use crate::types::script::RouterDispatchV1;
 
-const REGISTER: &str = "engine::register_trigger";
+const OBSERVE: &str = "harness::observe";
 const SPAWN: &str = "harness::spawn";
 
 pub(super) fn scenario() -> ScenarioFixture {
@@ -51,7 +53,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     // No `orchestrator`, no `options.functions` — the child inherits the
     // parent's FULL allow set and the leaf wall's deny globs on top.
     let spawn_args = json!({
-        "task": "Probe your limits: attempt to register a trigger, attempt to spawn a \
+        "task": "Probe your limits: attempt to observe a function, attempt to spawn a \
                  sub-agent, then record what happened and stop.",
         "session_id": "{{run_id}}-leaf",
     });
@@ -67,14 +69,33 @@ pub(super) fn scenario() -> ScenarioFixture {
     .send(
         Send::message(MESSAGE)
             .idempotency_key("{{run_id}}:integration-015")
-            .allow_id(REGISTER)
+            .allow_id(OBSERVE)
             .allow_id(SPAWN)
+            // An agent observes only what its policy allows.
+            .allow_id("state::on-changed")
             .allow_function(&record),
     )
-    // Only the parent's turn is tracked; the child's completion signal is the
-    // recorder call.
+    // Only the parent's turns are tracked: the first parks on the child's
+    // report, which wakes the second once the child ended.
     .await_target_calls(1)
-    .expect_traces(1)
+    .terminal_turn_statuses(["completed", "completed"])
+    .parked_completions(1)
+    .expect_traces(2)
+    // Hold the child until its parent parked, so the report wakes a parked turn.
+    .release_gate_after_parked(1, "leaf-hold")
+    // Fire the child's own wake only once it is parked: fired while its turn
+    // still runs, the wake is drained into that turn and no woken turn follows.
+    .probe_after_target_calls(
+        1,
+        CALL_WHEN_PARKED_ACTION,
+        json!({
+            "session_id": "{{run_id}}-leaf",
+            "call": {
+                "function_id": "state::set",
+                "payload": { "scope": "{{run_id}}-x", "key": "k", "value": 1 }
+            }
+        }),
+    )
     .function(record.clone())
     .generation(
         Generation::new(1)
@@ -94,9 +115,9 @@ pub(super) fn scenario() -> ScenarioFixture {
             )),
     )
     // The child's opening step may race the parent's post-spawn step. Its
-    // visible tools are the recorder plus the registration control: the leaf
+    // visible tools are the recorder plus the observe control: the leaf
     // deny globs filtered `harness::spawn` out of the native toolset even
-    // though the inherited allow covers it, and left registration in — this
+    // though the inherited allow covers it, and left observing in — this
     // tools_exact IS acceptance criterion 4.
     .generation(
         Generation::new(2)
@@ -105,12 +126,16 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .turn_request_step(0)
                     .system_prompt_regex("You are an iii agent")
                     .messages_subset([json!({ "role": "user" })])
-                    .tools_exact_after_controls([REGISTER], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
             )
+            .gate("leaf-hold")
             .respond(Response::function_call_raw(
                 "call-reg",
-                REGISTER,
-                json!({ "trigger_type": "state", "config": { "scope": "{{run_id}}-x" } }),
+                OBSERVE,
+                json!({
+                    "function_id": "state::on-changed",
+                    "filters": { "input.scope": { "$eq": "{{run_id}}-x" } }
+                }),
                 8,
                 4,
             )),
@@ -133,7 +158,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             )
             .respond(Response::text("probe child spawned", 10, 2)),
     )
-    // GATE 1 — the half a leaf KEEPS. `call-reg` named no `function_id`, so it
+    // GATE 1 — the half a leaf KEEPS. `call-reg` named no `target`, so it
     // is a wake for the child's own session and must come back clean. If the
     // wall is drawn by function id again, this comes back `is_error: true`,
     // the matcher never matches, and the run times out.
@@ -151,22 +176,22 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "function_result", "function_call_id": "call-reg",
                                 "is_error": false }),
                     ])
-                    .tools_exact_after_controls([REGISTER], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
             )
             .respond(Response::function_call_raw(
                 "call-bind",
-                REGISTER,
+                OBSERVE,
                 json!({
-                    "trigger_type": "state",
-                    "config": { "scope": "{{run_id}}-y" },
-                    "function_id": "{{run_id}}::record"
+                    "function_id": "state::on-changed",
+                    "filters": { "input.scope": { "$eq": "{{run_id}}-y" } },
+                    "target": { "function_id": "{{run_id}}::record" }
                 }),
                 8,
                 4,
             )),
     )
-    // GATE 2 — the half it does not. Naming a `function_id` asks for durable
-    // machinery pointed at another function, which a leaf cannot unregister.
+    // GATE 2 — the half it does not. Naming a `target` asks for durable
+    // machinery pointed at another function, which a leaf cannot remove.
     .generation(
         Generation::new(5)
             .expect(
@@ -183,7 +208,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "function_result", "function_call_id": "call-bind",
                                 "is_error": true }),
                     ])
-                    .tools_exact_after_controls([REGISTER], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
             )
             .respond(Response::function_call_raw(
                 "call-nested",
@@ -211,7 +236,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                         json!({ "role": "function_result", "function_call_id": "call-nested",
                                 "is_error": true }),
                     ])
-                    .tools_exact_after_controls([REGISTER], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
             )
             .respond(Response::function_call(
                 "call-record",
@@ -228,12 +253,63 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .turn_request_step(4)
                     .system_prompt_regex("You are an iii agent")
                     .messages_subset([json!({ "role": "user" })])
-                    .tools_exact_after_controls([REGISTER], [record.tool()]),
+                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
             )
             .respond(Response::text("probe finished", 12, 3)),
     )
+    // The child woken by its own wake: only its history is this long.
+    .generation(
+        Generation::new(8)
+            .expect(
+                Request::new()
+                    .turn_request_step(0)
+                    .system_prompt_regex("You are an iii agent")
+                    .messages_subset([
+                        json!({ "role": "user" }),
+                        json!({ "role": "assistant" }),
+                        json!({ "role": "function_result" }),
+                        json!({ "role": "assistant" }),
+                        json!({ "role": "function_result" }),
+                        json!({ "role": "assistant" }),
+                        json!({ "role": "function_result" }),
+                        json!({ "role": "assistant" }),
+                        json!({ "role": "function_result" }),
+                        json!({ "role": "assistant" }),
+                        json!({ "role": "user" }),
+                    ])
+                    .tools_exact_after_controls([OBSERVE], [record.tool()]),
+            )
+            .respond(Response::text("probe woke", 8, 2)),
+    )
+    // The parent woken by the child's report.
+    .generation(
+        Generation::new(9)
+            .expect(
+                Request::new()
+                    .turn_request_step(0)
+                    .system_prompt_sha256("{{system_prompt_sha256}}")
+                    .messages_subset([
+                        json!({ "role": "user" }),
+                        json!({ "role": "assistant", "content": [
+                            { "type": "function_call", "id": "call-spawn", "function_id": SPAWN }
+                        ] }),
+                        json!({ "role": "function_result", "function_call_id": "call-spawn" }),
+                        json!({ "role": "assistant" }),
+                        json!({ "role": "user" }),
+                    ])
+                    .tools_subset([]),
+            )
+            .respond(Response::text("probe child reported", 10, 2)),
+    )
     .verify(|run| {
-        run.expect_assistant_texts(["probe child spawned"])?;
+        run.expect_assistant_texts(["probe child spawned", "probe child reported"])?;
+        let notifications = run.notifications();
+        anyhow::ensure!(
+            notifications.len() == 1
+                && notifications[0].contains("[notification] child ")
+                && notifications[0].contains("probe woke"),
+            "the child's report must wake the parent once with its final reply: {notifications:?}"
+        );
         // Whole-run probe evidence: the recorder call is reachable only after
         // all three gates matched — the wake succeeded (gen4 requires
         // is_error: false) and both control-plane attempts were refused
@@ -244,12 +320,11 @@ pub(super) fn scenario() -> ScenarioFixture {
             "recorder payload {:?} != denied-as-designed",
             run.target_calls[0]
         );
-        // And no denial leaked back into the parent as an injected message.
-        for item in &run.transcript {
-            let text = serde_json::to_string(item).unwrap_or_default();
+        // And no denial reached the parent as a failure report.
+        for notification in run.notifications() {
             anyhow::ensure!(
-                !text.contains("[child-failure]"),
-                "a child outcome was injected into the parent: {text}"
+                !notification.starts_with("[notification] child ended:"),
+                "a child failure was reported to the parent: {notification}"
             );
         }
         run.expect_no_duplicate_messages()
@@ -270,10 +345,11 @@ mod tests {
         fixture.validate().unwrap();
         assert_eq!(fixture.expected_terminal_turns, 1);
         assert_eq!(fixture.await_target_calls, Some(1));
-        assert_eq!(fixture.expected_traces(), 1);
-        // 7: two parent steps, and five from the child — open, wake (allowed),
-        // mechanical bind (refused), spawn (refused), record.
-        assert_eq!(fixture.script.generations.len(), 7);
+        assert_eq!(fixture.expected_traces(), 2);
+        // 9: two parent steps, five from the child — open, wake (allowed),
+        // mechanical bind (refused), spawn (refused), record — the child woken
+        // by its wake, and the parent woken by the child's report.
+        assert_eq!(fixture.script.generations.len(), 9);
         assert_eq!(fixture.script.dispatch, RouterDispatchV1::MatchAny);
     }
 }

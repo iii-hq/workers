@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde_json::json;
 use support::{
-    commit_file, create_request, git, head_sha, init_repo, make_env, test_config, TestEnv,
+    TestEnv, commit_file, create_request, git, head_sha, init_repo, make_env, test_config,
 };
 use worktree::error::codes;
 use worktree::functions::{claim, create, list, prune, release, remove, status, validate};
@@ -50,7 +50,7 @@ async fn create_locks_registers_and_emits() {
     assert_eq!(record.lifecycle, Lifecycle::Active);
     assert_eq!(record.path, resp.path);
 
-    let created = env.deliverer.events_of("worktree::created");
+    let created = env.deliverer.events_of("worktree::on-created");
     assert_eq!(created.len(), 1);
     assert_eq!(created[0]["worktree_id"], resp.worktree_id.as_str());
 }
@@ -205,8 +205,8 @@ async fn claim_and_release_enforce_ownership() {
         .unwrap();
     assert_eq!(record.lifecycle, Lifecycle::Active);
     assert_eq!(record.session_id, None);
-    assert_eq!(env.deliverer.events_of("worktree::claimed").len(), 2);
-    assert_eq!(env.deliverer.events_of("worktree::released").len(), 1);
+    assert_eq!(env.deliverer.events_of("worktree::on-claimed").len(), 2);
+    assert_eq!(env.deliverer.events_of("worktree::on-released").len(), 1);
 }
 
 #[tokio::test]
@@ -257,11 +257,13 @@ async fn remove_guards_dirty_and_unmerged_work() {
     assert!(removed.removed);
     assert!(removed.branch_deleted);
     assert!(!wt.exists());
-    assert!(state::get_record(env.state.as_ref(), &resp.worktree_id)
-        .await
-        .unwrap()
-        .is_none());
-    let removed_events = env.deliverer.events_of("worktree::removed");
+    assert!(
+        state::get_record(env.state.as_ref(), &resp.worktree_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let removed_events = env.deliverer.events_of("worktree::on-removed");
     assert_eq!(removed_events.len(), 1);
     assert_eq!(removed_events[0]["branch_deleted"], true);
 }
@@ -395,10 +397,12 @@ async fn prune_reconciles_after_manual_removal_and_skips_claimed() {
     assert!(reasons.contains(&(claimed.worktree_id.clone(), "claimed".into())));
     assert!(reasons.contains(&(fresh.worktree_id.clone(), "not expired".into())));
 
-    assert!(state::get_record(env.state.as_ref(), &gone.worktree_id)
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        state::get_record(env.state.as_ref(), &gone.worktree_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
     // The stale admin entry is pruned from git too.
     let porcelain = git(&repo, &["worktree", "list", "--porcelain"]);
     assert!(!porcelain.contains(&gone.worktree_id));

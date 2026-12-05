@@ -4,11 +4,15 @@
 Outputs a JSON object to stdout AND (if $GITHUB_OUTPUT is set) writes keys:
     changed_workers               : all workers with any change
     source_changed                : workers whose change wasn't only metadata
-    rust / node / python          : language buckets (subset of changed_workers)
+    rust / go / node / python     : language buckets (subset of changed_workers)
     integration_changed          : bool, did an integration-stack input change
     llm_router_integration        : bool, must the live llm-router suite run
     provider_contract            : providers whose hermetic contract must run
     crates                        : shared crates/<name> dirs with source changes
+    native_ui                     : bool, must the native-ui job (SDK + apps) run
+    traces_ui                     : bool, must the traces-ui package job run
+    native_ui_docs                : bool, must the native-ui web host + docs site job run
+    ade_web                       : bool, must the ADE console's vitest job run
     any                           : bool, any worker or crate change
 """
 from __future__ import annotations
@@ -33,6 +37,11 @@ METADATA_GLOBS = (
     "AGENTS-*.md",
     "Cargo.lock",
     "Cargo.toml",
+    # Store screenshots and their list (worker_screenshots.py): published with
+    # the next version. No worker builds them in today; one whose build read
+    # them (an image whose Dockerfile copied the folder, say) would need its
+    # own rule here.
+    "screenshots/*",
 )
 
 # Top-level dirs we never treat as workers, regardless of contents.
@@ -119,12 +128,87 @@ CRATE_FIXTURE_PREFIXES = {
     "judge-provider": ("judge-typesafe/tests/support/",),
 }
 
-# Worker test support that other workers' suites compile through #[path]: a
-# change under the prefix also runs those workers' lint+test (as forced picks,
-# never source_changed).
+# Worker test support or fixtures that other workers' code compiles through
+# #[path] or include_str!: a change under the prefix (or to the exact file)
+# also runs those workers' lint+test (as forced picks, never source_changed).
 SHARED_TEST_SUPPORT = {
     "judge-typesafe/tests/support/": ("judge", "judge-openai"),
+    "memory/tests/fixtures/automatic-model-cases.json": ("memory-consolidate",),
+    "memory/tests/fixtures/ticket-key-cases.json": ("memory-consolidate",),
+    # fp's policy drift test reads the root file with the approval gate's
+    # matcher, and fp/Cargo.lock locks the gate's dependencies.
+    "iii-permissions.yaml": ("fp",),
+    "approval-gate/Cargo.toml": ("fp",),
+    "approval-gate/src/": ("fp",),
+    # workflow's orchestration tests run function nodes through fp's transforms,
+    # and workflow/Cargo.lock locks fp's dependencies.
+    "fp/Cargo.toml": ("workflow",),
+    "fp/src/": ("workflow",),
 }
+
+# Shared JS packages (packages/<dir>/) whose code ends up INSIDE a worker's
+# binary: the worker's build.rs builds a sub-project that bundles the package
+# (packages/native-ui → <worker>/native-ui/dist/native.js, embedded with
+# include_str!; packages/traces-ui → ade/web/dist, embedded by rust-embed;
+# packages/console-ui's /format, /hooks and /ui-classes subpaths, and its
+# shared builder, → <worker>/ui/dist/page.js; its root module stays external,
+# served by the console; packages/editor-prefs and packages/terminal-font →
+# the ade, ide and tmux ui/dist bundles; packages/agent-terminal-ui → the
+# claude-code and pi ui/dist bundles). A source change there fans out, like a
+# crate's, to every worker with a sub-project whose package.json depends on the
+# package (found by name, so a new worker needs no edit here).
+PACKAGES_DIR = "packages"
+BUNDLED_PACKAGES = (
+    "native-ui",
+    "traces-ui",
+    "console-ui",
+    "editor-prefs",
+    "terminal-font",
+    "agent-terminal-ui",
+)
+
+# The native-ui job (ci.yml) runs the @iii-dev/native-ui SDK's suite and every
+# <worker>/native-ui app's suite. It runs when the SDK, an app, the crate that
+# serves the bundles, the root pnpm workspace or this CI changes.
+NATIVE_UI_PREFIXES = ("packages/native-ui/", "crates/native-ui/")
+NATIVE_UI_APP_DIR = "native-ui"
+NATIVE_UI_INFRA_PATHS = {
+    "package.json",  # its packageManager pins the pnpm that pnpm/action-setup installs
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    ".github/scripts/discover_changed_workers.py",
+    ".github/workflows/ci.yml",
+}
+
+# The traces-ui job (ci.yml) runs the @iii-dev/traces-ui package's own
+# biome, typecheck, tests and build. It runs when the package, the console-ui
+# helpers it imports, the root biome config its own extends, the root pnpm
+# workspace or this CI changes (the same infra paths as native-ui).
+TRACES_UI_PREFIXES = ("packages/traces-ui/", "packages/console-ui/")
+TRACES_UI_PATHS = {"biome.json"}
+
+# The native-ui-docs job (ci.yml) runs @iii-dev/native-ui-web (the browser host
+# for native-ui bundles) and @iii-dev/native-ui-docs (the docs site, which
+# builds every example with the SDK's buildNativeUi): biome, typecheck, tests
+# and the site's build. It runs when either package, the SDK they build on,
+# the root biome config they extend, the root pnpm workspace or this CI
+# changes. A worker's own native app (<worker>/native-ui) doesn't reach them.
+NATIVE_UI_DOCS_PREFIXES = ("packages/native-ui-web/", "packages/native-ui-docs/", "packages/native-ui/")
+NATIVE_UI_DOCS_PATHS = {"biome.json"}
+
+# The ade-web job (ci.yml) runs the ADE console's vitest suite (ade/web) and
+# ade/ui's tests. That suite reads files outside ade/web: the workspace
+# packages it imports, every worker UI (its design scans walk <worker>/ui/,
+# and it imports ide/ui), provider icons, and fixtures shared with Rust crates.
+ADE_WEB_PREFIXES = (
+    "ade/web/",
+    "packages/traces-ui/",
+    "packages/console-ui/",
+    "packages/editor-prefs/",
+    "packages/terminal-font/",
+    "crates/mention-contract/fixtures/",
+)
+ADE_WEB_PATHS = {"cursor/src/provider-icon.ts"}
 
 # Docs-only files inside a crate dir. Everything else — including Cargo.toml
 # and Cargo.lock, which change what dependents build against — counts as a
@@ -163,6 +247,12 @@ def provider_contract_selection(files: list[str], workers: set[str]) -> list[str
 
     selected = set()
     for path in files:
+        if (
+            path.startswith(("secrets/", "state/"))
+            and not is_integration_doc(path.split("/", 1)[1])
+            and "provider-openai-codex" in supported
+        ):
+            selected.add("provider-openai-codex")
         parts = path.split("/", 1)
         if len(parts) != 2 or parts[0] not in supported:
             continue
@@ -213,6 +303,7 @@ def changed_files(base: str, head: str) -> list[str]:
 def language_of(spec: _lib.WorkerSpec) -> str | None:
     return {
         "rust-binary": "rust",
+        "go-binary": "go",
         "javascript-bundle": "node",
         "python-bundle": "python",
         # First-party OCI workers currently use Python packages.
@@ -292,6 +383,70 @@ def crate_dependents(repo_root: pathlib.Path, crate: str, workers: set[str]) -> 
     return out
 
 
+def package_dependents(repo_root: pathlib.Path, package: str, workers: set[str]) -> list[str]:
+    """Workers with a package.json (the worker's own, or a direct sub-project's:
+    ui/, web/, native-ui/) that names packages/<package>'s npm name.
+
+    Textual match on the quoted name, loose like crate_dependents: a false
+    positive only adds a worker to the matrix.
+    """
+    try:
+        name = json.loads((repo_root / PACKAGES_DIR / package / "package.json").read_text())["name"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    needle = f'"{name}"'
+    out = []
+    for w in sorted(workers):
+        manifests = [repo_root / w / "package.json", *sorted((repo_root / w).glob("*/package.json"))]
+        for manifest in manifests:
+            try:
+                text = manifest.read_text()
+            except OSError:
+                continue
+            if needle in text:
+                out.append(w)
+                break
+    return out
+
+
+def native_ui_changed(files: list[str]) -> bool:
+    return any(
+        f in NATIVE_UI_INFRA_PATHS
+        or f.startswith(NATIVE_UI_PREFIXES)
+        or f.split("/")[1:2] == [NATIVE_UI_APP_DIR]
+        for f in files
+    )
+
+
+def traces_ui_changed(files: list[str]) -> bool:
+    return any(
+        f in NATIVE_UI_INFRA_PATHS
+        or f in TRACES_UI_PATHS
+        or f.startswith(TRACES_UI_PREFIXES)
+        for f in files
+    )
+
+
+def native_ui_docs_changed(files: list[str]) -> bool:
+    return any(
+        f in NATIVE_UI_INFRA_PATHS
+        or f in NATIVE_UI_DOCS_PATHS
+        or f.startswith(NATIVE_UI_DOCS_PREFIXES)
+        for f in files
+    )
+
+
+def ade_web_changed(files: list[str]) -> bool:
+    return any(
+        f in NATIVE_UI_INFRA_PATHS
+        or f in ADE_WEB_PATHS
+        or f.startswith(ADE_WEB_PREFIXES)
+        or f.split("/")[1:2] == ["ui"]
+        or (f.startswith("provider-") and f.split("/")[1:2] == ["assets"])
+        for f in files
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--base", required=True, help="base git ref")
@@ -356,6 +511,10 @@ def main(argv: list[str] | None = None) -> int:
     for prefix, dependents in SHARED_TEST_SUPPORT.items():
         if any(f.startswith(prefix) for f in files):
             forced.update(set(dependents) & workers)
+    for package in BUNDLED_PACKAGES:
+        prefix = f"{PACKAGES_DIR}/{package}/"
+        if any(f.startswith(prefix) and not is_crate_metadata(f[len(prefix):]) for f in files):
+            forced.update(package_dependents(repo_root, package, workers))
     changed = sorted(set(touched) | forced | catalog_changed)
     source_changed = sorted(
         {
@@ -379,7 +538,11 @@ def main(argv: list[str] | None = None) -> int:
         (),
     )
     provider_contract = provider_contract_selection(files, workers)
-    by_language: dict[str, list[str]] = {"rust": [], "node": [], "python": []}
+    native_ui = native_ui_changed(files)
+    traces_ui = traces_ui_changed(files)
+    native_ui_docs = native_ui_docs_changed(files)
+    ade_web = ade_web_changed(files)
+    by_language: dict[str, list[str]] = {"rust": [], "go": [], "node": [], "python": []}
     for w in changed:
         lang = language_of(worker_specs[w])
         if lang in by_language:
@@ -395,6 +558,10 @@ def main(argv: list[str] | None = None) -> int:
         "llm_router_integration": llm_router_integration,
         "provider_contract": provider_contract,
         "crates": changed_crates,
+        "native_ui": native_ui,
+        "traces_ui": traces_ui,
+        "native_ui_docs": native_ui_docs,
+        "ade_web": ade_web,
     }
     print(json.dumps(payload))
 
@@ -404,8 +571,9 @@ def main(argv: list[str] | None = None) -> int:
         with open(gh_out, "a") as f:
             f.write(f"changed_workers={json.dumps(changed)}\n")
             f.write(f"source_changed={json.dumps(source_changed)}\n")
-            for lang in ("rust", "node", "python"):
+            for lang in ("rust", "go", "node", "python"):
                 f.write(f"{lang}={json.dumps(by_language[lang])}\n")
+            f.write(f"binary={json.dumps(sorted(by_language['rust'] + by_language['go']))}\n")
             f.write(
                 f"integration_changed={'true' if integration_changed else 'false'}\n"
             )
@@ -415,6 +583,10 @@ def main(argv: list[str] | None = None) -> int:
             )
             f.write(f"provider_contract={json.dumps(provider_contract)}\n")
             f.write(f"crates={json.dumps(changed_crates)}\n")
+            f.write(f"native_ui={'true' if native_ui else 'false'}\n")
+            f.write(f"traces_ui={'true' if traces_ui else 'false'}\n")
+            f.write(f"native_ui_docs={'true' if native_ui_docs else 'false'}\n")
+            f.write(f"ade_web={'true' if ade_web else 'false'}\n")
             f.write(f"any={'true' if any_change else 'false'}\n")
 
     return 0

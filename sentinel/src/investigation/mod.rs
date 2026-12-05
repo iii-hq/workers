@@ -16,25 +16,27 @@
 //! - **Identity never comes from the payload.** Who is recording is read from
 //!   the invocation's baggage, which the agent cannot write.
 
+mod joint;
 pub mod message;
 pub mod proxies;
 pub mod record;
+pub mod source;
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::ingest::CheckoutVersions;
 use crate::store::investigations::InvestigationWrite;
-use crate::store::{integer, number, Db, Store};
+use crate::store::{Db, Store, integer, number};
 use crate::{
-    ids, lifecycle, ConfigCell, DoorbellResponseV1, GroupStateResponseV1, GroupStatusV1,
-    InvestigateRequestV1, InvestigateResponseV1, InvestigationCancelRequestV1,
-    InvestigationChangedEventV1, InvestigationChangedOpV1, InvestigationGetRequestV1,
-    InvestigationGetResponseV1, InvestigationModeV1, InvestigationStatusV1, InvestigationSummaryV1,
+    ConfigCell, DoorbellResponseV1, GroupStateResponseV1, GroupStatusV1, InvestigateRequestV1,
+    InvestigateResponseV1, InvestigationCancelRequestV1, InvestigationChangedEventV1,
+    InvestigationChangedOpV1, InvestigationGetRequestV1, InvestigationGetResponseV1,
+    InvestigationModeV1, InvestigationStatusV1, InvestigationSummaryV1,
     InvestigationsListRequestV1, InvestigationsListResponseV1, NamedRow, SentinelError, Statement,
-    TurnCompletedEventV1,
+    TurnCompletedEventV1, ids, lifecycle,
 };
 
 use message::{MessageContext, PreviousOccurrence};
@@ -82,13 +84,18 @@ pub struct SendOutcome {
 /// every path through this module can be tested without a live agent.
 #[async_trait]
 pub trait Harness: Send + Sync {
+    async fn profile(&self, _id: &str) -> Result<Value, SentinelError> {
+        Err(SentinelError::dependency(
+            "installed profile catalog unavailable",
+        ))
+    }
     /// Open the filesystem jail on one checkout. Best effort: a refused grant
     /// costs the agent its source, not the investigation.
     async fn grant_filesystem(&self, session_id: &str, root: &str);
     async fn send(&self, request: Value) -> Result<SendOutcome, SentinelError>;
     /// `None` when the harness has never heard of the session.
     async fn status(&self, session_id: &str) -> Result<Option<TurnStatus>, SentinelError>;
-    async fn stop(&self, session_id: &str, turn_id: &str) -> Result<(), SentinelError>;
+    async fn stop(&self, session_id: &str) -> Result<(), SentinelError>;
     async fn metrics(&self, root_session_id: &str) -> TurnMetrics;
     /// Create the session without running anything.
     async fn ensure_session(
@@ -379,6 +386,13 @@ impl<D: Db> Investigations<D> {
     /// Close a record that never started, naming why.
     async fn fail(&self, investigation_id: &str, detail: &str) -> Result<(), SentinelError> {
         self.store
+            .db()
+            .execute(
+                "UPDATE sentinel_investigation_members SET active = 0 WHERE investigation_id = ?",
+                vec![json!(investigation_id)],
+            )
+            .await?;
+        self.store
             .update_investigation(
                 investigation_id,
                 "status = ?, error = ?, finished_ms = ?",
@@ -447,14 +461,16 @@ impl<D: Db> Investigations<D> {
         if !investigation.status.is_running() {
             return Ok(Outcome::quiet(investigation));
         }
-        if let Some(turn_id) = &investigation.first_pass_turn_id {
-            if let Err(error) = self.harness.stop(&investigation.session_id, turn_id).await {
-                tracing::warn!(
-                    investigation_id = investigation.id,
-                    %error,
-                    "could not stop the investigation turn; closing the record anyway"
-                );
-            }
+        // The session's current turn, not the first one: a reseeded turn is
+        // still the pass, and a stop naming a finished turn stops nothing.
+        if investigation.first_pass_turn_id.is_some()
+            && let Err(error) = self.harness.stop(&investigation.session_id).await
+        {
+            tracing::warn!(
+                investigation_id = investigation.id,
+                %error,
+                "could not stop the investigation turn; closing the record anyway"
+            );
         }
         let events = self
             .close(&investigation, InvestigationStatusV1::Cancelled, None)
@@ -487,11 +503,6 @@ impl<D: Db> Investigations<D> {
             return Ok(Outcome::quiet(DoorbellResponseV1 { handled: false }));
         };
         if !investigation.status.is_running() {
-            return Ok(Outcome::quiet(DoorbellResponseV1 { handled: false }));
-        }
-        // Only the first pass is this worker's turn. Everything after it
-        // belongs to the person having the conversation.
-        if event.turn_id.is_some() && event.turn_id != investigation.first_pass_turn_id {
             return Ok(Outcome::quiet(DoorbellResponseV1 { handled: false }));
         }
         let events = self.finish_first_pass(&investigation).await?;
@@ -529,6 +540,11 @@ impl<D: Db> Investigations<D> {
         &self,
         investigation: &InvestigationSummaryV1,
     ) -> Result<Vec<Announcement>, SentinelError> {
+        if investigation.first_pass_turn_id.is_none()
+            && ids::now_ms() - investigation.created_ms < 30_000
+        {
+            return Ok(Vec::new());
+        }
         let Some(status) = self.harness.status(&investigation.session_id).await? else {
             // The harness has never heard of the session: the send failed in
             // a way that left no turn. Nothing to wait for.
@@ -540,18 +556,34 @@ impl<D: Db> Investigations<D> {
                 )
                 .await;
         };
-        // A turn that is not ours says nothing about ours.
-        if investigation.first_pass_turn_id.is_some()
-            && status.turn_id.is_some()
-            && status.turn_id != investigation.first_pass_turn_id
-        {
-            return Ok(Vec::new());
-        }
         if status.in_flight() {
             return Ok(Vec::new());
         }
 
         let recorded = self.store.diagnosis_count(&investigation.id).await? > 0;
+        let members = self.member_ids(&investigation.id).await?;
+        if status.status == "completed" && members.len() > 1 {
+            let diagnoses = self
+                .store
+                .diagnoses_for_investigation(&investigation.id)
+                .await?;
+            let missing: Vec<_> = members
+                .iter()
+                .filter(|id| !diagnoses.iter().any(|d| &d.group_id == *id))
+                .cloned()
+                .collect();
+            return if missing.is_empty() {
+                self.close(investigation, InvestigationStatusV1::Completed, None)
+                    .await
+            } else {
+                self.close(
+                    investigation,
+                    InvestigationStatusV1::Failed,
+                    Some(format!("partial_diagnosis: missing {}", missing.join(", "))),
+                )
+                .await
+            };
+        }
         match status.status.as_str() {
             "completed"
                 if !recorded && !investigation_was_nudged(&self.store, investigation).await? =>
@@ -643,21 +675,59 @@ impl<D: Db> Investigations<D> {
         error: Option<String>,
     ) -> Result<Vec<Announcement>, SentinelError> {
         let metrics = self.harness.metrics(&investigation.session_id).await;
-        self.store
-            .update_investigation(
-                &investigation.id,
-                "status = ?, error = ?, finished_ms = ?, turns = ?, duration_ms = ?, cost_usd = ?",
-                vec![
-                    json!(status.as_str()),
-                    json!(error),
-                    json!(ids::now_ms()),
-                    json!(metrics.turns),
-                    json!(metrics.duration_ms),
-                    json!(metrics.cost_usd),
-                ],
-            )
+        let members = self.member_ids(&investigation.id).await?;
+        // A doorbell, the sweep and a cancel can race to close the same pass:
+        // only the one that moves it out of running writes and announces.
+        // One transaction, so a close that fails stays running with its groups
+        // held, for the next doorbell, sweep or cancel to retry.
+        let steps = self
+            .store
+            .db()
+            .transaction(&[
+                Statement::new(
+                    "UPDATE sentinel_investigations SET status = ?, error = ?, finished_ms = ?, \
+                     turns = ?, duration_ms = ?, cost_usd = ? WHERE id = ? AND status = ? \
+                     RETURNING id",
+                    vec![
+                        json!(status.as_str()),
+                        json!(error),
+                        json!(ids::now_ms()),
+                        json!(metrics.turns),
+                        json!(metrics.duration_ms),
+                        json!(metrics.cost_usd),
+                        json!(investigation.id),
+                        json!(InvestigationStatusV1::Running.as_str()),
+                    ],
+                ),
+                Statement::new(
+                    "UPDATE sentinel_investigation_members SET active = 0 \
+                     WHERE investigation_id = ?",
+                    vec![json!(investigation.id)],
+                ),
+            ])
             .await?;
+        if !steps
+            .first()
+            .is_some_and(|step| step.affected_rows > 0 || !step.rows.is_empty())
+        {
+            return Ok(Vec::new());
+        }
 
+        if members.len() > 1 {
+            return Ok(members
+                .into_iter()
+                .map(|group_id| {
+                    Announcement::Investigation(InvestigationChangedEventV1 {
+                        op: InvestigationChangedOpV1::Finished,
+                        investigation_id: investigation.id.clone(),
+                        group_id,
+                        session_id: investigation.session_id.clone(),
+                        status,
+                        error: error.clone(),
+                    })
+                })
+                .collect());
+        }
         let recorded = self.store.diagnosis_count(&investigation.id).await? > 0;
         let mut events = Vec::new();
         if let Some(moved) = self
@@ -972,7 +1042,7 @@ fn send_request(
             "functions": {
                 "allow": crate::functions::INVESTIGATION_ALLOW,
                 "deny": crate::functions::INVESTIGATION_DENY,
-                "expose": "agent_trigger",
+                "expose": "agent_call",
             },
             "metadata": match filesystem_root {
                 Some(root) => json!({ "fs_scope": { "root": root } }),
@@ -1012,7 +1082,7 @@ mod tests {
         );
         assert_eq!(payload["session"]["kind"], "automation");
         assert_eq!(payload["options"]["metadata"]["fs_scope"]["root"], "/repo");
-        assert_eq!(payload["options"]["functions"]["expose"], "agent_trigger");
+        assert_eq!(payload["options"]["functions"]["expose"], "agent_call");
     }
 
     #[test]
@@ -1033,22 +1103,28 @@ mod tests {
     #[test]
     fn a_turn_in_flight_is_not_finished() {
         for status in ["running", "awaiting_functions"] {
-            assert!(TurnStatus {
-                status: status.into(),
+            assert!(
+                TurnStatus {
+                    status: status.into(),
+                    ..TurnStatus::default()
+                }
+                .in_flight()
+            );
+        }
+        assert!(
+            TurnStatus {
+                status: "completed".into(),
+                expects_wake: true,
                 ..TurnStatus::default()
             }
-            .in_flight());
-        }
-        assert!(TurnStatus {
-            status: "completed".into(),
-            expects_wake: true,
-            ..TurnStatus::default()
-        }
-        .in_flight());
-        assert!(!TurnStatus {
-            status: "completed".into(),
-            ..TurnStatus::default()
-        }
-        .in_flight());
+            .in_flight()
+        );
+        assert!(
+            !TurnStatus {
+                status: "completed".into(),
+                ..TurnStatus::default()
+            }
+            .in_flight()
+        );
     }
 }

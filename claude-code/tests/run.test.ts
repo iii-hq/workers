@@ -1,23 +1,23 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: vi.fn() }));
 
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { loadConfig, type Config } from '../src/config.js';
-import { AGENT_EVENT_TRIGGER, RAW_EVENT_TRIGGER, registerAgentFeeds } from '../src/agent-feed.js';
+import { ON_AGENT_EVENT_FN, ON_RAW_EVENT_FN, registerAgentFeeds } from '../src/agent-feed.js';
+import { localRun } from '../src/iii-plugin/local-run.js';
 import { executeRun, RunPayloadSchema } from '../src/run.js';
+import { fakeClaude } from './_helpers/fake-claude.js';
 import { type FakeIii, fakeIii } from './_helpers/fake-iii.js';
 import { fullTurn, scriptedQuery, type QueryCapture } from './_helpers/fake-query.js';
 
 const queryMock = vi.mocked(query);
 
-/** Both feeds, with a consumer bound to each for `session_id`. */
-async function boundFeeds(fake: FakeIii, session_id = 's1') {
+/** Both feeds, with an observer of each for `session_id`. */
+async function observedFeeds(fake: FakeIii, session_id = 's1') {
   const feeds = registerAgentFeeds(fake.iii);
-  await fake.bindFeed(AGENT_EVENT_TRIGGER, session_id);
-  await fake.bindFeed(RAW_EVENT_TRIGGER, session_id);
+  await fake.observeFeed(ON_AGENT_EVENT_FN, session_id);
+  await fake.observeFeed(ON_RAW_EVENT_FN, session_id);
   return feeds;
 }
 
@@ -25,16 +25,29 @@ async function baseConfig(): Promise<Config> {
   return loadConfig('/nonexistent/config.yaml');
 }
 
+/** The engine answers like one running mcp-server behind the http worker. */
+function withMcpServer(fake: FakeIii): void {
+  const realCall = fake.iii.call.bind(fake.iii);
+  (fake.iii as { call: unknown }).call = async (req: { function_id: string }) => {
+    if (req.function_id === 'http::status') return { url: 'http://127.0.0.1:3111' };
+    if (req.function_id === 'engine::functions::list')
+      return { functions: [{ function_id: 'mcp-server::handler' }] };
+    return realCall(req as never);
+  };
+}
+
 async function runTurn(
   payload: Record<string, unknown>,
   messages: Array<Record<string, unknown>> = fullTurn,
   cfgOverrides: Partial<Config> = {},
+  mcpServer = false,
 ) {
   const fake = fakeIii();
+  if (mcpServer) withMcpServer(fake);
   const cfg = { ...(await baseConfig()), ...cfgOverrides };
   const capture: QueryCapture = { interrupted: false };
   queryMock.mockImplementation(scriptedQuery(messages, capture) as never);
-  const feeds = await boundFeeds(fake, String(payload.session_id ?? 's1'));
+  const feeds = await observedFeeds(fake, String(payload.session_id ?? 's1'));
   const emit = feeds.agent.emit;
   const emitRaw = feeds.raw.emit;
   const result = await executeRun(fake.iii, cfg, emit, emitRaw, RunPayloadSchema.parse(payload));
@@ -52,12 +65,12 @@ describe('executeRun', () => {
     const capture: QueryCapture = { interrupted: false };
     queryMock.mockImplementation(scriptedQuery(fullTurn, capture) as never);
     // make every state::set reject — the working-save during setup throws
-    const realTrigger = fake.iii.trigger.bind(fake.iii);
-    (fake.iii as { trigger: unknown }).trigger = async (req: { function_id: string }) => {
+    const realCall = fake.iii.call.bind(fake.iii);
+    (fake.iii as { call: unknown }).call = async (req: { function_id: string }) => {
       if (req.function_id === 'state::set') throw new Error('store down');
-      return realTrigger(req as never);
+      return realCall(req as never);
     };
-    const emit = (await boundFeeds(fake)).agent.emit;
+    const emit = (await observedFeeds(fake)).agent.emit;
     await executeRun(
       fake.iii,
       cfg,
@@ -105,19 +118,17 @@ describe('executeRun', () => {
     expect(final.total_cost_usd).toBe(0.01);
   });
 
-  it('mirrors every SDK message verbatim onto claude::raw-event', async () => {
+  it('mirrors every SDK message verbatim onto claude::on-raw-event', async () => {
     const { fake } = await runTurn({ prompt: 'x', session_id: 's1' });
-    const raw = fake.feedFrames(RAW_EVENT_TRIGGER).map((f) => f.event);
+    const raw = fake.feedFrames(ON_RAW_EVENT_FN).map((f) => f.event);
     expect(raw).toEqual(fullTurn);
-    const sessionIds = fake.feedFrames(RAW_EVENT_TRIGGER).map((f) => f.session_id);
+    const sessionIds = fake.feedFrames(ON_RAW_EVENT_FN).map((f) => f.session_id);
     expect(new Set(sessionIds)).toEqual(new Set(['s1']));
   });
 
-  it('emits the translated AgentEvent sequence on claude::agent-event', async () => {
+  it('emits the translated AgentEvent sequence on claude::on-agent-event', async () => {
     const { fake } = await runTurn({ prompt: 'x', session_id: 's1' });
-    const types = fake
-      .feedFrames(AGENT_EVENT_TRIGGER)
-      .map((f) => (f.event as { type: string }).type);
+    const types = fake.feedFrames(ON_AGENT_EVENT_FN).map((f) => (f.event as { type: string }).type);
     expect(types).toEqual([
       'message_complete',
       'function_execution_start',
@@ -126,7 +137,7 @@ describe('executeRun', () => {
       'agent_end',
     ]);
     const [start, end] = fake
-      .feedFrames(AGENT_EVENT_TRIGGER)
+      .feedFrames(ON_AGENT_EVENT_FN)
       .map((f) => f.event as Record<string, unknown>)
       .filter((d) => String(d.type).startsWith('function_execution'));
     expect(start).toMatchObject({
@@ -142,7 +153,7 @@ describe('executeRun', () => {
     const sp = capture.options?.systemPrompt as { type: string; append?: string };
     expect(sp.type).toBe('preset');
     expect(sp.append).toContain('# iii runtime');
-    expect(sp.append).toContain('iii trigger engine::functions::list');
+    expect(sp.append).toContain('iii call engine::functions::list');
     expect(capture.options?.allowedTools).toContain('Bash(iii *)');
   });
 
@@ -181,25 +192,207 @@ describe('executeRun', () => {
     expect(capture.options?.allowedTools).not.toContain('Bash(iii *)');
   });
 
-  it('loads the iii plugin, which is where the hooks and the skill live', async () => {
-    // The SDK turns a local plugin into the CLI's own `--plugin-dir`, so this
-    // is the same directory a terminal session loads.
-    const { capture } = await runTurn({ prompt: 'x', session_id: 's1' });
-    const plugins = capture.options?.plugins as Array<{ type: string; path: string }> | undefined;
-    expect(plugins?.[0]?.type).toBe('local');
-    expect(plugins?.[0]?.path).toContain('iii-claude-code-plugin');
+  it('installs the published plugin in the folder the turn runs in, and passes no plugin copy', async () => {
+    const claude = fakeClaude();
+    vi.mocked(localRun).mockImplementation(claude.run);
+    const { capture } = await runTurn({ prompt: 'x', session_id: 's1', cwd: '/repo/a' });
+    expect(capture.options?.plugins).toBeUndefined();
+    expect(claude.claudeCalls()).toContain('plugin install iii@iii --scope local --json');
+    expect(claude.installs).toEqual([
+      { id: 'iii@iii', scope: 'local', enabled: true, projectPath: '/repo/a', version: '0.4.0' },
+    ]);
+    // The install is in the folder's local settings: the turn has to read them.
+    expect(capture.options?.settingSources).toEqual(['local']);
+  });
 
-    const manifest = JSON.parse(
-      readFileSync(join(plugins?.[0]?.path ?? '', '.claude-plugin/plugin.json'), 'utf8'),
+  it('leaves a folder whose plugin is installed and enabled alone', async () => {
+    const claude = fakeClaude({
+      installs: [{ id: 'iii@iii', scope: 'local', enabled: true, projectPath: '/repo/a' }],
+    });
+    vi.mocked(localRun).mockImplementation(claude.run);
+    await runTurn({ prompt: 'x', session_id: 's1', cwd: '/repo/a' });
+    expect(claude.claudeCalls()).toEqual([
+      'plugin marketplace list --json',
+      'plugin marketplace update iii',
+      'plugin list --json',
+      'plugin update iii@iii --scope local --json',
+    ]);
+    expect(claude.installs).toHaveLength(1);
+  });
+
+  it('checks the folder a turn without cwd runs in: the worker process folder', async () => {
+    const claude = fakeClaude();
+    vi.mocked(localRun).mockImplementation(claude.run);
+    await runTurn({ prompt: 'x', session_id: 's1' });
+    expect(claude.installs[0]?.projectPath).toBe(process.cwd());
+  });
+
+  it('uses the configured claude binary for the plugin commands', async () => {
+    const claude = fakeClaude();
+    vi.mocked(localRun).mockImplementation(claude.run);
+    await runTurn({ prompt: 'x', session_id: 's1', cwd: '/repo/a' }, fullTurn, {
+      claude_executable: '/usr/local/bin/claude',
+    });
+    expect(claude.runs.filter((r) => r.program !== 'pwd').map((r) => r.program)).toEqual(
+      expect.arrayContaining(['/usr/local/bin/claude']),
     );
-    expect(manifest.name).toBe('iii');
-    const hooks = JSON.parse(
-      readFileSync(join(plugins?.[0]?.path ?? '', 'hooks/hooks.json'), 'utf8'),
-    ).hooks;
-    expect(hooks.PreToolUse[0].hooks[0].command).toContain('claude::terminal::activity');
-    expect(
-      readFileSync(join(plugins?.[0]?.path ?? '', 'skills/iii-runtime/SKILL.md'), 'utf8'),
-    ).toContain('name: iii-runtime');
+  });
+
+  it("points the turn's Claude process at mcp-server with III_MCP_URL, and III_CLI for the hooks", async () => {
+    // The worker's own III_CLI, so the test does not depend on an `iii` on
+    // the PATH of the machine running it.
+    vi.stubEnv('III_CLI', '/opt/iii/bin/iii');
+    try {
+      const { capture } = await runTurn(
+        { prompt: 'x', session_id: 's1', cwd: '/repo/a' },
+        fullTurn,
+        {},
+        true,
+      );
+      expect(capture.options?.settings).toBeUndefined();
+      const env = capture.options?.env as Record<string, string>;
+      expect(env.III_MCP_URL).toBe('http://127.0.0.1:3111/mcp');
+      expect(env.III_PLUGIN_MCP_URL).toBe('http://127.0.0.1:3111/mcp');
+      expect(env.III_CLI).toBe('/opt/iii/bin/iii');
+      // The worker's own environment still reaches the CLI.
+      expect(env.PATH).toBe(process.env.PATH);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('leaves III_CLI out when the worker has no iii CLI, and still sets III_MCP_URL', async () => {
+    vi.stubEnv('III_CLI', '');
+    vi.stubEnv('PATH', '/nonexistent-iii-test-path');
+    try {
+      const { capture } = await runTurn(
+        { prompt: 'x', session_id: 's1-nocli', cwd: '/repo/a' },
+        fullTurn,
+        {},
+        true,
+      );
+      const env = capture.options?.env as Record<string, string>;
+      expect(env.III_MCP_URL).toBe('http://127.0.0.1:3111/mcp');
+      expect('III_CLI' in env && env.III_CLI !== '').toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('reads the http address fresh for every turn', async () => {
+    const fake = fakeIii();
+    let port = 3111;
+    const realCall = fake.iii.call.bind(fake.iii);
+    (fake.iii as { call: unknown }).call = async (req: { function_id: string }) => {
+      if (req.function_id === 'http::status') return { url: `http://127.0.0.1:${port}` };
+      return realCall(req as never);
+    };
+    const cfg = await baseConfig();
+    const emit = (await observedFeeds(fake)).agent.emit;
+    const envs: Record<string, string>[] = [];
+    for (const next of [3111, 4111]) {
+      port = next;
+      const capture: QueryCapture = { interrupted: false };
+      queryMock.mockImplementation(scriptedQuery(fullTurn, capture) as never);
+      await executeRun(
+        fake.iii,
+        cfg,
+        emit,
+        emit,
+        RunPayloadSchema.parse({ prompt: 'x', session_id: `p${next}` }),
+      );
+      envs.push(capture.options?.env as Record<string, string>);
+    }
+    expect(envs.map((e) => e.III_MCP_URL)).toEqual([
+      'http://127.0.0.1:3111/mcp',
+      'http://127.0.0.1:4111/mcp',
+    ]);
+  });
+
+  it('runs the turn without the plugin when it cannot be installed, reading no settings', async () => {
+    const claude = fakeClaude();
+    claude.fail.add('plugin install');
+    vi.mocked(localRun).mockImplementation(claude.run);
+    const { capture, result } = await runTurn({ prompt: 'x', session_id: 's1', cwd: '/repo/a' });
+    expect(result).toMatchObject({ is_error: false });
+    expect(capture.options?.settingSources).toEqual([]);
+    expect(capture.options?.settings).toBeUndefined();
+  });
+
+  it("never replaces Claude Code's system prompt with an agent", async () => {
+    const { capture } = await runTurn({ prompt: 'x', session_id: 's1' }, fullTurn, {}, true);
+    expect(capture.options?.agent).toBeUndefined();
+    const sp = capture.options?.systemPrompt as { type: string; preset?: string; append?: string };
+    expect(sp).toMatchObject({ type: 'preset', preset: 'claude_code' });
+  });
+
+  it('with mcp-server on the engine, appends the default profile and allows the iii tools', async () => {
+    const { capture } = await runTurn({ prompt: 'x', session_id: 's1' }, fullTurn, {}, true);
+    const sp = capture.options?.systemPrompt as { append?: string };
+    // The default profile, not the CLI-only runtime text: that one says to act
+    // only through the `iii` CLI, while the profile guide offers both ways in.
+    expect(sp.append).not.toContain('# iii runtime');
+    expect(sp.append).toContain('You are an iii agent. Call the engine with iii_call.');
+    const allowed = capture.options?.allowedTools as string[];
+    for (const t of ['iii_call', 'iii_observe', 'iii_observations_poll', 'iii_status'])
+      expect(allowed).toContain(`mcp__plugin_iii_iii__${t}`);
+    expect(allowed).not.toContain('mcp__plugin_iii_iii__iii_secret_store');
+  });
+
+  it('with mcp-server, stacks the default profile with a user append and no runtime text', async () => {
+    const { capture } = await runTurn(
+      { prompt: 'x', session_id: 's1', append_system_prompt: 'house rules' },
+      fullTurn,
+      {},
+      true,
+    );
+    const sp = capture.options?.systemPrompt as { append?: string };
+    // The profile as the plugin renders it (its engine guide, the prompt,
+    // the skills to read), then the user's append last.
+    expect(sp.append).toContain('You are outside the iii harness');
+    expect(sp.append).toContain('You are an iii agent. Call the engine with iii_call.');
+    expect(sp.append).not.toContain('# iii runtime');
+    expect(sp.append?.endsWith('\n\nhouse rules')).toBe(true);
+  });
+
+  it('with the approval gate on, iii_call and iii_observe go through the gate', async () => {
+    const { capture } = await runTurn(
+      { prompt: 'x', session_id: 's1' },
+      fullTurn,
+      { approval_gate: true },
+      true,
+    );
+    const allowed = capture.options?.allowedTools as string[];
+    expect(allowed).not.toContain('mcp__plugin_iii_iii__iii_call');
+    expect(allowed).not.toContain('mcp__plugin_iii_iii__iii_observe');
+    expect(allowed).toContain('mcp__plugin_iii_iii__iii_status');
+  });
+
+  it('without mcp-server, the turn works through the iii CLI as before', async () => {
+    const { capture } = await runTurn({ prompt: 'x', session_id: 's1' });
+    const sp = capture.options?.systemPrompt as { append?: string };
+    expect(sp.append).toContain('# iii runtime');
+    expect(sp.append).not.toContain('iii_call');
+    const allowed = capture.options?.allowedTools as string[];
+    expect(allowed).toContain('Bash(iii *)');
+    expect(allowed.filter((t) => t.startsWith('mcp__plugin_iii_iii__'))).toEqual([]);
+  });
+
+  it('does not touch the plugin when the iii context is off', async () => {
+    const { capture } = await runTurn({ prompt: 'x', session_id: 's1', iii_context: false });
+    expect(vi.mocked(localRun)).not.toHaveBeenCalled();
+    expect(capture.options?.plugins).toBeUndefined();
+    expect(capture.options?.settingSources).toEqual([]);
+    expect(capture.options?.agent).toBeUndefined();
+  });
+
+  it("lets a caller's own options.agent through", async () => {
+    const { capture } = await runTurn({
+      prompt: 'x',
+      session_id: 's1',
+      options: { agent: 'reviewer' },
+    });
+    expect(capture.options?.agent).toBe('reviewer');
   });
 
   it('a caller-supplied system_prompt wins verbatim with nothing appended', async () => {
@@ -222,7 +415,7 @@ describe('executeRun', () => {
       model: 'claude-sonnet-4-6',
       permissionMode: 'plan',
       maxTurns: 7,
-      settingSources: [],
+      settingSources: ['local'],
     });
   });
 
@@ -256,7 +449,7 @@ describe('executeRun', () => {
     const cfg = await baseConfig();
     const capture: QueryCapture = { interrupted: false };
     queryMock.mockImplementation(scriptedQuery(fullTurn, capture) as never);
-    const emit = (await boundFeeds(fake)).agent.emit;
+    const emit = (await observedFeeds(fake)).agent.emit;
     const result = await executeRun(
       fake.iii,
       cfg,
@@ -284,7 +477,7 @@ describe('executeRun', () => {
     const cfg = await baseConfig();
     const capture: QueryCapture = { interrupted: false };
     queryMock.mockImplementation(scriptedQuery(fullTurn, capture) as never);
-    const emit = (await boundFeeds(fake)).agent.emit;
+    const emit = (await observedFeeds(fake)).agent.emit;
     await executeRun(
       fake.iii,
       cfg,
@@ -328,7 +521,7 @@ describe('executeRun', () => {
         interrupt: async () => {},
       };
     }) as never);
-    const emit = (await boundFeeds(fake)).agent.emit;
+    const emit = (await observedFeeds(fake)).agent.emit;
     const result = await executeRun(
       fake.iii,
       cfg,
@@ -341,9 +534,7 @@ describe('executeRun', () => {
     expect(String(result.result)).toContain('spawn failed');
     const record = fake.state.get('claude_sessions/s1') as { status: string };
     expect(record.status).toBe('error');
-    const types = fake
-      .feedFrames(AGENT_EVENT_TRIGGER)
-      .map((f) => (f.event as { type: string }).type);
+    const types = fake.feedFrames(ON_AGENT_EVENT_FN).map((f) => (f.event as { type: string }).type);
     expect(types).toContain('turn_end');
     expect(types).toContain('agent_end');
   });
@@ -368,17 +559,17 @@ describe('approval gate', () => {
   async function captureCanUseTool(policyReply: () => Promise<unknown>) {
     const fake = fakeIii();
     const cfg = { ...(await baseConfig()), approval_gate: true };
-    const originalTrigger = fake.iii.trigger.bind(fake.iii);
-    (fake.iii as { trigger: unknown }).trigger = async (req: {
+    const originalCall = fake.iii.call.bind(fake.iii);
+    (fake.iii as { call: unknown }).call = async (req: {
       function_id: string;
       payload: Record<string, unknown>;
     }) => {
       if (req.function_id === 'policy::check_permissions') return policyReply();
-      return originalTrigger(req as never);
+      return originalCall(req as never);
     };
     const capture: QueryCapture = { interrupted: false };
     queryMock.mockImplementation(scriptedQuery(fullTurn, capture) as never);
-    const emit = (await boundFeeds(fake)).agent.emit;
+    const emit = (await observedFeeds(fake)).agent.emit;
     await executeRun(
       fake.iii,
       cfg,
@@ -426,7 +617,7 @@ describe('approval gate', () => {
     const cfg = { ...(await baseConfig()), approval_gate: true };
     const capture: QueryCapture = { interrupted: false };
     queryMock.mockImplementation(scriptedQuery(fullTurn, capture) as never);
-    const emit = (await boundFeeds(fake)).agent.emit;
+    const emit = (await observedFeeds(fake)).agent.emit;
     await executeRun(
       fake.iii,
       cfg,
@@ -447,7 +638,7 @@ describe('approval gate', () => {
     const cfg = { ...(await baseConfig()), approval_gate: true };
     const capture: QueryCapture = { interrupted: false };
     queryMock.mockImplementation(scriptedQuery(fullTurn, capture) as never);
-    const emit = (await boundFeeds(fake)).agent.emit;
+    const emit = (await observedFeeds(fake)).agent.emit;
     await executeRun(
       fake.iii,
       cfg,
@@ -465,16 +656,16 @@ describe('approval gate', () => {
 });
 
 describe('event feed delivery during a turn', () => {
-  it('a failing consumer never fails the turn', async () => {
+  it('a refused feed call never fails the turn', async () => {
     const fake = fakeIii();
     const cfg = await baseConfig();
     queryMock.mockImplementation(scriptedQuery(fullTurn, { interrupted: false }) as never);
-    const feeds = registerAgentFeeds(fake.iii);
-    await fake.bindFeed(AGENT_EVENT_TRIGGER, 's1', { function_id: 'gone::agent' });
-    await fake.bindFeed(RAW_EVENT_TRIGGER, 's1', { function_id: 'gone::raw' });
-    const real = fake.iii.trigger.bind(fake.iii);
-    (fake.iii as { trigger: unknown }).trigger = async (req: { function_id: string }) => {
-      if (req.function_id.startsWith('gone::')) throw new Error('function_not_found');
+    const feeds = await observedFeeds(fake);
+    const real = fake.iii.call.bind(fake.iii);
+    (fake.iii as { call: unknown }).call = async (req: { function_id: string }) => {
+      if (req.function_id === ON_AGENT_EVENT_FN || req.function_id === ON_RAW_EVENT_FN) {
+        throw new Error('OVERFLOW');
+      }
       return real(req as never);
     };
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -486,16 +677,98 @@ describe('event feed delivery during a turn', () => {
       RunPayloadSchema.parse({ prompt: 'x', session_id: 's1' }),
     );
     expect(result).toMatchObject({ session_id: 's1', result: 'done', is_error: false });
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('gone::agent'));
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('gone::raw'));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(ON_AGENT_EVENT_FN));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(ON_RAW_EVENT_FN));
     warn.mockRestore();
   });
 
   it('does not touch iii-stream at all', async () => {
     const { fake } = await runTurn({ prompt: 'x', session_id: 's1' });
     expect(fake.calls.some((c) => c.function_id.startsWith('stream::'))).toBe(false);
-    for (const call of fake.calls.filter((c) => c.function_id.startsWith('test::on::'))) {
+    const feedCalls = fake.calls.filter(
+      (c) => c.function_id === ON_AGENT_EVENT_FN || c.function_id === ON_RAW_EVENT_FN,
+    );
+    expect(feedCalls.length).toBeGreaterThan(0);
+    for (const call of feedCalls) {
       expect(call.action).toEqual({ type: 'void' });
     }
+  });
+});
+
+describe('turn settle in claude_turns', () => {
+  const settles = (fake: FakeIii) =>
+    fake.calls
+      .filter((c) => c.function_id === 'state::set' && c.payload.scope === 'claude_turns')
+      .map((c) => c.payload.value as Record<string, unknown>);
+
+  it('a finished turn settles completed with its turn_id, result and Claude session', async () => {
+    const { fake, result } = await runTurn({ prompt: 'x', session_id: 's1', turn_id: 't-1' });
+    expect(result.turn_id).toBe('t-1');
+    expect(settles(fake)).toHaveLength(1);
+    expect(fake.state.get('claude_turns/s1')).toMatchObject({
+      id: 's1',
+      source: 'run',
+      status: 'completed',
+      turn_id: 't-1',
+      claude_session_id: 'cs-1',
+      stop_reason: 'end',
+      result: 'done',
+    });
+    // Saved when the run started, so a restart can settle the same turn.
+    expect(fake.state.get('claude_sessions/s1')).toMatchObject({ turn_id: 't-1' });
+  });
+
+  it('mints a turn_id when none is given', async () => {
+    const { fake, result } = await runTurn({ prompt: 'x', session_id: 's1' });
+    expect(typeof result.turn_id).toBe('string');
+    expect(fake.state.get('claude_turns/s1')).toMatchObject({ turn_id: result.turn_id });
+  });
+
+  it('an error result settles error with its text', async () => {
+    const turn = [
+      { type: 'system', subtype: 'init', session_id: 'cs-1' },
+      { ...fullTurn[3], subtype: 'error_max_turns', is_error: true, result: 'too many turns' },
+    ];
+    const { fake } = await runTurn({ prompt: 'x', session_id: 's1' }, turn);
+    expect(settles(fake)).toHaveLength(1);
+    expect(fake.state.get('claude_turns/s1')).toMatchObject({
+      status: 'error',
+      stop_reason: 'error_max_turns',
+      error: 'too many turns',
+    });
+  });
+
+  it('a setup throw settles error and still rethrows', async () => {
+    const fake = fakeIii();
+    const cfg = await baseConfig();
+    queryMock.mockImplementation(scriptedQuery(fullTurn, { interrupted: false }) as never);
+    const realCall = fake.iii.call.bind(fake.iii);
+    (fake.iii as { call: unknown }).call = async (req: { function_id: string }) => {
+      if (req.function_id === 'state::get') throw new Error('store down');
+      return realCall(req as never);
+    };
+    const emit = (await observedFeeds(fake)).agent.emit;
+    await expect(
+      executeRun(
+        fake.iii,
+        cfg,
+        emit,
+        emit,
+        RunPayloadSchema.parse({ prompt: 'x', session_id: 's1', turn_id: 't-2' }),
+      ),
+    ).rejects.toThrow('store down');
+    expect(settles(fake)).toHaveLength(1);
+    expect(fake.state.get('claude_turns/s1')).toMatchObject({
+      id: 's1',
+      source: 'run',
+      status: 'error',
+      turn_id: 't-2',
+      error: 'Error: store down',
+    });
+  });
+
+  it('rejects an empty or oversized turn_id', () => {
+    expect(() => RunPayloadSchema.parse({ prompt: 'x', turn_id: '' })).toThrow();
+    expect(() => RunPayloadSchema.parse({ prompt: 'x', turn_id: 'x'.repeat(201) })).toThrow();
   });
 });

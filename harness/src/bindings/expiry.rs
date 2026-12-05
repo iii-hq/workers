@@ -6,12 +6,12 @@
 //!
 //! * its `lifecycle.expires_at` passes — the binding's own deadline timer
 //!   ([`arm`]) fires at that instant;
-//! * a lineage session unregisters it out from under the parked owner
-//!   (`engine::unregister_trigger` from a child cleaning up the run).
+//! * a lineage session removes it out from under the parked owner
+//!   (`harness::unobserve` from a child cleaning up the run).
 //!
 //! Both end in [`notify_wake_lost`]: a `[notification]` message into the
 //! session the wake would have delivered to, plus the same durable
-//! `trigger_fired` record every other delivery outcome writes — so the
+//! `observer_fired` record every other delivery outcome writes — so the
 //! timeline can answer "why did this session un-park with no event?".
 //!
 //! Deadlines are timers, not a scan. A binding with an `expires_at` gets one
@@ -32,17 +32,19 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::{Binding, BindingStore};
 use crate::deps::Deps;
 use crate::subscriptions::fired;
 use crate::timer::OneShots;
 use crate::types::message::AgentMessage;
+use crate::types::turn::TurnStatus;
 
-/// Store reads at a deadline that fail are retried this many times, on a
-/// doubling backoff from [`RETRY_BASE_MS`]. Past that, the next sweep — the
-/// state worker coming back is itself an engine worker event — retires it.
+/// Store reads at a deadline that fail, and spent records left to an
+/// in-flight delivery, are rechecked this many times, on a doubling backoff
+/// from [`RETRY_BASE_MS`]. Past that, the next sweep — the state worker
+/// coming back is itself an engine worker event — retires it.
 const RETRY_ATTEMPTS: u32 = 5;
 const RETRY_BASE_MS: i64 = 1_000;
 /// Compare-and-delete rounds against concurrent fires before giving up to
@@ -59,8 +61,8 @@ pub async fn run(deps: Arc<Deps>) {
     }
 }
 
-/// One reconciliation pass over the durable store: drop delivery triggers
-/// whose record is gone, retry Compose wake recovery, retire every binding
+/// One reconciliation pass over the durable store: dispose delivery
+/// observers whose record is gone, retry Compose wake recovery, retire every binding
 /// whose lifecycle is already spent (an unfired once-wake also wakes its
 /// owner), and arm the deadline timer of every other binding that has one.
 /// Returns how many were retired.
@@ -73,7 +75,7 @@ pub async fn sweep(deps: &Deps) -> usize {
             return 0;
         }
     };
-    super::gc::reconcile_orphan_delivery_triggers(deps, &bindings).await;
+    super::gc::reconcile_orphan_observers(deps, &bindings).await;
     // Recovery runs independently with bounded concurrency and probe
     // timeouts; an unavailable Compose diagnostic must not hold up expiry.
     // Re-running it from the durable watch on every worker change closes a
@@ -89,6 +91,8 @@ pub async fn sweep(deps: &Deps) -> usize {
             retired += usize::from(retire_due(deps, &binding.id, now).await);
         } else {
             arm(deps, &binding);
+            // Retries a re-observe after an absence that could not finish.
+            super::gc::spawn_observe_again(deps, &binding.id);
         }
     }
     retired
@@ -152,6 +156,15 @@ async fn retire_due_attempt(deps: &Deps, binding_id: &str, due: i64, attempt: u3
             arm(deps, &binding);
             return false;
         }
+        if left_to_its_delivery(&binding, deps.deliveries.contains(&binding.id)) {
+            if !recheck_later(deps, binding_id, due, attempt) {
+                tracing::debug!(
+                    binding = %binding_id,
+                    "spent binding still left to its delivery; the next binding pass retires it"
+                );
+            }
+            return false;
+        }
         if retire_spent(deps, &store, &binding).await {
             return true;
         }
@@ -163,33 +176,54 @@ async fn retire_due_attempt(deps: &Deps, binding_id: &str, due: i64, attempt: u3
     false
 }
 
+/// A spent record whose delivery still runs in this process: that delivery
+/// retires it once the woken turn is seeded, and deleting it first unparks
+/// the session mid-delivery. The caller still rechecks it later: the marker
+/// can belong to a duplicate fire that only loses its claim, while the pass
+/// woken by the delivery that failed its own retire is this very check.
+fn left_to_its_delivery(binding: &Binding, dispatching: bool) -> bool {
+    dispatching && binding.is_spent()
+}
+
 fn retry_later(deps: &Deps, binding_id: &str, due: i64, attempt: u32, error: &str) {
-    if attempt >= RETRY_ATTEMPTS {
+    if recheck_later(deps, binding_id, due, attempt) {
+        tracing::warn!(
+            binding = %binding_id,
+            error,
+            backoff_ms = RETRY_BASE_MS << attempt,
+            "binding store unreadable at its deadline; retrying"
+        );
+    } else {
         tracing::warn!(
             binding = %binding_id,
             error,
             "binding store unreadable at its deadline; the next binding pass retires it"
         );
-        return;
     }
-    let backoff = RETRY_BASE_MS << attempt;
-    tracing::warn!(
-        binding = %binding_id,
-        error,
-        backoff_ms = backoff,
-        "binding store unreadable at its deadline; retrying"
-    );
+}
+
+/// Run [`retire_due_attempt`] again after a doubling backoff, in place of
+/// the binding's timer (a store delete cancels it). `false` once the
+/// attempts are used up.
+fn recheck_later(deps: &Deps, binding_id: &str, due: i64, attempt: u32) -> bool {
+    if attempt >= RETRY_ATTEMPTS {
+        return false;
+    }
     let worker = deps.clone();
     let id = binding_id.to_string();
-    deps.expiry_timers
-        .arm(binding_id, AgentMessage::now_ms() + backoff, async move {
+    deps.expiry_timers.arm(
+        binding_id,
+        AgentMessage::now_ms() + (RETRY_BASE_MS << attempt),
+        async move {
             retire_due_attempt(&worker, &id, due, attempt + 1).await;
-        });
+        },
+    );
+    true
 }
 
 /// Retire one spent binding: compare-and-delete FIRST (only while the record
 /// still equals this snapshot — a racing fire's CAS makes this claim lose),
-/// then unregister its engine trigger, then report an EXPIRY. A binding its
+/// then dispose its observer, then report an EXPIRY. A binding its
 /// delivered fires used up is only cleaned up: the delivery that claimed
 /// the last slot already wrote the binding's outcome (or is writing it right
 /// now — a pass can land between its claim and its own retirement), so a
@@ -199,8 +233,8 @@ async fn retire_spent(deps: &Deps, store: &BindingStore, binding: &Binding) -> b
     if !matches!(store.delete_if_unchanged(binding).await, Ok(true)) {
         return false;
     }
-    if let Some(trigger_id) = binding.trigger_id.as_deref() {
-        crate::functions::subscribe::unregister_engine_trigger(deps, trigger_id).await;
+    if binding.observer_id.is_some() {
+        super::dispose_observer(deps, &binding.id).await;
     }
     if binding.is_spent() {
         tracing::debug!(
@@ -222,9 +256,7 @@ async fn retire_spent(deps: &Deps, store: &BindingStore, binding: &Binding) -> b
 /// A wake binding that never delivered — the only shape whose retirement
 /// strands a parked session, so the only one that warrants a notification.
 pub fn is_unfired_wake(binding: &Binding) -> bool {
-    binding.lifecycle.once
-        && binding.target.function_id == crate::functions::SEND_ID
-        && binding.fires == 0
+    super::is_armed_wake(binding, 0) && binding.fires == 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,8 +265,10 @@ enum ExpiredRetirementMode {
     RecordOnly,
 }
 
-fn expired_retirement_mode(binding: &Binding) -> ExpiredRetirementMode {
-    if is_unfired_wake(binding) {
+/// A stopped session gets no notice: it would start the new paid turn the stop asked
+/// not to have.
+fn expired_retirement_mode(binding: &Binding, owner_stopped: bool) -> ExpiredRetirementMode {
+    if is_unfired_wake(binding) && !owner_stopped {
         ExpiredRetirementMode::NotifyAndRecord
     } else {
         ExpiredRetirementMode::RecordOnly
@@ -249,14 +283,14 @@ pub enum WakeLost<'a> {
 
 /// Deliver the news: a `[notification]` into the wake's destination session
 /// (so the owner un-parks and gets to run its own fallback — report, tear
-/// down, re-arm) and a `trigger_fired` record in the owner's timeline. Both
+/// down, re-arm) and an `observer_fired` record in the owner's timeline. Both
 /// best-effort; the binding is already retired either way.
 pub async fn notify_wake_lost(deps: &Deps, binding: &Binding, cause: WakeLost<'_>) {
     let session_id = wake_session(binding);
     let message = AgentMessage::user_text(wake_lost_text(binding, &cause));
     // One expiry per binding ever (the delete claimed it), so the entry ids
     // need no ordinal — and they must never collide with each other or with a
-    // real fire's `e_fire_*`/`e_trigfired_*` pair (session-manager dedups on
+    // real fire's `e_fire_*`/`e_obsfired_*` pair (session-manager dedups on
     // entry ids).
     let wake_entry_id = format!("e_expire_{}", binding.id);
     if let Err(e) = crate::functions::send::inject(
@@ -291,7 +325,12 @@ pub async fn notify_wake_lost(deps: &Deps, binding: &Binding, cause: WakeLost<'_
 /// wake path deliberately delegates to `notify_wake_lost`, which already
 /// emits exactly one notification and one retirement record.
 pub async fn report_expired_retirement(deps: &Deps, binding: &Binding) {
-    match expired_retirement_mode(binding) {
+    let stopped_turn = if is_unfired_wake(binding) {
+        stopped_turn(deps, wake_session(binding)).await
+    } else {
+        None
+    };
+    match expired_retirement_mode(binding, stopped_turn.is_some()) {
         ExpiredRetirementMode::NotifyAndRecord => {
             notify_wake_lost(deps, binding, WakeLost::Expired).await;
         }
@@ -303,41 +342,83 @@ pub async fn report_expired_retirement(deps: &Deps, binding: &Binding) {
             emit_retirement_record(
                 deps,
                 binding,
-                fired::TriggerOutcome::Expired,
+                fired::FireOutcome::Expired,
                 fired::RetirementReason::Expired,
                 Some(&note),
             )
             .await;
+            if let Some(turn_id) = stopped_turn {
+                crate::turn_loop::finish_stopped_exchange(deps, wake_session(binding), &turn_id)
+                    .await;
+            }
         }
     }
+}
+
+/// Report an unfired wake removed from outside its owner's turn. Same rule as its
+/// deadline: a stopped session gets no notice.
+pub async fn report_wake_removed(deps: &Deps, binding: &Binding, by: &str) {
+    let Some(turn_id) = stopped_turn(deps, wake_session(binding)).await else {
+        notify_wake_lost(deps, binding, WakeLost::Unregistered { by }).await;
+        return;
+    };
+    let note = format!("unregistered by {by} before any fire");
+    emit_retirement_record(
+        deps,
+        binding,
+        fired::FireOutcome::Unregistered,
+        fired::RetirementReason::Unregistered,
+        Some(&note),
+    )
+    .await;
+    crate::turn_loop::finish_stopped_exchange(deps, wake_session(binding), &turn_id).await;
+}
+
+/// The session's last turn, when a stop reached it: cancelled while it ran, or
+/// flagged while parked (`harness::stop`'s `quiet_deadlines`). A failed read is tried
+/// again, because a wrong answer starts the turn the stop ruled out. Past that it
+/// counts as not stopped: better one notice than a stranded session.
+pub(crate) async fn stopped_turn(deps: &Deps, session_id: &str) -> Option<String> {
+    const RETRY_DELAYS_MS: [u64; 2] = [1_000, 2_000];
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let mut record = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout_ms).await;
+    for delay_ms in RETRY_DELAYS_MS {
+        let Err(error) = &record else { break };
+        tracing::warn!(session_id, %error, "could not read whether a stop reached this session");
+        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+        record = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout_ms).await;
+    }
+    record
+        .ok()
+        .flatten()
+        .filter(|record| record.status == TurnStatus::Cancelled || record.abort)
+        .map(|record| record.turn_id)
 }
 
 async fn emit_retirement_record(
     deps: &Deps,
     binding: &Binding,
-    outcome: fired::TriggerOutcome,
+    outcome: fired::FireOutcome,
     reason: fired::RetirementReason,
     note: Option<&str>,
 ) {
     fired::emit(
         &deps.session().await,
         &binding.owner.session_id,
-        &format!("e_trigexpired_{}", binding.id),
+        &format!("e_obsexpired_{}", binding.id),
         fired::retirement_record(binding, outcome, reason, note, AgentMessage::now_ms()),
     )
     .await;
 }
 
-fn wake_lost_classification(
-    cause: &WakeLost<'_>,
-) -> (fired::TriggerOutcome, fired::RetirementReason) {
+fn wake_lost_classification(cause: &WakeLost<'_>) -> (fired::FireOutcome, fired::RetirementReason) {
     match cause {
         WakeLost::Expired => (
-            fired::TriggerOutcome::Expired,
+            fired::FireOutcome::Expired,
             fired::RetirementReason::Expired,
         ),
         WakeLost::Unregistered { .. } => (
-            fired::TriggerOutcome::Unregistered,
+            fired::FireOutcome::Unregistered,
             fired::RetirementReason::Unregistered,
         ),
     }
@@ -358,24 +439,46 @@ fn wake_session(binding: &Binding) -> &str {
 /// without any lookup: what was watched, that zero fires happened, and that
 /// NOTHING else will wake the session for it.
 fn wake_lost_text(binding: &Binding, cause: &WakeLost<'_>) -> String {
-    let watch = match binding.trigger_watch() {
-        Some((ttype, config)) => format!(
-            "{ttype} {}",
-            serde_json::to_string(config).unwrap_or_else(|_| "{}".into())
-        ),
-        None => "unknown watch".to_string(),
-    };
+    let watch = binding
+        .source_text()
+        .unwrap_or_else(|| "unknown watch".to_string());
+    if crate::child_report::mode(binding).is_some() {
+        // A report has no source to re-arm: point the parent at the child's status instead.
+        let args = binding.source.as_ref().and_then(|s| s.args.as_ref());
+        let arg = |k: &str| {
+            args.and_then(|a| a.get(k))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let (child, name, id) = (arg("session_id"), arg("name"), &binding.id);
+        return match cause {
+            WakeLost::Expired => format!(
+                "[notification] wake expired unfired: {watch} (binding {id}): no report arrived \
+                 in 6 h from child {name}. It may still be running: read harness::status \
+                 {{\"session_id\":\"{child}\"}} once. Nothing else will wake this session for it."
+            ),
+            WakeLost::Unregistered { by } => format!(
+                "[notification] wake removed: {watch} (binding {id}) was unobserved by session \
+                 {by} before child {name} ended. Its reply will not reach this session; read \
+                 harness::status {{\"session_id\":\"{child}\"}} once if you need it."
+            ),
+        };
+    }
     match cause {
         WakeLost::Expired => format!(
             "[notification] wake expired unfired: {watch} (binding {}) passed its lifecycle \
              deadline (expires_at {}) with 0 fires. Nothing else will wake this session for it — \
-             this is the deadline path: decide the fallback now (report what you know, tear \
-             down, or re-arm a new watch).",
+             this is the deadline path, and the work may still be running. To keep waiting, \
+             re-arm a new watch with a longer `expires_in_ms` first and then read the current \
+             state, because anything that happened while no watch was armed will not reach it. \
+             Otherwise report what you know \
+             or tear down.",
             binding.id,
             binding.lifecycle.expires_at.unwrap_or_default()
         ),
         WakeLost::Unregistered { by } => format!(
-            "[notification] wake removed: {watch} (binding {}) was unregistered by session {by} \
+            "[notification] wake removed: {watch} (binding {}) was unobserved by session {by} \
              before it ever fired. Nothing else will wake this session for it.",
             binding.id
         ),
@@ -385,12 +488,21 @@ fn wake_lost_text(binding: &Binding, cause: &WakeLost<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bindings::{BindingTarget, Causation, Lifecycle, OwnerScope};
+    use crate::bindings::{BindingTarget, Lifecycle, OwnerScope, SourceSpec};
 
     fn wake(expires_at: Option<i64>) -> Binding {
         Binding {
             id: "sub_1".into(),
-            trigger_id: None,
+            observer_id: None,
+            source: Some(SourceSpec {
+                function_id: "state::on-changed".into(),
+                namespace: None,
+                args: None,
+                filters: Some(json!({
+                    "input.scope": { "$eq": "run" },
+                    "input.key": { "$eq": "report_ready" },
+                })),
+            }),
             owner: OwnerScope {
                 session_id: "s_owner".into(),
                 root_session_id: None,
@@ -403,12 +515,9 @@ mod tests {
                 expires_at,
             },
             capability: None,
-            causation: Causation::default(),
-            dedup_key: Some(json!({
-                "trigger_type": "state",
-                "config": { "scope": "run", "key": "report_ready" },
-            })),
+            dedup_key: None,
             fires: 0,
+            claimed_at: None,
             created_at: 0,
         }
     }
@@ -479,18 +588,39 @@ mod tests {
     }
 
     #[test]
+    fn only_a_spent_record_whose_delivery_runs_here_is_left_to_it() {
+        let mut claimed = wake(Some(100));
+        claimed.fires = 1;
+        assert!(left_to_its_delivery(&claimed, true));
+        assert!(
+            !left_to_its_delivery(&claimed, false),
+            "a dead claimer's record is the pass's to clean up"
+        );
+        // An unfired wake past its deadline is not spent: its expiry notice
+        // goes out even while another fire of it is being dispatched.
+        let expired = wake(Some(100));
+        assert!(expired.is_exhausted(100));
+        assert!(!left_to_its_delivery(&expired, true));
+    }
+
+    #[test]
     fn only_a_never_fired_once_wake_warrants_a_notification() {
         assert!(is_unfired_wake(&wake(None)));
         assert_eq!(
-            expired_retirement_mode(&wake(None)),
+            expired_retirement_mode(&wake(None), false),
             ExpiredRetirementMode::NotifyAndRecord
+        );
+        assert_eq!(
+            expired_retirement_mode(&wake(None), true),
+            ExpiredRetirementMode::RecordOnly,
+            "the notice would restart a stopped session"
         );
 
         let mut fired = wake(None);
         fired.fires = 1;
         assert!(!is_unfired_wake(&fired), "a delivered wake needs no eulogy");
         assert_eq!(
-            expired_retirement_mode(&fired),
+            expired_retirement_mode(&fired, false),
             ExpiredRetirementMode::RecordOnly
         );
 
@@ -501,7 +631,7 @@ mod tests {
             "a standing notify parks nobody"
         );
         assert_eq!(
-            expired_retirement_mode(&standing),
+            expired_retirement_mode(&standing, false),
             ExpiredRetirementMode::RecordOnly
         );
 
@@ -509,7 +639,7 @@ mod tests {
         call.target = BindingTarget::new("state::set");
         assert!(!is_unfired_wake(&call), "a call target delivers to no chat");
         assert_eq!(
-            expired_retirement_mode(&call),
+            expired_retirement_mode(&call, false),
             ExpiredRetirementMode::RecordOnly
         );
     }
@@ -522,15 +652,16 @@ mod tests {
         call.fires = 4;
         let record = serde_json::to_value(fired::retirement_record(
             &call,
-            fired::TriggerOutcome::Expired,
+            fired::FireOutcome::Expired,
             fired::RetirementReason::Expired,
             Some("expired at 1700000000000"),
             42,
         ))
         .unwrap();
         assert_eq!(record["target"], "state::set");
-        assert_eq!(record["trigger_type"], "state");
-        assert_eq!(record["config"]["key"], "report_ready");
+        assert_eq!(record["function_id"], "state::on-changed");
+        assert_eq!(record["filters"]["input.key"]["$eq"], "report_ready");
+        assert_eq!(record["key"], "report_ready");
         assert_eq!(record["fires"], 4);
         assert_eq!(record["outcome"], "expired");
         assert_eq!(record["retirement_reason"], "expired");
@@ -541,7 +672,7 @@ mod tests {
     fn the_notice_names_the_watch_the_deadline_and_the_finality() {
         let text = wake_lost_text(&wake(Some(1_700_000_000_000)), &WakeLost::Expired);
         assert!(text.starts_with("[notification] "), "got: {text}");
-        assert!(text.contains("state"), "got: {text}");
+        assert!(text.contains("state::on-changed"), "got: {text}");
         assert!(text.contains("report_ready"), "got: {text}");
         assert!(text.contains("1700000000000"), "got: {text}");
         assert!(text.contains("0 fires"), "got: {text}");
@@ -552,10 +683,55 @@ mod tests {
 
         let removed = wake_lost_text(&wake(None), &WakeLost::Unregistered { by: "s_child" });
         assert!(
-            removed.contains("unregistered by session s_child"),
+            removed.contains("unobserved by session s_child"),
             "got: {removed}"
         );
         assert!(removed.contains("Nothing else will wake this session"));
+    }
+
+    #[test]
+    fn a_child_report_expiry_says_no_report_arrived() {
+        let b = crate::child_report::tests::report_binding(
+            "cr_t_call",
+            "p",
+            "s_c",
+            crate::child_report::Mode::All,
+        );
+        let t = wake_lost_text(&b, &WakeLost::Expired);
+        assert!(
+            t.starts_with("[notification] wake expired unfired: `harness::child-report`"),
+            "{t}"
+        );
+        assert!(
+            t.contains("(binding cr_t_call): no report arrived in 6 h from child Reader."),
+            "{t}"
+        );
+        assert!(
+            t.contains("harness::status {\"session_id\":\"s_c\"} once"),
+            "{t}"
+        );
+        assert!(!t.contains("re-arm"), "{t}");
+    }
+
+    #[test]
+    fn a_removed_child_report_says_its_reply_will_not_come() {
+        let b = crate::child_report::tests::report_binding(
+            "cr_t_call",
+            "p",
+            "s_c",
+            crate::child_report::Mode::All,
+        );
+        let t = wake_lost_text(&b, &WakeLost::Unregistered { by: "s_x" });
+        assert!(
+            t.starts_with("[notification] wake removed: `harness::child-report`"),
+            "{t}"
+        );
+        assert!(
+            t.contains(
+                "(binding cr_t_call) was unobserved by session s_x before child Reader ended."
+            ),
+            "{t}"
+        );
     }
 
     #[test]
@@ -563,14 +739,14 @@ mod tests {
         assert_eq!(
             wake_lost_classification(&WakeLost::Expired),
             (
-                fired::TriggerOutcome::Expired,
+                fired::FireOutcome::Expired,
                 fired::RetirementReason::Expired,
             )
         );
         assert_eq!(
             wake_lost_classification(&WakeLost::Unregistered { by: "console" }),
             (
-                fired::TriggerOutcome::Unregistered,
+                fired::FireOutcome::Unregistered,
                 fired::RetirementReason::Unregistered,
             )
         );
@@ -578,13 +754,13 @@ mod tests {
 
     #[test]
     fn the_expiry_entry_ids_never_collide_with_a_real_fire() {
-        // A first real fire appends `e_fire_sub_1_1` + `e_trigfired_sub_1_1`.
+        // A first real fire appends `e_fire_sub_1_1` + `e_obsfired_sub_1_1`.
         // The expiry pair must be distinct from both AND from each other, or
         // session-manager's entry-id idempotence swallows one append.
         let wake_id = format!("e_expire_{}", "sub_1");
-        let record_id = format!("e_trigexpired_{}", "sub_1");
+        let record_id = format!("e_obsexpired_{}", "sub_1");
         assert_ne!(wake_id, record_id);
         assert_ne!(wake_id, "e_fire_sub_1_1");
-        assert_ne!(record_id, "e_trigfired_sub_1_1");
+        assert_ne!(record_id, "e_obsfired_sub_1_1");
     }
 }

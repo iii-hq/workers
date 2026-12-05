@@ -92,7 +92,7 @@ fn a_deck_converts_and_reports_the_images_markdown_dropped() {
 
     let text = &response.body.text;
     assert!(text.contains("Three Primitives"), "{text}");
-    assert!(text.contains("Worker, function, trigger."), "{text}");
+    assert!(text.contains("Worker, function, observer."), "{text}");
 
     // The count is the whole reason it is on the response: markdown renders an
     // embedded image as alt text, so without this a deck of diagrams looks
@@ -239,7 +239,7 @@ fn detection_reads_the_package_not_the_extension() {
 }
 
 fn base64_decode(encoded: &str) -> Vec<u8> {
-    use base64::engine::general_purpose::STANDARD;
     use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
     STANDARD.decode(encoded).expect("valid base64")
 }

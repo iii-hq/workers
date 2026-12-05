@@ -1,0 +1,47 @@
+{
+  "description": "The page's own: the person's pick (`choice`, an option's label) or own words (`text`) for one open question of the selected environment's agent, through harness::ask::answer. Agents never call it.",
+  "function_id": "iii-cloud::agent::answer",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::agent::answer` input: one of `choice` (an option's label) or `text` (the person's own words).",
+    "properties": {
+      "choice": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "question_id": {
+        "type": "string"
+      },
+      "text": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "question_id"
+    ],
+    "title": "AgentAnswerRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`iii-cloud::agent::send` and `::answer` output.",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "AgentSent",
+    "type": "object"
+  }
+}

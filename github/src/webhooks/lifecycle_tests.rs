@@ -63,7 +63,7 @@ async fn service(dir: &Path) -> Service {
     s.bus = Some(MockBus::default());
     s
 }
-fn subscriber(s: &Service, namespace: Option<&str>) {
+fn subscriber(s: &Service) {
     s.store()
         .unwrap()
         .change(|d| {
@@ -71,10 +71,7 @@ fn subscriber(s: &Service, namespace: Option<&str>) {
                 "s".into(),
                 Subscriber {
                     id: "s".into(),
-                    function_id: "notify".into(),
                     filter: EventFilter::default(),
-                    metadata: Some(json!({"tenant":7})),
-                    namespace: namespace.map(str::to_owned),
                 },
             );
             Ok(())
@@ -152,7 +149,7 @@ async fn delayed_ready_and_failure_never_regress_current_hook_url_or_generation(
         tunnel("failed", None, "fff-old"),
     ] {
         s.bus.as_ref().unwrap().reply(
-            "quick-tunnel::status",
+            "tunnel::status",
             Ok(serde_json::to_value(&current).unwrap()),
         );
         s.process_tunnel(&stale).await.unwrap();
@@ -198,11 +195,11 @@ async fn queued_tunnel_job_uses_authoritative_status_and_acknowledges_only_succe
     s.bus
         .as_ref()
         .unwrap()
-        .reply("quick-tunnel::status", Err(offline()));
+        .reply("tunnel::status", Err(offline()));
     assert!(s.process(&id).await.is_err());
     assert!(s.store().unwrap().read().unwrap().jobs.contains_key(&id));
     s.bus.as_ref().unwrap().reply(
-        "quick-tunnel::status",
+        "tunnel::status",
         Ok(serde_json::to_value(tunnel("reconnecting", None, "current")).unwrap()),
     );
     s.process(&id).await.unwrap();
@@ -213,12 +210,11 @@ async fn queued_tunnel_job_uses_authoritative_status_and_acknowledges_only_succe
 }
 
 #[tokio::test]
-async fn notification_none_namespace_routes_default_and_preserves_metadata() {
+async fn notification_calls_on_event_naming_the_subscriber() {
     let dir = tempfile::tempdir().unwrap();
     let s = service(dir.path()).await;
     tests::seed(&s);
-    s.iii.set_namespace("provider");
-    subscriber(&s, None);
+    subscriber(&s);
     s.store()
         .unwrap()
         .change(|d| {
@@ -238,11 +234,13 @@ async fn notification_none_namespace_routes_default_and_preserves_metadata() {
         .next()
         .unwrap()
         .clone();
-    s.bus.as_ref().unwrap().reply("notify", Ok(Value::Null));
+    s.bus.as_ref().unwrap().reply(ON_EVENT_FN, Ok(Value::Null));
     s.process(&id).await.unwrap();
     let calls = s.bus.as_ref().unwrap().calls();
-    assert_eq!(calls[0].namespace.as_deref(), Some("default"));
-    assert_eq!(calls[0].metadata, Some(json!({"tenant":7})));
+    assert_eq!(calls[0].function, ON_EVENT_FN);
+    // The engine routes to the subscriber's target; only its observer id rides along.
+    assert_eq!(calls[0].namespace, None);
+    assert_eq!(calls[0].metadata, Some(json!({"subscriber":"s"})));
     assert_eq!(calls[0].payload["watch_id"], "w1");
     s.iii.shutdown_async().await;
 }
@@ -251,14 +249,14 @@ async fn notification_none_namespace_routes_default_and_preserves_metadata() {
 async fn merged_fallback_publishes_and_cleans_up_even_without_queue() {
     let dir = tempfile::tempdir().unwrap();
     let s = service(dir.path()).await;
-    subscriber(&s, None);
+    subscriber(&s);
     std::fs::write(
         dir.path().join("mock.json"),
         json!({"pr":{"head":{"sha":"current"},"state":"closed","merged":true}}).to_string(),
     )
     .unwrap();
     let bus = s.bus.as_ref().unwrap();
-    bus.reply("quick-tunnel::acquire", Err(offline()));
+    bus.reply("tunnel::acquire", Err(offline()));
     bus.reply("iii::durable::publish", Err(offline()));
     let request = serde_json::from_value(json!({"watch_id":"merged","repo":"owner/repo","number":1,"expires_at":Utc::now()+chrono::Duration::days(1)})).unwrap();
     assert!(s.watch(request).await.is_err());
@@ -341,7 +339,7 @@ async fn cleanup_failure_does_not_block_other_repositories_or_releases() {
     s.bus
         .as_ref()
         .unwrap()
-        .reply("quick-tunnel::release", Ok(Value::Null));
+        .reply("tunnel::release", Ok(Value::Null));
     assert!(matches!(s.cleanup().await, Err(Failure::AmbiguousHook)));
     let data = s.store().unwrap().read().unwrap();
     assert!(data.repos.contains_key("owner/repo"));
@@ -369,14 +367,16 @@ async fn release_failure_does_not_block_next_watch_and_closed_retry_restores_com
         })
         .unwrap();
     let bus = s.bus.as_ref().unwrap();
-    bus.reply("quick-tunnel::release", Err(offline()));
-    bus.reply("quick-tunnel::release", Ok(Value::Null));
+    bus.reply("tunnel::release", Err(offline()));
+    bus.reply("tunnel::release", Ok(Value::Null));
     assert!(s.cleanup().await.is_err());
     assert_eq!(s.status("w1").unwrap().status, WatchState::CleanupPending);
-    assert!(s.store().unwrap().read().unwrap().watches["w2"]
-        .lease_id
-        .is_none());
-    bus.reply("quick-tunnel::release", Ok(Value::Null));
+    assert!(
+        s.store().unwrap().read().unwrap().watches["w2"]
+            .lease_id
+            .is_none()
+    );
+    bus.reply("tunnel::release", Ok(Value::Null));
     s.cleanup().await.unwrap();
     assert_eq!(s.status("w1").unwrap().status, WatchState::Completed);
     s.iii.shutdown_async().await;
@@ -399,13 +399,14 @@ async fn recover_waits_for_lock_before_reset_and_does_not_deadlock() {
             .await
             .is_err()
     );
-    assert!(s
-        .store()
-        .unwrap()
-        .read()
-        .unwrap()
-        .publications
-        .contains_key("pending"));
+    assert!(
+        s.store()
+            .unwrap()
+            .read()
+            .unwrap()
+            .publications
+            .contains_key("pending")
+    );
     drop(guard);
     tokio::time::timeout(std::time::Duration::from_secs(1), s.recover(None))
         .await
@@ -433,13 +434,10 @@ fn listen(d: &mut Data, id: &str, watch_id: &str) {
         id.into(),
         Subscriber {
             id: id.into(),
-            function_id: "notify".into(),
             filter: EventFilter {
                 watch_id: Some(watch_id.into()),
                 ..Default::default()
             },
-            metadata: None,
-            namespace: None,
         },
     );
 }
@@ -466,7 +464,7 @@ async fn zero_grace_stops_watch_releases_lease_and_deletes_hook_at_once() {
     s.bus
         .as_ref()
         .unwrap()
-        .reply("quick-tunnel::release", Ok(Value::Null));
+        .reply("tunnel::release", Ok(Value::Null));
     let stopped = s.drop_subscribers(&["chat".into()]).await.unwrap();
     assert_eq!(stopped, ["w1"]);
     let data = s.store().unwrap().read().unwrap();
@@ -494,11 +492,12 @@ async fn a_remaining_listener_keeps_the_watch_lease_and_hook() {
         })
         .unwrap();
     // No bus reply queued: any release or hook call would fail the test.
-    assert!(s
-        .drop_subscribers(&["chat".into()])
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        s.drop_subscribers(&["chat".into()])
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let data = s.store().unwrap().read().unwrap();
     assert!(data.watches["w1"].live());
     assert_eq!(data.watches["w1"].lease_id.as_deref(), Some("lease-w1"));
@@ -517,7 +516,7 @@ async fn watch_expiry_follows_configured_max_watch_days() {
     let request = serde_json::from_value(json!({"watch_id":"long","repo":"owner/repo","number":1,"expires_at":Utc::now()+chrono::Duration::days(3)})).unwrap();
     let error = s.watch(request).await.unwrap_err().to_string();
     assert!(error.contains("at most 2 days"), "{error}");
-    assert!(error.contains("quick-tunnel"));
+    assert!(error.contains("tunnel"));
     assert!(!crate::webhooks::valid_watch_days(0));
     assert!(!crate::webhooks::valid_watch_days(31));
     assert!(crate::webhooks::valid_watch_days(30));
@@ -552,7 +551,7 @@ async fn one_shot_wake_leaving_only_marks_and_a_rearm_keeps_the_watch() {
     assert!(data.watches["w1"].live());
     assert!(data.watches["w1"].orphaned_at.is_some());
     assert_eq!(data.watches["w1"].lease_id.as_deref(), Some("lease-w1"));
-    // The agent re-arms at the end of its turn: maintenance clears the mark.
+    // The agent observes again at the end of its turn: maintenance clears the mark.
     s.store()
         .unwrap()
         .change(|d| {
@@ -584,7 +583,7 @@ async fn watch_without_listeners_past_grace_is_stopped_and_released() {
     s.bus
         .as_ref()
         .unwrap()
-        .reply("quick-tunnel::release", Ok(Value::Null));
+        .reply("tunnel::release", Ok(Value::Null));
     s.maintain().await.unwrap();
     let data = s.store().unwrap().read().unwrap();
     assert_eq!(data.watches["w1"].status, WatchState::Stopped);
@@ -605,7 +604,7 @@ async fn rewatching_the_same_spec_resumes_a_stopped_watch() {
         .unwrap()
     };
     let bus = s.bus.as_ref().unwrap();
-    bus.reply("quick-tunnel::acquire", Err(offline()));
+    bus.reply("tunnel::acquire", Err(offline()));
     let _ = s.watch(request()).await;
     s.store()
         .unwrap()
@@ -615,7 +614,7 @@ async fn rewatching_the_same_spec_resumes_a_stopped_watch() {
             Ok(())
         })
         .unwrap();
-    bus.reply("quick-tunnel::acquire", Err(offline()));
+    bus.reply("tunnel::acquire", Err(offline()));
     let _ = s.watch(request()).await;
     let data = s.store().unwrap().read().unwrap();
     assert!(data.watches["resume"].live(), "stopped watch resumed");
@@ -638,7 +637,7 @@ fn listener_on() -> Value {
 }
 /// Queue the three reads of a fully ready setup-status.
 fn reply_ready(bus: &MockBus) {
-    bus.reply("quick-tunnel::status", Ok(ready_tunnel()));
+    bus.reply("tunnel::status", Ok(ready_tunnel()));
     bus.reply("http::configuration-id", Ok(json!({"id": "default-http"})));
     bus.reply("configuration::get", Ok(listener_on()));
     bus.reply(
@@ -668,7 +667,7 @@ async fn enabling_the_http_listener_writes_it_and_keeps_other_http_settings() {
         "http::webhook-listener::status",
         Ok(applied("127.0.0.1", 3112)),
     );
-    bus.reply("quick-tunnel::status", Ok(ready_tunnel()));
+    bus.reply("tunnel::status", Ok(ready_tunnel()));
     bus.reply("http::configuration-id", Ok(json!({"id": "default-http"})));
     bus.reply(
         "configuration::get",
@@ -702,10 +701,7 @@ async fn enabling_webhooks_without_prerequisites_is_refused_and_writes_nothing()
     let dir = tempfile::tempdir().unwrap();
     let s = service(dir.path()).await;
     let bus = s.bus.as_ref().unwrap();
-    bus.reply(
-        "quick-tunnel::status",
-        Err(not_found("quick-tunnel::status")),
-    );
+    bus.reply("tunnel::status", Err(not_found("tunnel::status")));
     bus.reply(
         "compose::status",
         Ok(json!({"containers": [{"container": "http"}]})),
@@ -720,24 +716,22 @@ async fn enabling_webhooks_without_prerequisites_is_refused_and_writes_nothing()
         .await
         .unwrap_err()
         .to_string();
-    assert!(error.contains("quick-tunnel worker"), "{error}");
+    assert!(error.contains("tunnel worker"), "{error}");
     assert!(error.contains("http webhook listener"), "{error}");
-    assert!(bus
-        .calls()
-        .iter()
-        .all(|c| c.function != "configuration::set"));
+    assert!(
+        bus.calls()
+            .iter()
+            .all(|c| c.function != "configuration::set")
+    );
     s.iii.shutdown_async().await;
 }
 
 #[tokio::test]
-async fn watch_gate_refuses_a_missing_quick_tunnel_with_the_fix() {
+async fn watch_gate_refuses_a_missing_tunnel_with_the_fix() {
     let dir = tempfile::tempdir().unwrap();
     let s = service(dir.path()).await;
     let bus = s.bus.as_ref().unwrap();
-    bus.reply(
-        "quick-tunnel::status",
-        Err(not_found("quick-tunnel::status")),
-    );
+    bus.reply("tunnel::status", Err(not_found("tunnel::status")));
     bus.reply("compose::status", Ok(json!({"containers": []})));
     bus.reply("http::configuration-id", Ok(json!({"id": "default-http"})));
     bus.reply("configuration::get", Ok(listener_on()));
@@ -746,24 +740,21 @@ async fn watch_gate_refuses_a_missing_quick_tunnel_with_the_fix() {
         Ok(applied("127.0.0.1", 3112)),
     );
     let error = s.require_setup().await.unwrap_err().to_string();
-    assert!(error.contains("quick-tunnel worker"), "{error}");
+    assert!(error.contains("tunnel worker"), "{error}");
     assert!(error.contains("github::setup::webhooks-status"), "{error}");
     s.iii.shutdown_async().await;
 }
 
 #[tokio::test]
-async fn watch_gate_passes_while_quick_tunnel_restarts_or_http_is_old() {
+async fn watch_gate_passes_while_tunnel_restarts_or_http_is_old() {
     let dir = tempfile::tempdir().unwrap();
     let s = service(dir.path()).await;
     let bus = s.bus.as_ref().unwrap();
     // Declared in compose but its functions are briefly gone: restarting.
-    bus.reply(
-        "quick-tunnel::status",
-        Err(not_found("quick-tunnel::status")),
-    );
+    bus.reply("tunnel::status", Err(not_found("tunnel::status")));
     bus.reply(
         "compose::status",
-        Ok(json!({"containers": [{"container": "quick-tunnel", "state": "starting"}]})),
+        Ok(json!({"containers": [{"container": "tunnel", "state": "starting"}]})),
     );
     // An http older than the webhook listener cannot be verified. Compose
     // confirms it is declared, so the checklist offers Update rather than Install.
@@ -784,7 +775,7 @@ async fn missing_http_is_classified_from_compose_and_offers_install() {
     let dir = tempfile::tempdir().unwrap();
     let s = service(dir.path()).await;
     let bus = s.bus.as_ref().unwrap();
-    bus.reply("quick-tunnel::status", Ok(ready_tunnel()));
+    bus.reply("tunnel::status", Ok(ready_tunnel()));
     bus.reply(
         "http::configuration-id",
         Err(not_found("http::configuration-id")),
@@ -874,10 +865,11 @@ async fn turning_on_the_listener_keeps_an_existing_one_unless_a_port_is_asked() 
     s.enable_http_listener(setup::EnableListenerRequest::default())
         .await
         .unwrap();
-    assert!(bus
-        .calls()
-        .iter()
-        .all(|c| c.function != "configuration::set"));
+    assert!(
+        bus.calls()
+            .iter()
+            .all(|c| c.function != "configuration::set")
+    );
     // An explicit port changes only the port and keeps the host.
     bus.reply("http::configuration-id", Ok(json!({"id": "default-http"})));
     bus.reply("configuration::get", Ok(custom));
@@ -907,11 +899,8 @@ async fn watch_gate_passes_when_compose_cannot_be_asked() {
     let dir = tempfile::tempdir().unwrap();
     let s = service(dir.path()).await;
     let bus = s.bus.as_ref().unwrap();
-    bus.reply(
-        "quick-tunnel::status",
-        Err(not_found("quick-tunnel::status")),
-    );
-    // An unreachable compose is never proof that quick-tunnel is absent.
+    bus.reply("tunnel::status", Err(not_found("tunnel::status")));
+    // An unreachable compose is never proof that tunnel is absent.
     bus.reply("compose::status", Err(not_found("compose::status")));
     bus.reply("http::configuration-id", Ok(json!({"id": "default-http"})));
     bus.reply("configuration::get", Ok(listener_on()));
@@ -993,9 +982,10 @@ async fn an_explicit_port_zero_is_refused_before_writing() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("must be fixed"), "{error}");
-    assert!(bus
-        .calls()
-        .iter()
-        .all(|c| c.function != "configuration::set"));
+    assert!(
+        bus.calls()
+            .iter()
+            .all(|c| c.function != "configuration::set")
+    );
     s.iii.shutdown_async().await;
 }

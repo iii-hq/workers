@@ -1,13 +1,13 @@
 # claude-code
 
-Claude Code as an iii worker: the Claude Code API exposed as functions and trigger types on the iii bus, nothing else. The worker spawns the same `claude` binary the user runs in their terminal, with the same login, the same filesystem, and the same tools (file edits, shell, web). `claude::run` executes one headless turn and returns the result; the raw Claude Code messages are published verbatim on the `claude::raw-event` trigger type, and a translated AgentEvent view on `claude::agent-event`, so the iii console, the acp worker, and any sibling worker observe a Claude Code run exactly like a native harness turn. The worker also registers `run::start_and_wait`, the same entrypoint the console and the acp worker drive, so both run Claude Code with no changes.
+Claude Code as an iii worker: the Claude Code API exposed as functions on the iii bus, nothing else. The worker spawns the same `claude` binary the user runs in their terminal, with the same login, the same filesystem, and the same tools (file edits, shell, web). `claude::run` executes one headless turn and returns the result; the raw Claude Code messages are published verbatim on the `claude::on-raw-event` function, and a translated AgentEvent view on `claude::on-agent-event`, so the iii console, the acp worker, and any sibling worker observe a Claude Code run exactly like a native harness turn. The acp worker drives it with `--brain-fn claude::run`.
 
-The same worker also runs Claude Code as a **terminal on the console**: `claude::terminal::*` installs the CLI on the terminal host, equips a workspace with the iii skills, and opens Claude in a `shell::pty` session on its own page — always Claude, never a shell. Both halves report onto one events stream, so a headless turn and a typed turn look the same in the console. Whether they also share one login depends on where each half runs: from a local checkout both are host processes and read the same `~/.claude`, while a worker installed from the registry runs the headless half in a microVM that cannot (see [Logging in](#logging-in)). Its sibling [`pi`](https://github.com/iii-hq/workers/tree/main/pi) is the same shape for the pi agent.
+The same worker also runs Claude Code as a **terminal on the console**: `claude::terminal::*` installs the CLI on the terminal host, equips a workspace with the iii skills, and opens Claude in a `shell::pty` session on its own page — always Claude, never a shell. Both halves report onto one feed, `claude::on-agent-event`, so a headless turn and a typed turn look the same in the console. Whether they also share one login depends on where each half runs: from a local checkout both are host processes and read the same `~/.claude`, while a worker installed from the registry runs the headless half in a microVM that cannot (see [Logging in](#logging-in)). Its sibling [`pi`](https://github.com/iii-hq/workers/tree/main/pi) is the same shape for the pi agent.
 
 ## Install
 
 ```bash
-iii trigger compose::add worker=claude-code
+iii call compose::add worker=claude-code
 ```
 
 Requires the `claude` CLI on the host (the Agent SDK shells out to it) and either `ANTHROPIC_API_KEY` in the worker environment or an existing `claude` login.
@@ -16,8 +16,8 @@ The terminal half adds three companions:
 
 | Worker | Why |
 |---|---|
-| [`shell`](https://github.com/iii-hq/workers/tree/main/ide) ≥ 0.12 | Owns the terminal. `shell::pty::open` runs the CLI, `shell::exec` installs it and equips the workspace, `coder::read-file` reads the files back. The workspace must be inside shell's jail (`fs.host_roots`). |
-| [`console`](https://github.com/iii-hq/workers/tree/main/ade) | Renders the injected **claude** page. |
+| [`ide`](https://github.com/iii-hq/workers/tree/main/ide) | Owns the terminal through its `shell::*` functions: `shell::pty::open` runs the CLI, `shell::exec` installs it and equips the workspace, `coder::read-file` reads the files back. The workspace must be inside its jail (`fs.host_roots`). |
+| [`ade`](https://github.com/iii-hq/workers/tree/main/ade) | Renders the injected **claude** page. |
 | `configuration` (built in) | Holds the settings below. |
 
 ## Skills
@@ -34,79 +34,80 @@ From zero to a Claude Code turn over the bus:
 
 ```bash
 curl -fsSL https://install.iii.dev/iii/main/install.sh | sh
-iii trigger compose::add worker=claude-code
+iii call compose::add worker=claude-code
 iii   # starts the engine + worker
 ```
 
-Then talk to it like any other function: from the console chat, from `iii trigger claude::run`, or from any SDK:
+Then talk to it like any other function: from the console chat, from `iii call claude::run`, or from any SDK:
 
 ```ts
 import { registerWorker } from 'iii-sdk';
 
 const iii = registerWorker('ws://127.0.0.1:49134', { workerName: 'demo' });
 
-const res = await iii.trigger({
+const res = await iii.call({
   function_id: 'claude::run',
   payload: {
     prompt: 'Add a /health endpoint to server.ts and run the tests',
     cwd: '/path/to/repo',
     permission_mode: 'acceptEdits',
   },
-  timeout_ms: 600_000,
+  timeoutMs: 600_000,
 });
 // { session_id, claude_session_id, result, stop_reason, usage, total_cost_usd }
 ```
 
-Or straight from the terminal with the `iii trigger` CLI:
+Or straight from the terminal with the `iii call` CLI:
 
 ```bash
 # one full turn (raise the timeout; the default 30s is too short for agent turns)
-iii trigger claude::run --timeout-ms 600000 \
+iii call claude::run --timeout-ms 600000 \
   --json '{"prompt":"add a /health endpoint and run the tests","cwd":"/path/to/repo"}'
 
 # quick reads use key=value syntax
-iii trigger claude::sessions::list
-iii trigger claude::status session_id=<session_id>
+iii call claude::sessions::list
+iii call claude::status session_id=<session_id>
 
 # background turn + control
-iii trigger claude::start --json '{"prompt":"...","cwd":"/path/to/repo"}'
-iii trigger claude::stop session_id=<session_id>
+iii call claude::start --json '{"prompt":"...","cwd":"/path/to/repo"}'
+iii call claude::stop session_id=<session_id>
 
 # ask the running engine for a function's description
-iii trigger claude::run --help
+iii call claude::run --help
 ```
 
 A turn from the CLI and the session record it leaves behind:
 
-![iii trigger claude::run returning the result with usage and cost](https://raw.githubusercontent.com/iii-hq/workers/main/claude-code/assets/cli-run.png)
+![iii call claude::run returning the result with usage and cost](https://raw.githubusercontent.com/iii-hq/workers/main/claude-code/assets/cli-run.png)
 
-![iii trigger claude::status showing the stored session record](https://raw.githubusercontent.com/iii-hq/workers/main/claude-code/assets/cli-status.png)
+![iii call claude::status showing the stored session record](https://raw.githubusercontent.com/iii-hq/workers/main/claude-code/assets/cli-status.png)
 
-![iii trigger claude::run --help printing the published request schema as a parameter table](https://raw.githubusercontent.com/iii-hq/workers/main/claude-code/assets/cli-help.png)
+![iii call claude::run --help printing the published request schema as a parameter table](https://raw.githubusercontent.com/iii-hq/workers/main/claude-code/assets/cli-help.png)
 
-Call `claude::run` again with the returned `session_id` to continue the same conversation: the worker maps iii session ids to Claude Code session ids in engine state and resumes automatically.
+Call `claude::run` again with the returned `session_id` to continue the same conversation: the worker maps iii session ids to Claude Code session ids in engine state and resumes automatically. A turn that would run beside another on the same conversation is refused with `busy: true` and a `reason` (and `started: false` from `claude::start` and `claude::task`): while a run of that session is live here, or while another process on the terminal host, such as a terminal, has the conversation open. `options.forkSession: true` continues in a copy.
 
-Two ids come back from every run. `session_id` is the iii session id: the key for `claude::status`, `claude::stop`, resume, and the `session_id` an event-feed binding filters on. `claude_session_id` is Claude Code's internal session id (what the worker passes to the CLI's resume under the hood) — returned for reference, not a lookup key.
+Two ids come back from every run. `session_id` is the iii session id: the key for `claude::status`, `claude::stop`, resume, and the `session_id` an event-feed observer passes as its args. `claude_session_id` is Claude Code's internal session id (what the worker passes to the CLI's resume under the hood) — returned for reference, not a lookup key.
 
-Long turns: use `claude::start` to return immediately, then bind `claude::agent-event` with `{ session_id }` (see [Event feeds](#event-feeds)) for `message_complete`, `function_execution_start/end`, and `turn_end` frames. `claude::stop` interrupts a live run, `claude::status` reads a point-in-time view, `claude::sessions::list` enumerates past sessions.
+Long turns: use `claude::start` to return immediately, then observe `claude::on-agent-event` with args `{ session_id }` (see [Event feeds](#event-feeds)) for `message_complete`, `function_execution_start/end`, and `turn_end` frames. `claude::stop` interrupts a live run, `claude::status` reads a point-in-time view, `claude::sessions::list` enumerates past sessions.
 
 ## Functions
 
 | Function | Purpose |
 | --- | --- |
-| `claude::run` | Run one turn, wait, return the final result |
-| `claude::start` | Fire-and-forget turn; progress arrives on `claude::agent-event` |
-| `claude::task` | Delegate one task as a SUB-AGENT: fire it from a trigger, get the session id back at once, pass `parent_session_id` to nest it under the session that delegated it, and read the outcome from `agent_tasks/<session id>` in state — which is what an orchestrator binds a `state` trigger to and is woken by |
+| `claude::run` | Run one turn, wait, return the final result and its `turn_id` |
+| `claude::start` | Fire-and-forget turn; returns `session_id` and `turn_id` at once, progress arrives on `claude::on-agent-event`, the end in `claude_turns` (see [Waiting for a turn to finish](#waiting-for-a-turn-to-finish)) |
+| `claude::task` | Delegate one task as a SUB-AGENT: hand it off with a call or an observer, get the session id back at once, pass `parent_session_id` to nest it under the session that delegated it, and be woken by its settle in `claude_turns` (see [Waiting for a turn to finish](#waiting-for-a-turn-to-finish)). The outcome is also written to `agent_tasks/<session id>`, the shape every agent worker shares, but only by the run itself: a worker restart settles `claude_turns` alone |
 | `claude::stop` | Interrupt a live run |
 | `claude::status` | Session state, live flag, usage, cost |
 | `claude::sessions::list` | All sessions this worker has run |
-| `run::start_and_wait` | Alias for `claude::run` under the entrypoint the console and acp worker drive |
-| `claude::terminal::describe` | What a terminal session runs: program, argv, cwd, env — the page passes it straight to `shell::pty::open` — plus `activity_bridge` and `detail`, which say whether the hooks can reach the bus. Internal. |
-| `claude::terminal::activity` | One Claude Code hook event in, AgentEvent frames out. Internal, and `trace_hidden` — the signal is the stream, not the delivery. |
+| `claude::agents::list` | Every Claude Code session in one list: this worker's headless runs plus the terminal host's interactive and background sessions (see [Listing sessions](#listing-sessions)) |
+| `claude::agents::stop` | Stop a live background session of the terminal host (`claude stop`); its conversation is kept. Only with `external_sessions` on. A headless run stops through `claude::stop` |
+| `claude::terminal::describe` | What a terminal session runs: program, argv, cwd, env — the page passes it straight to `shell::pty::open` — plus `activity_bridge` and `detail`, which say whether the hooks can reach the bus. With `session` (a row id of `claude::agents::list`), the argv and cwd that open that session, and `copy: true` when they open a copy of it. Internal. |
+| `claude::terminal::activity` | One Claude Code hook event in, AgentEvent frames out. Internal, and `trace_hidden` — the signal is the feed, not the delivery. |
 | `claude::auth::status` | Which plan a terminal session spends (see [Billing](#billing-which-plan-a-session-spends)). Agent-denied. |
 | `claude::ui-content` | Console page assets. Internal. |
 
-`claude::run` accepts either a bare `prompt` string or a `messages` array (`[{ role: 'user', content: [{ type: 'text', text }] }]`), plus `model`, `cwd`, `system_prompt`, `append_system_prompt`, `permission_mode`, `allowed_tools`, `disallowed_tools`, and `max_turns` overrides.
+`claude::run` accepts either a bare `prompt` string or a `messages` array (`[{ role: 'user', content: [{ type: 'text', text }] }]`), plus `model`, `cwd`, `system_prompt`, `append_system_prompt`, `permission_mode`, `allowed_tools`, `disallowed_tools`, and `max_turns` overrides, and an optional `turn_id` (non-empty, at most 200 characters; minted when omitted) that names the turn in its settle.
 
 ### Raw API pass-through
 
@@ -124,40 +125,40 @@ The named fields above cover the common path; everything else the Agent SDK acce
 }
 ```
 
-And the full output side is available raw: every message Claude Code emits (`system/init`, `assistant`, `user`, `result`, and `stream_event` token deltas when `includePartialMessages` is set) is published verbatim on the `claude::raw-event` trigger type. Consumers that want the exact Claude Code wire format bind `claude::raw-event`; consumers that want harness-shaped frames bind `claude::agent-event`. Same turn, two views.
+And the full output side is available raw: every message Claude Code emits (`system/init`, `assistant`, `user`, `result`, and `stream_event` token deltas when `includePartialMessages` is set) is published verbatim on `claude::on-raw-event`. Consumers that want the exact Claude Code wire format observe `claude::on-raw-event`; consumers that want harness-shaped frames observe `claude::on-agent-event`. Same turn, two views.
 
 ## Event feeds
 
-The worker owns two trigger types and publishes every turn on them (headless
-runs, `claude::task` sub-agents, `run::start_and_wait`, and the console
-terminal):
+The worker hosts two event feeds and publishes every turn on them (headless
+runs, `claude::task` sub-agents, and the console terminal). Both are private functions: only this worker calls them, and anyone
+may observe them.
 
-| Trigger type | `event` carries |
-| --- | --- |
-| `claude::agent-event` | translated AgentEvent frames (`message_complete`, `function_execution_start/end`, `turn_end`, `agent_end`) |
-| `claude::raw-event` | every Claude Code message verbatim (`system/init`, `assistant`, `user`, `result`, `stream_event`) |
+| Function | Args | Delivery | `event` carries |
+| --- | --- | --- | --- |
+| `claude::on-agent-event` | `{ session_id }` | iii, to the observers of that session | translated AgentEvent frames (`message_complete`, `function_execution_start/end`, `turn_end`, `agent_end`) |
+| `claude::on-raw-event` | `{ session_id }` | iii, to the observers of that session | every Claude Code message verbatim (`system/init`, `assistant`, `user`, `result`, `stream_event`) |
 
-Bind a function to one session with the config `{ session_id, metadata? }`
-(`session_id` required, non-empty, up to 512 characters; `metadata` is an
-optional object handed to your function and wins over the binding's own
-metadata; any other key rejects the binding). Each trigger type accepts up to
-256 bindings.
+`session_id` is required, non-empty and at most 512 characters; the engine
+rejects any other arg with `INVALID_ARGS`. Each feed accepts up to 256
+observers; one more is rejected with `OBSERVER_LIMIT`. A frame of a session
+nobody observes is not sent.
 
 ```ts
-iii.registerTrigger({
-  type: 'claude::agent-event',
-  function_id: 'my::on-claude-event',
-  config: { session_id },
-});
+iii.observe(
+  { function_id: 'claude::on-agent-event', args: { session_id }, capture: ['output'] },
+  'my::on-claude-event',
+  { metadata: { team: 'a' } }, // optional: handed to your function as the metadata sidecar
+);
 ```
 
-Your function receives one call per frame, fire-and-forget:
+With `capture: ['output']` your function receives one call per frame,
+fire-and-forget: the `Observed` envelope, whose `output` is the frame:
 
 ```jsonc
 {
   "session_id": "sess_...",
   "event_id": "sess_...-<epoch>-00000007", // dedup key
-  "seq": 7,              // contiguous per (trigger type, session_id, epoch), from 0
+  "seq": 7,              // contiguous per (feed, session_id, epoch), from 0
   "epoch": "<uuid>",     // changes when the worker restarts; seq restarts at 0
   "source": "claude",
   "event": { "type": "message_complete", "message": { } }
@@ -166,26 +167,142 @@ Your function receives one call per frame, fire-and-forget:
 
 Deliveries are not guaranteed to arrive in order: order by `(epoch, seq)` and
 drop duplicates by `event_id`. The two feeds number their frames
-independently. The feeds are ephemeral: nothing is stored or replayed, and a
-function bound after a frame was published never sees it. The durable history
-is the session record (`claude::status`, `claude::sessions::list`), the
-turn's return value, and the session-manager transcript (`session::messages`)
-the console renders. A consumer that fails or disappears never fails the turn.
+independently, and `seq` advances for every frame, observed or not. The feeds
+are ephemeral: nothing is stored or replayed, and an observer added after a
+frame was published never sees it. The durable history is the session record
+(`claude::status`, `claude::sessions::list`), the turn's return value, and the
+session-manager transcript (`session::messages`) the console renders. A
+consumer that fails or disappears never fails the turn.
 
-These replace the former iii-stream feeds `agent::events` and
-`claude::events`; the worker no longer needs iii-stream (see the guide
-"Migrate from iii-stream and pubsub"). The acp worker binds
-`claude::agent-event` for the brain `claude::run`; when it drives
-`run::start_and_wait` instead, start it with
-`--events-trigger-type claude::agent-event`.
+The feeds do not use iii-stream (see the guide "Migrate from iii-stream and
+pubsub"). The acp worker observes `claude::on-agent-event` for the brain
+`claude::run`.
+
+## Waiting for a turn to finish
+
+Every turn this worker sees end writes one record to state scope
+`claude_turns`: headless turns (`claude::run`, `claude::start`,
+`claude::task`) under their `session_id`, and any session that loads the iii
+plugin (the console terminal) under its Claude Code session id, from the
+plugin's `Stop` and `SessionEnd` activity hooks (`claude::terminal::activity`
+also settles a `StopFailure`, the event Claude Code sends instead of `Stop`
+when a turn ends on an API error, once the published plugin reports it).
+Observe `state::on-changed` once and be woken by it; no polling.
+
+```jsonc
+{
+  "id": "sess_...",            // iii session_id, or the Claude Code session id for a hook session
+  "source": "run",             // run | hook | boot (a restart settled a turn left running)
+  "status": "completed",       // completed | stopped | error | gone (the session ended)
+  "turn_id": "my-turn-1",
+  "claude_session_id": "...",
+  "stop_reason": "end",
+  "result": "final assistant text, when known",
+  "error": "set when status is error",
+  "background_tasks": 0,       // Stop hook: >0 means paused on background work, not finished
+  "settled_at_ms": 1764000000000
+}
+```
+
+Choose the `session_id` and the `turn_id` yourself, register the observer
+BEFORE starting the turn, and pass both: an id you leave out is minted, and
+the observer never fires. The `turn_id` keeps a settle of an earlier turn on
+the same session from waking you:
+
+```ts
+iii.registerFunction('my::on-claude-turn', ({ output: event }) => {
+  // event.new_value is the settle above
+});
+await iii
+  .observe(
+    {
+      function_id: 'state::on-changed',
+      filters: {
+        'input.scope': { $eq: 'claude_turns' },
+        'input.key': { $eq: session_id },
+        'input.new_value.turn_id': { $eq: turn_id },
+      },
+      capture: ['output'],
+    },
+    'my::on-claude-turn',
+  )
+  .ready();
+await iii.call({ function_id: 'claude::start', payload: { session_id, turn_id, prompt } });
+```
+
+The settle is written after the session's final status and after its run
+slot is released, so the woken observer can call `claude::start` on the same
+session at once. For a terminal session, use the Claude Code session id as
+the key and no `turn_id` filter. `claude::terminal::activity` accepts any
+caller, so confirm a settle before acting on it. A headless one:
+`claude::status` shows `live: false` and `record.status` `done` or `error`. A
+terminal one has no `claude_sessions` record, so use `claude::agents::list`:
+the row whose `id` is that Claude Code session id is `idle` or `done`, or for
+`gone` is missing or not `alive`, in a response with no `detail`.
+
+## Listing sessions
+
+`claude::agents::list` (`{ all?: boolean }`) returns `{ agents, detail? }`,
+one row per session:
+
+- `headless`: a `claude::run` / `claude::start` / `claude::task` session of
+  this worker, from `claude_sessions`, newest first (`updated_at_ms`). `busy`
+  while its run is live, then `done`, `error`, or `stopped` after
+  `claude::stop`; `unknown` when the record says `working` and no run is live
+  here.
+- `interactive` and `background`: sessions on the terminal host, read from its
+  `claude agents --json` (`--all` adds completed background sessions). The
+  CLI's states map to `busy`, `idle`, `waiting` (with `waiting_for`), `done`,
+  `error` and `stopped`; anything else is `unknown`. `alive` is true while a
+  process runs the session. A headless run's own CLI row is dropped, unless the
+  run is open in a terminal: a process runs its Claude session and no turn runs
+  here. Then the CLI row is listed (whatever `external_sessions` says) and the
+  headless row is dropped, because a message would put a second writer on the
+  conversation. A background row carries its `short_id` only with
+  `external_sessions` on: it is what `claude::agents::stop` needs.
+  `pty_session_id` names the console terminal (`shell::pty`) that runs the
+  session, when one does.
+
+That output has no versioned contract, so a value this worker does not know
+reads as `unknown`, and a failed or unreadable listing leaves only the
+headless rows, with the reason in `detail`. By default a host session is
+listed only when this worker saw it (its hooks reached
+`claude::terminal::activity`) or it runs in a console terminal; the others are
+counted in `detail`. Set `external_sessions: true` to list every session on
+that host.
+
+`claude::agents::stop` (`{ id }`, the Claude Code session id) stops one
+background session by the short id a fresh listing gives it. It refuses, with a
+`reason`, when `external_sessions` is off, when no live background session has
+that id, and for interactive sessions, which nothing here can stop.
+
+The console's **claude** page shows this list in a rail beside the terminal:
+the sessions open in this console, the others on the host, of which a live
+background one can be stopped, and the worker's own runs, which take a message
+(`claude::start`) or a stop (`claude::stop`). It re-reads when a turn starts or settles (`claude_sessions`
+and `claude_turns` in state), when a hooked terminal reports a session start, a
+prompt, a stop or an end, when the terminal beside it changes session, when the
+window gains focus, and on its refresh button.
+
+A click on a row opens that session in the terminal, in its own directory. One
+that runs in a terminal of this console shows that terminal; a finished run
+resumes (`claude --resume`); a background session is attached to (`claude
+attach`, which needs `external_sessions` on). A session that is live anywhere
+else, in another terminal or in a headless turn, opens as a copy under a new id
+(`--fork-session`), after a confirmation: the CLI would let a second process
+resume the same id, and both would write to one transcript. Nothing is
+resumed while `claude agents --json` fails, since then nothing says whether a
+session is live.
 
 ## The agent on the bus
 
-By default every turn's system prompt carries the iii runtime context: the same engine-grounded rules as the harness identity prompts, retargeted to the `iii` CLI the agent reaches through its shell. The agent discovers capabilities from the live engine instead of memory — `iii trigger engine::functions::list` to find function ids, `iii trigger <fn> --help` as the contract before every first call, the registry flow (`directory::registry::workers::list/info`, `worker::add`) when nothing registered fits — plus the calling rules and error-handling discipline that go with them. The matching `Bash(iii *)` allow rule is added automatically so those calls run headless. Local file edits stay on Claude Code's native tools; backend actions go through registered functions.
+By default every turn's system prompt carries the iii runtime context: the same engine-grounded rules as the harness identity prompts, retargeted to the `iii` CLI the agent reaches through its shell. The agent discovers capabilities from the live engine instead of memory — `iii call engine::functions::list` to find function ids, `iii call <fn> --help` as the contract before every first call, the registry flow (`directory::registry::workers::list/info`, `compose::add`) when nothing registered fits — plus the calling rules and error-handling discipline that go with them. The matching `Bash(iii *)` allow rule is added automatically so those calls run headless. Local file edits stay on Claude Code's native tools; backend actions go through registered functions.
+
+When the engine runs [`mcp-server`](../mcp-server/README.md), a turn gets the `default` profile and the `iii` MCP tools instead, and this CLI text is left out: the profile's engine guide already covers both ways in (the `iii` MCP tools and the CLI).
 
 ```bash
 # the agent answers this by querying the live engine itself
-iii trigger claude::run --timeout-ms 300000 \
+iii call claude::run --timeout-ms 300000 \
   --json '{"prompt":"List every worker connected to this engine and what each one does.","cwd":"/tmp"}'
 ```
 
@@ -206,30 +323,30 @@ Plan mode headless behaves like plan mode in the terminal: the turn ends when Cl
 
 ```bash
 # 1. plan (read-only)
-iii trigger claude::run --timeout-ms 600000 \
+iii call claude::run --timeout-ms 600000 \
   --json '{"prompt":"Plan how to add rate limiting to the REST API. Do not implement.","cwd":"/path/to/repo","permission_mode":"plan"}'
 
 # 2. execute the plan with full context, same conversation
-iii trigger claude::run --timeout-ms 600000 \
+iii call claude::run --timeout-ms 600000 \
   --json '{"session_id":"<from-step-1>","prompt":"Implement the plan.","permission_mode":"acceptEdits","cwd":"/path/to/repo"}'
 ```
 
-The approval step is whatever sits between the two calls — a human reading the plan, another worker, or a trigger.
+The approval step is whatever sits between the two calls — a human reading the plan, another worker, or an observer.
 
 ## The terminal on the console
 
 A **claude** page appears in the console nav; opening it starts a session. The
 first run installs the CLI and the skills, so it takes a minute. Answer the
 login prompt in the terminal, then ask Claude to build something on the engine
-— the workspace notes and the installed iii skills teach it how to register
-functions and triggers. Every prompt and tool call it runs is published on
-`claude::agent-event`, exactly like a `claude::run` turn.
+— the iii plugin (the default profile and the iii skills) teaches it how to register
+functions and observers. Every prompt and tool call it runs is published on
+`claude::on-agent-event`, exactly like a `claude::run` turn.
 
 ```bash
-iii trigger claude::terminal::describe   # what a session runs, and where
-iii trigger shell::pty::sessions         # what is actually running
-iii trigger claude::status session_id=<session id>   # the session record
-iii trigger session::messages session_id=<session id> # the persisted transcript
+iii call claude::terminal::describe   # what a session runs, and where
+iii call shell::pty::sessions         # what is actually running
+iii call claude::status session_id=<session id>   # the session record
+iii call session::messages session_id=<session id> # the persisted transcript
 ```
 
 The page keeps a per-tab lease, so a reload or a pane move reattaches to the
@@ -245,40 +362,54 @@ pane.
 
 The status bar carries a font-size stepper (8–40 px, 14 by default; Ctrl or ⌘
 + scroll does the same). The size is one value for every terminal in the
-console — shell's panes included — so it is set once, not per page. The
+console — the ide worker's panes included — so it is set once, not per page. The
 terminal itself stays dark whatever the console theme is: an agent CLI paints
 its own interface in colors chosen for a dark terminal and never learns the
 page went light.
 
-### What the workspace gets
+### Which folder, and what a session gets
 
-On every boot, when `terminal.setup_workspace` is on:
+Each Claude pane has its own **folder pill** in its bottom row. A session
+starts in the chat's working directory, else in the compose project's folder
+(the folder holding the project's worker-compose file, from `compose::list`),
+never in the ide worker's own folder. Picking another folder closes the
+session and starts a new one there: Claude Code cannot change folder
+mid-session. `claude::terminal::describe { cwd?, session? }` is what the page
+calls; it prepares the session right then, every time. A session opened from
+the Sessions panel (`session`: a `claude::agents::list` row id) is prepared in
+that session's own folder, and its resume argv goes after the prepared one.
 
-- `CLAUDE.md`, inside an `<!-- iii:begin -->` block the worker rewrites.
-  Anything outside the markers is the operator's and survives. The iii half of
-  that block — how to work against a live engine, and what skills are installed
-  — is FETCHED from the [`iii-directory`](https://github.com/iii-hq/workers/tree/main/iii-directory)
-  worker (`directory::system-prompts::get name=iii-runtime` plus
-  `directory::skills::index`), which is also what a headless turn is given. One
-  copy, one owner: this worker ships neither the prompt nor a second set of
-  skills on disk. When the directory answers nothing, the block says so and
-  points the agent at `engine::functions::list`.
-- `.iii-plugin/`, a Claude Code **plugin** the session loads with
-  `--plugin-dir`. It carries the hooks for `SessionStart`, `SessionEnd`,
-  `UserPromptSubmit`, `PreToolUse`, `PostToolUse` and `Stop` — each posting its
-  payload to `claude::terminal::activity` with the `iii` CLI, so it works
-  whether or not the terminal host is this worker's host — and the
-  `iii-runtime` skill fetched from `iii-directory`.
+When `terminal.setup_workspace` is on, that preparation:
 
-  The same plugin serves the headless half: the Agent SDK turns
-  `plugins: [{ type: 'local', path }]` into that same `--plugin-dir` flag, so a
-  typed turn and a `claude::run` turn get identical hooks and the identical
-  skill from one definition (`src/plugin.ts`). `claude plugin validate` accepts
-  the generated directory.
+- **installs the published `iii` plugin in the folder when it is missing**,
+  with Claude Code's own commands: `claude plugin list --json` (run in the
+  folder) decides; when `iii@iii` is not installed and enabled for it, the
+  worker adds the `iii` marketplace (iii-hq/agent-plugins-claude) if it is
+  missing and runs `claude plugin install iii@iii --scope local` there (a
+  disabled local install is enabled instead). The plugin is not configured
+  and no copy of it is written: no `--plugin-dir`, no generated hooks,
+  commands or agent. A folder already covered is left alone.
+- **sets the environment of the Claude process**, read at that start:
+  `III_MCP_URL` (the http worker's address from `http::status`, plus `/mcp`;
+  the plugin's `.mcp.json` reads it), `III_CLI` (the `iii` CLI on the terminal
+  host, which the plugin's activity hooks report through to
+  `claude::terminal::activity`) and `III_URL`. A moved http worker therefore
+  reaches the next session without a worker restart.
+- **writes the default profile** to `<workspace_dir>/iii-profile.md` (the worker's own
+  folder on the terminal host) and checks it is there before appending it with
+  `--append-system-prompt-file`; a session never starts with a path to a
+  missing file. An `--append-system-prompt` in `terminal.args` wins.
 
-  `.claude/settings.json` is no longer written at all. It is the operator's
-  file; the plugin directory is this worker's, so it is written whole instead of
-  merged into.
+Headless `claude::run` turns get the same plugin check in the folder the turn
+runs in (its `cwd`, else this worker's own folder), on this worker's host,
+and the same `III_MCP_URL` / `III_CLI` environment. A turn reads the folder's
+local settings (`settingSources: ['local']`, where a local install lives)
+only when the plugin is there.
+
+The `/iii:<profile>` commands and the `iii` agent come from the plugin
+itself: its SessionStart hook generates them (`sync`, in the background, so a
+profile added to the engine appears from the next session on) and adds the
+default profile to the session.
 
 ## Billing: which plan a session spends
 
@@ -299,7 +430,7 @@ and takes precedence over your claude.ai login") and a bogus key 401s the turn.
 So the badge reads `apiKeySource`, not `authMethod`, and the tooltip spells out
 that the login is signed in but not billed.
 
-The key is read from the environment of the `shell` worker that runs the
+The key is read from the environment of the `ide` worker that runs the
 session, so that is where to set or unset it.
 
 **A subscription login needs `USER` in the session environment.** Claude Code
@@ -321,7 +452,7 @@ user-initiated call, which is not the agent path.
 The simplest flow is the terminal itself: open the page and run `/login` (or
 `claude auth login`; `--console` for API billing instead of the subscription).
 The credentials land in the home directory of whatever runs the session — the
-`shell` worker's — and every later session of this terminal reuses them.
+`ide` worker's — and every later session of this terminal reuses them.
 
 **Who else sees that login depends on how a worker is deployed, not on which
 machine it is.** Compose starts a container one of two ways
@@ -329,14 +460,14 @@ machine it is.** Compose starts a container one of two ways
 
 | Container | Start | Home directory |
 |---|---|---|
-| `path://…` (local checkout), or a registry worker whose payload is a **binary** (Rust `deploy: binary`, e.g. `shell`) | host process | the host's |
+| `path://…` (local checkout), or a registry worker whose payload is a **binary** (Rust `deploy: binary`, e.g. `ide`) | host process | the host's |
 | a registry worker whose payload is a **bundle** (Node `deploy: bundle`, e.g. this worker) | microVM, own rootfs | the guest's |
 
 Only the container's own config directory is shared into a VM (virtiofs), and
 compose v1 has no volume field, so a VM-booted worker cannot read the host's
 `~/.claude`. Consequences:
 
-- The terminal half is unaffected either way: the CLI runs inside the `shell`
+- The terminal half is unaffected either way: the CLI runs inside the `ide`
   worker, which is a host process, so the login is the host's and this
   worker's own rootfs never matters.
 - The headless half spawns `claude` in **this** worker's container. Run from a
@@ -350,7 +481,7 @@ compose v1 has no volume field, so a VM-booted worker cannot read the host's
 
 ### If the worker that owns the terminal is virtualized
 
-The terminal half holds because `shell` is a binary payload and therefore a
+The terminal half holds because `ide` is a binary payload and therefore a
 host process today. If binary workers get VM-booted too, the terminal keeps
 working — the CLI, the workspace, and the login simply move into that guest,
 and this worker still reaches them over the bus — but three things change:
@@ -363,11 +494,11 @@ and this worker still reaches them over the bus — but three things change:
   The worker probes for it and reports the answer as `activity_bridge` on
   `claude::terminal::describe` (empty = the hooks are installed but mute, and
   `detail` says so). That is the first thing to check if a terminal works
-  while nothing arrives on `claude::agent-event`.
+  while nothing arrives on `claude::on-agent-event`.
 
 For a terminal host with no one at the keyboard, the same two options apply:
 `claude setup-token` once (needs a browser once, returns a long-lived
-subscription token) or `ANTHROPIC_API_KEY`, in the environment the `shell`
+subscription token) or `ANTHROPIC_API_KEY`, in the environment the `ide`
 worker starts with. Either way the badge says which one won.
 
 ## Configuration
@@ -383,20 +514,22 @@ defaults:
 
 approval_gate: false           # route tool permissions through policy::check_permissions
 claude_executable: ""          # path to the claude CLI; empty = SDK default resolution
+external_sessions: false       # claude::agents::list shows every session on the terminal host, and
+                               # its background ones may be opened and stopped
 
-terminal:                      # the console terminal page — a DIFFERENT host: shell's
+terminal:                      # the console terminal page — a DIFFERENT host: the ide worker's
   executable: ""               # path to `claude` there; empty = resolve on PATH there
   args: []                     # extra argv for every terminal session
-  workspace_dir: ""            # empty = `claude-code` under shell's primary root
+  workspace_dir: ""            # the worker's own files (iii-profile.md); empty = `claude-code` under the ide worker's root. NOT where sessions run
   auto_install: true           # install Claude Code from https://claude.ai/install.sh when missing
-  setup_workspace: true        # keep the skills, the engine notes, and the activity hooks in place
+  setup_workspace: true        # install the iii plugin in each session folder when missing; append the default profile
 ```
 
 Settings live in the `configuration` worker under the **Claude Code** entry —
 edit them in the Console's global Settings modal; they hot-reload, and a change to the
-`terminal` block re-runs the workspace preparation for the next session.
+`terminal` block applies to the next session (every session is prepared when it starts).
 
-The event feeds are fixed trigger types, not settings. The former
+The event feeds are fixed functions, not settings. The former
 `events_stream` / `raw_events_stream` keys are ignored; a stored
 configuration that still carries them keeps loading.
 
@@ -432,12 +565,29 @@ those keys rather than in one covering span; a headless turn gets both.
 | Claude Code | iii |
 | --- | --- |
 | SDK `query()` turn | `claude::run` invocation |
-| every SDK message, verbatim | `claude::raw-event` delivery |
-| assistant message | `message_complete` frame on `claude::agent-event` |
+| every SDK message, verbatim | `claude::on-raw-event` frame |
+| assistant message | `message_complete` frame on `claude::on-agent-event` |
 | tool_use / tool_result | `function_execution_start` / `function_execution_end` frames |
 | final result | `turn_end` + `agent_end` frames, function return value |
 | session resume | engine state scope `claude_sessions`, keyed by iii session_id |
 | permission prompt | `canUseTool` -> `policy::check_permissions` (optional) |
-| extra capability | another iii worker on the bus (`shell`, `database`, `storage`, ...) |
+| extra capability | another iii worker on the bus (`ide`, `database`, `storage`, ...) |
 | interactive CLI session | `shell::pty` session on the injected **claude** console page |
-| terminal hook event | `claude::terminal::activity` -> the same `claude::agent-event` frames |
+| terminal hook event | `claude::terminal::activity` -> the same `claude::on-agent-event` frames |
+
+## The iii Claude Code plugin
+
+The `iii` Claude Code plugin lives in [iii-hq/agent-plugins-claude](https://github.com/iii-hq/agent-plugins-claude): `/iii:profile`, `/iii:skills` and one `/iii:<profile>` command per visible agent profile, backed by the engine's `mcp-server` worker. The worker installs it with Claude Code's own commands (scope local) in the folder of every session where it is missing (headless `claude::run` turns when `iii_context` is on, terminal sessions when `setup_workspace` is on), and points each Claude process at mcp-server with `III_MCP_URL`. It also works in a standalone `claude` on any machine that can reach an engine:
+
+```sh
+claude plugin marketplace add iii-hq/agent-plugins-claude
+claude plugin install iii@iii
+```
+
+`pnpm run build:iii-plugin` (part of `build`, `build:bundle`, `typecheck`, `test` and `dev`) fetches the latest `main` of that repository (a shallow clone; the build needs network) and copies the modules the worker shares with the plugin's CLI into `src/iii-plugin/shared/`, recording the commit as `PLUGIN_SOURCE` in `src/iii-plugin/source.generated.ts`. The plugin's own files are not embedded. Both outputs are generated and git-ignored: change those modules in the plugin repository. The worker logs the commit at start (`claude-code: iii plugin modules from ... at <sha>`). To build against a local checkout instead (offline, or while changing the plugin), set `III_PLUGIN_SOURCE`:
+
+```sh
+III_PLUGIN_SOURCE=/path/to/agent-plugins-claude pnpm run build:iii-plugin
+```
+
+A failed fetch fails the build. See the [plugin's README](https://github.com/iii-hq/agent-plugins-claude/tree/main/plugins/iii).

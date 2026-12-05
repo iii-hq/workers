@@ -4,10 +4,10 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 use crate::types::credential::Credential;
-use crate::types::events::{ErrorKind, StopReason, Usage};
+use crate::types::events::{ErrorDetails, ErrorKind, StopReason, Usage};
 use crate::types::messages::{AgentMessage, AssistantMessage};
 use crate::types::model::{AgentFunction, ModalityFilter, Model, ThinkingLevel};
-use iii_sdk::channel::StreamChannelRef;
+use iii_sdk::protocol::StreamChannelRef;
 
 // ── consumer surface ────────────────────────────────────────────────────────
 
@@ -68,6 +68,10 @@ pub struct ChatRequest {
     pub thinking_level: Option<ThinkingLevel>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u64>,
+    /// Maximum retries after the first provider attempt. Omitted uses the router's
+    /// configured limit; zero disables retries. Can only reduce that limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_max: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_options: Option<BTreeMap<String, Value>>, // namespaced by provider id
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -86,6 +90,14 @@ pub struct ErrorShape {
     /// `message` remains the stable, user-facing explanation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// The provider's structured facts about the error, passed through from
+    /// the terminal frame's `error_details`, such as an account's usage limit.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::events::lenient_error_details"
+    )]
+    pub error_details: Option<ErrorDetails>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -97,6 +109,10 @@ pub struct ChatResponse {
     pub stop_reason: Option<StopReason>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// What the attempts the router retried reported, summed: spent, but not
+    /// part of `usage`, which is the final attempt's alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retried_usage: Option<Usage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorShape>,
 }
@@ -107,6 +123,9 @@ pub struct CompleteResponse {
     pub message: AssistantMessage,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// As on `ChatResponse`: what the retried attempts reported, summed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retried_usage: Option<Usage>,
     pub provider: String,
     pub model: String,
 }
@@ -132,6 +151,9 @@ pub struct ProviderInfo {
     pub configured: bool,
     pub available: bool,
     pub supports_model_listing: bool,
+    /// Last completed discovery, independent of configuration and availability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery: Option<DiscoveryStatus>,
     /// The provider's mark as inline SVG, copied from its declaration. Absent
     /// when the provider declared none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -322,6 +344,9 @@ pub struct ProviderResolveOutput {
     pub resolved: ProviderResolveResponse,
     #[serde(flatten)]
     pub status: CredentialStatus,
+    /// Opaque lease returned only to a token-authenticated discovery caller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery_attempt: Option<String>,
 }
 
 /// Output of the `router::models::reconcile` iii function.
@@ -386,6 +411,81 @@ pub struct RefreshModelsResponse {
     pub count: usize,
 }
 
+/// Safe discovery categories. No upstream message, team id or URL is retained.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveryOutcome {
+    Success,
+    Empty,
+    NotConfigured,
+    Billing,
+    Authentication,
+    Permission,
+    RateLimit,
+    Unavailable,
+    InvalidResponse,
+}
+
+impl DiscoveryOutcome {
+    pub fn is_success(self) -> bool {
+        matches!(self, Self::Success | Self::Empty)
+    }
+
+    pub fn preserves_catalog(self) -> bool {
+        !self.is_success() && self != Self::NotConfigured
+    }
+
+    pub fn blocks_catalog(self) -> bool {
+        matches!(
+            self,
+            Self::Billing | Self::Authentication | Self::Permission | Self::NotConfigured
+        )
+    }
+}
+
+/// Explicit allowlist: arbitrary error strings cannot cross the router boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiscoveryCode {
+    PermissionDenied,
+    InvalidApiKey,
+    InsufficientCredits,
+    SpendingLimitExceeded,
+    RateLimitExceeded,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryReport {
+    pub attempt: String,
+    pub outcome: DiscoveryOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<DiscoveryCode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryStatus {
+    pub outcome: DiscoveryOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<DiscoveryCode>,
+    /// A transient failure left a previous catalog in place.
+    pub stale: bool,
+    pub checked_at_ms: i64,
+}
+
+/// Extended refresh acknowledgement. The legacy {ok,count} stays unchanged.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DiscoveryRefreshResponse {
+    #[serde(flatten)]
+    pub refreshed: RefreshModelsResponse,
+    pub discovery: DiscoveryOutcome,
+}
+
 /// Input of a provider's `provider::<id>::abort`: actively cancel the
 /// in-flight upstream stream for `request_id` (the router's `request_id`,
 /// delivered to the provider as `resolution_key`) so billed generation stops
@@ -403,8 +503,9 @@ pub struct ProviderAbortResponse {
     pub aborted: bool,
 }
 
-/// Event delivered to a provider's `provider::<id>::on_router_ready` (the
-/// `router::ready` trigger payload, currently `{}`). Unknown fields are ignored.
+/// The router's ready event: what `router::on-ready` returns, and what a
+/// provider's `provider::<id>::on_router_ready` receives. Currently `{}`;
+/// unknown fields are ignored.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RouterReadyEvent {}
 
@@ -416,18 +517,23 @@ pub struct ProviderReadyAck {
 
 // ── event payloads ──────────────────────────────────────────────────────────
 
-/// Payload emitted on the `router::models::changed` trigger type.
+/// What `router::models::on-changed` returns: a provider reconciled its
+/// catalog slice.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct ModelsChangedPayload {
+pub struct ModelsChangedEvent {
+    /// The provider whose slice changed.
     pub provider: String,
+    /// How many models the slice holds.
     pub count: usize,
 }
 
-/// Payload emitted on the `router::provider::changed` trigger type.
+/// What `router::provider::on-changed` returns: the provider registry changed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct ProviderChangedPayload {
+pub struct ProviderChangedEvent {
+    /// The provider the change is about.
     pub provider: String,
-    pub op: String, // "register" | "available" | "unavailable"
+    /// `register`, `discovery`, `available` or `unavailable`.
+    pub op: String,
 }
 
 // ── typed function request/response wire types ───────────────────────────────
@@ -548,6 +654,9 @@ pub struct ProviderRegisterRequest {
 /// Input of `router::provider::resolve`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ProviderResolveRequest {
+    /// Begin a latest-wins discovery attempt. Older providers omit this.
+    #[serde(default)]
+    pub begin_discovery: bool,
     /// Provider id to resolve credentials/config for.
     #[serde(default)]
     pub id: String,
@@ -579,6 +688,9 @@ pub struct UpdateCredentialResponse {
 /// Input of `router::models::reconcile` — the only catalog write path.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ModelsReconcileRequest {
+    /// Optional token-gated discovery completion. Failures preserve the slice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery: Option<DiscoveryReport>,
     /// Provider whose catalog slice is being replaced.
     #[serde(default)]
     pub provider: String,
@@ -590,7 +702,7 @@ pub struct ModelsReconcileRequest {
     pub models: Vec<Model>,
 }
 
-/// Advisory configuration-change event delivered to
+/// Advisory `configuration::on-updated` event delivered to
 /// `router::on_config_changed`. The handler ignores event values and re-fetches
 /// the authoritative entry before replacing its in-memory snapshot.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -600,7 +712,7 @@ pub struct ConfigChangedEvent {
     pub id: Option<String>,
 }
 
-/// Advisory `engine::functions-available` event delivered to
+/// Advisory `engine::on-functions-changed` event delivered to
 /// `router::on_functions_changed`. The engine sends
 /// `{ event: "functions_changed", functions: [...] }` with the full current
 /// function list; it does not say which worker or function changed. The
@@ -613,7 +725,8 @@ pub struct FunctionsChangedEvent {
     pub event: Option<String>,
 }
 
-/// Advisory `secrets::changed` event delivered to `router::on_secret_changed`.
+/// Advisory `secrets::on-changed` event: the `output` of the Observed envelope
+/// `router::on_secret_changed` receives.
 /// It never carries a value; the handler re-reads the reference through
 /// `secrets::resolve`. Other payload fields (`fingerprint`, `updated_at`) are
 /// ignored.
@@ -631,8 +744,18 @@ pub struct SecretChangedEvent {
     pub action: Option<String>,
 }
 
-/// Generic acknowledgement returned by trigger-bound handlers whose result is
-/// not consumed by callers (kept typed so the response schema is concrete).
+/// What `router::on_secret_changed` receives: the `Observed` envelope of a
+/// `secrets::on-changed` call, captured as output only. Other envelope fields
+/// are ignored.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SecretChangedObserved {
+    /// The `secrets::on-changed` event (the observed call's output).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<SecretChangedEvent>,
+}
+
+/// Generic acknowledgement returned by observer targets whose result is not
+/// consumed by callers (kept typed so the response schema is concrete).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RouterAck {
     pub ok: bool,
@@ -640,7 +763,7 @@ pub struct RouterAck {
 
 #[cfg(test)]
 mod icon_svg_tests {
-    use super::{accepted_icon_svg, PROVIDER_ICON_SVG_MAX_BYTES};
+    use super::{PROVIDER_ICON_SVG_MAX_BYTES, accepted_icon_svg};
 
     #[test]
     fn keeps_a_plain_svg_document() {

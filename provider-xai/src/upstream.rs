@@ -1,13 +1,14 @@
 //! POST /v1/chat/completions (stream:true) → SSE → mpsc<AssistantMessageEvent>.
 //! The receiver dropping aborts the upstream: every send error returns,
 //! which drops the reqwest response mid-body and closes the connection.
-use crate::errors::classify;
-use crate::sse::{build_final, build_partial, handle_chunk, synthetic_error_event, PartialState};
 use crate::PROVIDER_ID;
+use crate::errors::classify;
+use crate::sse::{PartialState, build_final, build_partial, handle_chunk, synthetic_error_event};
 use futures::StreamExt;
+use llm_router::chat::speed::{FastRequest, StandardFallback, fallback_warning, refused_fast};
 use llm_router::provider_scaffold::sse_transport::{
-    append_utf8_chunk, classify_stream_end, drain_sse_blocks, error_chain, flush_tail,
-    truncated_stream_error, CloseFraming, StreamEnd, TailFlush,
+    CloseFraming, StreamEnd, TailFlush, append_utf8_chunk, classify_stream_end, drain_sse_blocks,
+    error_chain, flush_tail, truncated_stream_error,
 };
 use llm_router::types::events::{AssistantMessageEvent, ErrorKind};
 use serde_json::Value;
@@ -20,6 +21,11 @@ pub struct UpstreamArgs {
     pub headers: Vec<(&'static str, String)>,
     /// Report-and-continue notices for the final message (spec § stream contract).
     pub warnings: Vec<String>,
+    /// Set when the body asks for priority processing.
+    pub fast: Option<FastRequest>,
+    /// The same body without `service_tier`, sent once if the upstream
+    /// rejects the tier itself. A 429 is not retried (one rate limit).
+    pub standard_fallback: Option<StandardFallback>,
 }
 
 pub fn spawn_upstream(
@@ -55,40 +61,75 @@ async fn run_upstream(
     args: UpstreamArgs,
     tx: mpsc::Sender<AssistantMessageEvent>,
 ) {
-    let mut req = client.post(&args.api_url);
-    for (name, value) in &args.headers {
-        req = req.header(*name, value);
-    }
-    let resp = match req.json(&args.body).send().await {
+    let mut args = args;
+    let post = |body: &Value| {
+        let mut req = client.post(&args.api_url);
+        for (name, value) in &args.headers {
+            req = req.header(*name, value);
+        }
+        req.json(body).send()
+    };
+    let fetch_failed = |e: reqwest::Error| {
+        synthetic_error_event(
+            &format!("xai fetch failed: {}", error_chain(&e)),
+            &args.model,
+            ErrorKind::Transient,
+        )
+    };
+    let resp = match post(&args.body).await {
         Ok(r) => r,
         Err(e) => {
+            let _ = tx.send(fetch_failed(e)).await;
+            return;
+        }
+    };
+
+    // A rejected priority tier runs once more at standard. Reading the body
+    // consumes the response, so a failure is held as (status, text).
+    let settled = if resp.status().is_success() {
+        Ok(resp)
+    } else {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        let reason = refused_fast(status.as_u16(), &text).filter(|_| status.as_u16() != 429);
+        match (args.standard_fallback.take(), reason) {
+            (Some(fallback), Some(reason)) => {
+                tracing::warn!(model = %args.model, %status, "xai refused the priority tier; retrying at standard");
+                args.warnings
+                    .push(fallback_warning(&fallback.speed, &args.model, reason));
+                args.fast = None;
+                match post(&fallback.body).await {
+                    Ok(r) if r.status().is_success() => Ok(r),
+                    Ok(r) => {
+                        let status = r.status();
+                        Err((status, r.text().await.unwrap_or_default()))
+                    }
+                    Err(e) => {
+                        let _ = tx.send(fetch_failed(e)).await;
+                        return;
+                    }
+                }
+            }
+            _ => Err((status, text)),
+        }
+    };
+    let resp = match settled {
+        Ok(resp) => resp,
+        Err((status, text)) => {
+            let kind = classify(Some(status.as_u16()), &text);
+            let msg = if text.is_empty() {
+                format!("xai http {status}")
+            } else {
+                text
+            };
             let _ = tx
-                .send(synthetic_error_event(
-                    &format!("xai fetch failed: {}", error_chain(&e)),
-                    &args.model,
-                    ErrorKind::Transient,
-                ))
+                .send(synthetic_error_event(&msg, &args.model, kind))
                 .await;
             return;
         }
     };
 
-    let status = resp.status();
-    if !status.is_success() {
-        let text = resp.text().await.unwrap_or_default();
-        let kind = classify(Some(status.as_u16()), &text);
-        let msg = if text.is_empty() {
-            format!("xai http {status}")
-        } else {
-            text
-        };
-        let _ = tx
-            .send(synthetic_error_event(&msg, &args.model, kind))
-            .await;
-        return;
-    }
-
-    let mut state = PartialState::new(args.warnings);
+    let mut state = PartialState::new(args.warnings).with_fast(args.fast);
     if tx
         .send(AssistantMessageEvent::Start {
             partial: build_partial(&state, &args.model),
@@ -133,10 +174,10 @@ async fn run_upstream(
             Ok(c) => c,
             Err(e) => {
                 let _ = tx
-                    .send(synthetic_error_event(
-                        &format!("stream read failed: {e}"),
-                        &args.model,
+                    .send(AssistantMessageEvent::error(
+                        build_partial(&state, &args.model),
                         ErrorKind::Transient,
+                        format!("stream read failed: {e}"),
                     ))
                     .await;
                 return;
@@ -177,7 +218,8 @@ mod tests {
 
     /// One-shot HTTP stub: accepts a single connection, consumes the request
     /// head, writes `response` verbatim, closes (read-until-close framing).
-    async fn stub(response: &'static str) -> String {
+    async fn stub(response: impl Into<String>) -> String {
+        let response = response.into();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -198,6 +240,8 @@ mod tests {
             body: serde_json::json!({ "stream": true }),
             headers: vec![("authorization", "Bearer sk-test".into())],
             warnings: vec![],
+            fast: None,
+            standard_fallback: None,
         }
     }
 
@@ -330,6 +374,63 @@ mod tests {
         match events.last() {
             Some(AssistantMessageEvent::Error { error }) => error,
             other => panic!("want error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn responses_errors_keep_partial_output_and_the_failure_kind() {
+        use crate::responses::{ResponsesUpstreamArgs, spawn_responses_upstream};
+
+        const TEXT: &str = "event: response.output_text.delta\ndata: {\"delta\":\"Hello\"}\n\n";
+        const FAILED: &str = "event: response.failed\ndata: {\"response\":{\"error\":{\"code\":\"invalid_api_key\",\"message\":\"invalid key\"}}}\n\n";
+        for (headers, tail, kind, message) in [
+            (
+                "content-length: 1024\r\n",
+                "",
+                ErrorKind::Transient,
+                "stream read failed",
+            ),
+            ("", "", ErrorKind::Transient, "ended before completion"),
+            ("", FAILED, ErrorKind::AuthExpired, "invalid key"),
+            (
+                "",
+                concat!(
+                    "event: error\ndata: {\"code\":\"insufficient_quota\",\"message\":\"credits exhausted\"}\n\n",
+                    "event: response.completed\ndata: {\"response\":{\"status\":\"completed\"}}\n\n",
+                ),
+                ErrorKind::Permanent,
+                "credits exhausted",
+            ),
+        ] {
+            for (prefix, expected_content) in [
+                (": keepalive\n\n", vec![]),
+                (
+                    TEXT,
+                    vec![llm_router::types::content::ContentBlock::Text {
+                        text: "Hello".into(),
+                    }],
+                ),
+            ] {
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n{headers}\r\n{prefix}{tail}"
+                );
+                let api_url = stub(response).await;
+                let events = drain(spawn_responses_upstream(
+                    reqwest::Client::new(),
+                    ResponsesUpstreamArgs {
+                        api_url,
+                        model: "grok-test".into(),
+                        headers: vec![],
+                        body: serde_json::json!({}),
+                        warnings: vec![],
+                    },
+                ))
+                .await;
+                let error = single_terminal_error(&events);
+                assert_eq!(error.error_kind, Some(kind));
+                assert!(error.error_message.as_deref().unwrap().contains(message));
+                assert_eq!(error.content, expected_content);
+            }
         }
     }
 

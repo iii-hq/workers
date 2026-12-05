@@ -1,0 +1,180 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  ALL_HARNESS_CAPABILITIES,
+  BUILT_IN_CATALOG,
+  conversationHarnessId,
+  getHarnessCatalog,
+  harnessEntry,
+  harnessPickable,
+  harnessRunsLine,
+  harnessStateLabel,
+  parseHarnessCatalog,
+  refreshHarnessCatalog,
+  sessionHarnessId,
+  setHarnessCatalogForTests,
+} from './harnesses'
+
+const mocks = vi.hoisted(() => ({ call: vi.fn() }))
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: () => Promise.resolve({ call: mocks.call }),
+}))
+
+/** harness::harnesses::list with iii and a fake harness in each state (the M1 e2e). */
+const LIST = {
+  default: 'iii',
+  harnesses: [
+    {
+      id: 'iii',
+      name: 'iii',
+      description: 'Built in: any model, this engine’s functions, profiles',
+      worker: 'harness',
+      state: 'ready',
+      capabilities: {
+        model: true,
+        effort: true,
+        profiles: true,
+        attachments: true,
+        compact: true,
+        stop: true,
+      },
+    },
+    {
+      id: 'alpha',
+      name: 'Fake alpha',
+      description: 'A test-only harness',
+      worker: 'fake-alpha',
+      state: 'ready',
+      capabilities: { model: true, stop: true },
+    },
+    {
+      id: 'beta',
+      name: 'Fake beta',
+      description: 'A test-only harness',
+      worker: 'fake-beta',
+      state: 'sign_in',
+      detail: 'Run beta login on this computer',
+      capabilities: { model: true, stop: true },
+    },
+    {
+      id: 'gamma',
+      name: 'Fake gamma',
+      worker: 'fake-gamma',
+      state: 'install',
+      capabilities: { stop: true },
+    },
+    { id: 'delta', name: 'Fake delta', state: 'soon' },
+  ],
+}
+
+describe('the harness catalogue (chat harnesses M2)', () => {
+  afterEach(() => {
+    setHarnessCatalogForTests(null)
+    mocks.call.mockReset()
+  })
+
+  it('reads the four states and each harness’s controls, a missing control as unsupported', () => {
+    const catalog = parseHarnessCatalog(LIST)
+    expect(catalog.default).toBe('iii')
+    expect(catalog.harnesses.map((h) => [h.id, h.state])).toEqual([
+      ['iii', 'ready'],
+      ['alpha', 'ready'],
+      ['beta', 'sign_in'],
+      ['gamma', 'install'],
+      ['delta', 'soon'],
+    ])
+    expect(catalog.harnesses[0].capabilities).toEqual(ALL_HARNESS_CAPABILITIES)
+    expect(catalog.harnesses[1].capabilities).toEqual({
+      model: true,
+      effort: false,
+      profiles: false,
+      attachments: false,
+      compact: false,
+      stop: true,
+    })
+    expect(catalog.harnesses[2].detail).toBe('Run beta login on this computer')
+    // No worker named: the id stands in, as the describe contract defaults it.
+    expect(catalog.harnesses[4].worker).toBe('delta')
+    expect(catalog.harnesses[4].description).toBe('')
+  })
+
+  it('reads a state it does not know as Soon, and leaves out rows without an id or seen before', () => {
+    const catalog = parseHarnessCatalog({
+      default: 'iii',
+      harnesses: [
+        { id: 'iii', name: 'iii', state: 'ready' },
+        { id: 'next', name: 'Next', state: 'paused' },
+        { name: 'No id', state: 'ready' },
+        { id: 'next', name: 'Again', state: 'ready' },
+        'junk',
+      ],
+    })
+    expect(catalog.harnesses.map((h) => [h.id, h.state, h.name])).toEqual([
+      ['iii', 'ready', 'iii'],
+      ['next', 'soon', 'Next'],
+    ])
+  })
+
+  it('falls back to iii alone when the answer lists nothing', () => {
+    expect(parseHarnessCatalog(null)).toBe(BUILT_IN_CATALOG)
+    expect(parseHarnessCatalog({ harnesses: [] })).toBe(BUILT_IN_CATALOG)
+  })
+
+  it('shows the default as Default, and lets only a ready harness be picked', () => {
+    const catalog = parseHarnessCatalog(LIST)
+    expect(
+      catalog.harnesses.map((h) => [
+        harnessStateLabel(h, catalog.default),
+        harnessPickable(h),
+      ]),
+    ).toEqual([
+      ['Default', true],
+      ['Ready', true],
+      ['Sign in', false],
+      ['Install', false],
+      ['Soon', false],
+    ])
+    // Settings shows the state alone; the default has its own row there.
+    expect(harnessStateLabel(catalog.harnesses[0], '')).toBe('Ready')
+  })
+
+  it('reads a session’s harness as its own, else the agent that made it, else none (iii, D6)', () => {
+    expect(sessionHarnessId({ harness: 'iii', metadata: { agent: 'x' } })).toBe(
+      'iii',
+    )
+    expect(sessionHarnessId({ metadata: { agent: 'claude-code' } })).toBe(
+      'claude-code',
+    )
+    expect(sessionHarnessId({ metadata: {} })).toBeUndefined()
+    expect(conversationHarnessId({})).toBe('iii')
+    expect(conversationHarnessId({ harness: 'claude-code' })).toBe(
+      'claude-code',
+    )
+  })
+
+  it('names a harness the catalogue doesn’t list by its id, with every control', () => {
+    const entry = harnessEntry(parseHarnessCatalog(LIST), 'claude-code')
+    expect(entry).toMatchObject({ id: 'claude-code', name: 'claude-code' })
+    expect(entry.capabilities).toEqual(ALL_HARNESS_CAPABILITIES)
+    expect(harnessEntry(BUILT_IN_CATALOG, 'iii').name).toBe('iii')
+  })
+
+  it('says who runs a new chat under the composer', () => {
+    const catalog = parseHarnessCatalog(LIST)
+    expect(harnessRunsLine(catalog.harnesses[0])).toBe(
+      'iii runs this chat: the harness worker’s own loop, with this engine’s functions as tools and approvals here.',
+    )
+    expect(harnessRunsLine(catalog.harnesses[1])).toBe(
+      'Fake alpha runs this chat through the fake-alpha worker. iii relays every turn and keeps the transcript.',
+    )
+  })
+
+  it('reads harness::harnesses::list, and keeps the last answer when a read fails', async () => {
+    mocks.call.mockResolvedValueOnce(LIST)
+    await refreshHarnessCatalog()
+    expect(mocks.call).toHaveBeenCalledWith('harness::harnesses::list', {})
+    expect(getHarnessCatalog().harnesses).toHaveLength(5)
+    mocks.call.mockRejectedValueOnce(new Error('timeout'))
+    await refreshHarnessCatalog()
+    expect(getHarnessCatalog().harnesses).toHaveLength(5)
+  })
+})

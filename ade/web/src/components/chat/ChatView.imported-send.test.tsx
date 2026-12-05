@@ -1,16 +1,17 @@
 import { renderToStaticMarkup } from 'react-dom/server'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/Tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import { buildTurnMetadata } from '@/lib/backend/real'
+import { sideChatQuote } from '@/lib/chat-aside'
 import type { Conversation } from '@/types/chat'
 import { ChatView } from './ChatView'
 import type { ComposerSubmitPayload } from './Composer'
 import { DEFAULT_SYSTEM_PROMPT_STATE } from './system-prompt-selection'
 
-const statusTrigger = vi.hoisted(() => vi.fn())
+const statusCall = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: async () => ({ trigger: statusTrigger }),
+  getIiiClient: async () => ({ call: statusCall }),
 }))
 // No conversations provider unless a test installs one.
 const ctx = vi.hoisted(() => ({ value: null as unknown }))
@@ -23,6 +24,7 @@ const composer = vi.hoisted(() => ({
   props: null as null | {
     model: string | null
     submitBlocked: boolean
+    onModelChange: (model: string) => Promise<boolean>
     onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
   },
 }))
@@ -34,6 +36,8 @@ vi.mock('./Composer', () => ({
   },
 }))
 const stream = vi.fn(async function* () {})
+const updateModel = vi.fn()
+const previewModelSwitch = vi.fn()
 const session: Conversation = {
   id: 'new-native-copy',
   title: 'Imported',
@@ -57,21 +61,27 @@ const session: Conversation = {
     source_cwd: '/source/project',
   },
 }
-function render(conversation: Conversation) {
+function render(
+  conversation: Conversation,
+  side?: React.ComponentProps<typeof ChatView>['side'],
+) {
   const noop = vi.fn()
   renderToStaticMarkup(
     <TooltipProvider>
       <ChatView
         conversation={conversation}
-        backend={{ id: 'mock', stream } as unknown as ChatBackend}
+        backend={
+          { id: 'mock', stream, previewModelSwitch } as unknown as ChatBackend
+        }
         modelOptions={[{ id: 'ade::chosen', label: 'Chosen ADE model' }]}
         catalogLoading={false}
-        onUpdateModel={noop}
+        onUpdateModel={updateModel}
         onUpdateThinkingLevel={noop}
         onUpdateWorkingDir={noop}
         onAppendMessage={noop}
         onPatchMessage={noop}
         onCompactConversation={noop}
+        side={side}
       />
     </TooltipProvider>,
   )
@@ -81,9 +91,37 @@ function render(conversation: Conversation) {
 beforeEach(() => {
   ctx.value = null
   composer.mounts = 0
-  statusTrigger.mockReset().mockResolvedValue(null)
+  statusCall.mockReset().mockResolvedValue(null)
   stream.mockClear()
+  updateModel.mockReset()
+  previewModelSwitch.mockReset().mockResolvedValue({
+    needsCompaction: false,
+    tokens: 100,
+    usable: 10000,
+  })
   composer.props = null
+})
+it.each([null, '/ade/project'])(
+  'applies the first selected model while imported setup is incomplete (directory: %s)',
+  async (workingDir) => {
+    const props = render({ ...session, workingDir })
+    expect(props.submitBlocked).toBe(true)
+    await expect(props.onModelChange('ade::chosen')).resolves.toBe(true)
+    expect(previewModelSwitch).toHaveBeenCalledWith(
+      session.id,
+      'ade::chosen',
+      undefined,
+    )
+    expect(updateModel).toHaveBeenCalledWith(session.id, 'ade::chosen')
+    expect(stream).not.toHaveBeenCalled()
+  },
+)
+it('does not apply an imported model selection when the context preview fails', async () => {
+  previewModelSwitch.mockRejectedValueOnce(new Error('Context unavailable'))
+  const props = render({ ...session, workingDir: '/ade/project' })
+  await expect(props.onModelChange('ade::chosen')).resolves.toBe(false)
+  expect(previewModelSwitch).toHaveBeenCalledOnce()
+  expect(updateModel).not.toHaveBeenCalled()
 })
 it('does not adopt the source model or project and blocks ordinary sends and compaction until configured', async () => {
   for (const conversation of [
@@ -135,7 +173,7 @@ it('sends selected prompt and skills on the first native turn despite imported a
     skills: ['ade-skill'],
   })
   await props.onSubmit({ text: 'Continue', attachments: [] })
-  expect(statusTrigger).toHaveBeenCalledWith('harness::status', {
+  expect(statusCall).toHaveBeenCalledWith('harness::status', {
     session_id: 'new-native-copy',
     verbose: true,
   })
@@ -166,7 +204,7 @@ it('sends an explicitly selected agent only when no native turn exists', async (
     }),
   )
   stream.mockClear()
-  statusTrigger.mockResolvedValue({ turn_id: 'native-turn' })
+  statusCall.mockResolvedValue({ turn_id: 'native-turn' })
   await render(configured).onSubmit({ text: 'Continue', attachments: [] })
   expect(stream).toHaveBeenCalledWith(
     'Continue',
@@ -175,7 +213,7 @@ it('sends an explicitly selected agent only when no native turn exists', async (
   )
 })
 it('inherits established native turn configuration after reopening without requiring a new project selection', async () => {
-  statusTrigger.mockResolvedValue({ turn_id: 'native-turn' })
+  statusCall.mockResolvedValue({ turn_id: 'native-turn' })
   const props = render({
     ...session,
     model: 'ade::chosen',
@@ -201,16 +239,16 @@ it('inherits established native turn configuration after reopening without requi
 
 it('checks turn state again on every send when a previous native turn disappears', async () => {
   const props = render({ ...session, model: 'ade::chosen', workingDir: null })
-  statusTrigger.mockResolvedValueOnce({ turn_id: 'native-turn' })
+  statusCall.mockResolvedValueOnce({ turn_id: 'native-turn' })
   await props.onSubmit({ text: 'Continue', attachments: [] })
   expect(stream).toHaveBeenCalledTimes(1)
   await props.onSubmit({ text: 'Continue after reset', attachments: [] })
-  expect(statusTrigger).toHaveBeenCalledTimes(2)
+  expect(statusCall).toHaveBeenCalledTimes(2)
   expect(stream).toHaveBeenCalledTimes(1)
 })
 it('allows only one first submission while its native turn lookup is pending', async () => {
   let resolveStatus!: (status: null) => void
-  statusTrigger.mockReturnValueOnce(
+  statusCall.mockReturnValueOnce(
     new Promise((resolve) => {
       resolveStatus = resolve
     }),
@@ -223,7 +261,7 @@ it('allows only one first submission while its native turn lookup is pending', a
   const first = props.onSubmit({ text: 'First', attachments: [] })
   const second = props.onSubmit({ text: 'Duplicate', attachments: [] })
   await second
-  expect(statusTrigger).toHaveBeenCalledTimes(1)
+  expect(statusCall).toHaveBeenCalledTimes(1)
   expect(stream).not.toHaveBeenCalled()
   resolveStatus(null)
   await first
@@ -233,7 +271,7 @@ it('allows only one first submission while its native turn lookup is pending', a
   expect(stream).toHaveBeenCalledTimes(2)
 })
 
-it('puts a send the imported-session check turns away back into the draft', async () => {
+function installDrafts() {
   const setDraftText = vi.fn()
   const setDraftAttachments = vi.fn()
   ctx.value = {
@@ -243,7 +281,6 @@ it('puts a send the imported-session check turns away back into the draft', asyn
       present: true,
       loading: false,
       installing: false,
-      stages: [],
       error: null,
     },
     shellAvailable: false,
@@ -255,6 +292,11 @@ it('puts a send the imported-session check turns away back into the draft', asyn
     setDraftText,
     setDraftAttachments,
   }
+  return { setDraftText, setDraftAttachments }
+}
+
+it('puts a send the imported-session check turns away back into the draft', async () => {
+  const { setDraftText, setDraftAttachments } = installDrafts()
   const props = render({
     ...session,
     model: 'ade::chosen',
@@ -267,7 +309,7 @@ it('puts a send the imported-session check turns away back into the draft', asyn
     size: 3,
   }
   // The composer has already cleared itself when the lookup fails.
-  statusTrigger.mockRejectedValueOnce({
+  statusCall.mockRejectedValueOnce({
     code: 'invocation_failed',
     message: 'state is down',
   })
@@ -277,4 +319,74 @@ it('puts a send the imported-session check turns away back into the draft', asyn
   expect(setDraftAttachments).toHaveBeenCalledWith('new-native-copy', [
     attachment,
   ])
+})
+
+describe('a side chat quote', () => {
+  const quote = { messageId: 'source', text: 'The views stay local.' }
+  const configured = {
+    ...session,
+    model: 'ade::chosen',
+    workingDir: '/ade/project',
+  }
+
+  it('goes out ahead of the question and is reported sent', async () => {
+    const onQuoteSent = vi.fn()
+    const props = render(configured, {
+      since: 0,
+      empty: null,
+      quote,
+      onQuoteSent,
+    })
+    await props.onSubmit({ text: 'Do they sync?', attachments: [] })
+    expect(stream).toHaveBeenCalledWith(
+      `${sideChatQuote(quote.text)}Do they sync?`,
+      'ade::chosen',
+      expect.anything(),
+    )
+    expect(onQuoteSent).toHaveBeenCalledWith(quote)
+  })
+
+  it('is reported sent when the message goes out, not when the reply ends', async () => {
+    let finish: () => void = () => {}
+    stream.mockImplementationOnce(async function* () {
+      await new Promise<void>((resolve) => {
+        finish = resolve
+      })
+    })
+    const onQuoteSent = vi.fn()
+    const props = render(configured, {
+      since: 0,
+      empty: null,
+      quote,
+      onQuoteSent,
+    })
+    const sending = props.onSubmit({ text: 'Do they sync?', attachments: [] })
+    await vi.waitFor(() => expect(stream).toHaveBeenCalled())
+    expect(onQuoteSent).toHaveBeenCalledWith(quote)
+    finish()
+    await sending
+    expect(onQuoteSent).toHaveBeenCalledTimes(1)
+  })
+
+  it('stays in its chip when the send is turned away', async () => {
+    const { setDraftText } = installDrafts()
+    const onQuoteSent = vi.fn()
+    const props = render(configured, {
+      since: 0,
+      empty: null,
+      quote,
+      onQuoteSent,
+    })
+    statusCall.mockRejectedValueOnce({
+      code: 'invocation_failed',
+      message: 'state is down',
+    })
+    await props.onSubmit({ text: 'Do they sync?', attachments: [] })
+    expect(stream).not.toHaveBeenCalled()
+    expect(onQuoteSent).not.toHaveBeenCalled()
+    expect(setDraftText).toHaveBeenCalledWith(
+      'new-native-copy',
+      'Do they sync?',
+    )
+  })
 })

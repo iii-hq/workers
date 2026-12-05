@@ -6,6 +6,7 @@
     "properties": {
       "bank": {
         "default": null,
+        "description": "Bank; omitted: the calling session's bank, else the configured default.",
         "type": [
           "string",
           "null"
@@ -42,7 +43,7 @@
             "type": "string"
           },
           {
-            "description": "Saved explicitly by an agent or a human (highest trust).",
+            "description": "Saved explicitly through `memory::save`: by a human (console, REST, CLI), or by an agent from a turn: then `source.turn_id` is set and it is that agent's note, not a fact the user stated.",
             "enum": [
               "stated"
             ],
@@ -112,6 +113,15 @@
               }
             ]
           },
+          "stated_at": {
+            "description": "When the fact was last STATED (said, re-observed, text edited): an extracted memory takes its message's time, not the pass's. Unlike `updated_at`, pin/tag/entity edits never bump it, so recency, the shown date and \"which statement is current\" go by it. Legacy records load as None.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "superseded_by": {
             "description": "Memory id that replaced this one, when superseded by content.",
             "type": [
@@ -154,13 +164,35 @@
               "null"
             ]
           },
+          "correction_reason": {
+            "description": "Set on a record written by `memory::correct`: why the old text was replaced, quoting the source conversation.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "entry_id": {
+            "description": "The last entry of the run the memory was extracted from.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "first_entry_id": {
+            "description": "The first entry of that run: with `entry_id` it bounds the span of transcript the memory came from. Absent on records written before spans were kept.",
             "type": [
               "string",
               "null"
             ]
           },
           "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "turn_id": {
+            "description": "The turn an explicit save was called from (`memory::save` inside a turn).",
             "type": [
               "string",
               "null"

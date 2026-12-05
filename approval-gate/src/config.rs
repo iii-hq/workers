@@ -9,9 +9,9 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::permissions::{default_rule_specs, parse_rules_from_config, Permissions, RuleSpec};
+use crate::permissions::{Permissions, RuleSpec, default_rule_specs, parse_rules_from_config};
 use crate::types::PermissionMode;
 
 /// The shipped permission rules as a JSON array of shorthand strings — the
@@ -48,12 +48,12 @@ pub fn default_grant_reask_limit() -> usize {
 fn rules_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     serde_json::from_value(json!({
         "type": "array",
-        "description": "Permission rules for the gate hook (first match wins). Each entry is a string or object.\n\nString shorthands: bare id/glob → allow; prefix ! → deny; no match → hold.\n\nStructured objects: { \"function\": \"shell::*\", \"action\": \"allow\" | \"deny\", \"modes\": [\"auto\"] } — optional modes scope the rule to manual, auto, or full (omit for all modes). Use modes: [\"auto\"] on allow rules to seed the auto-mode trust list.\n\nExamples:\n• \"state::get\" — allow reads\n• \"shell::*\" — allow any shell worker call\n• \"!approval::*\" — deny the approval decision plane (shipped default)\n• { \"function\": \"web::fetch\", \"action\": \"allow\", \"modes\": [\"auto\"] } — auto-mode trust",
+        "description": "Permission rules for the gate hook (first match wins). Each entry is a string or object.\n\nString shorthands: bare id/glob → allow; prefix ! → deny; no match → hold.\n\nPrefix `<namespace>/` to match one engine namespace (`laptop/shell::*`); a bare pattern matches every namespace.\n\nStructured objects: { \"function\": \"shell::*\", \"action\": \"allow\" | \"deny\", \"modes\": [\"auto\"] } — optional modes scope the rule to manual, auto, or full (omit for all modes). Use modes: [\"auto\"] on allow rules to seed the auto-mode trust list.\n\nExamples:\n• \"state::get\" — allow reads\n• \"shell::*\" — allow any shell worker call\n• \"!approval::*\" — deny the approval decision plane (shipped default)\n• { \"function\": \"web::fetch\", \"action\": \"allow\", \"modes\": [\"auto\"] } — auto-mode trust",
         "items": {
             "oneOf": [
                 {
                     "type": "string",
-                    "description": "Function id or glob. Allow: \"web::fetch\", \"coder::*\". Deny: \"!configuration::*\", \"!router::chat\"."
+                    "description": "Function id or glob. Allow: \"web::fetch\", \"coder::*\". Deny: \"!configuration::*\", \"!router::chat\". Prefix `<namespace>/` to match one engine namespace (`laptop/shell::*`); a bare pattern matches every namespace."
                 },
                 {
                     "type": "object",
@@ -62,7 +62,7 @@ fn rules_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema
                     "properties": {
                         "function": {
                             "type": "string",
-                            "description": "Function id or glob to match."
+                            "description": "Function id or glob to match. Prefix `<namespace>/` to match one engine namespace (`laptop/shell::*`); a bare pattern matches every namespace."
                         },
                         "action": {
                             "type": "string",
@@ -144,7 +144,7 @@ impl WorkerConfig {
     /// env-expanded by the configuration worker), then deserializing.
     pub fn from_yaml(yaml: &str) -> Result<Self, String> {
         let expanded = expand_env(yaml);
-        serde_yaml::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))
+        serde_yaml_ng::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))
     }
 
     /// Read and parse a YAML seed file (env-expanded — see [`Self::from_yaml`]).
@@ -257,31 +257,31 @@ mod tests {
 
     #[test]
     fn partial_yaml_fills_grant_reask_limit_default() {
-        let cfg: WorkerConfig = serde_yaml::from_str("default_mode: auto\n").unwrap();
+        let cfg: WorkerConfig = serde_yaml_ng::from_str("default_mode: auto\n").unwrap();
         assert_eq!(cfg.grant_reask_limit, 3);
     }
 
     #[test]
     fn grant_reask_limit_is_configurable() {
-        let cfg: WorkerConfig = serde_yaml::from_str("grant_reask_limit: 5\n").unwrap();
+        let cfg: WorkerConfig = serde_yaml_ng::from_str("grant_reask_limit: 5\n").unwrap();
         assert_eq!(cfg.grant_reask_limit, 5);
     }
 
     #[test]
     fn defaults_from_empty_object() {
-        let from_yaml: WorkerConfig = serde_yaml::from_str("{}").unwrap();
+        let from_yaml: WorkerConfig = serde_yaml_ng::from_str("{}").unwrap();
         assert_eq!(from_yaml, WorkerConfig::default());
     }
 
     #[test]
     fn partial_yaml_fills_defaults() {
-        let cfg: WorkerConfig = serde_yaml::from_str("default_mode: auto\n").unwrap();
+        let cfg: WorkerConfig = serde_yaml_ng::from_str("default_mode: auto\n").unwrap();
         assert_eq!(cfg.default_mode, PermissionMode::Auto);
     }
 
     #[test]
     fn unknown_root_key_is_rejected() {
-        let res: Result<WorkerConfig, _> = serde_yaml::from_str("sweep_scheduel: \"x\"\n");
+        let res: Result<WorkerConfig, _> = serde_yaml_ng::from_str("sweep_scheduel: \"x\"\n");
         assert!(res.is_err());
     }
 
@@ -372,9 +372,29 @@ mod tests {
 
     #[test]
     fn from_yaml_expands_env_var_in_rules() {
-        std::env::set_var("APPROVAL_GATE_TEST_RULE", "state::get");
+        const CHILD: &str = "III_EDITION_2024_ENV_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let module = module_path!().split_once("::").unwrap().1;
+            let test_name = format!("{module}::from_yaml_expands_env_var_in_rules");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &test_name, "--nocapture"])
+                .env(CHILD, "1")
+                .env("APPROVAL_GATE_TEST_RULE", "state::get")
+                .output()
+                .expect("start isolated test process");
+            assert!(
+                output.status.success(),
+                "isolated environment test failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "isolated test was not executed: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
         let cfg = WorkerConfig::from_yaml("rules:\n  - \"${APPROVAL_GATE_TEST_RULE}\"\n").unwrap();
         assert_eq!(cfg.rules, vec![json!("state::get")]);
-        std::env::remove_var("APPROVAL_GATE_TEST_RULE");
     }
 }

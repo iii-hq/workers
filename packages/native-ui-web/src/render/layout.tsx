@@ -1,0 +1,215 @@
+/**
+ * Layout (design §6.2): Column, Row, Box, Scroll, Spacer, Divider. A Column (or a Row) that stretches
+ * fills its block children across; controls with a size of their own (`nui-natural`: a button, a pill, an
+ * icon) keep it unless they say `alignSelf: stretch` or `width: -1`, as the app's hosts do.
+ */
+
+import { type CSSProperties, type ReactNode, useContext, useEffect, useRef, useState } from 'react'
+import { common, InVerticalScrollContext, InWidgetContext, ItemContext, subscribed, useHost } from './core'
+import { Children, type NodeComponent, type NodeProps } from './node'
+
+const CROSS: Record<string, CSSProperties['alignItems']> = {
+  start: 'flex-start',
+  center: 'center',
+  end: 'flex-end',
+  stretch: 'stretch',
+}
+
+const MAIN: Record<string, CSSProperties['justifyContent']> = {
+  start: 'flex-start',
+  center: 'center',
+  end: 'flex-end',
+  spaceBetween: 'space-between',
+  spaceAround: 'space-around',
+}
+
+/** boxAlign → [vertical, horizontal] of the grid's cell. */
+const BOX: Record<string, [string, string]> = {
+  topStart: ['start', 'start'],
+  topCenter: ['start', 'center'],
+  topEnd: ['start', 'end'],
+  centerStart: ['center', 'start'],
+  center: ['center', 'center'],
+  centerEnd: ['center', 'end'],
+  bottomStart: ['end', 'start'],
+  bottomCenter: ['end', 'center'],
+  bottomEnd: ['end', 'end'],
+}
+
+function Column({ p, parent }: NodeProps): ReactNode {
+  const align = p.en('align') ?? 'stretch'
+  const attrs = common(p, parent, align === 'stretch' ? 'nui-column nui-stretch' : 'nui-column', {
+    gap: p.num('gap') || undefined,
+    alignItems: CROSS[align],
+    justifyContent: MAIN[p.en('justify') ?? 'start'],
+  })
+  return (
+    <div {...attrs}>
+      <Children node={p.node} slot={0} parent="column" />
+    </div>
+  )
+}
+
+function Row({ p, parent }: NodeProps): ReactNode {
+  const align = p.en('align') ?? 'center'
+  const wrap = p.bool('wrap')
+  const gap = p.num('gap') || undefined
+  const attrs = common(p, parent, align === 'stretch' && !wrap ? 'nui-row nui-stretch' : 'nui-row', {
+    gap,
+    alignItems: wrap && align === 'stretch' ? 'flex-start' : CROSS[align],
+    justifyContent: MAIN[p.en('justify') ?? 'start'],
+    flexWrap: wrap ? 'wrap' : undefined,
+  })
+  return (
+    <div {...attrs}>
+      <Children node={p.node} slot={0} parent="row" />
+    </div>
+  )
+}
+
+function Box({ p, parent }: NodeProps): ReactNode {
+  const [v, h] = BOX[p.en('contentAlign') ?? 'topStart'] ?? BOX.topStart
+  const attrs = common(p, parent, 'nui-box', { alignItems: v, justifyItems: h })
+  return (
+    <div {...attrs}>
+      <Children node={p.node} slot={0} parent="box" />
+    </div>
+  )
+}
+
+/**
+ * Pull to refresh on the web: at the top of `el`, a wheel or a touch pulling further down past a threshold.
+ * `onRefresh` runs once per pull.
+ */
+export function usePullToRefresh(el: HTMLElement | null, enabled: boolean, onRefresh: () => void): void {
+  const cb = useRef(onRefresh)
+  cb.current = onRefresh
+  useEffect(() => {
+    if (!el || !enabled) return
+    let pulled = 0
+    let armed = true
+    let startY: number | null = null
+    let reset: ReturnType<typeof setTimeout> | null = null
+    const fire = () => {
+      if (!armed) return
+      armed = false
+      cb.current()
+    }
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollTop > 0 || e.deltaY >= 0) {
+        pulled = 0
+        return
+      }
+      pulled -= e.deltaY
+      if (reset) clearTimeout(reset)
+      reset = setTimeout(() => {
+        pulled = 0
+        armed = true
+      }, 400)
+      if (pulled > 240) fire()
+    }
+    const onTouchStart = (e: TouchEvent) => {
+      startY = el.scrollTop <= 0 ? (e.touches[0]?.clientY ?? null) : null
+      armed = true
+    }
+    const onTouchMove = (e: TouchEvent) => {
+      if (startY === null) return
+      if ((e.touches[0]?.clientY ?? startY) - startY > 72) fire()
+    }
+    const onTouchEnd = () => {
+      startY = null
+    }
+    el.addEventListener('wheel', onWheel, { passive: true })
+    el.addEventListener('touchstart', onTouchStart, { passive: true })
+    el.addEventListener('touchmove', onTouchMove, { passive: true })
+    el.addEventListener('touchend', onTouchEnd, { passive: true })
+    return () => {
+      if (reset) clearTimeout(reset)
+      el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('touchstart', onTouchStart)
+      el.removeEventListener('touchmove', onTouchMove)
+      el.removeEventListener('touchend', onTouchEnd)
+    }
+  }, [el, enabled])
+}
+
+/** The spinner row a scroller shows at its top while it refreshes. */
+export function RefreshRow(): ReactNode {
+  return (
+    <div className="nui-refresh-row" role="status" aria-label="Refreshing">
+      <span className="nui-spinner" style={{ width: 16, height: 16 }} />
+    </div>
+  )
+}
+
+function Scroll({ p, parent }: NodeProps): ReactNode {
+  const host = useHost()
+  const scope = useContext(ItemContext)
+  const inWidget = useContext(InWidgetContext)
+  const [el, setEl] = useState<HTMLDivElement | null>(null)
+  const horizontal = p.en('axis') === 'horizontal'
+  const refreshes = !horizontal && !scope && subscribed(p, 'refresh')
+  const refreshing = p.bool('refreshing')
+  const id = p.node.id
+  usePullToRefresh(el, refreshes, () => {
+    host.setLocal(id, 'refreshing', true)
+    host.emit(id, 'refresh')
+  })
+  const gap = p.num('gap') || undefined
+  // In a widget nothing scrolls: a plain column, cut at the cell's edge.
+  if (inWidget && !horizontal) {
+    return (
+      <div {...common(p, parent, 'nui-column nui-stretch nui-widget-cut', { gap })}>
+        <Children node={p.node} slot={0} parent="column" />
+      </div>
+    )
+  }
+  const attrs = common(
+    p,
+    parent,
+    horizontal ? 'nui-scroll nui-scroll-h' : 'nui-scroll nui-scroll-v nui-stretch',
+    horizontal ? { gap } : {},
+  )
+  if (horizontal) {
+    return (
+      <div {...attrs}>
+        <Children node={p.node} slot={0} parent="scrollH" />
+      </div>
+    )
+  }
+  // The padding goes inside the scrolling content, so it scrolls with it.
+  const { padding, ...outer } = attrs.style
+  return (
+    <div {...attrs} style={outer} ref={setEl}>
+      {refreshes && refreshing ? <RefreshRow /> : null}
+      <div className="nui-scroll-content nui-stretch" style={{ gap, padding }}>
+        <InVerticalScrollContext.Provider value={true}>
+          <Children node={p.node} slot={0} parent="scrollV" />
+        </InVerticalScrollContext.Provider>
+      </div>
+    </div>
+  )
+}
+
+function Spacer({ p, parent }: NodeProps): ReactNode {
+  const size = p.num('size') ?? 0
+  return <div {...common(p, parent, 'nui-spacer nui-natural', { width: size, height: size })} aria-hidden />
+}
+
+function Divider({ p, parent }: NodeProps): ReactNode {
+  const inset = p.num('inset') ?? 0
+  const vertical = p.bool('vertical')
+  return (
+    <hr
+      {...common(
+        p,
+        parent,
+        vertical ? 'nui-divider nui-divider-v' : 'nui-divider',
+        vertical ? { marginBlock: inset || undefined } : { marginInline: inset || undefined },
+      )}
+      aria-orientation={vertical ? 'vertical' : 'horizontal'}
+    />
+  )
+}
+
+export const LAYOUT_COMPONENTS: Record<string, NodeComponent> = { Column, Row, Box, Scroll, Spacer, Divider }

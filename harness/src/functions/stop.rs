@@ -15,6 +15,13 @@ pub struct StopRequest {
     /// Omit to stop the current turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
+    /// For a stop that means no more turns: a session parked on a wake has no turn to
+    /// cancel, so also record the stop on it. That wake's deadline then retires it
+    /// without starting a turn, and the last one ends the session as cancelled; a
+    /// delivery still wakes it. Omit to leave a parked session to end on its next
+    /// wake, its deadline included.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet_deadlines: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -24,13 +31,12 @@ pub struct StopResponse {
 
 pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, HarnessError> {
     let cfg = deps.cfg().await;
-    if let Some(want) = &req.turn_id {
-        if crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, cfg.session_timeout_ms)
+    if let Some(want) = &req.turn_id
+        && crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, cfg.session_timeout_ms)
             .await?
             .is_none_or(|r| &r.turn_id != want)
-        {
-            return Ok(StopResponse { stopping: false });
-        }
+    {
+        return Ok(StopResponse { stopping: false });
     }
     let tree = super::session_tree::collect(deps, &req.session_id).await?;
     if !tree.complete && !tree.sessions.is_empty() {
@@ -38,25 +44,35 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
             "incomplete cancellation tree".into(),
         ));
     }
-    // Signal all descendants before waiting for a single busy session lock.
+    // A stopped tree waits on no child report. Drop them before any child is signalled:
+    // a child that completes during the stop must find none, and a parked node must not
+    // wait on a child that is itself parked. Lock-free, as a running turn holds its lock.
+    let mut dropped = Vec::new();
     for node in &tree.sessions {
-        if let Some(record) =
-            crate::state::get_turn_unhydrated(&deps.iii, &node.session_id, cfg.session_timeout_ms)
-                .await?
+        let reports = crate::child_report::drop_own_reports(deps, &node.session_id).await;
+        dropped.push((node.session_id.clone(), reports));
+    }
+    // Signal all descendants before waiting for a single busy session lock. A failed read
+    // must not return early: the dropped reports' parents still need `close_parked`.
+    let mut errors = Vec::new();
+    for node in &tree.sessions {
+        match crate::state::get_turn_unhydrated(&deps.iii, &node.session_id, cfg.session_timeout_ms)
+            .await
         {
-            if !record.status.is_terminal() {
-                deps.cancels.fire(&record.turn_id);
-            }
+            Ok(Some(record)) if !record.status.is_terminal() => deps.cancels.fire(&record.turn_id),
+            Ok(_) => {}
+            Err(error) => errors.push(error.to_string()),
         }
     }
+    let session_ids: Vec<String> = tree.sessions.iter().map(|n| n.session_id.clone()).collect();
     let mut stopping = false;
-    let mut errors = Vec::new();
     for node in tree.sessions {
         match stop_one(
             deps,
             StopRequest {
                 session_id: node.session_id.clone(),
                 turn_id: None,
+                quiet_deadlines: req.quiet_deadlines,
             },
         )
         .await
@@ -71,17 +87,76 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
             Err(error) => errors.push(error.to_string()),
         }
     }
+    for (session_id, reports) in &dropped {
+        crate::child_report::close_parked(deps, session_id, reports).await;
+    }
+    kill_session_jobs(deps, session_ids).await;
     if !errors.is_empty() {
         return Err(HarnessError::Dependency(errors.join("; ")));
     }
     Ok(StopResponse { stopping })
 }
 
+/// Background jobs (`shell::exec_bg`) outlive the turn that started them, and
+/// idle or parked members are exactly the ones waiting on one, so reap the
+/// whole tree's jobs here rather than in `stop_one`. Best effort, like
+/// `router::abort`: the stop is already persisted, and the shell worker may
+/// not be deployed.
+// ponytail: an exec_bg dispatch already in flight when the stop lands can
+// register its job after this sweep (MOT-3682 territory); wait on the
+// session's dispatch witnesses first if that leak shows up.
+async fn kill_session_jobs(deps: &Deps, session_ids: Vec<String>) {
+    if session_ids.is_empty() {
+        return;
+    }
+    let payload = serde_json::json!({ "session_ids": session_ids });
+    // A job started with `namespace` runs under that namespace's shell. The
+    // kill id is internal (never listed), so the exec_bg rows name the shells.
+    // shortcut: a shell that no longer lists exec_bg at stop time is not swept.
+    let own = crate::clients::engine::resolve_namespace(KILL_SESSION_JOBS, None);
+    let others: std::collections::BTreeSet<String> = deps
+        .functions()
+        .await
+        .functions
+        .iter()
+        .filter(|f| f.function_id == "shell::exec_bg" && f.namespace != own)
+        .map(|f| f.namespace.clone())
+        .collect();
+    let sweeps = std::iter::once(None)
+        .chain(others.into_iter().map(Some))
+        .map(|namespace| kill_jobs_in(deps, namespace, payload.clone()));
+    futures_util::future::join_all(sweeps).await;
+}
+
+async fn kill_jobs_in(deps: &Deps, namespace: Option<String>, payload: serde_json::Value) {
+    let request: iii_sdk::protocol::CallRequestWithMetadata = iii_sdk::protocol::CallRequest {
+        function_id: KILL_SESSION_JOBS.into(),
+        payload,
+        action: None,
+        timeout_ms: Some(KILL_SESSION_JOBS_TIMEOUT_MS),
+    }
+    .into();
+    let request = match &namespace {
+        Some(ns) => request.namespace(ns.clone()),
+        None => request,
+    };
+    if let Err(error) = deps.iii.call(request).await {
+        tracing::warn!(%error, ?namespace, "shell::kill-session-jobs failed");
+    }
+}
+
+const KILL_SESSION_JOBS: &str = "shell::kill-session-jobs";
+
+/// The kill only flags jobs and notifies their drain tasks; it never waits on
+/// process exit, so a slow answer means the shell worker is unhealthy.
+const KILL_SESSION_JOBS_TIMEOUT_MS: u64 = 5_000;
+
 /// What stopping one session established. `harness::stop` reports only
 /// `stopping`; deletion additionally fails closed on any `unconfirmed` reason.
 #[derive(Debug, Default)]
 pub(crate) struct StopOutcome {
-    /// A matching non-terminal turn was found and its stop accepted.
+    /// A matching non-terminal turn, or a finished one still promising a
+    /// continuation, was found and its stop accepted.
     pub stopping: bool,
     /// Why the stop could not be confirmed (router abort failure, unknown
     /// external pending work). The abort flag is persisted regardless.
@@ -110,18 +185,67 @@ pub(crate) async fn stop_one(deps: &Deps, req: StopRequest) -> Result<StopOutcom
         crate::session_status::spawn_reconcile(deps, &req.session_id);
         return Ok(StopOutcome::default());
     };
-    if let Some(tid) = &req.turn_id {
-        if &record.turn_id != tid {
-            return Ok(StopOutcome::default());
-        }
+    if let Some(tid) = &req.turn_id
+        && &record.turn_id != tid
+    {
+        return Ok(StopOutcome::default());
     }
     if record.status.is_terminal() {
+        let turn_id = record.turn_id.clone();
+        let continues = record.continues;
+        // A Stop already abandoned this turn's end-of-turn compaction (D158):
+        // that stopped the compaction only, and the messages queued during
+        // it keep their continuation (the turn it seeds runs).
+        if continues && record.compaction_stopped {
+            crate::session_status::spawn_project(deps, record);
+            return Ok(StopOutcome {
+                stopping: true,
+                ..Default::default()
+            });
+        }
         crate::session_status::spawn_project(deps, record);
+        if req.quiet_deadlines || continues {
+            let guard = deps.locks.guard(&req.session_id).await;
+            match crate::state::get_turn_unhydrated(
+                &deps.iii,
+                &req.session_id,
+                cfg.session_timeout_ms,
+            )
+            .await?
+            {
+                Some(mut record) if record.turn_id == turn_id && record.status.is_terminal() => {
+                    if record.continues {
+                        cancel_continuation(deps, &mut record, cfg.session_timeout_ms).await?;
+                        return Ok(StopOutcome {
+                            stopping: true,
+                            ..Default::default()
+                        });
+                    }
+                    if req.quiet_deadlines {
+                        flag_parked_turn(deps, &mut record, cfg.session_timeout_ms).await?;
+                    }
+                }
+                // The finalize kept the lock through its reseed: the turn it seeded
+                // is the one this stop came for.
+                Some(next) if continues && !next.status.is_terminal() => {
+                    drop(guard);
+                    let req = StopRequest {
+                        turn_id: Some(next.turn_id),
+                        ..req
+                    };
+                    return Box::pin(stop_one(deps, req)).await;
+                }
+                _ => {}
+            }
+        }
         return Ok(StopOutcome::default());
     }
     // Pin the turn we observed so the write under the lock can't land on a newer
     // turn that started in between (matters when `turn_id` was omitted).
     let target_turn = record.turn_id.clone();
+    // Only compacting at its end (D158): the reply is final, and this stop
+    // stops the compaction only.
+    let compacting = record.compacting.is_some();
 
     // In-process cancel signal, fired lock-free BEFORE anything that awaits:
     // it cuts the in-flight `router.chat` await (backstop when router::abort
@@ -135,22 +259,21 @@ pub(crate) async fn stop_one(deps: &Deps, req: StopRequest) -> Result<StopOutcom
     // failure must never skip the durable abort write below. Deletion reads
     // the recorded failure and fails closed.
     let mut outcome = StopOutcome::default();
-    if let Some(request_id) = &record.stream_request_id {
-        if let Err(error) = deps
+    if let Some(request_id) = &record.stream_request_id
+        && let Err(error) = deps
             .iii
-            .trigger(iii_sdk::protocol::TriggerRequest {
+            .call(iii_sdk::protocol::CallRequest {
                 function_id: "router::abort".into(),
                 payload: serde_json::json!({"request_id": request_id}),
                 action: None,
                 timeout_ms: Some(cfg.session_timeout_ms),
             })
             .await
-        {
-            tracing::warn!(request_id, %error, "router::abort failed");
-            outcome
-                .unconfirmed
-                .push(format!("router::abort {request_id}: {error}"));
-        }
+    {
+        tracing::warn!(request_id, %error, "router::abort failed");
+        outcome
+            .unconfirmed
+            .push(format!("router::abort {request_id}: {error}"));
     }
 
     // Authoritative abort write UNDER the per-session lock (see locks.rs): the
@@ -169,14 +292,30 @@ pub(crate) async fn stop_one(deps: &Deps, req: StopRequest) -> Result<StopOutcom
     };
     if record.turn_id != target_turn {
         // A newer turn started between the pre-read and the lock — don't flag it.
-        return Ok(StopOutcome::default());
+        // When this stop came for a compacting turn, the compaction it
+        // abandoned was the stop, and the newer turn runs a queued message.
+        return Ok(StopOutcome {
+            stopping: compacting,
+            ..Default::default()
+        });
     }
     outcome.stopping = true;
     if record.status.is_terminal() {
         // The in-process cancel signal and router abort above can finalize the
         // turn before this handler reacquires the session lock. The stop was
         // accepted against the matching non-terminal pre-read; report that
-        // acceptance even though the durable abort bit can no longer be set.
+        // acceptance even though the durable abort bit can no longer be set. A
+        // finalize whose reseed and settle both failed left its promised turn
+        // stored: take it back, or the orphan redrive seeds it after this stop.
+        if record.continues {
+            // Unless the stop abandoned the turn's compaction: the queued
+            // messages keep their continuation.
+            if !record.compaction_stopped {
+                cancel_continuation(deps, &mut record, cfg.session_timeout_ms).await?;
+            }
+        } else if req.quiet_deadlines {
+            flag_parked_turn(deps, &mut record, cfg.session_timeout_ms).await?;
+        }
         return Ok(outcome);
     }
     record.abort = true;
@@ -235,6 +374,47 @@ pub(crate) async fn stop_one(deps: &Deps, req: StopRequest) -> Result<StopOutcom
     }
 
     Ok(outcome)
+}
+
+/// Set `abort` on a parked session's ended turn, which no step will ever read, for
+/// the wake's expiry to find. The next turn starts a new record, so a person's next
+/// send undoes it. The caller holds the session lock and read `record` under it.
+async fn flag_parked_turn(
+    deps: &Deps,
+    record: &mut crate::types::turn::TurnRecord,
+    timeout_ms: u64,
+) -> Result<(), HarnessError> {
+    if !record.abort && crate::bindings::session_expects_wake(deps, record).await {
+        record.abort = true;
+        crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
+    }
+    Ok(())
+}
+
+/// Take back the turn a finished one still promises: the stop reached the session
+/// before the reseed, so the drained message waits in the transcript for the next
+/// send. The exchange ends as cancelled, now or when its last wake goes. The caller
+/// holds the session lock and read `record` under it.
+async fn cancel_continuation(
+    deps: &Deps,
+    record: &mut crate::types::turn::TurnRecord,
+    timeout_ms: u64,
+) -> Result<(), HarnessError> {
+    record.continues = false;
+    record.abort = true;
+    record.owes_completion = true;
+    // Written before the exchange ends: the orphan redrive would reseed a
+    // stored `continues` after the stop's terminal completion.
+    let ended = async {
+        crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
+        crate::turn_loop::end_stopped_exchange(deps, record).await
+    }
+    .await;
+    if ended.is_err() {
+        // Whichever write landed, the stored record still awaits a step.
+        crate::inflight::suspect_unenqueued(&record.session_id, &record.turn_id, record.step);
+    }
+    ended.map(|_| ())
 }
 
 /// A pending call that is neither a hook hold nor a legacy child spawn: an

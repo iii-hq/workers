@@ -40,7 +40,7 @@ Integration is always some subset of four moves:
 
 ## 2. Conventions
 
-- **Invocation**: every function is a **sync** `iii.trigger({ function_id,
+- **Invocation**: every function is a **sync** `iii.call({ function_id,
   payload, timeout_ms })` call; responses are the JSON shapes in §4. Give
   `assemble`/`compact` a generous `timeout_ms` (they may make a summariser LLM
   call — default outer budget is 320s).
@@ -115,15 +115,17 @@ bucket to see or subtract that share).
 
 ## 4. Function catalog
 
-All four are registered with JSON Schemas (`iii worker info context-manager` /
-`get function info`); the shapes below are the contract. All are **sync**.
+All four are registered with JSON Schemas
+(`iii call engine::workers::info name=context-manager` / `get function info`); the shapes below are the contract. All are **sync**.
 
 ### `context::assemble` — build the model-ready context
 
 The main entry point. Pipeline: cap oversized single results (always) → (if
-over budget) prune aged function outputs → (if still over) compact the head →
-(if still over) emergency-reduce → return the budgeted list, or a structured
-overflow if nothing fits.
+over the compaction threshold) prune aged function outputs → (if still over
+it) compact the head → (if over `usable`) emergency-reduce → return the
+budgeted list, or a structured overflow if nothing fits. The compaction
+threshold is `usable`, or `min(usable, options.compaction_budget)`: the budget
+is soft, so emergency reduction and the overflow error hold to `usable` alone.
 
 ```typescript
 {
@@ -137,9 +139,13 @@ overflow if nothing fits.
     allow_prune?: boolean;         // default true
     max_result_tokens?: number;    // per-call cap override (default 20000); 0 disables the cap pass
     protected_functions?: string[];   // function_ids whose outputs are never pruned
-    thinking_level?: ThinkingLevel;   // reserve the model's thinking budget for this tier
+    thinking_level?: ThinkingLevel;   // reserve the model's thinking budget for this tier; also sent to the provider count
+    response_format?: unknown;        // the turn's router::chat format, for the provider count
     lease_key?: string;            // compaction mutual-exclusion key (e.g. a session id)
     previous_summary?: string;     // persisted summary from a prior compaction (round trip)
+    compaction_budget?: number;    // soft threshold: prune + compact past min(usable, it); 1.3.0
+    compaction_instructions?: string; // guidance for an inline summary, as compact's `instructions`; 1.3.0
+    provider_options?: Record<string, unknown>; // forwarded to every summariser router::chat; 1.3.0
   };
 }
 -> {
@@ -147,6 +153,12 @@ overflow if nothing fits.
   messages: AgentMessage[];        // budgeted, ready for router::chat (no custom roles)
   token_count: number;             // estimated tokens of the returned context
   usable: number;                  // the budget it was fit into
+  compaction_budget: number | null;  // the threshold applied, min(usable, the option); absent before 1.3.0
+  compaction?: {                   // present only when an inline compaction was tried
+    trigger: "budget" | "usable";  // the budget (within usable), or the model's limit
+    status: "compacted" | "failed" | "busy" | "skipped";
+    failure?: Failure;             // when failed
+  };
   model_resolved: "inline" | "router" | "fallback";
   applied: {
     pruned: boolean; pruned_tokens: number;
@@ -167,7 +179,28 @@ pruning, compaction, and emergency reduction). A busy lease, a failed/absent
 summariser, or `allow_prune`/`allow_compaction: false` are **best effort** short
 of that — whichever step they skip, emergency reduction still runs
 unconditionally, and the call only throws `context/overflow` if the context
-still doesn't fit afterward.
+still doesn't fit afterward. When the inline compaction failed, the overflow
+message ends with `; compaction failed: ` and the `Failure` as one JSON object;
+the message before it is unchanged.
+
+The provider's own count (`router::count_tokens`) replaces the estimate once
+the estimate reaches a third of `usable`, or 80 % of `compaction_budget` when
+that is lower; it scales both thresholds.
+
+```typescript
+type Failure = {
+  kind: "usage_limit" | "rate_limited" | "input_too_large" | "timeout" | "unavailable" | "other";
+  message: string;                 // the router's user-facing message when it said why
+  error_details?: {                // llm-router's, passed through (D147)
+    usage_limit: boolean; window?: "five_hour" | "week"; resets_at_ms?: number;
+  };
+};
+```
+
+`input_too_large` (a `router/context_overflow` refusal, or a history the
+summariser cannot split into its 32 calls) is the only kind a larger context
+window would fix. `error_details.usage_limit: true` makes the kind
+`usage_limit`.
 
 ### `context::count-tokens` — estimate usage
 
@@ -177,7 +210,7 @@ Pure and router-free; safe for cost-sensitive callers with no `llm-router`.
 {
   messages: AgentMessage[];        // required
   system_prompt?: string;          // counted on top of messages
-  tools?: AgentFunction[];         // invocation schema(s), typically [agent_trigger]
+  tools?: AgentFunction[];         // invocation schema(s), typically [agent_call]
   model: ModelInput;               // tokenizer selection (v1: always heuristic)
 }
 -> {
@@ -234,14 +267,16 @@ this directly — `assemble` applies compaction inline.
     preserve_recent_tokens?: number; // override the adaptive verbatim-tail budget
     lease_key?: string;              // mutual-exclusion key; default: hash of the message set
     instructions?: string;           // one-shot guidance: what to keep, drop, or emphasise
+    provider_options?: Record<string, unknown>; // forwarded to every summariser router::chat; 1.3.0
   };
 }
 -> // discriminated on `status`:
   | { status: "ok"; summary: string; tail_start_index: number | null;
       tokens_before: number; tokens_after: number; used_prior_summary: boolean }
   | { status: "busy" }       // a compaction lease is held; retry later
-  | { status: "empty" }      // nothing to compact (empty history / empty summary)
-  | { status: "overflow" };  // summariser unavailable (no llm-router) or it failed
+  | { status: "empty" }      // nothing to compact: no head older than the kept tail
+  | { status: "overflow"; failure?: Failure };  // summariser unavailable (no llm-router), failed,
+                             // or returned nothing; `failure` (see assemble) on every overflow from 1.3.0
 ```
 
 The summary follows a fixed Markdown template (Goal / Constraints & Preferences
@@ -253,6 +288,15 @@ emphasises, but the template and its sections always stay in force. It is
 trimmed, ignored when blank, cut past 2000 chars, and never carried forward —
 pass it again to steer a later compaction. Requires `llm-router`; without it you
 get `overflow`.
+
+The verbatim tail never takes the whole history and always starts at a safe
+cut (a user or assistant message, so a call stays with its result). When no
+suffix fits the verbatim budget — one prompt followed by a long tool run, or a
+turn that overflowed the window — the cut moves inside the turn, until the tail
+leaves at least half the input budget free. Pass no inline `limits` unless they
+are the model's real ones: the summariser's fragments are sized from them, and
+an understated `max_output_tokens` makes every large history `overflow` once
+the router adds the model's real output allowance to the request.
 
 ## 5. The compaction round trip
 
@@ -283,7 +327,7 @@ The contract, step by step:
    verbatim tail and everything after it) **plus** the stored summary as
    `options.previous_summary`.
 3. `assemble` renders `previous_summary` into the returned `system_prompt`
-   under a `# Conversation summary` heading. If compaction triggers again, the
+   under a `# Conversation summary` heading. If compaction runs again, the
    summariser **updates** that summary instead of starting over — so it
    converges instead of growing.
 
@@ -311,7 +355,7 @@ provider-legal. Build on these:
   narrower arguments if the omitted middle is needed]`.
 - **`custom` messages never reach the model.** `assemble` excludes
   `role: "custom"` from the returned `messages` and from `token_count`. A huge
-  custom entry can't trigger a phantom overflow, and customs never leak to a
+  custom entry can't cause a phantom overflow, and customs never leak to a
   provider with no wire mapping for them.
 - **`tail_start_index` indexes the request array** you sent (customs included),
   so it maps cleanly onto your storage even though the model-facing list
@@ -319,7 +363,7 @@ provider-legal. Build on these:
 
 ## 7. Error contract
 
-| Code | Meaning / trigger | Functions |
+| Code | Meaning / cause | Functions |
 |---|---|---|
 | `context/invalid_request` | `messages` missing or `null` (`messages is required`); a `model` missing where required; malformed shapes serde can't coerce. | all |
 | `context/model_unresolved` | No inline limits, router can't resolve, and `allow_fallback_limits` is off (`could not resolve model limits`). | assemble, compact |
@@ -365,7 +409,7 @@ persisted summary; send only the post-compaction window as `messages`.
 
 Call `context::count-tokens` with inline `model.limits` (or just an id — the
 heuristic ignores it) to decide whether a cheaper/larger model is needed before
-committing. Include the `agent_trigger` schema in `tools` so tool tokens count.
+committing. Include the `agent_call` schema in `tools` so tool tokens count.
 No LLM, no router, no state — works on a bare engine.
 
 ### Prune-only first pass
@@ -392,7 +436,7 @@ overflow` union, and persists `summary` + `tail_start_index` itself.
 The fully standalone *request* path — inline `limits` + `count-tokens`/`prune`,
 or `assemble` with compaction off — needs no `llm-router` and writes no lease
 files (the `configuration` dependency is a one-time boot cost, not per call).
-Cost note: only `assemble` and `compact` can trigger a summariser LLM call.
+Cost note: only `assemble` and `compact` can start a summariser LLM call.
 
 ## 10. Boundaries
 
@@ -401,7 +445,7 @@ context-manager does **not**:
 - store conversations — pass messages in, persist results yourself (or use
   [session-manager](../../session-manager/architecture/integration.md));
 - decide *when* to compact a live session — that is your policy (a pre-flight,
-  or the optional reactive trigger in §11);
+  or the optional reactive pre-warm in §11);
 - talk to LLM providers directly — summarisation goes through `llm-router`;
 - guarantee exact token counts — v1 is a heuristic estimator (§2);
 - implement long-term / vector memory — that belongs in a dedicated sibling
@@ -435,14 +479,14 @@ bespoke in-harness compaction side-car with a reusable worker.
   the second caller skip compaction (`assemble`) or see `busy` (`compact`)
   without burning a model call. Crashed holders expire after `lease_ttl_secs`.
 - **Optional reactive pre-warm.** To pre-warm or surface a token-usage metric
-  off the hot path, bind a handler to `session::message-added` and call
-  `context::count-tokens` (cheap, no LLM) there. This is opt-in and lives in
-  the harness — context-manager binds no *session* triggers and never
-  reaches into a session itself, which is exactly what keeps it
-  store-agnostic.
+  off the hot path, observe `session::on-message-added` (filter on
+  `input.session_id`) with a handler that calls `context::count-tokens`
+  (cheap, no LLM). This is opt-in and lives in the harness — context-manager
+  observes no *session* functions and never reaches into a session itself,
+  which is exactly what keeps it store-agnostic.
 - **Agent exposure.** All functions are pure transforms (nothing to leak), but
   deny `context::assemble` and `context::compact` to in-run agents in
-  cost-sensitive deployments — they can trigger a summariser call.
+  cost-sensitive deployments — they can start a summariser call.
   `context::count-tokens` and `context::prune` are always safe.
 - **Degraded engine.** With `llm-router` absent the harness still gets budgeted
   output: limits fall back (or use inline `limits`), prune runs, and an

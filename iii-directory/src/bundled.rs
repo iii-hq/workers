@@ -190,7 +190,7 @@ mod tests {
         assert!(!default.hidden);
         assert_eq!(
             default.composer_placeholder.as_deref(),
-            Some("Example: Explain this project and help me decide what to work on next.")
+            Some("Explain how this project works…")
         );
         assert!(
             by_id("iii").hidden,
@@ -224,6 +224,55 @@ mod tests {
         assert_eq!(agent_body, prompt_body);
     }
 
+    /// The general MCP rules: frontmatter like the other shipped skills, and
+    /// each rule with the functions it points to.
+    #[test]
+    fn the_mcp_rules_skill_names_each_rule() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/for-mcp-agents.md");
+        let raw =
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let (fm, body) = fs_source::split_frontmatter(&raw);
+        let fm = fm.expect("frontmatter");
+        assert!(fm.contains("name: iii-directory-for-mcp-agents"), "{fm}");
+        assert!(fm.contains("description:"), "{fm}");
+        for needle in [
+            "configuration::set",
+            "compose::add",
+            "ade::compose::edit",
+            "worker-compose.yaml",
+            "iii_observe",
+            "cron::on-tick",
+            "iii_secret_store",
+            "secret://",
+            "observable: false",
+            "ade::status",
+            "http::status",
+            "III_URL",
+            "directory::search_functions",
+            "engine::functions::info",
+        ] {
+            assert!(body.contains(needle), "{needle} missing");
+        }
+        // `harness::on-timer` is the harness's; an MCP agent does not have it.
+        assert!(!body.contains("harness::on-timer"));
+        let flat = body.replace('\n', " ");
+        // iii_observations_sse creates its own observer; it does not stream
+        // an existing iii_observe observer's observations.
+        assert!(
+            !flat.contains("or stream them with"),
+            "SSE described as a reader"
+        );
+        assert!(
+            flat.contains("`iii_observations_sse` instead of `iii_observe`"),
+            "{flat}"
+        );
+        // Session observers end with the MCP session; a lasting schedule
+        // belongs to a worker.
+        assert!(flat.contains("removed when the MCP session ends"), "{flat}");
+        assert!(flat.contains("a worker you control"), "{flat}");
+    }
+
     /// The bundled `iii` body IS the harness default identity, byte for byte.
     /// The include below resolves only in the monorepo layout (test-only),
     /// which is the point: the two copies cannot drift without this failing.
@@ -232,6 +281,28 @@ mod tests {
         let raw = bundled_agent_raw("iii").unwrap();
         let (_, body) = fs_source::split_frontmatter(raw);
         assert_eq!(body, include_str!("../../harness/prompts/default.txt"));
+    }
+
+    #[test]
+    fn bundled_prompts_teach_namespaces() {
+        for id in ["default", "iii"] {
+            let (_, body) = fs_source::split_frontmatter(bundled_agent_raw(id).unwrap());
+            let normalized = body.replace('\n', " ");
+            assert!(
+                normalized.contains(
+                    "If a search candidate lists `namespaces`, its id exists in each of them"
+                ),
+                "{id}"
+            );
+            assert!(
+                normalized.contains("next to `function`, never inside `payload`"),
+                "{id}"
+            );
+            assert!(
+                !normalized.contains("Do not add `namespace` or `file` yourself."),
+                "{id}"
+            );
+        }
     }
 
     /// A decision with discrete options goes through `harness::ask` (a card

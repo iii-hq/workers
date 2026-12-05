@@ -1,11 +1,11 @@
 import { SandboxErrorView } from '@/components/chat/sandbox/ErrorView'
 import { parseSandboxErrorDisplay } from '@/components/chat/sandbox/parsers'
-import type { FunctionTriggerMessage } from '@/types/chat'
+import type { FunctionCallMessage } from '@/types/chat'
 import { ModelsListView } from './ModelsListView'
 import { isRouterFunction, unwrapEnvelope } from './parsers'
 
 /* The known router::* set lives in parsers.ts (ROUTER_FUNCTION_IDS) so the
-   dispatcher and schemas share one source of truth. */
+ dispatcher and schemas share one source of truth. */
 export { isRouterFunction, ROUTER_FUNCTION_IDS } from './parsers'
 
 /** Branded function-id label, mirroring the other namespace modules. */
@@ -22,7 +22,7 @@ export function RouterFunctionIdLabel({ functionId }: { functionId: string }) {
   )
 }
 
-function tryRender(message: FunctionTriggerMessage): React.ReactNode | null {
+function tryRender(message: FunctionCallMessage): React.ReactNode | null {
   if (!isRouterFunction(message.functionId)) return null
   if (message.pendingApproval) return null
 
@@ -52,7 +52,7 @@ function tryRender(message: FunctionTriggerMessage): React.ReactNode | null {
  * there's nothing meaningful to preview.
  */
 function tryRenderPreview(
-  _message: FunctionTriggerMessage,
+  _message: FunctionCallMessage,
 ): React.ReactNode | null {
   return null
 }

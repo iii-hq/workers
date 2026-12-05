@@ -22,18 +22,17 @@ const SHEET =
 
 const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   'App.tsx': {
-    max: 16,
+    max: 14,
     reason:
-      'phone chrome: the workspace strip snaps one panel at a time on phones, phone header vs desktop menu bar, dialog sized against the viewport',
+      'phone chrome: the workspace strip snaps one panel at a time on phones, dialog sized against the viewport',
   },
   'components/CommandPalette.tsx': {
-    max: 31,
+    max: 15,
     reason:
       'phone chrome: full-screen on phones vs a centred dialog, keyboard hints only where a keyboard is',
   },
   'components/chat/ActiveSubagentChips.tsx': { max: 1, reason: TOUCH },
   'components/chat/AddProviderPanel.tsx': { max: 8, reason: SHEET },
-  'components/chat/ChatPanel.tsx': { max: 4, reason: TOUCH },
   'components/chat/ChatView.tsx': {
     max: 6,
     reason: 'phone chrome: phone header hides the status dot; touch sizes',
@@ -47,40 +46,37 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     max: 94,
     reason: `${SHEET} (the sheet switches at 768px, see mobileSheet)`,
   },
-  'components/chat/EmptyState.tsx': { max: 8, reason: TOUCH },
+  'components/chat/EmptyState.tsx': { max: 11, reason: TOUCH },
   'components/chat/Message.tsx': {
     max: 27,
     reason: 'phone chrome: hover-revealed actions need a pointer; 16px copy',
   },
-  'components/chat/MessageList.tsx': { max: 4, reason: TOUCH },
   'components/chat/ModelPicker.tsx': { max: 22, reason: SHEET },
   'components/chat/ModelWaitingIndicator.tsx': { max: 2, reason: TOUCH },
-  'components/chat/ProviderConfigurationPanel.tsx': { max: 2, reason: TOUCH },
   'components/chat/ProviderSettingsForm.tsx': { max: 15, reason: TOUCH },
   'components/chat/ReasoningEffortSlider.tsx': { max: 2, reason: TOUCH },
   'components/chat/SessionAddonsPicker.tsx': { max: 1, reason: TOUCH },
-  'components/chat/SessionTriggers.tsx': { max: 3, reason: TOUCH },
   'components/chat/SystemNotice.tsx': { max: 29, reason: TOUCH },
   'components/chat/SystemPromptPicker.tsx': { max: 3, reason: TOUCH },
-  'components/chat/engine/RegisterTriggerView.tsx': { max: 10, reason: TOUCH },
+  'components/chat/engine/ObserveView.tsx': { max: 10, reason: TOUCH },
   'components/chat/harness/SpawnView.tsx': { max: 7, reason: TOUCH },
   'components/chat/sandbox/ErrorCard.tsx': { max: 18, reason: TOUCH },
-  'components/function-trigger/FunctionTriggerCard.tsx': {
-    max: 6,
-    reason: TOUCH,
-  },
   'components/permissions/FullModeConfirmDialog.tsx': {
     max: 8,
     reason: 'phone chrome: stacked 48px buttons in the phone dialog',
   },
-  'components/sidebar/ConversationRow.tsx': { max: 1, reason: TOUCH },
   'components/sidebar/ConversationSidebar.tsx': { max: 4, reason: TOUCH },
-  'components/trigger-activity/TriggerActivityCard.tsx': {
+  'components/observer-activity/ObserverActivityCard.tsx': {
     max: 18,
     reason: TOUCH,
   },
-  'components/trigger-activity/TriggerDetails.tsx': { max: 7, reason: TOUCH },
+  'components/observer-activity/ObserverDetails.tsx': { max: 7, reason: TOUCH },
   'components/ui/ActivityMetadata.tsx': { max: 2, reason: TOUCH },
+  'components/ui/ComposerPill.tsx': {
+    max: 2,
+    reason:
+      'phone chrome: the pill is 40px/16px on touch, 32px/14px on desktop',
+  },
   'components/ui/ActivityStatus.tsx': { max: 2, reason: TOUCH },
   'components/ui/Badge.tsx': { max: 1, reason: TOUCH },
   'components/ui/BottomSheet.tsx': {
@@ -95,34 +91,39 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   'components/ui/Dialog.tsx': { max: 3, reason: TOUCH },
   'components/ui/ImageViewer.tsx': { max: 5, reason: TOUCH },
   'components/ui/Input.tsx': { max: 2, reason: TOUCH },
+  'components/ui/JumpPill.tsx': { max: 2, reason: TOUCH },
+  'components/ui/SearchField.tsx': { max: 2, reason: TOUCH },
   'components/ui/OpenDetailsAffordance.tsx': { max: 5, reason: TOUCH },
   'components/ui/PageChrome.tsx': { max: 3, reason: TOUCH },
   'components/ui/RawValueInput.tsx': {
     max: 2,
     reason: 'phone chrome: the input and its button stack as 44px rows',
   },
-  'components/ui/Select.tsx': { max: 6, reason: TOUCH },
+  'components/ui/Select.tsx': {
+    max: 8,
+    reason:
+      'phone chrome: touch sizes and 16px text; the toolbar pill is 40px on touch, 32px on desktop like the model pill',
+  },
   'components/ui/Selector.tsx': { max: 2, reason: TOUCH },
   'components/ui/SettingsDeck.tsx': { max: 4, reason: TOUCH },
   'components/workspace/EmptyPane.tsx': { max: 2, reason: TOUCH },
   'components/workspace/TabStrip.tsx': { max: 7, reason: TOUCH },
+  'components/workspace/WorkspaceHeader.tsx': {
+    max: 2,
+    reason: 'phone chrome: phone header vs desktop menu bar',
+  },
   'components/workspace/pane-controls.tsx': {
     max: 5,
     reason: 'phone chrome: split handles and pane rails need a pointer',
-  },
-  'pages/Configuration/index.tsx': { max: 14, reason: TOUCH },
-  'pages/Configuration/tabs/WorkersTab/WorkerEditor.tsx': {
-    max: 1,
-    reason: TOUCH,
   },
 }
 
 /** CSS files that may keep width media queries, with today's count. */
 const cssMediaAllowlist: Record<string, { max: number; reason: string }> = {
   'index.css': {
-    max: 3,
+    max: 4,
     reason:
-      'phone chrome: the one-line phone composer, 16px editor text, side-by-side panel motion',
+      'phone chrome: the one-line phone composer, 16px editor text, side-by-side panel motion, where the shell chrome ends for overlays',
   },
   'styles/ui-recipes.css': {
     max: 4,
@@ -133,19 +134,37 @@ const cssMediaAllowlist: Record<string, { max: number; reason: string }> = {
     max: 1,
     reason: 'phone chrome: one row in the popover, stacked in the phone sheet',
   },
+  'pages/Workers/workers.css': {
+    max: 1,
+    reason:
+      'phone chrome: the header bar is 56px with 48px touch targets below 640px; a narrow desktop pane keeps 32px controls',
+  },
 }
 
 // A Tailwind variant prefix (`sm:px-3`, `max-sm:hidden`), not an object key
-// (`sm: '...'`) and not a container variant (`@sm:`).
-const VIEWPORT_UTILITY = /(?<![@\w])(?:max-)?(?:2xl|sm|md|lg|xl):(?=\S)/g
+// (`sm: '...'`) and not a container variant (`@sm:`, `@max-md:`).
+const VIEWPORT_UTILITY =
+  /(?<![@\w])(?:(?<!@)max-)?(?<!@max-)(?:2xl|sm|md|lg|xl):(?=\S)/g
 const WIDTH_MEDIA = /@media[^{]*\((?:min|max)-width/g
 
+// The Traces screen, built from this workspace package.
+const tracesRoot = join(srcRoot, '../../../packages/traces-ui/src')
+
 function walk(ext: string): string[] {
-  return readdirSync(srcRoot, { recursive: true, encoding: 'utf8' })
+  const traces = readdirSync(tracesRoot, { recursive: true, encoding: 'utf8' })
+    .filter((file) => !file.startsWith('ui/shadcn/'))
+    .map((file) => relative(srcRoot, join(tracesRoot, file)))
+  return [
+    ...readdirSync(srcRoot, { recursive: true, encoding: 'utf8' }),
+    ...traces,
+  ]
     .filter((file) => file.endsWith(ext))
     .map((file) => relative(srcRoot, join(srcRoot, file)))
     .filter(
       (file) =>
+        // shadcn registry components are vendored as generated; their
+        // phone-vs-desktop utilities are the registry's, not the console's.
+        !file.startsWith('components/shadcn/') &&
         !file.startsWith('demo/') &&
         !file.endsWith('.stories.tsx') &&
         !file.endsWith('.test.tsx'),

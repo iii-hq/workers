@@ -4,26 +4,28 @@
  * unregistering restores what it shadowed, and removal is idempotent.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type {
   RegisteredConfigForm,
+  RegisteredObserverActivityRenderer,
   RegisteredOverlay,
   RegisteredProviderConfigForm,
   RegisteredSessionChip,
-  RegisteredTriggerActivityRenderer,
 } from './ui-slots'
 import {
   getExtConfigForm,
+  getExtMessageBlockRenderers,
+  getExtObserverActivityRenderers,
   getExtOverlays,
   getExtProviderConfigForm,
   getExtSessionChips,
-  getExtTriggerActivityRenderers,
   isExtConfigFormPending,
   registerExtConfigForm,
+  registerExtMessageBlockRenderer,
+  registerExtObserverActivityRenderer,
   registerExtOverlay,
   registerExtProviderConfigForm,
   registerExtSessionChip,
-  registerExtTriggerActivityRenderer,
 } from './ui-slots'
 
 function chip(id: string, path: string): RegisteredSessionChip {
@@ -146,11 +148,11 @@ describe('provider config form slot', () => {
   })
 })
 
-describe('trigger activity renderer slot', () => {
+describe('observer activity renderer slot', () => {
   function renderer(
     id: string,
     path: string,
-  ): RegisteredTriggerActivityRenderer {
+  ): RegisteredObserverActivityRenderer {
     return {
       path,
       scope: path.split('/')[0],
@@ -163,24 +165,55 @@ describe('trigger activity renderer slot', () => {
   }
 
   it('keeps registration order and removes exactly the disposed entry', () => {
-    const offA = registerExtTriggerActivityRenderer(
+    const offA = registerExtObserverActivityRenderer(
       renderer('first', 'first/page.js'),
     )
-    const offB = registerExtTriggerActivityRenderer(
+    const offB = registerExtObserverActivityRenderer(
       renderer('second', 'second/page.js'),
     )
 
     expect(
-      getExtTriggerActivityRenderers().map(({ renderer }) => renderer.id),
+      getExtObserverActivityRenderers().map(({ renderer }) => renderer.id),
     ).toEqual(['first', 'second'])
 
     offA()
     offA()
     expect(
-      getExtTriggerActivityRenderers().map(({ renderer }) => renderer.id),
+      getExtObserverActivityRenderers().map(({ renderer }) => renderer.id),
     ).toEqual(['second'])
 
     offB()
-    expect(getExtTriggerActivityRenderers()).toEqual([])
+    expect(getExtObserverActivityRenderers()).toEqual([])
+  })
+})
+
+describe('message block renderer slot', () => {
+  const block = (tag: string, path: string) =>
+    registerExtMessageBlockRenderer({
+      tag,
+      path,
+      scope: path.split('/')[0],
+      render: () => null,
+    })
+
+  it('looks renderers up by tag, the last registration winning', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const offA = block('workflow_input', 'workflow/page.js')
+    const offB = block('review_note', 'review/page.js')
+    const offC = block('workflow_input', 'other/page.js')
+
+    expect(warn).toHaveBeenCalledTimes(1)
+    const byTag = getExtMessageBlockRenderers()
+    expect([...byTag.keys()]).toEqual(['workflow_input', 'review_note'])
+    expect(byTag.get('workflow_input')?.path).toBe('other/page.js')
+
+    offC()
+    expect(getExtMessageBlockRenderers().get('workflow_input')?.path).toBe(
+      'workflow/page.js',
+    )
+    offA()
+    offB()
+    expect(getExtMessageBlockRenderers().size).toBe(0)
+    warn.mockRestore()
   })
 })

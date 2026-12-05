@@ -1,10 +1,11 @@
-import * as SelectPrimitive from '@radix-ui/react-select'
-import { Check, ChevronDown, ChevronUp } from 'lucide-react'
+import { Select as SelectPrimitive } from '@base-ui/react/select'
+import { Check, ChevronDown } from 'lucide-react'
 import type * as React from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { SelectContent } from '@/components/shadcn/select'
+import { composerPillClass } from '@/components/ui/ComposerPill'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 import {
   BottomSheet,
@@ -49,8 +50,13 @@ interface SelectProps<T extends string> {
   name?: string
   /** Stable configuration path applied to the visible trigger for deep-link focus. */
   'data-field'?: string
-  /** Compact text-only trigger used in inline sentences and setup controls. */
-  appearance?: 'default' | 'inline'
+  /**
+   * `inline` is the compact text-only trigger used in inline sentences and
+   * setup controls. `pill` is the quiet toolbar pill beside the composer's
+   * model and agent pickers: icon, label, chevron, tinted only while hovered
+   * or open; 40px on touch, 32px on desktop.
+   */
+  appearance?: 'default' | 'inline' | 'pill'
   /** Overrides the trigger appearance's default chevron visibility. */
   showChevron?: boolean
   /** Forwarded to the trigger for screen-readers. */
@@ -85,6 +91,13 @@ interface SelectProps<T extends string> {
    * `SelectPrimitive.Label` (or another labelling element).
    */
   renderGroupHeader?: (group: SelectGroup<T>) => React.ReactNode
+  /**
+   * Classes for the desktop popup. The popup is as wide as the trigger by
+   * default; a compact trigger whose options carry descriptions widens it.
+   */
+  popupClassName?: string
+  /** Icon or mark shown before the selected label in the desktop trigger. */
+  leading?: React.ReactNode
 }
 
 export type { SelectGroup, SelectOption }
@@ -131,6 +144,8 @@ export function Select<T extends string>({
   emptyLabel,
   onClear,
   renderGroupHeader,
+  popupClassName,
+  leading,
   ...aria
 }: SelectProps<T>) {
   const [open, setOpen] = useState(false)
@@ -153,14 +168,16 @@ export function Select<T extends string>({
   const selected = flatOptions.find((o) => o.value === value)
   // Feed Radix `""` when nothing matches so it shows the placeholder instead
   // of rendering the raw (possibly `undefined`) token.
-  const rootValue = selected ? (value as string) : ''
+  const rootValue = selected ? (value as string) : null
 
   const heading = sheetTitle ?? aria['aria-label'] ?? 'Select option'
-  const chevronVisible = showChevron ?? appearance === 'default'
+  const chevronVisible = showChevron ?? appearance !== 'inline'
   const triggerClassName = cn(
-    appearance === 'inline'
-      ? 'relative inline-flex min-h-5.5 min-w-0 items-center border-dashed border-b border-ink-faint/50 px-0.5 font-sans text-base font-medium text-ink hover:border-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus data-[state=open]:border-ink sm:text-[0.8125rem]'
-      : 'inline-flex h-12 max-w-full min-w-0 items-center justify-between gap-x-2 rounded-sm border border-transparent bg-surface px-3 font-sans text-base text-ink hover:bg-surface-hover focus:border-rule-focus focus:outline-none data-[state=open]:border-rule-focus data-[placeholder]:text-ink-ghost sm:h-9 sm:text-[13px]',
+    appearance === 'inline' &&
+      'relative inline-flex min-h-5.5 min-w-0 items-center border-dashed border-b border-ink-faint/50 px-0.5 font-inter text-base font-medium text-ink hover:border-input focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:border-input sm:text-sm',
+    appearance === 'pill' && composerPillClass,
+    appearance === 'default' &&
+      'inline-flex h-12 max-w-full min-w-0 items-center justify-between gap-x-2 rounded-sm border border-transparent bg-surface px-3 font-inter text-base text-ink hover:bg-surface-hover focus:border-ring focus:outline-none data-[state=open]:border-ring data-[placeholder]:text-ink-ghost sm:h-9 sm:text-sm',
     disabled && 'pointer-events-none opacity-40',
     className,
   )
@@ -198,7 +215,7 @@ export function Select<T extends string>({
   }
 
   function handleMobileValueChange(next: string) {
-    handleValueChange(next)
+    if (next !== rootValue) handleValueChange(next)
     closeMobilePicker(embeddedInSheet)
   }
 
@@ -227,7 +244,7 @@ export function Select<T extends string>({
 
   const mobilePanel = (
     <SelectSheetPanel
-      value={rootValue}
+      value={rootValue ?? ''}
       options={options}
       groups={groups}
       allowEmpty={allowEmpty}
@@ -257,6 +274,11 @@ export function Select<T extends string>({
         onClick={() => handleOpenChange(!open)}
         className={triggerClassName}
       >
+        {leading ? (
+          <span aria-hidden className="flex shrink-0 items-center">
+            {leading}
+          </span>
+        ) : null}
         <span className="min-w-0 flex-1 truncate text-left">
           {selected?.label ?? placeholder}
         </span>
@@ -354,7 +376,7 @@ export function Select<T extends string>({
       ) : null}
       <SelectPrimitive.Root
         value={rootValue}
-        onValueChange={handleValueChange}
+        onValueChange={(next) => handleValueChange(next ?? '')}
         open={open}
         onOpenChange={handleOpenChange}
         disabled={disabled}
@@ -369,24 +391,34 @@ export function Select<T extends string>({
           aria-describedby={aria['aria-describedby']}
           className={triggerClassName}
         >
-          {/*
-           * Radix's `Select.Value` strips `className`/`style` from the span it
-           * renders, so truncation has to live on a wrapper we control. The
-           * wrapper is the flex item (`flex-1 min-w-0`) and owns the ellipsis;
-           * `white-space: nowrap` inherits into Radix's inline span, keeping the
-           * label on one line so the trigger stays at its fixed height.
-           */}
-          <span className="min-w-0 flex-1 truncate text-left">
+          {/* The wrapper is the flex item (`flex-1 min-w-0`) and owns the
+ ellipsis, keeping the label on one line so the trigger stays at
+ its fixed height. */}
+          {leading ? (
+            <span aria-hidden className="flex shrink-0 items-center">
+              {leading}
+            </span>
+          ) : null}
+          <span
+            data-slot="select-label"
+            className="min-w-0 flex-1 truncate text-left"
+          >
             <SelectPrimitive.Value placeholder={placeholder}>
               {selected?.label}
             </SelectPrimitive.Value>
           </span>
           {chevronVisible ? (
-            <SelectPrimitive.Icon asChild>
-              <span aria-hidden className="shrink-0 text-ink-faint">
-                <ChevronDown size={16} strokeWidth={1} />
-              </span>
-            </SelectPrimitive.Icon>
+            <SelectPrimitive.Icon
+              render={
+                <span
+                  aria-hidden
+                  data-slot="select-chevron"
+                  className="shrink-0 text-ink-faint"
+                >
+                  <ChevronDown size={16} strokeWidth={1} />
+                </span>
+              }
+            />
           ) : (
             <span
               className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
@@ -395,66 +427,53 @@ export function Select<T extends string>({
           )}
         </SelectPrimitive.Trigger>
 
-        <SelectPrimitive.Portal>
-          <PortalScope>
-            <SelectPrimitive.Content
-              position="popper"
-              sideOffset={4}
-              collisionPadding={8}
-              collisionBoundary={panelBoundary ?? undefined}
-              className={cn(
-                'iii-ui-motion-dropdown z-50 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-md bg-panel-raised font-sans text-base text-ink shadow-floating sm:text-[13px]',
-              )}
-            >
-              <SelectPrimitive.ScrollUpButton className="flex items-center justify-center h-5 text-ink-faint cursor-default">
-                <ChevronUp size={16} strokeWidth={1} aria-hidden="true" />
-              </SelectPrimitive.ScrollUpButton>
-              <SelectPrimitive.Viewport className="p-1 max-h-[min(60vh,var(--radix-select-content-available-height))]">
-                {allowEmpty ? (
-                  <SelectItem
-                    value={EMPTY_VALUE}
-                    label={emptyLabel ?? 'None'}
-                  />
-                ) : null}
-                {groups
-                  ? groups.map((g) => (
-                      <SelectPrimitive.Group key={g.label}>
-                        {renderGroupHeader ? (
-                          renderGroupHeader(g)
-                        ) : (
-                          <SelectPrimitive.Label className="px-3 pt-2 pb-1 text-[12px] font-semibold text-ink-faint">
-                            {g.label}
-                          </SelectPrimitive.Label>
-                        )}
-                        {g.options.map((opt) => (
-                          <SelectItem
-                            key={opt.value}
-                            value={opt.value}
-                            label={opt.label}
-                            title={opt.title}
-                            description={opt.description}
-                            disabled={opt.disabled}
-                          />
-                        ))}
-                      </SelectPrimitive.Group>
-                    ))
-                  : (options ?? []).map((opt) => (
-                      <SelectItem
-                        key={opt.value}
-                        value={opt.value}
-                        label={opt.label}
-                        title={opt.title}
-                        description={opt.description}
-                        disabled={opt.disabled}
-                      />
-                    ))}
-              </SelectPrimitive.Viewport>
-              <SelectPrimitive.ScrollDownButton className="flex items-center justify-center h-5 text-ink-faint cursor-default">
-                <ChevronDown size={16} strokeWidth={1} aria-hidden="true" />
-              </SelectPrimitive.ScrollDownButton>
-            </SelectPrimitive.Content>
-          </PortalScope>
-        </SelectPrimitive.Portal>
+        {/* The shadcn (Base UI) list: portalled under the worker's scope,
+ aligned to the trigger, with the scroll arrows built in. */}
+        <SelectContent
+          align="start"
+          alignItemWithTrigger={false}
+          collisionBoundary={panelBoundary ?? undefined}
+          className={cn(
+            'max-h-[min(60vh,var(--available-height))] p-1 text-base sm:text-sm',
+            popupClassName,
+          )}
+        >
+          {allowEmpty ? (
+            <SelectItem value={EMPTY_VALUE} label={emptyLabel ?? 'None'} />
+          ) : null}
+          {groups
+            ? groups.map((g) => (
+                <SelectPrimitive.Group key={g.label}>
+                  {renderGroupHeader ? (
+                    renderGroupHeader(g)
+                  ) : (
+                    <SelectPrimitive.GroupLabel className="px-2 pt-2 pb-1 text-xs font-medium text-ink-faint">
+                      {g.label}
+                    </SelectPrimitive.GroupLabel>
+                  )}
+                  {g.options.map((opt) => (
+                    <SelectItem
+                      key={opt.value}
+                      value={opt.value}
+                      label={opt.label}
+                      title={opt.title}
+                      description={opt.description}
+                      disabled={opt.disabled}
+                    />
+                  ))}
+                </SelectPrimitive.Group>
+              ))
+            : (options ?? []).map((opt) => (
+                <SelectItem
+                  key={opt.value}
+                  value={opt.value}
+                  label={opt.label}
+                  title={opt.title}
+                  description={opt.description}
+                  disabled={opt.disabled}
+                />
+              ))}
+        </SelectContent>
       </SelectPrimitive.Root>
     </>
   )
@@ -493,8 +512,15 @@ function SelectSheetPanel<T extends string>({
     return (
       <label
         key={option.value}
+        onClick={(event) => {
+          if (!selected || disabled || option.disabled) return
+          // Checked radios do not emit change. Dismiss on activation while
+          // preventing the label from forwarding another click to its input.
+          event.preventDefault()
+          onChange(option.value)
+        }}
         className={cn(
-          'relative flex min-h-14 w-full min-w-0 cursor-pointer items-center gap-3 px-3 py-2 text-left font-sans text-base text-ink hover:bg-surface-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-rule-focus',
+          'relative flex min-h-14 w-full min-w-0 cursor-pointer items-center gap-3 px-3 py-2 text-left font-inter text-base text-ink hover:bg-surface-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-ring/50',
           (disabled || option.disabled) &&
             'pointer-events-none cursor-default opacity-40',
         )}
@@ -537,7 +563,7 @@ function SelectSheetPanel<T extends string>({
         ) : null}
         {groups.map((group) => (
           <fieldset key={group.label} disabled={disabled}>
-            <legend className="px-1 pb-1 font-sans text-sm font-medium text-ink-faint">
+            <legend className="px-1 pb-1 font-inter text-sm font-medium text-ink-faint">
               {group.label}
             </legend>
             <div className="divide-y divide-edge overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge">
@@ -582,19 +608,26 @@ function SelectItem({
       title={title}
       disabled={disabled}
       className={cn(
-        'relative flex min-h-12 cursor-pointer select-none items-center rounded-xs py-2 pr-3 pl-7 outline-none sm:min-h-0 sm:py-1.5',
-        'data-[highlighted]:bg-surface-hover data-[highlighted]:text-ink',
-        'data-[state=checked]:text-ink',
-        'data-[disabled]:opacity-40 data-[disabled]:pointer-events-none',
+        // The check sits at the right, as in the shadcn item, so the text
+        // starts at the row's edge instead of behind a 28px empty column.
+        // `pr-8` keeps long labels clear of it (8px inset + 16px check + gap).
+        'relative flex min-h-12 cursor-pointer select-none items-center rounded-md py-2 pr-8 pl-2 outline-none sm:min-h-0 sm:py-1.5',
+        'data-highlighted:bg-muted data-highlighted:text-foreground',
+        'data-selected:text-foreground',
+        'data-disabled:pointer-events-none data-disabled:opacity-40',
       )}
     >
-      <SelectPrimitive.ItemIndicator className="absolute left-2 top-1/2 -translate-y-1/2 text-ink">
-        <span aria-hidden>✓</span>
+      <SelectPrimitive.ItemIndicator
+        render={
+          <span className="absolute right-2 top-1/2 -translate-y-1/2 text-ink" />
+        }
+      >
+        <Check size={16} aria-hidden />
       </SelectPrimitive.ItemIndicator>
       <div className="min-w-0">
         <SelectPrimitive.ItemText>{label}</SelectPrimitive.ItemText>
         {description ? (
-          <div className="truncate text-[11px] leading-[1.5] text-ink-faint">
+          <div className="truncate text-xs leading-[1.5] text-ink-faint">
             {description}
           </div>
         ) : null}

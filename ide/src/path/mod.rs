@@ -48,14 +48,30 @@ pub(crate) fn canonicalize_with_fallback(p: &Path) -> std::io::Result<PathBuf> {
             };
             let mut walk = canon_anc;
             for component in suffix.components() {
-                walk.push(component);
-                if let Ok(md) = std::fs::symlink_metadata(&walk) {
-                    if md.file_type().is_symlink() {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::InvalidInput,
-                            format!("dangling symlink in path: {}", walk.display()),
-                        ));
+                match component {
+                    Component::ParentDir => {
+                        walk.pop();
+                        continue;
                     }
+                    Component::CurDir => continue,
+                    Component::Normal(name) => walk.push(name),
+                    _ => return Err(std::io::Error::other("unexpected rooted path suffix")),
+                }
+                // After a missing component and `..`, the walk may re-enter
+                // existing directories. Resolve them before appending the tail.
+                match std::fs::symlink_metadata(&walk) {
+                    Ok(md) => match std::fs::canonicalize(&walk) {
+                        Ok(resolved) => walk = resolved,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound && md.is_symlink() => {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidInput,
+                                format!("dangling symlink in path: {}", walk.display()),
+                            ));
+                        }
+                        Err(e) => return Err(e),
+                    },
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e),
                 }
             }
             return Ok(normalize_lexical(&walk));
@@ -102,6 +118,7 @@ mod tests {
         assert_eq!(normalize_lexical(Path::new("/a/b")), PathBuf::from("/a/b"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn canonicalize_existing_path_resolves_symlinks() {
         let tmp = tempdir().unwrap();
@@ -109,6 +126,17 @@ mod tests {
         std::os::unix::fs::symlink(tmp.path().join("real"), tmp.path().join("link")).unwrap();
         let got = canonicalize_with_fallback(&tmp.path().join("link")).unwrap();
         assert_eq!(got, std::fs::canonicalize(tmp.path().join("real")).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_then_parent_resolves_existing_link() {
+        let root = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("link")).unwrap();
+        let resolved =
+            canonicalize_with_fallback(&root.path().join("missing/../link/new")).unwrap();
+        assert_eq!(resolved, outside.path().canonicalize().unwrap().join("new"));
     }
 
     #[test]
@@ -119,6 +147,7 @@ mod tests {
         assert_eq!(got, canon.join("does/not/exist.txt"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn canonicalize_through_escaping_symlink_resolves_outside() {
         // An existing symlink whose target is outside is RESOLVED (not left
@@ -131,6 +160,7 @@ mod tests {
         assert!(!got.starts_with(std::fs::canonicalize(tmp.path()).unwrap()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn canonicalize_dangling_symlink_in_tail_errors() {
         let tmp = tempdir().unwrap();

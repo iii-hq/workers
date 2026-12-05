@@ -8,8 +8,8 @@ use crate::curated::{base_id, enrich, is_legacy_generation};
 use crate::errors::upstream_unavailable;
 use crate::{router_client, state};
 use futures::future::BoxFuture;
-use iii_sdk::errors::Error;
 use iii_sdk::IIIClient;
+use iii_sdk::errors::Error;
 use llm_router::types::model::Model;
 use llm_router::types::router::{RefreshModelsRequest, RefreshModelsResponse};
 use serde_json::Value;
@@ -153,9 +153,17 @@ pub async fn refresh_models(iii: &IIIClient, http: &reqwest::Client) -> Result<u
     };
     let credential_value = crate::config::credential_parts(&credential);
 
-    let url = models_url(resolved.api_url.as_deref().unwrap_or(DEFAULT_API_URL));
+    let api_url = resolved.api_url.as_deref().unwrap_or(DEFAULT_API_URL);
+    let url = models_url(api_url);
     match fetch_live_models(http, &url, credential_value).await {
-        FetchOutcome::Ok(models) => {
+        FetchOutcome::Ok(mut models) => {
+            // Fast mode is an api.openai.com feature; a compatible gateway
+            // may reject `service_tier`, so its rows advertise no tiers.
+            if !crate::request::is_official_endpoint(api_url) {
+                for model in &mut models {
+                    model.speeds = None;
+                }
+            }
             let count = models.len();
             router_client::reconcile(iii, models, token.as_deref()).await?;
             Ok(count)
@@ -174,9 +182,9 @@ pub fn make_refresh_models(
     iii: IIIClient,
     http: reqwest::Client,
 ) -> impl Fn(RefreshModelsRequest) -> BoxFuture<'static, Result<RefreshModelsResponse, Error>>
-       + Send
-       + Sync
-       + 'static {
++ Send
++ Sync
++ 'static {
     move |_req: RefreshModelsRequest| {
         let (iii, http) = (iii.clone(), http.clone());
         Box::pin(async move {

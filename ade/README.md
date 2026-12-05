@@ -5,7 +5,7 @@
 **A single binary. A chat. A trace explorer. The whole [iii](https://github.com/iii-hq) engine in your browser.**
 
 <p>
-  <a href="#install"><img alt="Install: iii trigger compose::add worker=ade" src="https://img.shields.io/badge/install-iii%20trigger%20compose%3A%3Aadd%20worker%3Dade-0a84ff?style=flat-square"></a>
+  <a href="#install"><img alt="Install: iii call compose::add worker=ade" src="https://img.shields.io/badge/install-iii%20call%20compose%3A%3Aadd%20worker%3Dade-0a84ff?style=flat-square"></a>
   <a href="../LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue.svg?style=flat-square"></a>
   <a href="https://www.rust-lang.org"><img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-rust-orange?style=flat-square&logo=rust&logoColor=white"></a>
   <a href="https://react.dev"><img alt="React 19" src="https://img.shields.io/badge/react-19-149eca?style=flat-square&logo=react&logoColor=white"></a>
@@ -16,22 +16,25 @@
 
 <p align="center">
   <a href="https://raw.githubusercontent.com/iii-hq/workers/main/ade/docs/images/console-traces.webp">
-    <img src="https://raw.githubusercontent.com/iii-hq/workers/main/ade/docs/images/console-traces.webp" alt="console — chat and OpenTelemetry trace explorer in a single binary" width="100%" />
+    <img src="https://raw.githubusercontent.com/iii-hq/workers/main/ade/docs/images/console-traces.webp" alt="ADE — chat and OpenTelemetry trace explorer in a single binary" width="100%" />
   </a>
 </p>
 
 ## Notice: renamed from `console`
 
-This worker used to be called `console`. Only its identity changed, so nothing that talks to it needs to be rewritten:
+This worker used to be called `console`. Its worker identity and function namespace now use `ade`:
 
-- worker name, binary, Cargo package and registry entry: `console` → `ade` (`iii trigger compose::add worker=ade`, `npx skills add iii-hq/workers --skill ade`)
+- worker name, binary, Cargo package and registry entry: `console` → `ade` (`iii call compose::add worker=ade`, `npx skills add iii-hq/workers --skill ade`)
 - source directory: `console/` → `ade/`; dependents pin `ade` in their `iii.worker.yaml`
-- unchanged on purpose: the `console::*` function ids (`console::status`, `console::ui-manifest`, `console::workspace::*`, …), the `iii::console::*` stream topics, the `console` configuration entry, and the `console:script` / `console:style` trigger types shared through `iii-console-ui` / `@iii-dev/console-ui`
+- function IDs: `console::*` → `ade::*` (case-sensitive), including `ade::status`, `ade::ui-manifest`, `ade::configuration-id`, `ade::ui-content`, `ade::ui::asset`, `ade::ui::on-assets-changed`, `ade::workspace::*` and `ade::compose::*`; the observable change functions `ade::workspace::on-changed` and `ade::compose::on-changed` also use `ade::`
+- the `iii::console::*` stream topics, the `console` configuration entry and the asset paths shared through `iii-console-ui` / `@iii-dev/console-ui` keep their existing names
+
+Update consumers, observers, permissions and agent tool lists together with ADE. The old function IDs are no longer registered; there are no compatibility aliases.
 
 ## Install
 
 ```bash
-iii trigger compose::add worker=ade
+iii call compose::add worker=ade
 ```
 
 This resolves the worker, writes its declaration to `worker-compose.yaml`, and reconciles the Compose project.
@@ -46,7 +49,7 @@ iii compose --up                 # engine on ws://127.0.0.1:49134
 
 ```bash
 # New terminal, same folder
-iii trigger compose::add worker=ade # UI + /ws proxy on :3113
+iii call compose::add worker=ade # UI + /ws proxy on :3113
 open http://127.0.0.1:3113
 ```
 
@@ -54,28 +57,29 @@ The browser hits `/` for the SPA shell and upgrades `/ws` to the engine WebSocke
 
 ### Bring up the chat stack
 
-Chat runs on the [`harness`](https://github.com/iii-hq/workers/tree/main/harness) durable turn loop. Its manifest declares the whole stack as dependencies — [`session-manager`](https://github.com/iii-hq/workers/tree/main/session-manager) (the conversation store the sidebar, transcripts, and live token rendering are backed by), [`llm-router`](https://github.com/iii-hq/workers/tree/main/llm-router) (generation + the model catalog), [`context-manager`](https://github.com/iii-hq/workers/tree/main/context-manager) (the `/compact` summariser), [`approval-gate`](https://github.com/iii-hq/workers/tree/main/approval-gate) (human-in-the-loop approvals), and the provider workers — so a single command resolves and installs all of it:
+Chat runs on the [`harness`](https://github.com/iii-hq/workers/tree/main/harness) durable turn loop. Its manifest declares the whole stack as dependencies — [`session-manager`](https://github.com/iii-hq/workers/tree/main/session-manager) (the conversation store the sidebar, transcripts, and live token rendering are backed by), [`llm-router`](https://github.com/iii-hq/workers/tree/main/llm-router) (generation + the model catalog), [`context-manager`](https://github.com/iii-hq/workers/tree/main/context-manager) (the `/compact` summariser), [`approval-gate`](https://github.com/iii-hq/workers/tree/main/approval-gate) (human-in-the-loop approvals), [`document`](https://github.com/iii-hq/workers/tree/main/document) (the text of attached office documents), and the provider workers — so a single command resolves and installs all of it:
 
 ```bash
-iii trigger compose::add worker=harness
+iii call compose::add worker=harness
 ```
 
 ### Connect a model: the setup wizard
 
-The provider workers install with the harness, but they need credentials before any model appears — until then the model picker reads **no models** and chat won't generate. The first time a person loads the ADE on a machine it opens a setup wizard that does this for you — never in a browser under automation (an e2e run, an agent's browser session), which gets the page it asked for. Reopen it any time from the command palette: **Set up the harness**.
+The provider workers install with the harness, but they need credentials before any model appears — until then the model picker reads **no models** and chat won't generate. The first time a person loads the ADE on a machine it opens a setup wizard that does this for you — never in a browser under automation (an e2e run, an agent's browser session), which gets the page it asked for. Reopen it any time from the command palette: **Set up the harness**; once setup is finished it reopens on Models, past the welcome.
 
-1. **Models** — `console::onboarding::scan` looks for the Claude Code and Codex CLIs and whether each is signed in (presence and paths only, never a credential), and the step recommends what it found: a signed-in Claude Code or Codex adds [`provider-claude-code`](https://github.com/iii-hq/workers/tree/main/provider-claude-code) / [`provider-openai-codex`](https://github.com/iii-hq/workers/tree/main/provider-openai-codex) and needs no key; a CLI installed but not signed in says what to do, then **Scan again**. The [`secrets`](https://github.com/iii-hq/workers/tree/main/secrets) worker comes with `llm-router` (a dependency, so the wizard never asks to add it), and `secrets::detect` looks for provider keys in your shell profile and the project's `.env`, shows them masked (`sk-ant…9f2c`) and recommends their providers. Each key is kept where you choose: **Encrypted** (the default; a found key is imported by the secrets worker itself, a pasted one is stored there) or **Environment variable** (the variable already in `.env` is shared as it is, or a pasted key is written to `.env`). Either way only a reference, `secret://ANTHROPIC_API_KEY` or `env://ANTHROPIC_API_KEY`, is written to the `llm-router` configuration, so no key lands in `./config`. The same choice is in each provider's key field in the model picker and in **Settings → Workers → llm-router**. Every other provider worker in the registry is listed too.
-2. **Browser** (shown only when the [`browser`](https://github.com/iii-hq/workers/tree/main/browser) worker is installed and `browser::chromium::status` finds no Chromium) — one click on **Download Chromium** runs `browser::chromium::install` (about 200 MB, once per machine) and follows its `browser::chromium-install-progress` events; **I'd rather install it myself** shows the command for the OS and **Check again**. The command palette's **Install Chromium for the browser worker** and an **Install Chromium** action on a failed `browser::*` call (`chromium_missing`) open the wizard on this step.
-3. **Judge** (optional) — adds [`judge`](https://github.com/iii-hq/workers/tree/main/judge) with Jev ([`judge-typesafe`](https://github.com/iii-hq/workers/tree/main/judge-typesafe), its `TYPESAFE_API_KEY` stored encrypted by `secrets`) or a local judge, and explains where the harness uses it.
-4. **Ready** — what is connected, every worker setup added, and the project's example prompts. **Finish** closes the wizard. The prompts come from `onboarding.yaml` in the project folder (`console::onboarding::prompts`, read on each call; a missing or invalid file shows none): each one has a `title`, an optional `description`, the `agent` profile it runs with, the `prompt`, and `models`, a priority list of `{ provider, model, effort? }`. Clicking one opens a new chat with the prompt in the message box (not sent), its agent profile selected, and the first listed model the router serves here, at that effort; with none available the chat keeps its usual model.
+1. **Models** — `ade::onboarding::scan` looks for the Claude Code and Codex CLIs and whether each is signed in (presence and paths only, never a credential), and the step recommends what it found: a signed-in Claude Code or Codex adds [`provider-claude-code`](https://github.com/iii-hq/workers/tree/main/provider-claude-code) / [`provider-openai-codex`](https://github.com/iii-hq/workers/tree/main/provider-openai-codex) and needs no key; a CLI installed but not signed in says what to do, then **Scan again**. The [`secrets`](https://github.com/iii-hq/workers/tree/main/secrets) worker comes with `llm-router` (a dependency, so the wizard never asks to add it), and `secrets::detect` looks for provider keys in your shell profile and the project's `.env`, shows them masked (`sk-ant…9f2c`) and recommends their providers. Each key is kept where you choose: **Encrypted** (the default; a found key is imported by the secrets worker itself, a pasted one is stored there) or **Environment variable** (the variable already in `.env` is shared as it is, or a pasted key is written to `.env`). Either way only a reference, `secret://ANTHROPIC_API_KEY` or `env://ANTHROPIC_API_KEY`, is written to the `llm-router` configuration, so no key lands in `./config`. The same choice is in each provider's key field in the model picker and in **Settings → Workers → llm-router**. Every other provider worker in the registry is listed too.
+2. **Browser** (shown only when the [`browser`](https://github.com/iii-hq/workers/tree/main/browser) worker is installed and `browser::chromium::status` finds no Chromium) — one click on **Download Chromium** runs `browser::chromium::install` (about 200 MB, once per machine) and follows its progress through `browser::on-chromium-install-progress`; **I'd rather install it myself** shows the command for the OS and **Check again**. The command palette's **Install Chromium for the browser worker** and an **Install Chromium** action on a failed `browser::*` call (`chromium_missing`) open the wizard on this step.
+3. **Explore iii** — setup is recorded as finished, and the step offers the project's example prompts, the learn-iii tour, or closing the wizard to explore alone. Explore on my own is already picked and its button has the focus, so Enter closes setup into a chat. The prompts come from `onboarding.yaml` in the project folder (`ade::onboarding::prompts`, read on each call; a missing or invalid file shows none): each one has a `title`, an optional `description`, the `agent` profile it runs with, the `prompt`, and `models`, a priority list of `{ provider, model, effort? }`. Clicking one opens a new chat with the prompt in the message box (not sent), its agent profile selected, and the first listed model the router serves here, at that effort; with none available the chat keeps its usual model.
 
-Nothing is added without a click, and every worker a step adds is named before it runs and logged as it is added: iii is composable, and each worker adds behavior to the project (`worker-compose.yaml`). The wizard keeps everything else in plain words (no function ids, configuration entries, key references or paths); the actions behind each step are `compose::add`, `secrets::import` / `secrets::set` and a configuration write. Finishing or skipping is remembered per machine in `<data_dir>/onboarding.json` (`console::onboarding::get` / `::set`).
+   `onboarding.yaml` may also list registry kits under `kits:` (`<handle>/<name>`, optionally `@<version>`; the harness template lists `iii/deepwork`). The wizard installs them in the background as soon as it opens, one at a time, with `directory::download-kit {kit, apply: true}`; the install keeps going if setup is skipped or closed, and runs once per page load. After setup has been finished or skipped on a machine, every page load checks the kits again, wizard open or not, so a failed kit is retried by a reload. A kit already installed is `up_to_date`; one whose plan was not applied automatically (for example because a profile with the same id exists) is reviewed in Directory → Kits. A kit that fails before the Directory saves a plan is named on Explore iii and, once setup is closed, in a corner notice, each with **Try again**. A project whose iii-directory has no kit support installs nothing.
 
-The wizard opens by itself only where it can help: never once a model is connected (the router already serves one from a running provider worker), never when the router cannot answer, and never where it is turned off. A deployed ADE starts with an empty data directory, which reads as a first run, so turn it off there: `onboarding.auto_open: false` in the ADE configuration (**Settings → Workers → ADE → Setup**), or `III_CONSOLE_ONBOARDING_AUTO_OPEN=false` in the worker's environment for one environment whatever the configuration says. `console::onboarding::get` reports the result as `auto_open`. The command palette opens the wizard either way.
+Nothing is added without a click, and every worker a step adds is named before it runs and logged as it is added: iii is composable, and each worker adds behavior to the project (`worker-compose.yaml`). The wizard keeps everything else in plain words (no function ids, configuration entries, key references or paths); the actions behind each step are `compose::add`, `secrets::import` / `secrets::set` and a configuration write. Finishing or skipping is remembered per machine in `<data_dir>/onboarding.json` (`ade::onboarding::get` / `::set`).
+
+The wizard opens by itself only where it can help: never once a model is connected (the router already serves one from a running provider worker), never when the router cannot answer, and never where it is turned off. A deployed ADE starts with an empty data directory, which reads as a first run, so turn it off there: `onboarding.auto_open: false` in the ADE configuration (**Settings → Workers → ADE → Setup**), or `III_CONSOLE_ONBOARDING_AUTO_OPEN=false` in the worker's environment for one environment whatever the configuration says. `ade::onboarding::get` reports the result as `auto_open`. The command palette opens the wizard either way.
 
 After setup, every place that takes a provider key uses the same field: **Configure** in the model picker (applied at once, then checked — a key the provider refuses lists no models and is flagged as such), **Settings → Workers → llm-router**, and **Settings → Workers → judge-typesafe** (both apply on Save). It shows the reference and the masked key with **Replace** and **Remove**, offers a key found on the machine, and moves a plain-text or `${VAR}` value into the secrets worker. Where the consumer resolves `env://` references (the `environment` prop; `llm-router` does, `judge-typesafe` does not yet), it also offers keeping the key as an environment variable in the project's `.env`. Injected worker forms get it as `host.components.SecretKeyField`. A configured provider that lists no models stays in the picker, so its key can be fixed from there.
 
-Keys can come from the environment two ways. An `env://ANTHROPIC_API_KEY` reference is read by the secrets worker from the project's env file each time it is resolved, so an edit applies without a restart; the file is `.env` unless the secrets worker's `env_file` names another (one per environment or namespace, e.g. `.env.staging`), and the key field and the wizard name the configured file. Without any reference, `llm-router` falls back to a provider's credential env var (e.g. `ANTHROPIC_API_KEY`), read in the router's own process — in the harness template that means the project's `.env` plus `iii trigger compose::restart worker=llm-router`. See [`llm-router`](https://github.com/iii-hq/workers/tree/main/llm-router#configuration) for the credential model.
+Keys can come from the environment two ways. An `env://ANTHROPIC_API_KEY` reference is read by the secrets worker from the project's env file each time it is resolved, so an edit applies without a restart; the file is `.env` unless the secrets worker's `env_file` names another (one per environment or namespace, e.g. `.env.staging`), and the key field and the wizard name the configured file. Without any reference, `llm-router` falls back to a provider's credential env var (e.g. `ANTHROPIC_API_KEY`), read in the router's own process — in the harness template that means the project's `.env` plus `iii call compose::restart worker=llm-router`. See [`llm-router`](https://github.com/iii-hq/workers/tree/main/llm-router#configuration) for the credential model.
 
 Pick a model in the composer and send — the turn streams back through the harness loop.
 
@@ -83,15 +87,15 @@ Pick a model in the composer and send — the turn streams back through the harn
 <summary><strong>Programmatic check from the SDK</strong></summary>
 
 ```rust
-use iii_sdk::{register_worker, InitOptions, TriggerRequest};
+use iii_sdk::{register_worker, CallRequest, InitOptions};
 use serde_json::json;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let iii = register_worker("ws://localhost:49134", InitOptions::default());
 
-    let result = iii.trigger(TriggerRequest {
-        function_id: "console::status".into(),
+    let result = iii.call(CallRequest {
+        function_id: "ade::status".into(),
         payload: json!({}),
         action: None,
         timeout_ms: Some(5_000),
@@ -106,7 +110,7 @@ Returns `{ http_port, engine_url, version }` — useful for liveness and readine
 
 </details>
 
-## Why `console`
+## Why `ade`
 
 - **One port, one binary.** The React UI is baked into the executable with [`rust-embed`](https://docs.rs/rust-embed), and the engine WebSocket is reverse-proxied at `/ws` on the same origin. No CORS preflight, no side-car static server, no `dist/` directory to deploy. See [`src/assets.rs`](src/assets.rs) and [`src/proxy.rs`](src/proxy.rs).
 - **Live engine, live UI.** Functions, models, traces, and chat sessions all stream over a single WebSocket via the iii browser SDK. Mention any registered function with `@`, switch models on the fly, and watch the trace appear in the panel next to you. See [`web/src/lib/iii-client.ts`](web/src/lib/iii-client.ts).
@@ -119,16 +123,21 @@ Returns `{ http_port, engine_url, version }` — useful for liveness and readine
 A purpose-built agentic chat UI on top of [Lexical](https://lexical.dev). Lives in [`web/src/components/chat/`](web/src/components/chat).
 
 - **Two modes** — `ask` and `agent` toggle right in the composer
-- **Live model picker** — provider-grouped from `router::models::list`; static fallback (OpenAI, Anthropic, Google) when the catalog is unreachable
+- **Harness** — on an engine with `harness::harnesses::list` (chat harnesses), the composer's bar starts with the chat's harness: iii by default, the catalogue in a menu with each harness's state (Ready, Sign in, Install, Soon; only a Ready one can be picked), fixed after the first message. The session records it (`session::ensure`, then `harness::send`), its mark shows in the chat list, the header and each answer's footer ("iii · Claude Opus 5.5"), and the composer shows only the controls the harness describes (model, effort, profile, attachments, `/compact`). **Settings › General › Harnesses** lists them, with iii's models and providers
+- **Live model picker** — provider-grouped from the chat's harness (`harness::harnesses::models`, re-read on `harness::harnesses::on-models-changed`; iii's list is the router's), or from `router::models::list` on an engine without it; static fallback (OpenAI, Anthropic, Google) when the catalog is unreachable
 - **`@`-mentions** — one paged menu over every function registered against the engine _and_ the files under the session's working directory (the shell worker's `.gitignore`-aware quick-open search); a file pill carries an optional line window (`#file(src/a.ts:12-40)`), opens the shell explorer on those lines when clicked, and is what the shell's "Reference in chat" selection action inserts. A whole-file or folder pill is a reference — the token reaches the model as-is and the agent reads the file or lists the folder on demand; only a line window is read at send time and attached inline as an `<attached-file …>` block
-- **`/compact` slash command** — summarises conversation history via the `context-manager` worker's `context::compact`, then persists a `compaction` custom session entry; the durable transcript is untouched — the marker renders from that entry and the summary anchors future turns (and the next `/compact`, which updates it in place instead of re-summarising from scratch). Text after the command — `/compact keep the schema decisions, drop the CSS detour` — is one-shot guidance for the summariser on what to keep, drop, or emphasise
+- **`/compact` slash command** — sent to the harness like any message; `harness::send` runs it as a server-side compaction (summarising older history via the `context-manager` worker, keeping a recent tail verbatim) instead of a turn, so it means the same from every client and survives this tab disconnecting. Every device watching the session sees it start (a "compacting the conversation…" row and "compacting context" on the status line) and end (the compaction marker, or a notice saying why not), and the context meter updates. The durable transcript is untouched — the marker renders from the `compaction` session entry and the summary anchors future turns (and the next `/compact`, which updates it in place instead of re-summarising from scratch). Text after the command — `/compact keep the schema decisions, drop the CSS detour` — is one-shot guidance for the summariser on what to keep, drop, or emphasise
 - **Attachments** — multi-file picker with text/image previews
 - **Function calls** — running / pending / error cards; consecutive calls collapse to the latest and expand as one tight stack, while rich code/screenshot displays, approvals, and live calls stay visible; intermediate agent prose summarizes the completed batch; pending approvals use **approve/deny** gating (`approval::resolve`)
 - **Streaming** — abortable mid-flight; live thought stream removed from the DOM on completion
 - **Markdown** — GFM, code blocks with [prism-react-renderer](https://github.com/FormidableLabs/prism-react-renderer), syntax-highlighted JSON inputs and outputs
-- **Conversation sidebar** — create, inline rename, delete, auto-title from the first message
+- **Conversation sidebar** — create, delete, auto-title from the first message; **Conversation details** (F2, a double-click or the row menu) edits the name, the one-line description, the agent's switch and the project in one `session::patch-meta` (`session::set-meta` on an older session-manager). On an engine with chat projects (`harness::projects`, chat-projects phase 1) the list groups by project — a colour dot, the folder count, the 3 newest conversations then "N more", "No project" last — with **New project**, **Edit project**, **Move to project** and a second line per row (the status, else the description, else the folder); without them it groups by folder as before. Saved folders live in `harness::folders` ("Add folder"), with the old `harness::projects` ids on an older harness
+- **Chat header** — the name, the description in a muted line with "by agent · 2m" when the agent wrote it (`harness::set-description`, whose calls the transcript hides), the project and folder chips, and the context pane button (⌘⌥0 / Ctrl+Alt+0)
+- **Context pane** — Agents, Pull requests, Links, Attachments and Images first, read from `harness::context-items` when the engine has it (the whole conversation, not only the loaded window; the pane parses the loaded transcript otherwise), then Tracking, Project, Tickets and Observers; every row has "Show in conversation". On a phone it is a drawer from the right with filter chips and the item count on the header button
+- **Settings › General › Chat** — Projects (the list, New project) and Session descriptions (`descriptions.agent_writes` through `harness::chat-settings`), shown when the engine has them
 - **Context-usage meter** — token estimate with warn / danger thresholds and a `/compact` nudge
 - **Session ID** — copyable, deep-links every conversation into the trace explorer via `iii.session.id`
+- **Working directory follows the session** — when the harness moves a session's working directory (a metadata event whose `fs_scope.moved_from` equals the chat's folder), the chip, the IDE pane and later sends switch to `fs_scope.root`, and an open chat gets a "moved" row; the ADE writes no metadata for it, and a live metadata event without `moved_from` never re-roots a chat (a session re-list takes the stored root as is)
 - **Persistence** — conversations, active id, last model, sidebar state — all in `localStorage`
 
 ### Import local conversations
@@ -156,8 +165,8 @@ name, in the composer and in sent messages; hovering a pill shows the item's
 preview card — the generic one, or the worker's own
 (`host.mentions.registerRenderer`) — and clicking it opens the item. What
 the agent was told about the mentions shows as a quiet "Context for the
-agent" row in the turn. The console itself provides `@trace`:
-`console::mentions::trace::search` / `console::mentions::trace::get` wrap
+agent" row in the turn. The ADE worker itself provides `@trace`:
+`ade::mentions::trace::search` / `ade::mentions::trace::get` wrap
 `engine::traces::list`, and a trace pill opens the traces screen on that
 trace.
 
@@ -170,27 +179,27 @@ Full-fledged OpenTelemetry explorer over `engine::traces::*` and `engine::logs::
 - **Rich filtering** — status, time presets, min/max duration, arbitrary attribute key/value pairs, debounced free-text search, saved views
 - **Group by** — server-side aggregation with lazy per-group member expansion
 - **Span detail tabs** — info, attributes, events, errors, OTel logs, context (baggage), links
-- **Live updates** — the engine's coalesced `trace` trigger (trace ids only) drives a re-read of the touched traces; one seed read, then notify-then-query, no polling and no stream worker
+- **Live updates** — the engine's coalesced `observability::on-span` source (trace ids only) drives a re-read of the touched traces; one seed read, then notify-then-query, no polling and no stream worker
 
 ### Worktrees
 
-The human window into the [`worktree`](https://github.com/iii-hq/workers/tree/main/worktree) worker: parallel agent checkouts, ownership, and land outcomes. Lives in [`web/src/pages/Worktrees/`](web/src/pages/Worktrees) and [`web/src/components/chat/`](web/src/components/chat). The whole surface is presence-gated: it appears only while the worktree worker is connected to the engine (the nav entry and picker tab hide; a direct `#/worktrees` hit lands on an install notice).
+The human window into the [`worktree`](https://github.com/iii-hq/workers/tree/main/worktree) worker: parallel agent checkouts, ownership, and land outcomes. Lives in `web/src/pages/Worktrees/` and [`web/src/components/chat/`](web/src/components/chat). The whole surface is presence-gated: it appears only while the worktree worker is connected to the engine (the nav entry and picker tab hide; a direct `#/worktrees` hit lands on an install notice).
 
-- **Graph page** (`#/worktrees`) — repo, worktree, and owning-session nodes from `worktree::list { include_status: true }`, refreshed live off all six `worktree::*` lifecycle trigger types (poll fallback while bindings are unavailable), with a per-worktree detail panel: branch, base, advisory dev port, clean / ahead / behind, diffstat, and the integrated marker for squash- or rebase-landed branches
+- **Graph page** (`#/worktrees`) — repo, worktree, and owning-session nodes from `worktree::list { include_status: true }`, refreshed live off all six `worktree::on-*` lifecycle functions (poll fallback while observers are unavailable), with a per-worktree detail panel: branch, base, advisory dev port, clean / ahead / behind, diffstat, and the integrated marker for squash- or rebase-landed branches
 - **Picker tab** — the chat working-directory picker grows a **worktrees** tab next to directory browsing: picking a managed worktree validates the path and claims it for the conversation's session; the console-made claim auto-releases when the conversation points elsewhere (best-effort; the worker's prune sweep is the durable backstop). Worktrees with a land in progress are listed but not retargetable
 - **Working-dir badge** — a conversation rooted in a managed worktree shows branch, short id, dirty `*` / ahead `+n` indicators, and a lifecycle dot instead of the plain path chip; the raw path stays reachable as the tooltip
-- **Live land notices** — `worktree::landed` / `worktree::land-blocked` events surface in the chat as notices (target branch and merged sha, or the block reason and conflicted files) and refresh the badge
+- **Live land notices** — `worktree::on-landed` / `worktree::on-land-blocked` events surface in the chat as notices (target branch and merged sha, or the block reason and conflicted files) and refresh the badge
 
 ### Memory
 
-The human window into the [`memory`](https://github.com/iii-hq/workers/tree/main/memory) worker: named banks of always-injected markdown rules and auto-extracted memories. Lives in [`web/src/pages/Memory/`](web/src/pages/Memory). Presence-gated like Worktrees: the page appears only while the memory worker is connected (a direct `#/memory` hit lands on an install notice).
+The human window into the [`memory`](https://github.com/iii-hq/workers/tree/main/memory) worker: named banks of always-injected markdown rules and auto-extracted memories. Lives in `web/src/pages/Memory/`. Presence-gated like Worktrees: the page appears only while the memory worker is connected (a direct `#/memory` hit lands on an install notice).
 
 - **Bank rail** — every bank with live memory / pinned / rule counts and inline create
 - **Rules tab (first)** — the bank's markdown rules as in-place editors (save appears only on edit; delete asks to confirm); the agent appends learned standing instructions to the auto-managed `learned` rule as you correct it in chat
 - **Memories tab** — server-paged newest-first list with pin / edit-in-place / tombstone delete, a show-history toggle, and search that runs `memory::recall` (the ranked scorer, not a client filter)
 - **Graph tab** — entity hubs with memories as spokes: level-of-detail for large banks, draggable nodes, wheel zoom/pan, click a node for an inspect card
-- **Preview tab** — the whole turn before it happens: `memory::preview` composes the exact system-prompt rules section and the appended memories (ambient floor + budgets applied) for a hypothetical question, with clickable example questions from the bank's own content
-- **Live** — the page re-reads off `memory::item-changed` / `memory::bank-changed` (poll fallback), so memories appear the moment they're learned
+- **Preview tab** — the whole turn before it happens: `memory::preview` composes the exact system-prompt rules section and the appended memories (relevance cut + budgets applied) for a hypothetical question, with clickable example questions from the bank's own content
+- **Live** — the page re-reads off `memory::on-item-changed` / `memory::on-bank-changed` (poll fallback), so memories appear the moment they're learned
 - **In chat** — a bank picker in the composer (session metadata `memory_bank`) and a memory chip on each assistant reply naming the bank, how many rules and memories fed the turn, and whether recall ran semantic; click it to expand the exact records
 
 ### Live catalogs
@@ -199,7 +208,7 @@ The composer's `@`-mentions and the model picker pull from the engine in real ti
 
 - `coder::search` (shell worker, path-only, fuzzy, `respect_gitignore`, no dot-entries) — the files half of the `@` menu, one call per settled keystroke → [`web/src/lib/file-search.ts`](web/src/lib/file-search.ts)
 - `engine::functions::list` — TTL-cached function list (`VITE_FUNCTIONS_LIST_CACHE_MS`, default 10s) → [`web/src/lib/functions-catalog.ts`](web/src/lib/functions-catalog.ts)
-- `router::models::list` — provider-grouped model catalog, refreshed live off the `router::models::changed` trigger type → [`web/src/lib/models-catalog.ts`](web/src/lib/models-catalog.ts)
+- `router::models::list` — provider-grouped model catalog, refreshed live by observing `router::models::on-changed` → [`web/src/lib/models-catalog.ts`](web/src/lib/models-catalog.ts)
 
 ### Theming
 
@@ -207,57 +216,87 @@ Light and dark themes via `data-theme` + CSS custom properties. Persisted to `lo
 
 ### Worker SDK surface
 
-`console` registers a health probe for `iii worker info` smoke tests, plus the workspace functions that let an agent show the human a screen next to the conversation:
+`ade` registers a health probe for `engine::workers::info` smoke tests, plus the workspace functions that let an agent show the human a screen next to the conversation:
 
 | Function | Input | Output |
 |---|---|---|
-| `console::status` | `{}` | `{ url, http_port, engine_url, version }` |
-| `console::workspace::list` | `{}` | `{ tabs: [{ id, name?, columns, screens, sizes, active }], active_tab_id }` |
-| `console::workspace::open` | `{ screen, session_id?, relative_to?, direction?, sizes?, activate? }` | `{ tab_id, column, placement, screens, sizes, activated }` |
-| `console::workspace::close` | `{ screen, session_id? }` | `{ tab_ids }` |
-| `console::workspace::get` (internal) | `{}` | `{ value, path }` — the raw layout document and the file it lives in |
-| `console::workspace::set` (internal) | `{ value, expected_revision? }` | `{ ok }` — replaces the document wholesale (the SPA's read-modify-write path). Every write stamps the document's `revision`; with `expected_revision` older than the stored one, nothing is written and the call fails `WORKSPACE_CONFLICT` |
+| `ade::status` | `{}` | `{ url, http_port, engine_url, version }` |
+| `ade::workspace::list` | `{}` | `{ tabs: [{ id, name?, columns, screens, sizes, active }], active_tab_id }` |
+| `ade::workspace::open` | `{ screen, session_id?, relative_to?, direction?, sizes?, activate? }` | `{ tab_id, column, placement, screens, sizes, activated }` |
+| `ade::workspace::close` | `{ screen, session_id? }` | `{ tab_ids }` |
+| `ade::workspace::get` (internal) | `{}` | `{ value, path }` — the raw layout document and the file it lives in |
+| `ade::workspace::set` (internal) | `{ value, expected_revision? }` | `{ ok }` — replaces the document wholesale (the SPA's read-modify-write path). Every write stamps the document's `revision`; with `expected_revision` older than the stored one, nothing is written and the call fails `WORKSPACE_CONFLICT` |
 
-A screen is `chat`, `chat:<session-id>`, `traces`, `workers`, or `ext:<page-id>` for a worker page (`ext:ide`, `ext:browser`, `ext:editor`, ...). Call `open` with `{ screen: "chat", session_id: "<id>" }` to open a panel pinned to one conversation; the structured input is persisted as `chat:<session-id>`, and opening that exact session again reuses its existing panel. The workspace layout is stored by the console worker in `<data_dir>/workspace.json` (`data_dir` is a `console` configuration setting, default `data/ade`) and every write rings the `console::workspace::changed` trigger type (empty config, empty event: re-read with `list`), which each browser pointed at this engine binds to pick the change up at once (every binding is also rung once as it registers, which catches a browser up after its first read and after each reconnect; a tab polls only until that first ring arrives, and re-reads when it regains focus); it is ephemeral per-instance state and is deliberately kept out of the committed configuration YAML. `open` stays on the active tab when it already shows the screen, else switches to the tab that does, else places the screen beside an anchor column (adjacent empty column, any empty column, new column), else opens a fresh tab; `placement` reports which (`existing`, `empty_column`, `new_column`, `new_tab`). The anchor is `relative_to` — a screen in the same vocabulary, defaulting to `chat`, which matches whichever chat panel the active tab shows — and `direction` (`right`, the default, or `left`) picks the side of it. A named anchor (anything but `chat`) is looked for in every tab, the active one first, because the active pointer is whichever browser clicked last; an anchor mounted nowhere puts the column at the end of the active tab. `activate` (default `true`) stamps a function activation every time, pointer moved or not, so every open console switches to the tab holding the screen. `sizes` sets the tab's column widths — one positive number per column of the tab AFTER the call, normalized by their sum — in the same write that places the screen, so no other writer can land between placement and sizing; `list` reports the current widths to compute them from, and a list that does not match the column count fails with `WORKSPACE_INVALID_SIZES` rather than being ignored. It never replaces a mounted screen. `close` detaches the screen everywhere it is mounted and is idempotent; pass the same `screen: "chat"` and `session_id` to close one pinned conversation panel. Unknown screens fail with `WORKSPACE_INVALID_SCREEN`; an unreadable or unwritable `data_dir` with `WORKSPACE_UNAVAILABLE`.
+A screen is `chat`, `chat:<session-id>`, `traces`, `workers`, or `ext:<page-id>` for a worker page (`ext:ide`, `ext:browser`, `ext:editor`, ...). Call `open` with `{ screen: "chat", session_id: "<id>" }` to open a panel pinned to one conversation; the structured input is persisted as `chat:<session-id>`, and opening that exact session again reuses its existing panel. The workspace layout is stored by the ADE worker in `<data_dir>/workspace.json` (`data_dir` is a `console` configuration setting, default `data/ade`) and every write calls `ade::workspace::on-changed` (no args, empty event: re-read with `list`), which each browser pointed at this engine observes to pick the change up at once (every observer also gets one ring of its own when it is accepted, which catches a browser up after its first read and after each reconnect; a tab polls only until that first ring arrives, and re-reads when it regains focus); it is ephemeral per-instance state and is deliberately kept out of the committed configuration YAML. `open` stays on the active tab when it already shows the screen, else switches to the tab that does, else places the screen beside an anchor column (adjacent empty column, any empty column, new column), else opens a fresh tab; `placement` reports which (`existing`, `empty_column`, `new_column`, `new_tab`). The anchor is `relative_to` — a screen in the same vocabulary, defaulting to `chat`, which matches whichever chat panel the active tab shows — and `direction` (`right`, the default, or `left`) picks the side of it. A named anchor (anything but `chat`) is looked for in every tab, the active one first, because the active pointer is whichever browser clicked last; an anchor mounted nowhere puts the column at the end of the active tab. `activate` (default `true`) stamps a function activation every time, pointer moved or not, so every open console switches to the tab holding the screen. `sizes` sets the tab's column widths — one positive number per column of the tab AFTER the call, normalized by their sum — in the same write that places the screen, so no other writer can land between placement and sizing; `list` reports the current widths to compute them from, and a list that does not match the column count fails with `WORKSPACE_INVALID_SIZES` rather than being ignored. It never replaces a mounted screen. `close` detaches the screen everywhere it is mounted and is idempotent; pass the same `screen: "chat"` and `session_id` to close one pinned conversation panel. Unknown screens fail with `WORKSPACE_INVALID_SCREEN`; an unreadable or unwritable `data_dir` with `WORKSPACE_UNAVAILABLE`.
 
 Defined in [`src/functions/status.rs`](src/functions/status.rs) and [`src/functions/workspace.rs`](src/functions/workspace.rs); the file store is [`src/workspace_store.rs`](src/workspace_store.rs).
+
+### Observable functions
+
+The console hosts four private functions other workers and its own tabs observe. Each handler returns the event it is called with; none can be called from outside the console.
+
+| Function | Args | Delivery | Event |
+|---|---|---|---|
+| `ade::ui::asset` | `{ kind: 'script' \| 'style' \| 'module', path }` | its own: when the observer is accepted, the console calls the function with `{ path }` for that observer alone, its deliver hook calls the target (the worker's content function) through the observer with `{ path }`, and the console serves the bytes the target answers. An observer announced again after its worker reattached is fetched again. A later observer of the same path supersedes it (`UI_ASSET_SUPERSEDED`); a failed fetch rejects it (`UI_ASSET_FETCH_FAILED`, `UI_ASSET_TOO_LARGE`); an invalid `kind` or `path` is `INVALID_ARGS` | the target receives `{ path }` and answers `{ content, content_type? }` |
+| `ade::ui::on-assets-changed` | none | iii delivers every call; each new observer also gets one call of its own once it is accepted (metadata `for_observer`), `{ op: 'sync', assets }`, delivered like every call | `{ op: 'sync', assets }`, `{ op: 'set', asset: { path, kind, hash } }` or `{ op: 'delete', path }` |
+| `ade::workspace::on-changed` | none | iii delivers every call (store writes, throttled); each new observer also gets one call of its own once it is accepted (metadata `for_observer`), delivered like every call | `{}` — re-read `ade::workspace::list` |
+| `ade::compose::on-changed` | none; filter on `input.kind`, `input.file`, `input.namespace` | iii delivers every call; the first observer starts the state watch, the last one closes it | `{ kind, file, namespace, state_dir, path, captured_at }` |
+
+```ts
+// ship a script asset (iii-console-ui does this for Rust workers)
+iii.observe(
+  { function_id: 'ade::ui::asset', args: { kind: 'script', path: 'mywork/page.js' } },
+  'mywork::ui-content',
+)
+
+// follow the workspace layout from a page
+iii.observe('ade::workspace::on-changed', 'mywork::layout-changed')
+
+// follow one compose file
+iii.observe(
+  { function_id: 'ade::compose::on-changed', filters: { 'input.file': { $eq: '/srv/worker-compose.yaml' } } },
+  'mywork::compose-changed',
+)
+```
+
+The console itself observes `configuration::on-updated` (its own entry, with `ade::on-config-change` as the target), `harness::hook::on-pre-call` (args `{ functions: ['ade::working-directory::propose'] }` and the context-tracking functions) and `harness::hook::on-pre-generate` (working-directory and context-tracking guidance).
 
 ### Workers screen and the compose project
 
 The `workers` screen lists every worker the compose daemon runs, grouped into what needs attention, registry packages and local-path workers, plus the workers connected to the engine outside compose. A container opens on its followed log (`compose::logs`), its Source (pin another registry version through `compose::add`, which restarts only that container, or point a local worker at another checkout), its Settings (run script, `start_after`, environment, `config_override`) and, while connected, the functions it registered. The project view shows the start order, which packages have newer releases, the compose file and the daemon; **Add worker** declares one from the registry or a local directory. Lifecycle is the daemon's own `compose::*` functions; `add`, `update` and `remove` run as compose operations the page follows with `compose::operation`. A change restarts only the container it touches (a Settings edit to a registry package restarts it explicitly, since compose only bounces a package whose version changed); because compose brings every declared container up after an add or a remove, the page names the stopped ones first.
 
-The console adds what the daemon does not expose, read from the compose file and this host (the console runs beside the daemon):
+The ADE worker adds what the daemon does not expose, read from the compose file and this host (the ADE worker runs beside the daemon):
 
 | Function | Input | Output |
 |---|---|---|
-| `console::compose::project` | `{ file? }` | The compose file as declared: namespace, engine endpoint, timeouts, each container's source, version, `start_after`, environment keys and run script |
-| `console::compose::versions` | `{ container? , name?, file? }` | `{ container, reference, declared, versions: [{ version, tags, created_at }] }` from the registry, newest first |
-| `console::compose::search` | `{ query }` | `{ workers: [{ name, version, description, dependencies }] }`; engine workers are left out |
-| `console::compose::inspect` | `{ path, run? }` | `{ path, exists, manifest, run_found, checkouts, workers }`: a directory's `iii.worker.yaml`, whether a relative run command is built, its git checkouts (branch, HEAD commit time, uncommitted changes), or the workers inside a folder |
-| `console::compose::container` | `{ container, file? }` | One declaration; literal values whose names look like credentials are masked |
-| `console::compose::edit` | `{ container, worker?, run?, start_after?, environment?: { set, unset }, config_override?, file? }` | The accepted `compose::add` operation. The change merges with the declared entry, so masked values keep their file values; a new path must keep the container's name |
+| `ade::compose::project` | `{ file? }` | The compose file as declared: namespace, engine endpoint, timeouts, each container's source, version, `start_after`, environment keys and run script |
+| `ade::compose::versions` | `{ container? , name?, file? }` | `{ container, reference, declared, versions: [{ version, tags, created_at }] }` from the registry, newest first |
+| `ade::compose::search` | `{ query }` | `{ workers: [{ name, version, description, dependencies }] }`; engine workers are left out |
+| `ade::compose::inspect` | `{ path, run? }` | `{ path, exists, manifest, run_found, checkouts, workers }`: a directory's `iii.worker.yaml`, whether a relative run command is built, its git checkouts (branch, HEAD commit time, uncommitted changes), or the workers inside a folder |
+| `ade::compose::container` | `{ container, file? }` | One declaration; literal values whose names look like credentials are masked |
+| `ade::compose::edit` | `{ container, worker?, run?, start_after?, environment?: { set, unset }, config_override?, file? }` | The accepted `compose::add` operation. The change merges with the declared entry, so masked values keep their file values; a new path must keep the container's name |
 
-`console::compose::changed` fires when the daemon writes `state.json` or the compose file changes (bind with an empty config; the event carries `kind`, `file`, `namespace`, `state_dir`, `path`, `captured_at`). Defined in [`src/compose/`](src/compose/).
+`ade::compose::on-changed` is called when the daemon writes `state.json` or the compose file changes (no args; filter on `input.kind`, `input.file` or `input.namespace`; the event carries `kind`, `file`, `namespace`, `state_dir`, `path`, `captured_at`). The first observer starts the watch and the last one closes it. Defined in [`src/compose/`](src/compose/).
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    Browser["Browser SPA<br/>(iii-browser-sdk)"] -->|"HTTP GET /"| Console
-    Browser -->|"HTTP GET /runtime"| Console
-    Browser -->|"WS /ws"| Console
-    Console["console binary<br/>(axum + rust-embed)"] -->|"WebSocket"| Engine["iii engine<br/>:49134"]
-    Console -. "registers console::status, console::workspace::*" .-> Engine
+    Browser["Browser SPA<br/>(iii-browser-sdk)"] -->|"HTTP GET /"| ADE
+    Browser -->|"HTTP GET /runtime"| ADE
+    Browser -->|"WS /ws"| ADE
+    ADE["ade binary<br/>(axum + rust-embed)"] -->|"WebSocket"| Engine["iii engine<br/>:49134"]
+    ADE -. "registers ade::status, ade::workspace::*" .-> Engine
 ```
 
-`console` is a thin HTTP server. It serves the embedded SPA bundle and
+`ade` is a thin HTTP server. It serves the embedded SPA bundle and
 runtime connection settings, hosts injected worker UI assets, and transparently
 proxies `/ws` to the iii engine. The browser only ever talks to one origin.
 
 ## Configuration
 
-Console registers a `console` entry with the central `configuration` worker.
-Its `http_port` value is authoritative after first registration: Console reads
+The ADE worker registers a `console` entry with the central `configuration` worker.
+Its `http_port` value is authoritative after first registration: ADE reads
 it before binding, watches `configuration:updated`, and moves the listener live
 when the port changes. The replacement port is bound and started before the old
 listener is gracefully drained; a failed bind keeps the previous listener and
@@ -267,7 +306,7 @@ The local `config.yaml` is a first-registration seed and a fallback for direct
 runs where the configuration worker is unavailable:
 
 ```yaml
-http_host: 0.0.0.0    # HTTP bind address (default: all IPv4 interfaces)
+http_host: 127.0.0.1  # HTTP bind address (default: local access only)
 http_port: 3113       # initial port seed for the UI + /ws (default: 3113)
 injectable_ui: true   # kill switch for runtime-injected worker UI (default: true)
 data_dir: data/ade    # ephemeral per-instance state: the workspace layout (default: data/ade)
@@ -275,21 +314,39 @@ data_dir: data/ade    # ephemeral per-instance state: the workspace layout (defa
 
 | Key | Default | Description |
 |---|---|---|
-| `http_host` | `0.0.0.0` | HTTP bind address; set `127.0.0.1` for local access only. Applied at startup |
+| `http_host` | `127.0.0.1` | HTTP bind address; set `0.0.0.0` explicitly to expose all IPv4 interfaces. Applied at startup |
 | `http_port` | `3113` | Initial TCP port seed for `/`, `/assets/*`, and `/ws`; the stored `console.http_port` wins thereafter |
-| `injectable_ui` | `true` | When `false`, skips the `console:script` / `console:style` / `console:module` / `console:assets` trigger types, the `/ui` + `/vendor` routes, and the SPA loader (`console::ui-manifest` answers `disabled: true`) |
+| `injectable_ui` | `true` | When `false`, skips the `ade::ui::asset` and `ade::ui::on-assets-changed` functions, the `/ui` + `/vendor` routes, and the SPA loader (`ade::ui-manifest` answers `disabled: true`) |
 | `data_dir` | `data/ade` | Initial seed for the directory holding ephemeral per-instance state — the workspace tabs/panes layout (`workspace.json`). Relative paths resolve against `III_COMPOSE_DIR` (or the process directory outside Compose); absolute and `~/` paths keep their meaning. The stored `console.data_dir` wins thereafter |
 
 The configuration entry also stores UI preferences and
 `injectableUi.disabledWorkers`. Port, `data_dir` and per-worker UI changes apply
-without a Console restart; the local `injectable_ui` kill switch remains
+without an ADE restart; the local `injectable_ui` kill switch remains
 startup-only.
+
+To make the ADE listener reachable from other machines, explicitly set
+`http_host: 0.0.0.0` or pass `--http-host 0.0.0.0`. The CLI flag wins over a
+stored `console.http_host`, which wins over the local seed. Existing stored
+addresses remain in effect until changed; changing `http_host` requires a restart.
+
+Binding to `0.0.0.0` exposes the unauthenticated `/ws` engine proxy to any
+network client that can reach the listener. The browser `Origin` check does
+not authenticate clients, and clients without an `Origin` header are accepted.
+For remote access, use a reverse proxy that enforces authentication and TLS,
+and restrict direct access to the ADE listener to that proxy.
+
+When ADE, or an `iii compose` stack containing it, runs inside a container
+with its own network namespace, `127.0.0.1` is local to that container. A
+forwarded port needs ADE bound to a non-loopback container address, such as
+`0.0.0.0`. The host-side port publication can still stay local: for example,
+Docker's `127.0.0.1:3113:3113` mapping makes the published port reachable only
+from the host.
 
 The workspace layout itself (tabs, panes, active tab) is **not** part of the
 entry: it changes on every click, and the configuration YAML is meant to be
 committed. It lives in `<data_dir>/workspace.json` (atomic writes; a missing
 or unreadable file starts from the default chat + traces tab). Entries written
-by older Console versions still carry a `workspace` section — on boot the
+by older ADE versions still carry a `workspace` section — on boot the
 worker imports it into the file once (unless the file already exists) and
 removes it from the entry.
 
@@ -309,43 +366,92 @@ removes it from the entry.
 |---|---|
 | `GET /` | Embedded `index.html` (SPA shell, hash-routed client-side). `Cache-Control: no-cache, must-revalidate` |
 | `GET /assets/*` | Embedded JS / CSS, content-hashed filenames. `Cache-Control: public, max-age=31536000, immutable` |
-| `GET /runtime` | Runtime connection settings for the SPA, including the console worker namespace. `Cache-Control: no-store` |
-| `GET /ui` | Injected-asset manifest JSON (same shape as `console::ui-manifest`). `no-cache` |
+| `GET /runtime` | Runtime settings for the SPA: the ADE worker namespace and the [usage reporting](#anonymous-usage-reporting) settings. `Cache-Control: no-store` |
+| `GET /ui` | Injected-asset manifest JSON (same shape as `ade::ui-manifest`). `no-cache` |
 | `GET /ui/*` | Current bytes for a registered injected UI asset. `no-cache` + `ETag: "<hash>"` (304 on `If-None-Match`) |
 | `GET /vendor/*` | Shared-dep ESM shims for injected scripts (react, `@iii-dev/console-ui`), generated at web build time. `no-cache` |
-| `GET /ws` (Upgrade) | WebSocket upgrade; transparent proxy to `engine_url` (drops browser-originated `registertriggertype` frames; stamps `metadata.internal` on `registerfunction`) |
+| `GET /ws` (Upgrade) | WebSocket upgrade; transparent proxy to `engine_url` (drops a browser `registerfunction` of the console's own observable functions — `ade::ui::*`, `ade::workspace::on-changed`, `ade::compose::on-changed` — strips `private`, `args_format` and `observable` from browser registrations, and stamps `metadata.internal` on `registerfunction`) |
+| `GET /ws/ws/channels/{id}` (Upgrade) | Relays an SDK stream socket (a `File`, `Blob` or stream in a browser call payload) to the engine's `/ws/channels/{id}`, frames unchanged. Forwards only `key` and `dir`; same `Origin` check as `/ws`; the engine checks the access key. An engine that refuses the channel closes the socket with 1011, and a side lost without its close aborts the other with 1011 (never a clean end) |
 | anything else | `404 Not Found` |
 
-The SPA bundle is embedded into the binary at compile time via [`rust-embed`](https://docs.rs/rust-embed) — the released `console` has no separate `dist/` directory, no side-car asset server, and no runtime filesystem dependency for the UI.
+The SPA bundle is embedded into the binary at compile time via [`rust-embed`](https://docs.rs/rust-embed) — the released `ade` has no separate `dist/` directory, no side-car asset server, and no runtime filesystem dependency for the UI.
+
+## Anonymous usage reporting
+
+The console sends anonymous product events from the browser to PostHog. It
+sends these events:
+
+- `$pageview`, when the screens of the active workspace change. It carries the
+  screen kinds, for example `chat` and `traces`.
+- `ade_usage`, a batched report. It carries the last 25 command palette
+  commands and, for each screen kind, how many times it opened and how long it
+  was visible. A visit reports at 15, 30, 45 and 60 minutes, then one time each
+  hour, and one time when the page closes. Right after setup completes on a
+  device, the reports go at 30 seconds, 1, 5, 30 and 60 minutes, then one time
+  each hour. Each report carries only the data since the report before it. An
+  empty report is not sent.
+
+The setup wizard steps do not use this path. The browser publishes them on
+the `onboarding:steps:complete` topic, and the engine sends them as
+`onboarding_step` events.
+
+The events carry no text that a user wrote. A palette command that can hold a
+file path, a chat or a function id is reported by its kind only, and a chat
+screen is reported as `chat`. URLs are sent without their hash or query
+string, and the referrer is not sent. Session replay masks all text and inputs
+and blocks images and other media. An exception is sent with its error type and
+stack frames only, not its message. Autocapture, rage clicks, dead clicks
+and surveys are off. Heatmaps, web vitals and exceptions are on.
+
+The engine decides whether the console reports. On each page load the
+console calls the engine function `iii-telemetry::settings`, which returns the
+result of the engine's own opt-out check and the engine's device id, PostHog
+key and host. So the console reports only when the engine reports, and its
+events join the same PostHog person as the engine and harness events.
+
+To stop the reports, turn off the engine's telemetry: set
+`III_TELEMETRY_ENABLED=false` in the engine's environment, or set
+`enabled: false` on the engine's telemetry worker. The engine also stops in a
+CI environment, with `III_TELEMETRY_DEV=true`, or when
+`~/.iii/telemetry_dev_optout` exists.
+
+An engine that does not have `iii-telemetry::settings` gets a local check
+instead: the ADE worker reads the same environment variables and files in its
+own process, and its device id from `~/.iii/telemetry.yaml`. This check cannot
+see the engine's config, and `POSTHOG_PROJECT_API_KEY` (or `POSTHOG_API_KEY`)
+and `POSTHOG_HOST` in the ADE worker's environment change the PostHog project and
+host.
 
 ## Injectable UI
 
-Workers extend the console at **runtime** — whole pages, function-trigger
-renderers, and layered trigger-activity renderers as plain React
+Workers extend the console at **runtime** — whole pages, function-call
+renderers, and layered observer-activity renderers as plain React
 components sharing the console's React instance
-(spec: `iii/tech-specs/2026-07-17-injectable-ui`). The console owns four
-injectable-UI trigger types:
+(spec: `iii/tech-specs/2026-07-17-injectable-ui`). A worker ships one asset
+by observing `ade::ui::asset` with args `{ kind, path }`:
 
-| Type id | Registered by | Carries |
-|---|---|---|
-| `console:script` | workers | an ESM script asset; `config.path` (e.g. `state/page.js`) is its identity — re-registering a path overrides it (hot reload) |
-| `console:module` | workers | an ESM module served at `/ui/<path>` like a script (`.js`, same cap and per-worker toggle) but never imported at mount: a script loads it with `host.importModule(path)` (the ide's xterm terminal). Manifest and pushes carry it as kind `module` |
-| `console:style` | workers | a CSS asset, applied as a `<link>` swap |
-| `console:assets` | console tabs | the live-update subscription the console pushes `sync`/`set`/`delete` events to |
+| `kind` | Carries |
+|---|---|
+| `script` | an ESM script asset; `path` (e.g. `state/page.js`) is its identity — a later observer of the same path overrides it (hot reload) |
+| `module` | an ESM module served at `/ui/<path>` like a script (`.js`, same cap and per-worker toggle) but never imported at mount: a script loads it with `host.importModule(path)` (the ide's xterm terminal). Manifest and pushes carry it as kind `module` |
+| `style` | a CSS asset, applied as a `<link>` swap |
 
-The trigger's `function_id` is the worker's *content function*
-(`{path} → {content, content_type?}`); the console fetches over the bus,
-hashes, serves from `/ui/*`, and pushes invalidations so every open tab
-disposes the old module and re-imports the new one. Injected scripts default-
+The observer's target is the worker's *content function*
+(`{path} → {content, content_type?}`); once the observer is active the ADE worker
+calls `ade::ui::asset` for that observer alone, whose deliver hook calls
+the content function through the observer, then hashes the bytes, serves them
+from `/ui/*`, and
+calls `ade::ui::on-assets-changed`, which every open tab observes, so each
+tab disposes the old module and re-imports the new one. Injected scripts default-
 export `setup(host)` and register through `host.pages` (whole pages, opened
-through `host.panels.open` or `console::workspace::open`; built-in screens open through `host.panels.openScreen` (below); `#/worker/<scope>/<id>`
-renders one alone), `host.functionTriggers` (function-trigger message renderers —
+through `host.panels.open` or `ade::workspace::open`; built-in screens open through `host.panels.openScreen` (below); `#/worker/<scope>/<id>`
+renders one alone), `host.functionCalls` (function-call message renderers —
 injected renderers dispatch before the built-in families, so matching a
 built-in id overrides it; `metadata.display` promotes the winning renderer's
-rich result into the collapsed chat flow), `host.triggerRenderers` (override
+rich result into the collapsed chat flow), `host.observerRenderers` (override
 the compact timeline display, expanded details, source section, and raw-data
-redaction for normalized registration/fired/retirement activities, with host
-fallbacks for every slot), and
+redaction for the normalized activities of a function's observers — observed,
+fired, retired — with host fallbacks for every slot), and
 `host.configForms` (provide the deliberate form body for one configuration id
 inside global Settings; dirty/save/reset and schema validation stay
 host-owned), and `host.mentions` (draw the hover preview of the worker's own
@@ -354,9 +460,9 @@ is absent or throws). There is no generic schema-generated form fallback. A
 configuration form can opt into `{ layout: 'full' }` to receive the entire
 available editor width and height; contained layout remains the default.
 Renders are fenced by an ErrorBoundary and scoped under
-`data-iii-ui="<worker>"`. `console::ui-manifest` (internal) lists the
+`data-iii-ui="<worker>"`. `ade::ui-manifest` (internal) lists the
 loadable assets. The `state` worker's `ui/` directory is the broad delivery
-reference; `cron/ui/` is the trigger-activity renderer reference.
+reference; `cron/ui/` is the observer-activity renderer reference.
 
 ## Tech stack
 
@@ -364,14 +470,14 @@ reference; `cron/ui/` is the trigger-activity renderer reference.
 |---|---|
 | Web server | [axum 0.7](https://github.com/tokio-rs/axum), [tokio](https://tokio.rs), [tokio-tungstenite](https://github.com/snapview/tokio-tungstenite) |
 | Asset embedding | [`rust-embed` 8](https://docs.rs/rust-embed), [`mime_guess`](https://docs.rs/mime_guess) |
-| Worker SDK | [`iii-sdk` 0.19.4](https://docs.rs/iii-sdk) |
+| Worker SDK | [`iii-sdk` 0.26.0](https://docs.rs/iii-sdk) |
 | UI framework | [React 19](https://react.dev), [Vite 8](https://vitejs.dev), [TypeScript 6](https://www.typescriptlang.org) |
 | Styling | [Tailwind CSS v4](https://tailwindcss.com), [Radix UI](https://www.radix-ui.com), [`class-variance-authority`](https://cva.style), [lucide-react](https://lucide.dev) |
 | Editor | [Lexical 0.44](https://lexical.dev) |
 | Data fetching | [TanStack Query 5](https://tanstack.com/query) |
 | Trace graphs | [`@xyflow/react` 12](https://reactflow.dev) + [dagre](https://github.com/dagrejs/dagre), [TanStack Virtual](https://tanstack.com/virtual) |
 | Markdown | [react-markdown](https://github.com/remarkjs/react-markdown) + [remark-gfm](https://github.com/remarkjs/remark-gfm), [prism-react-renderer](https://github.com/FormidableLabs/prism-react-renderer) |
-| Browser SDK | [`iii-browser-sdk` 0.21.6](https://www.npmjs.com/package/iii-browser-sdk) |
+| Browser SDK | [`iii-browser-sdk` 0.26.0](https://www.npmjs.com/package/iii-browser-sdk) |
 
 <details>
 <summary><strong>Build from source (contributors only)</strong></summary>

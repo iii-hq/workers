@@ -1,7 +1,7 @@
 /**
  * The example prompts the setup wizard's last step offers. The project's
  * template declares them in `onboarding.yaml` at the project root (the
- * harness template ships four); `console::onboarding::prompts` reads and
+ * harness template ships four); `ade::onboarding::prompts` reads and
  * validates that file on every call, and answers `[]` when it is missing or
  * broken, so a project without one simply shows none.
  *
@@ -36,7 +36,7 @@ export interface ExamplePrompt {
   models: PromptModel[]
 }
 
-const PROMPTS_FUNCTION = 'console::onboarding::prompts'
+export const PROMPTS_FUNCTION = 'ade::onboarding::prompts'
 
 function text(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined
@@ -94,7 +94,7 @@ export function parseExamplePrompts(value: unknown): ExamplePrompt[] {
 export async function fetchExamplePrompts(): Promise<ExamplePrompt[]> {
   const client = await getIiiClient()
   try {
-    const result = await client.trigger<unknown>(
+    const result = await client.call<unknown>(
       PROMPTS_FUNCTION,
       {},
       { timeoutMs: 5_000 },

@@ -1,0 +1,61 @@
+[workspace]
+
+[package]
+name = "tmux"
+version = "0.4.0"
+edition = "2024"
+publish = false
+description = "tmux worker for iii — sessions and windows as tmux::* functions, agent/compose/port status per pane, and a live console terminal attached as a real tmux client"
+
+[lib]
+name = "tmux"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tmux"
+path = "src/main.rs"
+
+[dependencies]
+iii-sdk = "=0.27.0"
+iii-console-ui = { path = "../crates/console-ui" }
+iii-config-client = { path = "../crates/config-client" }
+arc-swap = "1"
+base64 = "0.22"
+# The official tmux build: fetched (already in the graph through iii-sdk, with
+# bundled root certificates), checked and unpacked (simple-installs D4).
+flate2 = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+sha2 = "0.10"
+# NFC, as Claude Code normalises CLAUDE_CONFIG_DIR before naming its Keychain
+# item; already in the graph through reqwest (url, idna).
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+tar = { version = "0.4", default-features = false }
+libc = "0.2"
+portable-pty = "0.9.0"
+regex = "1"
+# Already in every worker's graph through iii-sdk; only the process table is used.
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
+uuid = { version = "1", features = ["v4"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "signal", "time", "io-util", "sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+schemars = "0.8"
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+# A scripted engine for tests/live_feed.rs; both are already in the graph through iii-sdk.
+futures-util = "0.3"
+tokio-tungstenite = "0.28"
+
+# Release profile for published binaries: thin LTO with one codegen unit runs
+# faster than Cargo's default, and strip drops the symbol table for a smaller
+# download at no runtime cost.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

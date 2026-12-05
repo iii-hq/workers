@@ -15,9 +15,14 @@ pub struct CreateRequest {
     pub description: Option<String>,
     /// Session kind. Default `user`.
     pub kind: Option<SessionKind>,
+    /// The harness that runs the session (`iii`, or the agent worker that
+    /// runs it, such as `claude-code`); a worker-style name, fixed for the
+    /// session's life. Omit to leave it unrecorded, which reads as
+    /// `metadata.agent`, then `iii`.
+    pub harness: Option<String>,
     /// App-defined metadata persisted onto `SessionMeta` — the tenancy
-    /// hook (e.g. `{ "owner": "u_1" }`) that `session::list` and every
-    /// trigger config can filter on.
+    /// hook (e.g. `{ "owner": "u_1" }`) that `session::list` filters on and
+    /// every session event carries as `session_metadata`.
     pub metadata: Option<JsonMap>,
 }
 

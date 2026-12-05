@@ -1,16 +1,16 @@
 import {
   Button,
   type ComposerControlProps,
+  ConfirmDialog,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuTrigger,
   IconButton,
-  StatusBar,
   uiClasses,
   WorkerConfigurationDialog,
   type WorkerConfigurationPanelProps,
 } from '@iii-dev/console-ui'
-import { ArrowLeft, Info } from 'lucide-react'
+import { ArrowLeft, ChevronDown, CircleOff, Info, MousePointerClick, SearchCode, Wrench } from 'lucide-react'
 import {
   type ComponentType,
   type KeyboardEvent,
@@ -31,8 +31,18 @@ import {
   listJudges,
   message,
   readJudgeSettings,
+  removeWorker,
 } from './engine'
-import { type ConfigureTarget, JudgesPanel, providerTarget } from './judges'
+import {
+  type ConfigureTarget,
+  JUDGE_OFF,
+  JudgeMark,
+  JudgesPanel,
+  judgeName,
+  providerTarget,
+  type RemoveTarget,
+  WarningDot,
+} from './judges'
 
 /**
  * Session metadata key the harness reads at the start of every turn and
@@ -46,10 +56,32 @@ const PICKER_PAGE = uiClasses.motionPickerPage ?? 'iii-ui-motion-picker-page'
 const PAGE_TRANSITION_MS = 250
 /** A burst of engine changes (a worker registering its functions) reads once. */
 const LIVE_DEBOUNCE_MS = 300
-/** The hub's and every provider's configuration entry. */
-const JUDGE_CONFIGURATION = /^judge(-[a-z0-9-]{1,64})?$/
 
-/** Unique per open menu: two pickers never share a handler. */
+/** The hub's configuration entry under its default name. */
+const HUB_CONFIGURATION = 'judge'
+/** Every provider's configuration entry under its default name starts with this. */
+const PROVIDER_CONFIGURATION_PREFIX = 'judge-'
+
+/**
+ * The `configuration::on-updated` filters for the entries this picker reads:
+ * `ids` (the hub's, and each listed judge's under whatever name it uses) and
+ * every `judge-*` entry, so a judge not listed yet is news too.
+ */
+function configurationFilters(ids: readonly string[]): Record<string, unknown> {
+  return {
+    $or: [{ 'input.id': { $in: [...ids] } }, { 'input.id': { $prefix: PROVIDER_CONFIGURATION_PREFIX } }],
+  }
+}
+
+function dispose(off: (() => void) | null) {
+  try {
+    off?.()
+  } catch {
+    // already gone
+  }
+}
+
+/** Unique per mounted picker: two pickers never share a handler. */
 let liveSeq = 0
 
 type Page = 'judges' | 'add' | 'configure'
@@ -60,19 +92,33 @@ function JudgeHelp() {
     <span className="judge-ui-session-help">
       <strong className="judge-ui-session-help-title">Judge</strong>
       <span>
-        A fast evaluation model for typed questions: yes or no, pick one, or a score. The agent asks it instead of
-        spending a chat-model call. In this session it:
+        A small, fast model that answers the agent’s typed questions (yes or no, pick one, a score) instead of the
+        chat model. In this chat it:
       </span>
-      <span className="judge-ui-session-help-list">
-        <span>ranks functions and skills when the agent searches the catalog</span>
-        <span>checks a function call’s arguments against its schema before it runs</span>
-        <span>
-          chooses each step of <code>browser::run</code>
-        </span>
-      </span>
-      <span className="judge-ui-session-help-foot">
-        A change applies from the next turn. Default follows the judge settings.
-      </span>
+      <ul className="judge-ui-session-help-list">
+        <li className="judge-ui-session-help-item">
+          <SearchCode size={16} aria-hidden />
+          <span className="judge-ui-session-help-item-copy">
+            <span className="judge-ui-session-help-item-title">Function search</span>
+            <span>Picks the right function for a call</span>
+          </span>
+        </li>
+        <li className="judge-ui-session-help-item">
+          <Wrench size={16} aria-hidden />
+          <span className="judge-ui-session-help-item-copy">
+            <span className="judge-ui-session-help-item-title">Argument repair</span>
+            <span>Fixes a broken function call before it fails</span>
+          </span>
+        </li>
+        <li className="judge-ui-session-help-item">
+          <MousePointerClick size={16} aria-hidden />
+          <span className="judge-ui-session-help-item-copy">
+            <span className="judge-ui-session-help-item-title">Browser actions</span>
+            <span>Chooses what to click on a page</span>
+          </span>
+        </li>
+      </ul>
+      <span className="judge-ui-session-help-foot">A change applies from the next turn. Off, the agent decides on its own.</span>
     </span>
   )
 }
@@ -157,7 +203,9 @@ export function JudgeSessionPicker({
   const [leaving, setLeaving] = useState<{ run(): void } | null>(null)
   // Consoles without the inline editor open the worker in Settings.
   const [settingsDialog, setSettingsDialog] = useState<string | null>(null)
-  // null = not listed yet; both load when the menu opens.
+  // The judge whose removal is being confirmed; the menu closes for it.
+  const [removing, setRemoving] = useState<RemoveTarget | null>(null)
+  // null = not listed yet; both load on mount, for the menu button's warning.
   const [providers, setProviders] = useState<JudgeProvider[] | null>(null)
   const [listError, setListError] = useState<string | null>(null)
   const [settings, setSettings] = useState<JudgeSettings | null>(null)
@@ -202,24 +250,36 @@ export function JudgeSessionPicker({
       })
   }, [iii])
 
-  // Configuration entries this picker reads, beyond the `judge-*` names.
-  const watchedIds = useRef(new Set<string>())
-  watchedIds.current = new Set(
-    [settings?.configurationId, ...(providers ?? []).map((entry) => entry.configurationId)].filter(
-      (id): id is string => typeof id === 'string',
-    ),
+  // Configuration entries this picker reads by id: the hub's and each listed
+  // judge's, whatever their names. A stable key, so the observer below
+  // changes only when the set does.
+  const configurationKey = JSON.stringify(
+    [
+      ...new Set(
+        [
+          HUB_CONFIGURATION,
+          settings?.configurationId,
+          ...(providers ?? []).map((entry) => entry.configurationId),
+        ].filter((id): id is string => typeof id === 'string'),
+      ),
+    ].sort(),
   )
+  // One configuration handler per mounted picker; its observer follows
+  // `configurationKey`.
+  const [configurationHandler] = useState(() => `iii::judge-ui::session::configuration-${++liveSeq}`)
+  const configurationObserver = useRef<(() => void) | null>(null)
 
-  // While the menu is open the list follows the engine, never a timer: a
-  // judge registering or going away (an add landing, late or not) fires
-  // `engine::functions-available`, a settings change the `configuration`
-  // trigger. The configuration binding names no id: an id-scoped binding
-  // holds the entry, and dropping it can start the entry's expiry.
+  // The list follows the engine, never a timer, while the picker is on
+  // screen: the menu button warns about a choice that would not be used. A
+  // judge registering or going away (an add landing, late or not) is a call
+  // of `engine::on-functions-changed`, a settings change one of
+  // `configuration::on-updated` (observed below, for the entries this picker
+  // reads), a key stored as a secret one of `secrets::on-changed`.
   useEffect(() => {
-    if (!open) return
+    refresh()
     const seq = ++liveSeq
     const functionsHandler = `iii::judge-ui::session::functions-${seq}`
-    const configurationHandler = `iii::judge-ui::session::configuration-${seq}`
+    const secretsHandler = `iii::judge-ui::session::secrets-${seq}`
     let timer: ReturnType<typeof setTimeout> | null = null
     const schedule = () => {
       if (timer !== null) clearTimeout(timer)
@@ -230,33 +290,51 @@ export function JudgeSessionPicker({
     }
     const offHandlers = [
       iii.on(functionsHandler, schedule),
-      iii.on<{ id?: unknown }>(configurationHandler, (event) => {
-        const id = typeof event?.id === 'string' ? event.id : null
-        if (id !== null && (JUDGE_CONFIGURATION.test(id) || watchedIds.current.has(id))) schedule()
-      }),
+      iii.on(configurationHandler, schedule),
+      iii.on(secretsHandler, schedule),
     ]
-    const offTriggers = [
-      { type: 'engine::functions-available', handler: functionsHandler },
-      { type: 'configuration', handler: configurationHandler },
-    ].flatMap(({ type, handler }) => {
+    const offObservers = [
+      { source: 'engine::on-functions-changed', handler: functionsHandler },
+      { source: 'secrets::on-changed', handler: secretsHandler },
+    ].flatMap(({ source, handler }) => {
       try {
-        return [iii.registerTrigger({ type, function_id: `${handler}::${iii.browserId}`, config: {} })]
+        return [iii.observe(source, `${handler}::${iii.browserId}`)]
       } catch {
-        // A trigger type missing on this engine: the menu reads on open.
+        // No engine to observe through: the menu reads on open.
         return []
       }
     })
     return () => {
       if (timer !== null) clearTimeout(timer)
-      for (const off of [...offTriggers, ...offHandlers]) {
-        try {
-          off()
-        } catch {
-          // already gone
-        }
-      }
+      for (const off of [...offObservers, ...offHandlers]) dispose(off)
     }
-  }, [open, iii, refresh])
+  }, [iii, refresh, configurationHandler])
+
+  // The `configuration::on-updated` observer selects the entries this picker
+  // reads with an `input.id` filter. When the set changes (a judge listed
+  // under another name, the hub's id read), the new observer is observed
+  // before the old one is disposed.
+  useEffect(() => {
+    const previous = configurationObserver.current
+    try {
+      configurationObserver.current = iii.observe(
+        { function_id: 'configuration::on-updated', filters: configurationFilters(JSON.parse(configurationKey)) },
+        `${configurationHandler}::${iii.browserId}`,
+      )
+    } catch {
+      // No engine to observe through: the menu reads on open.
+      return
+    }
+    dispose(previous)
+  }, [iii, configurationHandler, configurationKey])
+  // Unmounting disposes the configuration observer.
+  useEffect(
+    () => () => {
+      dispose(configurationObserver.current)
+      configurationObserver.current = null
+    },
+    [],
+  )
 
   // A page that left keeps its content until it has slid out.
   useEffect(() => {
@@ -334,27 +412,106 @@ export function JudgeSessionPicker({
     setPage('add')
   }
 
+  /** The switch: off, or back to Default. The menu stays open. */
+  const toggle = (on: boolean) => {
+    setMetadata({ [SESSION_PROVIDER_KEY]: on ? undefined : JUDGE_OFF })
+  }
+
   const choose = (value: string | undefined) => {
     setMetadata({ [SESSION_PROVIDER_KEY]: value })
     setOpen(false)
     // A local provider loads its model on first use: start that now, not on
     // the session's next turn, whose short judge calls would time out on it.
-    if (value) {
-      iii.trigger('judge::models::list', { provider: value, timeout_ms: 1_000 }, { timeoutMs: 10_000 }).catch(() => {})
+    if (value && value !== JUDGE_OFF) {
+      iii.call('judge::models::list', { provider: value, timeout_ms: 1_000 }, { timeoutMs: 10_000 }).catch(() => {})
     }
+  }
+
+  const askRemove = (target: RemoveTarget) => {
+    returnFocusRef.current = null
+    setOpen(false)
+    setRemoving(target)
+  }
+
+  /**
+   * Take the judge's worker out of the project. It stops and leaves the
+   * compose file, so it drops off this list and the Add a judge page offers
+   * it again. A chat that chose it goes back to the default.
+   */
+  const removeJudge = async (target: RemoveTarget) => {
+    await removeWorker(iii, target.worker)
+    if (stored === target.provider) setMetadata({ [SESSION_PROVIDER_KEY]: undefined })
+    setAdds((current) => {
+      if (!current.has(target.worker)) return current
+      const next = new Map(current)
+      next.delete(target.worker)
+      return next
+    })
+    setProviders((current) => current?.filter((entry) => entry.provider !== target.provider) ?? current)
+    refresh()
   }
 
   const addJudge = (worker: string) => {
     setAdds((current) => new Map(current).set(worker, { kind: 'adding', since: Date.now() }))
     // Only an add still in progress fails: a registered judge stays added.
-    addWorker(iii, worker, (error) =>
-      setAdds((current) =>
-        current.get(worker)?.kind === 'adding'
-          ? new Map(current).set(worker, { kind: 'failed', error, at: Date.now() })
-          : current,
-      ),
+    addWorker(
+      iii,
+      worker,
+      (error) =>
+        setAdds((current) =>
+          current.get(worker)?.kind === 'adding'
+            ? new Map(current).set(worker, { kind: 'failed', error, at: Date.now() })
+            : current,
+        ),
+      // What the add waits on (the Compose daemon registering), while it does.
+      (note) =>
+        setAdds((current) => {
+          const entry = current.get(worker)
+          if (entry?.kind !== 'adding') return current
+          return new Map(current).set(worker, { ...entry, note: note ?? undefined })
+        }),
     )
   }
+
+  // What this session's judge resolves to, and why it would not be used.
+  // While the menu is open the trigger keeps the words it opened with: a
+  // switch or pick inside it changes the choice, and a trigger that grew or
+  // shrank under an open menu would move the menu with it.
+  const shown = useRef(stored)
+  if (!open) shown.current = stored
+  const off = shown.current === JUDGE_OFF
+  // The trigger's words; a narrow pane shows only the glyph, so the title says them too.
+  // Following the settings shows the judge they name: which model decides is
+  // what the toolbar is for; the list carries the Default designation.
+  const effective = off ? undefined : (shown.current ?? settings?.provider)
+  const effectiveEntry = providers?.find((entry) => entry.provider === effective)
+  // The name of a judge that is not running (removed, or never started)
+  // would promise what nothing answers: the trigger asks for one instead.
+  const notRunning = providers !== null && !listError && effective !== undefined && !effectiveEntry
+  const choiceLabel = off
+    ? 'No judge'
+    : notRunning
+      ? 'Add a judge'
+      : shown.current
+        ? judgeName(shown.current)
+        : settings?.provider
+          ? judgeName(settings.provider)
+          : 'Default judge'
+  const accessibleChoice = off
+    ? 'off'
+    : notRunning
+      ? 'none running'
+      : shown.current
+        ? judgeName(shown.current)
+        : `default${settings?.provider ? ` (${judgeName(settings.provider)})` : ''}`
+  const warning =
+    !effective || !providers || listError
+      ? null
+      : !effectiveEntry
+        ? `judge-${effective} is not running`
+        : effectiveEntry.problem
+          ? `${judgeName(effective)} is not configured: ${effectiveEntry.problem}`
+          : null
 
   const registered = new Set((providers ?? []).map((entry) => entry.provider))
   const targets = new Map(
@@ -365,9 +522,23 @@ export function JudgeSessionPicker({
   )
 
   // The menu keeps Tab and typed keys for its own navigation; the pages are
-  // forms and lists, so their keys stay theirs. Escape still closes.
+  // forms and lists, so their keys stay theirs. Escape closes one layer: a
+  // detail page goes back to the list, the list closes the menu.
   const keepKeys = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key !== 'Escape') event.stopPropagation()
+    if (event.key !== 'Escape') {
+      event.stopPropagation()
+      return
+    }
+    if (page === 'judges') return
+    event.preventDefault()
+    event.stopPropagation()
+    // Back to the row, not its Configure button: a focused icon button
+    // opens its tooltip, and the next Escape would only close that.
+    const origin = returnFocusRef.current
+    const row = origin?.closest<HTMLElement>('.judge-ui-session-row')
+    const option = row?.querySelector<HTMLElement>('[data-judge-option]')
+    if (option) returnFocusRef.current = option
+    setPage('judges')
   }
 
   return (
@@ -375,12 +546,28 @@ export function JudgeSessionPicker({
       <DropdownMenu open={open} onOpenChange={onOpenChange}>
         <DropdownMenuTrigger
           className="judge-ui-session-trigger"
-          aria-label={`Judge provider for this session: ${stored ?? 'default'}`}
-          title="Judge provider for this session"
+          data-warning={warning ? true : undefined}
+          aria-label={`Judge for this session: ${accessibleChoice}${warning ? `. ${warning}` : ''}`}
+          title={warning ?? `Judge for this session: ${choiceLabel}`}
         >
-          judge · {stored ?? 'default'}
+          {off ? (
+            <span className="judge-ui-session-glyph" aria-hidden="true">
+              <CircleOff size={16} aria-hidden />
+            </span>
+          ) : (
+            <JudgeMark provider={effective} />
+          )}
+          {warning ? <WarningDot /> : null}
+          <span className="judge-ui-session-trigger-label">{choiceLabel}</span>
+          <ChevronDown size={16} aria-hidden />
         </DropdownMenuTrigger>
-        <DropdownMenuContent side="top" align="end" className="judge-ui-session-menu" aria-label="Judge for this session">
+        <DropdownMenuContent
+          side="top"
+          align="start"
+          className="judge-ui-session-menu"
+          data-page={page}
+          aria-label="Judge for this session"
+        >
           {/* biome-ignore lint/a11y/noStaticElementInteractions: only keeps keys from the menu's own navigation */}
           <div className="judge-ui-session-pages" onKeyDown={keepKeys}>
             <PickerPage page="judges" active={page === 'judges'}>
@@ -390,12 +577,11 @@ export function JudgeSessionPicker({
                 stored={stored}
                 listError={listError}
                 onChoose={choose}
+                onToggle={toggle}
                 onConfigure={configure}
+                onRemove={askRemove}
                 onAdd={openAdd}
               />
-              <StatusBar as="footer" className="judge-ui-session-footer">
-                Applies from this session’s next turn
-              </StatusBar>
             </PickerPage>
             <PickerPage page="add" active={page === 'add'}>
               <SubpageHeader
@@ -457,9 +643,25 @@ export function JudgeSessionPicker({
         tooltipSide="top"
         className="judge-ui-session-help-button"
       >
-        <Info size={16} aria-hidden />
+        <Info size={16} strokeWidth={1.5} aria-hidden />
       </IconButton>
       <WorkerConfigurationDialog configurationId={settingsDialog} onClose={() => setSettingsDialog(null)} />
+      <ConfirmDialog
+        open={removing !== null}
+        onOpenChange={(next) => {
+          if (!next) setRemoving(null)
+        }}
+        title={removing ? `Remove ${removing.label}?` : 'Remove judge?'}
+        description={
+          removing?.isDefault
+            ? 'This judge is the default: chats that follow it will have no judge until another is chosen in Judge settings. Its worker stops and leaves this project; you can add it again from Add a judge.'
+            : 'Its worker stops and leaves this project. You can add it again from Add a judge.'
+        }
+        confirmLabel="Remove"
+        busyLabel="Removing"
+        tone="danger"
+        onConfirm={() => (removing ? removeJudge(removing) : undefined)}
+      />
     </span>
   )
 }

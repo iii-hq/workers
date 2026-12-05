@@ -10,21 +10,25 @@ import {
   Card,
   type ConfigFormProps,
   ConfirmDialog,
-  Eyebrow,
   type ExtensionIii,
   IconButton,
   Input,
   type JsonValue,
+  Select,
   SettingsList,
   SettingsRow,
   SettingsSection,
   StatusDot,
   StatusPanel,
   Switch,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
 } from '@iii-dev/console-ui'
 import { formatBytes, formatDuration } from '@iii-dev/console-ui/format'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
-import { ChevronLeft, ChevronRight, Globe } from 'lucide-react'
+import { Gauge, Monitor, Rocket, ScanText, ShieldCheck, Timer } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { clearAllBrowserData, errorMessage } from '../lib/browser'
 import {
@@ -57,6 +61,8 @@ const BROWSER_OWNED_TOP_LEVEL_FIELDS = [
   'max_timeout_ms',
   'inactive_after_ms',
   'screenshot_quality',
+  'frame_density',
+  'live_view_quality',
   'allowed_schemes',
   'max_snapshot_nodes',
   'default_origin_policy',
@@ -83,6 +89,8 @@ const DEFAULTS = {
   max_timeout_ms: 120_000,
   inactive_after_ms: 1_800_000,
   screenshot_quality: 60,
+  frame_density: 2,
+  live_view_quality: 70,
   allowed_schemes: ['http', 'https', 'file'],
   max_snapshot_nodes: 2_000,
   allow_history_access: true,
@@ -108,6 +116,18 @@ const DEFAULTS = {
   },
 } as const
 
+/** The worker's own description of `frame_density` (config.rs). */
+const ENGINE_BINARY_LABEL: Record<string, string> = {
+  lightpanda: 'Lightpanda executable',
+  obscura: 'Obscura executable',
+}
+const ENGINE_BINARY_PLACEHOLDER: Record<string, string> = {
+  lightpanda: 'Auto-detect `lightpanda` on PATH',
+  obscura: 'Auto-detect `obscura` on PATH',
+}
+const FRAME_DENSITY_HINT =
+  "Pixel density of the live view, 1-3. The default, 2, keeps text sharp in a phone's view. Every tab renders at this density, so expect about 10-15% more Chromium memory; on a small host running many agent tabs, set 1. Screenshots, PDFs, picks and act coordinates stay in CSS pixels. Applies when the browser next launches."
+
 const FIELD_SECTION: Record<string, SectionId> = {
   engine: 'launch',
   executable: 'launch',
@@ -118,6 +138,8 @@ const FIELD_SECTION: Record<string, SectionId> = {
   viewport_width: 'viewport',
   viewport_height: 'viewport',
   screenshot_quality: 'viewport',
+  frame_density: 'viewport',
+  live_view_quality: 'viewport',
   console_buffer: 'limits',
   network_buffer: 'limits',
   max_snapshot_nodes: 'limits',
@@ -207,6 +229,19 @@ function pointer(field: FieldPath) {
     .join('/')}`
 }
 
+/**
+ * What a number field's text stores: a non-negative number (an integer
+ * unless `decimals`), or the text itself when it is not one, so an
+ * environment template such as `${FRAME_DENSITY:2}` survives the round trip.
+ * Empty clears the field.
+ */
+export function numberFromInput(raw: string, decimals = false): JsonValue | undefined {
+  if (raw.trim() === '') return undefined
+  const parsed = Number(raw)
+  const usable = Number.isFinite(parsed) && parsed >= 0 && (decimals || Number.isInteger(parsed))
+  return usable ? parsed : raw
+}
+
 function fieldError(errors: ConfigFormProps['errors'], field: FieldPath) {
   const base = pointer(field)
   return errors?.get(base) ?? [...(errors?.entries() ?? [])].find(([path]) => path.startsWith(`${base}/`))?.[1]
@@ -218,20 +253,6 @@ function formatCount(value: number) {
 
 /** A timeout of 0 means the feature is off, not "0ms". */
 const durationLabel = (ms: number) => (ms === 0 ? 'off' : formatDuration(ms))
-
-export function focusBrowserNarrowPane(
-  root: HTMLElement | null,
-  pane: 'nav' | 'editor',
-  selection: SectionId,
-): boolean {
-  const target = root?.querySelector<HTMLElement>(
-    pane === 'editor' ? '.br-cfg-editor' : `[data-config-section="${selection}"]`,
-  )
-  if (!target) return false
-  target.focus({ preventScroll: true })
-  target.scrollIntoView({ block: 'nearest' })
-  return true
-}
 
 function Field({
   label,
@@ -365,6 +386,7 @@ function NumberField({
   placeholder,
   min = 0,
   max,
+  step,
   hint,
   error,
   onChange,
@@ -375,6 +397,8 @@ function NumberField({
   placeholder: number
   min?: number
   max?: number
+  /** A fractional step (0.5) lets the field take decimals. */
+  step?: number
   hint?: ReactNode
   error?: string
   onChange: (raw: string) => void
@@ -410,7 +434,8 @@ function NumberField({
           type="number"
           min={min}
           max={max}
-          inputMode="numeric"
+          step={step}
+          inputMode={step !== undefined && !Number.isInteger(step) ? 'decimal' : 'numeric'}
           value={typeof value === 'number' ? String(value) : ''}
           preserveCase
           placeholder={String(placeholder)}
@@ -592,22 +617,17 @@ function SelectField({
           onUseLiteral={() => onChange(replacement)}
         />
       ) : (
-        <select
+        <Select
           id={id}
           name={name}
           data-field={name}
           className="br-cfg-select"
           value={value}
+          options={[...options]}
           aria-invalid={Boolean(error)}
           aria-describedby={errorId}
-          onChange={(event) => onChange(event.target.value)}
-        >
-          {options.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </select>
+          onChange={onChange}
+        />
       )}
     </Field>
   )
@@ -803,15 +823,18 @@ function ConfigSection({ title, description, children }: { title: string; descri
   )
 }
 
-function ConfigNav({
-  value,
-  selection,
-  onSelect,
-}: {
-  value: JsonObject
-  selection: SectionId
-  onSelect: (section: SectionId) => void
-}) {
+const SECTION_ICONS: Record<SectionId, typeof Rocket> = {
+  launch: Rocket,
+  viewport: Monitor,
+  limits: Gauge,
+  behavior: Timer,
+  access: ShieldCheck,
+  scraping: ScanText,
+}
+
+/** The tab strip's entries: a label, and a one-line summary of the current
+ * values for the hover title, so a glance at a tab says what it holds. */
+function configSections(value: JsonObject): Array<{ id: SectionId; label: string; summary: string }> {
   const width = numberValue(value.viewport_width, DEFAULTS.viewport_width)
   const height = numberValue(value.viewport_height, DEFAULTS.viewport_height)
   const maxSessions = numberValue(value.max_sessions, DEFAULTS.max_sessions)
@@ -824,115 +847,34 @@ function ConfigNav({
   const history = booleanValue(value.allow_history_access, DEFAULTS.allow_history_access)
   const cookies = booleanValue(value.allow_cookie_import, DEFAULTS.allow_cookie_import)
   const scrapling = asObject(value.scrapling)
-
-  const sections: Array<{
-    id: SectionId
-    label: string
-    description: string
-    summary: string
-  }> = [
+  return [
     {
       id: 'launch',
       label: 'Launch',
-      description: 'Process, data, and tabs',
       summary: `${headless ? 'headless' : 'headful'} · ${maxSessions} live tabs`,
     },
-    {
-      id: 'viewport',
-      label: 'Viewport',
-      description: 'Canvas and screenshots',
-      summary: `${width} × ${height}`,
-    },
+    { id: 'viewport', label: 'Viewport', summary: `${width} × ${height}` },
     {
       id: 'limits',
       label: 'Capture limits',
-      description: 'Buffers and snapshots',
-      summary: `${formatCount(consoleBuffer)} / ${formatCount(networkBuffer)}`,
+      summary: `${formatCount(consoleBuffer)} console / ${formatCount(networkBuffer)} network entries`,
     },
     {
       id: 'behavior',
       label: 'Behavior',
-      description: 'Timeouts and navigation',
-      summary: `${durationLabel(timeout)} · sleep ${durationLabel(sleepAfter)}`,
+      summary: `${durationLabel(timeout)} timeout · sleep ${durationLabel(sleepAfter)}`,
     },
     {
       id: 'access',
       label: 'Access policy',
-      description: 'Origins and sensitive surfaces',
       summary: `${originCount} origin ${originCount === 1 ? 'rule' : 'rules'} · ${history && cookies ? 'surfaces on' : 'restricted'}`,
     },
     {
       id: 'scraping',
       label: 'Scraping',
-      description: 'Runtime, fetch defaults, and guidance',
       summary: `${numberValue(scrapling.max_sessions, DEFAULTS.scrapling.max_sessions)} max · guidance ${booleanValue(scrapling.inject_guidance, DEFAULTS.scrapling.inject_guidance) ? 'on' : 'off'}`,
     },
   ]
-
-  return (
-    <nav className="br-cfg-nav" aria-label="Browser configuration sections">
-      <div className="br-cfg-nav-head">
-        <Eyebrow as="div">Browser settings</Eyebrow>
-        <p>Settings are grouped by when and where they apply.</p>
-      </div>
-      <ul className="br-cfg-nav-list">
-        {sections.map((section) => {
-          const active = section.id === selection
-          return (
-            <li key={section.id}>
-              <button
-                type="button"
-                className={`br-cfg-nav-row${active ? ' active' : ''}`}
-                data-config-section={section.id}
-                aria-current={active ? 'page' : undefined}
-                onClick={() => onSelect(section.id)}
-              >
-                <span className="br-cfg-nav-copy">
-                  <span className="br-cfg-nav-name">{section.label}</span>
-                  <span className="br-cfg-nav-description">{section.description}</span>
-                  <span className="br-cfg-nav-meta">{section.summary}</span>
-                </span>
-                <ChevronRight size={16} aria-hidden className="br-cfg-nav-chevron" />
-              </button>
-            </li>
-          )
-        })}
-      </ul>
-      <div className="br-cfg-nav-foot">
-        <StatusDot tone="accent" />
-        Changes to limits and timeouts hot-apply after saving.
-      </div>
-    </nav>
-  )
-}
-
-function EditorHeader({
-  title,
-  titleId,
-  description,
-  narrow,
-  onBack,
-}: {
-  title: string
-  titleId: string
-  description: string
-  narrow: boolean
-  onBack: () => void
-}) {
-  return (
-    <header className="br-cfg-editor-head">
-      {narrow ? (
-        <IconButton label="Back to configuration sections" className="br-cfg-back" onClick={onBack}>
-          <ChevronLeft size={16} aria-hidden />
-        </IconButton>
-      ) : null}
-      <Globe size={16} aria-hidden className="br-cfg-editor-icon" />
-      <div className="br-cfg-editor-title">
-        <h3 id={titleId}>{title}</h3>
-        <p>{description}</p>
-      </div>
-    </header>
-  )
 }
 
 /** The browser's "Clear browsing data" for everything, from Settings: wipes
@@ -991,18 +933,14 @@ export function BrowserConfigEditor({
   selection,
   value,
   errors,
-  narrow,
   iii,
-  onBack,
   onChange,
 }: {
   selection: SectionId
   value: JsonObject
   errors: ConfigFormProps['errors']
-  narrow: boolean
   /** Bus client for actions (Clear browser data); absent in isolated renders. */
   iii?: ExtensionIii
-  onBack: () => void
   onChange: (value: JsonObject) => void
 }) {
   const setString = (field: string, raw: string) => {
@@ -1012,13 +950,11 @@ export function BrowserConfigEditor({
     onChange(next)
   }
 
-  const setNumber = (field: string, raw: string) => {
+  const setNumber = (field: string, raw: string, decimals = false) => {
     const next = { ...value }
-    if (raw.trim() === '') delete next[field]
-    else {
-      const parsed = Number(raw)
-      next[field] = Number.isInteger(parsed) && parsed >= 0 ? parsed : raw
-    }
+    const parsed = numberFromInput(raw, decimals)
+    if (parsed === undefined) delete next[field]
+    else next[field] = parsed
     onChange(next)
   }
 
@@ -1065,39 +1001,20 @@ export function BrowserConfigEditor({
     onChange({ ...value, [parent]: block })
   }
 
-  const titles: Record<SectionId, { title: string; description: string }> = {
-    launch: {
-      title: 'Browser and tabs',
-      description: 'Choose how Chromium starts, where its data lives, and how many tabs stay live.',
-    },
-    viewport: {
-      title: 'Viewport and screenshots',
-      description: 'Set the canvas used by new sessions and image capture.',
-    },
-    limits: {
-      title: 'Capture limits',
-      description: 'Bound live history and serialized page snapshots.',
-    },
-    behavior: {
-      title: 'Runtime behavior',
-      description: 'Control timeouts, tab sleep, and allowed destinations.',
-    },
-    access: {
-      title: 'Access policy',
-      description: 'Control sensitive browser data and permissions by origin.',
-    },
-    scraping: {
-      title: 'Scraping',
-      description: 'Configure the isolated Scrapling-compatible runtime.',
-    },
+  /* The tab names the section; one lead line says what it covers. */
+  const leads: Record<SectionId, string> = {
+    launch: 'How Chromium starts, where its data lives, and how many tabs stay live.',
+    viewport: 'The canvas new sessions open at, and how screenshots and the live view are captured.',
+    limits: 'How much live history and how large a page snapshot each tab keeps. Changes apply after saving.',
+    behavior: 'Timeouts, tab sleep, and the destinations a tab may open. Changes apply after saving.',
+    access: 'Sensitive browser data and permissions, by origin.',
+    scraping: 'The isolated Scrapling-compatible runtime.',
   }
-  const titleId = `br-cfg-editor-title-${selection}`
 
   return (
-    <section className="br-cfg-editor" data-section={selection} tabIndex={-1} aria-labelledby={titleId}>
-      <EditorHeader {...titles[selection]} titleId={titleId} narrow={narrow} onBack={onBack} />
-      <div className="br-cfg-editor-scroll">
-        {selection === 'launch' ? (
+    <div data-section={selection}>
+      <p className="br-cfg-lead">{leads[selection]}</p>
+      {selection === 'launch' ? (
           <>
             <ConfigSection
               title="Browser process"
@@ -1111,23 +1028,21 @@ export function BrowserConfigEditor({
                   options={[
                     { value: 'chromium', label: 'Chromium — a system Chrome, Chromium, or Edge' },
                     { value: 'lightpanda', label: 'Lightpanda — headless DOM + JavaScript engine, no browser install, no rendering' },
+                    { value: 'obscura', label: 'Obscura — headless engine with its own renderer, no browser install' },
                   ]}
-                  hint="Both speak the DevTools protocol. Lightpanda is a single binary that starts instantly on a fraction of Chrome's memory, but it does not lay out or paint pages: no live view (one text-only screenshot instead), no pick mode, no computed styles, no file:// pages."
+                  hint="All speak the DevTools protocol. Lightpanda is a single binary that starts instantly on a fraction of Chrome's memory, but it does not lay out or paint pages: no live view (one text-only screenshot instead), no pick mode, no computed styles, no file:// pages. Obscura is a single binary that paints with its own engine, so the live view and screenshots work, but pages can render differently from Chrome, phone emulation only resizes the viewport, and file:// pages are refused."
                   error={fieldError(errors, 'engine')}
                   onChange={(next) => setString('engine', next)}
                 />
                 <TextField
                   field="executable"
                   label={
-                    stringValue(value.engine) === 'lightpanda'
-                      ? 'Lightpanda executable'
-                      : 'Browser executable'
+                    ENGINE_BINARY_LABEL[stringValue(value.engine)] ?? 'Browser executable'
                   }
                   value={stringValue(value.executable)}
                   placeholder={
-                    stringValue(value.engine) === 'lightpanda'
-                      ? 'Auto-detect `lightpanda` on PATH'
-                      : 'Auto-detect Chrome, Chromium, or Edge'
+                    ENGINE_BINARY_PLACEHOLDER[stringValue(value.engine)] ??
+                    'Auto-detect Chrome, Chromium, or Edge'
                   }
                   hint="Use an absolute path only when auto-detection cannot find the intended binary."
                   error={fieldError(errors, 'executable')}
@@ -1230,6 +1145,36 @@ export function BrowserConfigEditor({
                 </div>
                 <p>Aspect-ratio preview for newly launched sessions.</p>
               </div>
+            </ConfigSection>
+            <ConfigSection
+              title="Live view"
+              description="How sharp the streamed page is in the browser pane and the iii app's Browser, against the bandwidth each frame costs."
+            >
+              <SettingsList className="br-cfg-section-list">
+                <NumberField
+                  field="frame_density"
+                  label="Frame density"
+                  value={value.frame_density}
+                  placeholder={DEFAULTS.frame_density}
+                  min={1}
+                  max={3}
+                  step={0.5}
+                  hint={FRAME_DENSITY_HINT}
+                  error={fieldError(errors, 'frame_density')}
+                  onChange={(next) => setNumber('frame_density', next, true)}
+                />
+                <NumberField
+                  field="live_view_quality"
+                  label="Frame JPEG quality"
+                  value={value.live_view_quality}
+                  placeholder={DEFAULTS.live_view_quality}
+                  min={1}
+                  max={100}
+                  hint="Use a value from 1 to 100. Lower values blur text edges first."
+                  error={fieldError(errors, 'live_view_quality')}
+                  onChange={(next) => setNumber('live_view_quality', next)}
+                />
+              </SettingsList>
             </ConfigSection>
             <ConfigSection
               title="Screenshot capture"
@@ -1563,7 +1508,7 @@ export function BrowserConfigEditor({
                 <CheckField
                   field={['scrapling', 'inject_guidance']}
                   label="Inject scraping guidance into agent system prompts"
-                  hint="Hot-applies on save: turning this off unbinds the pre-generate hook immediately, without a worker restart."
+                  hint="Hot-applies on save: turning this off disposes the pre-generate hook observer immediately, without a worker restart."
                   value={asObject(value.scrapling).inject_guidance}
                   fallback={DEFAULTS.scrapling.inject_guidance}
                   error={fieldError(errors, ['scrapling', 'inject_guidance'])}
@@ -1573,8 +1518,7 @@ export function BrowserConfigEditor({
             </ConfigSection>
           </div>
         ) : null}
-      </div>
-    </section>
+    </div>
   )
 }
 
@@ -1582,9 +1526,7 @@ export function BrowserConfigForm(props: ConfigFormProps & { iii?: ExtensionIii 
   const value = browserConfigurationValue(props.value)
   const { ref: rootRef, narrow } = useContainerNarrow({ below: CONFIG_NARROW_BELOW })
   const [selection, setSelection] = useState<SectionId>('launch')
-  const [narrowPane, setNarrowPane] = useState<'nav' | 'editor'>('nav')
   const domRef = useRef<HTMLDivElement | null>(null)
-  const pendingNarrowFocusRef = useRef<'nav' | 'editor' | null>(null)
   const focusFieldName = props.focusField?.join('.') ?? ''
   const focusRoot = props.focusField?.[0] ?? ''
 
@@ -1596,21 +1538,9 @@ export function BrowserConfigForm(props: ConfigFormProps & { iii?: ExtensionIii 
     [rootRef],
   )
 
-  const choose = (section: SectionId) => {
-    if (narrow) pendingNarrowFocusRef.current = 'editor'
-    setSelection(section)
-    setNarrowPane('editor')
-  }
-
-  const showNavigation = () => {
-    pendingNarrowFocusRef.current = 'nav'
-    setNarrowPane('nav')
-  }
-
   useEffect(() => {
     if (!focusRoot) return
     setSelection(FIELD_SECTION[focusRoot] ?? 'launch')
-    setNarrowPane('editor')
   }, [focusRoot])
 
   useEffect(() => {
@@ -1623,35 +1553,45 @@ export function BrowserConfigForm(props: ConfigFormProps & { iii?: ExtensionIii 
     target?.scrollIntoView({ block: 'center' })
   }, [focusFieldName, focusRoot, selection])
 
-  useEffect(() => {
-    if (!narrow || pendingNarrowFocusRef.current !== narrowPane || !domRef.current) return
-    const frame = requestAnimationFrame(() => {
-      if (focusBrowserNarrowPane(domRef.current, narrowPane, selection)) {
-        pendingNarrowFocusRef.current = null
-      }
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [narrow, narrowPane, selection])
-
-  const showNav = !narrow || narrowPane === 'nav'
-  const showEditor = !narrow || narrowPane === 'editor'
+  const sections = configSections(value)
 
   return (
     <div className={`br-cfg${narrow ? ' narrow' : ''}`} ref={setRoot}>
-      <div className="br-cfg-workbench">
-        {showNav ? <ConfigNav value={value} selection={selection} onSelect={choose} /> : null}
-        {showEditor ? (
-          <BrowserConfigEditor
-            selection={selection}
-            value={value}
-            errors={props.errors}
-            narrow={narrow}
-            iii={props.iii}
-            onBack={showNavigation}
-            onChange={(nextValue) => props.onChange(migrateBrowserConfiguration(props.value, nextValue))}
-          />
-        ) : null}
-      </div>
+      <Tabs
+        value={selection}
+        onValueChange={(next) => setSelection(next as SectionId)}
+        className="br-cfg-tabs"
+      >
+        <TabsList aria-label="Browser settings" className="br-cfg-tablist">
+          {sections.map((section) => {
+            const Icon = SECTION_ICONS[section.id]
+            return (
+              <TabsTrigger
+                key={section.id}
+                value={section.id}
+                icon={<Icon aria-hidden />}
+                title={section.summary}
+                data-config-section={section.id}
+              >
+                {section.label}
+              </TabsTrigger>
+            )
+          })}
+        </TabsList>
+        {sections.map((section) => (
+          <TabsContent key={section.id} value={section.id} className="br-cfg-panel">
+            {section.id === selection ? (
+              <BrowserConfigEditor
+                selection={section.id}
+                value={value}
+                errors={props.errors}
+                iii={props.iii}
+                onChange={(nextValue) => props.onChange(migrateBrowserConfiguration(props.value, nextValue))}
+              />
+            ) : null}
+          </TabsContent>
+        ))}
+      </Tabs>
 
       {props.errors && props.errors.size > 0 ? (
         <StatusPanel

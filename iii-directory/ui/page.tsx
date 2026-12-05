@@ -1,8 +1,8 @@
 /**
  * Entry for the iii-directory worker's injected console UI — compiled by
  * esbuild (react + @iii-dev/console-ui external) into dist/page.js and
- * served over the `console:script` trigger (see src/ui.rs). The stylesheet
- * is its own asset: ../styles.css ships over `console:style` as
+ * served as a `script` asset of `ade::ui::asset` (see src/ui.rs). The
+ * stylesheet is its own `style` asset: ../styles.css ships as
  * iii-directory/styles.css.
  *
  * `setup(host)` composes the worker's four console contributions, one
@@ -10,18 +10,20 @@
  *
  * - src/page/             — the skills & agent profiles browser/editor
  * - src/configuration/    — custom form for the `iii-directory` configuration entry
- * - src/function-trigger/ — how directory::* function triggers render in chat/traces
+ * - src/function-call/    — how directory::* function calls render in chat/traces
+ * - src/composer/         — a profile's run settings in the composer
  *
  * Registrations go through `host` so the loader disposes them on hot
  * reload / worker disconnect.
  */
 
 import type { Host } from '@iii-dev/console-ui'
+import { createProfileOptionsControl } from './src/composer/profile-options'
 import { DirectoryConfigForm } from './src/configuration'
-import { createDirectoryTriggerRenderer } from './src/function-trigger'
+import { createDirectoryCallRenderer } from './src/function-call'
 import { DirectoryPage } from './src/page'
 import { registerDirectoryPalette } from './src/page/palette'
-import { createSearchTriggerRenderer } from './src/search/search-card'
+import { createSearchCallRenderer } from './src/search/search-card'
 
 /**
  * The pre-generate hook's transcript annotations (`origin.directory`) stay
@@ -44,8 +46,8 @@ export default function setup(host: Host) {
 
   registerDirectoryPalette(host)
 
-  host.functionTriggers.register(createDirectoryTriggerRenderer())
-  host.functionTriggers.register(createSearchTriggerRenderer())
+  host.functionCalls.register(createDirectoryCallRenderer(host))
+  host.functionCalls.register(createSearchCallRenderer())
 
   host.configForms.register('iii-directory', DirectoryConfigForm)
 
@@ -54,4 +56,11 @@ export default function setup(host: Host) {
     render: DirectoryPassLine,
   })
 
+  // A profile's run settings (frontmatter options): a gear beside the agent picker; consoles without that
+  // placement put it in the Options list, older ones lack the slot.
+  host.chat?.registerComposerControl?.({
+    id: 'profile-options',
+    placement: 'agent',
+    render: createProfileOptionsControl(host),
+  })
 }

@@ -58,6 +58,9 @@ pub struct CompiledSendOptionsV1 {
     /// Directory agent profile id, resolved server-side (`options.agent`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The send's `options.metadata` (`fs_scope`, …), passed through as is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -72,7 +75,7 @@ pub struct CompiledFunctionPolicyV1 {
 #[serde(rename_all = "snake_case")]
 pub enum CompiledFunctionExposureV1 {
     Native,
-    AgentTrigger,
+    AgentCall,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -89,6 +92,7 @@ pub struct CompiledFaultV1 {
 #[serde(rename_all = "snake_case")]
 pub enum FaultKind {
     EngineSigkill,
+    HarnessSigkill,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

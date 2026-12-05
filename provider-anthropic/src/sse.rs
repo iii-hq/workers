@@ -4,12 +4,17 @@
 //! thinking blocks in their original position relative to tool_use).
 use crate::errors::classify;
 use crate::wire::names::decode_tool_name;
-use crate::{now_ms, PROVIDER_ID};
-use llm_router::provider_scaffold::sse_transport::{arguments_incomplete, StreamEndView};
+use crate::{PROVIDER_ID, now_ms};
+use llm_router::provider_scaffold::sse_transport::{StreamEndView, arguments_incomplete};
 use llm_router::types::content::ContentBlock;
 use llm_router::types::events::{AssistantMessageEvent, ErrorKind, StopReason, Usage};
 use llm_router::types::messages::{AssistantMessage, AssistantRoleTag};
 use serde_json::Value;
+
+/// Upper bound on content blocks in one message. `api_url` is
+/// operator-overridable, so the stream's `index` is untrusted input and must
+/// not size the Vec (`resize(index + 1)` also overflows at u64::MAX).
+const MAX_CONTENT_BLOCKS: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BlockKind {
@@ -54,6 +59,8 @@ pub struct PartialState {
     /// Part of `usage.cache_write` written with the 1-hour TTL; priced
     /// separately because it bills at 2x input (curated.rs).
     cache_write_1h: u64,
+    /// The response reported `usage.speed: "fast"`: bill on the fast card.
+    fast: bool,
     stop_reason: StopReason,
     native_stop_reason: Option<String>,
     error_message: Option<String>,
@@ -78,6 +85,7 @@ impl PartialState {
             block_slots: Vec::new(),
             usage: Usage::default(),
             cache_write_1h: 0,
+            fast: false,
             stop_reason: StopReason::End,
             native_stop_reason: None,
             error_message: None,
@@ -111,27 +119,27 @@ fn push_block_content(
 ) {
     match kind {
         BlockKind::Thinking => {
-            if let Some(th) = state.thinking_blocks.get(idx) {
-                if !th.text.is_empty() || th.signature.is_some() {
-                    out.push(ContentBlock::Thinking {
-                        text: th.text.clone(),
-                        signature: th.signature.clone(),
-                    });
-                }
+            if let Some(th) = state.thinking_blocks.get(idx)
+                && (!th.text.is_empty() || th.signature.is_some())
+            {
+                out.push(ContentBlock::Thinking {
+                    text: th.text.clone(),
+                    signature: th.signature.clone(),
+                });
             }
         }
         BlockKind::RedactedThinking => {
-            if let Some(data) = state.redacted_blocks.get(idx) {
-                if !data.is_empty() {
-                    out.push(ContentBlock::RedactedThinking { data: data.clone() });
-                }
+            if let Some(data) = state.redacted_blocks.get(idx)
+                && !data.is_empty()
+            {
+                out.push(ContentBlock::RedactedThinking { data: data.clone() });
             }
         }
         BlockKind::Text => {
-            if let Some(t) = state.text_blocks.get(idx) {
-                if !t.is_empty() {
-                    out.push(ContentBlock::Text { text: t.clone() });
-                }
+            if let Some(t) = state.text_blocks.get(idx)
+                && !t.is_empty()
+            {
+                out.push(ContentBlock::Text { text: t.clone() });
             }
         }
         BlockKind::ToolUse => {
@@ -212,6 +220,7 @@ pub fn build_partial(state: &PartialState, model: &str) -> AssistantMessage {
         native_stop_reason: state.native_stop_reason.clone(),
         error_message: state.error_message.clone(),
         error_kind: None,
+        error_details: None,
         warnings: (!warnings.is_empty()).then_some(warnings),
         usage: Some(state.usage.clone()),
         model: model.to_string(),
@@ -260,8 +269,11 @@ fn fold_usage(raw: &Value, state: &mut PartialState, model: &str) {
     {
         state.cache_write_1h = v;
     }
+    if let Some(speed) = raw.get("speed").and_then(Value::as_str) {
+        state.fast = speed == "fast";
+    }
     state.usage.cost_usd =
-        crate::curated::provider_cost_usd(model, &state.usage, state.cache_write_1h);
+        crate::curated::provider_cost_usd(model, &state.usage, state.cache_write_1h, state.fast);
 }
 
 /// Build a terminal error frame outside the SSE flow (fetch/HTTP failures).
@@ -276,14 +288,7 @@ pub fn synthetic_error_event_from_state(
     model: &str,
     kind: ErrorKind,
 ) -> AssistantMessageEvent {
-    let mut error = build_partial(state, model);
-    error.content.push(ContentBlock::Text {
-        text: message.to_string(),
-    });
-    error.stop_reason = StopReason::Error;
-    error.error_message = Some(message.to_string());
-    error.error_kind = Some(kind);
-    AssistantMessageEvent::Error { error }
+    AssistantMessageEvent::error(build_partial(state, model), kind, message)
 }
 
 fn wire_index(parsed: &Value) -> Option<usize> {
@@ -291,6 +296,7 @@ fn wire_index(parsed: &Value) -> Option<usize> {
         .get("index")
         .and_then(Value::as_u64)
         .map(|n| n as usize)
+        .filter(|&n| n < MAX_CONTENT_BLOCKS)
 }
 
 fn ensure_slot(state: &mut PartialState, index: usize) {
@@ -544,6 +550,14 @@ mod tests {
     /// the authoritative snapshot (cumulative text here; signatures and
     /// final call args on their End frames). Readers reconstruct via
     /// llm_router::chat::accumulate.
+    #[test]
+    fn oversized_block_index_does_not_size_the_vec() {
+        let (state, _) = run(&[
+            "data: {\"type\":\"content_block_start\",\"index\":18446744073709551615,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}",
+        ]);
+        assert!(state.block_slots.is_empty());
+    }
+
     #[test]
     fn deltas_are_slim_and_boundary_snapshots_are_cumulative() {
         let (_, events) = run(&[
@@ -825,6 +839,26 @@ mod tests {
     }
 
     #[test]
+    fn a_fast_response_is_priced_on_the_fast_card() {
+        let start = r#"data: {"type":"message_start","message":{"usage":{"input_tokens":1000,"output_tokens":0,"speed":"fast"}}}"#;
+        let delta = r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":100,"speed":"fast"}}"#;
+        let mut state = PartialState::new(vec![]);
+        handle_sse_event(start, &mut state, "claude-opus-5-5");
+        let events = handle_sse_event(delta, &mut state, "claude-opus-5-5");
+        let [AssistantMessageEvent::Usage { usage }] = events.as_slice() else {
+            panic!("expected one usage frame, got {events:?}");
+        };
+        // 1000*8 + 100*40 per MTok: Opus 5.5 at 2x.
+        assert!((usage.cost_usd.unwrap() - 12_000e-6).abs() < 1e-12);
+        // A standard response leaves pricing to the router.
+        let standard = start.replace(r#","speed":"fast""#, r#","speed":"standard""#);
+        let (_, events) = run(&[&standard]);
+        assert!(
+            matches!(&events[0], AssistantMessageEvent::Usage { usage } if usage.cost_usd.is_none())
+        );
+    }
+
+    #[test]
     fn unknown_block_type_does_not_corrupt_prior_tool_use() {
         let (state, events) = run(&[
             "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"shell__exec\"}}",
@@ -842,9 +876,11 @@ mod tests {
             }
             other => panic!("want function_call, got {other:?}"),
         }
-        assert!(!events
-            .iter()
-            .any(|e| matches!(e, AssistantMessageEvent::TextEnd { .. })));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, AssistantMessageEvent::TextEnd { .. }))
+        );
     }
 
     #[test]

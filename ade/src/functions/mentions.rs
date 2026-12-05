@@ -1,8 +1,8 @@
-//! `console::mentions::trace::{search,get}` — the `@trace(id="<trace_id>")`
+//! `ade::mentions::trace::{search,get}` — the `@trace(id="<trace_id>")`
 //! chat mention provider.
 //!
 //! Traces belong to the engine (`engine::traces::*`), which registers no
-//! function metadata, so the console — the worker that owns the traces page
+//! function metadata, so the ADE worker — the one that owns the traces page
 //! — declares the provider and wraps `engine::traces::list`. Search feeds
 //! the composer's `@trace:` menu; get turns one trace id into the pill, the
 //! preview card and the agent's one-line summary. Agents read the span tree
@@ -10,18 +10,18 @@
 
 use std::sync::Arc;
 
+use iii_sdk::CallRequest;
 use iii_sdk::errors::Error;
-use iii_sdk::protocol::TriggerRequest;
 use iii_sdk::{IIIClient, RegisterFunction};
 use mention_contract::{
-    color, tone, MentionField, MentionGetRequest, MentionItem, MentionOpen, MentionProvider,
-    MentionSearchRequest, MentionSearchResponse, MentionView,
+    MentionField, MentionGetRequest, MentionItem, MentionOpen, MentionProvider,
+    MentionSearchRequest, MentionSearchResponse, MentionView, color, tone,
 };
 use serde::{Deserialize, Deserializer};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-pub const SEARCH_ID: &str = "console::mentions::trace::search";
-pub const GET_ID: &str = "console::mentions::trace::get";
+pub const SEARCH_ID: &str = "ade::mentions::trace::search";
+pub const GET_ID: &str = "ade::mentions::trace::get";
 pub const MENTION_NAME: &str = "trace";
 pub const ICON: &str = "trace";
 /// The console screen a trace opens in.
@@ -93,7 +93,7 @@ async fn get(iii: &IIIClient, request: MentionGetRequest) -> Result<Option<Menti
 /// no traces to mention, so that error reads as an empty list.
 async fn list_traces(iii: &IIIClient, payload: Value) -> Result<Vec<TraceRow>, Error> {
     let response = match iii
-        .trigger(TriggerRequest {
+        .call(CallRequest {
             function_id: TRACES_LIST_ID.into(),
             payload,
             action: None,
@@ -106,7 +106,7 @@ async fn list_traces(iii: &IIIClient, payload: Value) -> Result<Vec<TraceRow>, E
         Err(error) => {
             return Err(Error::Handler(format!(
                 "could not list engine traces: {error}"
-            )))
+            )));
         }
     };
     Ok(parse_rows(&response))
@@ -457,10 +457,11 @@ mod tests {
                 context: Some(json!({ "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736" })),
             })
         );
-        assert!(view
-            .fields
-            .iter()
-            .any(|f| f.label == "Session" && f.value == "fix login"));
+        assert!(
+            view.fields
+                .iter()
+                .any(|f| f.label == "Session" && f.value == "fix login")
+        );
         assert_eq!(
             view.summary.as_deref(),
             Some(

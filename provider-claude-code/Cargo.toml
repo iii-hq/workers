@@ -2,8 +2,8 @@
 
 [package]
 name = "provider-claude-code"
-version = "0.1.22"
-edition = "2021"
+version = "0.3.2"
+edition = "2024"
 publish = false
 license = "Apache-2.0"
 description = "Claude Code (Pro/Max subscription) Messages API provider worker behind llm-router."
@@ -19,7 +19,7 @@ path = "src/lib.rs"
 llm-router = { path = "../llm-router", default-features = false }
 # Must match llm-router's pin (one iii-sdk per graph). The SDK provides the
 # live span-start push used to render `provider::claude-code::stream` output.
-iii-sdk = "=0.22.1-alpha.25"
+iii-sdk = "=0.27.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Must stay on the same schemars major as iii-sdk so the derived
@@ -31,3 +31,11 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 clap = { version = "4", features = ["derive", "env"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+
+# Release profile for published binaries: thin LTO with one codegen unit runs
+# faster than Cargo's default, and strip drops the symbol table for a smaller
+# download at no runtime cost.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,0 +1,51 @@
+name: Windows harness workers
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'context-manager/**'
+      - 'ide/**'
+      - 'crates/**'
+      - 'packages/**'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/windows-harness-workers.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          # Cone mode also checks out the root Cargo/pnpm workspace files.
+          sparse-checkout: |
+            .cargo
+            context-manager
+            crates
+            ide
+            packages
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+      - name: Build embedded UIs
+        run: |
+          pnpm --filter '@iii-workers/context-manager-ui...' --filter '@iii-workers/shell-ui...' install --frozen-lockfile
+          pnpm --dir context-manager/ui build
+          pnpm --dir ide/ui build
+      # Run the checkout's native executables, not registry workers resolved at latest.
+      - name: Exercise lease replacement, context-manager manifest and IDE CLI
+        env:
+          SKIP_UI_BUILD: '1'
+        run: |
+          cargo test --locked --manifest-path context-manager/Cargo.toml --lib adapters::fs_lease::tests
+          cargo test --locked --manifest-path context-manager/Cargo.toml --test manifest
+          cargo run --locked --manifest-path ide/Cargo.toml --bin ide -- --version

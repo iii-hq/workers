@@ -1,10 +1,13 @@
 use std::sync::Arc;
 
-use iii_sdk::{IIIClient, RegisterFunction};
-use schemars::{schema::RootSchema, JsonSchema};
-use serde_json::json;
+use iii_sdk::{Capture, IIIClient, RegisterFunction, Source};
+use schemars::{JsonSchema, schema::RootSchema};
+use serde_json::{Value, json};
 
 use crate::action::{ACTION_COMMIT_ID, ACTION_PUSH_ID};
+use crate::events::{
+    ActionChangedEventV1, ChangeKind, ReconciliationChangedEventV1, RunChangedEventV1,
+};
 use crate::{
     ActionCommitRequestV1, ActionCommitResponseV1, ActionEnqueueRequestV1, ActionExecuteResponseV1,
     ActionPushRequestV1, ActionPushResponseV1, EnqueueRequest, ExecuteResponseV1, IiiRuntime,
@@ -34,10 +37,12 @@ pub const EXECUTE_ID: &str = "security-scan::execute";
 pub const EXECUTE_DESC: &str =
     "Internal durable queue step for target materialization and read-only Harness dispatch.";
 pub const TURN_COMPLETED_ID: &str = "security-scan::on-turn-completed";
+/// The harness's turn-completion event, observed by [`TURN_COMPLETED_ID`].
+pub const HARNESS_ON_TURN_COMPLETED_FN: &str = "harness::on-turn-completed";
 pub const TURN_COMPLETED_DESC: &str =
     "Internal Harness completion doorbell that validates and checkpoints a structured report.";
 pub const ON_SCHEDULE_ID: &str = "security-scan::on-schedule";
-pub const ON_SCHEDULE_DESC: &str = "Internal UTC cron target that uses invocation metadata only to look up an operator-configured repository schedule, resolves its local Git ref at fire time, and queues the exact commit through security-scan::request.";
+pub const ON_SCHEDULE_DESC: &str = "Internal UTC target of one cron::on-tick observer per scheduled repository. It uses the observer's metadata only to look up an operator-configured repository schedule, resolves its local Git ref at fire time, and queues the exact commit through security-scan::request.";
 pub const ACTION_ID: &str = "security-scan::action";
 pub const ACTION_DESC: &str = "Start an approval-gated GitHub issue or draft fix PR for one validated Harness finding. Duplicate run, finding, and action requests return the same action id.";
 pub const ACTION_READ_ID: &str = "security-scan::action-read";
@@ -171,7 +176,8 @@ pub fn register_all(iii: &IIIClient, deps: &Arc<Deps>) {
     let action_executor = deps.action_executor.clone();
     iii.register_function(
         TURN_COMPLETED_ID,
-        RegisterFunction::new_async(move |event: TurnCompletedEventV1| {
+        RegisterFunction::new_async(move |observed: ObservedEventV1<TurnCompletedEventV1>| {
+            let event = observed_event(observed);
             let scan_executor = scan_executor.clone();
             let action_executor = action_executor.clone();
             async move {
@@ -249,11 +255,11 @@ pub fn catalog() -> Vec<FunctionSpec> {
             ACTION_READ_DESC,
         ),
         spec::<EnqueueRequest, ExecuteResponseV1>(EXECUTE_ID, EXECUTE_DESC),
-        spec::<TurnCompletedEventV1, TurnCompletedResponseV1>(
+        spec::<ObservedEventV1<TurnCompletedEventV1>, TurnCompletedResponseV1>(
             TURN_COMPLETED_ID,
             TURN_COMPLETED_DESC,
         ),
-        spec::<SecurityScanScheduleEventV1, SecurityScanScheduleResponseV1>(
+        spec::<ObservedEventV1<SecurityScanScheduleEventV1>, SecurityScanScheduleResponseV1>(
             ON_SCHEDULE_ID,
             ON_SCHEDULE_DESC,
         ),
@@ -269,5 +275,112 @@ pub fn catalog() -> Vec<FunctionSpec> {
             ACTION_PUSH_ID,
             "Push the current fix action through its checkout-bound capability.",
         ),
+        spec::<RunChangedEventV1, RunChangedEventV1>(
+            ChangeKind::Run.function_id(),
+            ChangeKind::Run.description(),
+        ),
+        spec::<ReconciliationChangedEventV1, ReconciliationChangedEventV1>(
+            ChangeKind::Reconciliation.function_id(),
+            ChangeKind::Reconciliation.description(),
+        ),
+        spec::<ActionChangedEventV1, ActionChangedEventV1>(
+            ChangeKind::Action.function_id(),
+            ChangeKind::Action.description(),
+        ),
     ]
+}
+
+/// What an observer target receives with `capture: ['output']`: the
+/// activation envelope, the observed call's event as its `output`.
+pub type ObservedEventV1<T> = iii_sdk::Observed<Value, T>;
+
+/// The event an observer target was delivered. An activation without an
+/// output (the observed call failed) reads as the empty event.
+pub fn observed_event<T: Default>(observed: ObservedEventV1<T>) -> T {
+    observed.output.unwrap_or_default()
+}
+
+/// The harness completion doorbell: every finished turn, the turn as the
+/// envelope's output.
+pub fn turn_completed_source() -> Source {
+    Source::function(HARNESS_ON_TURN_COMPLETED_FN).capture([Capture::Output])
+}
+
+#[cfg(test)]
+mod observed_tests {
+    use super::*;
+    use iii_sdk::{Capture, Source};
+    use serde_json::Value;
+
+    /// What iii delivers to an observer target with `capture: ['output']`.
+    fn envelope(function_id: &str, output: Option<Value>) -> Value {
+        let mut envelope = json!({
+            "observer_id": "obs-1",
+            "activation_id": "act-1",
+            "function_id": function_id,
+            "invocation_id": "inv-1",
+            "status": "success",
+            "started_at_ms": 1,
+            "duration_ms": 0.5,
+        });
+        if let Some(output) = output {
+            envelope["output"] = output;
+        }
+        envelope
+    }
+
+    #[test]
+    fn the_turn_completed_doorbell_ships_only_the_output() {
+        assert_eq!(
+            turn_completed_source(),
+            Source::function(HARNESS_ON_TURN_COMPLETED_FN).capture([Capture::Output])
+        );
+    }
+
+    /// The turn's own status and terminal flag, never the envelope's
+    /// `status: success`.
+    #[test]
+    fn the_turn_completed_target_reads_the_turn_from_the_envelope() {
+        let observed: ObservedEventV1<TurnCompletedEventV1> = serde_json::from_value(envelope(
+            HARNESS_ON_TURN_COMPLETED_FN,
+            Some(json!({
+                "session_id": "s1",
+                "turn_id": "t1",
+                "status": "failed",
+                "terminal": true,
+                "result_error": "boom",
+            })),
+        ))
+        .unwrap();
+        let turn = observed_event(observed);
+        assert_eq!(turn.session_id, "s1");
+        assert_eq!(turn.turn_id, "t1");
+        assert_eq!(turn.status, "failed");
+        assert!(turn.terminal);
+        assert_eq!(turn.result_error.as_deref(), Some("boom"));
+
+        let observed: ObservedEventV1<TurnCompletedEventV1> =
+            serde_json::from_value(envelope(HARNESS_ON_TURN_COMPLETED_FN, None)).unwrap();
+        assert_eq!(observed_event(observed), TurnCompletedEventV1::default());
+    }
+
+    /// The tick's own fields are required: they must be read from `output`,
+    /// and an envelope without one must still reach the handler.
+    #[test]
+    fn the_schedule_target_reads_the_tick_from_the_envelope() {
+        let observed: ObservedEventV1<SecurityScanScheduleEventV1> =
+            serde_json::from_value(envelope(
+                "cron::on-tick",
+                Some(json!({
+                    "expression": "0 0 3 * * *",
+                    "scheduled_time": "2026-01-01T03:00:00Z",
+                    "actual_time": "2026-01-01T03:00:00.010Z",
+                })),
+            ))
+            .unwrap();
+        assert_eq!(observed.output.unwrap().expression, "0 0 3 * * *");
+        let observed: ObservedEventV1<SecurityScanScheduleEventV1> =
+            serde_json::from_value(envelope("cron::on-tick", None)).unwrap();
+        assert!(observed.output.is_none());
+    }
 }

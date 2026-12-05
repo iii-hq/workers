@@ -8,14 +8,14 @@ use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::{mpsc, Mutex, Semaphore};
+use tokio::sync::{Mutex, Semaphore, mpsc};
 use tokio::task::JoinHandle;
 use tracing::Instrument;
 
 use crate::adapter::{FunctionQueueConfig, QueueAdapter, QueueMessage, SwappableAdapter};
 use crate::boot::{ApplyLock, ConfigCell};
 use crate::config::QueueConfig;
-use crate::trigger::{Invoker, QueueTriggerHandler};
+use crate::subscribers::{Invoker, Subscribers};
 
 const MAX_RESTART_REDELIVERIES: u32 = 3;
 const DEFAULT_NAMESPACE: &str = "default";
@@ -166,16 +166,14 @@ impl FunctionQueueRuntime {
                 .is_some_and(ConsumerHandle::is_finished)
         };
         let adapter = self.adapter.current().await;
-        if finished {
-            if let Some(handle) = self.consumers.lock().await.remove(&queue) {
-                self.stop_consumer(adapter.clone(), &queue, handle)
-                    .await
-                    .map_err(|error| {
-                        Error::Handler(format!(
-                            "cannot restart finished queue '{queue}' consumer: {error}"
-                        ))
-                    })?;
-            }
+        if finished && let Some(handle) = self.consumers.lock().await.remove(&queue) {
+            self.stop_consumer(adapter.clone(), &queue, handle)
+                .await
+                .map_err(|error| {
+                    Error::Handler(format!(
+                        "cannot restart finished queue '{queue}' consumer: {error}"
+                    ))
+                })?;
         }
         let already_running = self.consumers.lock().await.contains_key(&queue);
         if !changed && already_running {
@@ -257,41 +255,38 @@ impl FunctionQueueRuntime {
         }
 
         let previous_consumer = self.consumers.lock().await.remove(&queue);
-        if let Some(handle) = previous_consumer {
-            if let Err(stop_error) = self.stop_consumer(adapter.clone(), &queue, handle).await {
-                let rollback_error =
-                    crate::configuration::persist_config(&self.iii, &authoritative)
-                        .await
-                        .err();
-                let restore_result = self
-                    .restore_definition(adapter.clone(), &queue, previous_definition.as_ref())
-                    .await;
-                let restart_error = if restore_result.is_ok() {
-                    if let Some(previous) = previous_definition.as_ref() {
-                        match self.start_consumer(adapter.clone(), &queue, previous).await {
-                            Ok(consumer) => {
-                                self.replace_consumer(queue.clone(), consumer).await.err()
-                            }
-                            Err(error) => Some(error),
-                        }
-                    } else {
-                        None
+        if let Some(handle) = previous_consumer
+            && let Err(stop_error) = self.stop_consumer(adapter.clone(), &queue, handle).await
+        {
+            let rollback_error = crate::configuration::persist_config(&self.iii, &authoritative)
+                .await
+                .err();
+            let restore_result = self
+                .restore_definition(adapter.clone(), &queue, previous_definition.as_ref())
+                .await;
+            let restart_error = if restore_result.is_ok() {
+                if let Some(previous) = previous_definition.as_ref() {
+                    match self.start_consumer(adapter.clone(), &queue, previous).await {
+                        Ok(consumer) => self.replace_consumer(queue.clone(), consumer).await.err(),
+                        Err(error) => Some(error),
                     }
                 } else {
                     None
-                };
-                let mut message = format!("cannot stop queue '{queue}' consumer: {stop_error}");
-                if let Some(error) = rollback_error {
-                    message.push_str(&format!("; configuration rollback failed: {error}"));
                 }
-                if let Err(error) = restore_result {
-                    message.push_str(&format!("; adapter definition rollback failed: {error}"));
-                }
-                if let Some(error) = restart_error {
-                    message.push_str(&format!("; previous consumer restart failed: {error}"));
-                }
-                return Err(Error::Handler(message));
+            } else {
+                None
+            };
+            let mut message = format!("cannot stop queue '{queue}' consumer: {stop_error}");
+            if let Some(error) = rollback_error {
+                message.push_str(&format!("; configuration rollback failed: {error}"));
             }
+            if let Err(error) = restore_result {
+                message.push_str(&format!("; adapter definition rollback failed: {error}"));
+            }
+            if let Some(error) = restart_error {
+                message.push_str(&format!("; previous consumer restart failed: {error}"));
+            }
+            return Err(Error::Handler(message));
         }
 
         match self
@@ -391,20 +386,17 @@ impl FunctionQueueRuntime {
         &self,
         next: QueueConfig,
         replacement: Option<(Arc<dyn QueueAdapter>, String)>,
-        trigger_handler: &QueueTriggerHandler,
+        subscribers: &Subscribers,
     ) -> anyhow::Result<()> {
         let _guard = self.apply_lock.write().await;
-        self.apply_config_locked(next, replacement, trigger_handler)
+        self.apply_config_locked(next, replacement, subscribers)
             .await
     }
 
     /// Re-read and apply the newest stored configuration while holding the
     /// same lock used by `queue::define`. Fetching under the lock prevents an
     /// older configuration event from applying after a newer definition.
-    pub async fn refresh_config(
-        &self,
-        trigger_handler: &QueueTriggerHandler,
-    ) -> anyhow::Result<()> {
+    pub async fn refresh_config(&self, subscribers: &Subscribers) -> anyhow::Result<()> {
         let _guard = self.apply_lock.write().await;
         let next = crate::configuration::fetch_config(&self.iii)
             .await
@@ -419,7 +411,38 @@ impl FunctionQueueRuntime {
         } else {
             None
         };
-        self.apply_config_locked(next, replacement, trigger_handler)
+        self.apply_config_locked(next, replacement, subscribers)
+            .await
+    }
+
+    /// Rebuild the adapter from the live configuration after its broker
+    /// connection was lost: the same replacement path as an adapter swap
+    /// (function queue consumers rebuilt, subscribers resubscribed, the old
+    /// adapter shut down), with the configuration unchanged.
+    pub async fn reconnect_adapter(
+        &self,
+        lost: &Arc<dyn QueueAdapter>,
+        subscribers: &Subscribers,
+    ) -> anyhow::Result<()> {
+        // Connect before taking the lock, with a deadline: the broker client
+        // has none of its own, and enqueue and define wait on this lock.
+        let current = self.config.read().await.clone();
+        let adapter = tokio::time::timeout(
+            RECONNECT_CONNECT_TIMEOUT,
+            crate::boot::build_adapter(&current, self.invoker.clone()),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("connecting the queue adapter timed out"))??;
+        let _guard = self.apply_lock.write().await;
+        // A configuration swap may have replaced the lost adapter meanwhile.
+        if !Arc::ptr_eq(lost, &self.adapter.current().await)
+            || self.config.read().await.as_ref() != current.as_ref()
+        {
+            adapter.shutdown().await;
+            return Ok(());
+        }
+        let name = crate::boot::adapter_identity_name(&current).to_string();
+        self.apply_config_locked((*current).clone(), Some((adapter, name)), subscribers)
             .await
     }
 
@@ -427,7 +450,7 @@ impl FunctionQueueRuntime {
         &self,
         next: QueueConfig,
         replacement: Option<(Arc<dyn QueueAdapter>, String)>,
-        trigger_handler: &QueueTriggerHandler,
+        subscribers: &Subscribers,
     ) -> anyhow::Result<()> {
         next.validate().map_err(anyhow::Error::msg)?;
         let old = self.config.read().await.clone();
@@ -461,7 +484,7 @@ impl FunctionQueueRuntime {
                 Ok(pending) => {
                     *self.config.write().await = Arc::new(next);
                     self.replace_all_consumers(pending).await?;
-                    trigger_handler.resubscribe_all().await;
+                    subscribers.resubscribe_all().await;
                     old_adapter.shutdown().await;
                     return Ok(());
                 }
@@ -770,6 +793,8 @@ impl FunctionQueueRuntime {
     }
 }
 
+pub(crate) const RECONNECT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
 async fn run_supervised_consumer(
     queue: String,
     config: FunctionQueueConfig,
@@ -894,11 +919,10 @@ async fn run_grouped_fifo(
                 };
 
                 groups.retain(|_, sender| !sender.is_closed());
-                if let Some(sender) = groups.get(&group) {
-                    if sender.send(message.clone()).is_ok() {
+                if let Some(sender) = groups.get(&group)
+                    && sender.send(message.clone()).is_ok() {
                         continue;
                     }
-                }
 
                 let (sender, mut group_rx) = mpsc::unbounded_channel();
                 // A fresh channel cannot be closed before its receiver is moved
@@ -972,13 +996,17 @@ async fn process_standard_message(
     invoker: Arc<dyn Invoker>,
     message: QueueMessage,
 ) {
-    wait_for_function(
+    if !wait_for_function(
         &invoker,
         queue,
         &message.function_id,
         message.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE),
     )
-    .await;
+    .await
+    {
+        hand_back(queue, &adapter, &message).await;
+        return;
+    }
     let Ok(_permit) = active.acquire_owned().await else {
         return;
     };
@@ -1017,13 +1045,17 @@ async fn process_fifo_message(
 ) {
     let mut attempt = message.attempt;
     loop {
-        wait_for_function(
+        if !wait_for_function(
             &invoker,
             queue,
             &message.function_id,
             message.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE),
         )
-        .await;
+        .await
+        {
+            hand_back(queue, &adapter, &message).await;
+            return;
+        }
         let Ok(permit) = active.clone().acquire_owned().await else {
             return;
         };
@@ -1124,7 +1156,8 @@ async fn invoke_checkpointed_message_across_engine_restarts(
                     redeliveries,
                     "engine connection lost with the invocation in flight; holding until the target re-registers, then re-invoking"
                 );
-                wait_for_function(
+                // In flight here: hold until the target is back, even when jobs run in the worker.
+                while !wait_for_function(
                     invoker,
                     queue,
                     &message.function_id,
@@ -1133,7 +1166,8 @@ async fn invoke_checkpointed_message_across_engine_restarts(
                         .as_deref()
                         .unwrap_or(DEFAULT_NAMESPACE),
                 )
-                .await;
+                .await
+                {}
             }
         }
     }
@@ -1200,42 +1234,79 @@ fn scrub_relevance_tags(header: &str) -> Option<String> {
 
 /// Hold a delivery until its target is registered. Event-driven: the
 /// availability check runs once up front and then once per engine registry
-/// change (`engine::functions-available` / `engine::workers-available`, see
-/// [`crate::trigger::EngineEvents`]), never on a timer. The change
-/// subscription is taken before the first check, so a registration landing
-/// between a negative check and the wait is not missed. There is no overall
-/// deadline: a restored job waits as long as its worker takes to boot,
+/// change (`engine::on-functions-changed` / `engine::on-workers-changed`, see
+/// [`crate::subscribers::EngineEvents`]), never on a timer, with one exception:
+/// a check that failed (`Err`, such as a probe timeout) says nothing about the
+/// registry, and the target may already be registered with no further change
+/// coming, so it is retried after at most [`AVAILABILITY_RECHECK_AFTER`]. The
+/// change subscription is taken before the first check, so a registration
+/// landing between a negative check and the wait is not missed. There is no
+/// overall deadline: a restored job waits as long as its worker takes to boot,
 /// without spending retry budget.
+///
+/// An invoker that [hands back](Invoker::hands_back_unavailable) unavailable
+/// jobs (`run_jobs_in: worker`) re-checks once, after one engine change or
+/// [`HAND_BACK_AFTER`], and returns `false` when the target is still missing:
+/// the caller gives the job back to the broker for another worker.
 async fn wait_for_function(
     invoker: &Arc<dyn Invoker>,
     queue: &str,
     function_id: &str,
     namespace: &str,
-) {
+) -> bool {
     let mut changes = invoker.engine_changes();
     let mut waiting = false;
     loop {
-        match invoker.function_available(function_id, namespace).await {
+        let check_failed = match invoker.function_available(function_id, namespace).await {
             Ok(true) => {
                 if waiting {
                     tracing::info!(queue = %queue, function_id = %function_id, "function queue target became available");
                 }
-                return;
+                return true;
             }
             Ok(false) => {
                 if !waiting {
                     tracing::info!(queue = %queue, function_id = %function_id, "function queue target is not registered yet; holding delivery");
                     waiting = true;
                 }
+                false
             }
             Err(error) => {
                 if !waiting {
                     tracing::warn!(queue = %queue, function_id = %function_id, error = %error, "cannot check function queue target availability; holding delivery");
                     waiting = true;
                 }
+                true
             }
+        };
+        if invoker.hands_back_unavailable() {
+            let _ = tokio::time::timeout(HAND_BACK_AFTER, changes.changed()).await;
+            return invoker.function_available(function_id, namespace).await == Ok(true);
         }
-        changes.changed().await;
+        if check_failed {
+            let _ = tokio::time::timeout(AVAILABILITY_RECHECK_AFTER, changes.changed()).await;
+        } else {
+            changes.changed().await;
+        }
+    }
+}
+
+/// How long a held delivery waits for an engine change after a failed availability check.
+const AVAILABILITY_RECHECK_AFTER: Duration = Duration::from_secs(5);
+
+/// How long a worker keeps a job whose function it does not host before giving it back.
+// ponytail: a job that no live worker hosts bounces about once a second per worker; route jobs
+// by function (a queue per function) if that load ever matters.
+const HAND_BACK_AFTER: Duration = Duration::from_secs(1);
+
+/// Return a job to the broker, unspent, for a worker that hosts its function.
+async fn hand_back(queue: &str, adapter: &Arc<dyn QueueAdapter>, message: &QueueMessage) {
+    tracing::debug!(queue = %queue, function_id = %message.function_id, "function not registered in this worker's namespace; handing the job back");
+    if let Err(err) = adapter
+        .release_function_queue(queue, message.delivery_id)
+        .await
+    {
+        tracing::error!(queue = %queue, function_id = %message.function_id, error = %err, "function queue hand-back failed");
     }
 }
 
@@ -1306,11 +1377,11 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use serde_json::json;
-    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::Mutex as StdMutex;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use crate::store::TopicStats;
-    use crate::trigger::EngineChanges;
+    use crate::subscribers::EngineChanges;
 
     type PublishedMessage = (
         String,
@@ -1344,15 +1415,12 @@ mod tests {
             &self,
             _topic: &str,
             _id: &str,
-            _function_id: &str,
-            _metadata: Option<serde_json::Value>,
-            _condition_function_id: Option<String>,
+            _subscriber: crate::subscribers::Subscriber,
             _queue_config: Option<crate::subscriber_config::SubscriberQueueConfig>,
-            _namespace: Option<String>,
         ) {
         }
 
-        async fn unsubscribe(&self, _topic: &str, _id: &str) {}
+        async fn unsubscribe(&self, _topic: &str, _id: &str, _retain: Duration) {}
 
         async fn redrive_dlq(&self, _topic: &str) -> anyhow::Result<u64> {
             Ok(0)
@@ -1607,7 +1675,7 @@ mod tests {
         /// availability check is in flight, after it already read "missing".
         register_during_first_check: bool,
         checks: AtomicUsize,
-        events: crate::trigger::EngineEvents,
+        events: crate::subscribers::EngineEvents,
     }
 
     #[async_trait]
@@ -1685,6 +1753,46 @@ mod tests {
         )
         .await
         .expect("a registration racing the check must not be missed");
+        assert_eq!(concrete.checks.load(Ordering::SeqCst), 2);
+    }
+
+    /// The first availability check fails the way a probe timeout does.
+    #[derive(Default)]
+    struct FailedFirstCheckInvoker {
+        checks: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl Invoker for FailedFirstCheckInvoker {
+        async fn call(&self, _function_id: &str, _payload: Value) -> Result<Option<Value>, String> {
+            Ok(None)
+        }
+
+        async fn function_available(
+            &self,
+            _function_id: &str,
+            _namespace: &str,
+        ) -> Result<bool, String> {
+            if self.checks.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err("availability probe timed out".to_string())
+            } else {
+                Ok(true)
+            }
+        }
+    }
+
+    // One failed probe must not park a delivery until the next engine change,
+    // which may be hours away. This invoker's change feed never fires.
+    #[tokio::test(start_paused = true)]
+    async fn failed_availability_check_is_retried_without_an_engine_change() {
+        let concrete = Arc::new(FailedFirstCheckInvoker::default());
+        let invoker: Arc<dyn Invoker> = concrete.clone();
+        tokio::time::timeout(
+            AVAILABILITY_RECHECK_AFTER * 2,
+            wait_for_function(&invoker, "turns", "harness::turn", DEFAULT_NAMESPACE),
+        )
+        .await
+        .expect("a failed check must be retried on its own");
         assert_eq!(concrete.checks.load(Ordering::SeqCst), 2);
     }
 
@@ -1785,11 +1893,13 @@ mod tests {
         assert_eq!(enqueue.baggage.as_deref(), Some("iii.session.id=s1"));
         assert_eq!(enqueue.namespace.as_deref(), Some("my-harness-ns"));
 
-        assert!(serde_json::from_value::<DefineQueueInput>(json!({
-            "queue": "harness-turn",
-            "unexpected": true
-        }))
-        .is_err());
+        assert!(
+            serde_json::from_value::<DefineQueueInput>(json!({
+                "queue": "harness-turn",
+                "unexpected": true
+            }))
+            .is_err()
+        );
     }
 
     #[tokio::test]

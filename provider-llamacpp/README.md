@@ -18,23 +18,32 @@ Default model: after each discovery the provider re-declares `default_models`
 as the served models ranked loaded first (router-mode servers report
 `status.value`; a classic single-model server is loaded), then by the
 parameter count in the id (`27B` beats `8B`), ties in the server's listing
-order. A `harness::send` that names only the provider, and a new ADE chat,
-start on the first of those the router finds in the catalog.
+order. An id that looks like an embedding or rerank model (`embed`, `rerank`,
+`bge-`, `minilm`, `e5-`, `gte-`) is never ranked, so a server that serves
+only such models declares no default. The catalog still lists every id, so
+any of them can be pinned. A `harness::send` that names only the provider,
+and a new ADE chat, start on the first of those the router finds in the
+catalog.
 
 ## Embeddings
 
 `provider::llamacpp::embed` serves batch text embeddings from the same configured server when llama-server runs with `--embeddings` and an embedding-capable model (e.g. a nomic-embed GGUF). One vector per input, order preserved; behind `router::embed`, this gives the memory worker fully local semantic recall with no cloud call.
 
 `provider::llamacpp::count_tokens` counts a prompt through the server's
-Anthropic-compatible `/v1/messages/count_tokens` route behind
-`router::count_tokens`. The count uses the tokenizer baked into whichever
+`/v1/chat/completions/input_tokens` route behind `router::count_tokens`,
+with the same body the chat request sends (tools, images and
+`chat_template_kwargs` included). A llama-server older than that route
+(June 2026) answers 404 and is counted through the Anthropic-compatible
+`/v1/messages/count_tokens` route, which drops tool definitions, call-only
+assistant turns and images, so update llama-server for exact counts. The count uses the tokenizer baked into whichever
 GGUF is loaded, which is the only way to be right about a model the operator
 chose. Counting is local and never runs the model.
 
 ## Behavior
 
 - **Registration:** self-declares via `router::provider::register` with
-  backoff until acked, and re-declares on the `router::ready` trigger type.
+  backoff until acked, and re-declares on every `router::on-ready` event
+  (it observes that function at boot; the observer outlives router restarts).
   The declaration carries no models and `credential_env_var:
   LLAMACPP_API_KEY`; the post-register refresh discovers the live catalog
   from the resolved server.
@@ -68,7 +77,7 @@ chose. Counting is local and never runs the model.
   `router::provider::list` and the ADE shows under its context-overflow
   card, pointing at the server's `--ctx-size`, the desktop app's per-model
   options, the llama.cpp server docs and the provider restart that picks the
-  new size up (`iii trigger compose::restart` or the Workers page). No
+  new size up (`iii call compose::restart` or the Workers page). No
   pricing (self-hosted).
 - **Liveness:** `ping` at least every 30s of upstream silence; a failed
   channel write (caller gone / `router::abort`) drops the SSE receiver and

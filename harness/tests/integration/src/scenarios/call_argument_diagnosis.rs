@@ -7,10 +7,10 @@
 
 use serde_json::json;
 
+use super::ScenarioDriver;
 use super::dsl::{
     ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send,
 };
-use super::ScenarioDriver;
 use crate::evidence_data::message_text;
 use crate::fixtures::ScenarioFixture;
 
@@ -125,6 +125,11 @@ pub(super) fn scenario() -> ScenarioFixture {
         anyhow::ensure!(
             first.contains("`limit`") && first.contains("integer"),
             "diagnosis does not name the violating field: {first}"
+        );
+        // A native tool already carries its schema: only the pointer.
+        anyhow::ensure!(
+            !first.contains("no need to fetch the contract"),
+            "a native tool's diagnosis must not repeat its schema: {first}"
         );
         let second = message_text(results[1]);
         anyhow::ensure!(

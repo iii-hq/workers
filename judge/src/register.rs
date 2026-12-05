@@ -6,14 +6,14 @@
 //! ownership semantics, and enforces the shared response contract on whatever
 //! the provider returns.
 use crate::configuration::SharedConfig;
-use iii_sdk::{errors::Error, protocol::TriggerRequest, IIIClient, RegisterFunction};
+use iii_sdk::{CallRequest, IIIClient, RegisterFunction, errors::Error};
 use judge_contract::{
-    provider_function_id, CancelResponse, ErrorCode, EvaluateRequest, EvaluateResponse,
-    ModelsRequest, ModelsResponse, Stats, CANCEL_FUNCTION_ID, FUNCTION_ID,
-    MAX_PROVIDER_REQUEST_ID_BYTES, MODELS_FUNCTION_ID,
+    CANCEL_FUNCTION_ID, CancelResponse, ErrorCode, EvaluateRequest, EvaluateResponse, FUNCTION_ID,
+    MAX_PROVIDER_REQUEST_ID_BYTES, MODELS_FUNCTION_ID, ModelsRequest, ModelsResponse, Stats,
+    provider_function_id,
 };
 use serde::de::DeserializeOwned;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 pub const DEFAULT_PROVIDER: &str = "typesafe";
@@ -49,6 +49,12 @@ fn resolve_provider(
             .to_owned()),
         Some(_) => Err(ErrorCode::InvalidRequest),
     }
+}
+
+/// A session that turned its judge off (`judge_contract::OFF_PROVIDER`) is
+/// answered here, as if no judge were deployed, and nothing is forwarded.
+fn off(provider: &str) -> Option<ErrorCode> {
+    (provider == judge_contract::OFF_PROVIDER).then_some(ErrorCode::ProviderUnavailable)
 }
 
 /// The calling session's provider from the handler's OTel baggage.
@@ -182,6 +188,9 @@ async fn forward(
     if let Err(code) = validate_provider(&provider) {
         return Ok(Err(code));
     }
+    if let Some(code) = off(&provider) {
+        return Ok(Err(code));
+    }
     // Providers scope cancellation by (engine caller, request_id). Through the
     // hub the engine caller is always the hub, so the original caller becomes
     // part of the id, length-prefixed so `("a/b", "c")` and `("a", "b/c")` never
@@ -207,13 +216,13 @@ async fn forward(
     if let Some(scoped) = scoped {
         fields.insert("request_id".into(), Value::String(scoped));
     }
-    let request = TriggerRequest {
+    let request = CallRequest {
         function_id: provider_function_id(&provider, public_id),
         payload,
         action: None,
         timeout_ms: Some(timeout_ms),
     };
-    match iii.trigger(request).await {
+    match iii.call(request).await {
         Ok(reply) => Ok(Ok(reply)),
         Err(Error::Remote { code, .. }) if code.eq_ignore_ascii_case("function_not_found") => {
             Ok(Err(ErrorCode::ProviderUnavailable))
@@ -225,8 +234,8 @@ async fn forward(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opentelemetry::baggage::BaggageExt;
     use opentelemetry::KeyValue;
+    use opentelemetry::baggage::BaggageExt;
 
     #[test]
     fn request_then_session_then_hub_default() {
@@ -253,6 +262,22 @@ mod tests {
             "typesafe"
         );
         assert!(resolve_provider(Some(json!(1)), None, "typesafe").is_err());
+    }
+
+    #[test]
+    fn a_session_turned_off_gets_no_judge() {
+        // Off reaches the hub from the session either way: as the request's
+        // provider (callers copy the baggage) or as the baggage itself.
+        for explicit in [Some(Value::String("off".into())), None] {
+            let provider = resolve_provider(explicit, Some("off"), "typesafe").unwrap();
+            assert!(validate_provider(&provider).is_ok());
+            assert!(matches!(
+                off(&provider),
+                Some(ErrorCode::ProviderUnavailable)
+            ));
+        }
+        assert!(off("typesafe").is_none());
+        assert!(off("off-grid").is_none());
     }
 
     #[test]

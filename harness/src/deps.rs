@@ -12,9 +12,10 @@ use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
 use crate::discovery::{FunctionsCell, FunctionsSnapshot};
 use crate::events::TurnEvents;
+use crate::folders::FolderStore;
 use crate::hooks::HookRegistry;
 use crate::locks::{SessionLocks, TurnCancels};
-use crate::projects::ProjectStore;
+use crate::projects::ProjectsStore;
 use crate::skills::{SkillsCell, SkillsSnapshot};
 
 #[derive(Clone)]
@@ -37,19 +38,34 @@ pub struct Deps {
     pub deletion_events: crate::deletion_events::DeletionEvents,
     /// Sessions whose step executes in this process (orphan recovery).
     pub inflight: crate::inflight::InflightSteps,
-    /// Harness-owned JSON project catalog, serialized across concurrent
-    /// console requests while allowing its configured file path to hot-reload.
-    pub projects: ProjectStore,
-    /// SDK handles for the delivery triggers this process registered; see
-    /// [`crate::bindings::TriggerHandles`].
-    pub trigger_handles: crate::bindings::TriggerHandles,
+    /// Bindings, by id, whose delivery runs in this process from its claim to
+    /// its retirement; the binding pass leaves those records to the delivery.
+    pub deliveries: crate::inflight::InflightSteps,
+    /// Harness-owned JSON saved-folder catalogue (`harness::folders`),
+    /// serialized across concurrent console requests while allowing its
+    /// configured file path to hot-reload.
+    pub folders: FolderStore,
+    /// Harness-owned JSON chat-projects store (`harness::projects`).
+    pub projects: ProjectsStore,
+    /// The context pane's per-session transcript indexes
+    /// (`harness::context-items`).
+    pub context_items: crate::context_items::ContextIndex,
+    /// Handles of the binding observers this process created; see
+    /// [`crate::bindings::ObserverHandles`].
+    pub observer_handles: crate::bindings::ObserverHandles,
+    /// The binding re-observe tasks running; see
+    /// [`crate::bindings::ObservingAgain`].
+    pub observing_again: crate::bindings::ObservingAgain,
     /// One deadline timer per binding with an `expires_at`
     /// ([`crate::bindings::expiry`]); the binding store cancels a binding's
     /// timer whenever it deletes the record.
     pub expiry_timers: crate::timer::OneShots,
+    pub ask_timers: crate::timer::OneShots,
     /// Coalesced wake-ups for the recovery passes the engine's worker
     /// connect/disconnect/announce feed drives; see [`crate::engine_events`].
     pub kicks: crate::engine_events::RecoveryKicks,
+    /// Explicit compactions running in this process; see [`crate::compaction`].
+    pub compactions: crate::compaction::Compactions,
 }
 
 impl Deps {
@@ -61,7 +77,7 @@ impl Deps {
         events: TurnEvents,
         hooks: HookRegistry,
     ) -> Self {
-        let deletion_events = crate::deletion_events::DeletionEvents::register(&iii);
+        let deletion_events = crate::deletion_events::DeletionEvents::new(&iii);
         Self {
             topology: Arc::new(tokio::sync::Mutex::new(())),
             deletion_commands: SessionLocks::new(),
@@ -78,10 +94,16 @@ impl Deps {
             locks: SessionLocks::new(),
             cancels: TurnCancels::new(),
             inflight: crate::inflight::InflightSteps::new(),
-            projects: ProjectStore::default(),
-            trigger_handles: crate::bindings::TriggerHandles::default(),
+            deliveries: crate::inflight::InflightSteps::new(),
+            folders: FolderStore::default(),
+            projects: ProjectsStore::default(),
+            context_items: crate::context_items::ContextIndex::default(),
+            observer_handles: crate::bindings::ObserverHandles::default(),
+            observing_again: crate::bindings::ObservingAgain::default(),
             expiry_timers: crate::timer::OneShots::new(),
+            ask_timers: crate::timer::OneShots::new(),
             kicks: crate::engine_events::RecoveryKicks::default(),
+            compactions: crate::compaction::Compactions::default(),
         }
     }
 
@@ -103,11 +125,20 @@ impl Deps {
     }
 
     /// The current cached function-registry snapshot (cheap `Arc` clone). Kept
-    /// live by the `engine::functions-available` trigger and by worker
+    /// live by the `engine::on-functions-changed` observer and by worker
     /// announces; see [`crate::discovery`].
     /// Carries both the callable set (`.functions`) and its `.generation`.
     pub async fn functions(&self) -> Arc<FunctionsSnapshot> {
         self.functions.read().await.clone()
+    }
+
+    /// True only when the registry snapshot is loaded and does not list
+    /// `function_id`, internal ids included. Optional workers (the approval
+    /// gate) are then skipped without a call: calling an unregistered function
+    /// is an engine error every time, which Sentinel reports as an issue. An
+    /// unseeded snapshot answers false, so the caller calls as before.
+    pub async fn function_known_absent(&self, function_id: &str) -> bool {
+        crate::discovery::known_absent(&*self.functions().await, function_id)
     }
 
     pub async fn skills(&self) -> Arc<SkillsSnapshot> {
@@ -138,7 +169,7 @@ impl Deps {
         EngineClient::new(self.iii.clone(), cfg.dispatch_timeout_ms)
     }
 
-    /// The durable trigger-binding store. Built per call like the other
+    /// The durable observer-binding store. Built per call like the other
     /// clients so a hot-reloaded timeout applies to the next read.
     pub async fn bindings(&self) -> BindingStore {
         let cfg = self.cfg().await;

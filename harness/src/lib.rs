@@ -7,40 +7,56 @@
 //! function calls, and repeat until the turn stops — as durable enqueued steps
 //! so a crash resumes mid-turn.
 
+pub mod accounts;
+pub mod agent_extend;
 pub mod agents;
 pub mod ask;
+pub mod ask_settlement;
+pub mod ask_store;
+pub mod autocompact;
 pub mod bindings;
 pub mod budget;
+pub mod call;
+pub mod child_report;
 pub mod clients;
+pub mod compaction;
+pub mod composer_args;
 pub mod conditions;
 pub mod config;
 pub mod configuration;
+pub mod context_items;
 pub mod context_snapshot;
 pub mod contract;
 pub mod deferred;
 pub mod deletion_events;
 pub mod deps;
+pub mod description;
 pub mod discovery;
 pub mod engine_events;
 pub mod error;
 pub mod events;
 pub mod filesystem_grants;
 pub mod filesystem_scope;
+pub mod folders;
 pub mod functions;
 pub mod hooks;
 pub mod ids;
 pub mod inflight;
+pub mod json_file;
 pub mod judge;
 pub mod language;
 pub mod liveness;
 pub mod locks;
 pub mod manifest;
+pub mod observed;
+pub mod observers;
 pub mod policy;
 pub mod projects;
 pub mod prompt;
 pub mod queue;
 pub mod reconcile;
 pub mod session_status;
+pub mod side_chat;
 pub mod skills;
 pub mod state;
 pub mod subagent;
@@ -48,9 +64,20 @@ pub mod subscriptions;
 pub mod surface;
 pub mod timer;
 pub(crate) mod trace_tags;
-pub mod trigger;
 pub mod turn_compaction;
 pub mod turn_loop;
 pub mod types;
 pub mod usage_report;
 pub mod window;
+
+/// The name this worker registers under.
+pub const WORKER_NAME: &str = "harness";
+
+/// The name the engine stamps as `caller.worker_name` on this worker's calls:
+/// the SDK swaps [`WORKER_NAME`] for a supervisor-managed `III_WORKER_NAME`.
+pub fn engine_worker_name() -> String {
+    std::env::var("III_WORKER_NAME")
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| WORKER_NAME.to_string())
+}

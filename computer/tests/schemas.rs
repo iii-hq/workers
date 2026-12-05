@@ -1,4 +1,4 @@
-//! Wire-schema snapshots for the ten `computer::*` functions.
+//! Wire-schema snapshots for the twelve `computer::*` functions.
 //!
 //! `computer::functions::catalog()` is the single source of truth for each
 //! function's id, registration description, and schemars-derived
@@ -13,7 +13,7 @@
 
 mod support;
 
-use computer::functions::{catalog, FunctionSpec};
+use computer::functions::{FunctionSpec, catalog};
 
 fn golden_file_name(function_id: &str) -> String {
     format!("schemas/{}.json", function_id.replace("::", "."))
@@ -31,7 +31,7 @@ fn spec_to_pretty_json(spec: &FunctionSpec) -> String {
     pretty
 }
 
-/// The catalog must cover exactly the ten registered functions, in
+/// The catalog must cover exactly the twelve registered functions, in
 /// registration order (kept in lockstep with `register_all`).
 #[test]
 fn catalog_lists_all_functions_in_registration_order() {
@@ -45,7 +45,9 @@ fn catalog_lists_all_functions_in_registration_order() {
             "computer::displays",
             "computer::screenshot",
             "computer::observe",
+            "computer::find",
             "computer::act",
+            "computer::run",
             "computer::screencast::start",
             "computer::screencast::stop",
             "computer::frame",
@@ -91,21 +93,63 @@ fn every_function_has_typed_request_and_response_schemas() {
     }
 }
 
-/// The worker-owned `computer::frame-changed` trigger type: binding config and
-/// notification payload are wire surface too (the console viewport binds it).
+/// The four observable functions this worker provides (the console
+/// observes them): each one's args (`null`: it takes none) and the event its handler
+/// returns, which observers observe, are wire surface too.
 #[test]
-fn frame_changed_trigger_contract_matches_golden() {
-    use computer::frames::{FrameBindingConfig, FrameChange, FRAME_CHANGED, FRAME_CHANGED_DESC};
-    let generator = || schemars::r#gen::SchemaSettings::draft07().into_generator();
-    let value = serde_json::json!({
-        "trigger_type": FRAME_CHANGED,
-        "description": FRAME_CHANGED_DESC,
-        "config_schema": generator().into_root_schema_for::<FrameBindingConfig>(),
-        "payload_schema": generator().into_root_schema_for::<FrameChange>(),
-    });
-    let mut pretty = serde_json::to_string_pretty(&value).expect("contract serializes");
-    pretty.push('\n');
-    if let Err(msg) = support::check_golden("triggers/computer.frame-changed.json", &pretty) {
-        panic!("{msg}");
+fn event_functions_match_golden() {
+    use computer::events::{
+        ACTIVITY_DESC, ActivityEvent, ON_ACTIVITY_FN, ON_SESSION_STARTED_FN, ON_SESSION_STOPPED_FN,
+        SESSION_STARTED_DESC, SESSION_STOPPED_DESC, SessionStartedEvent, SessionStoppedEvent,
+    };
+    use computer::frames::{FrameArgs, FrameChange, ON_FRAME_CHANGED_DESC, ON_FRAME_CHANGED_FN};
+
+    fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
+        let generator = schemars::r#gen::SchemaSettings::draft07().into_generator();
+        serde_json::to_value(generator.into_root_schema_for::<T>()).expect("schema serializes")
     }
+
+    let functions = [
+        (
+            ON_SESSION_STARTED_FN,
+            SESSION_STARTED_DESC,
+            serde_json::Value::Null,
+            schema::<SessionStartedEvent>(),
+        ),
+        (
+            ON_SESSION_STOPPED_FN,
+            SESSION_STOPPED_DESC,
+            serde_json::Value::Null,
+            schema::<SessionStoppedEvent>(),
+        ),
+        (
+            ON_ACTIVITY_FN,
+            ACTIVITY_DESC,
+            serde_json::Value::Null,
+            schema::<ActivityEvent>(),
+        ),
+        (
+            ON_FRAME_CHANGED_FN,
+            ON_FRAME_CHANGED_DESC,
+            schema::<FrameArgs>(),
+            schema::<FrameChange>(),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (function_id, description, args_format, event) in functions {
+        let value = serde_json::json!({
+            "function_id": function_id,
+            "description": description,
+            "private": true,
+            "args_format": args_format,
+            "event_schema": event,
+        });
+        let mut pretty = serde_json::to_string_pretty(&value).expect("contract serializes");
+        pretty.push('\n');
+        let file = format!("sources/{}.json", function_id.replace("::", "."));
+        if let Err(msg) = support::check_golden(&file, &pretty) {
+            failures.push(msg);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }

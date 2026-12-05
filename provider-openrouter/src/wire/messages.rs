@@ -4,7 +4,7 @@
 use crate::wire::names::encode_tool_name;
 use llm_router::types::content::ContentBlock;
 use llm_router::types::messages::{AgentMessage, FunctionResultMessage};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Body of the synthetic `role: "tool"` row injected for an orphan tool call
 /// (OpenAI rejects assistant `tool_calls` without a tool message per id).
@@ -104,7 +104,7 @@ fn assistant_tool_calls(a: &llm_router::types::messages::AssistantMessage) -> Ve
 /// followed by one `role:"tool"` message per `tool_call_id`.
 ///
 /// We cannot rely on a global "is this id answered anywhere" set, because the
-/// harness reuses tool_call ids across turns (e.g. `agent_trigger_3` appears in
+/// harness reuses tool_call ids across turns (e.g. `agent_call_3` appears in
 /// several turns) and emits parallel calls plus interspersed `custom` rows.
 /// Instead we pair **positionally**: each assistant turn's calls are answered by
 /// the contiguous run of `function_result`s that follows it (custom rows
@@ -236,6 +236,7 @@ mod tests {
             native_stop_reason: None,
             error_message: None,
             error_kind: None,
+            error_details: None,
             warnings: None,
             usage: None,
             model: "m".into(),

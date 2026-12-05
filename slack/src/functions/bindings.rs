@@ -1,14 +1,19 @@
-//! Bridge bindings: drive Slack streaming and approvals from engine events
-//! (`session::*`, `harness::turn-completed`, `approval::*`).
+//! Bridge observers: drive Slack streaming and approvals from the events of
+//! session-manager (`session::on-message-*`), the harness
+//! (`harness::on-turn-completed`) and approval-gate (`approval::on-pending-*`).
+//! Each observer captures `[output]`: its target receives the Observed
+//! envelope and reads the event from its `output`. The observers
+//! are created at boot and stay `pending` while their worker is absent; an
+//! `approval::on-pending-created` event comes from a connected approval-gate,
+//! so the prompt it posts can be answered.
 
 use std::sync::Arc;
 
-use iii_sdk::errors::Error;
-use iii_sdk::protocol::RegisterTriggerInput;
 use iii_sdk::IIIClient;
+use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::clients::slack;
 use crate::deps::Deps;
@@ -25,31 +30,38 @@ pub const ON_TURN_COMPLETED_ID: &str = "slack::on-turn-completed";
 pub const ON_PENDING_CREATED_ID: &str = "slack::on-pending-created";
 pub const ON_PENDING_RESOLVED_ID: &str = "slack::on-pending-resolved";
 
+/// The observed functions of session-manager, the harness and approval-gate.
+pub const SESSION_MESSAGE_ADDED_FN: &str = "session::on-message-added";
+pub const SESSION_MESSAGE_UPDATED_FN: &str = "session::on-message-updated";
+pub const HARNESS_TURN_COMPLETED_FN: &str = "harness::on-turn-completed";
+pub const APPROVAL_PENDING_CREATED_FN: &str = "approval::on-pending-created";
+pub const APPROVAL_PENDING_RESOLVED_FN: &str = "approval::on-pending-resolved";
+
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct BindingAck {
     pub ok: bool,
 }
 
 pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
-    super::register(
+    super::register_observed(
         iii,
         deps,
         ON_MESSAGE_ADDED_ID,
         "Seed the Slack stream for a new assistant entry.",
         |d, evt: MessageAddedEvent| async move {
-            if let Some(msg) = &evt.message {
-                if msg.role == "assistant" {
-                    let text = msg.text();
-                    if let Err(e) = stream::on_assistant_text(&d, &evt.session_id, &text, 0).await {
-                        tracing::warn!(error = %e, "on-message-added stream failed");
-                    }
+            if let Some(msg) = &evt.message
+                && msg.role == "assistant"
+            {
+                let text = msg.text();
+                if let Err(e) = stream::on_assistant_text(&d, &evt.session_id, &text, 0).await {
+                    tracing::warn!(error = %e, "on-message-added stream failed");
                 }
             }
             Ok::<_, Error>(BindingAck { ok: true })
         },
     );
 
-    super::register(
+    super::register_observed(
         iii,
         deps,
         ON_MESSAGE_UPDATED_ID,
@@ -67,7 +79,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         },
     );
 
-    super::register(
+    super::register_observed(
         iii,
         deps,
         ON_TURN_COMPLETED_ID,
@@ -79,26 +91,28 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
             // Non-terminal completion (armed wake): the run continues in a
             // later turn — flush the stream above but hold outcome reporting
             // for the terminal turn.
-            if evt.terminal && evt.status != "completed" && evt.status != "ok" {
-                if let Some(target) = kv::session_target(&d, &evt.session_id).await {
-                    let reason = evt
-                        .result_error
-                        .or(evt.reason)
-                        .unwrap_or_else(|| evt.status.clone());
-                    let _ = slack::call(
-                        &d,
-                        "chat.postMessage",
-                        json!({ "channel": target.channel, "thread_ts": target.thread_ts,
+            if evt.terminal
+                && evt.status != "completed"
+                && evt.status != "ok"
+                && let Some(target) = kv::session_target(&d, &evt.session_id).await
+            {
+                let reason = evt
+                    .result_error
+                    .or(evt.reason)
+                    .unwrap_or_else(|| evt.status.clone());
+                let _ = slack::call(
+                    &d,
+                    "chat.postMessage",
+                    json!({ "channel": target.channel, "thread_ts": target.thread_ts,
                             "text": format!("Turn ended: {reason}") }),
-                    )
-                    .await;
-                }
+                )
+                .await;
             }
             Ok::<_, Error>(BindingAck { ok: true })
         },
     );
 
-    super::register(
+    super::register_observed(
         iii,
         deps,
         ON_PENDING_CREATED_ID,
@@ -111,11 +125,11 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         },
     );
 
-    super::register(
+    super::register_observed(
         iii,
         deps,
         ON_PENDING_RESOLVED_ID,
-        "Observe approval resolution (button click already cleared the prompt).",
+        "Log approval resolution (button click already cleared the prompt).",
         |_d, evt: PendingResolvedEvent| async move {
             tracing::info!(
                 session = %evt.session_id,
@@ -127,17 +141,22 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     );
 }
 
-async fn post_approval(deps: &Deps, rec: &PendingApprovalRecord) -> Result<(), Error> {
-    if !deps.approval_gate.is_available() {
-        return Ok(());
+/// Prompt label: the function id, plus the namespace the call is held for when known.
+fn approval_label(rec: &PendingApprovalRecord) -> String {
+    match &rec.namespace {
+        Some(ns) => format!("`{}` in namespace `{ns}`", rec.function_id),
+        None => format!("`{}`", rec.function_id),
     }
+}
+
+async fn post_approval(deps: &Deps, rec: &PendingApprovalRecord) -> Result<(), Error> {
     let Some(target) = kv::session_target(deps, &rec.session_id).await else {
         return Ok(());
     };
     let token = &rec.function_call_id;
     let blocks = json!([
         { "type": "section", "text": { "type": "mrkdwn",
-            "text": format!("*Approve tool call* `{}`?", rec.function_id) } },
+            "text": format!("*Approve tool call* {}?", approval_label(rec)) } },
         { "type": "actions", "elements": [
             { "type": "button", "text": { "type": "plain_text", "text": "Approve" },
               "style": "primary", "action_id": "slack_approve", "value": token },
@@ -151,7 +170,7 @@ async fn post_approval(deps: &Deps, rec: &PendingApprovalRecord) -> Result<(), E
         deps,
         "chat.postMessage",
         json!({ "channel": target.channel, "thread_ts": target.thread_ts,
-            "text": format!("Approve tool call {}?", rec.function_id), "blocks": blocks }),
+            "text": format!("Approve tool call {}?", approval_label(rec)), "blocks": blocks }),
     )
     .await?;
     let message_ts = resp
@@ -165,63 +184,198 @@ async fn post_approval(deps: &Deps, rec: &PendingApprovalRecord) -> Result<(), E
         function_id: rec.function_id.clone(),
         channel: target.channel,
         message_ts,
+        namespace: rec.namespace.clone(),
     };
     kv::store_approval_cb(deps, token, &cb).await
 }
 
-/// Bind the session/harness triggers (best-effort; siblings may be absent).
-pub fn bind_session_triggers(iii: &Arc<IIIClient>) {
-    let bindings = [
+/// Assistant messages only.
+fn assistant_messages() -> Value {
+    json!({ "input.message.role": { "$in": ["assistant"] } })
+}
+
+/// `(source, target, filters)` of the session and harness observers.
+pub fn session_observers() -> [(&'static str, &'static str, Option<Value>); 3] {
+    [
         (
-            "session::message-added",
+            SESSION_MESSAGE_ADDED_FN,
             ON_MESSAGE_ADDED_ID,
-            json!({ "roles": ["assistant"] }),
+            Some(assistant_messages()),
         ),
         (
-            "session::message-updated",
+            SESSION_MESSAGE_UPDATED_FN,
             ON_MESSAGE_UPDATED_ID,
-            json!({ "roles": ["assistant"] }),
+            Some(assistant_messages()),
         ),
-        ("harness::turn-completed", ON_TURN_COMPLETED_ID, json!({})),
-    ];
-    for (trigger_type, function_id, config) in bindings {
-        bind_best_effort(iii, trigger_type, function_id, config);
+        (HARNESS_TURN_COMPLETED_FN, ON_TURN_COMPLETED_ID, None),
+    ]
+}
+
+/// `(source, target, filters)` of the approval observers.
+pub fn approval_observers() -> [(&'static str, &'static str, Option<Value>); 2] {
+    [
+        (APPROVAL_PENDING_CREATED_FN, ON_PENDING_CREATED_ID, None),
+        (APPROVAL_PENDING_RESOLVED_FN, ON_PENDING_RESOLVED_ID, None),
+    ]
+}
+
+/// `(source, target, filters)` of every observer [`observe_events`] creates.
+pub fn boot_observers() -> Vec<(&'static str, &'static str, Option<Value>)> {
+    session_observers()
+        .into_iter()
+        .chain(approval_observers())
+        .collect()
+}
+
+/// Observe the session, harness and approval events. Each observer stays
+/// `pending` while its worker is absent and becomes active when it registers.
+pub fn observe_events(iii: &Arc<IIIClient>) {
+    for (source, target, filters) in boot_observers() {
+        observe(iii, source, target, filters);
     }
 }
 
-/// Bind the approval triggers (only meaningful when `approval-gate` is present).
-pub fn bind_approval_triggers(iii: &Arc<IIIClient>) {
-    let bindings = [
-        (
-            "approval::pending-created",
-            ON_PENDING_CREATED_ID,
-            json!({}),
-        ),
-        (
-            "approval::pending-resolved",
-            ON_PENDING_RESOLVED_ID,
-            json!({}),
-        ),
-    ];
-    for (trigger_type, function_id, config) in bindings {
-        bind_best_effort(iii, trigger_type, function_id, config);
-    }
+/// The observer lives as long as the worker's connection; dropping the
+/// handle does not dispose it.
+fn observe(iii: &Arc<IIIClient>, source: &str, target: &str, filters: Option<Value>) {
+    let handle = iii.observe(super::event_source(source, filters), target);
+    tracing::info!(
+        function_id = source,
+        observer_target = target,
+        observer_id = handle.id(),
+        "observing"
+    );
 }
 
-fn bind_best_effort(
-    iii: &Arc<IIIClient>,
-    trigger_type: &str,
-    function_id: &str,
-    config: serde_json::Value,
-) {
-    match iii.register_trigger(RegisterTriggerInput::new(
-        trigger_type.to_string(),
-        function_id.to_string(),
-        config,
-    )) {
-        Ok(_) => tracing::info!(trigger_type, function_id, "trigger bound"),
-        Err(e) => {
-            tracing::warn!(trigger_type, function_id, error = %e, "trigger bind failed (sibling absent?)")
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::functions::{event_source, observed_output};
+    use iii_sdk::{Capture, Observed, Source};
+
+    #[test]
+    fn approval_label_names_the_namespace_when_present() {
+        let mut rec: PendingApprovalRecord = serde_json::from_value(json!({
+            "session_id": "s1", "function_call_id": "c1", "function_id": "shell::exec" }))
+        .unwrap();
+        assert_eq!(approval_label(&rec), "`shell::exec`");
+        rec.namespace = Some("laptop".into());
+        assert_eq!(approval_label(&rec), "`shell::exec` in namespace `laptop`");
+    }
+
+    /// What a `capture: [output]` observer target receives.
+    fn envelope(function_id: &str, output: Value) -> Value {
+        json!({
+            "observer_id": "obs_1",
+            "activation_id": "act_1",
+            "function_id": function_id,
+            "invocation_id": "inv_1",
+            "status": "success",
+            "started_at_ms": 1,
+            "duration_ms": 0.5,
+            "output": output,
+        })
+    }
+
+    fn decode<T: serde::de::DeserializeOwned>(payload: Value) -> Result<T, Error> {
+        let observed: Observed<Value, T> =
+            serde_json::from_value(payload).expect("an Observed envelope");
+        observed_output(observed)
+    }
+
+    #[test]
+    fn event_observers_capture_the_output() {
+        for (source, _, filters) in boot_observers() {
+            let mut expected = Source::function(source).capture([Capture::Output]);
+            if let Some(filters) = filters.clone() {
+                expected = expected.filters(filters);
+            }
+            assert_eq!(event_source(source, filters), expected, "{source}");
         }
+    }
+
+    #[test]
+    fn binding_targets_read_the_event_from_the_observed_envelope() {
+        let added: MessageAddedEvent = decode(envelope(
+            SESSION_MESSAGE_ADDED_FN,
+            json!({ "session_id": "s1", "entry_id": "e1",
+                    "message": { "role": "assistant", "content": [] } }),
+        ))
+        .unwrap();
+        assert_eq!(added.session_id, "s1");
+        assert_eq!(added.message.unwrap().role, "assistant");
+
+        let updated: MessageUpdatedEvent = decode(envelope(
+            SESSION_MESSAGE_UPDATED_FN,
+            json!({ "session_id": "s1", "entry_id": "e1", "revision": 4,
+                    "message": { "role": "assistant", "content": [] } }),
+        ))
+        .unwrap();
+        assert_eq!(updated.revision, 4);
+
+        let turn: TurnCompletedEvent = decode(envelope(
+            HARNESS_TURN_COMPLETED_FN,
+            json!({ "session_id": "s1", "turn_id": "t1", "status": "failed",
+                    "terminal": false }),
+        ))
+        .unwrap();
+        assert_eq!((turn.turn_id.as_str(), turn.terminal), ("t1", false));
+
+        let pending: PendingApprovalRecord = decode(envelope(
+            APPROVAL_PENDING_CREATED_FN,
+            json!({ "session_id": "s1", "function_call_id": "c1", "function_id": "shell::exec" }),
+        ))
+        .unwrap();
+        assert_eq!(pending.function_id, "shell::exec");
+
+        let resolved: PendingResolvedEvent = decode(envelope(
+            APPROVAL_PENDING_RESOLVED_FN,
+            json!({ "session_id": "s1", "function_call_id": "c1", "outcome": "approved" }),
+        ))
+        .unwrap();
+        assert_eq!(resolved.function_call_id, "c1");
+    }
+
+    #[test]
+    fn an_envelope_without_output_is_an_error() {
+        let mut payload = envelope(HARNESS_TURN_COMPLETED_FN, Value::Null);
+        payload.as_object_mut().unwrap().remove("output");
+        let err = decode::<TurnCompletedEvent>(payload).unwrap_err();
+        assert!(err.to_string().contains(HARNESS_TURN_COMPLETED_FN), "{err}");
+    }
+
+    #[test]
+    fn message_observers_select_assistant_messages() {
+        for (source, _, filters) in session_observers() {
+            if source.starts_with("session::") {
+                assert_eq!(
+                    filters,
+                    Some(json!({ "input.message.role": { "$in": ["assistant"] } }))
+                );
+            } else {
+                assert_eq!(filters, None);
+            }
+        }
+    }
+
+    #[test]
+    fn boot_observes_the_session_harness_and_approval_events() {
+        let sources: Vec<_> = boot_observers()
+            .into_iter()
+            .map(|(source, target, _)| (source, target))
+            .collect();
+        assert_eq!(
+            sources,
+            vec![
+                ("session::on-message-added", "slack::on-message-added"),
+                ("session::on-message-updated", "slack::on-message-updated"),
+                ("harness::on-turn-completed", "slack::on-turn-completed"),
+                ("approval::on-pending-created", "slack::on-pending-created"),
+                (
+                    "approval::on-pending-resolved",
+                    "slack::on-pending-resolved"
+                ),
+            ]
+        );
     }
 }

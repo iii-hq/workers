@@ -1,8 +1,8 @@
 //! HTTP server: routes `/`, the installable-PWA resources, `/assets/*`,
-//! `/ws` (WebSocket proxy), and — when injectable UI is enabled — `/ui`,
-//! `/ui/*`, and `/vendor/*`.
+//! `/ws` (WebSocket proxy), `/ws/ws/channels/{id}` (SDK stream sockets), and
+//! — when injectable UI is enabled — `/ui`, `/ui/*`, and `/vendor/*`.
 //!
-//! Binds `<http_host>:<http_port>` — `0.0.0.0` by default. Set `http_host`
+//! Binds `<http_host>:<http_port>` — `127.0.0.1` by default. Set `http_host`
 //! in the seed config or `--http-host` to select an interface. Front it
 //! with a reverse proxy when exposing it beyond the host.
 
@@ -12,12 +12,12 @@ use std::time::Duration;
 
 use anyhow::Context;
 use axum::extract::{FromRef, Path, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use tokio::net::TcpListener;
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{Mutex, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
 use tower_http::set_header::SetResponseHeaderLayer;
 
@@ -94,7 +94,7 @@ impl AppState {
     }
 }
 
-/// Connection settings extracted by the `/ws` proxy.
+/// Connection settings extracted by the `/ws` and stream socket proxies.
 impl FromRef<AppState> for proxy::ProxyConfig {
     fn from_ref(state: &AppState) -> Self {
         Self {
@@ -111,12 +111,15 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(assets::index_handler))
         .route("/manifest.webmanifest", get(assets::manifest_handler))
         .route("/sw.js", get(assets::service_worker_handler))
-        .route("/icons/*path", get(assets::icon_handler))
-        .route("/assets/*path", get(assets::asset_handler))
+        .route("/icons/{*path}", get(assets::icon_handler))
+        .route("/assets/{*path}", get(assets::asset_handler))
         .route("/runtime", get(runtime_handler))
-        .route("/ws", get(proxy::ws_proxy));
+        .route("/ws", get(proxy::ws_proxy))
+        // The doubled `/ws`: the browser SDK appends `/ws/channels/<id>` to
+        // its socket address, which is `<origin>/ws`.
+        .route("/ws/ws/channels/{channel_id}", get(proxy::channel_proxy));
 
-    // `/probe` runs the trigger-catalog test request server-side so the panel
+    // `/probe` runs the observers page's test request server-side so the panel
     // can read a redirect's real status (302 etc.) — a browser `fetch` cannot.
     // Only mounted when an engine client is present; the target host is derived
     // server-side, never taken from the request, so it cannot be an SSRF lever.
@@ -126,14 +129,14 @@ pub fn router(state: AppState) -> Router {
             // Documents and assets a worker serves for its own iframes (the
             // stories worker's built story pages), pulled through
             // `<worker>::ui-file { path }` and framed by the console only.
-            .route("/ui-files/:worker/*path", get(ui_files::ui_file_handler));
+            .route("/ui-files/{worker}/{*path}", get(ui_files::ui_file_handler));
     }
 
     if state.ui.is_some() {
         router = router
             .route("/ui", get(ui_manifest_handler))
-            .route("/ui/*path", get(ui_asset_handler))
-            .route("/vendor/*path", get(assets::vendor_handler));
+            .route("/ui/{*path}", get(ui_asset_handler))
+            .route("/vendor/{*path}", get(assets::vendor_handler));
     }
 
     router
@@ -166,11 +169,20 @@ async fn not_found() -> (StatusCode, &'static str) {
 }
 
 /// `GET /runtime` — connection settings that cannot be baked into the SPA.
-/// A browser has no process environment, so it needs the console worker to
-/// tell it which namespace its proxied engine connection must join.
+/// A browser has no process environment, so it needs the ADE worker to
+/// tell it which namespace its proxied engine connection must join, which
+/// engine `/ws` forwards to (credentials stripped, so the header can name
+/// it), the Compose daemon's namespace (where `compose::*` lives; not the
+/// project's when the project joined another project's daemon), this
+/// worker's compose file (where installs from the page belong), and
+/// whether telemetry may run (see [`crate::telemetry`]).
 async fn runtime_handler(State(state): State<AppState>) -> Response {
     let mut response = Json(serde_json::json!({
         "namespace": state.namespace,
+        "compose_namespace": crate::compose::daemon_namespace(),
+        "compose_file": crate::compose::project_file(),
+        "engine_url": crate::config::redact_url(&state.engine_url),
+        "telemetry": crate::telemetry::runtime(state.iii.as_deref()).await,
     }))
     .into_response();
     response
@@ -184,7 +196,7 @@ async fn runtime_handler(State(state): State<AppState>) -> Response {
 /// busts the browser's module map.
 const NO_CACHE: &str = "no-cache";
 
-/// `GET /ui` — the manifest JSON (same shape as `console::ui-manifest`),
+/// `GET /ui` — the manifest JSON (same shape as `ade::ui-manifest`),
 /// curl-friendly debugging.
 async fn ui_manifest_handler(State(state): State<AppState>) -> Response {
     let Some(ui) = &state.ui else {
@@ -292,7 +304,7 @@ pub fn bind_host() -> std::net::IpAddr {
 
 /// Bind `<bind_host>:<http_port>` without changing any live server state.
 /// Rebinds use this bind-new-before-stop-old step so a failed port change
-/// leaves the existing Console listener untouched.
+/// leaves the existing ADE listener untouched.
 pub async fn bind_listener(http_port: u16) -> anyhow::Result<TcpListener> {
     let addr = SocketAddr::new(bind_host(), http_port);
     TcpListener::bind(addr)
@@ -310,16 +322,16 @@ pub fn spawn_server(listener: TcpListener, state: AppState) -> ServerControl {
     let app = router(state);
 
     let join = tokio::spawn(async move {
-        tracing::info!(addr = %local_addr, "console http listening");
+        tracing::info!(addr = %local_addr, "ade http listening");
         if let Err(error) = axum::serve(listener, app)
             .with_graceful_shutdown(async move {
                 let _ = graceful_rx.await;
             })
             .await
         {
-            tracing::error!(%error, "console http server exited with error");
+            tracing::error!(%error, "ade http server exited with error");
         }
-        tracing::info!(addr = %local_addr, "console http stopped");
+        tracing::info!(addr = %local_addr, "ade http stopped");
     });
 
     let abort = join.abort_handle();
@@ -385,13 +397,15 @@ mod tests {
             response.headers().get(header::ETAG).unwrap(),
             &format!("\"{hash}\"")
         );
-        assert!(response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .starts_with("text/javascript"));
+        assert!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("text/javascript")
+        );
 
         let etag = format!("\"{hash}\"");
         let response = get_response(
@@ -442,13 +456,15 @@ mod tests {
 
         let service_worker = get_response(router(state.clone()), "/sw.js", &[]).await;
         assert_eq!(service_worker.status(), StatusCode::OK);
-        assert!(service_worker
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .starts_with("text/javascript"));
+        assert!(
+            service_worker
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("text/javascript")
+        );
         assert_eq!(
             service_worker.headers().get(header::CACHE_CONTROL).unwrap(),
             "no-cache, must-revalidate"
@@ -467,13 +483,14 @@ mod tests {
             icon.headers().get(header::CONTENT_TYPE).unwrap(),
             "image/png"
         );
-        assert!(icon
-            .headers()
-            .get(header::CACHE_CONTROL)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .contains("immutable"));
+        assert!(
+            icon.headers()
+                .get(header::CACHE_CONTROL)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("immutable")
+        );
     }
 
     #[tokio::test]
@@ -489,7 +506,12 @@ mod tests {
             .await
             .unwrap();
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(value, serde_json::json!({ "namespace": "project-a" }));
+        assert_eq!(value["namespace"], "project-a");
+        // The daemon's namespace (III_COMPOSE_NAMESPACE): null outside Compose.
+        assert!(value.get("compose_namespace").is_some());
+        assert!(value.get("compose_file").is_some());
+        assert_eq!(value["engine_url"], "ws://127.0.0.1:1");
+        assert!(value["telemetry"]["enabled"].is_boolean());
     }
 
     #[tokio::test]
@@ -534,7 +556,7 @@ mod tests {
 
 #[cfg(test)]
 mod bind_host_tests {
-    /// Prevents: the console silently listening on every interface. The bind
+    /// Prevents: the ADE worker silently listening on every interface. The bind
     /// host is loopback unless the operator pins another one at boot.
     #[test]
     fn listeners_bind_loopback_unless_pinned() {

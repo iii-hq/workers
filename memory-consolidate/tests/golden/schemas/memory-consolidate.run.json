@@ -1,5 +1,5 @@
 {
-  "description": "Run one consolidation pass now (all configured banks, or one bank). Deterministic near-duplicate dedup applied strictly through memory::supersede + memory::save; pinned memories are untouchable. dry_run plans without writing.",
+  "description": "Run one consolidation pass now (all configured banks, or one bank). Deterministic near-duplicate dedup, entity-handle alias merge (a spelling variant retagged through memory::update, a near spelling only once a judge confirms it), plus the optional LLM tiers when enabled (reorder judge; semantic merge/supersede of new memories, each with a reason; promotion of a decision written with a ticket key, rewritten without the key, which moves to its entities; verify of notes against their source transcript, replacing a contradicted one), applied strictly through memory::supersede, memory::update and memory::correct; pinned memories are untouchable. dry_run plans without writing.",
   "function_id": "memory-consolidate::run",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -27,8 +27,80 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "ActionKind": {
+        "enum": [
+          "merge",
+          "supersede"
+        ],
+        "type": "string"
+      },
+      "AliasAction": {
+        "description": "One alias pair as reported.",
+        "properties": {
+          "applied": {
+            "description": "Memories were retagged this pass (never on a dry run).",
+            "type": "boolean"
+          },
+          "from": {
+            "description": "The handle retagged away.",
+            "type": "string"
+          },
+          "ids": {
+            "description": "Memories retagged; on a dry run, the ones that would be.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "description": "The rule, the judge's reason, or what the pair waits for.",
+            "type": "string"
+          },
+          "similarity": {
+            "description": "pg_trgm similarity of the two handles.",
+            "format": "double",
+            "type": "number"
+          },
+          "skipped_pinned": {
+            "description": "Memories left alone because they are pinned.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tier": {
+            "$ref": "#/definitions/Tier"
+          },
+          "to": {
+            "description": "The canonical handle: on more live memories, then the older, then the smaller string.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "applied",
+          "from",
+          "reason",
+          "similarity",
+          "tier",
+          "to"
+        ],
+        "type": "object"
+      },
       "BankReport": {
         "properties": {
+          "agent_notes": {
+            "description": "Scanned notes an agent saved from inside a turn.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "aliases": {
+            "description": "Entity-handle alias pairs: merged (memories retagged through `memory::update`, each spending the per-run supersede cap), judged distinct, waiting for the judge, or ambiguous. A dry run lists what it would merge, `applied: false`.",
+            "items": {
+              "$ref": "#/definitions/AliasAction"
+            },
+            "type": "array"
+          },
           "bank": {
             "type": "string"
           },
@@ -38,7 +110,26 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "corrected": {
+            "description": "Notes the verify tier replaced through `memory::correct` (each one also spends the per-run supersede cap; not counted in `superseded`).",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "decisions_promoted": {
+            "description": "Durable lines the promote tier rewrote without their ticket key through `memory::correct`, the key kept as an entity (each also spends the per-run supersede cap; not counted in `superseded`).",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "decisions_refused": {
+            "description": "Promote-tier rewrites the check refused (more dropped than the ticket keys and the connector words next to them); never written.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "errors": {
+            "description": "Real failures (reads, writes). Any error keeps the pass due.",
             "items": {
               "type": "string"
             },
@@ -50,11 +141,50 @@
             },
             "type": "array"
           },
+          "live_chars": {
+            "description": "Characters (not bytes) in the scanned memories' texts.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "llm_calls": {
+            "description": "Model call attempts by the judge, alias, semantic, promote and verify tiers, failed ones included.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "llm_cost_usd": {
+            "description": "The router's cost in USD, summed over the calls the router priced; absent when none.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "llm_input_tokens": {
+            "description": "Prompt tokens the router reported, cached ones included.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "llm_merged": {
             "description": "Reorder groups merged after the LLM judge confirmed equivalence.",
             "format": "uint",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "llm_output_tokens": {
+            "description": "Output tokens the router reported.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "notes": {
+            "description": "Soft skips (an optional tier unavailable, a sibling too old) — telemetry only: they never block the checkpoint, so an absent router cannot re-run the whole pass on every heartbeat.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "promoted": {
             "description": "Standing-instruction lines the judge promoted into the bank's `learned` rule.",
@@ -74,19 +204,73 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "semantic": {
+            "description": "Applied semantic-tier decisions, each with the judge's reason (the tier never runs on dry runs).",
+            "items": {
+              "$ref": "#/definitions/SemanticAction"
+            },
+            "type": "array"
+          },
+          "semantic_failed": {
+            "description": "New memories the judge could not decide even alone while another reply of the pass parsed (a poison input); skipped past the cursor.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "semantic_rejected": {
+            "description": "Judge actions dropped by validation (unknown alias, pinned target, wrong direction, a lost number, ...).",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "superseded": {
             "description": "Supersedes actually applied (0 on dry runs).",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "ticket_lines": {
+            "description": "Scanned memories that name a ticket key (`KAN-162`).",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "transient": {
+            "description": "Scanned memories tagged `transient`.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "verified": {
+            "description": "Notes the verify tier found supported by their source transcript.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "verify_rejected": {
+            "description": "Verify-tier judge replies refused: a correction that failed a guard (quote, numbers, length), or a reply cut short or never parsed.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "verify_skipped": {
+            "description": "Notes the verify tier passed without a verdict or a write (no span, reinforced, session gone, record changed, ...); a note lists why.",
             "format": "uint",
             "minimum": 0.0,
             "type": "integer"
           }
         },
         "required": [
+          "agent_notes",
           "bank",
           "groups",
+          "live_chars",
           "reinforced",
           "scanned",
-          "superseded"
+          "superseded",
+          "ticket_lines",
+          "transient"
         ],
         "type": "object"
       },
@@ -131,6 +315,58 @@
           "winner_text"
         ],
         "type": "object"
+      },
+      "SemanticAction": {
+        "description": "One applied semantic-tier decision as reported (and kept in the pass reports). Actions dropped by the pre-write freshness check are not listed; they count in `semantic_rejected` with a note.",
+        "properties": {
+          "keep_id": {
+            "description": "Merge survivor / supersede replacement.",
+            "type": "string"
+          },
+          "keep_text": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/definitions/ActionKind"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "retire_id": {
+            "description": "Merge duplicate / supersede outdated record.",
+            "type": "string"
+          },
+          "retire_text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "keep_id",
+          "keep_text",
+          "kind",
+          "reason",
+          "retire_id",
+          "retire_text"
+        ],
+        "type": "object"
+      },
+      "Tier": {
+        "oneOf": [
+          {
+            "description": "The same characters, case, whitespace, `-` and `_` aside: merged with no model call.",
+            "enum": [
+              "spelling"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A near spelling: merged only after the judge confirms it.",
+            "enum": [
+              "near"
+            ],
+            "type": "string"
+          }
+        ]
       }
     },
     "properties": {

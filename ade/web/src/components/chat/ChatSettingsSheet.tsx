@@ -1,4 +1,10 @@
-import { Brain, Folder, ShieldCheck, Sparkles } from 'lucide-react'
+import {
+  Brain,
+  FolderOpen,
+  Paperclip,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { FullModeConfirmContent } from '@/components/permissions/FullModeConfirmDialog'
 import { PermissionModePickerPanel } from '@/components/permissions/PermissionModePicker'
@@ -11,7 +17,12 @@ import {
 } from '@/components/ui/SheetNavigation'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
-import type { ModelId, ModelOption, ThinkingLevel } from '@/types/chat'
+import type {
+  ModelId,
+  ModelOption,
+  SpeedLevel,
+  ThinkingLevel,
+} from '@/types/chat'
 import { AddProviderPanel } from './AddProviderPanel'
 import { BankPickerPanel } from './BankPicker'
 import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
@@ -42,6 +53,9 @@ interface ChatSettingsSheetProps {
   permissionModeLoading?: boolean
   showPermissionMode?: boolean
   thinkingLevel: ThinkingLevel
+  /** The chat's chosen speed; see `ModelPickerProps.speed`. */
+  speed?: SpeedLevel
+  onSpeedChange?: (next: SpeedLevel) => void
   showWorkingDir?: boolean
   workingDir?: string | null
   showMemoryBank?: boolean
@@ -58,6 +72,16 @@ interface ChatSettingsSheetProps {
   onWorkingDirChange?: (next: string) => void
   onThinkingLevelChange: (next: ThinkingLevel) => void
   onPermissionModeChange: (next: PermissionMode) => void
+  /** A phone composer has no attach button of its own: it lives here. */
+  onAttachFiles?: () => void
+  /** Attaching follows the editor, not the turn options: a queued message
+ can still take files mid-stream. Defaults to `disabled`. */
+  attachDisabled?: boolean
+  /**
+   * A worker's per-session controls (the judge picker): on a phone they
+   * live here, under the model, instead of on the one-row toolbar.
+   */
+  controls?: ReactNode
 }
 
 interface SettingsSectionProps {
@@ -77,7 +101,7 @@ function SettingsSection({
     <section aria-labelledby={id} className={className}>
       <h3
         id={id}
-        className="mb-2 px-1 font-sans text-[11px] font-medium text-ink-ghost"
+        className="mb-2 px-1 font-sans text-meta font-medium text-ink-ghost"
       >
         {label}
       </h3>
@@ -106,6 +130,8 @@ export function ChatSettingsSheet({
   permissionModeLoading,
   showPermissionMode = true,
   thinkingLevel,
+  speed,
+  onSpeedChange,
   showWorkingDir,
   workingDir,
   showMemoryBank,
@@ -121,6 +147,9 @@ export function ChatSettingsSheet({
   onWorkingDirChange,
   onThinkingLevelChange,
   onPermissionModeChange,
+  onAttachFiles,
+  attachDisabled,
+  controls,
 }: ChatSettingsSheetProps) {
   const navigation = useSheetNavigation<ChatSettingsPage>('settings')
   const [configurationProvider, setConfigurationProvider] = useState<
@@ -160,12 +189,22 @@ export function ChatSettingsSheet({
             description="Applies to your next message."
             contentClassName="space-y-5 px-4 pb-1"
           >
+            {onAttachFiles ? (
+              <SettingsSection id="chat-settings-files" label="Files">
+                <SheetMenuRow
+                  label="Attach files"
+                  icon={<Paperclip className="size-[18px]" aria-hidden />}
+                  disabled={attachDisabled ?? disabled}
+                  onClick={onAttachFiles}
+                />
+              </SettingsSection>
+            ) : null}
             <SettingsSection id="chat-settings-model" label="Model">
               <SheetMenuRow
                 label={modelPresentation.label}
                 value={
                   modelPresentation.provider ? (
-                    <span className="rounded-full bg-surface-active px-2 py-0.5 text-[11px] font-medium">
+                    <span className="rounded-full bg-surface-active px-2 py-0.5 text-meta font-medium">
                       {modelPresentation.provider}
                     </span>
                   ) : undefined
@@ -175,6 +214,13 @@ export function ChatSettingsSheet({
                 onClick={() => navigation.push('model')}
               />
             </SettingsSection>
+            {controls ? (
+              <SettingsSection id="chat-settings-session" label="Session">
+                <div className="flex flex-wrap items-center gap-2 px-1 py-1">
+                  {controls}
+                </div>
+              </SettingsSection>
+            ) : null}
 
             {showPermissionMode || (showMemoryBank && onMemoryBankChange) ? (
               <SettingsSection id="chat-settings-behavior" label="Behavior">
@@ -207,7 +253,7 @@ export function ChatSettingsSheet({
                 <SheetMenuRow
                   label="Working directory"
                   value={directoryName(workingDir)}
-                  icon={<Folder className="size-[18px]" aria-hidden />}
+                  icon={<FolderOpen className="size-[18px]" aria-hidden />}
                   disabled={disabled || workingDirLocked}
                   onClick={() => navigation.push('directory')}
                 />
@@ -219,7 +265,7 @@ export function ChatSettingsSheet({
         {navigation.page === 'model' ? (
           <SheetPage
             title="Model & reasoning"
-            description="Choose the model and its reasoning effort."
+            description="Choose the model, its reasoning effort and speed."
             onBack={navigation.back}
             backLabel="Back to chat settings"
             contentClassName="flex overflow-hidden"
@@ -234,6 +280,8 @@ export function ChatSettingsSheet({
                 return result
               }}
               onThinkingLevelChange={onThinkingLevelChange}
+              speed={speed}
+              onSpeedChange={onSpeedChange}
               onConfigureProvider={openProviderConfiguration}
               onAddProvider={() => navigation.push('add-provider')}
               disabled={disabled || modelDisabled}
@@ -341,8 +389,8 @@ export function ChatSettingsSheet({
             title="Working directory"
             description={
               worktreePicker?.enabled
-                ? 'Choose a recent project, folder, or managed worktree.'
-                : 'Choose a recent project or browse folders.'
+                ? 'Choose a saved folder, browse for one, or pick a managed worktree.'
+                : 'Choose a saved folder or browse for one.'
             }
             onBack={navigation.back}
             backLabel="Back to chat settings"

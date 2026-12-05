@@ -2,6 +2,7 @@ iii: v1
 name: workflow
 language: rust
 deploy: binary
+iii_engine_version: ">=0.26.0"
 manifest: Cargo.toml
 license: Apache-2.0
 bin: workflow
@@ -10,3 +11,7 @@ description: Deterministic, crash-resumable multi-agent workflow orchestrator ov
 
 dependencies:
   configuration: "latest"
+  queue: "latest"
+  state: "latest"
+  cron: "latest"
+  harness: "latest"

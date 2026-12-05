@@ -1,17 +1,15 @@
 //! `api_key: "secret://NAME"` is a reference resolved through the `secrets` worker
 //! (`secrets::resolve`) at call time, never sent upstream as a key. Resolved values stay
-//! in memory, are re-read after a TTL or when `secrets::changed` names them, are wiped
+//! in memory, are re-read after a TTL or when `secrets::on-changed` names them, are wiped
 //! when replaced, and are never logged. A reference that does not resolve is an error
 //! with an actionable reason: it never falls back to the worker's environment key.
 //! Any other `scheme://` value is rejected the same way, never sent as a literal key.
 use iii_sdk::{
-    errors::Error,
-    protocol::{RegisterTriggerInput, TriggerRequest},
-    IIIClient, RegisterFunction,
+    CallRequest, Capture, IIIClient, ObserverHandle, RegisterFunction, Source, errors::Error,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     future::Future,
@@ -22,7 +20,7 @@ use std::{
 
 pub const SCHEME: &str = "secret://";
 const RESOLVE_ID: &str = "secrets::resolve";
-const CHANGED_TRIGGER_TYPE: &str = "secrets::changed";
+const ON_CHANGED_FN: &str = "secrets::on-changed";
 /// A missing secrets worker answers `function_not_found` at once; this bounds a hung one.
 const RESOLVE_TIMEOUT_MS: u64 = 3_000;
 /// Re-read a resolved value at least this often, bounding staleness if an event is missed.
@@ -152,7 +150,7 @@ pub fn bus_fetch(iii: IIIClient) -> Fetch {
         let iii = iii.clone();
         Box::pin(async move {
             let response = iii
-                .trigger(TriggerRequest {
+                .call(CallRequest {
                     function_id: RESOLVE_ID.into(),
                     payload: json!({ "ref": format!("{SCHEME}{name}") }),
                     action: None,
@@ -225,11 +223,11 @@ impl SecretCache {
         let now = Instant::now();
         // The secrets worker cannot rotate or revoke while unreachable: keep a resolved
         // value through an outage instead of failing every call.
-        if let (Err(SecretError::Unavailable), Some(entry)) = (&outcome, entries.get_mut(name)) {
-            if let Ok(value) = &entry.outcome {
-                entry.fetched_at = now;
-                return Ok(value.0.clone());
-            }
+        if let (Err(SecretError::Unavailable), Some(entry)) = (&outcome, entries.get_mut(name))
+            && let Ok(value) = &entry.outcome
+        {
+            entry.fetched_at = now;
+            return Ok(value.0.clone());
         }
         let result = match &outcome {
             Ok(value) => Ok(value.0.clone()),
@@ -265,8 +263,8 @@ impl SecretCache {
     }
 }
 
-/// Advisory `secrets::changed` payload; it never carries a value. Other fields
-/// (`action`, `fingerprint`, `updated_at`) are ignored.
+/// The `secrets::on-changed` event (the observed call's output); it never carries a value.
+/// Other fields (`action`, `fingerprint`, `updated_at`) are ignored.
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 pub struct SecretChangedEvent {
     #[serde(default)]
@@ -274,25 +272,35 @@ pub struct SecretChangedEvent {
     #[serde(default, rename = "ref")]
     pub reference: Option<String>,
 }
+/// What `<worker>::on-secret-change` receives: the `Observed` envelope of a
+/// `secrets::on-changed` call, captured as output only. Other envelope fields are
+/// ignored.
+#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct SecretChangedObserved {
+    #[serde(default)]
+    pub output: Option<SecretChangedEvent>,
+}
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct SecretChangedResponse {
     pub ok: bool,
 }
 
-/// Register `fn_id` (`<worker>::on-secret-change`) to evict the named secret on
-/// `secrets::changed`. The type belongs to the optional `secrets` worker: when it is
-/// absent the engine parks this binding and activates it once the type registers, so
-/// nothing retries here; the TTLs bound staleness.
-pub fn register_secret_trigger(iii: &IIIClient, cache: Arc<SecretCache>, fn_id: &str) {
+/// Register `fn_id` (`<worker>::on-secret-change`) to evict the named secret, then
+/// observe `secrets::on-changed` with it, capturing the event (its output). The function
+/// belongs to the optional `secrets` worker: while it is absent the observer stays
+/// `pending` and the engine activates it once the function registers, so nothing
+/// retries here; the TTLs bound staleness.
+pub fn observe_secret_changes(
+    iii: &IIIClient,
+    cache: Arc<SecretCache>,
+    fn_id: &str,
+) -> ObserverHandle {
     iii.register_function(
         fn_id,
-        RegisterFunction::new_async(move |event: SecretChangedEvent| {
+        RegisterFunction::new_async(move |event: SecretChangedObserved| {
             let cache = cache.clone();
             async move {
-                let name = event.name.or_else(|| {
-                    let reference = event.reference?;
-                    parse_ref(&reference)?.ok().map(str::to_owned)
-                });
+                let name = changed_secret(event);
                 if let Some(name) = &name {
                     cache.evict(name);
                 }
@@ -304,18 +312,62 @@ pub fn register_secret_trigger(iii: &IIIClient, cache: Arc<SecretCache>, fn_id: 
         )
         .metadata(json!({ "internal": true })),
     );
-    if let Err(error) = iii.register_trigger(RegisterTriggerInput::new(
-        CHANGED_TRIGGER_TYPE,
-        fn_id,
-        json!({}),
-    )) {
-        tracing::warn!(%error, "binding secrets::changed failed; secret:// keys refresh on their TTL only");
-    }
+    iii.observe(secret_changes_source(), fn_id)
+}
+
+/// The secret a change event names: `name`, or else the name in `ref`.
+fn changed_secret(observed: SecretChangedObserved) -> Option<String> {
+    let event = observed.output?;
+    event.name.or_else(|| {
+        let reference = event.reference?;
+        parse_ref(&reference)?.ok().map(str::to_owned)
+    })
+}
+
+/// The observed `secrets::on-changed` source of [`observe_secret_changes`].
+fn secret_changes_source() -> Source {
+    Source::function(ON_CHANGED_FN).capture([Capture::Output])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An `Observed` envelope as the engine delivers it with `capture: [output]`.
+    fn envelope(output: Value) -> Value {
+        json!({
+            "observer_id": "obs-1",
+            "activation_id": "act-1",
+            "function_id": ON_CHANGED_FN,
+            "invocation_id": "inv-1",
+            "status": "success",
+            "started_at_ms": 1,
+            "duration_ms": 0.5,
+            "output": output,
+        })
+    }
+
+    #[test]
+    fn secret_change_envelope_names_the_secret_from_output() {
+        let by_name = serde_json::from_value(envelope(json!({
+            "name": "TYPESAFE_API_KEY", "action": "rotated", "fingerprint": "f"
+        })))
+        .unwrap();
+        assert_eq!(changed_secret(by_name), Some("TYPESAFE_API_KEY".into()));
+        let by_ref =
+            serde_json::from_value(envelope(json!({ "ref": "secret://OTHER_KEY" }))).unwrap();
+        assert_eq!(changed_secret(by_ref), Some("OTHER_KEY".into()));
+        let empty = serde_json::from_value(envelope(json!({}))).unwrap();
+        assert_eq!(changed_secret(empty), None);
+    }
+
+    #[test]
+    fn secret_changes_are_observed_capturing_output_not_deliver() {
+        assert_eq!(
+            secret_changes_source(),
+            Source::function(ON_CHANGED_FN).capture([Capture::Output])
+        );
+    }
 
     fn fake(
         answers: Arc<Mutex<HashMap<String, Result<String, SecretError>>>>,
@@ -413,11 +465,13 @@ mod tests {
             cache.configured_key(Some("ts-literal")).await,
             Ok(Some("ts-literal".into()))
         );
-        assert!(cache
-            .configured_key(Some("secret://a b"))
-            .await
-            .unwrap_err()
-            .contains("malformed"));
+        assert!(
+            cache
+                .configured_key(Some("secret://a b"))
+                .await
+                .unwrap_err()
+                .contains("malformed")
+        );
         assert_eq!(*calls.lock().unwrap(), 0);
 
         // absent worker: actionable, and no fallback key is produced
@@ -453,7 +507,7 @@ mod tests {
             Ok(Some("ts-from-secrets".into()))
         );
 
-        // secrets::changed evicts: a rotation or revocation lands on the next call
+        // secrets::on-changed evicts: a rotation or revocation lands on the next call
         set(Err(SecretError::Forbidden));
         cache.evict("TYPESAFE_API_KEY");
         let error = cache.configured_key(reference).await.unwrap_err();

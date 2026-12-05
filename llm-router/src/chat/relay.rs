@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use iii_sdk::channel::StreamChannelRef;
+use iii_sdk::protocol::StreamChannelRef;
 
 #[derive(Debug)]
 pub enum ReadEvent {
@@ -101,16 +101,16 @@ pub struct RelayOpts {
 /// budget — a slow first token behind provider keepalives is legitimate
 /// (local llama.cpp prompt eval). Once content has started, only non-ping
 /// frames reset it: a provider pinging past a dead upstream must trip the
-/// idle guard, not zombie on until the engine's stream_timeout kills the
-/// call ("stream ended without a terminal frame").
+/// idle guard, not zombie on until the router's `stream_timeout_ms` ends the
+/// call as `router/stream_timeout`.
 pub async fn relay_frames(
     reader: &mut Box<dyn RelayRead>,
     sink: &dyn FrameSink,
     opts: &RelayOpts,
 ) -> RelayResult {
     let mut forwarded = false; // a non-ping frame reached the caller (gates retry)
-                               // Cumulative message for abort/no-terminal synthesis: slim deltas are
-                               // cheap string appends; legacy fat partials replace the snapshot.
+    // Cumulative message for abort/no-terminal synthesis: slim deltas are
+    // cheap string appends; legacy fat partials replace the snapshot.
     let mut acc = crate::chat::accumulate::PartialAccumulator::default();
     let mut usage: Option<Usage> = None;
     let mut content_started = false;
@@ -143,7 +143,7 @@ pub async fn relay_frames(
                     partial: acc.current(),
                     usage,
                     forwarded,
-                }
+                };
             }
             ReadEvent::Timeout => {
                 reader.close();
@@ -260,8 +260,8 @@ mod loop_tests {
     use crate::testkit::fake_channels::FakeChannel;
     use crate::types::events::{AssistantMessageEvent, ErrorKind, StopReason, Usage};
     use crate::types::messages::AssistantMessage;
-    use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
     fn partial(text: &str) -> AssistantMessage {
@@ -481,8 +481,8 @@ mod loop_tests {
     #[tokio::test]
     async fn pings_do_not_extend_idle_once_content_started() {
         // A stalled upstream behind a pinging provider must trip the idle
-        // guard — not zombie on until the engine's stream_timeout kills the
-        // call as "stream ended without a terminal frame".
+        // guard — not zombie on until the router's `stream_timeout_ms` ends
+        // the call as `router/stream_timeout`.
         let provider = FakeChannel::new();
         let caller = FakeChannel::new();
         send(
@@ -624,7 +624,7 @@ mod loop_tests {
         let mut with_call = partial("");
         with_call.content.push(ContentBlock::FunctionCall {
             id: "c1".into(),
-            function_id: "agent_trigger".into(),
+            function_id: "agent_call".into(),
             arguments: serde_json::json!({}),
         });
         send(

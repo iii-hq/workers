@@ -1,5 +1,5 @@
 {
-  "description": "Estimate prompt tokens for {model, system_prompt?, tools?, messages} locally with tiktoken; never runs the model and costs nothing.",
+  "description": "Count prompt tokens for {model, system_prompt?, tools?, messages} locally with Sarvam's own published vocabulary and chat template; never runs the model and costs nothing.",
   "function_id": "provider::sarvam::count_tokens",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -58,6 +58,17 @@
               "$ref": "#/definitions/ContentBlock"
             },
             "type": "array"
+          },
+          "error_details": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ErrorDetails"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What `error_kind` alone does not say, such as an account's usage limit. Omitted when absent; readers that don't know it ignore it."
           },
           "error_kind": {
             "anyOf": [
@@ -356,6 +367,37 @@
         ],
         "type": "string"
       },
+      "ErrorDetails": {
+        "description": "What an error's kind alone does not say. Optional on the assistant message and on the router's `ErrorShape`, and serialized only when present, so every reader that does not know it ignores it: `ErrorKind` itself keeps its five values, because its copies elsewhere deserialize it strictly.",
+        "properties": {
+          "resets_at_ms": {
+            "description": "When that limit resets, in milliseconds since the epoch.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "usage_limit": {
+            "default": false,
+            "description": "The account's usage limit is reached: a `rate_limited` that waiting a moment does not fix, so the router never retries it.",
+            "type": "boolean"
+          },
+          "window": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/UsageWindow"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Which limit was reached, when the provider said so. An unknown value reads as absent."
+          }
+        },
+        "type": "object"
+      },
       "ErrorKind": {
         "enum": [
           "auth_expired",
@@ -471,6 +513,25 @@
         },
         "type": "object"
       },
+      "UsageWindow": {
+        "description": "The usage window an account's limit belongs to.",
+        "oneOf": [
+          {
+            "description": "The rolling five-hour window.",
+            "enum": [
+              "five_hour"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The weekly window (any of the plan's seven-day limits).",
+            "enum": [
+              "week"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "UserMessage": {
         "properties": {
           "content": {
@@ -545,14 +606,14 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "estimator": {
-        "description": "Always `tiktoken`: a local tokenizer produced the estimate.",
+        "description": "`tokenizer` when Sarvam's own vocabulary and template produced the count; `tiktoken` for the estimate kept for other ids and a cold offline cache.",
         "type": "string"
       },
       "model": {
         "type": "string"
       },
       "tokens": {
-        "description": "Estimated prompt tokens for the assembled request.",
+        "description": "Prompt tokens for the assembled request.",
         "format": "uint64",
         "minimum": 0.0,
         "type": "integer"

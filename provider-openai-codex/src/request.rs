@@ -7,17 +7,14 @@ use llm_router::provider_scaffold::cache::derive_affinity_id;
 use llm_router::types::messages::AgentMessage;
 use llm_router::types::model::AgentFunction;
 use llm_router::types::router::PromptCacheIntent;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-/// Codex client version whose Responses contract this worker mirrors.
+/// Shared Codex compatibility identity for model discovery and Responses requests.
 ///
-/// The ChatGPT backend uses this header to gate newly released models. Omitting
-/// it makes supported models such as GPT-5.6 Luna fail as "Model not found",
-/// and the `/models` catalog drops models the version is too old for (e.g.
-/// `gpt-6-astra` needs >= 0.153.0). Bump to the installed `codex --version`
-/// when the CLI lists a model this provider does not; the configuration UI
-/// shows the current value.
-pub(crate) const CODEX_COMPAT_VERSION: &str = "0.159.0";
+/// Sent as the backend `version` header and discovery `client_version` query
+/// parameter, and displayed in the configuration UI. This identity does not
+/// establish model availability or account entitlement.
+pub(crate) const CODEX_COMPAT_VERSION: &str = "0.169.0";
 
 const SUMMARY_UNSUPPORTED_MODEL: &str = "gpt-5.3-codex-spark";
 
@@ -33,20 +30,26 @@ pub struct BodyArgs {
     pub reasoning_effort: Option<String>,
     /// Cache-routing key for the Responses backend; None omits the field.
     pub prompt_cache_key: Option<String>,
+    /// `service_tier` (`"priority"` = fast mode); None omits the field and the
+    /// account's default tier applies, as before.
+    pub service_tier: Option<&'static str>,
 }
 
 /// Responses body: `input` items, `stream`, `store:false` (stateless — the
-/// full transcript is sent each turn), `max_output_tokens`, optional tools and
-/// reasoning. No `temperature` (reasoning models reject non-default values).
+/// full transcript, encrypted reasoning items included, is sent each turn),
+/// `include: ["reasoning.encrypted_content"]` (so the stream returns that
+/// payload), optional tools and reasoning. No `max_output_tokens` and no
+/// `temperature` (reasoning models reject non-default values).
 pub fn build_body(args: &BodyArgs) -> Value {
     // NOTE: the Codex backend rejects `max_output_tokens` ("Unsupported
     // parameter") — verified live. The subscription backend caps output itself.
     let _ = args.max_tokens;
     let mut body = json!({
         "model": args.model,
-        "input": to_wire_messages(&args.messages, &args.system_prompt),
+        "input": to_wire_messages(&args.messages, &args.system_prompt, &args.model),
         "stream": true,
         "store": false,
+        "include": ["reasoning.encrypted_content"],
     });
     let wire_tools = functions_to_wire(&args.tools);
     if !wire_tools.is_empty() {
@@ -64,6 +67,9 @@ pub fn build_body(args: &BodyArgs) -> Value {
     }
     if let Some(key) = &args.prompt_cache_key {
         body["prompt_cache_key"] = json!(key);
+    }
+    if let Some(tier) = args.service_tier {
+        body["service_tier"] = json!(tier);
     }
     body
 }
@@ -144,7 +150,10 @@ pub fn build_headers(cfg: &CodexConfig) -> Vec<(&'static str, String)> {
 mod tests {
     use super::*;
     use llm_router::types::content::ContentBlock;
-    use llm_router::types::messages::{UserMessage, UserRoleTag};
+    use llm_router::types::events::StopReason;
+    use llm_router::types::messages::{
+        AssistantMessage, AssistantRoleTag, UserMessage, UserRoleTag,
+    };
 
     fn args() -> BodyArgs {
         BodyArgs {
@@ -160,7 +169,21 @@ mod tests {
             supports_thinking: true,
             reasoning_effort: None,
             prompt_cache_key: None,
+            service_tier: None,
         }
+    }
+
+    #[test]
+    fn service_tier_rides_only_for_fast() {
+        assert!(build_body(&args()).get("service_tier").is_none());
+        let mut a = args();
+        a.service_tier = Some("priority");
+        assert_eq!(build_body(&a)["service_tier"], "priority");
+    }
+
+    #[test]
+    fn compatibility_version_is_approved_release() {
+        assert_eq!(CODEX_COMPAT_VERSION, "0.169.0");
     }
 
     #[test]
@@ -183,6 +206,7 @@ mod tests {
         assert_eq!(body["reasoning"]["summary"], "auto");
         assert!(body["reasoning"].get("effort").is_none());
         assert!(body.get("temperature").is_none());
+        assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
     }
 
     #[test]
@@ -190,7 +214,7 @@ mod tests {
         let mut a = args();
         a.reasoning_effort = Some("high".into());
         a.tools = vec![AgentFunction {
-            name: "agent::trigger".into(),
+            name: "agent::call".into(),
             description: "d".into(),
             parameters: json!({ "type": "object" }),
             label: None,
@@ -198,7 +222,7 @@ mod tests {
         }];
         let body = build_body(&a);
         assert_eq!(body["reasoning"]["effort"], "high");
-        assert_eq!(body["tools"][0]["name"], "agent__trigger");
+        assert_eq!(body["tools"][0]["name"], "agent__call");
     }
 
     #[test]
@@ -209,6 +233,54 @@ mod tests {
         let body = build_body(&a);
         assert!(body["reasoning"].get("summary").is_none());
         assert_eq!(body["reasoning"]["effort"], "high");
+        assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+    }
+
+    #[test]
+    fn body_replays_reasoning_only_for_its_own_model() {
+        let item = json!({
+            "type": "reasoning",
+            "id": "rs_1",
+            "summary": [],
+            "encrypted_content": "BLOB",
+        });
+        let reply = AgentMessage::Assistant(AssistantMessage {
+            role: AssistantRoleTag::Assistant,
+            content: vec![
+                ContentBlock::Thinking {
+                    text: String::new(),
+                    signature: crate::wire::messages::pack_reasoning(&item, "codex/gpt-5.5"),
+                },
+                ContentBlock::FunctionCall {
+                    id: "c1".into(),
+                    function_id: "shell::exec".into(),
+                    arguments: json!({}),
+                },
+            ],
+            stop_reason: StopReason::FunctionCall,
+            native_stop_reason: None,
+            error_message: None,
+            error_kind: None,
+            error_details: None,
+            warnings: None,
+            usage: None,
+            model: "codex/gpt-5.5".into(),
+            provider: "openai-codex".into(),
+            timestamp: 2,
+        });
+        let reasoning_items = |model: &str| {
+            let mut a = args();
+            a.model = model.into();
+            a.messages.push(reply.clone());
+            build_body(&a)["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["type"] == "reasoning")
+                .count()
+        };
+        assert_eq!(reasoning_items("gpt-5.5"), 1);
+        assert_eq!(reasoning_items("gpt-5.4"), 0);
     }
 
     #[test]
@@ -244,7 +316,8 @@ mod tests {
         assert!(h.contains(&("chatgpt-account-id", "acc-1".to_string())));
         assert!(h.contains(&("version", CODEX_COMPAT_VERSION.to_string())));
         assert!(h.contains(&("originator", "codex_cli_rs".to_string())));
-        assert!(h.iter().any(|(k, _)| *k == "openai-beta"));
+        assert!(h.contains(&("openai-beta", "responses=experimental".to_string())));
+        assert!(h.contains(&("content-type", "application/json".to_string())));
         assert!(h.contains(&("accept", "text/event-stream".to_string())));
     }
 
@@ -256,9 +329,13 @@ mod tests {
             api_url: crate::config::DEFAULT_API_URL.into(),
         };
         let h = build_backend_headers(&cfg);
+        assert!(h.contains(&("authorization", "Bearer at".to_string())));
+        assert!(h.contains(&("chatgpt-account-id", "acc-1".to_string())));
+        assert!(h.contains(&("originator", "codex_cli_rs".to_string())));
         assert!(h.contains(&("version", CODEX_COMPAT_VERSION.to_string())));
         assert!(!h.iter().any(|(key, _)| *key == "openai-beta"));
         assert!(!h.iter().any(|(key, _)| *key == "accept"));
+        assert!(!h.iter().any(|(key, _)| *key == "content-type"));
     }
 
     /// RFC 4122 v4 shape: 36 chars, hyphens at 8/13/18/23, version nibble

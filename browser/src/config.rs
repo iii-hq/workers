@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 pub type SharedConfig = Arc<ArcSwap<WorkerConfig>>;
 
-/// Which browser engine the worker drives for interactive sessions. Both
+/// Which browser engine the worker drives for interactive sessions. All
 /// speak the Chrome DevTools Protocol, so every `browser::*` function works
 /// the same; what differs is what has to be installed and how it launches.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -30,6 +30,14 @@ pub enum BrowserEngine {
     /// layout or paint, so screencast, pick mode, and computed styles are
     /// unavailable, and `file://` pages cannot be opened.
     Lightpanda,
+    /// [Obscura](https://github.com/h4ckf0r0day/obscura): a single Rust
+    /// binary (V8 plus its own layout and paint engine), no browser install.
+    /// Always headless; `obscura serve` is spawned on a loopback port and
+    /// driven over CDP. It paints, so screenshots and the live view work,
+    /// but long-tail CSS and web APIs can differ from Chromium, phone
+    /// emulation only resizes the viewport, and `file://` pages cannot be
+    /// opened.
+    Obscura,
 }
 
 impl BrowserEngine {
@@ -37,7 +45,14 @@ impl BrowserEngine {
         match self {
             BrowserEngine::Chromium => "chromium",
             BrowserEngine::Lightpanda => "lightpanda",
+            BrowserEngine::Obscura => "obscura",
         }
+    }
+
+    /// An engine the worker spawns as its own `serve` child and only
+    /// connects to, rather than one chromiumoxide launches.
+    pub fn is_spawned_server(self) -> bool {
+        self != BrowserEngine::Chromium
     }
 }
 
@@ -84,7 +99,7 @@ pub struct ScraplingConfig {
     pub adaptive_storage_path: String,
     pub adaptive_max_bytes: u64,
     /// Append the browser::* scraping guidance to agent system prompts.
-    /// Hot-applies: flipping it in the console binds/unbinds the
+    /// Hot-applies: flipping it in the console observes or disposes the
     /// pre-generate hook live, no restart (same knob the Python scrapling
     /// worker and the fp/web workers carry).
     pub inject_guidance: bool,
@@ -200,13 +215,13 @@ fn configured_origin_policy_for<'a>(
     let mut host_match = None;
 
     for (key, policy) in policies {
-        if let Ok(key_url) = url::Url::parse(key) {
-            if key_url.host_str().is_some() {
-                if origin != "null" && key_url.origin().ascii_serialization() == origin {
-                    return Some(policy);
-                }
-                continue;
+        if let Ok(key_url) = url::Url::parse(key)
+            && key_url.host_str().is_some()
+        {
+            if origin != "null" && key_url.origin().ascii_serialization() == origin {
+                return Some(policy);
             }
+            continue;
         }
         if host.is_some_and(|request_host| key.eq_ignore_ascii_case(request_host)) {
             host_match = Some(policy);
@@ -243,18 +258,25 @@ pub fn origin_label(raw_url: &str) -> String {
     }
 }
 
+/// `frame_density` out of the box: twice the CSS pixels, what a phone's view
+/// needs for legible text (measured against 1: the same tap-to-frame time
+/// and frame rate, about 2.5x the bytes while the page changes, 10-15% more
+/// Chromium memory).
+pub const DEFAULT_FRAME_DENSITY: f64 = 2.0;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct WorkerConfig {
     /// Browser engine for interactive sessions: `chromium` (default, a
-    /// system Chrome/Chromium/Edge) or `lightpanda` (the standalone
-    /// Lightpanda binary, always headless, no rendering). Applies the next
-    /// time the browser process launches.
+    /// system Chrome/Chromium/Edge), `lightpanda` (the standalone
+    /// Lightpanda binary, always headless, no rendering), or `obscura` (the
+    /// standalone Obscura binary, always headless, renders). Applies the
+    /// next time the browser process launches.
     pub engine: BrowserEngine,
     /// Absolute path to the engine's executable — a Chromium/Chrome binary,
-    /// or the `lightpanda` binary when `engine` is `lightpanda`. Empty
-    /// string auto-detects: a system install (Chrome, Chromium, Edge) or
-    /// `lightpanda` on PATH.
+    /// or the `lightpanda` / `obscura` binary for those engines. Empty
+    /// string auto-detects: a system install (Chrome, Chromium, Edge), or
+    /// `lightpanda` / `obscura` on PATH.
     pub executable: String,
     /// Where the browser keeps its state, like a browser's profile folder:
     /// `profile/` (cookies, localStorage, logins — shared by every regular
@@ -288,6 +310,21 @@ pub struct WorkerConfig {
     pub inactive_after_ms: u64,
     /// JPEG quality for `browser::screenshot` (1-100).
     pub screenshot_quality: u64,
+    /// Pixel density of the live view, 1-3. The default, 2, keeps text
+    /// sharp in a phone's view. Every tab renders at this density, so expect
+    /// about 10-15% more Chromium memory; on a small host running many agent
+    /// tabs, set 1. Screenshots, PDFs, picks and `act` coordinates stay in
+    /// CSS pixels. Applies when the browser next launches.
+    // Above 1 Chromium launches with `--force-device-scale-factor`, and a
+    // viewer asking for a sharper picture (`browser::screencast::start` with
+    // `viewer_id` and `scale`) gets frames up to this many pixels per CSS
+    // pixel (the console, no scale, still gets CSS-sized frames).
+    #[schemars(range(min = 1, max = 3))]
+    pub frame_density: f64,
+    /// JPEG quality of the live view's frames (1-100). Separate from
+    /// `screenshot_quality`: agents' screenshots stay small, the view people
+    /// watch stays sharp.
+    pub live_view_quality: u64,
     /// URL schemes `browser::navigate` accepts.
     ///
     /// `file` ships enabled so a local document can be opened and rendered —
@@ -345,6 +382,8 @@ impl Default for WorkerConfig {
             max_timeout_ms: 120_000,
             inactive_after_ms: 1_800_000,
             screenshot_quality: 60,
+            frame_density: DEFAULT_FRAME_DENSITY,
+            live_view_quality: 70,
             allowed_schemes: vec!["http".to_string(), "https".to_string(), "file".to_string()],
             max_snapshot_nodes: 2_000,
             default_origin_policy: None,
@@ -405,6 +444,19 @@ impl WorkerConfig {
         self.max_bulk_concurrency = self.scrapling.max_bulk_concurrency;
     }
 
+    /// `frame_density` held to 1..3; anything unusable (NaN) is the default.
+    pub fn frame_density(&self) -> f64 {
+        if self.frame_density.is_finite() {
+            self.frame_density.clamp(1.0, 3.0)
+        } else {
+            DEFAULT_FRAME_DENSITY
+        }
+    }
+
+    pub fn live_view_quality(&self) -> i64 {
+        self.live_view_quality.clamp(1, 100) as i64
+    }
+
     /// Clamp a caller-supplied timeout to the configured ceiling, defaulting
     /// when omitted.
     pub fn clamp_timeout(&self, requested: Option<u64>) -> u64 {
@@ -430,10 +482,12 @@ mod tests {
         assert_eq!(c.network_buffer, 500);
         assert_eq!(c.viewport_width, 1280);
         assert_eq!(c.viewport_height, 800);
+        assert_eq!(c.live_view_quality(), 70);
         assert_eq!(c.default_timeout_ms, 30_000);
         assert_eq!(c.max_timeout_ms, 120_000);
         assert_eq!(c.inactive_after_ms, 1_800_000);
         assert_eq!(c.screenshot_quality, 60);
+        assert_eq!(c.frame_density, 2.0);
         assert_eq!(c.allowed_schemes, vec!["http", "https", "file"]);
         assert_eq!(c.max_snapshot_nodes, 2_000);
         assert!(c.default_origin_policy.is_none());
@@ -494,6 +548,9 @@ mod tests {
         let c = WorkerConfig::from_json(&serde_json::json!({ "engine": "lightpanda" })).unwrap();
         assert_eq!(c.engine, BrowserEngine::Lightpanda);
         assert_eq!(c.to_json()["engine"], "lightpanda");
+        let c = WorkerConfig::from_json(&serde_json::json!({ "engine": "obscura" })).unwrap();
+        assert_eq!(c.engine, BrowserEngine::Obscura);
+        assert_eq!(c.to_json()["engine"], "obscura");
         let error =
             WorkerConfig::from_json(&serde_json::json!({ "engine": "firefox" })).unwrap_err();
         assert!(error.contains("unknown variant `firefox`"), "{error}");
@@ -641,6 +698,25 @@ mod tests {
     }
 
     #[test]
+    fn frame_density_parses_and_is_held_to_one_through_three() {
+        let c = WorkerConfig::from_json(&serde_json::json!({ "frame_density": 2 })).unwrap();
+        assert_eq!(c.frame_density(), 2.0);
+        let c = WorkerConfig::from_json(&serde_json::json!({ "frame_density": 9.5 })).unwrap();
+        assert_eq!(c.frame_density(), 3.0);
+        let c = WorkerConfig::from_json(&serde_json::json!({ "frame_density": 0.25 })).unwrap();
+        assert_eq!(c.frame_density(), 1.0);
+        let c = WorkerConfig::from_json(&serde_json::json!({ "frame_density": 1 })).unwrap();
+        assert_eq!(c.frame_density(), 1.0);
+        let c = WorkerConfig::from_json(&serde_json::json!({})).unwrap();
+        assert_eq!(c.frame_density(), 2.0);
+        let c = WorkerConfig {
+            frame_density: f64::NAN,
+            ..WorkerConfig::default()
+        };
+        assert_eq!(c.frame_density(), 2.0);
+    }
+
+    #[test]
     fn clamp_timeout_defaults_and_ceils() {
         let c = WorkerConfig::default();
         assert_eq!(c.clamp_timeout(None), 30_000);
@@ -781,6 +857,14 @@ mod tests {
         assert!(props.get("engine").is_some());
         assert!(props.get("executable").is_some());
         assert!(props.get("headless").is_some());
+        assert_eq!(props["frame_density"]["minimum"], 1.0);
+        assert_eq!(props["frame_density"]["maximum"], 3.0);
+        assert_eq!(props["frame_density"]["default"], 2.0);
+        assert!(
+            props["frame_density"]["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("set 1"))
+        );
         assert!(props.get("allowed_schemes").is_some());
         assert!(props.get("default_origin_policy").is_some());
         assert!(props.get("origin_policies").is_some());

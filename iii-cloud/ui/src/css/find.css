@@ -1,0 +1,67 @@
+/* The search and the filters shared by Logs and the check's findings: the field, a filter beside it, its toggle. Every rule starts with [data-iii-ui='iii-cloud']. */
+
+[data-iii-ui='iii-cloud'] .iii-cloud-find {
+  flex: 0 1 320px;
+  min-width: 160px;
+}
+/* The check's Find: 200 px wide as the board draws it (not a basis the row can squeeze), 28 px high like the pills. */
+[data-iii-ui='iii-cloud'] .iii-cloud-find-small {
+  flex: 0 0 200px;
+  min-width: 0;
+  height: 28px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-find-small input {
+  height: 28px;
+  font-size: 12px;
+}
+
+/* A filter: its name, then the choice. */
+[data-iii-ui='iii-cloud'] .iii-cloud-fsel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  height: 36px;
+  padding: 0 4px 0 12px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-sm);
+  background: var(--color-panel-raised);
+  font-size: 13px;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-fsel :where(button, span, div) {
+  font-size: inherit;
+}
+
+/* "Filters · 2" */
+[data-iii-ui='iii-cloud'] .iii-cloud-ftoggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-sm);
+  background: var(--color-panel-raised);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ftoggle > svg {
+  width: 15px;
+  height: 15px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ftoggle[aria-expanded='true'] {
+  background: var(--color-surface-selected);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-ftoggle:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
+}
+
+[data-iii-ui='iii-cloud'] .iii-cloud-fsel :where([role='combobox'], button) {
+  text-decoration: none;
+  border-bottom-color: transparent;
+}

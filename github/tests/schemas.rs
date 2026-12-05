@@ -14,7 +14,7 @@
 
 mod support;
 
-use github::functions::{catalog, FunctionSpec};
+use github::functions::{FunctionSpec, catalog};
 
 fn golden_file_name(function_id: &str) -> String {
     format!("schemas/{}.json", function_id.replace("::", "."))
@@ -50,6 +50,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "github::pr::review",
             "github::pr::diff",
             "github::pr::checks",
+            "github::pr::attention",
+            "github::pr::reply",
             "github::issue::list",
             "github::issue::view",
             "github::issue::create",
@@ -135,17 +137,18 @@ fn schemas_carry_field_descriptions() {
     }
 }
 
+/// `github::pr::on-event`: its observers' `args_format` and the event its
+/// handler returns (its request and response format).
 #[test]
-fn pr_event_trigger_schemas_match_goldens() {
-    let config =
-        serde_json::to_string_pretty(&schemars::schema_for!(github::webhooks::EventFilter))
-            .unwrap()
-            + "\n";
+fn pr_on_event_schemas_match_goldens() {
+    let args = serde_json::to_string_pretty(&schemars::schema_for!(github::webhooks::EventFilter))
+        .unwrap()
+        + "\n";
     let event = serde_json::to_string_pretty(&schemars::schema_for!(
         github::webhooks::notifications::NotificationEvent
     ))
     .unwrap()
         + "\n";
-    support::check_golden("schemas/github.pr.event.config.json", &config).unwrap();
-    support::check_golden("schemas/github.pr.event.payload.json", &event).unwrap();
+    support::check_golden("schemas/github.pr.on-event.args.json", &args).unwrap();
+    support::check_golden("schemas/github.pr.on-event.event.json", &event).unwrap();
 }

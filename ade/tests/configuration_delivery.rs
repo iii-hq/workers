@@ -4,14 +4,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use iii_sdk::{register_worker, InitOptions};
-use serde_json::{json, Value};
+use iii_sdk::{InitOptions, register_worker};
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
 /// Exercise stored, absent and failed lookups with a fresh process-local configuration ID.
 #[test]
 fn configuration_delivery_preserves_compose_and_publishes_identity() {
+    // Each child's SDK client writes an `iii ps` marker under $HOME/.iii/run.
+    let home = tempfile::tempdir().unwrap();
     for scenario in [
         "stored",
         "missing",
@@ -28,6 +30,9 @@ fn configuration_delivery_preserves_compose_and_publishes_identity() {
         "service_error",
         "adapter_error",
         "schema_error",
+        "schema_null",
+        "stored_schema_error",
+        "schema_probe_error",
     ] {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -36,6 +41,7 @@ fn configuration_delivery_preserves_compose_and_publishes_identity() {
                 "--ignored",
                 "--nocapture",
             ])
+            .env("HOME", home.path())
             .env("III_CONFIG_NAME", "project-console-0123456789abcdef")
             .env("CONFIG_DELIVERY_CASE", scenario)
             .output()
@@ -67,7 +73,7 @@ async fn exercise_delivery() {
     let frames = Arc::new(Mutex::new(Vec::<Value>::new()));
     let captured = frames.clone();
     let fixture_id = id.clone();
-    // An entry written by a Console that still kept the tab layout in the
+    // An entry written by an ADE version that still kept the tab layout in the
     // configuration entry (a legacy *entry* on a modern engine, not a legacy
     // engine). The only scenario in which a `configuration::set` is
     // legitimate: the one that lifts `workspace` out.
@@ -89,7 +95,8 @@ async fn exercise_delivery() {
             "other":"${UNCHANGED}",
             "workspace": legacy_layout.clone()
         })),
-        "legacy_null" => Some(Value::Null),
+        "legacy_null" | "schema_null" | "schema_probe_error" => Some(Value::Null),
+        "stored_schema_error" => Some(json!({"http_port":"invalid"})),
         "legacy_false" => Some(json!(false)),
         "legacy_zero" => Some(json!(0)),
         "legacy_empty" => Some(json!("")),
@@ -99,7 +106,7 @@ async fn exercise_delivery() {
     let server = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
         let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
-        ws.send(Message::Text(
+        ws.send(Message::text(
             json!({"type":"workerregistered","worker_id":"fixture"}).to_string(),
         ))
         .await
@@ -115,16 +122,16 @@ async fn exercise_delivery() {
             let frame: Value = serde_json::from_str(&text).unwrap();
             captured.lock().unwrap().push(frame.clone());
             match frame["type"].as_str() {
-                Some("registerfunction") if frame["id"] == "console::configuration-id" => {
+                Some("registerfunction") if frame["id"] == "ade::configuration-id" => {
                     assert_eq!(frame["metadata"]["internal"], true);
                     assert_eq!(frame["request_format"]["type"], "object");
                     assert_eq!(
                         frame["response_format"]["properties"]["id"]["type"],
                         "string"
                     );
-                    ws.send(Message::Text(
+                    ws.send(Message::text(
                         json!({
-                            "type":"invokefunction", "function_id":"console::configuration-id",
+                            "type":"invokefunction", "function_id":"ade::configuration-id",
                             "invocation_id":invocation,
                             "data":{"_caller_worker_id":"00000000-0000-4000-8000-000000000002"},
                             "namespace":"project"
@@ -144,7 +151,7 @@ async fn exercise_delivery() {
                 Some("invokefunction") => {
                     let function = frame["function_id"].as_str().unwrap();
                     if !function.starts_with("configuration::") {
-                        ws.send(Message::Text(
+                        ws.send(Message::text(
                             json!({
                                 "type":"invocationresult", "function_id":function,
                                 "invocation_id":frame["invocation_id"], "result":{}
@@ -181,7 +188,19 @@ async fn exercise_delivery() {
                             });
                         }
                     } else if function == "configuration::get" {
-                        if ensure_seen
+                        if !ensure_seen
+                            && matches!(
+                                fixture_scenario.as_str(),
+                                "schema_null" | "stored_schema_error" | "schema_probe_error"
+                            )
+                            && frame["data"]["raw"] != true
+                        {
+                            reply["error"] = json!({"code":"SCHEMA_INVALID","message":"stored value fails schema validation"});
+                        } else if fixture_scenario == "schema_probe_error"
+                            && frame["data"]["raw"] == true
+                        {
+                            reply["error"] = json!({"code":"function_not_found","message":"raw read unavailable"});
+                        } else if ensure_seen
                             && frame["data"]["raw"] == true
                             && fixture_scenario == "legacy_malformed"
                         {
@@ -214,10 +233,10 @@ async fn exercise_delivery() {
                     } else {
                         panic!("unexpected RPC {function}");
                     }
-                    ws.send(Message::Text(reply.to_string())).await.unwrap();
+                    ws.send(Message::text(reply.to_string())).await.unwrap();
                 }
                 Some("ping") => {
-                    ws.send(Message::Text(json!({"type":"pong"}).to_string()))
+                    ws.send(Message::text(json!({"type":"pong"}).to_string()))
                         .await
                         .unwrap();
                 }
@@ -237,15 +256,45 @@ async fn exercise_delivery() {
         .unwrap();
     let result = ade::configuration::register_console_config(&iii, 3113, "data/ade").await;
     assert_eq!(identity_rx.await.unwrap(), json!({"id":id}));
+    if matches!(
+        scenario.as_str(),
+        "schema_null" | "stored_schema_error" | "schema_probe_error"
+    ) {
+        let snapshot = frames.lock().unwrap();
+        let reads: Vec<_> = snapshot
+            .iter()
+            .filter(|frame| frame["function_id"] == "configuration::get")
+            .map(|frame| frame["data"].clone())
+            .collect();
+        assert_eq!(
+            reads,
+            vec![
+                json!({"id":id}),
+                json!({"id":id}),
+                json!({"id":id}),
+                json!({"id":id,"raw":true}),
+            ]
+        );
+        if scenario != "schema_null" {
+            assert!(result.as_ref().unwrap_err().contains("SCHEMA_INVALID"));
+            assert!(
+                !snapshot
+                    .iter()
+                    .any(|frame| frame["function_id"] == "configuration::ensure")
+            );
+        }
+    }
     let failed = service_error || scenario.ends_with("error") || scenario == "legacy_malformed";
     if failed {
         result.expect_err("failed initialization must propagate");
         if scenario != "legacy_register_error" {
-            assert!(!frames
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|f| f["function_id"] == "configuration::register"));
+            assert!(
+                !frames
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|f| f["function_id"] == "configuration::register")
+            );
         }
     } else {
         result.unwrap();
@@ -297,14 +346,17 @@ async fn exercise_delivery() {
             }
             assert_eq!(initialization[2]["data"], expected);
         } else {
-            assert!(!snapshot
-                .iter()
-                .any(|f| f["function_id"] == "configuration::register"));
+            assert!(
+                !snapshot
+                    .iter()
+                    .any(|f| f["function_id"] == "configuration::register")
+            );
         }
         if matches!(
             scenario.as_str(),
             "stored"
                 | "missing"
+                | "schema_null"
                 | "legacy_stored"
                 | "legacy_missing"
                 | "legacy_null"

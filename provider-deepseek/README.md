@@ -7,8 +7,9 @@ Implements the provider protocol from
 `provider::deepseek::refresh_models` (upstream `GET /models`, enriched with
 local metadata → `router::models::reconcile`), plus
 `provider::deepseek::count_tokens` (prompt token counting behind
-`router::count_tokens`, with DeepSeek's own published vocabulary rather than
-a borrowed one; never runs the model and costs nothing).
+`router::count_tokens`: the prompt DeepSeek-V4.1's published encoder builds
+from the wire, counted with DeepSeek's own vocabulary rather than a borrowed
+one; never runs the model and costs nothing).
 
 Default upstream: `https://api.deepseek.com/chat/completions` — DeepSeek's
 OpenAI-compatible surface is rooted at the bare host, with no `/v1` segment.
@@ -18,7 +19,8 @@ models listing is always read from that endpoint's `/models` sibling.
 ## Behavior
 
 - **Registration:** self-declares via `router::provider::register` with
-  backoff until acked, and re-declares on the `router::ready` trigger type.
+  backoff until acked, and re-declares on every `router::on-ready` event
+  (it observes that function at boot; the observer outlives router restarts).
   The declaration carries no models and
   `credential_env_var: DEEPSEEK_API_KEY`; the post-register refresh
   discovers the catalog, gated on a configured credential (no key → empty

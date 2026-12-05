@@ -10,9 +10,10 @@ use std::{
 
 use indexmap::IndexMap;
 
+use crate::disk_format;
 use crate::structs::StateValue;
+use anyhow::Context as _;
 use iii_helpers::stream::{StreamDeleteResult, StreamSetResult, StreamUpdateResult, UpdateOp};
-use rkyv::{Archive, Deserialize as RkyvDeserialize, Serialize as RkyvSerialize};
 use serde_json::Value;
 use tokio::sync::RwLock;
 
@@ -32,8 +33,33 @@ const DEFAULT_SAVE_INTERVAL_MS: u64 = 5000;
 /// clamped up so it can never drive the save loop into a tight busy-loop.
 const MIN_SAVE_INTERVAL_MS: u64 = 100;
 
-#[derive(Archive, RkyvSerialize, RkyvDeserialize)]
-struct KeyStorage(String);
+/// First retry delay after a scope fails to persist; doubles per consecutive
+/// failure up to [`RETRY_MAX_DELAY`]. A failed write re-serializes the whole
+/// scope, so a scope that keeps failing must not be retried on every tick.
+const RETRY_BASE_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
+const RETRY_MAX_DELAY: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Retry schedule of a scope whose last disk operation failed.
+#[derive(Clone, Copy, Debug)]
+struct RetryBackoff {
+    failures: u32,
+    next_attempt: std::time::Instant,
+}
+
+type Backoff = Arc<std::sync::Mutex<HashMap<String, RetryBackoff>>>;
+
+fn retry_delay(failures: u32) -> std::time::Duration {
+    let doublings = failures.saturating_sub(1).min(16);
+    RETRY_BASE_DELAY
+        .saturating_mul(1 << doublings)
+        .min(RETRY_MAX_DELAY)
+}
+
+fn lock_backoff(backoff: &Backoff) -> std::sync::MutexGuard<'_, HashMap<String, RetryBackoff>> {
+    backoff
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 #[derive(Clone, Copy, Debug)]
 enum DirtyOp {
@@ -106,24 +132,10 @@ fn load_store_from_dir(dir: &Path) -> HashMap<String, Scope> {
                 continue;
             }
         };
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                tracing::warn!(error = ?err, path = %path.display(), "failed to read index file");
-                continue;
-            }
-        };
-        let storage = match rkyv::access::<ArchivedKeyStorage, rkyv::rancor::Error>(&bytes) {
-            Ok(storage) => storage,
-            Err(err) => {
-                tracing::warn!(error = ?err, path = %path.display(), "failed to parse index file");
-                continue;
-            }
-        };
-        let value = match serde_json::from_str::<Scope>(storage.0.as_str()) {
+        let value = match disk_format::read_scope::<Scope>(&path) {
             Ok(value) => value,
             Err(err) => {
-                tracing::warn!(error = ?err, path = %path.display(), "failed to decode index value");
+                tracing::warn!(error = format!("{err:#}"), path = %path.display(), "failed to load index file");
                 continue;
             }
         };
@@ -133,23 +145,38 @@ fn load_store_from_dir(dir: &Path) -> HashMap<String, Scope> {
     store
 }
 
-// Called only by the blocking flush task (or unit tests). Keep the legacy
-// KeyStorage(String) archive layout, temporary filename and rename semantics.
+// Called only by the blocking flush task (or unit tests). Writes a temporary
+// file and renames it over the scope file, so a failed write never replaces
+// the last good file; the temporary file is removed on failure.
 fn persist_index_to_disk(dir: &Path, index: &str, value: &Scope) -> anyhow::Result<()> {
-    use std::io::Write;
     std::fs::create_dir_all(dir)?;
     let file_name = index_file_name(index);
     let path = dir.join(&file_name);
     let temp_path = dir.join(format!("{}.tmp", file_name));
     let json = serde_json::to_string(value)?;
-    let file = std::fs::File::create(&temp_path)?;
-    let writer = rkyv::ser::writer::IoWriter::new(std::io::BufWriter::new(file));
-    let writer = rkyv::api::high::to_bytes_in::<_, rkyv::rancor::Error>(&KeyStorage(json), writer)?;
-    let mut buffered = writer.into_inner();
+    let json_len = json.len();
+    let result = write_scope_file(&temp_path, &path, json);
+    if result.is_err() {
+        match std::fs::remove_file(&temp_path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => {
+                tracing::warn!(error = %err, path = %temp_path.display(), "failed to remove temporary scope file");
+            }
+        }
+    }
+    result.with_context(|| format!("failed to persist {json_len}-byte scope JSON"))
+}
+
+fn write_scope_file(temp_path: &Path, path: &Path, json: String) -> anyhow::Result<()> {
+    use std::io::Write;
+    let file = std::fs::File::create(temp_path)?;
+    let mut buffered = std::io::BufWriter::new(file);
+    disk_format::write_scope(&mut buffered, json)?;
     // BufWriter::drop hides write failures. Do not publish until flush succeeds.
     buffered.flush()?;
     drop(buffered);
-    std::fs::rename(&temp_path, &path)?;
+    std::fs::rename(temp_path, path)?;
     Ok(())
 }
 
@@ -186,6 +213,10 @@ pub struct KvStore {
     /// is still in flight — and process exit then cancels that write,
     /// losing precisely the update this store is here to keep.
     flush_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Retry schedule of scopes whose last disk operation failed. The save
+    /// loop skips a scope until its next attempt is due; the shutdown flush
+    /// retries every scope regardless.
+    backoff: Backoff,
     /// The boot-configured save cadence (ms, already floored). A reconfigure
     /// that clears `save_interval_ms` reverts to this rather than to the global
     /// default, so clearing the runtime knob restores the adapter's configured
@@ -256,6 +287,7 @@ impl KvStore {
             dirty,
             save_loop_stop: Arc::new(std::sync::Mutex::new(None)),
             flush_lock: Arc::new(tokio::sync::Mutex::new(())),
+            backoff: Arc::default(),
             default_interval: interval,
         };
 
@@ -287,8 +319,9 @@ impl KvStore {
         let store = Arc::clone(&self.store);
         let dirty = Arc::clone(&self.dirty);
         let flush_lock = Arc::clone(&self.flush_lock);
+        let backoff = Arc::clone(&self.backoff);
         tokio::spawn(async move {
-            Self::save_loop(store, dirty, flush_lock, interval_ms, dir, stop_rx).await;
+            Self::save_loop(store, dirty, flush_lock, backoff, interval_ms, dir, stop_rx).await;
         });
     }
 
@@ -318,6 +351,7 @@ impl KvStore {
         store: Store,
         dirty: Arc<RwLock<HashMap<String, DirtyOp>>>,
         flush_lock: Arc<tokio::sync::Mutex<()>>,
+        backoff: Backoff,
         polling_interval: u64,
         dir: PathBuf,
         mut stop_rx: tokio::sync::watch::Receiver<bool>,
@@ -338,7 +372,7 @@ impl KvStore {
                 _ = interval.tick() => {
                     // Every failure is already logged and requeued per scope;
                     // the aggregate is only actionable on the shutdown path.
-                    let _ = Self::flush_dirty(&store, &dirty, &flush_lock, &dir).await;
+                    let _ = Self::flush_dirty(&store, &dirty, &flush_lock, &backoff, &dir, false).await;
                 }
             }
         }
@@ -347,13 +381,17 @@ impl KvStore {
     /// Write every dirty scope to disk now. Failed entries are re-marked dirty
     /// so a later flush retries them, and the count of failures comes back as
     /// an error so the shutdown path can report that the final persistence
-    /// attempt did not fully succeed. Shared by the periodic save loop and
-    /// [`KvStore::flush`], which `flush_lock` keeps from overlapping.
+    /// attempt did not fully succeed. A scope that failed is retried with an
+    /// exponential backoff unless `force` is set (the shutdown flush). Shared
+    /// by the periodic save loop and [`KvStore::flush`], which `flush_lock`
+    /// keeps from overlapping.
     async fn flush_dirty(
         store: &Store,
         dirty: &Arc<RwLock<HashMap<String, DirtyOp>>>,
         flush_lock: &Arc<tokio::sync::Mutex<()>>,
+        backoff: &Backoff,
         dir: &Path,
+        force: bool,
     ) -> anyhow::Result<()> {
         // Move the lock into the blocking task BEFORE it drains dirty intent.
         // Aborting this future cannot let another flush overtake the writer or
@@ -367,10 +405,11 @@ impl KvStore {
         }
         let store = Arc::clone(store);
         let dirty = Arc::clone(dirty);
+        let backoff = Arc::clone(backoff);
         let dir = dir.to_path_buf();
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            Self::flush_dirty_blocking(&store, &dirty, &dir)
+            Self::flush_dirty_blocking(&store, &dirty, &backoff, &dir, force)
         })
         .await?
     }
@@ -378,11 +417,24 @@ impl KvStore {
     fn flush_dirty_blocking(
         store: &Store,
         dirty: &Arc<RwLock<HashMap<String, DirtyOp>>>,
+        backoff: &Backoff,
         dir: &Path,
+        force: bool,
     ) -> anyhow::Result<()> {
         let batch = dirty.blocking_write().drain().collect::<Vec<_>>();
         let mut failed = 0usize;
         for (index, op) in batch {
+            if !force {
+                let now = std::time::Instant::now();
+                let waiting = lock_backoff(backoff)
+                    .get(&index)
+                    .is_some_and(|retry| retry.next_attempt > now);
+                if waiting {
+                    // Not due yet: keep the intent queued without touching disk.
+                    requeue(dirty, index, op);
+                    continue;
+                }
+            }
             // DirtyOp records work that must be retried; it may be stale by the
             // time the flush owns the writer. Derive the disk action from the
             // current scope so a stale delete cannot remove a live scope, and a
@@ -393,12 +445,34 @@ impl KvStore {
                 Some(value) if !value.is_empty() => persist_index_to_disk(dir, &index, &value),
                 _ => delete_index_from_disk(dir, &index),
             };
-            if let Err(error) = result {
-                tracing::error!(error = ?error, index = %index, "failed to persist index");
-                failed += 1;
-                // Preserve any newer mutation intent queued after the batch
-                // was drained; otherwise retry this operation next time.
-                requeue(dirty, index, op);
+            match result {
+                Ok(()) => {
+                    lock_backoff(backoff).remove(&index);
+                }
+                Err(error) => {
+                    let (failures, delay) = {
+                        let mut retries = lock_backoff(backoff);
+                        let retry = retries.entry(index.clone()).or_insert(RetryBackoff {
+                            failures: 0,
+                            next_attempt: std::time::Instant::now(),
+                        });
+                        retry.failures = retry.failures.saturating_add(1);
+                        let delay = retry_delay(retry.failures);
+                        retry.next_attempt = std::time::Instant::now() + delay;
+                        (retry.failures, delay)
+                    };
+                    tracing::error!(
+                        error = format!("{error:#}"),
+                        index = %index,
+                        failures,
+                        retry_in_secs = delay.as_secs(),
+                        "failed to persist index"
+                    );
+                    failed += 1;
+                    // Preserve any newer mutation intent queued after the batch
+                    // was drained; otherwise retry this operation next time.
+                    requeue(dirty, index, op);
+                }
             }
         }
         if failed > 0 {
@@ -412,7 +486,17 @@ impl KvStore {
     /// No-op for in-memory stores.
     pub async fn flush(&self) -> anyhow::Result<()> {
         match &self.file_store_dir {
-            Some(dir) => Self::flush_dirty(&self.store, &self.dirty, &self.flush_lock, dir).await,
+            Some(dir) => {
+                Self::flush_dirty(
+                    &self.store,
+                    &self.dirty,
+                    &self.flush_lock,
+                    &self.backoff,
+                    dir,
+                    true,
+                )
+                .await
+            }
             None => Ok(()),
         }
     }
@@ -454,6 +538,10 @@ impl KvStore {
                 let removed = index_map.shift_remove(&key);
                 let dirty_op = if removed.is_some() {
                     if index_map.is_empty() {
+                        // A scope exists while it holds a key: drop the empty
+                        // map too, or `list_groups` keeps naming the scope
+                        // until the next restart reloads from disk.
+                        store.remove(&index);
                         Some(DirtyOp::Delete)
                     } else {
                         Some(DirtyOp::Upsert)
@@ -676,9 +764,7 @@ mod test {
         let start = tokio::time::Instant::now();
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            let bytes = std::fs::read(&file_path).unwrap();
-            let storage = rkyv::from_bytes::<KeyStorage, rkyv::rancor::Error>(&bytes).unwrap();
-            let on_disk: IndexMap<String, Value> = serde_json::from_str(&storage.0).unwrap();
+            let on_disk: IndexMap<String, Value> = disk_format::read_scope(&file_path).unwrap();
             if on_disk.get(key) == Some(&updated) {
                 break;
             }
@@ -740,12 +826,9 @@ mod test {
     async fn flush_reports_failure_and_requeues_the_scope() {
         let dir = temp_store_dir();
         let index = "blocked";
-        let store = KvStore::new(Some(serde_json::json!({
-            "store_method": "file_based",
-            "file_path": dir.to_string_lossy(),
-            // Long cadence: this test owns the flush, not the save loop.
-            "save_interval_ms": 600_000,
-        })));
+        // Tokio intervals tick immediately, even with a long cadence. Keep
+        // the periodic writer out of this explicit flush/requeue assertion.
+        let store = super::memory_tests::manual_store(&dir);
 
         std::fs::create_dir_all(dir.join(index_file_name(index))).unwrap();
         store
@@ -760,6 +843,12 @@ mod test {
             store.dirty.read().await.contains_key(index),
             "the failed scope stays dirty so a later flush retries it"
         );
+
+        std::fs::remove_dir(dir.join(index_file_name(index))).unwrap();
+        store.flush().await.unwrap();
+        assert!(store.dirty.read().await.is_empty());
+        assert!(dir.join(index_file_name(index)).is_file());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -796,12 +885,10 @@ mod test {
         let start = tokio::time::Instant::now();
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            if let Ok(bytes) = std::fs::read(&file_path) {
-                let storage = rkyv::from_bytes::<KeyStorage, rkyv::rancor::Error>(&bytes).unwrap();
-                let on_disk: IndexMap<String, Value> = serde_json::from_str(&storage.0).unwrap();
-                if on_disk.get(key) == Some(&data) {
-                    break;
-                }
+            if let Ok(on_disk) = disk_format::read_scope::<IndexMap<String, Value>>(&file_path)
+                && on_disk.get(key) == Some(&data)
+            {
+                break;
             }
             assert!(
                 start.elapsed() < timeout,
@@ -942,7 +1029,7 @@ mod barrier_tests {
         assert_eq!(allows, 1, "exactly one arrival may complete the barrier");
     }
 
-    /// Redelivery is the normal case with at-least-once triggers: the same
+    /// Redelivery is the normal case with at-least-once delivery: the same
     /// arrival racing itself must still count once.
     #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
     async fn duplicate_arrivals_racing_do_not_over_count() {

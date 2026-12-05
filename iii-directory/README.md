@@ -1,23 +1,22 @@
 # iii-directory
 
 Workers registry HTTP proxy and filesystem-backed skills, system prompts,
-and agent profiles for the [iii engine](https://github.com/iii-hq/iii). Every
-public function sits under a single `directory::*` namespace, split
-into five surfaces (all MCP-agnostic):
+and agent profiles for the [iii engine](https://github.com/iii-hq/iii), plus
+kit install and update. Every public function sits under a single
+`directory::*` namespace, split into six surfaces (all MCP-agnostic):
 
 | Surface | What clients see | When to use it |
 |---|---|---|
 | **Skills** (`directory::skills::*`) | Enriched listing via `directory::skills::list` (`{ id, title, type, function_id, disable_model_invocation, description, bytes, modified_at }` per row), a single-skill reader `directory::skills::get { id }` returning `{ id, title, type, function_id, disable_model_invocation, path, body, modified_at }` (the full body instead of the list teaser), and `directory::skills::index` which renders a short per-worker overview document (one `## <title>` + first paragraph + `read more` link per `type: index` skill). Authored by `create`, edited by `update`, removed by `delete`. `title` prefers the YAML frontmatter `title:` (then `name:`) over the body H1; `type` is lifted from frontmatter `type:` (e.g. `index`, `how-to`, `reference`) and serialised as `null` when absent. System-installed agent skills under the read-only `agents_skills_folder` are served too (see [On-disk layout](#on-disk-layout)). | Orientation: "when and why to use my worker's tools" |
 | **System prompts** (`directory::system-prompts::*`) | Identity prompts listed by `list`, read by `get`, authored by `create`, edited by `update`, and removed by `delete`. The list response keeps its `prompts` field name. Stored under any `system-prompts/` path segment; `create` writes `<skills_folder>/system-prompts/<name>.md`. | What the chat's system-prompt picker offers as an identity prompt (enrich or replace) |
 | **Agent Profiles** (`directory::agents::*`) | Reusable session identities whose file body is the system prompt, with display `name`, emoji `logo`, preloaded `skills` and `functions` (bodies and contracts the harness freezes into every session's prompt), and optional `model` + `reasoning_effort` in required frontmatter. `list` rows carry the display/configuration metadata and `get` adds `system_prompt` and `unknown_skills`. Stored as direct `<agents_folder>/<id>.md` files. See [Agent profile storage](../docs/architecture/agent-profile-storage.md). | A named identity selected with `harness::send { options: { agent } }` |
-| **Search** (`directory::search_functions`) | One to six external capabilities → compact function-id candidates (installed, plus registry workers under `installable`), with a conditional pre-generate hint pointing agents at it. The response also carries `skills` (installed how-to documents) and `triggers` (registered bindings that already fire, schedule, or hook a function, minus ephemeral console listeners), ranked in the same mode as the functions; `search_mode` reports the mode that actually ranked. | "Which functions do I call for this task?" |
+| **Search** (`directory::search_functions`) | One to six external capabilities → compact function-id candidates (installed, plus registry workers under `installable`), with a conditional pre-generate hint pointing agents at it. The response also carries `skills` (installed how-to documents) and `observers` (existing observers that already run a function on an event, schedule, or hook, minus ephemeral console listeners), ranked in the same mode as the functions; `search_mode` reports the mode that actually ranked. | "Which functions do I call for this task?" |
+| **Kits** (`directory::download-kit`, `directory::kits::*`) | Install, update and remove kits — agent profiles, skills and registry workers published together as `<author>/<kit>` — through plans a human reviews (ADE → Directory → Kits) before anything is written. `kits.lock` records what is installed. See [Kits](#kits). | "Install the kanban team kit", "what does 1.1.0 change?" |
 | **Registry** (`directory::registry::*`) | HTTP proxy over `api.workers.iii.dev` with `workers::{list,info}`. Rows share the core `name` / `description` / `version` fields with the engine's `engine::workers::list` and add publication metadata (`type`, `config`, `supported_targets`, `total_downloads`, `dependencies`, optional `image`). `workers::list` is cursor-paginated with a server-authored page size. | "What's published in the public registry?" |
 
-Engine introspection (functions / triggers / registered triggers /
-workers) is served by the engine natively at
-`engine::functions::*`, `engine::triggers::*`,
-`engine::registered-triggers::*`, and `engine::workers::*`. Call the
-engine ids directly. One wrapper survives for callers that can only
+Engine introspection (functions / observers / workers) is served by the
+engine natively at `engine::functions::*`, `engine::observers::*` and
+`engine::workers::*`. Call the engine ids directly. One wrapper survives for callers that can only
 reach the `directory::` namespace: `directory::engine::functions::info`
 proxies a single function's schema (see its row below).
 
@@ -37,9 +36,8 @@ per-kind single-file editors — `directory::skills::{create,update,delete}`,
 `directory::system-prompts::{create,update,delete}` and
 `directory::agents::{create,update,delete}`. Once downloaded, files
 belong to the developer — edit them however you want, in the editor of
-your choice: a change made directly on disk fires the matching
-`on-change` with `op: "external"` (see [Custom trigger
-types](#custom-trigger-types)).
+your choice: a change made directly on disk calls the matching
+`on-change` with `op: "external"` (see [Change functions](#change-functions)).
 
 `directory::registry::workers::*` and the engine's `engine::workers::*`
 share the core `name` / `description` / `version` fields so a parser
@@ -55,25 +53,25 @@ registry view also surfaces publication metadata (`type`, `config`,
 3. [Quickstart: download some skills](#quickstart-download-some-skills)
 4. [On-disk layout](#on-disk-layout)
 5. [Skill ids](#skill-ids)
-6. [Functions](#functions)
-7. [Function search & pre-generate hint](#function-search--pre-generate-hint)
-8. [Custom trigger types](#custom-trigger-types)
-9. [Local development & testing](#local-development--testing)
-10. [Migration from skills v0.2.x](#migration-from-skills-v02x)
+6. [Kits](#kits)
+7. [Functions](#functions)
+8. [Function search & pre-generate hint](#function-search--pre-generate-hint)
+9. [Change functions](#change-functions)
+10. [Local development & testing](#local-development--testing)
 
 ---
 
 ## Install
 
 ```bash
-iii trigger compose::add worker=iii-directory
+iii call compose::add worker=iii-directory
 ```
 
-`iii trigger compose::add` resolves the worker and its dependencies, writes
+`iii call compose::add` resolves the worker and its dependencies, writes
 exact declarations to `worker-compose.yaml`, and reconciles the Compose project.
 
 For container settings, fetch `compose::schema { function_id: "compose::add" }` and use
-its `workers` list. For example, after registering the completion wake described below:
+its `workers` list. For example, after arming the completion wake described below:
 
 ```json
 {
@@ -96,8 +94,9 @@ workers only. Supplied maps replace the whole field; omitted settings are retain
 
 The returned `install.payload` from function search is a minimal shorthand. If the worker
 needs settings, replace its singular `worker` with an object in `workers`.
-Register a one-shot `compose-operation` wake before calling `compose::add`, use the same
-`operation_id` in both calls, and wait for terminal success before using the new functions.
+Observe `compose::on-operation-progress` once, filtered on the `operation_id`, before calling
+`compose::add`; use the same `operation_id` in both calls, and wait for terminal success before
+using the new functions.
 An acceptance response does not mean the worker is ready. See the
 [container settings example and completion flow](https://github.com/iii-hq/workers/blob/main/harness/README.md#adding-workers-with-container-settings)
 for field behavior, path resolution, and recovery.
@@ -126,8 +125,8 @@ npx skills add iii-hq/workers --all
 Runtime settings live in the **`configuration` worker** under id
 **`iii-directory`** (the same pattern `database` and `storage` use). At boot
 the worker registers its JSON Schema, reads the live value via
-`configuration::get` (the configuration worker env-expands `${VAR}`), and binds
-a `configuration` trigger so it re-fetches on change.
+`configuration::get` (the configuration worker env-expands `${VAR}`), and observes
+`configuration::on-updated` for its entry so it re-fetches on change.
 
 Persisted values default to `./data/configuration/iii-directory.yaml` (fs
 adapter). Edit that file directly, call `configuration::set id=iii-directory`,
@@ -141,22 +140,23 @@ skills_folder: skills                  # under III_COMPOSE_DIR, or the process c
 local_skills_folder: skills/iii        # project-scoped overrides (whole-namespace local-wins)
 agents_folder: agents                  # direct <id>.md agent profiles
 agents_skills_folder: .agents/skills   # READ-ONLY agent skills, with the same relative-path base
-auto_download: true                   # subscribe to worker-add + run the boot reconcile
-# function_search_model_path: ~/.cache/iii/all-MiniLM-L6-v2-<revision> # pinned Hybrid bundle; null disables it
+auto_download: true                   # boot reconcile, rerun whenever a worker connects (observed)
+# function_search_model_path: ~/.cache/iii/all-MiniLM-L6-v2-<revision> # pinned Hybrid bundle, also router::embed's local fallback (loads on first use in every mode); null disables both
 function_search_model_download: true   # download the pinned bundle at boot in Hybrid mode
 
 # TUNABLE — hot-reload live on `configuration:updated`.
-registry_url: https://api.workers.iii.dev   # workers registry base URL
+registry_url: https://api.workers.iii.dev   # workers registry base URL (workers and kits)
+# registry_web_url: https://workers.iii.dev  # registry web app for "open in registry" links; default: registry_url without its leading `api.`
 download_timeout_ms: 60000                   # per git-clone / HTTP request timeout (ms)
 registry_cache_ttl_ms: 60000                 # in-process TTL for registry::workers::* responses
 filter_unregistered: true                    # hide skills whose namespace isn't an installed worker
-inject_hint: false                           # bind the directory::pre-generate search-hint hook (off: the harness identity prompt already teaches directory-first discovery)
+inject_hint: false                           # observe harness::hook::on-pre-generate with the directory::pre-generate search hint (off: the harness identity prompt already teaches directory-first discovery)
 hint_min_workers: 2                          # minimum surface width before the hint fires (0 = always)
 registry_search: true                        # include installable registry workers in every search
 function_search_mode: judge                  # lexical | hybrid | judge (default)
 function_search_judge_timeout_ms: 3000        # integer 1..30000; shared judge deadline per public search
 function_search_judge_min_relevance: 0.5      # finite 0..1 inclusive; noul floor (initial calibration value)
-function_search_judge_side_lane_min_relevance: 0.3 # finite 0..1 inclusive; noul floor for the skills and triggers sections
+function_search_judge_side_lane_min_relevance: 0.3 # finite 0..1 inclusive; noul floor for the skills and observers sections
 function_search_judge_question: choice       # choice (default: one question per capability) | noul (one yes/no per shortlisted document) | tournament (whole catalog: compact rounds, then a final choice; no Hybrid shortlist)
 function_search_judge_choice_min_probability: 0.1 # finite 0..1 inclusive; with choice, the floor for all but the best document
 ```
@@ -210,19 +210,19 @@ roots are fixed for the process lifetime.
 ```bash
 # Pull a specific worker's directory bundle at a fixed semver from
 # the registry. Files land under `<skills_folder>/agent-memory/`.
-iii trigger --function-id=directory::skills::download \
+iii call --function-id=directory::skills::download \
   --payload='{"worker": "agent-memory", "version": "1.2.3"}'
 
 # Same, but always fetch whatever's tagged `latest` (also the default
 # when neither version nor tag is given).
-iii trigger --function-id=directory::skills::download \
+iii call --function-id=directory::skills::download \
   --payload='{"worker": "agent-memory"}'
 
 # Pull a single subfolder out of a public GitHub repo via
 # `git clone --depth 1 --branch main`. Files land under
 # `<skills_folder>/frontend-design/`. The `branch` field defaults to
 # `main`; pass `"master"` for older repos that haven't migrated.
-iii trigger --function-id=directory::skills::download \
+iii call --function-id=directory::skills::download \
   --payload='{
     "repo": "https://github.com/anthropics/skills",
     "skill": "frontend-design"
@@ -230,15 +230,34 @@ iii trigger --function-id=directory::skills::download \
 ```
 
 The response is
-`{ namespace, skills_written, system_prompts_written, agents_written, source }`.
-The three `*_written` fields list the files materialised in this run.
+`{ namespace, skills_written, system_prompts_written, agents_written, agents_skipped?, source }`.
+The three `*_written` fields list the files materialised in this run, the ones
+already identical on disk included.
 Registry entries shaped exactly as `agents/<id>.md` land in
 `<agents_folder>/<id>.md`; repo downloads do not install agent profiles.
+A registry entry is not written when the profile on disk belongs to an
+installed kit (`kits.lock`) or to another worker, or was made or edited in the
+project. It is reported in `agents_skipped: [{ id, owned_by }]`, where
+`owned_by` is the kit, `worker <name>` or `project`.
 
-After every successful download the worker fires the
+A registry download (explicit or automatic) writes
+`<skills_folder>/<worker>/.iii-skill-complete` with the worker, the resolved
+`version`, per agent profile it wrote `agents: { <id>: <sha256> }`, and per
+other file `files: { <path>: <sha256> }`. `agents` is how
+`directory::agents::list` attributes a profile to a worker. `files` is how the
+next download tells a skill or system prompt that was edited: it keeps that
+one's content next to it as `<file>.<sha>.bak` before replacing it. A file the
+marker does not record counts as edited.
+
+The automatic download writes a worker's bundle again when Compose runs another
+version than the marker records, or the marker records none. The engine's own
+`iii` skill is compared with the registry's `latest` at each boot. A bundle
+whose version is already on disk is not written again.
+
+After every successful download the worker calls
 `directory::skills::on-change`, `directory::system-prompts::on-change`,
-and/or `directory::agents::on-change` trigger types so that
-subscribers like the [`mcp`](https://github.com/iii-hq/workers/tree/main/mcp) worker can
+and/or `directory::agents::on-change`, so that their observers, like the
+[`mcp`](https://github.com/iii-hq/workers/tree/main/mcp) worker, can
 forward MCP `notifications/list_changed` to their clients.
 
 ---
@@ -287,6 +306,33 @@ profile-local: it does not inherit through `extends`, so a child without its
 own example gets the chat's generic hint. Whitespace collapses to single
 spaces, blank means absent, and more than 200 characters is rejected like any
 other invalid frontmatter.
+
+An optional `options:` frontmatter list declares the profile's composer run
+settings: up to 8 `{ key, label, default_help, choices: [{ value, label, help }] }`
+entries. Each key matches `[a-z][a-z0-9_]{0,31}` and is unique. Option and
+choice labels are 1-40 characters. Each option has 1-8 choices, and their
+values are unique and match `[A-Za-z0-9_.,:/@+-]{0,64}`; an empty value is
+allowed (`value:`, `""`, `~` and `null` all mean empty). The optional
+`default_help` says what the agent does when the option is left at Default,
+and the menu shows it on the Default row. `help` and `default_help` are at
+most 200 characters. Quote values YAML could misread (`"on"`, `""`). The chat shows the
+options behind a gear beside the agent picker and stores the picks in the session's
+`profile_args` metadata, and the harness hands them to the agent as a
+`Composer args:` line. Like `composer_placeholder`, the options are
+profile-local: they are never inherited through `extends`. `get` serves them
+as `options`, omitted when there are none, and `list` does not serve them. An
+invalid block is rejected like an invalid `icon`, so the write fails and a
+hand-edited file is skipped at scan time.
+
+An optional `skills_index:` boolean turns off the skills index for sessions
+running as that profile: with `skills_index: false` the harness starts them
+without the names-only `<available_skills>` block in the prompt (this is the
+prompt block, not the `directory::skills::index` function). It inherits
+through `extends` like `model` — the nearest profile that sets it wins, and
+`true` in a child turns the index back on. The profile's preloaded `skills`
+still render, and `directory::skills::get` stays callable when the session's
+policy allows it. A value that is not a YAML boolean makes the profile
+invalid, like `hidden`.
 
 A second, READ-ONLY root — `agents_skills_folder` (default `.agents/skills`
 under the same Compose or standalone base) — serves agent skills. It is
@@ -363,13 +409,27 @@ A few rules:
   of the file stays byte-identical — and fan out `on-change` as an update.
   The console's profile editor picks them from the live registry with the
   same keyboard-first search + Selected/Available lists as skills.
+- **Agent profiles declare an enforced function policy.** `functions:` only
+  preloads; `functions_policy: { allow: [...], deny: [...] }` limits what a
+  session running as the profile may call. The harness clamps the session's
+  `options.functions` to it: allow is intersected, deny is added, and deny
+  wins. A missing `allow` is a deny-only policy (the send's allow-list stays).
+  Same glob syntax as `options.functions`; quote a pattern that starts with
+  `*` (`"*"`), or the YAML is invalid. The key fails closed: an unknown key
+  inside it (`alow:`), a null value, a policy with neither `allow` nor `deny`,
+  or an empty or whitespace entry makes the profile invalid (a scan skips it,
+  a write is refused). `get` serves it as `functions_policy` (omitted when
+  no profile in the chain sets it). See the harness README for how it is
+  enforced, and why an allow-list with `shell::*` or `fp::*` is not read-only.
 - **Agent profiles inherit.** `extends: <id>` names one parent profile
   (chains allowed, at most 8 hops). The resolved system prompt served by
   `get` is the parent's resolved prompt followed by a blank line and this
   file's body — a blank body contributes nothing, so a profile with no
   prompt of its own serves its parent chain unchanged; `model` and
   `reasoning_effort` fall back to the nearest ancestor that sets them when
-  omitted, while `skills` and `functions` inherit ADDITIVELY (the union of
+  omitted, and so does `functions_policy.allow`, while `functions_policy.deny`
+  adds up along the chain (a deny-only child keeps its parent's allow-list,
+  and no child drops a parent's deny); `skills` and `functions` inherit ADDITIVELY (the union of
   the chain's lists, root first, no duplicates — a child adds to what its
   parents allow / preload, it cannot remove); `name`, `description`, `logo`,
   `icon` and `color` are always the profile's own. A chain that does not resolve
@@ -389,7 +449,9 @@ The download function namespaces by source:
 
 Re-pulling the same source overwrites files **file-by-file** —
 existing siblings outside the response set are preserved (so
-hand-edited additions survive a re-pull).
+hand-edited additions survive a re-pull). A registry download keeps a `.bak`
+copy of a file edited since the last one, and leaves a profile made or edited
+in the project alone (see [Quickstart](#quickstart-download-some-skills)).
 
 ---
 
@@ -406,6 +468,225 @@ id, and the auto-rendered tree-shaped index that previous releases
 served at `iii://directory/skills` is gone. Consumers that want a
 tree-shaped picker iterate `list` rows themselves and indent by
 `id.matches('/').count()`.
+
+## Kits
+
+A **kit** is a publishable bundle of agent profiles (`agents/<id>.md`), skills
+(`skills/**.md`) and registry workers declared by semver range, addressed as
+`<author-handle>/<kit-name>` and versioned in the registry
+(`registry_url`, endpoints under `/k`). Install one with
+
+```bash
+iii call directory::download-kit kit=acme/kanban-team          # latest
+iii call directory::download-kit kit=acme/kanban-team@1.3.0    # or a tag, or a range (@^1.3)
+```
+
+Nothing is written by that call: it builds a **plan** and answers with it.
+Review the plan in the ADE (**Directory → Kits**) or apply it from a script
+with `iii call directory::kits::apply plan_id=kp_…`. `apply=true` on
+`download-kit` applies at once only when the plan has no warnings, nothing
+blocking it and no file that needs a decision.
+
+### What lands where
+
+| Kit file | Installed at |
+|---|---|
+| `agents/<id>.md` | `<agents_folder>/<id>.md` (flat ids, like every profile) |
+| `skills/<path>.md` | `<skills_folder>/<handle>/<kit>/<path>.md` — skill id `<handle>/<kit>/<path>` (`SKILL.md` / `index.md` → `index`) |
+| `workers: { kanban: ^1.4 }` | `compose::add { workers: [{ worker: "kanban", version: "^1.4" }] }` — the compose file declares the kit's range |
+
+Kit skill namespaces have two segments. They pass `filter_unregistered`
+(they are not workers), and a kit's local override is
+`<local_skills_folder>/<handle>/<kit>/`, which shadows that kit only — never
+the author's other kits. A kit installed inside `local_skills_folder` (the
+default `skills/iii` with an author handle `iii`) is the kit itself, not an
+override.
+
+### `kits.lock`
+
+`kits.lock` sits next to the compose file and is meant to be committed. The
+compose file is `III_COMPOSE_FILE` when Compose started this worker;
+otherwise it is `worker-compose.yaml` in `III_COMPOSE_DIR`, or in the process
+working directory for a standalone worker.
+
+```yaml
+version: 1
+kits:
+  acme/kanban-team:
+    requested: ^1.3.0          # a tag, a range, or ^<version> for an exact install
+    version: 1.3.0
+    installed_at: 2026-10-08T14:02:11Z
+    workers:
+      kanban: ^1.4
+    files:
+      agents/product-manager.md:
+        sha256: 4be1…          # the content the kit installed: the merge base
+      agents/reviewer.md:
+        sha256: 77c0…
+        skipped: true          # you kept the file that was already there
+      skills/acme/kanban-team/tickets/flow.md:
+        sha256: 9a3e…
+    ignored_versions: [1.4.0]
+```
+
+Paths are install paths: `agents/…` under `agents_folder`, `skills/…` under
+`skills_folder`. A file's state is computed on demand — **intact** (on-disk
+sha = base), **edited**, **missing**, or **skipped**. Bases are fetched back
+from the registry (`GET /blobs/<sha256>`); no copies are kept. An exact
+version request installs that version and records its caret range
+(`1.3.0` → `^1.3.0`, as npm saves an exact install) so compatible releases
+are offered as updates; tags and ranges are recorded as given.
+
+Pending plans live in `.iii/directory/kit-plans/<plan_id>.json` next to the
+compose file (local state, not committed) and expire after 24 hours. The last
+update check is cached in `.iii/directory/kit-updates.json`.
+
+### Precedence and collisions
+
+Kit profiles take precedence over profiles workers ship, but an install or
+update never replaces an existing file silently. Every `agents/<id>.md` has an
+owner: a kit (`kits.lock`), a worker (its completion marker records the
+profiles it wrote, with their sha256), or the project itself (`local`).
+
+| The kit writes a path that… | Warning | Default |
+|---|---|---|
+| a worker's bundle wrote | `agent_overwrite` — "came from worker kanban 0.1.18 and will be replaced" | replace |
+| another kit owns | `agent_overwrite_kit`; replacing moves the file to this kit and marks it `skipped` in the other kit's lock | replace |
+| was created in this project | `agent_overwrite_local` (the strongest) | replace |
+| a user-global profile (`~/.iii/agents`) has | `agent_shadows_global` | replace |
+| is `default`, `iii` or `iii-minimal` | `builtin_override` — replaces a built-in profile project-wide | replace |
+| exists under the kit's skills folder but is not in the lock | `file_overwrite_local` | replace |
+
+Every collision can be answered **keep**: the kit's file is not written and
+the lock marks it `skipped`; later updates respect that until it is reverted.
+Identical content is no collision. Worker downloads skip profiles a kit owns
+and report them in `agents_skipped`. `directory::agents::list` / `get` carry
+`source: { kind: kit | worker | local | global | builtin, kit?, worker?,
+version?, modified? }`.
+
+### The plan
+
+The plan JSON is the contract between the functions, the Kits page and the
+chat cards:
+
+```jsonc
+{
+  "plan_id": "kp_…", "kind": "install | update | remove",
+  "kit": "acme/kanban-team", "from": "1.3.0", "to": "1.4.0", "requested": "^1.3.0",
+  "bump": "minor", "major": false,
+  "author": { "handle": "acme", "name": "Acme", "verified": true },
+  "registry_url": "<registry_web_url>/kits/acme/kanban-team", "notes": "…",
+  "workers": [
+    { "name": "github", "range": "^2.0", "installed": null, "action": "add", "to": "2.0.3", "type": "binary" },
+    { "name": "kanban", "range": "^1.6", "range_from": "^1.4", "installed": "1.5.2", "action": "update", "to": "1.6.1" }
+  ],
+  "files": [
+    { "path": "agents/reviewer.md", "source": "agents/reviewer.md", "kind": "agent", "id": "reviewer",
+      "change": "added", "local": "occupied",
+      "collision": { "owner": "worker", "worker": "kanban", "version": "1.6.1", "sha256": "…" },
+      "default": "overwrite", "options": ["overwrite", "keep"], "agent": { …frontmatter… } },
+    { "path": "skills/acme/kanban-team/tickets/flow.md", "kind": "skill", "change": "modified",
+      "local": "edited", "base": "…", "theirs": "…", "ours": "…",
+      "merge": "conflicts", "conflicts": 1, "default": null, "options": ["kit", "mine", "merged"] }
+  ],
+  "capabilities": { "workers_added": ["github"], "functions_added": [ … ], "models_changed": [ … ] },
+  "functions": [ { "id": "kanban::ticket::create", "used_by": ["planner"], "worker": "kanban", "status": "ok" } ],
+  "warnings": [ { "code": "agent_overwrite", "path": "agents/reviewer.md", "message": "…" } ],
+  "blocking": [ { "code": "compose_not_running", "message": "… `iii compose --up` …" } ],
+  "counts": { "agents": 3, "skills": 12, "workers": 2, "conflicts": 1, "decisions_required": 1, … },
+  "created_at": "…", "expires_at": "…"
+}
+```
+
+- `change`: `added`, `modified`, `removed`, or `kept` (a `skipped` file whose
+  kit version changed). `local`: `absent`, `intact`, `edited`, `missing`, or
+  `occupied` (someone else's file). File bodies are not in the plan;
+  `directory::kits::plan { plan_id, contents: true }` serves them.
+- An update merges a file you edited with the kit's change three ways
+  (`diffy`): `merge: clean` defaults to `merged`; `merge: conflicts` has no
+  default and needs `kit`, `mine`, or `merged` with the resolved text. Conflict
+  markers read `<<<<<<< yours` / `||||||| installed` / `>>>>>>> kit`. A file
+  you edited that the kit did not change is not in the plan. A removed file
+  you did not edit defaults to `remove`; one you edited defaults to `keep`
+  (it becomes an ordinary local file).
+- Workers: `add` (not declared), `update` (installed version outside the
+  range), `redeclare` (the compose file still declares the kit's previous
+  range, which the installed version already satisfies), `none`, and
+  `remove` for a worker the kit dropped — never removed unless named in
+  `remove_workers`. `path://` workers are never touched.
+- Warnings also cover `local_edits_merged`, `merge_conflict`, `major_update`
+  and, on removal, `edited_file_kept`. Blocking: `compose_not_running` (the
+  plan adds or moves workers and `compose::status` does not answer) and
+  `kit_deprecated`.
+
+### Apply
+
+`directory::kits::apply { plan_id, decisions?, remove_workers? }`, one apply at
+a time:
+
+1. **Re-validate**: the plan has not expired, `kits.lock` still holds the
+   version it was made against, and every local file it looked at is
+   unchanged. Otherwise nothing is applied and a fresh plan comes back with
+   `status: replanned`.
+2. **Download** `GET /k/<kit>/download?version=…&ci=…` — counts the download
+   (`ci=true` when `CI` is set) — and check every body against the sha the plan
+   reviewed.
+3. **Workers** through Compose: one `compose::add` with
+   `{ worker, version: <range> }` objects for every added, moved or
+   re-declared worker (an existing container's range is re-declared in place),
+   then `compose::remove` for the ticked `remove_workers`, each followed through
+   `compose::operation`. A failure stops here, before any file is written.
+4. **Files**, one atomic write or delete at a time, journaled in the plan so a
+   retried apply recognises what it already wrote (the apply is idempotent).
+5. **`kits.lock`**, last; then the plan is deleted and `on-change` fires.
+
+Workers added or moved get their own skills and profiles downloaded right after
+the apply (kit-owned profiles skipped), and the kit is checked for updates.
+Compose must be running (`iii compose --up`): the `compose::*` functions exist
+only while its daemon does.
+
+### Updates
+
+`directory::kits::check-updates` asks `POST /k/updates` for every installed kit
+(or one): the newest version satisfying `requested`, unless it is in
+`ignored_versions`. It runs 15 seconds after boot, every 6 hours, after every
+install or update, and on demand. `directory::kits::ignore { kit, version }`
+adds a version to `ignored_versions` (and retires a pending update plan for
+it); `ignore: false` takes it back.
+
+### In the ADE
+
+The Directory page has a **Kits** segment next to Skills and Agent Profiles;
+its badge counts plans waiting for review plus available updates.
+
+- **Kits** — pending reviews, an install box, and installed kits with their
+  update state; "Check for updates".
+- **An installed kit** — Overview (README), Profiles and Skills (the files on
+  disk, read-only, with "Edit in Directory"), Workers (as Compose has them),
+  Files (intact / edited / missing / kept, with "View my changes" for edited
+  ones), Remove, and a registry link.
+- **Install review** — the collisions on top (never collapsible) with
+  replace / keep and a split diff for each, the permissions the kit asks for
+  (workers and binaries it adds or moves, functions its profiles preload), the
+  contents in three columns with a preview that shows frontmatter as fields
+  and the prompt as markdown, and a button that says what will happen
+  ("Install and replace 2 profiles"). A blocked plan shows the block instead.
+  While it runs, the three steps (workers → files → kits.lock) report live; a
+  failure offers "Try again".
+- **Update review** — release notes, then the changes as a pull request:
+  new and changed profiles (a frontmatter summary, then the diff), workers and
+  ranges, new / changed / removed skills, and the permissions the update
+  grants. "Update" stays disabled while a conflict has no decision; "Ignore
+  <version>" skips the version. A file you edited opens the conflict view:
+  the kit's changes, yours, and an editable result that starts from the
+  automatic merge.
+- **Removal review** — the files to delete (edited ones unticked) and the
+  kit's workers (unticked, with a note when another kit uses one).
+
+Chat cards render `download-kit`, `plan-update` and `remove` (the plan summary
+and "Review install", which opens this segment on the plan), `apply` (live
+steps, the result, and the plan summary while a harness approval is pending),
+`check-updates` and `kits::list`.
 
 ---
 
@@ -443,13 +724,37 @@ other adapter.
 
 | Function ID | Description |
 |---|---|
-| `directory::agents::list` | Metadata-only listing of every agent profile — fs-backed plus the bundled `default` / `iii` / `iii-minimal` profiles (`builtin: true` until a local file shadows one): `{ id, name, description, logo, skill_count, model, reasoning_effort, icon, color, extends, hidden, composer_placeholder, modified_at }` per row (`hidden` and `composer_placeholder` omitted when unset; `composer_placeholder` never inherits), `skill_count`/`model`/`reasoning_effort` resolved through `extends` (`skill_count: null` = every skill; `model: null` = the send decides). A row whose chain does not resolve carries `inheritance_error`. |
-| `directory::agents::get` | Fetch one agent profile by `{ id }`: the RESOLVED `system_prompt` (each ancestor's body root-first, then this file's body), `skills` + `unknown_skills` (filter entries matching no visible skill — warnings), `model` (`null` = the send decides), provider-native `reasoning_effort`, display `icon`/`color`, `extends`, `hidden`, the profile's own `composer_placeholder` (omitted when unset), `builtin`, `modified_at`, and `inheritance_error` when the chain does not resolve (own file served meanwhile). Pass `raw: true` to additionally get this profile's FULL on-disk file as `raw`. |
+| `directory::agents::list` | Metadata-only listing of every agent profile — fs-backed plus the bundled `default` / `iii` / `iii-minimal` profiles (`builtin: true` until a local file shadows one): `{ id, name, description, logo, skill_count, model, reasoning_effort, icon, color, extends, hidden, composer_placeholder, modified_at }` per row (`hidden` and `composer_placeholder` omitted when unset; `composer_placeholder` never inherits), `skill_count`/`model`/`reasoning_effort` resolved through `extends` (`skill_count: null` = every skill; `model: null` = the send decides). A row whose chain does not resolve carries `inheritance_error`. Every row carries `source: { kind: kit \| worker \| local \| global \| builtin, kit?, worker?, version?, modified? }` — see [Precedence and collisions](#precedence-and-collisions). |
+| `directory::agents::get` | Fetch one agent profile by `{ id }`: the RESOLVED `system_prompt` (each ancestor's body root-first, then this file's body), `skills` + `unknown_skills` (preloaded ids matching no visible skill — warnings), `skills_index` (resolved through `extends`; `false` = sessions start without the skills index, omitted when unset), `model` (`null` = the send decides), provider-native `reasoning_effort`, display `icon`/`color`, `extends`, `hidden`, the profile's own `composer_placeholder` (omitted when unset), the profile's own `options` (composer run settings; never inherited, omitted when none), `builtin`, `modified_at`, and `inheritance_error` when the chain does not resolve (own file served meanwhile), and the same `source` as `list`. Pass `raw: true` to additionally get this profile's FULL on-disk file as `raw`. |
 | `directory::agents::update` | Overwrite one EXISTING agent profile file with new full-file content: `{ id, content }`. Same rules the scanner enforces (required frontmatter with non-empty `name`, emoji-only `logo`; the body — the system prompt — may be empty); the id stays the file stem. Updating a bundled profile creates the local file that shadows it. Atomic write; fans out `directory::agents::on-change` with `op: "update"`. |
 | `directory::agents::create` | Create a NEW agent profile at `<agents_folder>/<id>.md` from full-file content: `{ id, content }`. Refuses an `id` that already exists in the configured agent-profile root, and a target path that already exists on disk even if the scanner would skip it; creating a bundled id shadows the bundled copy. Atomic write; fans out `directory::agents::on-change` with `op: "create"`. Returns `{ id, name, description, logo, bytes, modified_at }`. |
 | `directory::agents::delete` | Permanently remove one EXISTING agent profile file by `{ id }`. Resolves against the same configured root as `list`/`get`, fans out `directory::agents::on-change` with `op: "delete"`, and returns `{ id }`. Deleting the local shadow of a bundled profile falls back to the bundled copy; a bundled profile with no local file has nothing to delete (`D414`). Sessions already using the profile are unaffected; profiles extending it stop resolving until fixed. |
 | `directory::agents::functions::add` | `{ id, functions: ["coder::tree", …] }` — append engine function ids to one EXISTING profile's OWN `functions:` list (its *preloaded* functions: the contracts the harness pre-loads into the system prompt of every new session running as the profile). Ids already present are kept once; only that frontmatter field is rewritten (block style), every other byte of the file is untouched; writes atomically, copy-on-writes a bundled profile's shadow, fans out `on-change` with `op: "update"`. Returns `{ id, functions, added, unchanged?, bytes, modified_at }` — `unchanged: true` means nothing was written. `D416` for a request with no valid ids (entries must be non-empty and whitespace-free). |
 | `directory::agents::functions::remove` | `{ id, functions }` — drop ids from one EXISTING profile's OWN `functions:` list (absent ids are ignored; the field disappears when the list empties). Same write semantics and `D416`; returns `{ id, functions, removed, unchanged?, bytes, modified_at }`. Neither verb touches ids inherited through `extends` — those stay in the resolved union and are removed on the parent that declares them. |
+
+### Kits — `directory::download-kit`, `directory::kits::*`
+
+| Function | Description |
+|---|---|
+| `directory::download-kit` | `{ kit: "<author>/<kit>[@version\|tag\|range]", apply? }` → `{ status: planned \| applied \| up_to_date, kit, message, plan?, report? }`. Builds an install plan (an update plan when the kit is installed; without `@…` an installed kit keeps its `requested`) and stores it; writes nothing unless `apply: true` and the plan has no warnings, blocks or pending decisions. |
+| `directory::kits::apply` | `{ plan_id, decisions?, remove_workers? }` → `{ status: applied \| replanned, report?, plan? }`. `decisions` maps install paths to `overwrite \| keep \| kit \| mine \| merged \| remove` or `{ choice: "merged", content }`; files left out take the plan's `default`. The `report` lists files written / merged / removed / kept, workers added / updated / removed, the steps, and the agent ids the kit now provides. |
+| `directory::kits::plan-update` | `{ kit, version? }` — plan an update (default target: the newest release matching `requested`). `up_to_date` when there is nothing newer. |
+| `directory::kits::remove` | `{ kit }` — plan a removal; apply it with `apply` (`remove_workers` to remove the kit's workers too). |
+| `directory::kits::check-updates` | `{ kit? }` → `{ checked_at, available, kits: [{ kit, current, available, latest, major, ignored?, deprecation? }], error? }`. |
+| `directory::kits::list` | Installed kits (`version`, `requested`, file-state counts, workers, `update`, pending plan ids) and pending plan summaries; `attention` = pending plans + available updates. |
+| `directory::kits::get` | `{ kit, registry? }` — one installed kit with every file's state and on-disk sha, its workers as Compose has them, and with `registry: true` the installed version's registry detail and README. |
+| `directory::kits::plan` | `{ plan_id, contents? }` — a pending plan, its apply progress, and with `contents: true` the bodies it refers to (`blobs` by sha256, `ours` and `merged` by install path). |
+| `directory::kits::discard` | `{ plan_id }` — drop a pending plan. |
+| `directory::kits::ignore` | `{ kit, version, ignore? }` — add a version to (or with `ignore: false` remove it from) `ignored_versions`. |
+| `directory::kits::diff` | `{ kit, path }` → `{ base, local, state }` — what the kit installed and what is on disk, for "view my changes". |
+
+Errors: `D510` unknown kit or version, `D511` malformed kit ref, `D512`
+expired or unknown plan, `D513` missing or invalid decisions, `D514` blocked
+plan (Compose not running, deprecated kit), `D515` Compose operation failed,
+`D516` the registry served different content than the plan reviewed, `D520`
+registry unreachable, `D521` the kit (the requested version, or every version a range
+matches) does not run on the iii that is running; the registry's message names the required
+range and says whether to run `iii update` or install another version of the kit.
 
 ### Engine introspection (native, plus one wrapper)
 
@@ -460,19 +765,17 @@ whose policy only admits the `directory::` namespace:
 
 | Function ID | Description |
 |---|---|
-| `directory::engine::functions::info` | Thin proxy to `engine::functions::info` for a single `function_id`: request/response schemas, metadata, and registered triggers. The one `directory::engine::*` helper that still exists — reach for it only when you cannot call `engine::*` directly. |
+| `directory::engine::functions::info` | Thin proxy to `engine::functions::info` for a single `function_id`: request/response schemas, metadata, `args_format`, `observer_count`, `private` and `observable`. The one `directory::engine::*` helper that still exists — reach for it only when you cannot call `engine::*` directly. |
 
 The native ids:
 
 | Function ID | Description |
 |---|---|
 | `engine::functions::list` | List functions registered with the engine. |
-| `engine::functions::info` | Single-function detail: schemas, owning worker. |
-| `engine::triggers::list` | List trigger TYPES (the providers, e.g. `http`, `cron`). |
-| `engine::triggers::info` | Single trigger-type detail: configuration schema, return schema. |
-| `engine::registered-triggers::list` | List trigger INSTANCES (subscriber rows). |
-| `engine::registered-triggers::info` | Single registered-trigger detail. |
-| `engine::workers::list` | List workers with an open engine WS connection. Daemon-managed providers (`http`, `cron`, `state`) won't appear — call `worker::list` from the supervisor to see those. |
+| `engine::functions::info` | Single-function detail: schemas, owning worker, `args_format`, `observer_count`, `private`, `observable`. |
+| `engine::observers::list` | List observers: observed function, args, filters, target, observing worker, state. |
+| `engine::observers::get` | Single observer detail. |
+| `engine::workers::list` | List workers with an open engine WS connection. For the workers a compose project declares, connected or not, call `compose::status`. |
 | `engine::workers::info` | One worker's detail by `name`. |
 
 ### `directory::registry::*` (workers registry HTTP proxy)
@@ -480,13 +783,51 @@ The native ids:
 | Function ID | Description |
 |---|---|
 | `directory::registry::workers::list` | Browse / search published workers in `api.workers.iii.dev`. Optional free-text `search` (matched fuzzy by `pg_trgm`) and opaque `cursor` for pagination; page size is server-authored. Response is `{ workers: [...], pagination: { next_cursor, has_more, page_size } }`. Shares the core `name` / `description` / `version` fields with the engine's `engine::workers::list`. |
-| `directory::registry::workers::info` | Pre-install card for one worker. Fans out two parallel registry calls — `GET /w/{slug}` for the worker envelope (publication metadata + readme + functions + triggers) and `GET /w/{slug}/skills` for the skills tree — and merges them into `{ worker, api_reference, skills_tree, readme? }`. The card keeps public function/trigger names and descriptions only: request/response schemas, metadata, internal and search-excluded functions are dropped (browser's schemas alone ran 65 KB; the contract is `engine::functions::info` after installing), and `readme` (10–25 KB) is included only with `readme: true`. The full record stays cached in-process for `directory::search_functions`. Input still accepts `version:` (semver) or `tag:` (e.g. `latest`); both go on the wire as `?version=…`. |
+| `directory::registry::workers::info` | Pre-install card for one worker. Fans out two parallel registry calls — `GET /w/{slug}` for the worker envelope (publication metadata + readme + functions) and `GET /w/{slug}/skills` for the skills tree — and merges them into `{ worker, api_reference, skills_tree, readme? }`. The card keeps public function names and descriptions only (the event sources the worker hosts included): request/response schemas, metadata, internal and search-excluded functions are dropped (browser's schemas alone ran 65 KB; the contract is `engine::functions::info` after installing), and `readme` (10–25 KB) is included only with `readme: true`. The full record stays cached in-process for `directory::search_functions`. Input still accepts `version:` (semver) or `tag:` (e.g. `latest`); both go on the wire as `?version=…`. |
 
 Both `directory::registry::*` responses are cached in-process for
 `registry_cache_ttl_ms` (default 60s).
 
-There is **no** `directory::skills::register` — see
-[Migration](#migration-from-skills-v02x) below.
+There is **no** `directory::skills::register` — skills are the files described
+in [On-disk layout](#on-disk-layout).
+
+### Local embeddings — `provider::minilm::embed`
+
+The MiniLM model that ranks `directory::search_functions` candidates also
+serves `router::embed` on a stack where no registered provider has an embed
+surface (Anthropic only, for example), with no key and no extra process. The
+memory worker's semantic recall is one caller.
+
+- **Request and response.** `{model?, input[1..512]}` →
+  `{model: "sentence-transformers/all-MiniLM-L6-v2@<revision>", embeddings}`:
+  384 dimensions, L2-normalized, in input order.
+- **Loading.** The model loads on first use, in every `function_search_mode`.
+  The boot-time bundle download still runs only in `hybrid` and `judge` mode.
+- **Downloading.** A failed boot-time download retries until it succeeds:
+  30 seconds after the first failure, doubling to at most 10 minutes, and
+  keeping the files that already verify. Until then the surface answers
+  `provider/internal: the MiniLM bundle at <path> is still downloading`. The
+  router returns that error instead of moving on, and callers retry later.
+- **Not configured.** The surface answers `provider/not_configured` when:
+  - the build has no MiniLM;
+  - `function_search_model_path` is `null`;
+  - the bundle is not provisioned and no download is running;
+  - the caller names another model.
+
+  The router then moves on.
+- **Not a declared provider.** It never declares itself to the router, so it
+  lists no models and no model picker shows it. `router::embed` tries it only
+  when every registered provider either has no embed surface or is not
+  configured for good (no API key). Configuring such a provider later moves
+  callers to its vector space (memory re-embeds into the model the reply
+  reports). An OpenAI or llama.cpp embeddings setup keeps its vectors, even
+  while that provider restarts, once it has answered an embed: the router
+  remembers that and waits for it while it was live in the last 15 minutes
+  (one removed for longer no longer holds the fallback). A registered
+  provider whose embeddings endpoint fails (llama-server started without
+  `--embeddings`, say) returns its error instead of falling back here.
+- **Access.** Agents cannot call it directly: the root permissions deny
+  `provider::*`.
 
 ---
 
@@ -504,9 +845,9 @@ catalog with `engine::functions::list`.
 
 | Function | Kind | What it does |
 |---|---|---|
-| `directory::search_functions` | public | `{ capabilities }` → `{ guidance, workers[], installable[]?, skills[]?, triggers[]?, search_mode, latency_ms }`: rank with the configured mode over the live engine catalog in batches of six capabilities (12 candidates per batch across at most max(6, 2 × capabilities) workers, up to 3 batches) plus matching NOT-installed registry workers under `installable`. `capabilities` is a required list of non-empty unmet external capability searches (one to six is the norm); entries past the 18th are not searched and are named in `guidance`. Requests to summarize provided text/content are ignored. |
+| `directory::search_functions` | public | `{ capabilities, namespace? }` → `{ guidance, workers[], installable[]?, skills[]?, observers[]?, search_mode, latency_ms }`: rank with the configured mode over the live engine catalog in batches of six capabilities (12 candidates per batch across at most max(6, 2 × capabilities) workers, up to 3 batches) plus matching NOT-installed registry workers under `installable`. `capabilities` is a required list of non-empty unmet external capability searches (one to six is the norm); entries past the 18th are not searched and are named in `guidance`. `namespace` (keep only functions present in that engine namespace), each candidate's `namespaces`, `observers[].namespace` / `target_namespace` and the namespace sentence in `guidance` apply only when the call carries the `iii.own_namespace` OpenTelemetry baggage, which the harness sets around a turn step; any other caller (`iii trigger`, the console, a workflow, a call released from a hold) gets none of them and `namespace` is ignored without an error. When copies of an id differ between namespaces, a search ranks and describes one copy: that of the `namespace` it filters by, else the directory's own namespace's, then `default`'s; a search with `namespace` does not skip candidates already delivered, and the next search without it sends the ids it showed again. Requests to summarize provided text/content are ignored. |
 | `directory::pre-generate` | internal hook | Injects the conditional search hint into a harness generation (at most once per turn). |
-| `directory::on-functions-change` | internal | Refreshes the search catalog on the engine's functions-available push. |
+| `directory::on-functions-change` | internal | Refreshes the search catalog; observes `engine::on-functions-changed`. |
 | `directory::hint-preview` | internal | The exact hint text per exposure mode, for the configuration UI. |
 
 Lexical/Hybrid ranking pipeline:
@@ -553,7 +894,7 @@ Function relevance is judged by the [`judge`](../judge) worker
 worker does not declare them as dependencies, because Compose turns a
 dependency into a `start_after` edge and stops the directory whenever the
 judge exits. The Harness and dev-template stacks do not run them. Install the
-hub with `iii trigger compose::add worker=judge` (it brings `judge-typesafe`)
+hub with `iii call compose::add worker=judge` (it brings `judge-typesafe`)
 and set the TypeSafe key and model in the **judge-typesafe** settings. This
 worker holds no credentials.
 
@@ -561,7 +902,7 @@ worker holds no credentials.
 only while `judge::evaluate` is in the live function catalog and answers.
 **Whenever the judge is unavailable the search uses Hybrid** (then Lexical if
 the local model is not ready), for functions, installable workers, skills and
-triggers alike:
+observers alike:
 
 - `judge::evaluate` is not registered: no call is made at all.
 - the hub has no provider (`provider_unavailable`), or the provider has no
@@ -600,7 +941,7 @@ of at most 16 documents goes whole, so the judge still finds functions whose
 wording shares nothing with the capability. A larger one is cut to the top 16
 of raw BM25 fused with the raw MiniLM ranking (when the index is ready). Each
 capability is one evaluation, and all capabilities of a lane (functions,
-registry pool, skills or triggers) travel in one `judge::evaluate` call, so
+registry pool, skills or observers) travel in one `judge::evaluate` call, so
 the provider answers them together with one model, and cancels the rest when
 one fails. Requests carry normalized capabilities, function IDs, short
 descriptions and parameter names; no conversation history or argument values.
@@ -647,7 +988,7 @@ time: JEV 22 / 22 / 1.00 at 2.2 s, SemIf 22 / 22 / 0.90 at 6.1 s, decider 22 /
 21 / 0.88 at 3.7 s, laya 20 / 19 / 0.80 at 2.2 s; the former winner-only rounds
 of 16 gave JEV 22 / 22 / 0.98, decider 21 / 21 / 0.81 at 9.1 s, and timed SemIf
 out at 10 s. The installed functions and the registry pools play it; skills and
-triggers keep their shortlists. With `choice` (the default), a judge that
+observers keep their shortlists. With `choice` (the default), a judge that
 advertises a context window under 4096 tokens gets a tournament automatically;
 SemIf and hosted judges keep `choice`.
 
@@ -679,11 +1020,11 @@ a how-to question under the same deadline as the functions; Lexical ranks them
 with BM25 and Hybrid fuses in the dense lane, the same ad-hoc document ranking
 the `installable` section uses, and that local ranking also serves whenever the
 judge fails. "Installed" is read off the live function catalog: a worker with
-no registered functions contributes no skills. The registered-trigger section
-(under `triggers`) is ranked the same way in every mode.
+no registered functions contributes no skills. The observers section
+(under `observers`) is ranked the same way in every mode.
 
 A valid response with no functions at or above the relevance threshold stays
-empty. Judge failures instead trigger **Judge → Hybrid → Lexical** fallback.
+empty. Judge failures instead fall back **Judge → Hybrid → Lexical**.
 Hybrid uses the existing local ranking policy; if the model is disabled,
 missing, not yet indexed for the current catalog, or fails, Lexical serves the
 results. A registry HTTP failure still omits the installable section.
@@ -732,19 +1073,62 @@ for deployments running a custom identity prompt without that doctrine. The
 hook's transcript annotations (`origin.directory`) carry only coarse
 outcome/reason and counts.
 
+With `inject_hint: true` the worker observes the harness's hook function
+with `directory::pre-generate` as the target, and disposes the observer when
+the knob turns off:
+
+```ts
+iii.observe(
+  {
+    function_id: 'harness::hook::on-pre-generate',
+    args: { priority: 100, timeout_ms: 5000, on_error: 'fail_open' },
+  },
+  'directory::pre-generate',
+)
+```
+
+`fail_open` keeps a slow or failing hint from blocking a turn. The observer
+stays pending until the harness registers the hook function.
+
 Knobs (`inject_hint`, `hint_min_workers`, `registry_search`) live in the
 `iii-directory` configuration entry and hot-apply — see Configuration.
 
-## Custom trigger types
+## Change functions
 
-| Trigger type | Fires when | Payload to subscribers |
-|---|---|---|
-| `directory::skills::on-change` | After a `directory::skills::download` that wrote at least one skill markdown file, a `directory::skills::update`, `create`, or `delete`, or external (file pasted/edited/deleted directly on disk — including under `agents_skills_folder`) | download: `{ "op": "download", "namespace": "<ns>", "source": "repo" \| "registry" }`; update/create/delete: `{ "op": "<operation>", "namespace": "<ns>", "id": "<id>" }`; external (file pasted/edited/deleted directly on disk): `{ "op": "external" }` |
-| `directory::system-prompts::on-change` | After a `directory::skills::download` that wrote at least one system prompt markdown file, a `directory::system-prompts::update`, `create`, `delete`, or external file change | download: `{ "op": "download", "namespace": "<ns>", "source": "repo" \| "registry" }`; update/create/delete: `{ "op": "<operation>", "name": "<name>" }`; external: `{ "op": "external" }` |
-| `directory::agents::on-change` | After a `directory::skills::download` that wrote at least one agent profile, a `directory::agents::update`, `create`, `delete`, or external file change | download: `{ "op": "download", "namespace": "<ns>", "source": "repo" \| "registry" }`; update/create/delete: `{ "op": "<operation>", "name": "<id>" }`; external: `{ "op": "external" }` |
+The worker hosts four functions that it calls when a change happens. Each is
+private (only this worker calls it), takes no args, and returns the event it
+is called with, so its observers receive the event. Select changes with
+filters on the event's fields.
 
-Dispatches are fire-and-forget (Void), so the write path doesn't
-block on downstream latency.
+| Function | Called when | Filter on | Event |
+|---|---|---|---|
+| `directory::skills::on-change` | After a `directory::skills::download` that wrote at least one skill markdown file, a `directory::skills::update`, `create`, or `delete`, a kit apply that wrote skills or downloaded the bundles of the workers it added or updated, or external (file pasted/edited/deleted directly on disk — including under `agents_skills_folder`) | `input.op`, `input.name`, `input.namespace` | download: `{ "op": "download", "namespace": "<ns>", "source": "repo" \| "registry" }` from `directory::skills::download`, `{ "op": "download", "source": "registry" }` from a kit apply's worker bundles; update/create/delete: `{ "op": "<operation>", "namespace": "<ns>", "name": "<id>", "id": "<id>" }`; kit: `{ "op": "kit", "kit", "plan_id" }`; external: `{ "op": "external" }` |
+| `directory::system-prompts::on-change` | After a `directory::skills::download` that wrote at least one system prompt markdown file, a `directory::system-prompts::update`, `create`, `delete`, or external file change | `input.op`, `input.name` | download: `{ "op": "download", "namespace": "<ns>", "source": "repo" \| "registry" }`; update/create/delete: `{ "op": "<operation>", "name": "<name>" }`; external: `{ "op": "external" }` |
+| `directory::agents::on-change` | After a `directory::skills::download` that wrote at least one agent profile, a `directory::agents::update`, `create`, `delete`, a kit apply that wrote profiles or downloaded the bundles of the workers it added or updated, or external file change | `input.op`, `input.name` | download: `{ "op": "download", "namespace": "<ns>", "source": "repo" \| "registry" }` from `directory::skills::download`, `{ "op": "download", "source": "registry" }` from a kit apply's worker bundles; update/create/delete: `{ "op": "<operation>", "name": "<id>" }`; kit: `{ "op": "kit", "kit", "plan_id" }`; external: `{ "op": "external" }` |
+| `directory::kits::on-change` | A kit plan is created or discarded, an apply makes progress or lands, or an update check changes the set of available updates | `input.op`, `input.plan_id`, `input.kit` | `{ "op": "plan", "kit", "plan_id", "kind" }`, `{ "op": "discard", "kit", "plan_id" }`, `{ "op": "progress", "plan_id", "kit", "steps": [{ id, label, state, detail? }], "error"? }`, `{ "op": "apply", "kit", "plan_id", "kind" }`, `{ "op": "updates", "kit"? }` |
+
+Observe one with your own function as the target; it receives the `Observed`
+envelope, whose `output` is the event:
+
+```ts
+iii.observe(
+  { function_id: 'directory::skills::on-change', capture: ['output'] },
+  'mcp::__on_skills_changed',
+)
+
+// only the progress of one kit apply
+iii.observe(
+  {
+    function_id: 'directory::kits::on-change',
+    filters: { 'input.op': { $eq: 'progress' }, 'input.plan_id': { $eq: planId } },
+    capture: ['output'],
+  },
+  'my-worker::on-kit-progress',
+)
+```
+
+The worker calls them fire-and-forget (`Void`), and only when something
+observes them, so the write path doesn't block on downstream latency.
 
 The `external` op comes from a filesystem watch over `skills_folder`,
 `local_skills_folder`, and (when it already exists) the read-only
@@ -754,10 +1138,10 @@ data. A burst coalesces into one event per kind, and this worker's own writes
 are suppressed — a `create` or `update` sends its precise op and never an
 extra `external`.
 
-**Loop hazard for subscribers.** Suppression covers writes made *through this
-worker*. A subscriber that reacts to `{ "op": "external" }` by writing `.md`
+**Loop hazard for observers.** Suppression covers writes made *through this
+worker*. An observer that reacts to `{ "op": "external" }` by writing `.md`
 files under `skills_folder` by some other route — a shell or coder worker, a
-script — is not suppressed and will re-trigger itself. Either write through
+script — is not suppressed and will run itself again. Either write through
 `directory::*::update` / `create`, or make the reaction idempotent and gated.
 
 ---
@@ -801,10 +1185,11 @@ cargo test
 
 # One feature group at a time. Available tags:
 #   @engine  @read  @download  @download_repo  @download_registry
+#   @registry  @registry_worker_list  @registry_worker_info  @on_change
 cargo test --test bdd -- --tags @download
 ```
 
 The BDD harness lives under [tests/](tests/). Feature files mirror the
 modules in [src/functions/](src/functions/). Step definitions under
 [tests/steps/](tests/steps/) drive each feature through the same
-`iii.trigger` path the production binary uses.
+`iii.call` path the production binary uses.

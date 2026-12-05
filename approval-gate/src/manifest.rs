@@ -16,7 +16,7 @@ pub fn build_manifest() -> ModuleManifest {
         name: env!("CARGO_PKG_NAME").to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         description:
-            "Policy and decision surface for human-held function calls — pre_trigger gate, pending inbox, per-session permission settings, and two notification trigger types."
+            "Policy and decision surface for human-held function calls — pre_call gate, pending inbox, per-session permission settings, and two notification event functions."
                 .to_string(),
         // The shipped configuration defaults, straight from the source of
         // truth so the published manifest can never drift from the worker.
@@ -37,9 +37,11 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["name"], env!("CARGO_PKG_NAME"));
         assert_eq!(parsed["version"], env!("CARGO_PKG_VERSION"));
-        assert!(parsed["description"]
-            .as_str()
-            .is_some_and(|d| !d.is_empty()));
+        assert!(
+            parsed["description"]
+                .as_str()
+                .is_some_and(|d| !d.is_empty())
+        );
         assert!(parsed["default_config"].is_object());
         assert!(!parsed["supported_targets"].as_array().unwrap().is_empty());
     }

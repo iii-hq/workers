@@ -9,7 +9,10 @@ import { applyDocumentTheme } from '@/hooks/use-theme'
 import { Markdown } from '@/lib/markdown'
 import { renderMermaid } from '@/lib/mermaid'
 
-vi.mock('@/lib/mermaid', () => ({ renderMermaid: vi.fn() }))
+vi.mock('@/lib/mermaid', () => ({
+  cachedMermaidSvg: vi.fn(),
+  renderMermaid: vi.fn(),
+}))
 
 const renderDiagram = vi.mocked(renderMermaid)
 const createUrl = vi.fn()
@@ -148,8 +151,13 @@ describe('Mermaid in chat Markdown', () => {
     )
     expect(renderDiagram).not.toHaveBeenCalled()
     expect(container.querySelector('[data-mermaid-diagram]')).toBeNull()
-    expect(container.querySelector('code.language-javascript')).not.toBeNull()
-    expect(container.textContent).toContain('"ok"')
+    expect(container.querySelector('p code')?.textContent).toBe('mermaid')
+    expect(
+      container.querySelector('pre.language-javascript code')?.textContent,
+    ).toBe('const value = 1')
+    expect(container.querySelector('pre.language-json code')?.textContent).toBe(
+      '{"ok":true}',
+    )
   })
 
   it('offers fit and actual-size views without re-rendering the SVG', async () => {

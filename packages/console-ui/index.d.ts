@@ -27,18 +27,55 @@ import type * as React from 'react'
 export interface ExtensionIii {
   /** `console-<uuid>`, per tab. */
   browserId: string
-  trigger<T = unknown>(
+  /** Calls a function and resolves to its result. */
+  call<T = unknown>(
     functionId: string,
     payload?: Record<string, unknown>,
-    options?: { timeoutMs?: number },
+    options?: { timeoutMs?: number; namespace?: string },
   ): Promise<T>
+  /** @deprecated the same function as `call` */
+  trigger: ExtensionIii['call']
   /**
-   * Subscribe a browser-local handler. Handlers are namespaced per tab
-   * (`<functionId>::<browserId>`) and default `metadata.internal = true`.
+   * Registers a browser-local handler as `<functionId>::<browserId>`
+   * (`metadata.internal = true`): handlers are namespaced per tab. Returns
+   * its unregister function.
    */
   on<P = unknown>(functionId: string, handler: (payload: P) => void | Promise<void>): () => void
-  registerTrigger(input: { type: string; function_id: string; config: Record<string, unknown> }): () => void
+  /**
+   * Observes `source` with `target` (a function registered with `on`, by its
+   * full id `<functionId>::<browserId>`). Without `capture` the handler
+   * receives the event the observed function returned (the host captures
+   * `output` and unwraps the envelope); with `capture` it receives the
+   * `Observed` envelope. `deliver` is deprecated and never reaches the engine.
+   * Returns its disposer.
+   */
+  observe(source: string | ObserveSource, target: string, options?: ObserverOptions): () => void
   addConnectionStateListener(handler: (state: unknown) => void): () => void
+}
+
+/** The function an extension observes, with its args and filters. */
+export interface ObserveSource {
+  function_id: string
+  /** Unset, the namespace resolves as for a call. */
+  namespace?: string
+  /** For a function that takes args; its worker's README lists them. */
+  args?: Record<string, unknown>
+  /**
+   * Select calls by `input`, `output`, `error`, `caller` and `metadata`,
+   * each with an explicit operator: `{ 'input.session_id': { $eq: id } }`.
+   */
+  filters?: Record<string, unknown>
+  /** What the target receives: the event (`'output'`, the default), the call's `'input'`, or the `'envelope'`. */
+  deliver?: 'envelope' | 'input' | 'output'
+}
+
+/** Observer options: an explicit id, the metadata sidecar the target receives, and the policy. */
+export interface ObserverOptions {
+  id?: string
+  metadata?: Record<string, unknown>
+  max_fires?: number
+  expires_in_ms?: number
+  max_in_flight?: number
 }
 
 /* ── slot contracts ─────────────────────────────────────────────────── */
@@ -78,6 +115,61 @@ export interface ScreenOpenRequest {
   /** Widths of the tab the screen is placed in, one positive number per
    *  column; ignored when the screen is reused or the count does not match. */
   sizes?: number[]
+  /** A screen this one takes the place of, where the tab on screen shows it:
+   *  the caller's own earlier screen (a side chat swapping one conversation
+   *  for the next, so columns never pile up). Absent there, or ignored by an
+   *  older console, the screen is placed as usual. */
+  replaces?: string
+  /** The column directly on `direction`'s side of `relativeTo` takes the
+   *  screen when it shows a session chat (`chat:<id>`): a page's side chat
+   *  found from the shared layout, whichever browser opened it. The
+   *  workspace's own chat column is never taken. */
+  reuseBeside?: boolean
+  /** `screen` is an unsent chat draft (`chat:<id>` from `chat.openDraft`):
+   *  its title and text are kept with the layout, so a reload or another
+   *  browser opens the same draft instead of a missing chat. */
+  draft?: { title?: string; text: string }
+}
+
+/** What `host.chat.compose` did: handed the draft to a composer (or held it
+    for the chat being opened), or, with `ifUnambiguous`, left it alone
+    because several chats are open, or, with `sessionId`, left it alone
+    because that chat's composer is not mounted. */
+export type ComposeResult = 'composed' | 'ambiguous' | 'unavailable'
+
+export interface DecisionChatRequest {
+  key: string
+  sessionId: string
+  kind: 'question' | 'held'
+  title: string
+  agent?: string
+  card?: { key: string; title: string }
+  board?: { ticket: string; createdAt: string }
+  sourceTitle?: string
+  createdAt: string
+  why?: string
+  questionId?: string
+  questions?: {
+    header: string
+    question: string
+    options: {
+      label: string
+      description?: string
+      recommended?: boolean
+    }[]
+  }[]
+  held?: {
+    functionCallId: string
+    functionId: string
+    arguments: unknown
+  }
+  onUseAnswer(questionIndex: number, proposal: { option?: string; text?: string }): void
+}
+
+export interface DecisionChatHandle {
+  update(state: { editable: boolean; closed: boolean }): void
+  detach(): void
+  close(): void
 }
 
 /** Props the host passes to every registered page render component. */
@@ -208,14 +300,14 @@ export interface PageRegistration {
 }
 
 /**
- * A function-trigger message as renderers receive it (the fields a worker
+ * A function-call message as renderers receive it (the fields a worker
  * renderer should rely on; the console may carry more).
  */
-export interface FunctionTriggerMessage {
+export interface FunctionCallMessage {
   id: string
-  role: 'function-trigger'
+  role: 'function-call'
   functionId: string
-  /** Short user-facing action supplied by the agent_trigger wrapper. */
+  /** Short user-facing action supplied by the agent_call wrapper. */
   description?: string
   input: unknown
   output?: unknown
@@ -226,19 +318,19 @@ export interface FunctionTriggerMessage {
 }
 
 /**
- * A function-trigger renderer. Injected renderers dispatch before the
+ * A function-call renderer. Injected renderers dispatch before the
  * first-party families; `null` always means "fall through".
  */
-export interface FunctionTriggerRenderer {
+export interface FunctionCallRenderer {
   /** e.g. `state/page.js#renderer` */
   id: string
   /** The host calls `tryRender*` only for function ids claimed here. */
   isMatch(functionId: string): boolean
-  tryRender(message: FunctionTriggerMessage): React.ReactNode | null
-  tryRenderRunning?(message: FunctionTriggerMessage): React.ReactNode | null
-  tryRenderPreview?(message: FunctionTriggerMessage): React.ReactNode | null
+  tryRender(message: FunctionCallMessage): React.ReactNode | null
+  tryRenderRunning?(message: FunctionCallMessage): React.ReactNode | null
+  tryRenderPreview?(message: FunctionCallMessage): React.ReactNode | null
   /** Compact settled-state surface shown directly in the chat feed. */
-  tryRenderDisplay?(message: FunctionTriggerMessage): React.ReactNode | null
+  tryRenderDisplay?(message: FunctionCallMessage): React.ReactNode | null
   FunctionIdLabel?: React.ComponentType<{ functionId: string }>
   primaryTabLabel?: string
   /**
@@ -273,32 +365,35 @@ export interface FunctionTriggerRenderer {
 }
 
 /**
- * A host-normalized trigger activity. The host owns the surrounding message
- * chrome, raw details, and lifecycle controls; trigger renderers receive this
- * common shape only to render the source-specific section.
+ * A host-normalized observer activity: an observer registered, fired, or
+ * retired. The host owns the surrounding message chrome, raw details, and
+ * lifecycle controls; observer renderers receive this common shape only to
+ * render the source-specific section.
  */
-export interface TriggerActivityMessage {
+export interface ObserverActivityMessage {
   /** Stable activity/message id. */
   id: string
   kind: 'registration' | 'fired' | 'retirement'
-  /** e.g. `cron`, `state`, or a worker-defined trigger source. */
-  triggerType: string
-  config?: unknown
+  /** The observed function, e.g. `cron::on-tick`, `state::on-changed`, or a worker's own event source. */
+  functionId: string
+  /** The observer's args (`{ expression }` for `cron::on-tick`). */
+  args?: Record<string, unknown>
+  /** The observer's filters (`{ 'input.scope': { $eq: 'orders' } }`). */
+  filters?: Record<string, unknown>
   label?: string
   /** What this event means in user-facing prose (`metadata.action`). */
   action?: string
   conditions?: readonly unknown[]
   delivery: { kind: 'notify' } | { kind: 'call'; functionId: string }
   lifecycle: {
-    /** Whether the binding remains usable after this activity. */
+    /** Whether the observer remains usable after this activity. */
     state: 'active' | 'retired'
     once: boolean
     maxFires?: number
     expiresAt?: number
     fires: number
   }
-  subscriptionId?: string
-  triggerId?: string
+  observerId?: string
   payload?: unknown
   firedAt?: number
   note?: string
@@ -306,20 +401,21 @@ export interface TriggerActivityMessage {
   retirementReason?: 'once_consumed' | 'max_fires' | 'expired' | 'unregistered' | 'invalidated' | 'exhausted'
 }
 
-/** Worker-owned presentation hooks for one trigger type. The base `tryRender`
- * remains the source-section hook for compatibility. Optional detail and
- * display hooks replace the expanded Terminal surface and compact timeline
- * content while the host keeps disclosure and raw-data access. */
-export interface TriggerActivityRenderer {
-  /** e.g. `cron/page.js#trigger-activity` */
+/** Worker-owned presentation hooks for the observers of one function. The
+ * base `tryRender` is the source-section hook. Optional detail and display
+ * hooks replace the expanded Terminal surface and compact timeline content
+ * while the host keeps disclosure and raw-data access. */
+export interface ObserverActivityRenderer {
+  /** e.g. `cron/page.js#observer-activity` */
   id: string
-  isMatch(triggerType: string): boolean
+  /** The observed function id (`cron::on-tick`). */
+  isMatch(functionId: string): boolean
   /** Source-specific content used by the host's generic detail view. */
-  tryRender(activity: TriggerActivityMessage): React.ReactNode | null
+  tryRender(activity: ObserverActivityMessage): React.ReactNode | null
   /** Complete expanded Terminal tab. `null` keeps the generic detail view. */
-  tryRenderDetails?(activity: TriggerActivityMessage): React.ReactNode | null
+  tryRenderDetails?(activity: ObserverActivityMessage): React.ReactNode | null
   /** Compact clickable timeline content. Do not return interactive children. */
-  tryRenderDisplay?(activity: TriggerActivityMessage): React.ReactNode | null
+  tryRenderDisplay?(activity: ObserverActivityMessage): React.ReactNode | null
   /** Redact registration/fire raw values before display or copy. */
   redactRaw?(value: unknown): unknown
 }
@@ -410,6 +506,81 @@ export interface SessionTurnSummaryRegistration {
   render: React.ComponentType<SessionTurnSummaryProps>
 }
 
+/** What a worker's Context section shows in its header. */
+export interface ContextSectionSummary {
+  /** Shown beside the title. */
+  count?: number
+  /** One line kept in the header while the section is folded. */
+  brief?: string
+  /** A status dot before the brief. */
+  tone?: 'accent' | 'alert' | 'warn' | 'ok'
+  /** Nothing to show: the section is left out until this turns false. */
+  empty?: boolean
+  /** Work under way (`2 running`), with a pulsing dot, folded or not. */
+  live?: string
+}
+
+/** Props a worker's section in the chat's Context panel receives. */
+export interface ContextSectionProps {
+  sessionId: string
+  /** The chat's project folder, when it has one. */
+  workingDir?: string
+  /** The panel is open: read only while it is. */
+  active: boolean
+  /** The section is unfolded; absent (older consoles) means it is. */
+  open?: boolean
+  /** A turn is running; read again when it ends. */
+  isStreaming: boolean
+  /** The header's count and brief; `empty` leaves the section out. */
+  setSummary(summary: ContextSectionSummary): void
+}
+
+/**
+ * A section of the chat's Context side panel. The console draws its header
+ * (title, worker unless it reads the same, count, brief, live mark, fold and
+ * drag handle) and keeps where the user put it, folded or hidden; the
+ * render draws the body, and stays mounted while folded so its summary
+ * keeps up. Duplicate `id`: last registration wins.
+ */
+export interface ContextSectionRegistration {
+  /** kebab-case; convention `<worker>-<name>`. */
+  id: string
+  title: string
+  /**
+   * Its first place among the panel's sections, whose own run from 100
+   * (Project) to 800 (Tracking) in steps of 100; 1000 when left out. The
+   * order the user drags wins.
+   */
+  order?: number
+  render: React.ComponentType<ContextSectionProps>
+}
+
+/** One `<tag …>` block the console cut out of a user message for its renderer. */
+export interface MessageBlockProps {
+  /** The block's tag, as registered. */
+  tag: string
+  /** The opening tag's `name="value"` attributes, values as written. */
+  attributes: Readonly<Record<string, string>>
+  /** The text between the tags, without the newlines that frame it. */
+  body: string
+  /** The chat session the message belongs to, when the console knows it. */
+  sessionId?: string
+}
+
+/**
+ * A worker's renderer for a block it writes into a user message: a
+ * `<tag attr="…">`, its body and `</tag>`, each on its own line, standing as
+ * its own paragraph (a workflow node's `<workflow_input>`). The console cuts
+ * every block of a registered tag out of the bubble and renders it below,
+ * in order; the bubble keeps the rest of the text. A tag nobody registered,
+ * or one inside code, stays text. Duplicate `tag`: last registration wins.
+ */
+export interface MessageBlockRendererRegistration {
+  /** The tag name the worker writes; matches `^[a-z][a-z0-9_-]*$`. */
+  tag: string
+  render: React.ComponentType<MessageBlockProps>
+}
+
 /** Props a composer toolbar action receives. */
 export interface ComposerActionProps {
   /** Active session id, or `null` while the conversation has none yet. */
@@ -422,10 +593,25 @@ export interface ComposerActionProps {
  * An icon-sized action rendered in the composer's toolbar, beside the
  * attach button. Duplicate `id`: last registration wins.
  */
+/**
+ * The keyboard and palette face of a composer action: the console lists it
+ * as `Chat: Title` and fires it while focus is in the chat pane, the same
+ * way a page's own commands work. `run` must not need the rendered
+ * component: it runs from the palette too, with nothing hovered or pressed.
+ * Ignored by consoles before this field existed; feature-detect nothing,
+ * the action still renders.
+ */
+export type ComposerActionCommand = Pick<
+  PageCommand,
+  'title' | 'detail' | 'keywords' | 'shortcut' | 'firesWhileTyping' | 'enabled' | 'run'
+>
+
 export interface ComposerActionRegistration {
   /** kebab-case; convention `<worker>-<name>`. */
   id: string
   render: React.ComponentType<ComposerActionProps>
+  /** Optional palette row and shortcut for the same action. */
+  command?: ComposerActionCommand
 }
 
 /**
@@ -455,6 +641,12 @@ export interface ComposerControlProps {
    * predate it; `isStreaming` is the fallback.
    */
   locked?: boolean
+  /**
+   * The chat's selected Directory agent profile. A draft's is included: a draft's
+   * profile is not in `metadata` until its first send. Absent when the chat has
+   * none, and on consoles that predate it; then read `metadata.agent_profile`.
+   */
+  agentProfile?: { id: string; name?: string; icon?: string; color?: string }
 }
 
 /**
@@ -471,10 +663,19 @@ export interface ComposerControlRegistration {
    * `footer` (the default) sits beside the model picker. `project` sits in
    * the working-directory strip above the composer, right after the folder,
    * for what belongs to that folder (its git branch); it shows only where
-   * the console shows that strip. Consoles that predate it render every
-   * control in the footer.
+   * the console shows that strip. `agent` sits right after the agent
+   * picker, for what belongs to the chat's agent profile (its run
+   * settings); a chat without that picker shows it in the footer.
+   * Consoles that predate a placement render the control in the footer.
    */
-  placement?: 'footer' | 'project'
+  placement?: 'footer' | 'project' | 'agent'
+  /**
+   * The control's name when the composer folds its pickers into a list
+   * (a row too narrow for every pill): "Judge" beside the judge's own pill.
+   * A control without one fills its row alone, and takes no row when it
+   * renders `null`.
+   */
+  label?: string
 }
 
 /** Props for a worker-owned annotation detail rendered in the transcript. */
@@ -502,7 +703,13 @@ export interface TranscriptRendererRegistration {
 export interface OverlayRegistration {
   /** kebab-case; convention `<worker>-<name>`. */
   id: string
-  render: React.ComponentType
+  render: React.ComponentType<OverlayRenderProps>
+}
+
+/** What the console hands an overlay on every render. */
+export interface OverlayRenderProps {
+  /** Active chat session id, as pages get it; absent on older consoles. */
+  conversationId?: string | null
 }
 
 /**
@@ -566,7 +773,7 @@ export interface Host {
   /** The script's asset path, e.g. `state/page.js`. */
   path: string
   /**
-   * Import a `console:module` asset on demand, e.g.
+   * Import a module asset (`ade::ui::asset` of kind `module`) on demand, e.g.
    * `host.importModule<typeof import('./xterm')>('ide/xterm.js')`. The
    * console serves modules but never imports them at mount, so code only
    * one view needs stays out of every tab's first load. Resolves to the
@@ -600,15 +807,15 @@ export interface Host {
     registerSource(source: PaletteSource): () => void
     open(options?: PaletteOpenOptions): void
   }
-  functionTriggers: {
-    register(renderer: FunctionTriggerRenderer): () => void
+  functionCalls: {
+    register(renderer: FunctionCallRenderer): () => void
   }
   /**
-   * Optional on consoles that predate source-specific trigger activity UI.
+   * Optional on consoles that predate source-specific observer activity UI.
    * Feature-detect before registering when a worker supports older consoles.
    */
-  triggerRenderers?: {
-    register(renderer: TriggerActivityRenderer): () => void
+  observerRenderers?: {
+    register(renderer: ObserverActivityRenderer): () => void
   }
   /**
    * Optional on older consoles. Feature-detect before opening contextual
@@ -620,7 +827,7 @@ export interface Host {
     /**
      * Place/reuse any workspace screen (a built-in one like `traces`
      * included) from this browser, in the tab on screen: optimistic, with no
-     * bus round trip, unlike `console::workspace::open`. Throws on an unknown
+     * bus round trip, unlike `ade::workspace::open`. Throws on an unknown
      * screen. Optional on consoles that predate it: feature-detect with
      * `host.panels?.openScreen`.
      */
@@ -659,12 +866,19 @@ export interface Host {
    * declared optional so worker scripts degrade without casts.
    */
   chat?: {
-    /** Open a new, editable human chat draft without sending or creating a session. */
-    openDraft?(draft: { text: string; title?: string }): void
     /**
-     * Hand text and files to the active conversation's composer, the way a
-     * drop or a paste would, and put the caret there. Files become
-     * attachments. Absent on older consoles; feature-detect.
+     * Open a new, editable human chat draft without sending or creating a
+     * session. Returns the draft's conversation id (older consoles return
+     * nothing). With `show: false` it is not brought up in the main chat:
+     * the caller shows it itself (e.g. `panels.openScreen({ screen:
+     * 'chat:<id>' })` beside its page).
+     */
+    openDraft?(draft: { text: string; title?: string }, options?: { show?: boolean }): string | void
+    /**
+     * Hand text and files to a chat's composer, the way a drop or a paste
+     * would, and put the caret there: the only chat open, else the one used
+     * last (never several at once). Files become attachments. Absent on
+     * older consoles; feature-detect. Older consoles return nothing.
      */
     compose?(draft: {
       text?: string
@@ -677,10 +891,36 @@ export interface Host {
        * cannot send right now (streaming, blocked): the text stays a draft.
        */
       submit?: boolean
-    }): void
+      /**
+       * A screen (such as `ext:ide`) to open the chat beside when the
+       * workspace on screen shows none, so the text lands where the person
+       * can see it. Ignored where there is no workspace (`#/worker/…`).
+       */
+      beside?: string
+      /**
+       * Hand over only when the composer is beyond doubt. With more than
+       * one chat open nothing is inserted and `'ambiguous'` comes back, so
+       * the caller can offer another way (the clipboard) instead of
+       * guessing which chat was meant. Without it, the chat used last gets
+       * the text.
+       */
+      ifUnambiguous?: boolean
+      /**
+       * The chat session the draft belongs to (a card inside that chat
+       * answering for it). Only that chat's composer takes it; when it is
+       * not mounted nothing lands and `'unavailable'` comes back. Wins over
+       * `beside` and `ifUnambiguous`. Older consoles ignore it and hand the
+       * draft to the chat used last.
+       */
+      sessionId?: string
+    }): ComposeResult | void
     registerSessionChip(chip: SessionChipRegistration): () => void
     /** Optional on consoles that predate the footer turn-summary slot. */
     registerTurnSummary?(summary: SessionTurnSummaryRegistration): () => void
+    /** Optional on consoles that predate the chat's Context panel sections. */
+    registerContextSection?(section: ContextSectionRegistration): () => void
+    /** Optional on consoles that predate message blocks in the chat. */
+    registerMessageBlockRenderer?(renderer: MessageBlockRendererRegistration): () => void
     /** Optional on consoles that predate the composer toolbar slot. */
     registerComposerAction?(action: ComposerActionRegistration): () => void
     /** Optional on consoles that predate the composer footer control slot. */
@@ -688,6 +928,23 @@ export interface Host {
     registerTranscriptRenderer?(renderer: TranscriptRendererRegistration): () => void
     /** Optional on consoles that predate worker-driven conversation switching. */
     selectConversation?(sessionId: string): void
+    /**
+     * Open or reuse a pane pinned to this session, the way a sub-agent row
+     * does: a workspace tab already showing it is activated, otherwise a pane
+     * opens beside the chat. A host without workspace panes selects the
+     * session instead. Feature-detect on older consoles.
+     */
+    openConversation?(sessionId: string): void
+    /**
+     * Create or reuse the isolated side chat for a pending decision and open
+     * it beside the calling page. Absent on older consoles; feature-detect.
+     */
+    openDecisionChat?(request: DecisionChatRequest): Promise<DecisionChatHandle>
+    /**
+     * Bind a pending decision to an existing side chat without creating
+     * a copy or adding a workspace column. Returns `null` when no copy exists.
+     */
+    rebindDecisionChat?(request: DecisionChatRequest): Promise<DecisionChatHandle | null>
     /**
      * Ask the mounted conversation to adopt a validated working directory.
      * Call this only from an explicit user action, such as the user picking
@@ -704,7 +961,25 @@ export interface Host {
      * consoles; feature-detect.
      */
     requestThinkingLevelChange?(request: { sessionId: string; level: string }): boolean
-    /** Live composer model for a conversation, including unsaved drafts. */
+    /**
+     * Start a new chat that sends `text`, the way a setup example prompt
+     * does: `agent` (a profile id; the default profile when absent) is
+     * selected, the first of `models` this machine serves is chosen with its
+     * effort (the chat's usual model when none is), and the chat is shown.
+     * A profile that is not served leaves the text as a
+     * draft to send by hand. Resolves to the chat's session id. Absent on
+     * older consoles; feature-detect.
+     */
+    startChat?(request: {
+      text: string
+      agent?: string
+      models?: { provider: string; model: string; effort?: string }[]
+    }): Promise<string>
+    /**
+     * The model the chat would send with: the conversation's (or, with no id,
+     * the open chat's) live composer pick, including unsaved drafts, else the
+     * model a new chat starts on. `null` only when no model is known at all.
+     */
     composerModel?(conversationId?: string | null): string | null
   }
 }
@@ -899,7 +1174,11 @@ export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
 export declare const Badge: React.ComponentType<BadgeProps>
 
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: 'primary' | 'ghost' | 'pill' | 'icon' | 'terminal' | 'wiggle'
+  /** The action looks are `primary`, `secondary` and `destructive` (all
+      `rounded-xl` Inter 14px, the console's shadcn Button). `pill` and
+      `terminal` resolve to secondary, `wiggle` to primary; `ghost` and
+      `icon` are for icon-only chrome. */
+  variant?: 'primary' | 'secondary' | 'destructive' | 'ghost' | 'pill' | 'icon' | 'terminal' | 'wiggle'
   size?: 'sm' | 'md' | 'lg' | 'icon'
   /** Render as the child element (Radix Slot) instead of a `<button>`. */
   asChild?: boolean
@@ -1034,25 +1313,30 @@ export declare const IconButton: React.ComponentType<IconButtonProps & React.Ref
 export interface ConfirmDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** The question, naming the thing at stake: `Delete index.html?`. */
   title: string
+  /** One or two plain sentences: what happens, and whether it can be undone. */
   description?: React.ReactNode
-  /** Lines listed under the description, e.g. the unsaved items at stake. */
-  details?: readonly string[]
   confirmLabel?: string
   cancelLabel?: string
   /** `danger` paints the confirm control in `alert` for destructive actions. */
   tone?: 'default' | 'danger'
-  onConfirm: () => void
+  /** The confirmed action. A promise keeps the dialog open (busy) until it
+      resolves; a rejection stays open with its message, to try again. */
+  onConfirm: () => void | Promise<void>
   onCancel?: () => void
+  /** The confirm control's label while an async `onConfirm` runs. */
+  busyLabel?: string
 }
 /**
- * The console's confirmation in place of `window.confirm`: cancel owns
- * initial focus, Escape and the close control cancel.
+ * The console's one alert dialog, in place of `window.confirm`: a title, a
+ * short description and the actions on their own band, nothing else. Cancel
+ * owns initial focus; Escape and the close control cancel.
  */
 export declare const ConfirmDialog: React.ComponentType<ConfirmDialogProps>
 export type ConfirmOptions = Pick<
   ConfirmDialogProps,
-  'title' | 'description' | 'details' | 'confirmLabel' | 'cancelLabel' | 'tone'
+  'title' | 'description' | 'confirmLabel' | 'cancelLabel' | 'tone'
 >
 
 /** Root is state-only; compose with `DialogTrigger`/`DialogContent`. */
@@ -1069,8 +1353,16 @@ export interface DialogTriggerProps extends React.ButtonHTMLAttributes<HTMLButto
 }
 export declare const DialogTrigger: React.ComponentType<DialogTriggerProps>
 export declare const DialogClose: React.ComponentType<DialogTriggerProps>
+export interface DialogContentProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'className'> {
+  className?: string
+  /** The corner ✕ (default true). */
+  showCloseButton?: boolean
+  /** The element to focus as the dialog opens (Base UI); default: the first tabbable. */
+  initialFocus?: boolean | React.RefObject<HTMLElement | null> | (() => HTMLElement | null | undefined | boolean)
+  finalFocus?: boolean | React.RefObject<HTMLElement | null>
+}
 /** Portalled, centered, with overlay and close affordance built in. */
-export declare const DialogContent: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
+export declare const DialogContent: React.ComponentType<DialogContentProps>
 export declare const DialogTitle: React.ComponentType<React.HTMLAttributes<HTMLHeadingElement>>
 export declare const DialogDescription: React.ComponentType<React.HTMLAttributes<HTMLParagraphElement>>
 
@@ -1093,23 +1385,36 @@ export interface DropdownMenuContentProps extends React.HTMLAttributes<HTMLDivEl
   /** As the menu opens and moves focus into itself; `preventDefault()`
       keeps that focus from its first item, to focus another control. */
   onOpenAutoFocus?(event: Event): void
+  /** As the menu closes and hands focus back to its trigger; `preventDefault()`
+      leaves focus where an item's action put it. */
+  onCloseAutoFocus?(event: Event): void
 }
 export declare const DropdownMenuContent: React.ComponentType<DropdownMenuContentProps>
-export interface DropdownMenuItemProps extends React.HTMLAttributes<HTMLDivElement> {
+export interface DropdownMenuItemProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'onClick' | 'onSelect'> {
   disabled?: boolean
-  onSelect?(event: Event): void
+  /** The row's activation (Base UI's `onClick`, kept under the first API's name). */
+  onSelect?(event: React.SyntheticEvent<HTMLDivElement>): void
+  onClick?: React.MouseEventHandler<HTMLElement>
+  /** `false` keeps the menu open after the row is activated (a multi-select toggle). */
+  closeOnClick?: boolean
 }
 export declare const DropdownMenuItem: React.ComponentType<DropdownMenuItemProps>
+/**
+ * A group heading. It must sit inside `DropdownMenuGroup` (or a radio group):
+ * outside one, Base UI throws "MenuGroupContext is missing" when the menu
+ * opens and the page crashes.
+ */
 export declare const DropdownMenuLabel: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
 export declare const DropdownMenuSeparator: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
 export declare const DropdownMenuGroup: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
 export interface DropdownMenuCheckboxItemProps extends DropdownMenuItemProps {
-  checked?: boolean | 'indeterminate'
+  checked?: boolean
+  indeterminate?: boolean
   onCheckedChange?(checked: boolean): void
   /** Checked-state icon (a Lucide element); defaults to a checkmark. */
   indicator?: React.ReactNode
 }
-/** A toggle row, check in the left gutter. `onSelect={(e) => e.preventDefault()}` keeps the menu open across toggles. */
+/** A toggle row, the mark at the end of the row. `closeOnClick={false}` keeps the menu open across toggles. */
 export declare const DropdownMenuCheckboxItem: React.ComponentType<DropdownMenuCheckboxItemProps>
 export interface DropdownMenuRadioGroupProps extends React.HTMLAttributes<HTMLDivElement> {
   value?: string
@@ -1285,6 +1590,18 @@ export interface PageShellProps extends React.ComponentProps<'div'> {}
 /** The pane's root column — fills the pane, `--color-panel` background. */
 export declare const PageShell: React.ComponentType<PageShellProps>
 
+/** One row of a page header's ⋯ menu. */
+export interface PageHeaderMenuItem {
+  id: string
+  label: string
+  icon?: React.ReactNode
+  /** Shown at the row's end, e.g. `⇧⌥G`. */
+  shortcut?: string
+  /** A toggle: the row shows a check while on. Absent: a plain action. */
+  checked?: boolean
+  disabled?: boolean
+  onSelect(): void
+}
 export interface PageHeaderProps {
   /** Identity glyph, rendered at 16px in faint ink (any svg fits). */
   icon?: React.ReactNode
@@ -1299,6 +1616,9 @@ export interface PageHeaderProps {
   /** Close the hosting pane — renders the standard ✕ when present.
       Wire to `PageRenderProps.onRequestClose`. */
   onClose?: () => void
+  /** Less frequent controls behind one ⋯ button after the actions; the
+      pane's Settings joins this menu. Ignored by older consoles. */
+  menu?: readonly PageHeaderMenuItem[]
   className?: string
 }
 /** The standard pane top bar: slightly raised, hairline bottom edge. */
@@ -1321,6 +1641,12 @@ export interface PageSidebarProps extends React.HTMLAttributes<HTMLElement> {
   header?: React.ReactNode
   /** Compact actions rendered below the toggle in the collapsed rail. */
   collapsedActions?: React.ReactNode
+  /**
+   * Where the collapse toggle sits in the top row: `inner` (default) hugs the
+   * edge against the main column, `outer` hugs the pane's outer edge so the
+   * toggle leads the row.
+   */
+  togglePlacement?: 'inner' | 'outer'
   /** Controlled expanded width. */
   width?: number
   /** Initial expanded width for host-owned state. */
@@ -1341,6 +1667,10 @@ export interface PageSidebarProps extends React.HTMLAttributes<HTMLElement> {
   narrowBelow?: number
   /** `inline` (default) makes narrow navigation full-width for drill-in flows; `drawer` keeps a rail beside the main column and opens navigation as an overlay. */
   narrowMode?: 'inline' | 'drawer'
+  /** Each new value expands the sidebar (opens the drawer when narrow); the first value is the baseline. Lets a rail action reveal its content. */
+  expandRequest?: number
+  /** Whether picking a button, link or tab inside the open drawer closes it (default `true`). */
+  closeDrawerOnSelect?: boolean
 }
 /** Shared host-owned navigation column; fixed by default, optionally collapsible/resizable. */
 export declare const PageSidebar: React.ComponentType<PageSidebarProps>
@@ -1556,7 +1886,7 @@ export declare const SettingsField: React.ComponentType<
 export declare const Skeleton: React.ComponentType<React.HTMLAttributes<HTMLSpanElement>>
 
 export interface StatusDotProps extends React.HTMLAttributes<HTMLSpanElement> {
-  tone?: 'accent' | 'alert' | 'warn' | 'ink' | 'ok'
+  tone?: 'accent' | 'alert' | 'warn' | 'ink' | 'ok' | 'ghost'
   pulse?: boolean
 }
 export declare const StatusDot: React.ComponentType<StatusDotProps>
@@ -1640,8 +1970,10 @@ export interface TerminalStreamProps {
     a private stream pane in a worker asset; import this instead. */
 export declare const TerminalStream: React.ComponentType<TerminalStreamProps>
 
-/** The console app provides the Radix `TooltipProvider`; compose Root/Trigger/Content,
-    or pass `label` to wrap `children` as the trigger with that content. */
+/** The console's shadcn (Base UI) tooltip behind its first, Radix-shaped API:
+    the console app provides the provider (shared open delay, instant
+    neighbours); compose Root/Trigger/Content, or pass `label` to wrap
+    `children` as the trigger with that content. */
 export interface TooltipProps {
   open?: boolean
   defaultOpen?: boolean
@@ -1665,6 +1997,384 @@ export interface TooltipContentProps extends React.HTMLAttributes<HTMLDivElement
 }
 export declare const TooltipContent: React.ComponentType<TooltipContentProps>
 
+/* ── shadcn primitives (Base UI) ─────────────────────────────────────
+   The console's shadcn components, exported as they are so a worker's
+   chrome reads like the console's own: Inter, the neutral surface ramp,
+   the shadcn focus ring. They take the shadcn props, not Radix's
+   (`render` in place of `asChild`). */
+
+export type ToggleVariant = 'default' | 'outline'
+export type ToggleSize = 'default' | 'sm' | 'lg'
+export interface ToggleProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'value'> {
+  /** Controlled pressed state; the button carries `aria-pressed`. */
+  pressed?: boolean
+  defaultPressed?: boolean
+  onPressedChange?(pressed: boolean): void
+  disabled?: boolean
+  /** Identifies the toggle inside a toggle group. */
+  value?: string
+  variant?: ToggleVariant
+  size?: ToggleSize
+  /** Replace the rendered element: a Base UI `render` prop. */
+  render?: React.ReactElement
+}
+/** A two-state button (`<button aria-pressed>`): a view switch, an option
+    such as "show hidden files". Pressed is the neutral `muted` fill. */
+export declare const Toggle: React.ComponentType<ToggleProps & React.RefAttributes<HTMLButtonElement>>
+
+export interface SeparatorProps extends React.HTMLAttributes<HTMLDivElement> {
+  orientation?: 'horizontal' | 'vertical'
+}
+/** A hairline in `border`: 1px tall, or 1px wide and stretched when vertical. */
+export declare const Separator: React.ComponentType<SeparatorProps & React.RefAttributes<HTMLDivElement>>
+
+export interface PopoverProps {
+  open?: boolean
+  defaultOpen?: boolean
+  onOpenChange?(open: boolean): void
+  modal?: boolean
+  children?: React.ReactNode
+}
+/** A floating panel anchored to its trigger (Base UI popover). */
+export declare const Popover: React.ComponentType<PopoverProps>
+export interface PopoverTriggerProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  render?: React.ReactElement
+}
+export declare const PopoverTrigger: React.ComponentType<PopoverTriggerProps & React.RefAttributes<HTMLButtonElement>>
+export interface PopoverContentProps extends React.HTMLAttributes<HTMLDivElement> {
+  side?: 'top' | 'right' | 'bottom' | 'left' | 'inline-start' | 'inline-end'
+  align?: 'start' | 'center' | 'end'
+  sideOffset?: number
+  alignOffset?: number
+  collisionPadding?: number
+  /** Keep the popup mounted while closed. */
+  keepMounted?: boolean
+  /** Where focus goes on open: an element, `false` to leave it on the
+      trigger, or a function of how it opened (`'keyboard'`, `'mouse'`,
+      `'touch'`, `'pen'`, `''`). Defaults to the first tabbable element. */
+  initialFocus?:
+    | boolean
+    | React.RefObject<HTMLElement | null>
+    | ((openType: string) => void | boolean | HTMLElement | null)
+  /** Where focus goes on close; defaults to the trigger. */
+  finalFocus?:
+    | boolean
+    | React.RefObject<HTMLElement | null>
+    | ((closeType: string) => void | boolean | HTMLElement | null)
+}
+/** The panel: `panel-raised`, 12px radius, hairline ring, floating shadow,
+    scaled in from its trigger. */
+export declare const PopoverContent: React.ComponentType<PopoverContentProps & React.RefAttributes<HTMLDivElement>>
+
+/* Tabs — Base UI tabs in the shadcn look. `variant="line"` on the list is
+   the underlined strip (a page's panel switcher); the default is the muted
+   pill track. Values are strings here; Base UI accepts any value. */
+export interface ShadcnTabsProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'defaultValue' | 'onChange'> {
+  value?: string
+  defaultValue?: string
+  onValueChange?(value: string): void
+  orientation?: 'horizontal' | 'vertical'
+}
+export declare const ShadcnTabs: React.ComponentType<ShadcnTabsProps>
+export interface ShadcnTabsListProps extends React.HTMLAttributes<HTMLDivElement> {
+  variant?: 'default' | 'line'
+  /** Select a tab as the arrow keys move focus onto it (default: arrows
+      only move focus; Enter or Space selects). */
+  activateOnFocus?: boolean
+}
+export declare const ShadcnTabsList: React.ComponentType<ShadcnTabsListProps>
+export interface ShadcnTabsTriggerProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'value'> {
+  value: string
+  disabled?: boolean
+}
+export declare const ShadcnTabsTrigger: React.ComponentType<ShadcnTabsTriggerProps>
+export interface ShadcnTabsContentProps extends React.HTMLAttributes<HTMLDivElement> {
+  value: string
+  keepMounted?: boolean
+}
+export declare const ShadcnTabsContent: React.ComponentType<ShadcnTabsContentProps>
+
+/** The shadcn text input: 32px, `rounded-lg`, hairline `input` border. */
+export declare const ShadcnInput: React.ComponentType<
+  React.InputHTMLAttributes<HTMLInputElement> & React.RefAttributes<HTMLInputElement>
+>
+
+export type ShadcnBadgeVariant = 'default' | 'secondary' | 'destructive' | 'outline' | 'ghost' | 'link'
+export interface ShadcnBadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
+  variant?: ShadcnBadgeVariant
+}
+/** A 20px pill label (`text-xs`); `outline` and `secondary` are the quiet ones. */
+export declare const ShadcnBadge: React.ComponentType<ShadcnBadgeProps>
+
+/* Select — Base UI select. Pass `items` (value → label) to the root so the
+   trigger's `ShadcnSelectValue` shows the label rather than the raw value. */
+export interface ShadcnSelectProps {
+  value?: string | null
+  defaultValue?: string | null
+  onValueChange?(value: string | null): void
+  items?: Record<string, React.ReactNode> | ReadonlyArray<{ value: string; label: React.ReactNode }>
+  open?: boolean
+  onOpenChange?(open: boolean): void
+  disabled?: boolean
+  name?: string
+  children?: React.ReactNode
+}
+export declare const ShadcnSelect: React.ComponentType<ShadcnSelectProps>
+export interface ShadcnSelectTriggerProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  size?: 'sm' | 'default'
+}
+export declare const ShadcnSelectTrigger: React.ComponentType<ShadcnSelectTriggerProps>
+export interface ShadcnSelectValueProps extends Omit<React.HTMLAttributes<HTMLSpanElement>, 'children'> {
+  placeholder?: React.ReactNode
+  children?: React.ReactNode | ((value: unknown) => React.ReactNode)
+}
+export declare const ShadcnSelectValue: React.ComponentType<ShadcnSelectValueProps>
+export interface ShadcnSelectContentProps extends React.HTMLAttributes<HTMLDivElement> {
+  side?: 'top' | 'right' | 'bottom' | 'left' | 'inline-start' | 'inline-end'
+  align?: 'start' | 'center' | 'end'
+  sideOffset?: number
+  alignOffset?: number
+  /** Overlay the selected item on the trigger (macOS style). Default true. */
+  alignItemWithTrigger?: boolean
+}
+export declare const ShadcnSelectContent: React.ComponentType<ShadcnSelectContentProps>
+export interface ShadcnSelectItemProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'children'> {
+  value: string
+  disabled?: boolean
+  label?: string
+  children?: React.ReactNode
+}
+export declare const ShadcnSelectItem: React.ComponentType<ShadcnSelectItemProps>
+export declare const ShadcnSelectGroup: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
+export declare const ShadcnSelectLabel: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
+export declare const ShadcnSelectSeparator: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
+
+/* DropdownMenu — Base UI menu in the shadcn look (Inter 14px rows, 12px
+   muted group labels). Triggers take `render` in place of `asChild`. */
+export interface ShadcnDropdownMenuProps {
+  open?: boolean
+  defaultOpen?: boolean
+  onOpenChange?(open: boolean): void
+  modal?: boolean
+  children?: React.ReactNode
+}
+export declare const ShadcnDropdownMenu: React.ComponentType<ShadcnDropdownMenuProps>
+export interface ShadcnDropdownMenuTriggerProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  render?: React.ReactElement
+}
+export declare const ShadcnDropdownMenuTrigger: React.ComponentType<ShadcnDropdownMenuTriggerProps>
+export interface ShadcnDropdownMenuContentProps extends React.HTMLAttributes<HTMLDivElement> {
+  side?: 'top' | 'right' | 'bottom' | 'left' | 'inline-start' | 'inline-end'
+  align?: 'start' | 'center' | 'end'
+  sideOffset?: number
+  alignOffset?: number
+}
+export declare const ShadcnDropdownMenuContent: React.ComponentType<ShadcnDropdownMenuContentProps>
+export declare const ShadcnDropdownMenuGroup: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
+export interface ShadcnDropdownMenuLabelProps extends React.HTMLAttributes<HTMLDivElement> {
+  inset?: boolean
+}
+/**
+ * A group heading. It must sit inside `ShadcnDropdownMenuGroup` (or a radio group):
+ * outside one, Base UI throws "MenuGroupContext is missing" when the menu
+ * opens and the page crashes.
+ */
+export declare const ShadcnDropdownMenuLabel: React.ComponentType<ShadcnDropdownMenuLabelProps>
+export interface ShadcnDropdownMenuItemProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'onClick'> {
+  inset?: boolean
+  variant?: 'default' | 'destructive'
+  disabled?: boolean
+  closeOnClick?: boolean
+  onClick?: React.MouseEventHandler<HTMLElement>
+}
+export declare const ShadcnDropdownMenuItem: React.ComponentType<ShadcnDropdownMenuItemProps>
+export interface ShadcnDropdownMenuCheckboxItemProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'onChange'> {
+  checked?: boolean
+  onCheckedChange?(checked: boolean): void
+  disabled?: boolean
+  inset?: boolean
+}
+export declare const ShadcnDropdownMenuCheckboxItem: React.ComponentType<ShadcnDropdownMenuCheckboxItemProps>
+export interface ShadcnDropdownMenuRadioGroupProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'onChange' | 'defaultValue'> {
+  value?: string
+  onValueChange?(value: string): void
+}
+export declare const ShadcnDropdownMenuRadioGroup: React.ComponentType<ShadcnDropdownMenuRadioGroupProps>
+export interface ShadcnDropdownMenuRadioItemProps extends React.HTMLAttributes<HTMLDivElement> {
+  value: string
+  disabled?: boolean
+  inset?: boolean
+}
+export declare const ShadcnDropdownMenuRadioItem: React.ComponentType<ShadcnDropdownMenuRadioItemProps>
+export declare const ShadcnDropdownMenuSeparator: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
+/** A right-aligned chord hint inside a menu item. */
+export declare const ShadcnDropdownMenuShortcut: React.ComponentType<React.HTMLAttributes<HTMLSpanElement>>
+
+/* Table — plain `<table>` parts in the shadcn look: 40px heads, `p-2`
+   cells, hairline row rules, `muted` hover. The table sits in its own
+   `overflow-x-auto` container. All DOM props pass through, so a roving
+   cursor's `role`/`tabIndex`/`data-*` work as on bare elements. */
+export declare const ShadcnTable: React.ComponentType<React.TableHTMLAttributes<HTMLTableElement>>
+export declare const ShadcnTableHeader: React.ComponentType<React.HTMLAttributes<HTMLTableSectionElement>>
+export declare const ShadcnTableBody: React.ComponentType<React.HTMLAttributes<HTMLTableSectionElement>>
+export declare const ShadcnTableRow: React.ComponentType<React.HTMLAttributes<HTMLTableRowElement>>
+export declare const ShadcnTableHead: React.ComponentType<React.ThHTMLAttributes<HTMLTableCellElement>>
+export declare const ShadcnTableCell: React.ComponentType<React.TdHTMLAttributes<HTMLTableCellElement>>
+
+/* Base UI parts take `render` instead of Radix's `asChild`: pass the element
+   the part should render as (`render={<ShadcnButton variant="ghost" />}`)
+   and its props merge onto it. */
+type ShadcnRender = React.ReactElement
+
+/* Button — the console's one button. `default` is the primary action,
+   `secondary` the alternative, `destructive` delete/remove; `ghost` and the
+   `icon*` sizes are toolbar chrome. Inter 14px, rounded-xl. */
+export type ShadcnButtonVariant = 'default' | 'secondary' | 'outline' | 'destructive' | 'ghost' | 'link'
+export type ShadcnButtonSize = 'default' | 'xs' | 'sm' | 'lg' | 'icon' | 'icon-xs' | 'icon-sm' | 'icon-lg'
+export interface ShadcnButtonProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'className'> {
+  className?: string
+  variant?: ShadcnButtonVariant
+  size?: ShadcnButtonSize
+  render?: ShadcnRender
+}
+export declare const ShadcnButton: React.ComponentType<ShadcnButtonProps & React.RefAttributes<HTMLButtonElement>>
+
+/* Dialog — Base UI dialog in the shadcn look: a 12px-radius popover panel
+   over a light blurred scrim, `--dialog-max-width` (default 24rem) wide.
+   `ShadcnDialogFooter` is the muted action band. The panel stays under the
+   worker's `[data-iii-ui]` scope. */
+export interface ShadcnDialogProps {
+  open?: boolean
+  defaultOpen?: boolean
+  onOpenChange?: (open: boolean) => void
+  modal?: boolean
+  children?: React.ReactNode
+}
+export declare const ShadcnDialog: React.ComponentType<ShadcnDialogProps>
+export interface ShadcnDialogTriggerProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'className'> {
+  className?: string
+  render?: ShadcnRender
+}
+export declare const ShadcnDialogTrigger: React.ComponentType<ShadcnDialogTriggerProps>
+export declare const ShadcnDialogClose: React.ComponentType<ShadcnDialogTriggerProps>
+export interface ShadcnDialogContentProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'className'> {
+  className?: string
+  /** The corner ✕ (default true). */
+  showCloseButton?: boolean
+  initialFocus?: boolean | React.RefObject<HTMLElement | null>
+  finalFocus?: boolean | React.RefObject<HTMLElement | null>
+}
+export declare const ShadcnDialogContent: React.ComponentType<ShadcnDialogContentProps>
+export declare const ShadcnDialogHeader: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
+export interface ShadcnDialogFooterProps extends React.HTMLAttributes<HTMLDivElement> {
+  showCloseButton?: boolean
+}
+export declare const ShadcnDialogFooter: React.ComponentType<ShadcnDialogFooterProps>
+export declare const ShadcnDialogTitle: React.ComponentType<Omit<React.HTMLAttributes<HTMLHeadingElement>, 'className'> & { className?: string }>
+export declare const ShadcnDialogDescription: React.ComponentType<Omit<React.HTMLAttributes<HTMLParagraphElement>, 'className'> & { className?: string }>
+
+/* Tooltip — the inverse 12px pill with an arrow. The console mounts the
+   provider (shared delay group) at its root. */
+export interface ShadcnTooltipProps {
+  open?: boolean
+  defaultOpen?: boolean
+  onOpenChange?: (open: boolean) => void
+  disabled?: boolean
+  children?: React.ReactNode
+}
+export declare const ShadcnTooltip: React.ComponentType<ShadcnTooltipProps>
+export interface ShadcnTooltipTriggerProps extends Omit<React.HTMLAttributes<HTMLElement>, 'className'> {
+  className?: string
+  render?: ShadcnRender
+  delay?: number
+}
+export declare const ShadcnTooltipTrigger: React.ComponentType<ShadcnTooltipTriggerProps>
+export interface ShadcnTooltipContentProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'className'> {
+  className?: string
+  side?: 'top' | 'bottom' | 'left' | 'right' | 'inline-start' | 'inline-end'
+  sideOffset?: number
+  align?: 'start' | 'center' | 'end'
+}
+export declare const ShadcnTooltipContent: React.ComponentType<ShadcnTooltipContentProps>
+
+/* Card — rounded-xl card with a hairline ring; `size="sm"` tightens it. */
+export interface ShadcnCardProps extends React.HTMLAttributes<HTMLDivElement> {
+  size?: 'default' | 'sm'
+}
+export declare const ShadcnCard: React.ComponentType<ShadcnCardProps>
+export declare const ShadcnCardHeader: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
+export declare const ShadcnCardTitle: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
+export declare const ShadcnCardDescription: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
+export declare const ShadcnCardAction: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
+export declare const ShadcnCardContent: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
+export declare const ShadcnCardFooter: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
+
+/* Progress — a 4px muted track; `value` 0–100 (null = indeterminate).
+   Children (a label, the value) sit above the track. */
+export interface ShadcnProgressProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'className'> {
+  className?: string
+  value: number | null
+  max?: number
+}
+export declare const ShadcnProgress: React.ComponentType<ShadcnProgressProps>
+
+/* Checkbox and Switch — Base UI controls. `onCheckedChange` gets the new
+   state first. */
+export interface ShadcnCheckedProps extends Omit<React.HTMLAttributes<HTMLElement>, 'className' | 'onChange' | 'defaultChecked'> {
+  className?: string
+  checked?: boolean
+  defaultChecked?: boolean
+  indeterminate?: boolean
+  disabled?: boolean
+  onCheckedChange?: (checked: boolean) => void
+}
+export declare const ShadcnCheckbox: React.ComponentType<ShadcnCheckedProps>
+export declare const ShadcnSwitch: React.ComponentType<Omit<ShadcnCheckedProps, 'indeterminate'>>
+
+/* Textarea — the shadcn field, auto-growing with its content
+   (`field-sizing: content`). */
+export declare const ShadcnTextarea: React.ComponentType<
+  React.TextareaHTMLAttributes<HTMLTextAreaElement> & React.RefAttributes<HTMLTextAreaElement>
+>
+
+/* Avatar — a round image with a fallback (initials); `size` sm 24px,
+   default 32px, lg 40px. `ShadcnAvatarGroup` overlaps a stack of them. */
+export interface ShadcnAvatarProps extends Omit<React.HTMLAttributes<HTMLSpanElement>, 'className'> {
+  className?: string
+  size?: 'default' | 'sm' | 'lg'
+}
+export declare const ShadcnAvatar: React.ComponentType<ShadcnAvatarProps>
+export declare const ShadcnAvatarImage: React.ComponentType<
+  Omit<React.ImgHTMLAttributes<HTMLImageElement>, 'className'> & { className?: string }
+>
+export declare const ShadcnAvatarFallback: React.ComponentType<
+  Omit<React.HTMLAttributes<HTMLSpanElement>, 'className'> & { className?: string }
+>
+export declare const ShadcnAvatarGroup: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
+export declare const ShadcnAvatarGroupCount: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
+
+/* Kbd — a muted key cap; `ShadcnKbdGroup` spaces a chord. */
+export declare const ShadcnKbd: React.ComponentType<React.HTMLAttributes<HTMLElement>>
+export declare const ShadcnKbdGroup: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
+
+/* Skeleton — a pulsing muted block; size it with your own class. */
+export declare const ShadcnSkeleton: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
+
+/* Dropdown submenu — a row that opens a nested menu to its side. */
+export interface ShadcnDropdownMenuSubProps {
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  children?: React.ReactNode
+}
+export declare const ShadcnDropdownMenuSub: React.ComponentType<ShadcnDropdownMenuSubProps>
+export interface ShadcnDropdownMenuSubTriggerProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'className'> {
+  className?: string
+  inset?: boolean
+  disabled?: boolean
+}
+export declare const ShadcnDropdownMenuSubTrigger: React.ComponentType<ShadcnDropdownMenuSubTriggerProps>
+export declare const ShadcnDropdownMenuSubContent: React.ComponentType<ShadcnDropdownMenuContentProps>
+
 export interface CodeEditorHandle {
   focus(): void
   /** Put the cursor on `line` (1-based, clamped), scroll the pane that holds
@@ -1684,12 +2394,46 @@ export interface CodeEditorSelection {
   endColumn: number
   text: string
 }
-/** An action offered on a selection, in a small floating bar by its end. */
+/** An action offered on a selection, in a small floating bar above it. */
 export interface CodeEditorSelectionAction {
   id: string
   label: string
   icon?: React.ReactNode
+  /** A chord that runs the action while text is selected and the editor has
+      focus, in the console's shortcut syntax (`Mod+L`); shown beside the label. */
+  shortcut?: string
   run(selection: CodeEditorSelection): void
+}
+/** What Quick Edit rewrites: the selection, or the whole file around it. */
+export type CodeEditorQuickEditScope = 'selection' | 'file'
+export interface CodeEditorQuickEditRequest {
+  /** What the person asked for, trimmed. */
+  instruction: string
+  scope: CodeEditorQuickEditScope
+  /** The selection the prompt was opened on, 1-based. */
+  selection: CodeEditorSelection
+  /** The whole buffer as it was when the prompt was sent. */
+  value: string
+  /** Monaco language id of the buffer. */
+  language: string
+  /** The model picked in the card (`provider::model`); null = the caller's default.
+      Absent on consoles without the card's picker. */
+  model?: string | null
+  /** The reasoning effort picked with it; `default` = the model's own. */
+  thinkingLevel?: string
+  /** Aborts when the person stops or closes the prompt. */
+  signal: AbortSignal
+}
+/** The caller's side of the editor's inline "edit with AI" prompt. */
+export interface CodeEditorQuickEdit {
+  /** Text that replaces the selection (or the whole file, for `file`). Reject to show an error. */
+  run(request: CodeEditorQuickEditRequest): Promise<string>
+  /** Chord that opens the prompt on a selection. Default `Mod+I`. */
+  shortcut?: string
+  /** The model the card's picker starts on (`provider::model`), e.g. the chat's. */
+  model?: string | null
+  /** Label for the model when the console has no catalog to pick from. */
+  modelLabel?: string | null
 }
 export interface CodeEditorProps {
   value: string
@@ -1724,9 +2468,26 @@ export interface CodeEditorProps {
   wordWrap?: boolean
   /** Render the minimap; only meaningful together with `fill`. */
   minimap?: boolean
+  /** Code size in px; line height follows at 1.5×. Default 12.5 on 19. */
+  fontSize?: number
   /** Actions shown in a discreet floating bar whenever text is selected
       ("Reference in chat", …). Empty or absent: no bar. */
   selectionActions?: readonly CodeEditorSelectionAction[]
+  /** Offer Quick Edit on a selection (⌘I by default, plus a "Quick Edit"
+      button in the selection bar): an inline prompt whose answer, from
+      `run`, replaces the selected code as one undoable edit, then Accept /
+      Reject. Absent on older consoles (the prop is ignored). */
+  quickEdit?: CodeEditorQuickEdit
+  /** The editor's right-click menu, VS Code's: Go to Definition, Rename,
+      Format Document, Refactor…, Cut / Copy / Paste, Command Palette, plus
+      the selection actions and Quick Edit. Off by default (prose fields). */
+  contextMenu?: boolean
+  /** Where the reader was (scroll, cursor, selection), from an earlier
+      `onViewStateChange`: restored once, when the editor mounts. Opaque. */
+  initialViewState?: unknown
+  /** The reader's place, reported as they scroll or move the cursor and once
+      more as the editor goes away. Decided at mount. Absent on older consoles. */
+  onViewStateChange?: (state: unknown) => void
 }
 /** The console's Monaco-backed code editor — the one editor for every code
     or long-text editing surface, themed by the console's design tokens in
@@ -1793,6 +2554,12 @@ export interface ModelPickerProps {
   placeholder?: string
   showProviderConfiguration?: boolean
   showReasoningEffort?: boolean
+  /**
+   * A choice that stores no model (the worker resolves one itself). It leads
+   * the list, is selected while `value` is null, and its label is the trigger
+   * whenever `value` is null, loading and empty catalogs included.
+   */
+  automatic?: { label: string; onSelect: () => void }
   className?: string
 }
 /** The Console's responsive searchable model catalog picker. */
@@ -1878,8 +2645,11 @@ export interface DirectoryPickerProps {
   /** The stack's launch folder, pinned at the top of the projects list. */
   defaultDir?: string | null
   className?: string
-  /** `inline`: a text-only trigger for use inside a sentence. */
-  triggerAppearance?: 'default' | 'inline'
+  /**
+   * `inline`: a text-only trigger for use inside a sentence. `chip`: a
+   * dropdown-looking trigger (hover fill and a caret) for a standalone choice.
+   */
+  triggerAppearance?: 'default' | 'inline' | 'chip'
   /** Trigger copy while no directory has been resolved yet. */
   emptyLabel?: string
   /** `embedded`: only the picker content, inside an existing sheet page. */
@@ -2022,7 +2792,7 @@ export interface MetaRowProps extends React.HTMLAttributes<HTMLDivElement> {
   /** Label/value pairs, values in mono; free-form children (chips) follow. */
   items?: readonly MetaRowItem[]
 }
-/** The wrapping metadata strip a function-trigger card opens with. */
+/** The wrapping metadata strip a function-call card opens with. */
 export declare const MetaRow: React.ComponentType<MetaRowProps>
 export interface ActionLineProps extends React.HTMLAttributes<HTMLDivElement> {
   /** Leading 16 px icon (a Lucide element). */

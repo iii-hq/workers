@@ -7,21 +7,21 @@ fn directory() -> PathBuf {
 }
 
 // Explicit flush tests own the lifecycle; no immediate background tick races them.
-fn manual_store(dir: &Path) -> KvStore {
+pub(super) fn manual_store(dir: &Path) -> KvStore {
     KvStore {
         store: Arc::new(RwLock::new(HashMap::new())),
         file_store_dir: Some(dir.to_path_buf()),
         dirty: Arc::new(RwLock::new(HashMap::new())),
         save_loop_stop: Arc::new(std::sync::Mutex::new(None)),
         flush_lock: Arc::new(tokio::sync::Mutex::new(())),
+        backoff: Arc::default(),
         default_interval: 60_000,
     }
 }
 
 fn read_legacy(dir: &Path, index: &str) -> IndexMap<String, Value> {
     let bytes = std::fs::read(dir.join(index_file_name(index))).unwrap();
-    let value = rkyv::from_bytes::<KeyStorage, rkyv::rancor::Error>(&bytes).unwrap();
-    serde_json::from_str(&value.0).unwrap()
+    serde_json::from_str(disk_format::decode_legacy(&bytes).unwrap()).unwrap()
 }
 
 #[tokio::test]
@@ -67,9 +67,13 @@ fn archive_is_byte_compatible_with_legacy_and_load_validates() {
         ]),
     ];
     for (i, data) in fixtures.into_iter().enumerate() {
-        let legacy = rkyv::to_bytes::<rkyv::rancor::Error>(&KeyStorage(
-            serde_json::to_string(&data).unwrap(),
-        ))
+        // encode_legacy is pinned to rkyv's 32-bit layout by disk_format's
+        // fixtures, so this is the archive the builtin kv writes.
+        let mut legacy = Vec::new();
+        disk_format::encode_legacy(
+            &mut legacy,
+            serde_json::to_string(&data).unwrap().as_bytes(),
+        )
         .unwrap();
         let shared: Scope = data
             .iter()
@@ -835,4 +839,115 @@ async fn delete_can_return_its_shared_pre_delete_value_with_unchanged_event_fiel
         new_value: Value::Null,
     };
     assert_eq!(serde_json::to_value(event).unwrap()["old_value"], expected);
+}
+
+/// The state page deletes a scope by deleting its keys; the scope must then
+/// leave `list_groups` right away, not only after a restart reloads disk.
+#[tokio::test]
+async fn deleting_the_last_key_drops_the_scope_from_list_groups() {
+    let store = in_memory_store();
+    store
+        .set("gone".into(), "a".into(), serde_json::json!(1))
+        .await;
+    store
+        .set("gone".into(), "b".into(), serde_json::json!(2))
+        .await;
+    store
+        .set("kept".into(), "x".into(), serde_json::json!(3))
+        .await;
+
+    drop(store.delete("gone".into(), "a".into()).await);
+    let mut groups = store.list_groups().await;
+    groups.sort();
+    assert_eq!(groups, vec!["gone".to_string(), "kept".to_string()]);
+
+    drop(store.delete("gone".into(), "b".into()).await);
+    assert_eq!(store.list_groups().await, vec!["kept".to_string()]);
+    assert!(store.list_keys("gone".into()).await.is_empty());
+
+    // Writing again recreates it.
+    store
+        .set("gone".into(), "c".into(), serde_json::json!(4))
+        .await;
+    let mut groups = store.list_groups().await;
+    groups.sort();
+    assert_eq!(groups, vec!["gone".to_string(), "kept".to_string()]);
+}
+
+// A directory where the scope file belongs makes the final rename fail.
+fn block_scope_file(dir: &Path, index: &str) -> PathBuf {
+    let blocker = dir.join(index_file_name(index));
+    std::fs::create_dir_all(blocker.join("blocker")).unwrap();
+    blocker
+}
+
+#[test]
+fn failed_persist_removes_the_temporary_file() {
+    let dir = directory();
+    block_scope_file(&dir, "s");
+    let scope: Scope = IndexMap::from([("k".to_string(), Arc::new(Value::Bool(true)))]);
+    let error = persist_index_to_disk(&dir, "s", &scope).unwrap_err();
+    assert!(format!("{error:#}").contains("scope JSON"));
+    assert!(!dir.join(format!("{}.tmp", index_file_name("s"))).exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failing_scope_backs_off_until_the_shutdown_flush() {
+    let dir = directory();
+    let blocker = block_scope_file(&dir, "s");
+    let store = manual_store(&dir);
+    store.set("s".into(), "k".into(), Value::Bool(true)).await;
+    let tick = || {
+        KvStore::flush_dirty(
+            &store.store,
+            &store.dirty,
+            &store.flush_lock,
+            &store.backoff,
+            &dir,
+            false,
+        )
+    };
+    assert!(tick().await.is_err());
+    assert_eq!(lock_backoff(&store.backoff)["s"].failures, 1);
+    // The next tick is inside the backoff window: nothing is written or counted.
+    assert!(tick().await.is_ok());
+    assert_eq!(lock_backoff(&store.backoff)["s"].failures, 1);
+    assert!(store.dirty.read().await.contains_key("s"));
+    // The shutdown flush ignores the backoff.
+    assert!(store.flush().await.is_err());
+    assert_eq!(lock_backoff(&store.backoff)["s"].failures, 2);
+    std::fs::remove_dir_all(blocker).unwrap();
+    store.flush().await.unwrap();
+    assert!(lock_backoff(&store.backoff).is_empty());
+    assert!(store.dirty.read().await.is_empty());
+    assert_eq!(*load_store_from_dir(&dir)["s"]["k"], Value::Bool(true));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn retry_delay_doubles_up_to_the_cap() {
+    assert_eq!(retry_delay(1), RETRY_BASE_DELAY);
+    assert_eq!(retry_delay(2), RETRY_BASE_DELAY * 2);
+    assert_eq!(retry_delay(u32::MAX), RETRY_MAX_DELAY);
+}
+
+// Needs about 4 GiB of RAM: run with `cargo test --release -- --ignored`.
+#[test]
+#[ignore = "allocates a scope larger than 1 GiB"]
+fn scope_over_one_gib_persists_and_loads() {
+    let dir = directory();
+    let value_len = disk_format::LEGACY_MAX_JSON_BYTES;
+    let scope: Scope = IndexMap::from([(
+        "k".to_string(),
+        Arc::new(Value::String("a".repeat(value_len))),
+    )]);
+    persist_index_to_disk(&dir, "big", &scope).unwrap();
+    drop(scope);
+    let file = std::fs::read(dir.join(index_file_name("big"))).unwrap();
+    assert_eq!(file[..8], disk_format::MAGIC);
+    drop(file);
+    let loaded = load_store_from_dir(&dir);
+    assert_eq!(loaded["big"]["k"].as_str().map(str::len), Some(value_len));
+    std::fs::remove_dir_all(dir).unwrap();
 }

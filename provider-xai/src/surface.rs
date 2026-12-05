@@ -9,8 +9,8 @@
 //! registration emits.
 
 use llm_router::types::router::{
-    ProviderAbortRequest, ProviderAbortResponse, ProviderReadyAck, ProviderStreamInput,
-    ProviderStreamOutput, RefreshModelsRequest, RefreshModelsResponse, RouterReadyEvent,
+    DiscoveryRefreshResponse, ProviderAbortRequest, ProviderAbortResponse, ProviderReadyAck,
+    ProviderStreamInput, ProviderStreamOutput, RefreshModelsRequest, RouterReadyEvent,
 };
 
 pub const STREAM_ID: &str = "provider::xai::stream";
@@ -23,15 +23,13 @@ pub const ABORT_DESC: &str = "Cancel the in-flight upstream stream for a request
 
 pub const REFRESH_MODELS_ID: &str = "provider::xai::refresh_models";
 pub const REFRESH_MODELS_DESC: &str = "Refresh the xAI catalog slice from GET /v1/models and \
-     reconcile it through the router; returns the model count written.";
+     reconcile it through the router; returns ok, retained model count and safe discovery outcome.";
 
 pub const COUNT_TOKENS_ID: &str = "provider::xai::count_tokens";
-pub const COUNT_TOKENS_DESC: &str =
-    "Count prompt tokens for {model, system_prompt?, tools?, messages} with Grok's tokenizer upstream; never runs the model and costs nothing.";
+pub const COUNT_TOKENS_DESC: &str = "Count prompt tokens for {model, system_prompt?, tools?, messages, response_format?} with Grok's tokenizer upstream plus xAI's measured prompt overhead; never runs the model and costs nothing.";
 
 pub const ON_ROUTER_READY_ID: &str = "provider::xai::on_router_ready";
-pub const ON_ROUTER_READY_DESC: &str =
-    "Internal: router::ready subscriber that re-declares this provider and refreshes its catalog.";
+pub const ON_ROUTER_READY_DESC: &str = "Internal: re-declares this provider and refreshes its catalog on every router::on-ready event.";
 
 /// One function's complete agent-facing wire surface: id, registration
 /// description, and the schemars-derived request/response schemas.
@@ -67,7 +65,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
     vec![
         spec::<ProviderStreamInput, ProviderStreamOutput>(STREAM_ID, STREAM_DESC),
         spec::<ProviderAbortRequest, ProviderAbortResponse>(ABORT_ID, ABORT_DESC),
-        spec::<RefreshModelsRequest, RefreshModelsResponse>(REFRESH_MODELS_ID, REFRESH_MODELS_DESC),
+        spec::<RefreshModelsRequest, DiscoveryRefreshResponse>(
+            REFRESH_MODELS_ID,
+            REFRESH_MODELS_DESC,
+        ),
         spec::<RouterReadyEvent, ProviderReadyAck>(ON_ROUTER_READY_ID, ON_ROUTER_READY_DESC),
         spec::<crate::count_tokens::CountTokensRequest, crate::count_tokens::CountTokensResponse>(
             COUNT_TOKENS_ID,

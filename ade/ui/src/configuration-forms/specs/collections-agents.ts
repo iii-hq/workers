@@ -1,4 +1,5 @@
 import {
+  model,
   number,
   object,
   password,
@@ -107,6 +108,11 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           text('events_stream', 'Events stream'),
           text('raw_events_stream', 'Raw events stream'),
           toggle('iii_context', 'Prepend iii context', undefined, { defaultValue: true }),
+          toggle(
+            'external_sessions',
+            'External sessions',
+            'List every Claude Code session on the terminal host, not only this worker’s, and let background ones there be opened and stopped.',
+          ),
         ],
       },
       {
@@ -135,6 +141,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'raw_events_stream',
       'iii_context',
       'claude_executable',
+      'external_sessions',
       'terminal.executable',
       'terminal.args[]',
       'terminal.workspace_dir',
@@ -182,7 +189,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'harness',
     title: 'Harness',
-    description: 'Turn budgets, RPC limits, dispatch policy and session filesystem defaults.',
+    description: 'Turn budgets, RPC limits, dispatch policy, commit attribution and session filesystem defaults.',
     sections: [
       {
         title: 'Turn budgets',
@@ -220,6 +227,17 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
         ],
       },
       {
+        title: 'Git commits',
+        fields: [
+          toggle(
+            'co_author',
+            'Co-author trailer',
+            'Tells agents to end every git commit message with “Co-authored-by: iii harness (<model>)”.',
+            { defaultValue: true },
+          ),
+        ],
+      },
+      {
         title: 'Parentless sessions',
         fields: [
           object(
@@ -232,12 +250,12 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
               stringList('deny', 'Deny', 'Function IDs or globs removed from the allow set.', {
                 itemLabel: 'Function glob',
               }),
-              select('expose', 'Exposure mode', [choice('agent_trigger', 'Agent trigger'), choice('native', 'Native')]),
+              select('expose', 'Exposure mode', [choice('agent_call', 'Agent call'), choice('native', 'Native')]),
             ],
             'Policy used by a parentless spawn with no explicit function list. Turning it off stores null (deny all).',
             {
               optional: true,
-              defaultValue: { allow: ['*'], deny: [], expose: 'agent_trigger' },
+              defaultValue: { allow: ['*'], deny: [], expose: 'agent_call' },
               disabledValue: null,
             },
           ),
@@ -265,6 +283,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'stream_coalesce_ms',
       'sweep_expression',
       'call_reconciliation',
+      'co_author',
       'default_functions.allow[]',
       'default_functions.deny[]',
       'default_functions.expose',
@@ -282,18 +301,48 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           toggle('enabled', 'Run scheduled passes', undefined, { defaultValue: true }),
           number('interval_hours', 'Interval (hours)', undefined, { min: 1 }),
           toggle('dry_run', 'Dry run', 'Plan supersedes without writing changes.'),
-          stringList('banks', 'Banks', 'Empty processes every bank.', { itemLabel: 'Bank' }),
+        ],
+      },
+      {
+        title: 'Scope and limits',
+        fields: [
+          stringList('banks', 'Banks', 'Only these banks are consolidated.', {
+            itemLabel: 'Bank',
+            emptyLabel: 'Every bank',
+            addLabel: 'Add bank',
+          }),
           number('max_supersedes_per_run', 'Supersedes per run', undefined, { min: 1 }),
+          number('max_llm_calls_per_run', 'Model calls per run', 'Zero makes no model calls.', { min: 0 }),
         ],
       },
       {
         title: 'Model assistance',
         fields: [
-          toggle('llm_assist_enabled', 'Enable model assistance'),
-          text('llm_model', 'Judge model', 'Empty uses the first router model.'),
+          model(
+            'llm_model',
+            'Model',
+            'Used by the judge, alias, semantic, promote and verify tiers. Automatic uses the default model of the first usable provider.',
+            { automatic: true },
+          ),
+          toggle('llm_assist_enabled', 'Judge tier', 'Confirms reorder merges and promotes standing instructions.'),
           number('promote_corroboration_threshold', 'Promotion threshold', 'Zero disables learned-rule promotion.', {
             min: 0,
           }),
+          toggle('semantic_enabled', 'Semantic tier', 'Merges paraphrases and outdated states among new memories.', {
+            defaultValue: true,
+          }),
+          toggle(
+            'promote_decisions_enabled',
+            'Promote tier',
+            'Rewrites a decision tied to a ticket without the ticket key, which moves to its entities, so it outlives the ticket.',
+          ),
+          toggle('verify_enabled', 'Verify tier', 'Checks each note against the transcript it came from.'),
+          toggle(
+            'alias_merge_enabled',
+            'Alias merge',
+            'Retags memories whose entity handle is another spelling of a handle in use. A near spelling merges only after the model confirms it.',
+            { defaultValue: true },
+          ),
         ],
       },
     ],
@@ -303,9 +352,14 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'dry_run',
       'banks[]',
       'max_supersedes_per_run',
+      'max_llm_calls_per_run',
       'llm_assist_enabled',
       'llm_model',
       'promote_corroboration_threshold',
+      'semantic_enabled',
+      'promote_decisions_enabled',
+      'verify_enabled',
+      'alias_merge_enabled',
     ],
   },
   {

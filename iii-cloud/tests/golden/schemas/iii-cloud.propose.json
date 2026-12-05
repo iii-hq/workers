@@ -1,0 +1,176 @@
+{
+  "description": "Prepare a rollback, a cancel or a retry of one deployment for the person to confirm. It only reads (GET) and changes nothing in iii cloud: it checks the deployment can take the action, and answers the proposal (action, environment, project, the deployment, what serves now, and for a rollback what comes back and what stays) or an error with a code and a message to repeat to the person (ALREADY_LIVE, NOT_A_ROLLBACK_TARGET, NOT_RUNNING, NOT_RETRYABLE). The chat draws a card from the answer, and the person confirms there, on the page; you never do. Say the confirmation waits on the card, never that it was done.",
+  "function_id": "iii-cloud::propose",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "ProposeAction": {
+        "description": "What `iii-cloud::propose` prepares for the person to confirm.",
+        "enum": [
+          "rollback",
+          "cancel",
+          "retry"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "`iii-cloud::propose` input.",
+    "properties": {
+      "action": {
+        "$ref": "#/definitions/ProposeAction"
+      },
+      "deployment_id": {
+        "description": "The deployment to roll back to, cancel or retry.",
+        "type": "string"
+      },
+      "environment_id": {
+        "description": "The environment the deployment belongs to.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "action",
+      "deployment_id",
+      "environment_id"
+    ],
+    "title": "ProposeRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ProposalDeployment": {
+        "properties": {
+          "finished_at": {
+            "description": "When the deployment ended, if it did.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "number": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "sha": {
+            "type": "string"
+          },
+          "status": {
+            "description": "The cloud's status: queued, in_progress, needs_action, ready, failed, replaced or canceled.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "number",
+          "sha",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ProposalPreview": {
+        "description": "What a rollback brings back and what stays, as iii cloud's preview says.",
+        "properties": {
+          "queue": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "returns": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "side_effects": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "stays": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "ProposeAction": {
+        "description": "What `iii-cloud::propose` prepares for the person to confirm.",
+        "enum": [
+          "rollback",
+          "cancel",
+          "retry"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "A proposal the person confirms on the card in the chat. Nothing was changed in iii cloud.",
+    "properties": {
+      "action": {
+        "$ref": "#/definitions/ProposeAction"
+      },
+      "deployment": {
+        "$ref": "#/definitions/ProposalDeployment"
+      },
+      "environment": {
+        "type": "string"
+      },
+      "environment_id": {
+        "type": "string"
+      },
+      "preview": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ProposalPreview"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "A rollback's preview; null for cancel and retry."
+      },
+      "project": {
+        "type": "string"
+      },
+      "serving": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ProposalDeployment"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "What the environment serves now; null when nothing is live."
+      }
+    },
+    "required": [
+      "action",
+      "deployment",
+      "environment",
+      "environment_id",
+      "project"
+    ],
+    "title": "Proposal",
+    "type": "object"
+  }
+}

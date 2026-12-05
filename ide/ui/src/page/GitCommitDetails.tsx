@@ -26,6 +26,7 @@ import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
@@ -212,9 +213,9 @@ export const GitCommitDetails = memo(function GitCommitDetails({
       title: each.status === 'deleted' ? `Remove ${name}?` : `Replace ${name} with its version at ${short}?`,
       description:
         each.status === 'deleted'
-          ? `The commit deleted it: the working copy goes, uncommitted changes to it too.`
-          : 'Uncommitted changes to it are lost.',
-      confirmLabel: each.status === 'deleted' ? 'Remove' : 'Replace',
+          ? 'This commit deleted the file. Your copy is removed, with any uncommitted changes to it.'
+          : 'Any uncommitted changes to the file are lost.',
+      confirmLabel: each.status === 'deleted' ? 'Remove file' : 'Replace file',
       tone: 'danger',
     })
     // Only its own path, as WebStorm does: a rename's old name may hold
@@ -352,24 +353,28 @@ export const GitCommitDetails = memo(function GitCommitDetails({
               </IconButton>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="shui-git-view-menu">
-              <DropdownMenuLabel>Group by</DropdownMenuLabel>
-              <DropdownMenuCheckboxItem checked={view.grouped} onCheckedChange={(grouped) => onView({ grouped })}>
-                Directory
-              </DropdownMenuCheckboxItem>
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>Group by</DropdownMenuLabel>
+                <DropdownMenuCheckboxItem checked={view.grouped} onCheckedChange={(grouped) => onView({ grouped })}>
+                  Directory
+                </DropdownMenuCheckboxItem>
+              </DropdownMenuGroup>
               <DropdownMenuSeparator />
-              <DropdownMenuLabel>Layout</DropdownMenuLabel>
-              {/* The preview sits in the details' place: they come back with it off. */}
-              <DropdownMenuCheckboxItem
-                checked={view.info}
-                disabled={view.preview}
-                onCheckedChange={(info) => onView({ info })}
-              >
-                Show details
-                {view.preview ? <span className="shui-git-faint"> (the diff preview is in their place)</span> : null}
-              </DropdownMenuCheckboxItem>
-              <DropdownMenuCheckboxItem checked={view.preview} onCheckedChange={(preview) => onView({ preview })}>
-                Show diff preview
-              </DropdownMenuCheckboxItem>
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>Layout</DropdownMenuLabel>
+                {/* The preview sits in the details' place: they come back with it off. */}
+                <DropdownMenuCheckboxItem
+                  checked={view.info}
+                  disabled={view.preview}
+                  onCheckedChange={(info) => onView({ info })}
+                >
+                  Show details
+                  {view.preview ? <span className="shui-git-faint"> (the diff preview is in their place)</span> : null}
+                </DropdownMenuCheckboxItem>
+                <DropdownMenuCheckboxItem checked={view.preview} onCheckedChange={(preview) => onView({ preview })}>
+                  Show diff preview
+                </DropdownMenuCheckboxItem>
+              </DropdownMenuGroup>
             </DropdownMenuContent>
           </DropdownMenu>
           <p className="shui-git-pane-title">

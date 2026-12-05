@@ -3,13 +3,13 @@
 //! Each source produces a [`DownloadResult`] describing what landed on
 //! disk. The high-level `skills::download` function in
 //! [`crate::functions::download`] picks one of these based on the
-//! incoming arguments and fires the `skills::on-change` /
-//! `system-prompts::on-change` / `agents::on-change` triggers afterwards.
+//! incoming arguments and calls `skills::on-change` /
+//! `system-prompts::on-change` / `agents::on-change` afterwards.
 
 pub mod git;
 pub mod registry;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -31,15 +31,36 @@ pub fn build_http_client(timeout_ms: u64) -> Result<reqwest::Client, String> {
         .map_err(|e| format!("build http client: {e}"))
 }
 
+/// An agent profile a registry download did not write because the file on
+/// disk is not this worker's untouched copy.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+pub struct SkippedAgent {
+    pub id: String,
+    /// The owning kit (`<handle>/<name>`), `worker <name>` for a profile
+    /// another worker wrote, or `project` for one made or edited here.
+    pub owned_by: String,
+}
+
 /// Outcome of a single `skills::download` invocation. The high-level
 /// function turns this into a JSON response and uses the counts to
-/// decide which `on-change` triggers to fan out.
+/// decide which `on-change` functions to call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadResult {
     pub namespace: String,
     pub skills_written: Vec<String>,
     pub system_prompts_written: Vec<String>,
     pub agents_written: Vec<String>,
+    /// Registry agent entries left alone: a kit, another worker or the
+    /// project owns the file on disk.
+    pub agents_skipped: Vec<SkippedAgent>,
+    /// sha256 of every agent profile written, by id — recorded in the
+    /// worker's completion marker so profile origins can be told apart.
+    pub agent_shas: BTreeMap<String, String>,
+    /// sha256 of every other file of the bundle, by namespace-relative path —
+    /// recorded in the marker so the next download can tell an edited file.
+    pub file_shas: BTreeMap<String, String>,
+    /// Version the registry answered with, when it said.
+    pub version: Option<String>,
 }
 
 impl DownloadResult {
@@ -49,6 +70,10 @@ impl DownloadResult {
             skills_written: Vec::new(),
             system_prompts_written: Vec::new(),
             agents_written: Vec::new(),
+            agents_skipped: Vec::new(),
+            agent_shas: BTreeMap::new(),
+            file_shas: BTreeMap::new(),
+            version: None,
         }
     }
 
@@ -93,6 +118,27 @@ pub fn validate_relative_path(raw: &str) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+/// A file's current bytes, `None` when there is no such file. Any other
+/// failure is an error: a file that cannot be read must not be replaced.
+pub fn read_existing(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("read {}: {e}", path.display())),
+    }
+}
+
+/// Copy `contents`, the current bytes of `path`, to `<file>.<sha>.bak` next
+/// to it. Named by content, so one backup never replaces another.
+pub fn back_up(path: &Path, contents: &[u8]) -> Result<PathBuf, String> {
+    let sha = crate::kits::lock::sha256_hex(contents);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.bak", &sha[..8]));
+    let backup = path.with_file_name(name);
+    std::fs::write(&backup, contents).map_err(|e| format!("write {}: {e}", backup.display()))?;
+    Ok(backup)
+}
+
 /// Atomically write `contents` to `dest` by writing to `dest.tmp` first
 /// and then renaming. Creates the parent directory if missing.
 pub fn write_file_atomic(dest: &Path, contents: &[u8]) -> Result<(), String> {
@@ -121,8 +167,8 @@ pub fn write_file_atomic(dest: &Path, contents: &[u8]) -> Result<(), String> {
 /// writes from external ones (worker-mediated writes already fan out a
 /// precise on-change op; re-reporting them as `external` would double-
 /// wake subscribers). TTL bounds the map when no watcher is draining
-/// (tests, watch-init failure). Best-effort: a symlinked skills root or
-/// >TTL watcher lag yields a spurious extra refresh, never a lost one.
+/// (tests, watch-init failure). Best-effort: >TTL watcher lag yields a
+/// spurious extra refresh, never a lost one.
 static SELF_WRITES: OnceLock<Mutex<HashMap<PathBuf, Instant>>> = OnceLock::new();
 const SELF_WRITE_TTL: Duration = Duration::from_secs(5);
 

@@ -26,28 +26,28 @@ fn text_content(message: &Value) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// The live pre-generate binding, if any. Shared with the configuration
-/// change handler so an `inject_hint` flip can bind/unbind at runtime.
-pub type HintBindingState = iii_config_client::BindingSlot;
+/// The live pre-generate observer, if any. Shared with the configuration
+/// change handler so an `inject_hint` flip can observe or dispose at runtime.
+pub type HintObserverSlot = iii_config_client::ObserverSlot;
 
-/// Reconcile the live binding with the configured `inject_hint` value:
-/// on → bind once; off → unregister and drop the handle. Idempotent under
-/// repeated config events, and a failed bind retries on the next event.
-/// If the harness is not up yet the engine parks the binding as a pending
-/// intent and activates it when the trigger type registers (recoverable
-/// triggers). `on_error: fail_open` is mandatory: pre_generate defaults
+/// The harness's pre-generate hook function this worker observes.
+pub const PRE_GENERATE_HOOK_FN: &str = "harness::hook::on-pre-generate";
+
+/// Reconcile the live observer with the configured `inject_hint` value:
+/// on → observe once; off → dispose it and drop the handle. Idempotent under
+/// repeated config events. While the harness is not up the observer stays
+/// `pending`, and it becomes active when the harness registers the hook
+/// function. `on_error: fail_open` is mandatory: pre-generate hooks default
 /// fail-CLOSED, and a missing hint must never block a turn.
-pub fn apply(iii: &iii_sdk::IIIClient, state: &HintBindingState, enabled: bool) {
+pub fn apply(iii: &iii_sdk::IIIClient, state: &HintObserverSlot, enabled: bool) {
     state.reconcile(
         enabled,
         || {
-            iii_config_client::try_bind(
-                iii,
-                iii_sdk::protocol::RegisterTriggerInput::new(
-                    "harness::hook::pre-generate",
-                    "directory::pre-generate",
+            iii.observe(
+                iii_sdk::Source::function(PRE_GENERATE_HOOK_FN).args(
                     serde_json::json!({ "priority": 100, "timeout_ms": 5000, "on_error": "fail_open" }),
                 ),
+                "directory::pre-generate",
             )
         },
         "inject_hint on: the search hint can join agent generations",
@@ -62,6 +62,9 @@ pub struct PreGenerateHookRequest {
     pub step: u64,
     pub depth: u32,
     pub generate: GeneratePayload,
+    /// The calling harness's own namespace. Only namespace-aware harnesses send it; without it the hint stays as before.
+    #[serde(default)]
+    pub own_namespace: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
@@ -71,8 +74,8 @@ pub struct GeneratePayload {
     pub functions_generation: u64,
     pub tools: Vec<ToolSchema>,
     /// How the harness exposes functions to the model for this generation.
-    /// Absent on harnesses that predate the field, which only ever exposed
-    /// through agent_trigger by default.
+    /// Absent on harnesses that predate the field, which exposed functions
+    /// through the call tool.
     #[serde(default)]
     pub expose: ExposeKind,
 }
@@ -80,8 +83,12 @@ pub struct GeneratePayload {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ExposeKind {
+    // The model calls functions through the harness's `agent_call` tool;
+    // stored configuration may still name it `agent_trigger`. A plain
+    // comment, so the schema keeps one enum for the documented modes.
     #[default]
-    AgentTrigger,
+    #[serde(alias = "agent_trigger")]
+    AgentCall,
     Native,
     /// Forward compatibility: an exposure mode this build does not know gets
     /// the mode-neutral call instruction rather than a deserialization error.
@@ -273,19 +280,52 @@ fn guided_by_named_functions(messages: &[Value], tools: &[ToolSchema]) -> bool {
     })
 }
 
+/// The hint's namespace sentence: the caller's own namespace and every other
+/// namespace the catalog holds. `None` when the catalog holds no other one.
+/// Only `agent_call` exposure says to pass `namespace`: a native call has no
+/// envelope, so a `namespace` argument would land in the function's payload.
+fn namespace_line(own: &str, catalog: &[ToolSchema], expose: ExposeKind) -> Option<String> {
+    let others: std::collections::BTreeSet<&str> = catalog
+        .iter()
+        .flat_map(|tool| tool.namespaces.iter().map(String::as_str))
+        .filter(|namespace| *namespace != own)
+        .collect();
+    if others.is_empty() {
+        return None;
+    }
+    let others = others
+        .iter()
+        .map(|namespace| format!("`{namespace}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(match expose {
+        ExposeKind::AgentCall => format!(
+            "Your namespace: `{own}`. A call without `namespace` runs there. Other namespaces: {others}. Pass `namespace` to use a function in one of them.\n"
+        ),
+        ExposeKind::Native | ExposeKind::Other => {
+            format!("Your namespace: `{own}`. Other namespaces: {others}.\n")
+        }
+    })
+}
+
 /// The exact `<discovery_assist>` block one generation receives.
-fn hint_block(functions_generation: u64, expose: ExposeKind) -> String {
+fn hint_block(
+    functions_generation: u64,
+    expose: ExposeKind,
+    namespace_line: Option<&str>,
+) -> String {
     let call_instruction = match expose {
-        ExposeKind::AgentTrigger => {
-            "Invoke it through agent_trigger with this call envelope: { \"function\": \"directory::search_functions\", \"description\": \"<short user-facing search description in the response language>\", \"payload\": { \"capabilities\": [\"<needed capability>\", \"<another needed capability>\"] } }\n"
+        ExposeKind::AgentCall => {
+            "Invoke it through agent_call with this call envelope: { \"function\": \"directory::search_functions\", \"description\": \"<short user-facing search description in the response language>\", \"payload\": { \"capabilities\": [\"<needed capability>\", \"<another needed capability>\"] } }\n"
         }
         ExposeKind::Native | ExposeKind::Other => {
             "Call directory::search_functions directly with its required `capabilities` request field.\n"
         }
     };
+    let namespace_line = namespace_line.unwrap_or("");
     format!(
         "<discovery_assist functions_generation={functions_generation}>\n\
-Before calling any task function whose ID has not already been verified in this conversation by a prior search result, contract lookup, or successful call, call directory::search_functions ONCE at this decision point instead of engine::functions::list. Never invent or call an unverified function ID. A clear capability need is not a verified function ID. This search call is fully specified here; do not look up its contract first. Include short, non-overlapping `capabilities` derived from the goal and current execution state, covering all unmet external capabilities in this ONE call — usually one to six, at most eighteen. Always write every `capabilities` entry in English, even when the user writes in another language; preserve proper names, URLs, and function IDs. Do not search for intrinsic reasoning, summarization, planning, or formatting, and do not repeat needs already represented in the conversation or already satisfied. Requests to summarize provided text or content are ignored. The result contains candidates, not contracts: choose the smallest candidate set the task needs, then BEFORE their first use call engine::functions::info ONCE with {{ \"function_ids\": [\"<selected id>\", \"<another selected id>\"] }}. A call marked pre-verified by a Harness runtime block or update is already verified; use its exact payload directly and do not search for it or fetch its contract. {call_instruction}\
+Before calling any task function whose ID has not already been verified in this conversation by a prior search result, contract lookup, or successful call, call directory::search_functions ONCE at this decision point instead of engine::functions::list. Never invent or call an unverified function ID. A clear capability need is not a verified function ID. This search call is fully specified here; do not look up its contract first. Include short, non-overlapping `capabilities` derived from the goal and current execution state, covering all unmet external capabilities in this ONE call — usually one to six, at most eighteen. Always write every `capabilities` entry in English, even when the user writes in another language; preserve proper names, URLs, and function IDs. Do not search for intrinsic reasoning, summarization, planning, or formatting, and do not repeat needs already represented in the conversation or already satisfied. Requests to summarize provided text or content are ignored. The result contains candidates, not contracts: choose the smallest candidate set the task needs, then BEFORE their first use call engine::functions::info ONCE with {{ \"function_ids\": [\"<selected id>\", \"<another selected id>\"] }}. A call marked pre-verified by a Harness runtime block or update is already verified; use its exact payload directly and do not search for it or fetch its contract. {call_instruction}{namespace_line}\
 </discovery_assist>"
     )
 }
@@ -293,10 +333,14 @@ Before calling any task function whose ID has not already been verified in this 
 /// The hint as an ephemeral tail user message. `timestamp` is mandatory —
 /// the router's message types have no serde default for it — and never
 /// reaches the provider wire.
-fn hint_message(functions_generation: u64, expose: ExposeKind) -> Value {
+fn hint_message(
+    functions_generation: u64,
+    expose: ExposeKind,
+    namespace_line: Option<&str>,
+) -> Value {
     serde_json::json!({
         "role": "user",
-        "content": [{ "type": "text", "text": hint_block(functions_generation, expose) }],
+        "content": [{ "type": "text", "text": hint_block(functions_generation, expose, namespace_line) }],
         "timestamp": now_ms(),
     })
 }
@@ -316,21 +360,22 @@ pub struct HintPreviewRequest {}
 /// the preview renders it as 0.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub struct HintPreviewResponse {
-    pub agent_trigger: String,
+    pub agent_call: String,
     pub native: String,
 }
 
 pub fn hint_preview() -> HintPreviewResponse {
     HintPreviewResponse {
-        agent_trigger: hint_block(0, ExposeKind::AgentTrigger),
-        native: hint_block(0, ExposeKind::Native),
+        agent_call: hint_block(0, ExposeKind::AgentCall, None),
+        native: hint_block(0, ExposeKind::Native, None),
     }
 }
 
 /// One hook pass: inject the hint when every gate clears, otherwise skip
 /// with a stable reason. Pure over the payload's own messages and tools
 /// (except the once-per-turn record), so replays and compaction
-/// re-derive the right outcome on their own.
+/// re-derive the right outcome on their own. The hint's namespace sentence
+/// reads the live catalog.
 pub async fn pre_generate(deps: &Deps, request: PreGenerateHookRequest) -> PreGenerateHookResponse {
     let config = deps.config.load_full();
     let GeneratePayload {
@@ -413,10 +458,14 @@ pub async fn pre_generate(deps: &Deps, request: PreGenerateHookRequest) -> PreGe
             functions_generation,
         );
     }
+    let line = match request.own_namespace.as_deref() {
+        Some(own) => namespace_line(own, &deps.catalog.read().await, expose),
+        None => None,
+    };
     PreGenerateHookResponse {
         decision: "continue".to_string(),
         mutations: Some(PreGenerateMutations {
-            append_messages: vec![hint_message(functions_generation, expose)],
+            append_messages: vec![hint_message(functions_generation, expose, line.as_deref())],
         }),
         annotations: annotation(DiscoveryPassV1 {
             outcome: DiscoveryOutcome::HintInjected,
@@ -443,6 +492,7 @@ mod tests {
             name: name.into(),
             description: format!("{name} description"),
             parameters: json!({ "type": "object" }),
+            namespaces: Vec::new(),
         }
     }
 
@@ -481,8 +531,9 @@ mod tests {
                 })],
                 functions_generation: 3,
                 tools,
-                expose: ExposeKind::AgentTrigger,
+                expose: ExposeKind::AgentCall,
             },
+            own_namespace: None,
         }
     }
 
@@ -521,15 +572,18 @@ mod tests {
         let prompt = hint_text(&response);
         assert!(prompt.starts_with("<discovery_assist"));
         assert!(prompt.contains("call directory::search_functions ONCE"));
-        assert!(prompt
-            .contains("Before calling any task function whose ID has not already been verified"));
+        assert!(
+            prompt.contains(
+                "Before calling any task function whose ID has not already been verified"
+            )
+        );
         assert!(prompt.contains("Never invent or call an unverified function ID"));
         assert!(prompt.contains("A clear capability need is not a verified function ID"));
         assert!(prompt.contains("do not look up its contract first"));
         assert!(prompt.contains("\"description\""));
         assert!(!prompt.contains("functions you do not already know"));
         assert!(!prompt.contains("call no discovery at all"));
-        assert!(prompt.contains("agent_trigger"));
+        assert!(prompt.contains("agent_call"));
         assert!(prompt.contains("\"capabilities\""));
         assert!(!prompt.contains("\"query\""));
         assert!(prompt.contains("current execution state"));
@@ -556,6 +610,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hint_names_own_and_other_namespaces_for_a_namespace_aware_harness() {
+        let deps = deps();
+        *deps.catalog.write().await = Arc::new(vec![
+            ToolSchema {
+                namespaces: vec!["default".into(), "hub".into()],
+                ..tool("shell::exec")
+            },
+            ToolSchema {
+                namespaces: vec!["laptop".into()],
+                ..tool("state::set")
+            },
+        ]);
+        let mut request = request_for("find the stars", wide_tools());
+        request.own_namespace = Some("default".into());
+        let prompt = hint_text(&pre_generate(&deps, request).await);
+        assert!(prompt.ends_with(
+            "Your namespace: `default`. A call without `namespace` runs there. Other namespaces: \
+`hub`, `laptop`. Pass `namespace` to use a function in one of them.\n</discovery_assist>"
+        ));
+        assert_eq!(
+            namespace_line(
+                "default",
+                &[ToolSchema {
+                    namespaces: vec!["default".into()],
+                    ..tool("a::b")
+                }],
+                ExposeKind::AgentCall
+            ),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn native_hint_names_namespaces_without_a_namespace_argument() {
+        let deps = deps();
+        *deps.catalog.write().await = Arc::new(vec![
+            ToolSchema {
+                namespaces: vec!["laptop".into()],
+                ..tool("state::set")
+            },
+            ToolSchema {
+                namespaces: vec!["hub".into(), "default".into()],
+                ..tool("shell::exec")
+            },
+            ToolSchema {
+                namespaces: vec!["hub".into()],
+                ..tool("github::repo::view")
+            },
+        ]);
+        let mut request = request_for("find the stars", wide_tools());
+        request.generate.expose = ExposeKind::Native;
+        request.own_namespace = Some("default".into());
+        let prompt = hint_text(&pre_generate(&deps, request).await);
+        assert!(prompt.ends_with(
+            "Your namespace: `default`. Other namespaces: `hub`, `laptop`.\n</discovery_assist>"
+        ));
+    }
+
+    #[tokio::test]
+    async fn old_harness_hint_is_unchanged() {
+        let deps = deps();
+        *deps.catalog.write().await = Arc::new(vec![ToolSchema {
+            namespaces: vec!["default".into(), "hub".into()],
+            ..tool("shell::exec")
+        }]);
+        let prompt =
+            hint_text(&pre_generate(&deps, request_for("find the stars", wide_tools())).await);
+        assert!(prompt.ends_with(
+            "\"payload\": { \"capabilities\": [\"<needed capability>\", \"<another needed capability>\"] } }\n</discovery_assist>"
+        ));
+        assert!(!prompt.contains("Your namespace"));
+    }
+
+    #[tokio::test]
     async fn discovery_hint_preserves_preverified_system_calls() {
         let deps = deps();
         let mut tools = wide_tools();
@@ -575,8 +703,11 @@ mod tests {
         let prompt = hint_text(&response);
         assert!(prompt.contains("A call marked pre-verified by a Harness runtime block or update"));
         assert!(prompt.contains("do not search for it or fetch its contract"));
-        assert!(prompt
-            .contains("Before calling any task function whose ID has not already been verified"));
+        assert!(
+            prompt.contains(
+                "Before calling any task function whose ID has not already been verified"
+            )
+        );
         assert!(prompt.contains("then BEFORE their first use call engine::functions::info"));
     }
 
@@ -588,7 +719,15 @@ mod tests {
         let response = pre_generate(&deps, request).await;
         let prompt = hint_text(&response);
         assert!(prompt.contains("required `capabilities` request field"));
-        assert!(!prompt.contains("agent_trigger"));
+        assert!(!prompt.contains("agent_call"));
+    }
+
+    #[test]
+    fn expose_reads_the_call_tool_under_both_names() {
+        for name in ["agent_call", "agent_trigger"] {
+            let expose: ExposeKind = serde_json::from_value(json!(name)).unwrap();
+            assert_eq!(expose, ExposeKind::AgentCall, "{name}");
+        }
     }
 
     #[tokio::test]
@@ -747,7 +886,7 @@ mod tests {
         let response = pre_generate(
             &deps,
             request_for(
-                "Call engine::register_trigger with function_id: \"state::set\" exactly.",
+                "Call harness::observe with function_id: \"state::set\" exactly.",
                 wide_tools(),
             ),
         )

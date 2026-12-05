@@ -11,10 +11,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::rbac::RbacConfig;
+use crate::rbac::{self, RbacConfig};
 
-/// Default upstream engine listener (also the control connection's `--url`
-/// default).
+/// Built-in upstream engine listener (also the control connection's `--url`
+/// default). Used when neither `engine_url` is configured nor the worker was
+/// started with `III_URL` / `--url`.
 pub const DEFAULT_ENGINE_URL: &str = "ws://127.0.0.1:49134";
 
 fn default_host() -> String {
@@ -25,6 +26,37 @@ fn default_host() -> String {
 /// engine + proxy do not collide.
 fn default_port() -> u16 {
     49200
+}
+
+/// The schema's `engine_url` pattern: a `ws(s)://` URL, or blank (an unset
+/// `${ENGINE_URL:-}` expands to it, and the engine validates after expansion).
+const ENGINE_URL_PATTERN: &str = r"^(wss?://|\s*$)";
+
+/// Whether a config value sets `engine_url`: absent, `null` and a blank string
+/// (an unset `${ENGINE_URL}`) all mean unset.
+pub fn engine_url_is_set(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null) => false,
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        Some(_) => true,
+    }
+}
+
+/// `engine_url` must parse and use `ws` or `wss`; anything else fails every
+/// connection the proxy forwards.
+pub fn validate_engine_url(s: &str) -> Result<(), String> {
+    // The value is never echoed: a URL can carry a credential.
+    let u = url::Url::parse(s).map_err(|_| "engine_url is not a valid URL".to_string())?;
+    // The scheme is matched as written: the dialer only knows lowercase `ws`/`wss`.
+    if !(s.starts_with("ws://") || s.starts_with("wss://"))
+        || u.host_str().is_none()
+        || u.fragment().is_some()
+    {
+        return Err(
+            "engine_url must be a ws:// or wss:// URL with a host and no fragment".to_string(),
+        );
+    }
+    Ok(())
 }
 
 fn default_engine_url() -> String {
@@ -40,7 +72,9 @@ pub struct WorkerConfig {
     /// The public RBAC port. Structural (rebind on change).
     #[serde(default = "default_port")]
     pub port: u16,
-    /// The trusted internal engine listener the data plane proxies to.
+    /// The trusted internal engine listener the data plane proxies to. When
+    /// unset: the engine the worker was started against (`III_URL` / `--url`),
+    /// else `ws://127.0.0.1:49134`.
     /// New connections dial this; existing connections finish on their
     /// captured upstream (no forced cutover).
     #[serde(default = "default_engine_url")]
@@ -54,7 +88,8 @@ pub struct WorkerConfig {
     /// `false` (strip) is the multi-tenant-safe default.
     #[serde(default)]
     pub expose_worker_internals: bool,
-    /// The RBAC contract (auth function, expose filters, registration hooks).
+    /// The RBAC contract (auth function, expose filters, the function and
+    /// observer registration hooks).
     #[serde(default)]
     pub rbac: RbacConfig,
 }
@@ -86,29 +121,126 @@ pub struct BootSignature {
 }
 
 impl WorkerConfig {
+    /// Parse a stored configuration. The `rbac` keys of entries stored before
+    /// 0.26 ([`rbac::REMOVED_KEYS`]) are dropped with a `warn` first, so such
+    /// an entry loads; every other unknown key is refused.
     pub fn from_json(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|e| format!("json parse: {e}"))
+        Self::from_json_with(value, DEFAULT_ENGINE_URL)
+    }
+
+    /// [`from_json`](Self::from_json) where an unset (absent, `null` or blank) `engine_url`
+    /// takes `default_engine_url` — the engine the worker was started against —
+    /// instead of the built-in default. Whichever value is used must be a
+    /// `ws`/`wss` URL.
+    pub fn from_json_with(value: &Value, default_engine_url: &str) -> Result<Self, String> {
+        let mut value = value.clone();
+        if let Some(map) = value.as_object_mut()
+            && !engine_url_is_set(map.get("engine_url"))
+        {
+            map.insert("engine_url".into(), default_engine_url.into());
+        }
+        if let Some(rbac) = value.get_mut("rbac") {
+            rbac::drop_removed_keys(rbac);
+        }
+        let cfg: Self = serde_json::from_value(value).map_err(|e| format!("json parse: {e}"))?;
+        validate_engine_url(&cfg.engine_url)?;
+        Ok(cfg)
     }
 
     pub fn to_json(&self) -> Value {
         serde_json::to_value(self).expect("WorkerConfig serializes")
     }
 
+    /// [`to_json`](Self::to_json) without `engine_url`: what a first boot
+    /// stores. A stored `engine_url` would pin the URL the first instance
+    /// started with; left out, it is resolved at every load.
+    pub fn to_seed_json(&self) -> Value {
+        let mut v = self.to_json();
+        if let Some(map) = v.as_object_mut() {
+            map.remove("engine_url");
+        }
+        v
+    }
+
+    /// The ids the proxy calls with a session's payload or context
+    /// (middleware, auth function, registration hooks): a pinned session
+    /// must not host them.
+    pub fn called_ids(&self) -> [Option<&str>; 4] {
+        [
+            self.middleware_function_id.as_deref(),
+            self.rbac.auth_function_id.as_deref(),
+            self.rbac.on_function_registration_function_id.as_deref(),
+            self.rbac.on_observer_registration_function_id.as_deref(),
+        ]
+    }
+
     /// The JSON Schema registered with the `configuration` worker, with the
     /// built-in default attached as the top-level `example` (mirrors
     /// approval-gate / context-manager).
+    ///
+    /// The `rbac` keys of entries stored before 0.26 ([`rbac::REMOVED_KEYS`])
+    /// are in the schema as deprecated and ignored, so a stored entry that
+    /// sets one validates and [`from_json`](Self::from_json) can drop it.
     pub fn json_schema() -> Value {
         let root = schemars::schema_for!(WorkerConfig);
         let mut schema =
             serde_json::to_value(&root.schema).expect("WorkerConfig JSON Schema serializes");
-        if let Some(obj) = schema.as_object_mut() {
-            if !root.definitions.is_empty() {
-                obj.insert(
-                    "definitions".into(),
-                    serde_json::to_value(&root.definitions).expect("definitions serialize"),
+        let mut definitions =
+            serde_json::to_value(&root.definitions).expect("definitions serialize");
+        if let Some(properties) = definitions
+            .pointer_mut("/RbacConfig/properties")
+            .and_then(Value::as_object_mut)
+        {
+            for (key, replacement) in rbac::REMOVED_KEYS {
+                properties.insert(
+                    key.to_string(),
+                    serde_json::json!({
+                        "description": format!("Ignored: {replacement}."),
+                        "deprecated": true,
+                        "type": ["string", "null"],
+                    }),
                 );
             }
-            obj.insert("example".into(), WorkerConfig::default().to_json());
+        }
+        // `allow_function_registration: true` requires a non-empty
+        // `function_registration_prefix` (`LoopbackAuth::validate`), so
+        // `configuration::set` refuses what `from_json` would.
+        if let Some(grants) = definitions
+            .get_mut("LoopbackAuth")
+            .and_then(Value::as_object_mut)
+        {
+            grants.insert(
+                "if".into(),
+                serde_json::json!({
+                    "properties": { "allow_function_registration": { "const": true } },
+                    "required": ["allow_function_registration"]
+                }),
+            );
+            grants.insert(
+                "then".into(),
+                serde_json::json!({
+                    "properties": {
+                        "function_registration_prefix": { "type": "string", "pattern": "\\S" }
+                    },
+                    "required": ["function_registration_prefix"]
+                }),
+            );
+        }
+        if let Some(obj) = schema.as_object_mut() {
+            if !root.definitions.is_empty() {
+                obj.insert("definitions".into(), definitions);
+            }
+            obj.insert("example".into(), WorkerConfig::default().to_seed_json());
+        }
+        // No schema default: a form that fills defaults would store the
+        // loopback URL and pin it. `configuration::set` refuses what
+        // `validate_engine_url` would.
+        if let Some(prop) = schema
+            .pointer_mut("/properties/engine_url")
+            .and_then(Value::as_object_mut)
+        {
+            prop.remove("default");
+            prop.insert("pattern".into(), ENGINE_URL_PATTERN.into());
         }
         schema
     }
@@ -167,7 +299,7 @@ mod tests {
                 - metadata:
                     public: true
         "#;
-        let cfg: WorkerConfig = serde_yaml::from_str(yaml).unwrap();
+        let cfg: WorkerConfig = serde_yaml_ng::from_str(yaml).unwrap();
         let back = WorkerConfig::from_json(&cfg.to_json()).unwrap();
         assert_eq!(cfg, back);
     }
@@ -200,10 +332,228 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_entry_with_removed_rbac_keys_loads() {
+        let mut stored = json!({ "rbac": { "auth_function_id": "p::auth" } });
+        for (key, _) in rbac::REMOVED_KEYS {
+            stored["rbac"][key] = json!("p::hook");
+        }
+        let cfg = WorkerConfig::from_json(&stored).unwrap();
+        assert_eq!(cfg.rbac.auth_function_id.as_deref(), Some("p::auth"));
+        assert!(
+            !cfg.to_json()["rbac"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .any(|k| rbac::REMOVED_KEYS.iter().any(|(removed, _)| removed == k))
+        );
+
+        // The schema still accepts them, as deprecated.
+        let schema = WorkerConfig::json_schema();
+        for (key, _) in rbac::REMOVED_KEYS {
+            assert_eq!(
+                schema["definitions"]["RbacConfig"]["properties"][key]["deprecated"],
+                true
+            );
+        }
+    }
+
+    #[test]
+    fn expose_endpoints_is_optional_and_in_the_schema() {
+        assert!(WorkerConfig::default().rbac.expose_endpoints.is_none());
+        let cfg: WorkerConfig = serde_yaml_ng::from_str(
+            "rbac:\n  expose_endpoints:\n    - match(\"/\")\n    - match(\"/otel\")\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.rbac.expose_endpoints.as_ref().map(Vec::len), Some(2));
+        let schema = WorkerConfig::json_schema();
+        let prop = &schema["definitions"]["RbacConfig"]["properties"]["expose_endpoints"];
+        assert!(prop.to_string().contains("\"array\""), "{prop}");
+        // The default leaves it out, which serves `/`.
+        assert!(schema["example"]["rbac"].get("expose_endpoints").is_none());
+    }
+
+    #[test]
+    fn config_parses_with_and_without_loopback_auth() {
+        let without = WorkerConfig::from_json(&json!({ "rbac": {} })).unwrap();
+        assert!(without.rbac.loopback_auth.is_none());
+        assert_eq!(without, WorkerConfig::default());
+
+        let with: WorkerConfig = serde_yaml_ng::from_str(
+            "rbac:\n  loopback_auth:\n    worker_names: [mcp-server]\n    forbidden_functions: [secrets::resolve]\n",
+        )
+        .unwrap();
+        let grants = with.rbac.loopback_auth.as_ref().unwrap();
+        assert_eq!(grants.worker_names, vec!["mcp-server"]);
+        assert_eq!(grants.forbidden_functions, vec!["secrets::resolve"]);
+        // The rest takes the auth result's defaults, except registration.
+        assert!(!grants.allow_function_registration);
+        assert_eq!(grants.context, json!({}));
+        assert!(grants.namespaces.is_empty());
+        assert!(grants.allowed_functions.is_empty());
+        assert!(grants.function_registration_prefix.is_none());
+        assert!(with.rbac.auth_function_id.is_none());
+        assert!(
+            !with.rbac_enabled(),
+            "rbac_enabled keeps meaning an auth function"
+        );
+        assert_eq!(WorkerConfig::from_json(&with.to_json()).unwrap(), with);
+
+        // `{}` admits loopback peers with the defaults.
+        let empty = WorkerConfig::from_json(&json!({ "rbac": { "loopback_auth": {} } })).unwrap();
+        assert_eq!(
+            empty.rbac.loopback_auth,
+            Some(crate::rbac::LoopbackAuth::default())
+        );
+        assert!(
+            WorkerConfig::from_json(&json!({ "rbac": { "loopback_auth": { "nope": 1 } } }))
+                .is_err()
+        );
+        // Registration without a prefix is a configuration error: a stored
+        // value fails to load instead of granting unprefixed registration.
+        let err = WorkerConfig::from_json(&json!({
+            "rbac": { "loopback_auth": { "allow_function_registration": true } }
+        }))
+        .unwrap_err();
+        assert!(err.contains("function_registration_prefix"), "{err}");
+    }
+
+    #[test]
+    fn loopback_auth_is_in_the_schema_with_docs() {
+        let schema = WorkerConfig::json_schema();
+        let prop = &schema["definitions"]["RbacConfig"]["properties"]["loopback_auth"];
+        assert!(
+            prop["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("loopback") && d.contains("auth_function_id")),
+            "{prop}"
+        );
+        assert!(
+            prop.to_string().contains("#/definitions/LoopbackAuth"),
+            "{prop}"
+        );
+        let grants = &schema["definitions"]["LoopbackAuth"];
+        assert_eq!(grants["type"], "object");
+        // Unknown keys are refused by configuration::set too.
+        assert_eq!(grants["additionalProperties"], false, "{grants}");
+        for key in [
+            "namespaces",
+            "allowed_functions",
+            "forbidden_functions",
+            "allow_function_registration",
+            "context",
+            "function_registration_prefix",
+            "worker_names",
+            "allowed_origins",
+            "allow_forwarded",
+        ] {
+            assert!(
+                grants["properties"][key]["description"].is_string(),
+                "{key} has no description: {grants}"
+            );
+        }
+        assert_eq!(
+            grants["properties"]["allow_function_registration"]["default"],
+            false
+        );
+        assert_eq!(grants["properties"]["allow_forwarded"]["default"], false);
+        assert_eq!(
+            grants["properties"]["allowed_origins"]["default"],
+            json!([])
+        );
+        // configuration::set refuses registration without a prefix.
+        assert_eq!(
+            grants["if"],
+            json!({
+                "properties": { "allow_function_registration": { "const": true } },
+                "required": ["allow_function_registration"]
+            }),
+            "{grants}"
+        );
+        assert_eq!(
+            grants["then"],
+            json!({
+                "properties": {
+                    "function_registration_prefix": { "type": "string", "pattern": "\\S" }
+                },
+                "required": ["function_registration_prefix"]
+            }),
+            "{grants}"
+        );
+        for key in [
+            "allow_function_registration",
+            "function_registration_prefix",
+        ] {
+            let doc = grants["properties"][key]["description"].as_str().unwrap();
+            assert!(doc.contains("required"), "{key}: {doc}");
+        }
+        // The built-in default leaves it unset: no change unless asked for.
+        assert!(schema["example"]["rbac"].get("loopback_auth").is_none());
+    }
+
+    #[test]
     fn json_schema_is_typed_object_with_example() {
         let schema = WorkerConfig::json_schema();
         assert_eq!(schema["type"], "object");
         assert!(schema["properties"].is_object());
         assert!(schema["example"].is_object());
+    }
+
+    #[test]
+    fn an_absent_engine_url_takes_the_default_and_an_explicit_one_wins() {
+        let env = "ws://engine.internal:49134";
+        let absent = WorkerConfig::from_json_with(&json!({ "port": 1 }), env).unwrap();
+        assert_eq!(absent.engine_url, env);
+        // A reload that removes the key (or nulls it) gets the default again.
+        let nulled = WorkerConfig::from_json_with(&json!({ "engine_url": null }), env).unwrap();
+        assert_eq!(nulled.engine_url, env);
+        let set = WorkerConfig::from_json_with(&json!({ "engine_url": "wss://x:1" }), env).unwrap();
+        assert_eq!(set.engine_url, "wss://x:1");
+        // No start-up URL: the built-in default.
+        let plain = WorkerConfig::from_json(&json!({})).unwrap();
+        assert_eq!(plain.engine_url, DEFAULT_ENGINE_URL);
+    }
+
+    #[test]
+    fn engine_url_must_be_ws_or_wss_whether_configured_or_defaulted() {
+        let bad = |v: &Value, d: &str| WorkerConfig::from_json_with(v, d).unwrap_err();
+        assert!(bad(&json!({ "engine_url": "http://x:1" }), "ws://a:1").contains("ws://"));
+        assert!(bad(&json!({}), "http://x:1").contains("ws://"));
+        assert!(bad(&json!({}), "not a url").contains("not a valid URL"));
+    }
+
+    #[test]
+    fn a_blank_engine_url_is_unset_and_a_bad_one_is_refused() {
+        let env = "ws://engine.internal:49134";
+        for blank in [json!(""), json!("  ")] {
+            let cfg = WorkerConfig::from_json_with(&json!({ "engine_url": blank }), env).unwrap();
+            assert_eq!(cfg.engine_url, env);
+        }
+        assert!(!engine_url_is_set(Some(&json!(" "))));
+        assert!(engine_url_is_set(Some(&json!("ws://x:1"))));
+        for bad in ["ws://h:1/#f", "WS://h:1", "Wss://h:1"] {
+            assert!(validate_engine_url(bad).is_err(), "{bad}");
+        }
+        assert!(validate_engine_url("wss://h:1/p?q=1").is_ok());
+    }
+
+    #[test]
+    fn the_schema_has_no_engine_url_default_and_the_seed_stores_none() {
+        let schema = WorkerConfig::json_schema();
+        let prop = &schema["properties"]["engine_url"];
+        assert!(prop.get("default").is_none(), "{prop}");
+        let re = regex::Regex::new(prop["pattern"].as_str().unwrap()).unwrap();
+        for ok in ["", "  ", "ws://h:1", "wss://h/p"] {
+            assert!(re.is_match(ok), "{ok:?}");
+        }
+        for bad in ["http://h", "h:1", "WS://h"] {
+            assert!(!re.is_match(bad), "{bad:?}");
+        }
+        assert!(
+            WorkerConfig::default()
+                .to_seed_json()
+                .get("engine_url")
+                .is_none()
+        );
+        assert!(schema["example"].get("engine_url").is_none());
     }
 }

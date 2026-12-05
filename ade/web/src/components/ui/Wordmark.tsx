@@ -1,6 +1,12 @@
 import { useId } from 'react'
 import inkUrl from '@/icons/iii-ink.svg?url'
 import whiteUrl from '@/icons/iii-white.svg?url'
+import {
+  III_MARK_DOTS,
+  III_MARK_STEMS,
+  III_MARK_TRADEMARK,
+  III_MARK_VIEWBOX,
+} from '@/lib/iii-mark'
 import { cn } from '@/lib/utils'
 
 interface WordmarkProps {
@@ -9,9 +15,10 @@ interface WordmarkProps {
    * `inset` is a recessed, low-contrast treatment for large decorative
    * placements; `loading` pulses the columns; `assemble` builds the mark once
    * — stems rise, then the dots land — for a moment worth marking, such as
-   * finishing setup.
+   * finishing setup. `live` is the chrome's mark: inline, ink-coloured, and
+   * it answers a hover by lifting its dots in sequence (`icon-motion.css`).
    */
-  appearance?: 'default' | 'inset' | 'loading' | 'assemble'
+  appearance?: 'default' | 'inset' | 'loading' | 'assemble' | 'live'
   /**
    * `auto` swaps ink/white with `[data-theme]` (default). `ink` and `inverse`
    * pin a variant for panels that don't follow the page theme.
@@ -20,7 +27,6 @@ interface WordmarkProps {
 }
 
 const IMG_CLASS = 'h-[32px] mx-[6px] w-auto shrink-0'
-const WORDMARK_COLUMNS = [0, 403.4, 806.81] as const
 
 const ASSEMBLE_STEM_DELAY = [
   '',
@@ -36,48 +42,45 @@ const ASSEMBLE_DOT_DELAY = [
 function WordmarkGlyphs({
   animated = false,
   assemble = false,
+  live = false,
   trademark = true,
 }: {
   animated?: boolean
   assemble?: boolean
+  live?: boolean
   trademark?: boolean
 }) {
   return (
     <>
-      {WORDMARK_COLUMNS.map((x, index) => (
+      {III_MARK_STEMS.map((stem, index) => (
         <g
-          key={x}
+          key={stem.x}
           className={cn(
             animated && 'model-waiting-wordmark-segment',
             animated && index === 1 && '[animation-delay:120ms]',
             animated && index === 2 && '[animation-delay:240ms]',
+            live && 'wordmark-live__col',
           )}
         >
           <rect
-            x={x}
-            y="403.45"
-            width="268.94"
-            height="672.24"
+            {...stem}
             className={cn(
               assemble && 'wordmark-assemble-stem',
               assemble && ASSEMBLE_STEM_DELAY[index],
+              live && 'wordmark-live__stem',
             )}
           />
           <rect
-            x={x}
-            y=".05"
-            width="268.94"
-            height="268.94"
+            {...III_MARK_DOTS[index]}
             className={cn(
               assemble && 'wordmark-assemble-dot',
               assemble && ASSEMBLE_DOT_DELAY[index],
+              live && 'wordmark-live__dot',
             )}
           />
         </g>
       ))}
-      {trademark ? (
-        <path d="M1008.82,1025.81h-13.67v-6.06h34.68v6.06h-13.82v37.22h-7.19v-37.22ZM1043.08,1028.77v34.26h-6.77v-43.28h9.73l13.67,27.91,13.11-27.91h9.3v43.28h-7.05v-34.82l-13.39,27.77h-5.22l-13.39-27.21Z" />
-      ) : null}
+      {trademark ? <path d={III_MARK_TRADEMARK} /> : null}
     </>
   )
 }
@@ -95,7 +98,7 @@ export function Wordmark({
   if (appearance === 'loading') {
     return (
       <svg
-        viewBox="0 0 1075.74 1075.74"
+        viewBox={III_MARK_VIEWBOX}
         aria-hidden="true"
         className={cn('size-6 shrink-0 fill-ink', className)}
       >
@@ -107,7 +110,7 @@ export function Wordmark({
   if (appearance === 'assemble') {
     return (
       <svg
-        viewBox="0 0 1075.74 1075.74"
+        viewBox={III_MARK_VIEWBOX}
         role="img"
         aria-label="iii"
         className={cn('size-12 shrink-0 fill-ink', className)}
@@ -117,10 +120,26 @@ export function Wordmark({
     )
   }
 
+  if (appearance === 'live') {
+    // The hover lives on the wrapper, not the `<svg>`: the mark is mostly
+    // gaps, and a hover that dropped out between the columns would flicker.
+    return (
+      <span role="img" aria-label="iii" className="wordmark-live">
+        <svg
+          viewBox={III_MARK_VIEWBOX}
+          aria-hidden="true"
+          className={cn('size-6 shrink-0 fill-ink', className)}
+        >
+          <WordmarkGlyphs live trademark={false} />
+        </svg>
+      </span>
+    )
+  }
+
   if (appearance === 'inset') {
     return (
       <svg
-        viewBox="0 0 1075.74 1075.74"
+        viewBox={III_MARK_VIEWBOX}
         role="img"
         aria-label="iii"
         className={cn('size-16 shrink-0 fill-ink-disabled/45', className)}

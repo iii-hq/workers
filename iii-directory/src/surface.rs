@@ -17,7 +17,7 @@ pub struct FunctionSpec {
 }
 
 fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
-    let root = schemars::gen::SchemaSettings::draft07()
+    let root = schemars::r#gen::SchemaSettings::draft07()
         .into_generator()
         .into_root_schema_for::<T>();
     serde_json::to_value(root).expect("function schema serializes")
@@ -39,7 +39,7 @@ pub fn search_catalog() -> Vec<FunctionSpec> {
     vec![
         spec::<SearchFunctionsRequest, SearchFunctionsResponse>(
             "directory::search_functions",
-            "Search available functions for the unmet external capabilities of a step (usually one to six, at most eighteen per call); returns compact function-id candidates grouped by worker, plus matching installed skill documents under `skills` and registered trigger bindings under `triggers`.",
+            "Search available functions for the unmet external capabilities of a step (usually one to six, at most eighteen per call); returns compact function-id candidates grouped by worker, plus matching installed skill documents under `skills` and existing observers under `observers`.",
         ),
         spec::<PreGenerateHookRequest, PreGenerateHookResponse>(
             "directory::pre-generate",

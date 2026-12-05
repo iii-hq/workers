@@ -1,6 +1,6 @@
 //! The registered function surface and its schema catalog.
 //!
-//! Internal handlers — the queue step, the trigger targets, the
+//! Internal handlers — the queue step, the observer targets, the
 //! configuration doorbell — carry `internal: true` so they stay off the
 //! catalog agents browse, and `trace_hidden: true` so their spans do not
 //! clutter the trace views of the very pipeline they observe
@@ -9,9 +9,9 @@
 use std::sync::Arc;
 
 use iii_sdk::{IIIClient, RegisterFunction};
-use schemars::{schema::RootSchema, JsonSchema};
+use schemars::{JsonSchema, schema::RootSchema};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::configuration::ConfigCell;
 use crate::events::Emitter;
@@ -24,16 +24,17 @@ use crate::registry::EngineRegistry;
 use crate::service::Service;
 use crate::store::Store;
 use crate::{
-    ids, Counters, DiagnosesListRequestV1, DiagnosesListResponseV1, DiagnosisRecordRequestV1,
+    Counters, DiagnosesListRequestV1, DiagnosesListResponseV1, DiagnosisRecordRequestV1,
     DiagnosisRecordResponseV1, DoorbellResponseV1, EvidenceGetRequestV1, EvidenceGetResponseV1,
-    GroupActionRequestV1, GroupChangedOpV1, GroupGetRequestV1, GroupGetResponseV1,
-    GroupHistoryRequestV1, GroupHistoryResponseV1, GroupStateResponseV1, GroupsListRequestV1,
-    GroupsListResponseV1, IgnoreRequestV1, InvestigateRequestV1, InvestigateResponseV1,
-    InvestigationCancelRequestV1, InvestigationGetRequestV1, InvestigationGetResponseV1,
-    InvestigationSummaryV1, InvestigationsListRequestV1, InvestigationsListResponseV1,
-    LogsListRequestV1, LogsListResponseV1, OccurrencesListRequestV1, OccurrencesListResponseV1,
-    ResolveRequestV1, StatusRequestV1, StatusResponseV1, TraceGetRequestV1, TraceGetResponseV1,
-    TurnCompletedEventV1,
+    GroupActionRequestV1, GroupChangedEventV1, GroupChangedOpV1, GroupGetRequestV1,
+    GroupGetResponseV1, GroupHistoryRequestV1, GroupHistoryResponseV1, GroupStateResponseV1,
+    GroupsListRequestV1, GroupsListResponseV1, IgnoreRequestV1, InvestigateRequestV1,
+    InvestigateResponseV1, InvestigationCancelRequestV1, InvestigationChangedEventV1,
+    InvestigationGetRequestV1, InvestigationGetResponseV1, InvestigationSummaryV1,
+    InvestigationsListRequestV1, InvestigationsListResponseV1, LogsListRequestV1,
+    LogsListResponseV1, OccurrencesListRequestV1, OccurrencesListResponseV1, ResolveRequestV1,
+    StatusRequestV1, StatusResponseV1, TraceGetRequestV1, TraceGetResponseV1, TurnCompletedEventV1,
+    ids,
 };
 
 pub const STATUS_ID: &str = "sentinel::status";
@@ -62,13 +63,12 @@ pub const INGEST_ID: &str = "sentinel::ingest";
 pub const INGEST_DESC: &str =
     "Internal durable queue step: reads one trace or log and records what failed.";
 pub const ON_TRACE_ACTIVITY_ID: &str = "sentinel::on-trace-activity";
-pub const ON_TRACE_ACTIVITY_DESC: &str =
-    "Internal handler for the engine's error-span trigger; queues the traces worth reading.";
+pub const ON_TRACE_ACTIVITY_DESC: &str = "Internal observer of observability::on-span; reads the tick's traces in one call and queues those that hold an error.";
 pub const ON_LOG_ID: &str = "sentinel::on-log";
-pub const ON_LOG_DESC: &str = "Internal handler for the engine's ERROR-log trigger.";
+pub const ON_LOG_DESC: &str =
+    "Internal observer of observability::on-log, filtered to ERROR records and above.";
 pub const ON_TURN_COMPLETED_ID: &str = "sentinel::on-turn-completed";
-pub const ON_TURN_COMPLETED_DESC: &str =
-    "Internal doorbell for a finished investigation turn; the status is re-read rather than trusted.";
+pub const ON_TURN_COMPLETED_DESC: &str = "Internal doorbell for a finished investigation turn; the status is re-read rather than trusted.";
 pub const ON_SCHEDULE_ID: &str = "sentinel::on-schedule";
 pub const ON_SCHEDULE_DESC: &str = "Internal daily prune of buckets and archived groups.";
 
@@ -77,6 +77,11 @@ pub const GROUPS_HISTORY_DESC: &str = "Every move a group has made, newest first
 
 pub const DIAGNOSES_LIST_ID: &str = "sentinel::diagnoses::list";
 pub const DIAGNOSES_LIST_DESC: &str = "List every diagnosis recorded against a group, newest first. Each recording is a version and none are overwritten, so the same failure diagnosed twice can be compared.";
+
+pub const INVESTIGATE_MANY_ID: &str = "sentinel::investigate_many";
+pub const INVESTIGATE_MANY_DESC: &str = "Investigate 2 to 5 issues in one read-only session using an installed profile and a required idempotency request_id. Overlapping active investigations are refused atomically.";
+pub const SOURCE_READ_ID: &str = "sentinel::source::read";
+pub const SOURCE_READ_DESC: &str = "Read up to 200 lines of a regular source file jailed to a Sentinel project mapped to an authorized investigation member. Session identity is mandatory; absolute paths, traversal and symlinks are refused.";
 
 pub const INVESTIGATE_ID: &str = "sentinel::investigate";
 pub const INVESTIGATE_DESC: &str = "Open an investigation on a group: a harness session beside the page that starts from the frozen evidence. Mode assisted runs a first pass immediately; mode chat only seats the evidence and waits for a person. A first pass already running is returned rather than duplicated.";
@@ -101,14 +106,15 @@ pub const DIAGNOSIS_RECORD_DESC: &str = "Record what an investigation concluded 
 
 pub use crate::configuration::{CONFIG_CHANGE_DESC, CONFIG_CHANGE_ID};
 
-/// The tick the engine's `trace` trigger delivers: ids only, coalesced.
+/// The `observability::on-span` event, delivered as output: trace ids only,
+/// coalesced.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct TraceActivityEventV1 {
     #[serde(default)]
     pub trace_ids: Vec<String>,
 }
 
-/// One ERROR log as the engine's `log` trigger delivers it.
+/// One ERROR log as `observability::on-log` delivers it, as output.
 ///
 /// Typed rather than taken as a free value: the published surface is what
 /// interface capture records, and an untyped request there tells a reader
@@ -160,6 +166,16 @@ pub struct ScheduleEventV1 {
     #[serde(default)]
     #[schemars(skip)]
     pub _caller_worker_id: Option<String>,
+}
+
+/// What an observer target receives with `capture: ['output']`: the
+/// activation envelope, the observed call's event as its `output`.
+pub type ObservedEventV1<T> = iii_sdk::Observed<Value, T>;
+
+/// The event an observer target was delivered. An activation without an
+/// output (the observed call failed) reads as the empty event.
+pub fn observed_event<T: Default>(observed: ObservedEventV1<T>) -> T {
+    observed.output.unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -309,6 +325,40 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
         .description(DIAGNOSES_LIST_DESC),
     );
 
+    let current = deps.clone();
+    iii.register_function(
+        SOURCE_READ_ID,
+        RegisterFunction::new_async(
+            move |request: crate::investigation::source::SourceReadRequest| {
+                let deps = current.clone();
+                async move {
+                    let caller = Caller {
+                        session_id: iii_helpers::observability::get_baggage_entry("iii.session.id"),
+                        turn_id: iii_helpers::observability::get_baggage_entry("iii.message.id"),
+                    };
+                    deps.investigations
+                        .source_read(caller, request)
+                        .await
+                        .map_err(iii_sdk::errors::Error::from)
+                }
+            },
+        )
+        .description(SOURCE_READ_DESC),
+    );
+    let current = deps.clone();
+    iii.register_function(
+        INVESTIGATE_MANY_ID,
+        RegisterFunction::new_async(move |request: crate::InvestigateManyRequestV1| {
+            let deps = current.clone();
+            async move {
+                let outcome = deps.investigations.investigate_many(request).await?;
+                broadcast(&deps, outcome.events).await;
+                Ok::<crate::InvestigateManyResponseV1, iii_sdk::errors::Error>(outcome.value)
+            }
+        })
+        .description(INVESTIGATE_MANY_DESC),
+    );
+
     // ── investigation ───────────────────────────────────────────────────
     let current = deps.clone();
     iii.register_function(
@@ -427,8 +477,9 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
     let current = deps.clone();
     iii.register_function(
         ON_TRACE_ACTIVITY_ID,
-        RegisterFunction::new_async(move |event: TraceActivityEventV1| {
+        RegisterFunction::new_async(move |observed: ObservedEventV1<TraceActivityEventV1>| {
             let deps = current.clone();
+            let event = observed_event(observed);
             async move { Ok::<_, iii_sdk::errors::Error>(on_trace_activity(&deps, event).await) }
         })
         .description(ON_TRACE_ACTIVITY_DESC)
@@ -438,8 +489,9 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
     let current = deps.clone();
     iii.register_function(
         ON_LOG_ID,
-        RegisterFunction::new_async(move |log: StoredLogEventV1| {
+        RegisterFunction::new_async(move |observed: ObservedEventV1<StoredLogEventV1>| {
             let deps = current.clone();
+            let log = observed_event(observed);
             async move { Ok::<_, iii_sdk::errors::Error>(on_log(&deps, log).await) }
         })
         .description(ON_LOG_DESC)
@@ -462,8 +514,9 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
     let current = deps.clone();
     iii.register_function(
         ON_TURN_COMPLETED_ID,
-        RegisterFunction::new_async(move |event: TurnCompletedEventV1| {
+        RegisterFunction::new_async(move |observed: ObservedEventV1<TurnCompletedEventV1>| {
             let deps = current.clone();
+            let event = observed_event(observed);
             async move {
                 let outcome = deps.investigations.on_turn_completed(event).await?;
                 broadcast(&deps, outcome.events).await;
@@ -477,7 +530,7 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
     let current = deps.clone();
     iii.register_function(
         ON_SCHEDULE_ID,
-        RegisterFunction::new_async(move |_event: ScheduleEventV1| {
+        RegisterFunction::new_async(move |_tick: ObservedEventV1<ScheduleEventV1>| {
             let deps = current.clone();
             async move { prune(&deps).await.map_err(Into::into) }
         })
@@ -498,10 +551,12 @@ async fn status<E: EngineRegistry>(deps: &Deps<E>) -> StatusResponseV1 {
         .snapshot(&config, ids::now_ms(), groups, investigations, config_error)
 }
 
-/// The tick handler does as little as possible: the engine ignores its
-/// result, and anything slow here holds up the trigger's own loop.
-async fn on_trace_activity<E: EngineRegistry>(
-    deps: &Deps<E>,
+/// The tick handler does as little as possible: the engine ignores its result,
+/// and a slow one holds an in-flight slot of the observer. Its one read is worth
+/// it because nearly every trace that ticks is clean, and a durable job for each
+/// costs far more than reading them all together.
+async fn on_trace_activity<E: EngineRegistry + 'static>(
+    deps: &Arc<Deps<E>>,
     event: TraceActivityEventV1,
 ) -> QueuedResponseV1 {
     if !deps.counters.is_ready() {
@@ -511,9 +566,18 @@ async fn on_trace_activity<E: EngineRegistry>(
             phantom_dropped: 0,
         };
     }
-    let (wanted, phantom_dropped) = deps.ingest.filter_tick(&event.trace_ids);
+    let (wanted, phantom_dropped) = deps.ingest.filter_tick(&event.trace_ids).await;
+    let queued = queue_traces(deps, wanted).await;
+    drain_tick_backlog_later(deps);
+    QueuedResponseV1 {
+        queued,
+        phantom_dropped,
+    }
+}
+
+async fn queue_traces<E: EngineRegistry>(deps: &Deps<E>, trace_ids: Vec<String>) -> u64 {
     let mut queued = 0;
-    for trace_id in wanted {
+    for trace_id in trace_ids {
         let job = IngestJob::Trace { trace_id };
         if let Err(error) = deps.queue.enqueue(&job).await {
             tracing::warn!(%error, "could not queue a trace for ingest");
@@ -522,10 +586,35 @@ async fn on_trace_activity<E: EngineRegistry>(
         deps.counters.add_queued(1);
         queued += 1;
     }
-    QueuedResponseV1 {
-        queued,
-        phantom_dropped,
+    queued
+}
+
+/// Ids a tick read leaves behind (a failed or busy read, or the handler's
+/// batch cap) wait for the next tick, which may never come once the traces
+/// that failed have gone quiet. This reads them once they are due, one
+/// scheduled read at a time and at least one read window apart, so a handler
+/// still busy with the backlog is not polled in a loop.
+fn drain_tick_backlog_later<E: EngineRegistry + 'static>(deps: &Arc<Deps<E>>) {
+    let Some(due) = deps.ingest.tick_backlog_due() else {
+        return;
+    };
+    if !deps.ingest.claim_tick_drain() {
+        return;
     }
+    let deps = deps.clone();
+    // Stay in the activation's trace: the engine does not tick on-span for
+    // it, so the reads and jobs below are not ingested back as new activity.
+    let activation = iii_helpers::observability::capture_otel_context();
+    tokio::spawn(activation.attach(async move {
+        let earliest = tokio::time::Instant::now() + crate::ingest::TICK_READ_DELAY;
+        tokio::time::sleep_until(due.max(earliest)).await;
+        deps.ingest.release_tick_drain();
+        if deps.counters.is_ready() {
+            let (wanted, _) = deps.ingest.filter_tick(&[]).await;
+            queue_traces(&deps, wanted).await;
+        }
+        drain_tick_backlog_later(&deps);
+    }));
 }
 
 async fn on_log<E: EngineRegistry>(deps: &Deps<E>, log: StoredLogEventV1) -> QueuedResponseV1 {
@@ -623,9 +712,7 @@ pub async fn broadcast<E: EngineRegistry>(deps: &Arc<Deps<E>>, events: Vec<Annou
         match event {
             Announcement::Group(state) => announce(deps, &state).await,
             Announcement::Investigation(event) => {
-                if let Ok(payload) = serde_json::to_value(&event) {
-                    deps.emitter.investigation_changed(payload).await;
-                }
+                deps.emitter.investigation_changed(event).await;
             }
         }
     }
@@ -710,6 +797,14 @@ pub fn catalog() -> Vec<FunctionSpec> {
             DIAGNOSES_LIST_DESC,
         ),
         spec::<InvestigateRequestV1, InvestigateResponseV1>(INVESTIGATE_ID, INVESTIGATE_DESC),
+        spec::<crate::InvestigateManyRequestV1, crate::InvestigateManyResponseV1>(
+            INVESTIGATE_MANY_ID,
+            INVESTIGATE_MANY_DESC,
+        ),
+        spec::<
+            crate::investigation::source::SourceReadRequest,
+            crate::investigation::source::SourceReadResponse,
+        >(SOURCE_READ_ID, SOURCE_READ_DESC),
         spec::<InvestigationGetRequestV1, InvestigationGetResponseV1>(
             INVESTIGATIONS_GET_ID,
             INVESTIGATIONS_GET_DESC,
@@ -728,20 +823,28 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<TraceGetRequestV1, TraceGetResponseV1>(TRACE_GET_ID, TRACE_GET_DESC),
         spec::<LogsListRequestV1, LogsListResponseV1>(LOGS_LIST_ID, LOGS_LIST_DESC),
-        spec::<TraceActivityEventV1, QueuedResponseV1>(
+        spec::<ObservedEventV1<TraceActivityEventV1>, QueuedResponseV1>(
             ON_TRACE_ACTIVITY_ID,
             ON_TRACE_ACTIVITY_DESC,
         ),
-        spec::<StoredLogEventV1, QueuedResponseV1>(ON_LOG_ID, ON_LOG_DESC),
+        spec::<ObservedEventV1<StoredLogEventV1>, QueuedResponseV1>(ON_LOG_ID, ON_LOG_DESC),
         spec::<IngestJob, IngestResponseV1>(INGEST_ID, INGEST_DESC),
-        spec::<TurnCompletedEventV1, DoorbellResponseV1>(
+        spec::<ObservedEventV1<TurnCompletedEventV1>, DoorbellResponseV1>(
             ON_TURN_COMPLETED_ID,
             ON_TURN_COMPLETED_DESC,
         ),
-        spec::<ScheduleEventV1, PruneResponseV1>(ON_SCHEDULE_ID, ON_SCHEDULE_DESC),
+        spec::<ObservedEventV1<ScheduleEventV1>, PruneResponseV1>(ON_SCHEDULE_ID, ON_SCHEDULE_DESC),
         spec::<iii_config_client::OnConfigChangeEvent, iii_config_client::OnConfigChangeResponse>(
             CONFIG_CHANGE_ID,
             CONFIG_CHANGE_DESC,
+        ),
+        spec::<GroupChangedEventV1, GroupChangedEventV1>(
+            crate::events::ON_GROUP_CHANGED_FN,
+            crate::events::ON_GROUP_CHANGED_DESC,
+        ),
+        spec::<InvestigationChangedEventV1, InvestigationChangedEventV1>(
+            crate::events::ON_INVESTIGATION_CHANGED_FN,
+            crate::events::ON_INVESTIGATION_CHANGED_DESC,
         ),
     ]
 }
@@ -753,6 +856,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
 /// or a page can explain a failure — and they are the one place the
 /// read-only rule does not hold: `github::*` can merge and create, and
 /// `web::fetch` can POST.
+pub const JOINT_ALLOW: [&str; 2] = [DIAGNOSIS_RECORD_ID, SOURCE_READ_ID];
+
 pub const INVESTIGATION_ALLOW: [&str; 13] = [
     "coder::info",
     "coder::read-file",
@@ -771,7 +876,8 @@ pub const INVESTIGATION_ALLOW: [&str; 13] = [
 
 /// Denied outright. Deny wins over allow in the harness policy, so a function
 /// added to this worker later is refused until somebody decides otherwise.
-pub const INVESTIGATION_DENY: [&str; 20] = [
+pub const INVESTIGATION_DENY: [&str; 22] = [
+    SOURCE_READ_ID,
     "shell::*",
     "state::*",
     "queue::*",
@@ -786,6 +892,7 @@ pub const INVESTIGATION_DENY: [&str; 20] = [
     "router::*",
     "sentinel::groups::*",
     "sentinel::investigate",
+    INVESTIGATE_MANY_ID,
     "sentinel::investigations::*",
     "sentinel::on-*",
     "sentinel::ingest",
@@ -803,6 +910,66 @@ pub const INVESTIGATION_DENY: [&str; 20] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// What iii delivers to an observer target with `capture: ['output']`:
+    /// the activation envelope, the observed call's event as `output`.
+    fn envelope(function_id: &str, output: Value) -> Value {
+        json!({
+            "observer_id": "obs-1",
+            "activation_id": "act-1",
+            "function_id": function_id,
+            "invocation_id": "inv-1",
+            "status": "success",
+            "started_at_ms": 1,
+            "duration_ms": 0.5,
+            "output": output,
+        })
+    }
+
+    #[test]
+    fn observer_targets_read_their_event_from_the_observed_envelope() {
+        let spans: ObservedEventV1<TraceActivityEventV1> = serde_json::from_value(envelope(
+            "observability::on-span",
+            json!({ "trace_ids": ["t1", "t2"] }),
+        ))
+        .unwrap();
+        assert_eq!(observed_event(spans).trace_ids, vec!["t1", "t2"]);
+
+        let log: ObservedEventV1<StoredLogEventV1> = serde_json::from_value(envelope(
+            "observability::on-log",
+            json!({ "severity_number": 17, "body": "boom", "trace_id": "t1", "service_name": "api" }),
+        ))
+        .unwrap();
+        let log = observed_event(log);
+        assert_eq!(log.severity_number, 17);
+        assert_eq!(log.body, "boom");
+        assert_eq!(log.trace_id.as_deref(), Some("t1"));
+        assert_eq!(log.service_name, "api");
+
+        // The turn's own status, never the envelope's `status: success`.
+        let turn: ObservedEventV1<TurnCompletedEventV1> = serde_json::from_value(envelope(
+            "harness::on-turn-completed",
+            json!({ "session_id": "s1", "turn_id": "t9", "status": "failed", "terminal": true }),
+        ))
+        .unwrap();
+        let turn = observed_event(turn);
+        assert_eq!(turn.session_id, "s1");
+        assert_eq!(turn.turn_id.as_deref(), Some("t9"));
+        assert_eq!(turn.status.as_deref(), Some("failed"));
+        assert_eq!(turn.terminal, Some(true));
+
+        let tick: ObservedEventV1<ScheduleEventV1> = serde_json::from_value(envelope(
+            "cron::on-tick",
+            json!({ "expression": "0 0 3 * * *" }),
+        ))
+        .unwrap();
+        let _ = observed_event(tick);
+
+        // An activation without an output (an error) reads as an empty event.
+        let mut empty = envelope("harness::on-turn-completed", Value::Null);
+        empty.as_object_mut().unwrap().remove("output");
+        let turn: ObservedEventV1<TurnCompletedEventV1> = serde_json::from_value(empty).unwrap();
+        assert_eq!(observed_event(turn).session_id, "");
+    }
 
     #[test]
     fn the_only_write_an_investigation_can_make_is_its_own_diagnosis() {

@@ -4,7 +4,7 @@
 
 GitHub monitoring uses three independently reusable worker surfaces:
 
-1. `quick-tunnel` owns `cloudflared` processes and expiring consumer leases. It
+1. `tunnel` owns `cloudflared` processes and expiring consumer leases. It
    exposes only operator-configured local targets, not arbitrary caller URLs.
 2. `http` owns HTTP ingress. Its optional webhook listener serves only routes
    explicitly registered with `public_webhook: true`. The ordinary listener,
@@ -12,7 +12,7 @@ GitHub monitoring uses three independently reusable worker surfaces:
 3. `github` owns repository hooks, signature verification, PR correlation,
    persistent watches, notification delivery, and cleanup.
 
-Worker calls and trigger delivery are routed through the engine. No worker
+Worker calls and observer deliveries are routed through the engine. No worker
 calls another worker directly. The tunnel's HTTP forwarding is transport, not
 an alternative worker RPC surface.
 
@@ -25,16 +25,21 @@ repository hooks. Existing one-shot GitHub functions remain available.
 
 ## Guided setup and readiness
 
-`quick-tunnel` is an optional, on-demand prerequisite of GitHub webhook
+`tunnel` is an optional, on-demand prerequisite of GitHub webhook
 monitoring, not a fixed dependency of the `github` worker. The Console asks for
-operator confirmation before installing it. The `cloudflared` executable is
-owned by the operator: setup checks whether it is available and links to
-Cloudflare's official installation instructions, but never downloads it.
+operator confirmation before installing it. New `tunnel` installs use the
+in-process OpenTunnel provider, which needs no binary. With
+`provider: cloudflared` the `cloudflared` executable is owned by the operator:
+setup checks whether it is available and links to Cloudflare's official
+installation instructions, but never downloads it.
 
 `github::setup::webhooks-status` is the shared checklist for the Console's
-**GitHub → Webhooks** page and for agents. It reports `quick_tunnel`,
-`cloudflared`, and `http_listener` as `ok`, `missing`, `blocked`, or `unknown`,
-with a remediation when one is known. A transient failure, an older worker, or
+**GitHub → Webhooks** page and for agents. It reports three checks as
+`ok`, `missing`, `blocked`, or `unknown`, with a remediation when one is known:
+`tunnel` (the worker is installed); then `tunnel_provider` when the tunnel worker
+uses OpenTunnel, is missing (`blocked`) or does not answer (`unknown`), or
+`cloudflared` (the binary was found) when it uses cloudflared; and
+`http_listener`. A transient failure, an older worker, or
 an unavailable Compose status is `unknown`, never proof that a dependency is
 absent. `github::pr::watch` therefore rejects only definite `missing` and
 `blocked` checks. Enabling webhooks is stricter: every prerequisite must be
@@ -55,16 +60,28 @@ returned `restart_required` flag remains set until the `github` worker is
 restarted with the requested setting active. Disabling follows the same
 restart model.
 
-## Subscription lifecycle
+## Observer lifecycle
 
-A consumer chooses a unique watch ID, binds `github::pr::event` for that ID, and
-then calls `github::pr::watch`. It reads the returned snapshot to cover events
-that happened during setup. The watcher takes a one-time PR, checks and commit-status baseline; it does not
-repeatedly query the PR while idle. Event-triggered correlation and recovery
-queries are allowed and must not be described as periodic monitoring.
+A consumer chooses a unique watch ID, observes `github::pr::on-event` with args
+`{ watch_id }` for that ID, and then calls `github::pr::watch`. It reads the
+returned snapshot to cover events that happened during setup. The watcher takes
+a one-time PR, checks and commit-status baseline; it does not repeatedly query
+the PR while idle. Correlation and recovery queries that a webhook event starts
+are allowed and must not be described as periodic monitoring.
+
+The github worker persists each observer of `github::pr::on-event` as a
+subscriber with its args. Each notification for it is one durable outbox job,
+delivered as a call of `github::pr::on-event` that the function's deliver hook
+hands to that observer's target; the target's result acks the job, and an error
+retries it. A watch stays alive while an observer listens to it.
 
 The provider manages one hook per installation/repository, shared by all
-interested watches. It must not adopt or remove hooks belonging to other tools.
+interested watches. It must not adopt or remove hooks belonging to other tools. The one exception
+is a hook that targets this worker's own `/webhooks/github/` route on its
+current public URL without being tracked: only this installation serves that
+route and such a hook can never be delivered, so it is a leftover of this worker
+(lost state, interrupted cleanup) and is deleted when the repository hook is
+created or updated.
 The hook's event selection covers only required event categories. A hook receives
 repository-wide events; PR filtering belongs in the provider.
 
@@ -104,10 +121,10 @@ another worker's public endpoint.
 
 ## Tunnel URL rotation and outages
 
-A recreated Quick Tunnel may receive a new URL. Consumers subscribe to tunnel
-changes before acquiring a lease and read its status once afterward. A generation
-identifies a process incarnation; stale events must not overwrite the current
-endpoint. URL updates preserve the existing hook secret.
+A recreated Quick Tunnel may receive a new URL. Consumers observe
+`tunnel::on-changed` before acquiring a lease and read its status once
+afterward. A generation identifies a process incarnation; stale events must not
+overwrite the current endpoint. URL updates preserve the existing hook secret.
 
 GitHub does **not** automatically retry failed webhook deliveries. Startup,
 reconnection, and manual recovery therefore request available failed-delivery

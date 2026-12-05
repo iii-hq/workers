@@ -8,12 +8,18 @@ import {
   useRef,
   useState,
 } from 'react'
+import { DEFAULT_AGENT_ID } from '@/components/chat/agent-defaults'
+import {
+  type PromptChatApi,
+  startExamplePrompt,
+} from '@/components/onboarding/example-prompt'
 import {
   isApprovalGateAvailable,
   useApprovalGateStatus,
 } from '@/hooks/use-approval-gate-status'
 import {
   type ConversationsApi,
+  startingModel,
   useConversations,
 } from '@/hooks/use-conversations'
 import {
@@ -29,6 +35,7 @@ import {
   useSessionManagerStatus,
 } from '@/hooks/use-session-manager-status'
 import { isShellAvailable, useShellStatus } from '@/hooks/use-shell-status'
+import { isWorkerPresent, useWorkerPresence } from '@/hooks/use-worker-presence'
 import {
   isWorktreeAvailable,
   useWorktreeStatus,
@@ -36,15 +43,21 @@ import {
 import type { ChatBackend } from '@/lib/backend'
 import { getDefaultBackend } from '@/lib/backend'
 import { hasWorkingConversation } from '@/lib/chat-activity'
+import { SIDE_CHAT_KEEP_KEY, SIDE_CHAT_QUESTION_KEY } from '@/lib/chat-aside'
+import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { requestChatShown } from '@/lib/chat-requests'
 import { requestComposerFocus } from '@/lib/composer-insert'
-import type { IiiClient } from '@/lib/iii-client'
+import { composerModelFor } from '@/lib/composer-model'
+import { startDecisionSideChatLifetime } from '@/lib/decision-side-chat-lifetime'
+import { getIiiClient, type IiiClient } from '@/lib/iii-client'
 import { setMentionSessionOpener } from '@/lib/mentions/open-session'
 import {
   type ProviderListEntry,
   preferredStartingModel,
   refreshProviderModels,
+  retryXaiModels,
 } from '@/lib/models-catalog'
+import { loadLastModel } from '@/lib/storage'
 import { type ConversationAdapter, startUiLoader } from '@/lib/ui-loader'
 import type { ModelOption } from '@/types/chat'
 import type { ConsoleApi } from '@/types/injectable-ui'
@@ -69,8 +82,10 @@ interface ConversationsContextValue extends ConversationsApi {
    * upstream model list, then re-read the catalog so the picker reflects the
    * refreshed models.
    */
-  refreshModels: () => Promise<void>
+  refreshModels: (providerId?: string) => Promise<void>
   refreshingModels: boolean
+  /** The model a new chat on iii starts on right now (the last one used, else the list's best). */
+  newChatModel: () => string | null
   /**
    * Presence of the `harness` worker plus the in-app install lifecycle.
    * Powers the chat empty state (install / configure / ready). Only live on
@@ -81,7 +96,7 @@ interface ConversationsContextValue extends ConversationsApi {
    * Whether the optional standalone `approval-gate` worker is connected. Gates
    * all approval UI + `approval::*` RPC: false → the gate isn't installed, so
    * the console hides the permission-mode picker and runs calls ungated rather
-   * than triggering "function not found". Only meaningful on the real backend.
+   * than calling a function nobody hosts. Only meaningful on the real backend.
    */
   approvalGateAvailable: boolean
   /**
@@ -105,6 +120,13 @@ interface ConversationsContextValue extends ConversationsApi {
    * backend.
    */
   memoryAvailable: boolean
+  /**
+   * Whether the optional `github` worker is connected. Gates the pull
+   * requests in the chat's side panel.
+   */
+  githubAvailable: boolean
+  /** Whether the optional `kanban` worker is connected: the tickets there. */
+  kanbanAvailable: boolean
   /** Open a chat pinned to this session without replacing the current chat. */
   openConversationInPanel: (sessionId: string) => void
 }
@@ -122,7 +144,7 @@ interface ConversationsProviderProps {
   children: ReactNode
   injectableUiRuntime?: Promise<InjectableUiRuntime>
   /** Called when an injected page asks for a conversation, so the host can
-      place the chat pane when none is open. */
+ place the chat pane when none is open. */
   onConversationRequested?: (sessionId: string) => void
   /** Called when chat UI requests a dedicated, session-pinned panel. */
   onConversationPanelRequested?: (sessionId: string) => void
@@ -142,6 +164,7 @@ export function ConversationsProvider({
 }: ConversationsProviderProps) {
   const harnessStatus = useHarnessStatus(backend.id === 'real')
   const harnessAvailable = isHarnessAvailable(harnessStatus)
+  const chatCapabilities = useChatCapabilities(backend.id === 'real')
   const approvalGateAvailable = isApprovalGateAvailable(
     useApprovalGateStatus(backend.id === 'real'),
   )
@@ -152,13 +175,31 @@ export function ConversationsProvider({
   const memoryAvailable = isMemoryAvailable(
     useMemoryStatus(backend.id === 'real'),
   )
+  const githubAvailable = isWorkerPresent(
+    useWorkerPresence({
+      workerName: 'github',
+      watchFnId: 'ade::github-watch',
+      enabled: backend.id === 'real',
+    }),
+  )
+  const kanbanAvailable = isWorkerPresent(
+    useWorkerPresence({
+      workerName: 'kanban',
+      watchFnId: 'ade::kanban-watch',
+      enabled: backend.id === 'real',
+    }),
+  )
   const {
     modelOptions,
     catalogKeys,
     catalogLoading,
     presentProviders,
     refresh,
-  } = useModelPickerSource(backend.id, harnessAvailable)
+  } = useModelPickerSource(backend.id, harnessAvailable, {
+    // The model list is iii's (chat harnesses D15): through the harness when
+    // the engine has it, else llm-router as before.
+    viaHarness: chatCapabilities.harnessModels,
+  })
   // Conversations are backed by the session-manager worker on the real
   // backend; mocks stay in-memory. A real backend WITHOUT session-manager
   // (an engine + console with no agent stack) stays in-memory too: every
@@ -189,24 +230,28 @@ export function ConversationsProvider({
   )
 
   const [refreshingModels, setRefreshingModels] = useState(false)
-  const refreshModels = useCallback(async () => {
-    if (!harnessAvailable) return
-    setRefreshingModels(true)
-    try {
-      if (backend.id === 'real') {
-        // Refresh the present providers that can list models. With no present
-        // providers this is a no-op for discovery; the catalog re-read below
-        // still runs.
-        const ids = presentProviders
-          .filter((p) => p.supports_model_listing)
-          .map((p) => p.id)
-        await refreshProviderModels(ids)
+  const refreshModels = useCallback(
+    async (providerId?: string) => {
+      if (!harnessAvailable) return
+      setRefreshingModels(true)
+      try {
+        if (backend.id === 'real') {
+          // Refresh the present providers that can list models. With no present
+          // providers this is a no-op for discovery; the catalog re-read below
+          // still runs.
+          const ids = presentProviders
+            .filter((p) => p.supports_model_listing)
+            .map((p) => p.id)
+          if (providerId === 'xai') await retryXaiModels()
+          else await refreshProviderModels(providerId ? [providerId] : ids)
+        }
+        await refresh()
+      } finally {
+        setRefreshingModels(false)
       }
-      await refresh()
-    } finally {
-      setRefreshingModels(false)
-    }
-  }, [harnessAvailable, refresh, presentProviders])
+    },
+    [harnessAvailable, refresh, presentProviders],
+  )
 
   const selectConversationRef = useRef(api.select)
   selectConversationRef.current = api.select
@@ -214,8 +259,59 @@ export function ConversationsProvider({
   createNewRef.current = api.createNew
   const conversationsRef = useRef(api.conversations)
   conversationsRef.current = api.conversations
+  const decisionCopies = api.conversations
+    .filter(
+      (conversation) =>
+        typeof conversation.sessionMetadata?.[SIDE_CHAT_QUESTION_KEY] ===
+        'string',
+    )
+    .map(
+      (conversation) =>
+        `${conversation.id}:${conversation.sessionMetadata?.[SIDE_CHAT_KEEP_KEY] === true}`,
+    )
+    .sort()
+    .join(',')
+  // biome-ignore lint/correctness/useExhaustiveDependencies: changed copy ids restart reconciliation after the directory refreshes.
+  useEffect(() => {
+    if (
+      backend.id !== 'real' ||
+      !sessionManagerAvailable ||
+      api.conversationsLoading
+    )
+      return
+    let active = true
+    let stop: (() => void) | undefined
+    void getIiiClient()
+      .then((client) => {
+        if (active)
+          stop = startDecisionSideChatLifetime(
+            client,
+            () => conversationsRef.current,
+            api.remove,
+          )
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+      stop?.()
+    }
+  }, [
+    decisionCopies,
+    sessionManagerAvailable,
+    api.conversationsLoading,
+    api.remove,
+  ])
   const activeIdRef = useRef(api.activeId)
   activeIdRef.current = api.activeId
+  /** The model a new chat starts on right now, read at call time. */
+  const startingModelRef = useRef<() => string | null>(() => null)
+  startingModelRef.current = () =>
+    startingModel(
+      loadLastModel(),
+      catalogKeys.length > 0 ? new Set(catalogKeys) : null,
+      preferredModel,
+      catalogKeys[0] ?? null,
+    )
   const conversationRequestedRef = useRef(onConversationRequested)
   conversationRequestedRef.current = onConversationRequested
   const conversationPanelRequestedRef = useRef(onConversationPanelRequested)
@@ -245,22 +341,57 @@ export function ConversationsProvider({
         requestChatShown(id)
         conversationRequestedRef.current?.(id)
       },
-      openDraft(draft) {
+      openConversation: openConversationInPanel,
+      openDraft(draft, options) {
+        const previous = activeIdRef.current
         const id = createNewRef.current(draft)
+        // `show: false`: the caller places the draft itself (a side chat beside its page), so the main chat
+        // keeps the conversation it was showing.
+        if (options?.show === false) {
+          if (previous && previous !== id)
+            selectConversationRef.current(previous)
+          return id
+        }
         requestChatShown(id)
         conversationRequestedRef.current?.(id)
         window.requestAnimationFrame(requestComposerFocus)
+        return id
       },
       composerModel(conversationId) {
         const requested = conversationId?.trim()
-        const id = requested || activeIdRef.current
-        if (!id) return null
-        const model = conversationsRef.current.find(
-          (conversation) => conversation.id === id,
-        )?.model
-        return typeof model === 'string' && model.trim() ? model.trim() : null
+        return composerModelFor(
+          conversationsRef.current,
+          requested || activeIdRef.current,
+          startingModelRef.current(),
+        )
+      },
+      startChat(request) {
+        const text = request.text.trim()
+        if (!text)
+          return Promise.reject(new Error('startChat: text is required'))
+        const api = promptChatApiRef.current
+        if (!api) return Promise.reject(new Error('startChat: no chat store'))
+        return startExamplePrompt(api, {
+          title: text,
+          agent: request.agent?.trim() || DEFAULT_AGENT_ID,
+          prompt: text,
+          models: request.models ?? [],
+        })
       },
     }
+  }
+  // What a worker-started chat needs from the store, as the wizard's example
+  // prompts use it; a ref, so the adapter above (made once) sees the latest.
+  const promptChatApiRef = useRef<PromptChatApi | null>(null)
+  promptChatApiRef.current = {
+    createNew: api.createNew,
+    prefillWorkingDir: api.prefillWorkingDir,
+    setAgentProfile: api.setAgentProfile,
+    setModel: api.setModel,
+    setThinkingLevel: api.setThinkingLevel,
+    openConversation: (sessionId) =>
+      conversationAdapterRef.current?.selectConversation(sessionId),
+    modelOptions,
   }
 
   useEffect(() => {
@@ -294,11 +425,14 @@ export function ConversationsProvider({
     presentProviders,
     refreshModels,
     refreshingModels,
+    newChatModel: () => startingModelRef.current(),
     harnessStatus,
     approvalGateAvailable,
     shellAvailable,
     worktreeAvailable,
     memoryAvailable,
+    githubAvailable,
+    kanbanAvailable,
     openConversationInPanel,
   }
 

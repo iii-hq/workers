@@ -14,10 +14,10 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use super::peers::{parse_prefs, up_args};
-use super::share::{normalize_routes, serve_status, Route};
+use super::share::{Route, normalize_routes, serve_status};
 use super::{
-    bool_at, register_fn, run, run_json, run_text, spec, string_at, strings_at, EmptyInput,
-    FunctionSpec,
+    EmptyInput, FunctionSpec, bool_at, register_fn, run, run_json, run_text, spec, string_at,
+    strings_at,
 };
 use crate::config::{SharedConfig, WorkerConfig};
 
@@ -165,7 +165,7 @@ pub struct StatusOutput {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ConfigurationOutput {
-    /// Local Console URL the Console share routes proxy to; empty asks this project's ADE (`console::status`) at share time.
+    /// Local Console URL the Console share routes proxy to; empty asks this project's ADE (`ade::status`) at share time.
     pub console_url: String,
     /// HTTPS port used when a share request omits one.
     pub default_https_port: u16,
@@ -431,7 +431,7 @@ async fn status(config: &WorkerConfig, _: EmptyInput) -> Result<StatusOutput, St
                 exit_node: None,
                 routes: vec![],
                 error: Some(error),
-            })
+            });
         }
     };
     let routes = serve_status(config)

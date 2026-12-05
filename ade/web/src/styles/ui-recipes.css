@@ -31,10 +31,10 @@
   position: relative;
   display: flex;
   min-width: 0;
-  min-height: 2.75rem;
+  min-height: 2.25rem;
   align-items: center;
   gap: 0.75rem;
-  padding: 0.625rem 0.75rem;
+  padding: 0.375rem 0.75rem;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -176,6 +176,11 @@ a.iii-ui-list-item,
   line-height: 1.25rem;
   text-align: left;
   cursor: pointer;
+  /* A row is a control: a double-click (rename) or a macOS right-click must
+     not paint a word in the charcoal selection. The rename field inside
+     stays selectable — form fields ignore an ancestor's user-select. */
+  user-select: none;
+  -webkit-user-select: none;
   transition:
     background-color var(--motion-duration-control) var(--motion-ease-standard),
     color var(--motion-duration-control) var(--motion-ease-standard);
@@ -292,9 +297,18 @@ a.iii-ui-tree-item {
   outline-offset: 1px;
 }
 
-/* The caret hugs the label it discloses and turns rather than swapping. */
+/* The caret closes the row, after the trailing cluster: the hover actions are
+   wider than the metadata they replace, and a caret ahead of them would slide
+   left under the pointer as they appear. It turns rather than swapping. */
 .iii-ui-tree-item__caret {
-  margin-left: 0.125rem;
+  margin-left: 0.25rem;
+}
+
+/* A row without children keeps the caret's column empty when its list has
+   carets, so timestamps and actions line up down the list. */
+.iii-ui-tree-item__caret[data-slot] {
+  cursor: inherit;
+  pointer-events: none;
 }
 
 .iii-ui-tree-item__caret > svg {
@@ -388,7 +402,8 @@ a.iii-ui-tree-item {
 
 .iii-ui-tree-item:hover .iii-ui-tree-item__action,
 .iii-ui-tree-item:focus-within .iii-ui-tree-item__action,
-.iii-ui-tree[data-narrow] .iii-ui-tree-item__action {
+.iii-ui-tree[data-narrow] .iii-ui-tree-item__action,
+.iii-ui-tree-item__action[data-state="open"] {
   opacity: 1;
 }
 
@@ -424,18 +439,28 @@ a.iii-ui-tree-item {
   }
 }
 
+/* Cards and panels are the shadcn Card (components/shadcn/card.tsx) written
+ * as plain CSS so worker UIs without Tailwind get the same surface: a 12px
+ * radius, a 1px `--color-card-edge` (`ring-1 ring-card-edge`), the card
+ * fill and no drop shadow. The edge is a border rather than a box-shadow
+ * ring: this rule is unlayered, so a box-shadow here would beat the
+ * `shadow-floating` utility on panels that float (Selector, Sections menu),
+ * and callers already recolour it with `border-color`. Every card reads like
+ * a popover: Inter at 14px. */
 .iii-ui-card,
 .iii-ui-panel {
   min-width: 0;
   overflow: hidden;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-md);
+  border: 1px solid var(--color-card-edge);
+  border-radius: var(--radius-xl);
   background: var(--color-panel-raised);
   color: var(--color-ink);
+  font-family: var(--font-inter);
+  font-size: 0.875rem;
+  line-height: 1.25rem;
 }
 
 .iii-ui-card {
-  box-shadow: var(--shadow-raised);
   transition:
     background-color var(--motion-duration-control) var(--motion-ease-standard),
     border-color var(--motion-duration-control) var(--motion-ease-standard),
@@ -451,11 +476,8 @@ a.iii-ui-tree-item {
 }
 
 .iii-ui-card[data-selected="true"] {
-  border-color: var(--color-edge);
   background: var(--color-surface-selected);
-  box-shadow:
-    inset 2px 0 0 var(--color-edge),
-    var(--shadow-raised);
+  box-shadow: inset 2px 0 0 var(--color-edge);
 }
 
 .iii-ui-card:focus-visible {
@@ -580,12 +602,12 @@ a.iii-ui-tree-item {
   transition-delay: 0s;
 }
 
-.function-trigger-status-copy {
+.function-call-status-copy {
   display: grid;
   min-width: 0;
 }
 
-.function-trigger-status-copy > [data-function-status-text] {
+.function-call-status-copy > [data-function-status-text] {
   grid-area: 1 / 1;
   min-width: 0;
   overflow: hidden;
@@ -603,13 +625,13 @@ a.iii-ui-tree-item {
     visibility 0s linear var(--motion-duration-control);
 }
 
-.function-trigger-status-copy[data-status="pending"]
+.function-call-status-copy[data-status="pending"]
   > [data-function-status-text="pending"],
-.function-trigger-status-copy[data-status="running"]
+.function-call-status-copy[data-status="running"]
   > [data-function-status-text="running"],
-.function-trigger-status-copy[data-status="error"]
+.function-call-status-copy[data-status="error"]
   > [data-function-status-text="error"],
-.function-trigger-status-copy[data-status="done"]
+.function-call-status-copy[data-status="done"]
   > [data-function-status-text="done"] {
   opacity: 1;
   visibility: visible;
@@ -620,49 +642,49 @@ a.iii-ui-tree-item {
   transition-delay: 0s;
 }
 
-/* A fired trigger uses the same CollapsibleCard while compact and expanded.
+/* A fired observer uses the same CollapsibleCard while compact and expanded.
  * The transparent state is only presentation; the mounted disclosure content
  * remains available for the existing grid-track expansion transition. */
-.trigger-activity-collapsible--compact {
+.observer-activity-collapsible--compact {
   overflow: visible;
   border-color: transparent;
   background: transparent;
   box-shadow: none;
 }
 
-.trigger-activity-collapsible {
+.observer-activity-collapsible {
   transition:
     border-color var(--motion-duration-control) var(--motion-ease-standard),
     background-color var(--motion-duration-control) var(--motion-ease-standard),
     box-shadow var(--motion-duration-panel) var(--motion-ease-standard);
 }
 
-.trigger-activity-collapsible > .trigger-activity-collapsible__trigger {
+.observer-activity-collapsible > .observer-activity-collapsible__trigger {
   padding: 0.375rem 0;
   transition:
     padding var(--motion-duration-panel) var(--motion-ease-standard),
     background-color var(--motion-duration-control) var(--motion-ease-standard);
 }
 
-.trigger-activity-collapsible[data-state="open"]
-  > .trigger-activity-collapsible__trigger {
+.observer-activity-collapsible[data-state="open"]
+  > .observer-activity-collapsible__trigger {
   padding: 1rem;
   transition-timing-function: var(--motion-ease-enter);
 }
 
 /* viewport: phone chrome — touch padding on phones */
 @media (max-width: 640px) {
-  .trigger-activity-collapsible > .trigger-activity-collapsible__trigger {
+  .observer-activity-collapsible > .observer-activity-collapsible__trigger {
     padding-block: 0.25rem;
   }
 
-  .trigger-activity-collapsible[data-state="open"]
-    > .trigger-activity-collapsible__trigger {
+  .observer-activity-collapsible[data-state="open"]
+    > .observer-activity-collapsible__trigger {
     padding: 0.75rem;
   }
 }
 
-.function-trigger-active-collapsible[data-disabled="true"] {
+.function-call-active-collapsible[data-disabled="true"] {
   opacity: 1;
 }
 
@@ -700,6 +722,8 @@ a.iii-ui-tree-item {
   }
 }
 
+/* Like the shadcn CardHeader: no fill of its own, the title in Inter 14px
+ * medium. Padding matches the `size="sm"` card (12px). */
 .iii-ui-card__header,
 .iii-ui-panel__header {
   display: flex;
@@ -708,11 +732,10 @@ a.iii-ui-tree-item {
   gap: 0.75rem;
   min-height: 2.5rem;
   padding: 0.625rem 0.75rem;
-  background: var(--color-surface);
   color: var(--color-ink);
-  font-family: var(--font-sans);
-  font-size: 0.8125rem;
-  font-weight: 600;
+  font-family: var(--font-inter);
+  font-size: 0.875rem;
+  font-weight: 500;
 }
 
 .iii-ui-card__header > svg,
@@ -985,12 +1008,14 @@ a.iii-ui-tree-item {
 }
 
 .iii-ui-tab[data-state="active"],
+.iii-ui-tab[data-active],
 .iii-ui-tab[data-selected="true"],
 .iii-ui-tab[aria-selected="true"] {
   color: var(--color-ink);
 }
 
 .iii-ui-tab[data-state="active"]::after,
+.iii-ui-tab[data-active]::after,
 .iii-ui-tab[data-selected="true"]::after,
 .iii-ui-tab[aria-selected="true"]::after {
   transform: scaleX(1);
@@ -1122,7 +1147,7 @@ a.iii-ui-tree-item {
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--color-edge);
+  border: 1px solid var(--color-control-edge);
   border-radius: var(--radius-sm);
   background: var(--color-surface);
   color: var(--color-accent-fg);
@@ -1134,13 +1159,13 @@ a.iii-ui-tree-item {
 /* A checked box keeps its accent fill under the pointer: this selector
    outranks the checked rule below, so it has to step aside itself. */
 .iii-ui-checkbox:hover
-  .iii-ui-checkbox__control:not(
-    :has(
-      .iii-ui-checkbox__input:disabled,
-      .iii-ui-checkbox__input:checked,
-      .iii-ui-checkbox__input:indeterminate
-    )
-  ) {
+.iii-ui-checkbox__control:not(
+  :has(
+    .iii-ui-checkbox__input:disabled,
+    .iii-ui-checkbox__input:checked,
+    .iii-ui-checkbox__input:indeterminate
+  )
+) {
   background: var(--color-surface-hover);
 }
 
@@ -1307,11 +1332,13 @@ a.iii-ui-tree-item {
   justify-content: flex-end;
 }
 
+/* A settings list is a card: the same radius, ring and fill as
+ * `.iii-ui-card`. */
 .iii-ui-settings-list {
   min-width: 0;
   overflow: hidden;
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-md);
+  border: 1px solid var(--color-card-edge);
+  border-radius: var(--radius-xl);
   background: var(--color-panel-raised);
   color: var(--color-ink);
 }
@@ -1321,7 +1348,10 @@ a.iii-ui-tree-item {
   container-type: inline-size;
 }
 
-.iii-ui-settings-row + .iii-ui-settings-row {
+/* `data-dividers="all"` (declarative worker forms) divides every child,
+ * composites and nested sections included, as native settings lists do. */
+.iii-ui-settings-row + .iii-ui-settings-row,
+.iii-ui-settings-list[data-dividers="all"] > * + * {
   border-top: 1px solid var(--color-edge);
 }
 
@@ -1388,21 +1418,36 @@ a.iii-ui-tree-item {
 }
 
 @container (max-width: 30rem) {
+  /* The action keeps the title's line: under the description it read as a
+     stray control, a row away from what it acts on. */
   .iii-ui-settings-section__header {
-    grid-template-columns: minmax(0, 1fr);
     align-items: start;
   }
 
   .iii-ui-settings-section__action {
-    justify-content: flex-start;
+    align-self: start;
   }
 
-  .iii-ui-settings-row[data-layout="auto"] .iii-ui-settings-row__inner {
+  /* A switch or bare checkbox stays on the trailing edge, beside the label:
+     stacked, it sat a row under the description as a stray box. */
+  .iii-ui-settings-row[data-layout="auto"]:not(:has(
+      > .iii-ui-settings-row__inner > .iii-ui-settings-row__control
+        > :is([role="switch"], [data-standalone]),
+      > .iii-ui-settings-row__inner > .iii-ui-settings-row__control
+        > [data-settings-field-control] > :is([role="switch"], [data-standalone])
+    ))
+    .iii-ui-settings-row__inner {
     grid-template-columns: minmax(0, 1fr);
     align-items: start;
   }
 
-  .iii-ui-settings-row[data-layout="auto"] .iii-ui-settings-row__control {
+  .iii-ui-settings-row[data-layout="auto"]:not(:has(
+      > .iii-ui-settings-row__inner > .iii-ui-settings-row__control
+        > :is([role="switch"], [data-standalone]),
+      > .iii-ui-settings-row__inner > .iii-ui-settings-row__control
+        > [data-settings-field-control] > :is([role="switch"], [data-standalone])
+    ))
+    .iii-ui-settings-row__control {
     width: 100%;
     justify-content: flex-start;
   }
@@ -1463,8 +1508,18 @@ a.iii-ui-tree-item {
   }
 }
 
-/* viewport: phone chrome — 48px touch hit area */
+.iii-ui-selector-search {
+  height: 2.5rem;
+  font-size: 0.8125rem;
+}
+
+/* viewport: phone chrome — 48px touch hit area and 16px search text */
 @media (max-width: 640px) {
+  .iii-ui-selector-search {
+    height: 3rem;
+    font-size: 1rem;
+  }
+
   .iii-ui-switch__input,
   .iii-ui-checkbox__input {
     inset: auto;
@@ -1521,7 +1576,8 @@ a.iii-ui-tree-item {
     var(--motion-ease-enter) both;
 }
 
-.iii-ui-motion-panel[data-state="closed"] {
+.iii-ui-motion-panel[data-state="closed"],
+.iii-ui-motion-panel[data-ending-style] {
   animation-name: iii-ui-panel-exit;
   animation-timing-function: var(--motion-ease-exit);
 }
@@ -1531,28 +1587,24 @@ a.iii-ui-tree-item {
     var(--motion-ease-enter) both;
 }
 
-.iii-ui-motion-overlay[data-state="closed"] {
+.iii-ui-motion-overlay[data-state="closed"],
+.iii-ui-motion-overlay[data-ending-style] {
   animation-name: iii-ui-overlay-exit;
   animation-timing-function: var(--motion-ease-exit);
 }
 
 /* Compact menus share a directional scale/fade instead of the generic
-   overlay fade. Radix keeps content mounted while the closed animation runs,
+   overlay fade. Base UI keeps the popup mounted while the exit animation runs,
    so both the entrance and exit remain visible without consumer timers. */
 .iii-ui-motion-dropdown {
-  transform-origin: var(
-    --radix-select-content-transform-origin,
-    var(
-      --radix-dropdown-menu-content-transform-origin,
-      var(--radix-popover-content-transform-origin, top center)
-    )
-  );
+  transform-origin: var(--transform-origin, top center);
   animation: iii-ui-dropdown-enter var(--duration-fast) var(--ease-smooth-out)
     both;
   will-change: transform, opacity;
 }
 
-.iii-ui-motion-dropdown[data-state="closed"] {
+.iii-ui-motion-dropdown[data-state="closed"],
+.iii-ui-motion-dropdown[data-ending-style] {
   pointer-events: none;
   animation: iii-ui-dropdown-exit var(--duration-quick) var(--ease-smooth-out)
     both;
@@ -1566,7 +1618,8 @@ a.iii-ui-tree-item {
   will-change: transform, opacity, filter;
 }
 
-.iii-ui-motion-sheet[data-state="closed"] {
+.iii-ui-motion-sheet[data-state="closed"],
+.iii-ui-motion-sheet[data-ending-style] {
   pointer-events: none;
   animation: iii-ui-sheet-exit var(--duration-medium) var(--ease-smooth-out)
     both;
@@ -1578,7 +1631,8 @@ a.iii-ui-tree-item {
   will-change: opacity;
 }
 
-.iii-ui-motion-sheet-overlay[data-state="closed"] {
+.iii-ui-motion-sheet-overlay[data-state="closed"],
+.iii-ui-motion-sheet-overlay[data-ending-style] {
   pointer-events: none;
   animation: iii-ui-sheet-overlay-exit var(--duration-medium)
     var(--ease-smooth-out) both;
@@ -1752,9 +1806,9 @@ a.iii-ui-tree-item {
 
 @media (prefers-reduced-motion: reduce) {
   .activity-status-icon > [data-activity-status-layer],
-  .function-trigger-status-copy > [data-function-status-text],
-  .trigger-activity-collapsible,
-  .trigger-activity-collapsible > .trigger-activity-collapsible__trigger {
+  .function-call-status-copy > [data-function-status-text],
+  .observer-activity-collapsible,
+  .observer-activity-collapsible > .observer-activity-collapsible__trigger {
     filter: none;
     transform: none;
     transition: none;

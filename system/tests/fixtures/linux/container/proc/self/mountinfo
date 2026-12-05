@@ -1,0 +1,6 @@
+600 500 0:60 / / rw,relatime - overlay overlay rw,lowerdir=/l,upperdir=/u,workdir=/w
+601 600 0:63 / /proc rw,nosuid - proc proc rw
+602 600 0:64 / /dev rw,nosuid - tmpfs tmpfs rw
+610 600 259:2 /var/lib/docker/containers/ab/resolv.conf /etc/resolv.conf rw,relatime - ext4 /dev/nvme0n1p2 rw
+611 600 259:2 /var/lib/docker/containers/ab/hostname /etc/hostname rw,relatime - ext4 /dev/nvme0n1p2 rw
+612 600 259:2 /var/lib/docker/containers/ab/hosts /etc/hosts rw,relatime - ext4 /dev/nvme0n1p2 rw

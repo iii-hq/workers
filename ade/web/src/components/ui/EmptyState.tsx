@@ -1,6 +1,13 @@
 import type * as React from 'react'
-import { Button } from '@/components/ui/Button'
-import { Cell } from '@/components/ui/Cell'
+import { Button } from '@/components/shadcn/button'
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@/components/shadcn/empty'
 import { cn } from '@/lib/utils'
 
 export interface EmptyStateAction {
@@ -17,11 +24,16 @@ interface EmptyStateProps {
   /** The one action of a full cell. `actions` adds more (first is primary). */
   action?: EmptyStateAction
   actions?: readonly EmptyStateAction[]
-  /** Inside a card or a list: no cell, 13px title, tighter padding. */
+  /** Inside a card or a list: a tinted row, 13px title, tighter padding. */
   compact?: boolean
   className?: string
 }
 
+/**
+ * What this place is and how to fill it: the shadcn `Empty` composition
+ * (icon tile, title, one or two lines, then the actions), or a compact
+ * tinted row inside a card or a list.
+ */
 export function EmptyState({
   icon: Icon,
   title,
@@ -33,9 +45,19 @@ export function EmptyState({
 }: EmptyStateProps) {
   const all = [...(action ? [action] : []), ...(actions ?? [])]
   const buttons = all.length ? (
-    <div className={cn('flex flex-wrap gap-1.5', compact ? 'mt-2' : 'mt-3')}>
-      {all.map((a) => (
-        <Button key={a.label} variant="ghost" size="sm" onClick={a.onClick}>
+    <div
+      className={cn(
+        'flex flex-wrap gap-1.5',
+        compact ? 'mt-2' : 'justify-center',
+      )}
+    >
+      {all.map((a, index) => (
+        <Button
+          key={a.label}
+          variant={index === 0 && !compact ? 'default' : 'secondary'}
+          size="sm"
+          onClick={a.onClick}
+        >
           {a.label}
         </Button>
       ))}
@@ -45,37 +67,38 @@ export function EmptyState({
     return (
       <div
         className={cn(
-          'flex items-start gap-3 rounded-md bg-surface px-3 py-2.5',
+          'flex items-start gap-3 rounded-lg bg-muted px-3 py-2.5',
           className,
         )}
       >
         {Icon ? (
-          <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-ink-faint" />
+          <Icon
+            aria-hidden
+            className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+          />
         ) : null}
         <div className="min-w-0 flex-1">
-          <p className="font-sans text-[13px] font-semibold text-ink">
-            {title}
-          </p>
-          <p className="font-sans text-[12px] text-ink-faint">{description}</p>
+          <p className="text-body font-semibold text-foreground">{title}</p>
+          <p className="text-xs text-muted-foreground">{description}</p>
           {buttons}
         </div>
       </div>
     )
   }
   return (
-    <Cell title={title} className={className}>
-      <div className="flex items-start gap-3">
+    <Empty className={cn('py-10 font-inter', className)}>
+      <EmptyHeader>
         {Icon ? (
-          <Icon
-            aria-hidden
-            className="w-4 h-4 text-ink-faint shrink-0 mt-0.5"
-          />
+          <EmptyMedia variant="icon">
+            <Icon aria-hidden className="size-4" />
+          </EmptyMedia>
         ) : null}
-        <div className="flex-1">
-          <p className="font-sans text-[13px] text-ink-faint">{description}</p>
-          {buttons}
-        </div>
-      </div>
-    </Cell>
+        <EmptyTitle>{title}</EmptyTitle>
+        <EmptyDescription className="max-w-[44ch] text-pretty">
+          {description}
+        </EmptyDescription>
+      </EmptyHeader>
+      {buttons ? <EmptyContent>{buttons}</EmptyContent> : null}
+    </Empty>
   )
 }

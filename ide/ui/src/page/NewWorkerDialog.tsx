@@ -1,4 +1,4 @@
-/* "New worker…": a template, a name and a parent folder go to
+/* "New worker": a template, a name and a parent folder go to
    coder::scaffold-worker as `<folder>/<name>`; by default the worker is then
    added to the stack (compose::add) and followed until it runs, else the
    result offers "Add to stack". The result shows the three steps, then the
@@ -24,6 +24,7 @@ import { type ReactNode, useCallback, useEffect, useId, useReducer, useRef, useS
 import { joinPath } from './coder'
 import {
   addToStack,
+  type CallFunction,
   composeOperations,
   defaultDirectory,
   entryFile,
@@ -39,7 +40,6 @@ import {
   type ScaffoldResult,
   sourceLabel,
   stackSteps,
-  type Trigger,
   templateChoices,
   validateWorkerName,
   workerFunctions,
@@ -85,7 +85,7 @@ export function NewWorkerDialog({ host, root, baseDir, onCreated, onClose }: New
     (refresh: boolean) => {
       dispatch({ type: 'load' })
       host.iii
-        .trigger<ListTemplatesResult>('coder::list-templates', { refresh })
+        .call<ListTemplatesResult>('coder::list-templates', { refresh })
         .then((list) => dispatch({ type: 'listed', list }))
         .catch((error: unknown) => dispatch({ type: 'list-failed', error: errorMessage(error) }))
     },
@@ -105,18 +105,18 @@ export function NewWorkerDialog({ host, root, baseDir, onCreated, onClose }: New
   const ready = state.step === 'form' && picked !== undefined && name !== '' && nameError === null
 
   const addedAt = useRef(0)
-  // Closing stops following the add: its compose-operation binding goes.
+  // Closing stops following the add: its compose::on-operation-progress observer goes.
   const following = useRef<AbortController | null>(null)
   useEffect(() => () => following.current?.abort(), [])
   const add = (result: ScaffoldResult, owned: boolean) => {
     addedAt.current = Date.now()
     dispatch({ type: 'add' })
-    const trigger: Trigger = <T,>(functionId: string, payload: Record<string, unknown>) =>
-      mounted.current ? host.iii.trigger<T>(functionId, payload) : Promise.reject<T>(new Error('the dialog closed'))
+    const call: CallFunction = <T,>(functionId: string, payload: Record<string, unknown>) =>
+      mounted.current ? host.iii.call<T>(functionId, payload) : Promise.reject<T>(new Error('the dialog closed'))
     following.current?.abort()
     const controller = new AbortController()
     following.current = controller
-    void addToStack(trigger, composeOperations(host.iii), result, (phase) => dispatch({ type: 'progress', phase }), {
+    void addToStack(call, composeOperations(host.iii), result, (phase) => dispatch({ type: 'progress', phase }), {
       owned,
       signal: controller.signal,
     }).then((outcome) =>
@@ -132,7 +132,7 @@ export function NewWorkerDialog({ host, root, baseDir, onCreated, onClose }: New
     if (!ready) return
     dispatch({ type: 'create' })
     host.iii
-      .trigger<ScaffoldResult>('coder::scaffold-worker', {
+      .call<ScaffoldResult>('coder::scaffold-worker', {
         template: picked,
         name,
         directory: directory.startsWith('/') ? directory : joinPath(root, directory),
@@ -163,7 +163,7 @@ export function NewWorkerDialog({ host, root, baseDir, onCreated, onClose }: New
   const runningName = state.step === 'running' ? result?.name : undefined
   useEffect(() => {
     if (!runningName) return
-    host.iii.trigger<{ functions: FunctionEntry[] }>('engine::functions::list', {}).then(
+    host.iii.call<{ functions: FunctionEntry[] }>('engine::functions::list', {}).then(
       ({ functions: all }) => setFunctions(workerFunctions(all, runningName)),
       () => setFunctions([]),
     )
@@ -294,10 +294,10 @@ export function NewWorkerDialog({ host, root, baseDir, onCreated, onClose }: New
                 </p>
               ) : null}
               <div className="shui-text-dialog-actions">
-                <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+                <Button type="button" variant="secondary" size="md" onClick={onClose}>
                   Cancel
                 </Button>
-                <Button type="submit" variant="primary" size="sm" disabled={!ready}>
+                <Button type="submit" variant="primary" size="md" disabled={!ready}>
                   {state.step === 'creating' ? 'Creating…' : start ? 'Create and start' : 'Create'}
                 </Button>
               </div>
@@ -335,18 +335,18 @@ export function NewWorkerDialog({ host, root, baseDir, onCreated, onClose }: New
             <div className="shui-text-dialog-actions">
               {state.step === 'result' || state.step === 'failed' ? (
                 <>
-                  <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+                  <Button type="button" variant="secondary" size="md" onClick={onClose}>
                     Done
                   </Button>
-                  <Button type="button" variant="primary" size="sm" onClick={() => add(result, state.owned)}>
+                  <Button type="button" variant="primary" size="md" onClick={() => add(result, state.owned)}>
                     {state.step === 'failed' ? 'Retry' : 'Add to stack'}
                   </Button>
                 </>
               ) : (
                 <Button
                   type="button"
-                  variant={state.step === 'running' ? 'primary' : 'ghost'}
-                  size="sm"
+                  variant={state.step === 'running' ? 'primary' : 'secondary'}
+                  size="md"
                   onClick={onClose}
                 >
                   Done

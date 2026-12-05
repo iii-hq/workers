@@ -10,7 +10,7 @@ use a2ui::store::Store;
 use a2ui::{configuration, functions, hook, manifest, ui};
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{register_worker, InitOptions};
+use iii_sdk::{InitOptions, register_worker};
 use tokio::sync::RwLock;
 use tracing_subscriber::EnvFilter;
 
@@ -33,7 +33,7 @@ struct Cli {
 
 #[cfg(unix)]
 async fn wait_for_shutdown() -> anyhow::Result<()> {
-    use tokio::signal::unix::{signal, SignalKind};
+    use tokio::signal::unix::{SignalKind, signal};
     let mut terminate = signal(SignalKind::terminate())?;
     tokio::select! {
         result = tokio::signal::ctrl_c() => result?,
@@ -107,11 +107,9 @@ async fn main() -> anyhow::Result<()> {
 
     functions::register_all(&iii, deps);
     hook::register(&iii);
-    hook::bind(&iii)
-        .map_err(|error| anyhow::anyhow!("Harness pre-trigger binding failed: {error}"))?;
+    hook::observe(&iii);
     ui::register(&iii);
-    configuration::register_config_trigger(&iii, config)
-        .map_err(|error| anyhow::anyhow!("configuration trigger registration failed: {error}"))?;
+    configuration::register_config_observer(&iii, config);
 
     tracing::info!(url = %cli.url, protocol = %a2ui::protocol::PROTOCOL_VERSION, "A2UI worker ready");
     wait_for_shutdown().await?;

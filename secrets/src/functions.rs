@@ -9,29 +9,28 @@ use std::sync::Arc;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::access::CallerDirectory;
 use crate::api::{
-    ids, AccessRequest, DeleteResponse, DetectRequest, DetectResponse, EmptyRequest, ImportRequest,
-    ListResponse, NameRequest, ResolveRequest, ResolveResponse, SecretMeta, SetRequest,
-    StatusResponse, StoreKind,
+    AccessRequest, CompareAndSetRequest, CompareAndSetResponse, DeleteResponse, DetectRequest,
+    DetectResponse, EmptyRequest, ImportRequest, ListResponse, NameRequest, ResolveRequest,
+    ResolveResponse, SecretMeta, SetRequest, StatusResponse, StoreKind, ids,
 };
 use crate::detect::{Detector, SourceKind};
 use crate::envwatch::EnvWatch;
-use crate::error::{codes, SecretsError};
-use crate::events::{self, ChangedEvent, Subscribers};
+use crate::error::{SecretsError, codes};
+use crate::events::{self, ChangedEvent};
 use crate::names::{parse_reference, validate_name};
-use crate::store::{validate_detect_names, Store};
+use crate::store::{Store, validate_detect_names};
 
 /// Everything a handler needs.
 pub struct Ctx {
     pub iii: Arc<IIIClient>,
     pub store: Arc<Store>,
     pub callers: CallerDirectory,
-    pub subscribers: Subscribers,
     pub detector: Detector,
     /// Follows the env file the store reads; replaced when the configuration
     /// points it elsewhere ([`crate::envwatch::follow`]).
@@ -47,21 +46,27 @@ impl Ctx {
         }
     }
 
-    /// Log and deliver one `secrets::changed` event.
+    /// Log one change and call `secrets::on-changed` with it.
     pub fn changed(&self, event: &ChangedEvent) {
         tracing::info!(name = event.name, action = ?event.action, "secret changed");
-        events::emit(&self.iii, &self.subscribers, event);
+        events::emit(&self.iii, event);
     }
 }
 
-/// Register the `secrets::changed` trigger type and every function.
+/// Register `secrets::on-changed` and every function.
 pub fn register(ctx: &Arc<Ctx>) {
-    events::register_trigger_type(&ctx.iii, &ctx.subscribers);
+    events::register(&ctx.iii);
     register_fn::<SetRequest, SecretMeta, _, _>(
         ctx,
         ids::SET,
         "Store a credential under NAME (create, or rotate an existing one) and return its metadata. store \"vault\" (default) encrypts it, referenced as secret://NAME; store \"env\" writes NAME=value to the project's .env, referenced as env://NAME. The value is never returned by this or any metadata function. Omitted consumers keep the current allowlist ([] for a new secret).",
         set,
+    );
+    register_fn::<CompareAndSetRequest, CompareAndSetResponse, _, _>(
+        ctx,
+        ids::COMPARE_AND_SET,
+        "Atomically replace a vault secret if its value matches expected; null expects absence. Only an authorized consumer may update; creation requires consumers including the calling worker. Existing consumers are preserved. Returns only swapped, never a value.",
+        compare_and_set,
     );
     register_fn::<AccessRequest, SecretMeta, _, _>(
         ctx,
@@ -142,7 +147,10 @@ fn register_fn<Req, Resp, F, Fut>(
     })
     .description(description)
     .request_format(schema::<Req>())
-    .response_format(schema::<Resp>());
+    .response_format(schema::<Resp>())
+    // An observer gets a copy of the input and output: a value, or a key
+    // pasted into any other field. Changes are announced by secrets::on-changed.
+    .observable(false);
     ctx.iii.register_function(id, registration);
 }
 
@@ -195,6 +203,32 @@ async fn set(ctx: Arc<Ctx>, request: SetRequest) -> Result<SecretMeta, SecretsEr
     };
     ctx.changed(&event);
     Ok(meta)
+}
+
+async fn compare_and_set(
+    ctx: Arc<Ctx>,
+    request: CompareAndSetRequest,
+) -> Result<CompareAndSetResponse, SecretsError> {
+    let caller = ctx
+        .callers
+        .name_of(request.caller_worker_id.as_deref())
+        .await?;
+    let event = ctx
+        .store
+        .compare_and_set(
+            &request.name,
+            request.expected.as_ref(),
+            &request.value,
+            request.consumers,
+            caller.as_deref(),
+        )
+        .await?;
+    if let Some(event) = &event {
+        ctx.changed(event);
+    }
+    Ok(CompareAndSetResponse {
+        swapped: event.is_some(),
+    })
 }
 
 async fn access(ctx: Arc<Ctx>, request: AccessRequest) -> Result<SecretMeta, SecretsError> {

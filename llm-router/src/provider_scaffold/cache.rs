@@ -7,15 +7,15 @@
 //! boot. The resolve response (credential, api_url, max_tokens) changes when
 //! an operator edits the ROUTER's configuration entry, which providers
 //! cannot observe; a short TTL bounds that staleness, and callers invalidate
-//! eagerly on `router::ready` (router restart) and on upstream auth errors
+//! eagerly on `router::on-ready` (router restart) and on upstream auth errors
 //! (credential rotated out from under us). Invalidation only drops the
 //! cache — retry/failover stays the router's job.
 
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use iii_sdk::errors::Error;
 use iii_sdk::IIIClient;
+use iii_sdk::errors::Error;
 use sha2::{Digest, Sha256};
 
 use crate::types::router::ProviderResolveResponse;
@@ -36,8 +36,22 @@ pub fn derive_affinity_id(session_id: &str) -> Option<String> {
     bytes[8] = (bytes[8] & 0x3F) | 0x80;
     Some(format!(
         "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15]
     ))
 }
 
@@ -106,7 +120,7 @@ impl ScaffoldCache {
         (stored_at.elapsed() <= RESOLVE_TTL).then(|| resolved.clone())
     }
 
-    /// Drop the cached resolve response AND token. Call on `router::ready`
+    /// Drop the cached resolve response AND token. Call on `router::on-ready`
     /// (a restarted router may carry new config; the token survives but the
     /// re-declare path refreshes it anyway) and on upstream auth errors
     /// (the operator rotated the credential; the next attempt re-resolves).

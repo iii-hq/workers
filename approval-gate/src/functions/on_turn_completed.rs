@@ -1,5 +1,5 @@
-//! `approval::on-turn-completed` — bound to the harness's
-//! `harness::turn-completed` trigger type. Purges the turn's pending
+//! `approval::on-turn-completed` — the target of this worker's observer of
+//! `harness::on-turn-completed`. Purges the turn's pending
 //! records AND its filesystem-access-watch attempt counters when it goes terminal
 //! (covers `harness::stop` cancellation cascades and failed turns). A
 //! `completed` turn has no live holds by construction — the purge is then
@@ -8,14 +8,26 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{purge, Deps};
+use super::{Deps, purge};
 use crate::filesystem_access_state;
 use crate::types::EventAck;
 
-/// `harness::turn-completed` payload (only the field we read).
+/// `harness::on-turn-completed` event (only the field we read).
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct TurnCompletedEvent {
     pub turn_id: String,
+}
+
+/// The observer target: the event the observer delivered. A delivery
+/// without one is acknowledged and changes nothing.
+pub async fn handle_delivered(
+    deps: &Deps,
+    delivered: crate::observed::Delivered<TurnCompletedEvent>,
+) -> Result<EventAck, crate::error::ApprovalError> {
+    match crate::observed::delivered_event(delivered) {
+        Some(event) => handle(deps, event).await,
+        None => Ok(EventAck { ok: true }),
+    }
 }
 
 pub async fn handle(
@@ -43,7 +55,9 @@ mod tests {
 
     use super::*;
     use crate::pending::PENDING_SCOPE;
-    use crate::testkit::{log_snapshot, state_get, state_set, with_stack, BootOpts};
+    use crate::testkit::{
+        BootOpts, log_snapshot, settle, state_get, state_set, wait_for, with_stack,
+    };
 
     #[tokio::test(flavor = "multi_thread")]
     async fn purges_by_turn_id_and_emits_aborted() {
@@ -74,12 +88,22 @@ mod tests {
             .await
             .unwrap();
 
-            assert!(state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
-                .await
-                .is_null());
-            assert!(!state_get(&stack.iii, PENDING_SCOPE, "s_1/c_2")
-                .await
-                .is_null());
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+            assert!(
+                !state_get(&stack.iii, PENDING_SCOPE, "s_1/c_2")
+                    .await
+                    .is_null()
+            );
+            // Delivery to observers does not wait for them.
+            assert!(
+                wait_for(3_000, || !log_snapshot(&stack.resolved).is_empty()).await,
+                "pending_resolved should reach the recorder"
+            );
+            settle().await;
             let events = log_snapshot(&stack.resolved);
             assert_eq!(events.len(), 1);
             assert_eq!(events[0]["outcome"], json!("aborted"));
@@ -115,21 +139,44 @@ mod tests {
             .await
             .unwrap();
 
-            assert!(state_get(
-                &stack.iii,
-                filesystem_access_state::ATTEMPTS_SCOPE,
-                "s_1/c_1"
-            )
-            .await
-            .is_null());
-            assert!(!state_get(
-                &stack.iii,
-                filesystem_access_state::ATTEMPTS_SCOPE,
-                "s_1/c_2"
-            )
-            .await
-            .is_null());
+            assert!(
+                state_get(
+                    &stack.iii,
+                    filesystem_access_state::ATTEMPTS_SCOPE,
+                    "s_1/c_1"
+                )
+                .await
+                .is_null()
+            );
+            assert!(
+                !state_get(
+                    &stack.iii,
+                    filesystem_access_state::ATTEMPTS_SCOPE,
+                    "s_1/c_2"
+                )
+                .await
+                .is_null()
+            );
         })
         .await;
+    }
+}
+
+#[cfg(test)]
+mod envelope_tests {
+    use super::*;
+    use crate::observed::{Delivered, delivered_event, envelope};
+
+    /// The target is called with the `Observed` envelope: the event is its
+    /// output.
+    #[test]
+    fn the_event_is_read_from_the_envelope() {
+        let delivered: Delivered<TurnCompletedEvent> = serde_json::from_value(envelope(
+            "harness::on-turn-completed",
+            serde_json::json!({ "session_id": "s-1", "turn_id": "t-1" }),
+        ))
+        .expect("the envelope parses");
+        let event = delivered_event(delivered).expect("the envelope carries the event");
+        assert_eq!(event.turn_id, "t-1");
     }
 }

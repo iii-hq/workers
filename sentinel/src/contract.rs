@@ -106,7 +106,7 @@ pub struct IgnoreBaselineV1 {
     pub worker_version: Option<String>,
 }
 
-/// Why a group changed, for the event siblings subscribe to.
+/// Why a group changed, as `sentinel::on-group-changed` tells its observers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GroupChangeReasonV1 {
@@ -438,9 +438,10 @@ pub struct GroupStateResponseV1 {
     pub reason: Option<GroupChangeReasonV1>,
 }
 
-/// The event siblings and the console subscribe to.
+/// `sentinel::on-group-changed`: the event siblings and the console observe.
+/// Unknown fields are ignored on input, so a call routed through the engine
+/// (which stamps `_caller_worker_id`) still parses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct GroupChangedEventV1 {
     pub op: GroupChangedOpV1,
     pub group_id: String,
@@ -459,17 +460,6 @@ pub enum GroupChangedOpV1 {
     /// A new occurrence on a group that is otherwise unchanged. Coalesced.
     Occurrence,
     Status,
-}
-
-/// What a subscriber may narrow `sentinel::group-changed` to.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-pub struct GroupChangedConfigV1 {
-    #[serde(default)]
-    pub group_id: Option<String>,
-    #[serde(default)]
-    pub ops: Option<Vec<GroupChangedOpV1>>,
-    #[serde(default)]
-    pub service_name: Option<String>,
 }
 
 /// State of the engine's in-memory telemetry stores, as the worker last
@@ -522,8 +512,13 @@ pub struct IngestStatusV1 {
     pub logs_unattributed: u64,
     /// Values rewritten as `[redacted:<kind>]` on capture, all sources.
     pub redactions: u64,
-    /// Traces that had already left the engine's ring when the job ran.
+    /// Traces that had already left the engine's ring when the tick read them
+    /// or the job ran, whether or not they held an error.
     pub lost_before_capture: u64,
+    /// Tick trace ids dropped, oldest first, because the engine stayed too
+    /// slow to read them and the backlog reached its cap. A number that climbs
+    /// means the engine's trace store, not its ring, is the bottleneck.
+    pub tick_backlog_dropped: u64,
     /// Deliveries refused because the durable dependencies were not claimed
     /// yet. They are redelivered, not lost.
     pub dropped_not_ready: u64,
@@ -694,7 +689,7 @@ pub struct InvestigationSummaryV1 {
 // ── the diagnosis an agent records ───────────────────────────────────────
 //
 // Every struct below denies unknown fields on purpose. The harness does not
-// validate an `agent_trigger` payload against the function's schema — it only
+// validate an `agent_call` payload against the function's schema — it only
 // checks the policy globs — so *this* is the validation: a model that invents
 // a field gets a readable error back and corrects itself.
 
@@ -836,6 +831,33 @@ pub struct DiagnosisRecordV1 {
     pub diagnosis: Option<DiagnosisV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_result: Option<String>,
+}
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InvestigateManyRequestV1 {
+    #[schemars(length(min = 2, max = 5))]
+    pub group_ids: Vec<String>,
+    pub profile_id: String,
+    #[serde(default)]
+    #[schemars(length(max = 2000))]
+    pub hypothesis: Option<String>,
+    #[schemars(length(min = 1, max = 128))]
+    pub request_id: String,
+    #[serde(default)]
+    #[schemars(skip)]
+    pub _caller_worker_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InvestigateManyResponseV1 {
+    pub investigation_id: String,
+    pub session_id: String,
+    pub group_ids: Vec<String>,
+    pub profile_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_pass_turn_id: Option<String>,
+    pub existing: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -1024,9 +1046,10 @@ pub struct InvestigationCancelRequestV1 {
     pub _caller_worker_id: Option<String>,
 }
 
-/// What an investigation changed to, for the console and for siblings.
+/// `sentinel::on-investigation-changed`: what an investigation changed to,
+/// for the console and for siblings. Unknown fields are ignored on input, as
+/// for `sentinel::on-group-changed`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct InvestigationChangedEventV1 {
     pub op: InvestigationChangedOpV1,
     pub investigation_id: String,

@@ -29,22 +29,27 @@ import { copyText } from '@iii-dev/console-ui/format'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import {
-  ChevronLeft,
-  ChevronRight,
+  ArrowLeft,
+  ArrowRight,
   ExternalLink,
+  FileText,
   Globe,
   HatGlasses,
+  Info,
+  Lock,
   MessageSquarePlus,
-  RefreshCw,
+  RotateCw,
+  Search,
+  TriangleAlert,
   X,
 } from 'lucide-react'
 import type { RefObject } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  BROWSER_HANDOFF_REQUESTED_TRIGGER,
-  BROWSER_HANDOFF_RESOLVED_TRIGGER,
-  BROWSER_NAVIGATED_TRIGGER,
-  BROWSER_PICKED_TRIGGER,
+  BROWSER_ON_HANDOFF_REQUESTED_FUNCTION_ID,
+  BROWSER_ON_HANDOFF_RESOLVED_FUNCTION_ID,
+  BROWSER_ON_NAVIGATED_FUNCTION_ID,
+  BROWSER_ON_PICKED_FUNCTION_ID,
   type BrowserClickOptions,
   type BrowserFindAction,
   type BrowserHandoffEvent,
@@ -77,7 +82,7 @@ import {
   typeBrowserText,
   zoomBrowserPage,
 } from '../lib/browser'
-import { toUrl } from '../lib/address'
+import { displayUrl, siteSecurity, toUrlOrSearch } from '../lib/address'
 import { cn } from '../lib/cn'
 import { useBrowserSessionEvent } from '../lib/events'
 import {
@@ -123,13 +128,23 @@ const TOOL_HINTS: Record<AnnotationTool, string> = {
   rect: 'Drag a rectangle, then add a note to it.',
   arrow: 'Drag from tail to head, then add a note to it.',
 }
-const SHAPE_COLORS = [
-  '#e5484d',
-  '#f5a623',
-  '#30a46c',
-  '#0091ff',
-  '#8e4ec6',
+/* One glyph tone per shape, read from the console's palette so annotations
+   wear the same identity tints as the rest of the ADE; the hexes are the
+   fallbacks for a canvas drawn before the tokens resolve. */
+const SHAPE_TONES = [
+  ['--color-glyph-rose', '#e11d48'],
+  ['--color-glyph-amber', '#b7791f'],
+  ['--color-glyph-green', '#15803d'],
+  ['--color-glyph-blue', '#2563eb'],
+  ['--color-glyph-purple', '#7c3aed'],
 ] as const
+const SHAPE_COLORS = SHAPE_TONES.map(([token, fallback]) => {
+  if (typeof getComputedStyle !== 'function') return fallback
+  const value = getComputedStyle(document.documentElement)
+    .getPropertyValue(token)
+    .trim()
+  return value === '' ? fallback : value
+})
 const HANDOFF_FN = 'iii::browser-ui::handoff'
 const HANDOFF_RESOLVED_FN = 'iii::browser-ui::handoff-resolved'
 const NAVIGATED_FN = 'iii::browser-ui::navigated'
@@ -155,6 +170,7 @@ export interface SessionActions {
   printToPdf: () => void
   clearSiteData: () => void
   toggleDevtools: () => void
+  showDownloads: () => void
   toggleDeviceToolbar: () => void
   importCookies: () => void
   copyCookies: () => void
@@ -189,6 +205,8 @@ interface SessionViewProps {
   actionsRef?: RefObject<SessionActions | null>
   onSessionsRefresh: () => void
   onNewTab: (incognito: boolean) => void
+  /** A load this pane started began or ended (the tab strip's spinner). */
+  onLoadingChange?: (sessionId: string, loading: boolean) => void
 }
 
 export function SessionView({
@@ -200,6 +218,7 @@ export function SessionView({
   actionsRef,
   onSessionsRefresh,
   onNewTab,
+  onLoadingChange,
 }: SessionViewProps) {
   const sessionId = session.session_id
   const asleep = session.active === false
@@ -222,6 +241,11 @@ export function SessionView({
     () => setDevtoolsOpen(!devtoolsOpen),
     [devtoolsOpen, setDevtoolsOpen],
   )
+  // A browser's download bubble: the downloads pane, opened on the file.
+  const showDownloads = useCallback(() => {
+    setDevtoolsPane('downloads')
+    setDevtoolsOpen(true)
+  }, [setDevtoolsPane, setDevtoolsOpen])
 
   const [reseedToken, setReseedToken] = useState(0)
   // Bumped when the tab wakes under us, so the screencast is started again
@@ -239,44 +263,85 @@ export function SessionView({
     }
   }, [])
 
+  // Loads started here (address bar, back/forward/reload): the progress
+  // line under the toolbar and the tab's spinner. Counted, so overlapping
+  // loads end only when the last one does.
+  const [loads, setLoads] = useState(0)
+  const loading = loads > 0
+  const onLoadingChangeRef = useRef(onLoadingChange)
+  onLoadingChangeRef.current = onLoadingChange
+  useEffect(() => {
+    onLoadingChangeRef.current?.(sessionId, loading)
+  }, [sessionId, loading])
+  useEffect(() => () => onLoadingChangeRef.current?.(sessionId, false), [sessionId])
+  const runLoad = useCallback(
+    async (action: () => Promise<void>) => {
+      setLoads((n) => n + 1)
+      try {
+        await runAction(action)
+      } finally {
+        setLoads((n) => Math.max(0, n - 1))
+      }
+    },
+    [runAction],
+  )
+
   // URL bar: mirrors the tab's committed url, but never clobbers
   // in-progress typing (focus-aware sync). about:blank reads as empty, the
   // way a new tab's bar does.
   const shownUrl = session.url === 'about:blank' ? '' : session.url
   const [urlDraft, setUrlDraft] = useState(shownUrl)
   const urlFocusedRef = useRef(false)
+  // Mirrors urlFocusedRef for rendering: unfocused, the bar shows the url
+  // the way Chrome does (no scheme, host in full ink, the rest dimmed).
+  const [urlFocused, setUrlFocused] = useState(false)
+  // The address just submitted: the bar keeps showing it while the load is
+  // in flight, like a browser, until the tab's committed url replaces it.
+  const pendingUrlRef = useRef<string | null>(null)
   const lastSessionUrlRef = useRef(shownUrl)
   useEffect(() => {
     if (lastSessionUrlRef.current === shownUrl) return
     lastSessionUrlRef.current = shownUrl
+    pendingUrlRef.current = null
     if (!urlFocusedRef.current) setUrlDraft(shownUrl)
   }, [shownUrl])
 
   const submitUrl = useCallback(() => {
-    const url = toUrl(urlDraft)
+    const url = toUrlOrSearch(urlDraft)
     if (!url) return
-    void runAction(async () => {
+    setUrlDraft(url)
+    pendingUrlRef.current = url
+    void runLoad(async () => {
       const result = await navigateBrowser(host.iii, sessionId, url)
       onSessionsRefresh()
+      if (result?.download) {
+        // The url was a file: the tab stayed on its page, so the bar goes
+        // back to that page and the file shows in the downloads pane.
+        pendingUrlRef.current = null
+        if (!urlFocusedRef.current) setUrlDraft(lastSessionUrlRef.current)
+        showDownloads()
+        if (result.error) throw new Error(`download blocked: ${result.error}`)
+        return
+      }
       // Like a browser: the tab shows Chromium's error page; say why here.
       if (result?.error) throw new Error(`page failed to load: ${result.error}`)
     })
     urlInputRef.current?.blur()
-  }, [host, urlDraft, sessionId, runAction, onSessionsRefresh])
+  }, [host, urlDraft, sessionId, runLoad, onSessionsRefresh, showDownloads])
 
   const handleHistory = useCallback(
     (action: 'back' | 'forward' | 'reload') => {
-      void runAction(async () => {
+      void runLoad(async () => {
         const result = await controlBrowserHistory(host.iii, sessionId, action)
         if (result?.url && result.url !== 'about:blank') setUrlDraft(result.url)
         onSessionsRefresh()
       })
     },
-    [host, sessionId, runAction, onSessionsRefresh],
+    [host, sessionId, runLoad, onSessionsRefresh],
   )
 
   const openCurrentPage = useCallback(() => {
-    const url = toUrl(urlDraft) || shownUrl
+    const url = toUrlOrSearch(urlDraft) || shownUrl
     if (url) window.open(url, '_blank', 'noopener,noreferrer')
   }, [shownUrl, urlDraft])
 
@@ -501,7 +566,7 @@ export function SessionView({
   useBrowserSessionEvent({
     host,
     enabled: enabled && annotating,
-    triggerType: BROWSER_PICKED_TRIGGER,
+    functionId: BROWSER_ON_PICKED_FUNCTION_ID,
     sessionId,
     fnId: PICKED_FN,
     onEvent: (payload) => {
@@ -640,6 +705,20 @@ export function SessionView({
     [applyViewport, session.read_only],
   )
   useEffect(() => () => window.clearTimeout(resizeTimerRef.current), [])
+  // Back in this pane after another one (or a window since closed) sized the
+  // shared viewport: when the frame no longer matches the pane, fit it again
+  // so the page fills it the way a browser window does. Only on use, never
+  // per frame, so two open panes never trade resizes back and forth.
+  const liveSizeRef = useRef<{ w: number; h: number } | null>(null)
+  liveSizeRef.current = live.frame ? { w: live.frame.width, h: live.frame.height } : null
+  const refitPane = useCallback(() => {
+    const pane = lastPaneSizeRef.current
+    const shown = liveSizeRef.current
+    if (!pane || !shown || annotatingRef.current) return
+    if (Math.abs(shown.w - pane.w) < 4 && Math.abs(shown.h - pane.h) < 4) return
+    lastSentSizeRef.current = null
+    onSurfaceResize(pane.w, pane.h)
+  }, [onSurfaceResize])
   // A tab that just woke has a fresh page: start its screencast again and
   // fit the config-sized viewport to the pane.
   const wasAsleepRef = useRef(asleep)
@@ -845,7 +924,7 @@ export function SessionView({
   useBrowserSessionEvent({
     host,
     enabled: enabled && zoom !== 100,
-    triggerType: BROWSER_NAVIGATED_TRIGGER,
+    functionId: BROWSER_ON_NAVIGATED_FUNCTION_ID,
     sessionId,
     fnId: NAVIGATED_FN,
     onEvent: () => {
@@ -891,7 +970,8 @@ export function SessionView({
     })
   }, [host, sessionId, runAction])
 
-  const downloadCount = useDownloadCount(host, sessionId, enabled)
+  // A download that begins from a link in the page shows the same way.
+  const downloadCount = useDownloadCount(host, sessionId, enabled, showDownloads)
   const [confirmingClear, setConfirmingClear] = useState(false)
   const [showDoctor, setShowDoctor] = useState(false)
   // Handoffs queue: several can be pending at once, and any of them may
@@ -901,7 +981,7 @@ export function SessionView({
   useBrowserSessionEvent({
     host,
     enabled,
-    triggerType: BROWSER_HANDOFF_REQUESTED_TRIGGER,
+    functionId: BROWSER_ON_HANDOFF_REQUESTED_FUNCTION_ID,
     sessionId,
     fnId: HANDOFF_FN,
     onEvent: (payload) => {
@@ -917,7 +997,7 @@ export function SessionView({
   useBrowserSessionEvent({
     host,
     enabled,
-    triggerType: BROWSER_HANDOFF_RESOLVED_TRIGGER,
+    functionId: BROWSER_ON_HANDOFF_RESOLVED_FUNCTION_ID,
     sessionId,
     fnId: HANDOFF_RESOLVED_FN,
     onEvent: (payload) => {
@@ -952,6 +1032,11 @@ export function SessionView({
   }, [host, sessionId, runAction, handleHistory])
 
   const urlInputRef = useRef<HTMLInputElement>(null)
+  // A new tab opens with the address bar focused, like a browser's.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: on mount only
+  useEffect(() => {
+    if (shownUrl === '' && !session.read_only) urlInputRef.current?.focus()
+  }, [])
 
   useEffect(() => {
     if (!actionsRef) return
@@ -973,6 +1058,7 @@ export function SessionView({
       printToPdf,
       clearSiteData: () => setConfirmingClear(true),
       toggleDevtools,
+      showDownloads,
       toggleDeviceToolbar,
       importCookies,
       copyCookies,
@@ -995,6 +1081,7 @@ export function SessionView({
     screenshotToChat,
     printToPdf,
     toggleDevtools,
+    showDownloads,
     toggleDeviceToolbar,
     importCookies,
     copyCookies,
@@ -1013,9 +1100,10 @@ export function SessionView({
       <HistoryPanel host={host} sessionId={sessionId} enabled={enabled} />
     )
 
-  const viewportLabel = asleep
-    ? 'Opening the page…'
-    : 'Waiting for the first frame…'
+  const viewportLabel = asleep ? 'Opening the page…' : 'Loading…'
+  // A tab still on about:blank is a new tab: it shows the new-tab surface in
+  // the theme's colours (not Chromium's white blank page) until a load starts.
+  const newTab = shownUrl === '' && !loading && !annotating
   const marks = annotations.length
 
   return (
@@ -1046,7 +1134,7 @@ export function SessionView({
               title="back"
               aria-label="back"
             >
-              <ChevronLeft size={16} aria-hidden />
+              <ArrowLeft size={16} aria-hidden />
             </button>
             <button
               type="button"
@@ -1055,7 +1143,7 @@ export function SessionView({
               title="forward"
               aria-label="forward"
             >
-              <ChevronRight size={16} aria-hidden />
+              <ArrowRight size={16} aria-hidden />
             </button>
             <button
               type="button"
@@ -1064,15 +1152,26 @@ export function SessionView({
               title="reload"
               aria-label="reload"
             >
-              <RefreshCw size={16} aria-hidden />
+              <RotateCw size={16} aria-hidden />
             </button>
           </fieldset>
-          <div className="br-ui-address">
-            {session.incognito ? (
-              <HatGlasses size={16} aria-hidden className="br-ui-address-icon" />
-            ) : (
-              <Globe size={16} aria-hidden className="br-ui-address-icon" />
+          <div
+            className={cn(
+              'br-ui-address',
+              urlFocused && 'is-focused',
+              !urlFocused && urlDraft !== '' && 'is-display',
             )}
+          >
+            <SiteIcon
+              url={urlFocused ? '' : urlDraft}
+              incognito={session.incognito === true}
+            />
+            {!urlFocused && urlDraft !== '' ? (
+              <span className="br-ui-url-display" aria-hidden>
+                <span className="br-ui-url-host">{displayUrl(urlDraft).host}</span>
+                <span className="br-ui-url-rest">{displayUrl(urlDraft).rest}</span>
+              </span>
+            ) : null}
             <Input
               ref={urlInputRef}
               name="browser-url"
@@ -1087,12 +1186,15 @@ export function SessionView({
               aria-label="page url"
               onFocus={(event) => {
                 urlFocusedRef.current = true
+                setUrlFocused(true)
                 event.currentTarget.select()
               }}
               onBlur={() => {
                 urlFocusedRef.current = false
-                // Typing abandoned: fall back to where the tab really is.
-                setUrlDraft(shownUrl)
+                setUrlFocused(false)
+                // Typing abandoned: fall back to where the tab really is (or
+                // to the address just submitted, while it loads).
+                setUrlDraft(pendingUrlRef.current ?? shownUrl)
               }}
               onKeyDown={(event) => {
                 if (event.key === 'Escape') {
@@ -1157,6 +1259,7 @@ export function SessionView({
               zoomOut: () => applyZoom('out'),
               zoomReset: () => applyZoom('reset'),
               toggleDevtools,
+              showDownloads,
               clearSiteData: () => setConfirmingClear(true),
               toggleDeviceToolbar,
               importCookies,
@@ -1169,6 +1272,12 @@ export function SessionView({
             navigate to address
           </button>
         </form>
+        <div
+          className={cn('br-ui-progress', loading && 'is-loading')}
+          role="progressbar"
+          aria-label="page loading"
+          aria-hidden={!loading}
+        />
 
         {actionError ? (
           <div className="br-ui-banner" role="alert">
@@ -1370,19 +1479,46 @@ export function SessionView({
             )}
           </Toolbar>
         ) : null}
-        <Viewport
-          frame={annotating && frozen ? frozen : live.frame}
-          loading={live.loading}
-          emptyLabel={viewportLabel}
-          error={live.error}
-          annotation={viewportAnnotation}
-          onSurfaceResize={onSurfaceResize}
-          onClickAt={handleClickAt}
-          onScrollAt={handleScrollAt}
-          onTextInput={handleTextInput}
-          onPressKey={handlePressKey}
-          requestHint={requestHint}
-        />
+        <div className="br-ui-vp-wrap">
+          <Viewport
+            frame={annotating && frozen ? frozen : live.frame}
+            loading={live.loading}
+            emptyLabel={viewportLabel}
+            error={live.error}
+            annotation={viewportAnnotation}
+            onSurfaceResize={onSurfaceResize}
+            onEngage={refitPane}
+            onClickAt={handleClickAt}
+            onScrollAt={handleScrollAt}
+            onTextInput={handleTextInput}
+            onPressKey={handlePressKey}
+            requestHint={requestHint}
+          />
+          {newTab ? (
+            <div className="br-ui-ntp">
+              <p className="br-ui-ntp-title">
+                {session.incognito ? 'You’re incognito' : 'Where to?'}
+              </p>
+              <button
+                type="button"
+                className="br-ui-ntp-focus"
+                onClick={() => {
+                  urlInputRef.current?.focus()
+                  urlInputRef.current?.select()
+                }}
+              >
+                <Search size={18} aria-hidden />
+                <span>Search or type a URL</span>
+                <kbd className="br-ui-ntp-kbd">⌘L</kbd>
+              </button>
+              <p className="br-ui-ntp-body">
+                {session.incognito
+                  ? 'Nothing this tab visits is saved: no history, no cookies, no site data.'
+                  : 'The agent can drive this tab too: ask it to open a page.'}
+              </p>
+            </div>
+          ) : null}
+        </div>
 
         {devtoolsOpen ? (
           <div className="br-ui-dock">
@@ -1415,3 +1551,42 @@ export function SessionView({
     </section>
   )
 }
+
+/** The address bar's leading icon: what the connection is (a lock for
+ * https, a warning for plain http off a local host, an info dot for a dev
+ * server, a page for a file), a search glass on an empty tab or while
+ * typing, the hat and glasses on an incognito tab. */
+function SiteIcon({ url, incognito }: { url: string; incognito: boolean }) {
+  if (incognito) return <HatGlasses size={16} aria-hidden className="br-ui-address-icon" />
+  const security = siteSecurity(url)
+  const label =
+    security === 'secure'
+      ? 'Connection is secure'
+      : security === 'insecure'
+        ? 'Not secure'
+        : security === 'local'
+          ? 'Local page'
+          : undefined
+  const Icon =
+    security === 'secure'
+      ? Lock
+      : security === 'insecure'
+        ? TriangleAlert
+        : security === 'local'
+          ? Info
+          : security === 'file'
+            ? FileText
+            : url
+              ? Globe
+              : Search
+  return (
+    <span
+      className={cn('br-ui-address-icon', security === 'insecure' && 'is-insecure')}
+      title={label}
+    >
+      <Icon size={16} aria-hidden />
+      {security === 'insecure' ? <span className="br-ui-address-warn">Not secure</span> : null}
+    </span>
+  )
+}
+

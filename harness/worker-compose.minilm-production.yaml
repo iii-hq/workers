@@ -13,7 +13,7 @@ containers:
       adapter:
         name: kv
         config: { store_method: in_memory }
-      triggers_enabled: true
+      events_enabled: true
     scripts: { run: cargo run --locked --bin state }
   queue:
     worker: path://../queue
@@ -142,9 +142,6 @@ containers:
       rule_learning_enabled: false
       embeddings_enabled: false
     scripts: { run: cargo run --locked --bin memory }
-  mcp:
-    worker: path://../mcp
-    scripts: { run: cargo run --locked --bin mcp }
   opencode:
     worker: path://../opencode
     start_after: [state]
@@ -227,7 +224,7 @@ containers:
     scripts: { run: cargo run --locked --bin ade }
   harness:
     worker: path://../harness
-    start_after: [state, queue, session-manager, llm-router, provider-openai-codex, provider-openai, provider-anthropic, context-manager, iii-directory, cron, ade, ide]
+    start_after: [state, queue, session-manager, llm-router, provider-openai-codex, provider-openai, provider-anthropic, context-manager, iii-directory, cron, ade, ide, fp, document]
     config_name: harness-minilm-production
     config_override: {}
     scripts: { run: cargo run --locked --bin harness }

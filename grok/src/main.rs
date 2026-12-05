@@ -3,7 +3,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use clap::Parser;
 use iii_helpers::observability::OtelConfig;
-use iii_sdk::{register_worker, InitOptions};
+use iii_sdk::{InitOptions, register_worker};
 use tokio::sync::RwLock;
 
 use grok::agent_feed;
@@ -86,15 +86,13 @@ async fn main() -> Result<()> {
 
     let cell: configuration::ConfigCell = Arc::new(RwLock::new(Arc::new(cfg)));
 
-    // Bind the config-change trigger and reconcile so a value that landed
-    // during boot is applied before the first turn. Best-effort.
-    if let Err(e) = configuration::register_config_trigger(&iii, cell.clone()) {
-        tracing::warn!(error = %e, "configuration change trigger registration failed");
-    }
+    // Observe configuration changes and reconcile so a value that landed
+    // during boot is applied before the first turn.
+    configuration::observe_config_changes(&iii, cell.clone());
     configuration::reconcile(&iii, &cell).await;
 
-    // Own the grok::agent-event / grok::raw-event trigger types before the
-    // first turn can emit.
+    // Register the grok::on-agent-event / grok::on-raw-event functions
+    // before the first turn can emit.
     agent_feed::register(&iii);
     register_all(&iii, cell);
     tracing::info!("grok worker registered all functions, ready");
@@ -108,7 +106,7 @@ async fn main() -> Result<()> {
 async fn wait_for_shutdown_signal() -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{signal, SignalKind};
+        use tokio::signal::unix::{SignalKind, signal};
         let mut sigterm = signal(SignalKind::terminate())?;
         tokio::select! {
             r = tokio::signal::ctrl_c() => r,

@@ -7,16 +7,16 @@
 
 use super::*;
 use crate::config::{LocalHttpConfig, LocalProviderConfig};
-use crate::triggers::dispatcher::EventDispatcher;
-use crate::triggers::normalize::{EventKind, ObjectEventNormalized};
+use crate::events::dispatcher::EventDispatcher;
+use crate::events::normalize::{EventKind, ObjectEventNormalized};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
 use axum::{Json, Router};
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use hmac::{Hmac, Mac};
@@ -31,7 +31,7 @@ use std::sync::{Arc, RwLock as StdRwLock};
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
-use tokio::sync::{oneshot, Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio_util::io::ReaderStream;
 use tower_http::cors::{Any, CorsLayer};
@@ -352,7 +352,10 @@ pub fn start_http(prepared: &mut PreparedLocalService) -> Option<LocalHttpHandle
 
 fn local_http_router(state: LocalHttpState) -> Router {
     Router::new()
-        .route("/v1/objects/download", get(download_handler))
+        .route(
+            "/v1/objects/download",
+            get(download_handler).head(download_handler),
+        )
         .route(
             "/v1/objects/upload",
             put(put_upload_handler).post(post_upload_handler),
@@ -364,9 +367,17 @@ fn local_http_router(state: LocalHttpState) -> Router {
         .layer(
             CorsLayer::new()
                 .allow_origin(Any)
-                .allow_methods([Method::GET, Method::PUT, Method::POST])
-                .allow_headers([header::CONTENT_TYPE])
-                .expose_headers([header::CONTENT_LENGTH, header::CONTENT_TYPE, header::ETAG]),
+                .allow_methods([Method::GET, Method::HEAD, Method::PUT, Method::POST])
+                .allow_headers([header::CONTENT_TYPE, header::RANGE, header::IF_RANGE])
+                .expose_headers([
+                    header::CONTENT_LENGTH,
+                    header::CONTENT_TYPE,
+                    header::ETAG,
+                    header::ACCEPT_RANGES,
+                    header::CONTENT_RANGE,
+                    header::CONTENT_DISPOSITION,
+                    header::LAST_MODIFIED,
+                ]),
         )
         .with_state(state)
 }
@@ -567,6 +578,23 @@ struct PendingUpload {
 }
 
 impl LocalBackend {
+    /// An object's metadata and an open descriptor on its bytes, read under
+    /// the commit lock so an overwrite cannot retire the data file between
+    /// the two. Once open, the descriptor keeps this version readable.
+    async fn open_object(&self, key: &str) -> Result<(StoredMetadata, File), BackendError> {
+        let _guard = self.store.commit_lock.lock().await;
+        let metadata = self.metadata(key).await?;
+        let data_path = self.store.data_path(&metadata.data_file);
+        let file = File::open(&data_path).await.map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                BackendError::NotFound
+            } else {
+                provider_error(format!("read object {}: {error}", data_path.display()))
+            }
+        })?;
+        Ok((metadata, file))
+    }
+
     async fn metadata(&self, key: &str) -> Result<StoredMetadata, BackendError> {
         let metadata_path = self.store.metadata_path(key);
         let bytes = tokio::fs::read(&metadata_path).await.map_err(|error| {
@@ -712,10 +740,10 @@ impl LocalBackend {
                     pending.metadata_path.display()
                 ))
             })?;
-        if let Some(previous) = previous {
-            if previous.data_file != stored.data_file {
-                let _ = tokio::fs::remove_file(self.store.data_path(&previous.data_file)).await;
-            }
+        if let Some(previous) = previous
+            && previous.data_file != stored.data_file
+        {
+            let _ = tokio::fs::remove_file(self.store.data_path(&previous.data_file)).await;
         }
         self.emit_created(&stored);
         Ok(stored)
@@ -833,38 +861,63 @@ impl Backend for LocalBackend {
     }
 
     async fn get(&self, req: GetReq) -> Result<GetResp, BackendError> {
+        use tokio::io::{AsyncReadExt, AsyncSeekExt};
         reject_version(req.version_id.as_deref())?;
         // Keep an overwrite from retiring the referenced data file between
-        // reading its metadata and reading its bytes.
-        let _guard = self.store.commit_lock.lock().await;
-        let metadata = self.metadata(&req.key).await?;
-        if req.max_inline_bytes.is_some_and(|cap| metadata.size > cap) {
-            return Err(BackendError::ObjectTooLarge {
-                actual_size: metadata.size,
-                cap: req.max_inline_bytes.unwrap_or_default(),
-            });
+        // reading its metadata and opening its bytes.
+        let (metadata, file) = {
+            let _guard = self.store.commit_lock.lock().await;
+            let metadata = self.metadata(&req.key).await?;
+            let (start, end) = match req.range {
+                Some(range) => range.span(metadata.size)?,
+                None => (0, metadata.size),
+            };
+            ByteRange::check_cap(start, end, req.max_inline_bytes)?;
+            let data_path = self.store.data_path(&metadata.data_file);
+            let file = File::open(&data_path).await.map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    BackendError::NotFound
+                } else {
+                    provider_error(format!("read object {}: {error}", data_path.display()))
+                }
+            })?;
+            (metadata, (file, start, end))
+        };
+        // Once open, the descriptor keeps this version readable even if an
+        // overwrite retires its directory entry.
+        let (mut file, start, end) = file;
+        if start > 0 {
+            file.seek(std::io::SeekFrom::Start(start))
+                .await
+                .map_err(|error| provider_error(format!("seek local object: {error}")))?;
         }
-        let data_path = self.store.data_path(&metadata.data_file);
-        let body = tokio::fs::read(&data_path).await.map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                BackendError::NotFound
-            } else {
-                provider_error(format!("read object {}: {error}", data_path.display()))
-            }
-        })?;
+        let mut body = Vec::with_capacity((end - start) as usize);
+        file.take(end - start)
+            .read_to_end(&mut body)
+            .await
+            .map_err(|error| provider_error(format!("read local object: {error}")))?;
         Ok(GetResp {
             body,
             content_type: metadata.content_type,
             etag: metadata.etag,
             last_modified: metadata.last_modified,
             size: metadata.size,
+            offset: start,
         })
     }
 
     async fn head(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
         reject_version(req.version_id.as_deref())?;
+        if req.checksum_mode {
+            return Err(BackendError::PresignUnsupported(
+                "checksum-enabled HEAD is unsupported".into(),
+            ));
+        }
         let metadata = self.metadata(&req.key).await?;
         Ok(HeadResp {
+            metadata: (!metadata.metadata.is_empty()).then_some(metadata.metadata),
+            checksum_sha256: None,
+            checksum_type: None,
             content_type: metadata.content_type,
             etag: metadata.etag,
             last_modified: metadata.last_modified,
@@ -908,14 +961,14 @@ impl Backend for LocalBackend {
                 continue;
             }
             let remainder = &metadata.key[req.prefix.len()..];
-            if let Some(delimiter) = delimiter {
-                if let Some(index) = remainder.find(delimiter) {
-                    let prefix = format!("{}{}", req.prefix, &remainder[..index + delimiter.len()]);
-                    entries
-                        .entry((prefix.clone(), 0))
-                        .or_insert(ListEntry::Prefix(prefix));
-                    continue;
-                }
+            if let Some(delimiter) = delimiter
+                && let Some(index) = remainder.find(delimiter)
+            {
+                let prefix = format!("{}{}", req.prefix, &remainder[..index + delimiter.len()]);
+                entries
+                    .entry((prefix.clone(), 0))
+                    .or_insert(ListEntry::Prefix(prefix));
+                continue;
             }
             let key = metadata.key.clone();
             entries.insert((key, 1), ListEntry::Object(metadata));
@@ -1007,6 +1060,65 @@ impl Backend for LocalBackend {
         })
     }
 
+    async fn copy_from(
+        &self,
+        source: &dyn Backend,
+        req: &CopyReq,
+    ) -> Result<Option<CopyResp>, BackendError> {
+        use tokio::io::AsyncReadExt;
+        let Some(source) = source.as_any().downcast_ref::<LocalBackend>() else {
+            return Ok(None);
+        };
+        let (metadata, mut file) = source.open_object(&req.source_key).await?;
+        let mut pending = self.begin_upload(&req.key).await?;
+        let mut buffer = vec![0_u8; 1024 * 1024];
+        loop {
+            let read = match file.read(&mut buffer).await {
+                Ok(0) => break,
+                Ok(read) => read,
+                Err(error) => {
+                    Self::abort_upload(pending).await;
+                    return Err(provider_error(format!("read local object: {error}")));
+                }
+            };
+            if let Err(error) = Self::write_chunk(&mut pending, &buffer[..read], None).await {
+                Self::abort_upload(pending).await;
+                return Err(error);
+            }
+        }
+        if pending.size != metadata.size {
+            let copied = pending.size;
+            Self::abort_upload(pending).await;
+            return Err(provider_error(format!(
+                "local object {} has {copied} bytes, its metadata says {}",
+                req.source_key, metadata.size
+            )));
+        }
+        let cache_control = if req.keeps_headers() {
+            metadata.cache_control
+        } else {
+            req.cache_control.clone()
+        };
+        let stored = self
+            .commit_upload(
+                pending,
+                req.key.clone(),
+                req.content_type.clone().unwrap_or(metadata.content_type),
+                cache_control,
+                req.metadata.clone().unwrap_or(metadata.metadata),
+            )
+            .await?;
+        Ok(Some(CopyResp {
+            etag: stored.etag,
+            size: stored.size,
+            version_id: None,
+        }))
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
     fn provider(&self) -> &'static str {
         "local"
     }
@@ -1040,7 +1152,10 @@ struct TokenQuery {
 async fn download_handler(
     State(state): State<LocalHttpState>,
     Query(query): Query<TokenQuery>,
+    method: Method,
+    headers: HeaderMap,
 ) -> Response {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let Some(service) = active_service(&state).await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
@@ -1075,21 +1190,146 @@ async fn download_handler(
         .response_content_type
         .as_deref()
         .unwrap_or(&metadata.content_type);
+    let last_modified = metadata.last_modified.to_rfc2822();
+
+    // `If-Range` only lets the range through when it names this version.
+    let range_header = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok());
+    let if_range_matches = headers
+        .get(header::IF_RANGE)
+        .and_then(|value| value.to_str().ok())
+        .is_none_or(|value| {
+            let value = value.trim();
+            value == metadata.etag || value == last_modified
+        });
+    let range = match range_header.filter(|_| if_range_matches) {
+        Some(value) => parse_range_header(value, metadata.size),
+        None => RangeRequest::Full,
+    };
+    let (status, start, length) = match range {
+        RangeRequest::Full => (StatusCode::OK, 0, metadata.size),
+        RangeRequest::Partial { start, end } => {
+            (StatusCode::PARTIAL_CONTENT, start, end - start + 1)
+        }
+        RangeRequest::Unsatisfiable => {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{}", metadata.size))
+                .header(header::ACCEPT_RANGES, "bytes")
+                .body(Body::empty())
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        }
+    };
+
     let mut response = Response::builder()
-        .status(StatusCode::OK)
+        .status(status)
         .header(header::CONTENT_TYPE, content_type)
-        .header(header::CONTENT_LENGTH, metadata.size.to_string())
-        .header(header::ETAG, metadata.etag)
-        .header(header::LAST_MODIFIED, metadata.last_modified.to_rfc2822());
+        .header(header::CONTENT_LENGTH, length.to_string())
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ETAG, metadata.etag.clone())
+        .header(header::LAST_MODIFIED, last_modified)
+        // Objects are data, never pages of the listener's origin: no type
+        // sniffing, and anything a browser renders runs sandboxed.
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CONTENT_SECURITY_POLICY, "sandbox");
+    if status == StatusCode::PARTIAL_CONTENT {
+        response = response.header(
+            header::CONTENT_RANGE,
+            format!("bytes {start}-{}/{}", start + length - 1, metadata.size),
+        );
+    }
     if let Some(disposition) = operation.response_content_disposition {
         let Ok(value) = HeaderValue::from_str(&disposition) else {
             return StatusCode::BAD_REQUEST.into_response();
         };
         response = response.header(header::CONTENT_DISPOSITION, value);
     }
+    if method == Method::HEAD {
+        return response
+            .body(Body::empty())
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+    let mut file = file;
+    if start > 0 && file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     response
-        .body(Body::from_stream(ReaderStream::new(file)))
+        .body(Body::from_stream(ReaderStream::new(file.take(length))))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// What a `Range` request header asks of an object of a given size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeRequest {
+    /// No usable range: answer 200 with the whole object. Also for a
+    /// malformed header, another unit, and several ranges (`bytes=0-1,5-6`):
+    /// RFC 9110 lets a server ignore Range, and players never ask for more
+    /// than one.
+    Full,
+    /// `start..=end`, clamped to the object.
+    Partial { start: u64, end: u64 },
+    /// 416 with `Content-Range: bytes */size`: the range starts at or past
+    /// the end, or is the empty suffix `bytes=-0` (any range of an empty
+    /// object).
+    Unsatisfiable,
+}
+
+/// Parse `bytes=a-b`, `bytes=a-` and `bytes=-n` against `size`.
+pub fn parse_range_header(value: &str, size: u64) -> RangeRequest {
+    let Some((unit, spec)) = value.trim().split_once('=') else {
+        return RangeRequest::Full;
+    };
+    if !unit.trim().eq_ignore_ascii_case("bytes") {
+        return RangeRequest::Full;
+    }
+    let spec = spec.trim();
+    if spec.contains(',') {
+        return RangeRequest::Full;
+    }
+    let Some((first, last)) = spec.split_once('-') else {
+        return RangeRequest::Full;
+    };
+    let (first, last) = (first.trim(), last.trim());
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match (first.is_empty(), last.is_empty()) {
+        // `-n`: the last n bytes.
+        (true, false) => {
+            let Some(n) = digits(last).then(|| last.parse::<u64>().ok()).flatten() else {
+                return RangeRequest::Full;
+            };
+            if n == 0 || size == 0 {
+                return RangeRequest::Unsatisfiable;
+            }
+            RangeRequest::Partial {
+                start: size.saturating_sub(n),
+                end: size - 1,
+            }
+        }
+        // `a-` or `a-b`.
+        (false, _) => {
+            let Some(start) = digits(first).then(|| first.parse::<u64>().ok()).flatten() else {
+                return RangeRequest::Full;
+            };
+            let end = if last.is_empty() {
+                None
+            } else {
+                match digits(last).then(|| last.parse::<u64>().ok()).flatten() {
+                    Some(end) if end >= start => Some(end),
+                    // `b < a` or garbage: an invalid range set is ignored.
+                    _ => return RangeRequest::Full,
+                }
+            };
+            if start >= size {
+                return RangeRequest::Unsatisfiable;
+            }
+            RangeRequest::Partial {
+                start,
+                end: end.map_or(size - 1, |end| end.min(size - 1)),
+            }
+        }
+        (true, true) => RangeRequest::Full,
+    }
 }
 
 async fn put_upload_handler(
@@ -1334,7 +1574,7 @@ fn provider_error(message: impl Into<String>) -> BackendError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::triggers::dispatcher::EventDispatcher;
+    use crate::events::dispatcher::EventDispatcher;
     use std::sync::Mutex as StdMutex;
 
     #[derive(Default)]
@@ -1362,6 +1602,45 @@ mod tests {
             .unwrap();
         let backend = build(&prepared.context, "scratch".into(), "scratch".into()).unwrap();
         (temp, backend, prepared)
+    }
+
+    #[tokio::test]
+    async fn head_rejects_checksum_mode_but_preserves_plain_metadata() {
+        let (_temp, backend, _prepared) = backend(false).await;
+        let put = backend
+            .put(PutReq {
+                key: "key".into(),
+                body: b"hello".to_vec(),
+                content_type: "text/plain".into(),
+                cache_control: None,
+                metadata: HashMap::from([("source".into(), "test".into())]),
+            })
+            .await
+            .unwrap();
+        let head = backend
+            .head(HeadReq {
+                key: "key".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(head.size, 5);
+        assert_eq!(head.content_type, "text/plain");
+        assert_eq!(head.etag, put.etag);
+        assert_eq!(head.metadata.unwrap()["source"], "test");
+        assert!(head.checksum_sha256.is_none() && head.checksum_type.is_none());
+        for key in ["key", "missing"] {
+            assert!(matches!(
+                backend
+                    .head(HeadReq {
+                        key: key.into(),
+                        checksum_mode: true,
+                        ..Default::default()
+                    })
+                    .await,
+                Err(BackendError::PresignUnsupported(_))
+            ));
+        }
     }
 
     #[tokio::test]
@@ -1466,6 +1745,382 @@ mod tests {
         handle.shutdown();
     }
 
+    #[test]
+    fn range_headers_parse_with_their_edge_cases() {
+        use RangeRequest::*;
+        assert_eq!(
+            parse_range_header("bytes=0-9", 100),
+            Partial { start: 0, end: 9 }
+        );
+        assert_eq!(
+            parse_range_header("bytes=90-", 100),
+            Partial { start: 90, end: 99 }
+        );
+        assert_eq!(
+            parse_range_header("bytes=-10", 100),
+            Partial { start: 90, end: 99 }
+        );
+        assert_eq!(
+            parse_range_header("bytes=-1000", 100),
+            Partial { start: 0, end: 99 }
+        );
+        assert_eq!(
+            parse_range_header("bytes=50-1000", 100),
+            Partial { start: 50, end: 99 }
+        );
+        assert_eq!(
+            parse_range_header("bytes=99-99", 100),
+            Partial { start: 99, end: 99 }
+        );
+        assert_eq!(
+            parse_range_header(" Bytes = 1 - 2 ", 100),
+            Partial { start: 1, end: 2 }
+        );
+        // Unsatisfiable: the empty suffix, a start at or past the end, any
+        // range of an empty object.
+        assert_eq!(parse_range_header("bytes=-0", 100), Unsatisfiable);
+        assert_eq!(parse_range_header("bytes=100-", 100), Unsatisfiable);
+        assert_eq!(parse_range_header("bytes=100-200", 100), Unsatisfiable);
+        assert_eq!(parse_range_header("bytes=0-", 0), Unsatisfiable);
+        assert_eq!(parse_range_header("bytes=-5", 0), Unsatisfiable);
+        // Ignored (the whole object): several ranges, another unit, junk,
+        // an end before the start.
+        assert_eq!(parse_range_header("bytes=0-1,5-6", 100), Full);
+        assert_eq!(parse_range_header("items=0-1", 100), Full);
+        assert_eq!(parse_range_header("bytes=a-b", 100), Full);
+        assert_eq!(parse_range_header("bytes=5-2", 100), Full);
+        assert_eq!(parse_range_header("bytes=-", 100), Full);
+        assert_eq!(parse_range_header("bytes=+1-2", 100), Full);
+        assert_eq!(parse_range_header("bytes", 100), Full);
+        assert_eq!(
+            parse_range_header("bytes=99999999999999999999-", 100),
+            Full,
+            "an unparseable number is junk"
+        );
+    }
+
+    #[tokio::test]
+    async fn copies_between_local_buckets_keeping_or_replacing_headers() {
+        let (_temp, staging, prepared) = backend(false).await;
+        let cdn = build(&prepared.context, "cdn".into(), "cdn".into()).unwrap();
+        let body: Vec<u8> = (0..3 * 1024 * 1024 + 7).map(|i| (i % 251) as u8).collect();
+        staging
+            .put(PutReq {
+                key: "staging/1/app.dmg".into(),
+                body: body.clone(),
+                content_type: "application/octet-stream".into(),
+                cache_control: Some("no-store".into()),
+                metadata: HashMap::from([("sha".to_string(), "1".to_string())]),
+            })
+            .await
+            .unwrap();
+
+        let kept = cdn
+            .copy_from(
+                staging.as_ref(),
+                &CopyReq {
+                    source_key: "staging/1/app.dmg".into(),
+                    key: "kept.dmg".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .expect("local buckets copy server-side");
+        assert_eq!(kept.size, body.len() as u64);
+        let read = cdn
+            .get(GetReq {
+                key: "kept.dmg".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(read.body, body);
+        assert_eq!(read.etag, kept.etag);
+        assert_eq!(read.content_type, "application/octet-stream");
+        let head = cdn
+            .head(HeadReq {
+                key: "kept.dmg".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(head.metadata.unwrap().get("sha").unwrap(), "1");
+
+        cdn.copy_from(
+            staging.as_ref(),
+            &CopyReq {
+                source_key: "staging/1/app.dmg".into(),
+                key: "workers/app/1/app.dmg".into(),
+                content_type: Some("application/x-apple-diskimage".into()),
+                cache_control: Some("public, max-age=31536000, immutable".into()),
+                metadata: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let head = cdn
+            .head(HeadReq {
+                key: "workers/app/1/app.dmg".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(head.content_type, "application/x-apple-diskimage");
+        assert_eq!(head.size, body.len() as u64);
+        assert_eq!(head.metadata.unwrap().get("sha").unwrap(), "1");
+
+        // The source stays; a missing one is NotFound and writes nothing.
+        assert!(
+            staging
+                .head(HeadReq {
+                    key: "staging/1/app.dmg".into(),
+                    ..Default::default()
+                })
+                .await
+                .is_ok()
+        );
+        let missing = cdn
+            .copy_from(
+                staging.as_ref(),
+                &CopyReq {
+                    source_key: "gone".into(),
+                    key: "never".into(),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(matches!(missing, Err(BackendError::NotFound)));
+        assert!(matches!(
+            cdn.head(HeadReq {
+                key: "never".into(),
+                ..Default::default()
+            })
+            .await,
+            Err(BackendError::NotFound)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_local_bucket_does_not_copy_from_another_provider() {
+        let (_temp, local, _prepared) = backend(false).await;
+        let other = crate::backend::mock::MockBackend::default();
+        let copied = local
+            .copy_from(
+                &other,
+                &CopyReq {
+                    source_key: "a".into(),
+                    key: "b".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(copied.is_none());
+    }
+
+    async fn put_text(backend: &Arc<dyn Backend>, key: &str, body: &[u8]) {
+        backend
+            .put(PutReq {
+                key: key.into(),
+                body: body.to_vec(),
+                content_type: "video/mp4".into(),
+                cache_control: None,
+                metadata: HashMap::new(),
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn download_url(backend: &Arc<dyn Backend>, key: &str) -> String {
+        backend
+            .presign(PresignReq {
+                key: key.into(),
+                method: PresignMethod::Get,
+                content_type: None,
+                expires_in_seconds: 60,
+                response_content_disposition: Some("attachment; filename=\"v.mp4\"".into()),
+                response_content_type: None,
+            })
+            .await
+            .unwrap()
+            .url
+    }
+
+    #[tokio::test]
+    async fn signed_downloads_serve_ranges_and_head() {
+        let (_temp, backend, mut prepared) = backend(true).await;
+        let handle = start_http(&mut prepared).unwrap();
+        put_text(&backend, "v.mp4", b"0123456789").await;
+        let url = download_url(&backend, "v.mp4").await;
+        let client = reqwest::Client::new();
+
+        let full = client.get(&url).send().await.unwrap();
+        assert_eq!(full.status(), StatusCode::OK);
+        assert_eq!(full.headers()[header::ACCEPT_RANGES], "bytes");
+        assert_eq!(&full.bytes().await.unwrap()[..], b"0123456789");
+
+        let part = client
+            .get(&url)
+            .header(header::RANGE, "bytes=2-5")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(part.headers()[header::CONTENT_RANGE], "bytes 2-5/10");
+        assert_eq!(part.headers()[header::CONTENT_LENGTH], "4");
+        assert_eq!(
+            part.headers()[header::CONTENT_DISPOSITION],
+            "attachment; filename=\"v.mp4\""
+        );
+        assert_eq!(&part.bytes().await.unwrap()[..], b"2345");
+
+        let tail = client
+            .get(&url)
+            .header(header::RANGE, "bytes=-3")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(tail.headers()[header::CONTENT_RANGE], "bytes 7-9/10");
+        assert_eq!(&tail.bytes().await.unwrap()[..], b"789");
+
+        let open = client
+            .get(&url)
+            .header(header::RANGE, "bytes=8-")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(&open.bytes().await.unwrap()[..], b"89");
+
+        let past = client
+            .get(&url)
+            .header(header::RANGE, "bytes=10-")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(past.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(past.headers()[header::CONTENT_RANGE], "bytes */10");
+
+        let multi = client
+            .get(&url)
+            .header(header::RANGE, "bytes=0-1,4-5")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            multi.status(),
+            StatusCode::OK,
+            "several ranges get the whole object"
+        );
+        assert_eq!(multi.bytes().await.unwrap().len(), 10);
+
+        // If-Range with another version's ETag: the whole (current) object.
+        let stale = client
+            .get(&url)
+            .header(header::RANGE, "bytes=0-1")
+            .header(header::IF_RANGE, "\"not-this-version\"")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stale.status(), StatusCode::OK);
+        let etag = stale.headers()[header::ETAG].to_str().unwrap().to_string();
+        let fresh = client
+            .get(&url)
+            .header(header::RANGE, "bytes=0-1")
+            .header(header::IF_RANGE, etag)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fresh.status(), StatusCode::PARTIAL_CONTENT);
+
+        let head = client.head(&url).send().await.unwrap();
+        assert_eq!(head.status(), StatusCode::OK);
+        assert_eq!(head.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(head.headers()[header::CONTENT_SECURITY_POLICY], "sandbox");
+        assert_eq!(head.headers()[header::CONTENT_LENGTH], "10");
+        assert_eq!(head.headers()[header::ACCEPT_RANGES], "bytes");
+        assert!(head.bytes().await.unwrap().is_empty());
+        let head_part = client
+            .head(&url)
+            .header(header::RANGE, "bytes=0-0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(head_part.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(head_part.headers()[header::CONTENT_RANGE], "bytes 0-0/10");
+
+        // An empty object: whole reads work, every range is unsatisfiable.
+        put_text(&backend, "empty", b"").await;
+        let url = download_url(&backend, "empty").await;
+        let whole = client.get(&url).send().await.unwrap();
+        assert_eq!(whole.status(), StatusCode::OK);
+        let ranged = client
+            .get(&url)
+            .header(header::RANGE, "bytes=0-")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ranged.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(ranged.headers()[header::CONTENT_RANGE], "bytes */0");
+
+        // A CORS preflight may ask for Range.
+        let preflight = client
+            .request(Method::OPTIONS, &url)
+            .header(header::ORIGIN, "http://127.0.0.1:3113")
+            .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+            .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "range")
+            .send()
+            .await
+            .unwrap();
+        assert!(preflight.status().is_success());
+        handle.shutdown();
+    }
+
+    #[tokio::test]
+    async fn ranged_gets_seek_and_respect_bounds() {
+        let (_temp, backend, _prepared) = backend(false).await;
+        put_text(&backend, "k", b"0123456789").await;
+        let read = |offset: u64, length: Option<u64>, cap: Option<u64>| {
+            let backend = backend.clone();
+            async move {
+                backend
+                    .get(GetReq {
+                        key: "k".into(),
+                        version_id: None,
+                        max_inline_bytes: cap,
+                        range: Some(ByteRange { offset, length }),
+                    })
+                    .await
+            }
+        };
+        let got = read(3, Some(4), None).await.unwrap();
+        assert_eq!(
+            (got.body.as_slice(), got.offset, got.size),
+            (&b"3456"[..], 3, 10)
+        );
+        assert_eq!(read(8, Some(50), None).await.unwrap().body, b"89");
+        assert_eq!(read(6, None, None).await.unwrap().body, b"6789");
+        assert!(read(10, None, None).await.unwrap().body.is_empty());
+        assert!(read(4, Some(0), None).await.unwrap().body.is_empty());
+        assert!(matches!(
+            read(11, None, None).await,
+            Err(BackendError::InvalidRange {
+                offset: 11,
+                size: 10
+            })
+        ));
+        // The cap is on the bytes returned.
+        assert_eq!(read(0, Some(4), Some(4)).await.unwrap().body, b"0123");
+        assert!(matches!(
+            read(0, None, Some(4)).await,
+            Err(BackendError::ObjectTooLarge {
+                actual_size: 10,
+                cap: 4
+            })
+        ));
+    }
+
     #[tokio::test]
     async fn signed_post_enforces_streaming_size_cap_without_committing() {
         let (_temp, backend, mut prepared) = backend(true).await;
@@ -1500,6 +2155,7 @@ mod tests {
                 .head(HeadReq {
                     key: "limited.bin".into(),
                     version_id: None,
+                    checksum_mode: false,
                 })
                 .await,
             Err(BackendError::NotFound)

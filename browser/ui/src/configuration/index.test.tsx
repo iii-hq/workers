@@ -2,7 +2,13 @@
 import type { ComponentProps, ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { BrowserConfigEditor, browserConfigurationValue, focusBrowserNarrowPane, migrateBrowserConfiguration } from '.'
+import {
+  BrowserConfigEditor,
+  BrowserConfigForm,
+  browserConfigurationValue,
+  migrateBrowserConfiguration,
+  numberFromInput,
+} from '.'
 import { booleanLiteralForRawValue, numberLiteralForRawValue } from './template-values'
 
 vi.mock('@iii-dev/console-ui', () => ({
@@ -20,6 +26,24 @@ vi.mock('@iii-dev/console-ui', () => ({
     </button>
   ),
   StatusDot: () => null,
+  // The console's Select (shadcn); a native element is enough to read the
+  // field markup these tests check.
+  Select: ({
+    options,
+    onChange: _onChange,
+    ...props
+  }: { options?: ReadonlyArray<{ value: string; label: string }>; onChange?: unknown } & Record<
+    string,
+    unknown
+  >) => (
+    <select {...props}>
+      {(options ?? []).map((option) => (
+        <option key={option.value} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+  ),
   Input: ({ preserveCase: _preserveCase, onChange: _onChange, ...props }: Record<string, unknown>) => (
     <input {...props} />
   ),
@@ -63,6 +87,30 @@ vi.mock('@iii-dev/console-ui', () => ({
   StatusPanel: () => null,
   ConfirmDialog: () => null,
   Switch: (props: ComponentProps<'input'>) => <input {...props} type="checkbox" />,
+  // Base UI tabs, flattened: the list and every trigger render, and each
+  // panel renders whatever the form put in it.
+  Tabs: ({ children, className }: { children?: ReactNode; className?: string }) => (
+    <div className={className}>{children}</div>
+  ),
+  TabsList: ({ children, ...props }: ComponentProps<'div'>) => (
+    <div role="tablist" {...props}>
+      {children}
+    </div>
+  ),
+  TabsTrigger: ({ children, icon: _icon, value, ...props }: ComponentProps<'button'> & { icon?: ReactNode }) => (
+    <button type="button" role="tab" data-value={value} {...props}>
+      {children}
+    </button>
+  ),
+  TabsContent: ({ children, value, className }: { children?: ReactNode; value: string; className?: string }) => (
+    <div role="tabpanel" data-value={value} className={className}>
+      {children}
+    </div>
+  ),
+}))
+
+vi.mock('@iii-dev/console-ui/hooks', () => ({
+  useContainerNarrow: () => ({ ref: () => {}, narrow: false }),
 }))
 
 const value = {
@@ -78,6 +126,7 @@ const value = {
   max_timeout_ms: 120_000,
   inactive_after_ms: 1_800_000,
   screenshot_quality: 60,
+  frame_density: 2,
   allowed_schemes: ['http', 'https', 'file'],
   max_snapshot_nodes: 2_000,
   default_origin_policy: { access: 'deny' },
@@ -118,8 +167,6 @@ function renderSection(selection: Parameters<typeof BrowserConfigEditor>[0]['sel
       selection={selection}
       value={value}
       errors={new Map()}
-      narrow={false}
-      onBack={() => {}}
       onChange={() => {}}
     />,
   )
@@ -150,6 +197,7 @@ describe('BrowserConfigEditor schema parity', () => {
       'max_timeout_ms',
       'inactive_after_ms',
       'screenshot_quality',
+      'frame_density',
       'allowed_schemes',
       'max_snapshot_nodes',
       'default_origin_policy',
@@ -161,6 +209,35 @@ describe('BrowserConfigEditor schema parity', () => {
     ]) {
       expect(html).toContain(`data-field="${field}`)
     }
+  })
+
+  it('offers the live view frame density with its range, half steps, default and help', () => {
+    const { frame_density: _set, ...unset } = value
+    const html = renderToStaticMarkup(
+      <BrowserConfigEditor
+        selection="viewport"
+        value={unset}
+        errors={new Map()}
+        onChange={() => {}}
+      />,
+    )
+    const input = html.match(/<input[^>]*data-field="frame_density"[^>]*>/)?.[0] ?? ''
+    expect(input).toContain('min="1"')
+    expect(input).toContain('max="3"')
+    expect(input).toContain('step="0.5"')
+    expect(input).toContain('placeholder="2"')
+    expect(input).toContain('inputMode="decimal"')
+    expect(html).toContain('on a small host running many agent tabs, set 1')
+  })
+
+  it('stores a number field as a number, decimals only where the field takes them', () => {
+    expect(numberFromInput('1.5', true)).toBe(1.5)
+    expect(numberFromInput('2', true)).toBe(2)
+    expect(numberFromInput('1.5')).toBe('1.5')
+    expect(numberFromInput('60')).toBe(60)
+    expect(numberFromInput('-1', true)).toBe('-1')
+    expect(numberFromInput('${FRAME_DENSITY:2}', true)).toBe('${FRAME_DENSITY:2}')
+    expect(numberFromInput('  ', true)).toBeUndefined()
   })
 
   it('renders every Scrapling setting as a dedicated control', () => {
@@ -226,8 +303,6 @@ describe('BrowserConfigEditor schema parity', () => {
           browser: { ...value, executable: '/legacy/chrome' },
         })}
         errors={new Map()}
-        narrow={false}
-        onBack={() => {}}
         onChange={() => {}}
       />,
     )
@@ -245,8 +320,6 @@ describe('BrowserConfigEditor schema parity', () => {
           headless: '${HEADLESS:false}',
         }}
         errors={new Map()}
-        narrow={false}
-        onBack={() => {}}
         onChange={() => {}}
       />,
     )
@@ -260,20 +333,16 @@ describe('BrowserConfigEditor schema parity', () => {
     expect(booleanLiteralForRawValue('${HEADLESS:false}', true)).toBe(false)
   })
 
-  it('transfers focus into the narrow editor and restores it to the selected navigation row', () => {
-    const editor = { focus: vi.fn(), scrollIntoView: vi.fn() }
-    const nav = { focus: vi.fn(), scrollIntoView: vi.fn() }
-    const root = {
-      querySelector: vi.fn((selector: string) => (selector === '.br-cfg-editor' ? editor : nav)),
-    }
-
-    expect(focusBrowserNarrowPane(root as unknown as HTMLElement, 'editor', 'access')).toBe(true)
-    expect(editor.focus).toHaveBeenCalledWith({ preventScroll: true })
-    expect(editor.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
-
-    expect(focusBrowserNarrowPane(root as unknown as HTMLElement, 'nav', 'access')).toBe(true)
-    expect(root.querySelector).toHaveBeenLastCalledWith('[data-config-section="access"]')
-    expect(nav.focus).toHaveBeenCalledWith({ preventScroll: true })
-    expect(nav.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
+  it('lays the sections out as tabs, with only the selected one rendered', () => {
+    const html = renderToStaticMarkup(
+      <BrowserConfigForm id="browser" schema={{}} value={value} errors={new Map()} onChange={() => {}} />,
+    )
+    const tabs = [...html.matchAll(/role="tab"[^>]*>([^<]*)</g)].map((match) => match[1])
+    expect(tabs).toEqual(['Launch', 'Viewport', 'Capture limits', 'Behavior', 'Access policy', 'Scraping'])
+    expect(html).toContain('aria-label="Browser settings"')
+    expect(html.match(/role="tabpanel"/g)).toHaveLength(6)
+    expect(html).toContain('data-field="engine"')
+    expect(html).not.toContain('data-field="viewport_width"')
+    expect(html).toContain('title="headless · 4 live tabs"')
   })
 })

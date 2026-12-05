@@ -21,10 +21,100 @@ import type * as ConsoleUi from '@iii-dev/console-ui'
 import componentNames from '@iii-dev/console-ui/component-names'
 import tokenNames from '@iii-dev/console-ui/token-names'
 import uiClasses, { uiClassNames } from '@iii-dev/console-ui/ui-classes'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, expectTypeOf, it } from 'vitest'
 import { DirectoryPicker } from '@/components/chat/DirectoryPicker'
 import { ModelPicker } from '@/components/chat/ModelPicker'
 import { SecretKeyField } from '@/components/secrets/SecretKeyField'
+import {
+  Avatar as ShadcnAvatar,
+  AvatarFallback as ShadcnAvatarFallback,
+  AvatarGroup as ShadcnAvatarGroup,
+  AvatarGroupCount as ShadcnAvatarGroupCount,
+  AvatarImage as ShadcnAvatarImage,
+} from '@/components/shadcn/avatar'
+import { Badge as ShadcnBadge } from '@/components/shadcn/badge'
+import { Button as ShadcnButton } from '@/components/shadcn/button'
+import {
+  Card as ShadcnCard,
+  CardAction as ShadcnCardAction,
+  CardContent as ShadcnCardContent,
+  CardDescription as ShadcnCardDescription,
+  CardFooter as ShadcnCardFooter,
+  CardHeader as ShadcnCardHeader,
+  CardTitle as ShadcnCardTitle,
+} from '@/components/shadcn/card'
+import { Checkbox as ShadcnCheckbox } from '@/components/shadcn/checkbox'
+import {
+  Dialog as ShadcnDialog,
+  DialogClose as ShadcnDialogClose,
+  DialogContent as ShadcnDialogContent,
+  DialogDescription as ShadcnDialogDescription,
+  DialogFooter as ShadcnDialogFooter,
+  DialogHeader as ShadcnDialogHeader,
+  DialogTitle as ShadcnDialogTitle,
+  DialogTrigger as ShadcnDialogTrigger,
+} from '@/components/shadcn/dialog'
+import {
+  DropdownMenu as ShadcnDropdownMenu,
+  DropdownMenuCheckboxItem as ShadcnDropdownMenuCheckboxItem,
+  DropdownMenuContent as ShadcnDropdownMenuContent,
+  DropdownMenuGroup as ShadcnDropdownMenuGroup,
+  DropdownMenuItem as ShadcnDropdownMenuItem,
+  DropdownMenuLabel as ShadcnDropdownMenuLabel,
+  DropdownMenuRadioGroup as ShadcnDropdownMenuRadioGroup,
+  DropdownMenuRadioItem as ShadcnDropdownMenuRadioItem,
+  DropdownMenuSeparator as ShadcnDropdownMenuSeparator,
+  DropdownMenuShortcut as ShadcnDropdownMenuShortcut,
+  DropdownMenuSub as ShadcnDropdownMenuSub,
+  DropdownMenuSubContent as ShadcnDropdownMenuSubContent,
+  DropdownMenuSubTrigger as ShadcnDropdownMenuSubTrigger,
+  DropdownMenuTrigger as ShadcnDropdownMenuTrigger,
+} from '@/components/shadcn/dropdown-menu'
+import { Input as ShadcnInput } from '@/components/shadcn/input'
+import {
+  Kbd as ShadcnKbd,
+  KbdGroup as ShadcnKbdGroup,
+} from '@/components/shadcn/kbd'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/shadcn/popover'
+import { Progress as ShadcnProgress } from '@/components/shadcn/progress'
+import {
+  Select as ShadcnSelect,
+  SelectContent as ShadcnSelectContent,
+  SelectGroup as ShadcnSelectGroup,
+  SelectItem as ShadcnSelectItem,
+  SelectLabel as ShadcnSelectLabel,
+  SelectSeparator as ShadcnSelectSeparator,
+  SelectTrigger as ShadcnSelectTrigger,
+  SelectValue as ShadcnSelectValue,
+} from '@/components/shadcn/select'
+import { Separator } from '@/components/shadcn/separator'
+import { Skeleton as ShadcnSkeleton } from '@/components/shadcn/skeleton'
+import { Switch as ShadcnSwitch } from '@/components/shadcn/switch'
+import {
+  Table as ShadcnTable,
+  TableBody as ShadcnTableBody,
+  TableCell as ShadcnTableCell,
+  TableHead as ShadcnTableHead,
+  TableHeader as ShadcnTableHeader,
+  TableRow as ShadcnTableRow,
+} from '@/components/shadcn/table'
+import {
+  Tabs as ShadcnTabs,
+  TabsContent as ShadcnTabsContent,
+  TabsList as ShadcnTabsList,
+  TabsTrigger as ShadcnTabsTrigger,
+} from '@/components/shadcn/tabs'
+import { Textarea as ShadcnTextarea } from '@/components/shadcn/textarea'
+import { Toggle } from '@/components/shadcn/toggle'
+import {
+  Tooltip as ShadcnTooltip,
+  TooltipContent as ShadcnTooltipContent,
+  TooltipTrigger as ShadcnTooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import { ActionLine, MetaRow } from '@/components/ui/ActivityMetadata'
 import { AnnotationLayer, AnnotationList } from '@/components/ui/Annotations'
 import { AnsiText } from '@/components/ui/AnsiText'
@@ -142,6 +232,11 @@ import { Markdown } from '@/lib/markdown'
 import { CodeHighlight, JsonHighlight } from '@/lib/syntax'
 import { WorkerConfigurationDialog } from '@/pages/Workers/components/WorkerConfigurationDialog'
 import { WorkerConfigurationPanel } from '@/pages/Workers/components/WorkerConfigurationPanel'
+import type {
+  DecisionChatHandle,
+  DecisionChatRequest,
+  Host,
+} from '@/types/injectable-ui'
 
 /**
  * The type-level check: assigning each real component to the package's
@@ -225,15 +320,84 @@ const conformance: {
   Panel: typeof ConsoleUi.Panel
   PanelBody: typeof ConsoleUi.PanelBody
   PanelHeader: typeof ConsoleUi.PanelHeader
+  Popover: typeof ConsoleUi.Popover
+  PopoverContent: typeof ConsoleUi.PopoverContent
+  PopoverTrigger: typeof ConsoleUi.PopoverTrigger
   RawValueInput: typeof ConsoleUi.RawValueInput
   Select: typeof ConsoleUi.Select
   SegmentedControl: typeof ConsoleUi.SegmentedControl
+  Separator: typeof ConsoleUi.Separator
   Selector: typeof ConsoleUi.Selector
   SettingsDeck: typeof ConsoleUi.SettingsDeck
   SettingsField: typeof ConsoleUi.SettingsField
   SettingsList: typeof ConsoleUi.SettingsList
   SettingsRow: typeof ConsoleUi.SettingsRow
   SettingsSection: typeof ConsoleUi.SettingsSection
+  ShadcnAvatar: typeof ConsoleUi.ShadcnAvatar
+  ShadcnAvatarFallback: typeof ConsoleUi.ShadcnAvatarFallback
+  ShadcnAvatarGroup: typeof ConsoleUi.ShadcnAvatarGroup
+  ShadcnAvatarGroupCount: typeof ConsoleUi.ShadcnAvatarGroupCount
+  ShadcnAvatarImage: typeof ConsoleUi.ShadcnAvatarImage
+  ShadcnButton: typeof ConsoleUi.ShadcnButton
+  ShadcnCard: typeof ConsoleUi.ShadcnCard
+  ShadcnCardAction: typeof ConsoleUi.ShadcnCardAction
+  ShadcnCardContent: typeof ConsoleUi.ShadcnCardContent
+  ShadcnCardDescription: typeof ConsoleUi.ShadcnCardDescription
+  ShadcnCardFooter: typeof ConsoleUi.ShadcnCardFooter
+  ShadcnCardHeader: typeof ConsoleUi.ShadcnCardHeader
+  ShadcnCardTitle: typeof ConsoleUi.ShadcnCardTitle
+  ShadcnCheckbox: typeof ConsoleUi.ShadcnCheckbox
+  ShadcnDialog: typeof ConsoleUi.ShadcnDialog
+  ShadcnDialogClose: typeof ConsoleUi.ShadcnDialogClose
+  ShadcnDialogContent: typeof ConsoleUi.ShadcnDialogContent
+  ShadcnDialogDescription: typeof ConsoleUi.ShadcnDialogDescription
+  ShadcnDialogFooter: typeof ConsoleUi.ShadcnDialogFooter
+  ShadcnDialogHeader: typeof ConsoleUi.ShadcnDialogHeader
+  ShadcnDialogTitle: typeof ConsoleUi.ShadcnDialogTitle
+  ShadcnDialogTrigger: typeof ConsoleUi.ShadcnDialogTrigger
+  ShadcnDropdownMenuSub: typeof ConsoleUi.ShadcnDropdownMenuSub
+  ShadcnDropdownMenuSubContent: typeof ConsoleUi.ShadcnDropdownMenuSubContent
+  ShadcnDropdownMenuSubTrigger: typeof ConsoleUi.ShadcnDropdownMenuSubTrigger
+  ShadcnKbd: typeof ConsoleUi.ShadcnKbd
+  ShadcnKbdGroup: typeof ConsoleUi.ShadcnKbdGroup
+  ShadcnProgress: typeof ConsoleUi.ShadcnProgress
+  ShadcnSkeleton: typeof ConsoleUi.ShadcnSkeleton
+  ShadcnSwitch: typeof ConsoleUi.ShadcnSwitch
+  ShadcnTextarea: typeof ConsoleUi.ShadcnTextarea
+  ShadcnTooltip: typeof ConsoleUi.ShadcnTooltip
+  ShadcnTooltipContent: typeof ConsoleUi.ShadcnTooltipContent
+  ShadcnTooltipTrigger: typeof ConsoleUi.ShadcnTooltipTrigger
+  ShadcnBadge: typeof ConsoleUi.ShadcnBadge
+  ShadcnDropdownMenu: typeof ConsoleUi.ShadcnDropdownMenu
+  ShadcnDropdownMenuCheckboxItem: typeof ConsoleUi.ShadcnDropdownMenuCheckboxItem
+  ShadcnDropdownMenuContent: typeof ConsoleUi.ShadcnDropdownMenuContent
+  ShadcnDropdownMenuGroup: typeof ConsoleUi.ShadcnDropdownMenuGroup
+  ShadcnDropdownMenuItem: typeof ConsoleUi.ShadcnDropdownMenuItem
+  ShadcnDropdownMenuLabel: typeof ConsoleUi.ShadcnDropdownMenuLabel
+  ShadcnDropdownMenuRadioGroup: typeof ConsoleUi.ShadcnDropdownMenuRadioGroup
+  ShadcnDropdownMenuRadioItem: typeof ConsoleUi.ShadcnDropdownMenuRadioItem
+  ShadcnDropdownMenuSeparator: typeof ConsoleUi.ShadcnDropdownMenuSeparator
+  ShadcnDropdownMenuShortcut: typeof ConsoleUi.ShadcnDropdownMenuShortcut
+  ShadcnDropdownMenuTrigger: typeof ConsoleUi.ShadcnDropdownMenuTrigger
+  ShadcnInput: typeof ConsoleUi.ShadcnInput
+  ShadcnSelect: typeof ConsoleUi.ShadcnSelect
+  ShadcnSelectContent: typeof ConsoleUi.ShadcnSelectContent
+  ShadcnSelectGroup: typeof ConsoleUi.ShadcnSelectGroup
+  ShadcnSelectItem: typeof ConsoleUi.ShadcnSelectItem
+  ShadcnSelectLabel: typeof ConsoleUi.ShadcnSelectLabel
+  ShadcnSelectSeparator: typeof ConsoleUi.ShadcnSelectSeparator
+  ShadcnSelectTrigger: typeof ConsoleUi.ShadcnSelectTrigger
+  ShadcnSelectValue: typeof ConsoleUi.ShadcnSelectValue
+  ShadcnTable: typeof ConsoleUi.ShadcnTable
+  ShadcnTableBody: typeof ConsoleUi.ShadcnTableBody
+  ShadcnTableCell: typeof ConsoleUi.ShadcnTableCell
+  ShadcnTableHead: typeof ConsoleUi.ShadcnTableHead
+  ShadcnTableHeader: typeof ConsoleUi.ShadcnTableHeader
+  ShadcnTableRow: typeof ConsoleUi.ShadcnTableRow
+  ShadcnTabs: typeof ConsoleUi.ShadcnTabs
+  ShadcnTabsContent: typeof ConsoleUi.ShadcnTabsContent
+  ShadcnTabsList: typeof ConsoleUi.ShadcnTabsList
+  ShadcnTabsTrigger: typeof ConsoleUi.ShadcnTabsTrigger
   Skeleton: typeof ConsoleUi.Skeleton
   StatusDot: typeof ConsoleUi.StatusDot
   StatusPanel: typeof ConsoleUi.StatusPanel
@@ -254,6 +418,7 @@ const conformance: {
   TabsTrigger: typeof ConsoleUi.TabsTrigger
   TerminalCommandLine: typeof ConsoleUi.TerminalCommandLine
   TerminalStream: typeof ConsoleUi.TerminalStream
+  Toggle: typeof ConsoleUi.Toggle
   Tooltip: typeof ConsoleUi.Tooltip
   TooltipContent: typeof ConsoleUi.TooltipContent
   TooltipTrigger: typeof ConsoleUi.TooltipTrigger
@@ -338,15 +503,84 @@ const conformance: {
   Panel,
   PanelBody,
   PanelHeader,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
   RawValueInput,
   Select,
   SegmentedControl,
+  Separator,
   Selector,
   SettingsDeck,
   SettingsField,
   SettingsList,
   SettingsRow,
   SettingsSection,
+  ShadcnAvatar,
+  ShadcnAvatarFallback,
+  ShadcnAvatarGroup,
+  ShadcnAvatarGroupCount,
+  ShadcnAvatarImage,
+  ShadcnButton,
+  ShadcnCard,
+  ShadcnCardAction,
+  ShadcnCardContent,
+  ShadcnCardDescription,
+  ShadcnCardFooter,
+  ShadcnCardHeader,
+  ShadcnCardTitle,
+  ShadcnCheckbox,
+  ShadcnDialog,
+  ShadcnDialogClose,
+  ShadcnDialogContent,
+  ShadcnDialogDescription,
+  ShadcnDialogFooter,
+  ShadcnDialogHeader,
+  ShadcnDialogTitle,
+  ShadcnDialogTrigger,
+  ShadcnDropdownMenuSub,
+  ShadcnDropdownMenuSubContent,
+  ShadcnDropdownMenuSubTrigger,
+  ShadcnKbd,
+  ShadcnKbdGroup,
+  ShadcnProgress,
+  ShadcnSkeleton,
+  ShadcnSwitch,
+  ShadcnTextarea,
+  ShadcnTooltip,
+  ShadcnTooltipContent,
+  ShadcnTooltipTrigger,
+  ShadcnBadge,
+  ShadcnDropdownMenu,
+  ShadcnDropdownMenuCheckboxItem,
+  ShadcnDropdownMenuContent,
+  ShadcnDropdownMenuGroup,
+  ShadcnDropdownMenuItem,
+  ShadcnDropdownMenuLabel,
+  ShadcnDropdownMenuRadioGroup,
+  ShadcnDropdownMenuRadioItem,
+  ShadcnDropdownMenuSeparator,
+  ShadcnDropdownMenuShortcut,
+  ShadcnDropdownMenuTrigger,
+  ShadcnInput,
+  ShadcnSelect,
+  ShadcnSelectContent,
+  ShadcnSelectGroup,
+  ShadcnSelectItem,
+  ShadcnSelectLabel,
+  ShadcnSelectSeparator,
+  ShadcnSelectTrigger,
+  ShadcnSelectValue,
+  ShadcnTable,
+  ShadcnTableBody,
+  ShadcnTableCell,
+  ShadcnTableHead,
+  ShadcnTableHeader,
+  ShadcnTableRow,
+  ShadcnTabs,
+  ShadcnTabsContent,
+  ShadcnTabsList,
+  ShadcnTabsTrigger,
   Skeleton,
   StatusDot,
   StatusPanel,
@@ -367,6 +601,7 @@ const conformance: {
   TabsTrigger,
   TerminalCommandLine,
   TerminalStream,
+  Toggle,
   Tooltip,
   TooltipContent,
   TooltipTrigger,
@@ -397,6 +632,16 @@ function expectSameNames(
 }
 
 describe('@iii-dev/console-ui surface', () => {
+  it('mirrors the decision chat request, handle and optional capabilities', () => {
+    expectTypeOf<ConsoleUi.DecisionChatRequest>().toEqualTypeOf<DecisionChatRequest>()
+    expectTypeOf<ConsoleUi.DecisionChatHandle>().toEqualTypeOf<DecisionChatHandle>()
+    expectTypeOf<
+      NonNullable<ConsoleUi.Host['chat']>['openDecisionChat']
+    >().toEqualTypeOf<Host['chat']['openDecisionChat']>()
+    expectTypeOf<
+      NonNullable<ConsoleUi.Host['chat']>['rebindDecisionChat']
+    >().toEqualTypeOf<Host['chat']['rebindDecisionChat']>()
+  })
   it('the curated components record matches the package manifest', () => {
     expectSameNames(
       Object.keys(components),
@@ -485,8 +730,10 @@ describe('@iii-dev/console-ui surface', () => {
       /\.iii-ui-card-highlight\s*\{([^}]*)\}/,
     )?.[1]
 
-    expect(themeCss).toContain('--color-card-highlight: #dbdbdb63;')
-    expect(themeCss).toContain('--color-card-highlight: #0d0d0e63;')
+    // One alias onto the design-system palette; the dark theme flips the
+    // palette, not the alias.
+    expect(themeCss).toContain('--color-card-highlight: var(--muted);')
+    expect(themeCss.match(/--color-card-highlight:/g)).toHaveLength(1)
     expect(recipe).toContain('border: 0;')
     expect(recipe).toContain('background: var(--color-card-highlight);')
   })

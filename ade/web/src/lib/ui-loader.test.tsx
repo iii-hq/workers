@@ -1,13 +1,20 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as decisionHost from '@/components/chat/decision/host'
 import { PageHeader } from '@/components/ui/PageChrome'
 import { TooltipProvider } from '@/components/ui/Tooltip'
 import type {
   ConfigFormProps,
   ConsoleApi,
+  DecisionChatHandle,
   SetupFn,
-  UiAssetsPush,
+  UiAssetsEvent,
 } from '../types/injectable-ui'
+import {
+  markComposerUsed,
+  onComposerInsert,
+  registerComposer,
+} from './composer-insert'
 import type { IiiClient } from './iii-client'
 import {
   getPanelContext,
@@ -16,14 +23,16 @@ import {
 } from './panel-context'
 import {
   type ConversationAdapter,
+  ON_ASSETS_CHANGED_FN,
   startUiLoader,
   UI_ASSETS_FN,
 } from './ui-loader'
 import {
   getExtConfigForm,
+  getExtMessageBlockRenderers,
+  getExtObserverActivityRenderers,
   getExtPage,
   getExtProviderConfigForm,
-  getExtTriggerActivityRenderers,
   getUiAssetsStatus,
   setUiAssetsStatus,
 } from './ui-slots'
@@ -56,12 +65,12 @@ function setupForm(label: string): UiModule {
   }
 }
 
-function setupTriggerRenderer(label: string): UiModule {
+function setupObserverRenderer(label: string): UiModule {
   return {
     default(host) {
-      host.triggerRenderers.register({
+      host.observerRenderers.register({
         id: `cron-${label}`,
-        isMatch: (triggerType) => triggerType === 'cron',
+        isMatch: (functionId) => functionId === 'cron::on-tick',
         tryRender: () => <p>{label}</p>,
       })
     },
@@ -84,8 +93,10 @@ function setupConfiguredPage(): UiModule {
 function createHarness({
   conversationAdapter = {
     selectConversation: vi.fn(),
+    openConversation: vi.fn(),
     openDraft: vi.fn(),
     composerModel: vi.fn(() => null),
+    startChat: vi.fn(async () => 'chat-1'),
   },
   importModule = vi.fn(async () => setupForm('default')),
   manifest = Promise.resolve({ disabled: false }),
@@ -94,18 +105,24 @@ function createHarness({
   importModule?: (url: string) => Promise<UiModule>
   manifest?: Promise<{ disabled: boolean }>
 } = {}) {
-  let handler: ((payload: UiAssetsPush) => void | Promise<void>) | undefined
+  let handler: ((payload: UiAssetsEvent) => void | Promise<void>) | undefined
   const offHandler = vi.fn()
-  const offTrigger = vi.fn()
+  const offObserver = vi.fn()
   const client = {
     browserId: 'test-browser',
-    trigger: vi.fn(() => manifest),
+    call: vi.fn(() => manifest),
     on: vi.fn((functionId, nextHandler) => {
       expect(functionId).toBe(UI_ASSETS_FN)
       handler = nextHandler
       return offHandler
     }),
-    registerTrigger: vi.fn(() => offTrigger),
+    observe: vi.fn((source, target, options) => {
+      expect(source).toBe(ON_ASSETS_CHANGED_FN)
+      expect(target).toBe(`${UI_ASSETS_FN}::test-browser`)
+      // One event at a time, in the order the asset queue sends them.
+      expect(options).toEqual({ max_in_flight: 1 })
+      return offObserver
+    }),
   } as unknown as IiiClient
   const api = {
     iii: client,
@@ -120,12 +137,12 @@ function createHarness({
     importModule,
   })
   return {
-    emit(payload: UiAssetsPush) {
+    emit(payload: UiAssetsEvent) {
       if (!handler) throw new Error('asset handler was not registered')
       return handler(payload)
     },
     offHandler,
-    offTrigger,
+    offObserver,
     client,
     stop,
   }
@@ -180,24 +197,20 @@ describe('extension screen leases', () => {
           .mockResolvedValue({ default: () => undefined }),
       })
       harness.emit({
-        event: 'sync',
+        op: 'sync',
         assets: [{ path: 'voice/page.js', kind: 'script', hash: 'one' }],
       })
       await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
       if (action === 'stop') harness.stop()
       else if (action === 'delete') {
         harness.emit({
-          event: 'delete',
+          op: 'delete',
           path: 'voice/page.js',
-          kind: 'script',
-          hash: 'one',
         })
       } else {
         harness.emit({
-          event: 'set',
-          path: 'voice/page.js',
-          kind: 'script',
-          hash: 'two',
+          op: 'set',
+          asset: { path: 'voice/page.js', kind: 'script', hash: 'two' },
         })
       }
       await vi.waitFor(() => expect(teardown).toHaveBeenCalledTimes(1))
@@ -226,7 +239,7 @@ describe('extension screen leases', () => {
       }),
     })
     harness.emit({
-      event: 'sync',
+      op: 'sync',
       assets: [{ path: 'voice/page.js', kind: 'script', hash: 'one' }],
     })
     await vi.waitFor(() => expect(error).toHaveBeenCalledTimes(1))
@@ -253,7 +266,7 @@ describe('extension screen leases', () => {
       }),
     })
     harness.emit({
-      event: 'sync',
+      op: 'sync',
       assets: [{ path: 'voice/page.js', kind: 'script', hash: 'one' }],
     })
     await vi.waitFor(() => expect(finished).toHaveBeenCalledTimes(1))
@@ -273,7 +286,7 @@ describe('injectable UI loader readiness', () => {
 
     expect(getUiAssetsStatus()).toBe('loading')
     harness.emit({
-      event: 'sync',
+      op: 'sync',
       assets: [{ path: 'llm-router/page.js', kind: 'script', hash: 'one' }],
     })
     await vi.waitFor(() => expect(renderCurrentForm()).toBe(''))
@@ -334,7 +347,7 @@ describe('host.panels.open in the isolated #/worker shell', () => {
       importModule: vi.fn(async () => setupTwoPages()),
     })
     harness.emit({
-      event: 'sync',
+      op: 'sync',
       assets: [{ path: 'kanban/page.js', kind: 'script', hash: 'one' }],
     })
     await vi.waitFor(() => expect(getExtPage('ticket')).toBeDefined())
@@ -357,7 +370,7 @@ describe('host.panels.open in the isolated #/worker shell', () => {
       importModule: vi.fn(async () => setupTwoPages()),
     })
     harness.emit({
-      event: 'sync',
+      op: 'sync',
       assets: [{ path: 'kanban/page.js', kind: 'script', hash: 'one' }],
     })
     await vi.waitFor(() => expect(getExtPage('ticket')).toBeDefined())
@@ -383,8 +396,8 @@ describe('host.panels.openScreen', () => {
       })),
     })
     harness.emit({
-      event: 'sync',
-      assets: [{ path: 'onboarding/page.js', kind: 'script', hash: 'one' }],
+      op: 'sync',
+      assets: [{ path: 'learn-iii/page.js', kind: 'script', hash: 'one' }],
     })
     await vi.waitFor(() => expect(captured).toBeDefined())
     return { host: captured as Parameters<SetupFn>[0], harness }
@@ -398,7 +411,7 @@ describe('host.panels.openScreen', () => {
 
     const request = {
       screen: 'traces',
-      relativeTo: 'ext:onboarding',
+      relativeTo: 'ext:learn-iii',
       direction: 'right' as const,
       sizes: [0.3, 0.4, 0.3],
     }
@@ -421,10 +434,321 @@ describe('host.panels.openScreen', () => {
     resetPanelContextForTests()
     const opened = vi.fn()
     subscribeScreenOpen(opened)
-    const { host, harness } = await loadHost('#/worker/onboarding/tour')
+    const { host, harness } = await loadHost('#/worker/learn-iii/tour')
 
     host.panels.openScreen({ screen: 'traces' })
     expect(opened).not.toHaveBeenCalled()
+
+    harness.stop()
+    vi.unstubAllGlobals()
+  })
+})
+
+describe('host.chat decision chats', () => {
+  const request = {
+    key: 'source/question',
+    sessionId: 'source',
+    kind: 'question' as const,
+    title: 'Side chat · Source',
+    createdAt: '2026-11-22T12:00:00Z',
+    questionId: 'question',
+    questions: [
+      {
+        header: 'Scope',
+        question: 'Which scope?',
+        options: [{ label: 'Current release' }],
+      },
+    ],
+    onUseAnswer: vi.fn(),
+  }
+
+  async function loadHost() {
+    let captured: Parameters<SetupFn>[0] | undefined
+    const harness = createHarness({
+      importModule: vi.fn(async () => ({
+        default(host: Parameters<SetupFn>[0]) {
+          captured = host
+        },
+      })),
+    })
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'control-plane/page.js', kind: 'script', hash: 'one' }],
+    })
+    await vi.waitFor(() => expect(captured).toBeDefined())
+    return { host: captured as Parameters<SetupFn>[0], harness }
+  }
+
+  it('delegates open and rebind and detaches both handles on script unload', async () => {
+    const openedDetach = vi.fn()
+    const reboundDetach = vi.fn()
+    const opened = {
+      update: vi.fn(),
+      detach: openedDetach,
+      close: vi.fn(),
+    }
+    const rebound = {
+      update: vi.fn(),
+      detach: reboundDetach,
+      close: vi.fn(),
+    }
+    const openDecisionChat = vi.fn(async () => opened)
+    const rebindDecisionChat = vi.fn(async () => rebound)
+    vi.spyOn(decisionHost, 'decisionChatCapabilities').mockReturnValue({
+      openDecisionChat,
+      rebindDecisionChat,
+    })
+    const { host, harness } = await loadHost()
+
+    await expect(host.chat.openDecisionChat?.(request)).resolves.toBe(opened)
+    await expect(host.chat.rebindDecisionChat?.(request)).resolves.toBe(rebound)
+    expect(openDecisionChat).toHaveBeenCalledWith(request)
+    expect(rebindDecisionChat).toHaveBeenCalledWith(request)
+
+    harness.stop()
+    expect(openedDetach).toHaveBeenCalledOnce()
+    expect(reboundDetach).toHaveBeenCalledOnce()
+  })
+
+  it('detaches a pending rebind that resolves after its script was disposed', async () => {
+    const pending = deferred<DecisionChatHandle>()
+    vi.spyOn(decisionHost, 'decisionChatCapabilities').mockReturnValue({
+      openDecisionChat: vi.fn(),
+      rebindDecisionChat: vi.fn(() => pending.promise),
+    })
+    const { host, harness } = await loadHost()
+    const rebound = host.chat.rebindDecisionChat?.(request)
+    harness.stop()
+
+    const handle = {
+      update: vi.fn(),
+      detach: vi.fn(),
+      close: vi.fn(),
+    }
+    pending.resolve(handle)
+    await expect(rebound).resolves.toBe(handle)
+    expect(handle.detach).toHaveBeenCalledOnce()
+  })
+})
+
+describe('host.chat.registerMessageBlockRenderer', () => {
+  it('validates the tag, scopes the render and disposes with the script', async () => {
+    let host: Parameters<SetupFn>[0] | undefined
+    const harness = createHarness({
+      importModule: vi.fn(async () => ({
+        default(next: Parameters<SetupFn>[0]) {
+          host = next
+        },
+      })),
+    })
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'workflow/page.js', kind: 'script', hash: 'one' }],
+    })
+    await vi.waitFor(() => expect(host).toBeDefined())
+    const chat = (host as Parameters<SetupFn>[0]).chat
+    const Block = ({ body }: { body: string }) => <pre>{body}</pre>
+
+    for (const tag of ['Workflow', '1x', 'a b', '', 7]) {
+      expect(() =>
+        chat.registerMessageBlockRenderer({
+          tag: tag as string,
+          render: Block,
+        }),
+      ).toThrow(/registerMessageBlockRenderer/)
+    }
+    expect(() =>
+      chat.registerMessageBlockRenderer({
+        tag: 'workflow_input',
+      } as unknown as Parameters<typeof chat.registerMessageBlockRenderer>[0]),
+    ).toThrow(/render/)
+    expect(getExtMessageBlockRenderers().size).toBe(0)
+
+    chat.registerMessageBlockRenderer({ tag: 'workflow_input', render: Block })
+    const registered = getExtMessageBlockRenderers().get('workflow_input')
+    expect(registered).toMatchObject({
+      scope: 'workflow',
+      path: 'workflow/page.js',
+    })
+    const Render = registered?.render ?? (() => null)
+    expect(
+      renderToStaticMarkup(
+        <Render tag="workflow_input" attributes={{}} body="42" />,
+      ),
+    ).toMatch(/data-iii-ui="workflow".*<pre>42<\/pre>/)
+
+    harness.stop()
+    expect(getExtMessageBlockRenderers().size).toBe(0)
+  })
+})
+
+describe('host.chat.compose', () => {
+  async function loadHost(hash: string) {
+    vi.stubGlobal('window', { location: { hash }, open: vi.fn() })
+    let captured: Parameters<SetupFn>[0] | undefined
+    const harness = createHarness({
+      importModule: vi.fn(async () => ({
+        default(host: Parameters<SetupFn>[0]) {
+          captured = host
+        },
+      })),
+    })
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'ide/page.js', kind: 'script', hash: 'one' }],
+    })
+    await vi.waitFor(() => expect(captured).toBeDefined())
+    return { host: captured as Parameters<SetupFn>[0], harness }
+  }
+
+  it('hands a reference to the one chat open, and only to it', async () => {
+    resetPanelContextForTests()
+    const opened = vi.fn()
+    subscribeScreenOpen(opened)
+    const { host, harness } = await loadHost('#/')
+    const off = registerComposer('only')
+    const seen: string[] = []
+    const offInsert = onComposerInsert(
+      (insert) => seen.push(insert.text),
+      'only',
+    )
+
+    const result = host.chat.compose({
+      text: '#file(/repo/a.ts:1-2)',
+      inline: true,
+      beside: 'ext:ide',
+      ifUnambiguous: true,
+    })
+    expect(result).toBe('composed')
+    expect(seen).toEqual(['#file(/repo/a.ts:1-2)'])
+    // A chat is already open: nothing new is placed.
+    expect(opened).not.toHaveBeenCalled()
+
+    offInsert()
+    off()
+    harness.stop()
+    vi.unstubAllGlobals()
+  })
+
+  it('leaves the draft alone when several chats are open and the caller must not guess', async () => {
+    const { host, harness } = await loadHost('#/')
+    const offA = registerComposer('a')
+    const offB = registerComposer('b')
+    const seen: string[] = []
+    const offInsertA = onComposerInsert(
+      (insert) => seen.push(`a:${insert.text}`),
+      'a',
+    )
+    const offInsertB = onComposerInsert(
+      (insert) => seen.push(`b:${insert.text}`),
+      'b',
+    )
+
+    expect(
+      host.chat.compose({ text: 'ref', inline: true, ifUnambiguous: true }),
+    ).toBe('ambiguous')
+    expect(seen).toEqual([])
+
+    // A caller that lets the console choose: one chat, the one used last.
+    markComposerUsed('b')
+    expect(host.chat.compose({ text: 'pick' })).toBe('composed')
+    expect(seen).toEqual(['b:pick'])
+
+    offInsertA()
+    offInsertB()
+    offA()
+    offB()
+    harness.stop()
+    vi.unstubAllGlobals()
+  })
+
+  it('sends a card answer into its own chat, not the one used last', async () => {
+    const { host, harness } = await loadHost('#/')
+    const offA = registerComposer('a', 'session-a')
+    const offB = registerComposer('b', 'session-b')
+    const seen: string[] = []
+    const offInsertA = onComposerInsert(
+      (insert) => seen.push(`a:${insert.text}:${insert.submit}`),
+      'a',
+    )
+    const offInsertB = onComposerInsert(
+      (insert) => seen.push(`b:${insert.text}:${insert.submit}`),
+      'b',
+    )
+
+    // The person last typed in chat B; the card in chat A answers.
+    markComposerUsed('b')
+    expect(
+      host.chat.compose({
+        text: 'Q: yes',
+        submit: true,
+        sessionId: 'session-a',
+      }),
+    ).toBe('composed')
+    expect(seen).toEqual(['a:Q: yes:true'])
+
+    // A chat whose composer is not mounted takes nothing, and no other
+    // chat does either.
+    expect(
+      host.chat.compose({
+        text: 'Q: no',
+        submit: true,
+        sessionId: 'session-c',
+      }),
+    ).toBe('unavailable')
+    expect(seen).toEqual(['a:Q: yes:true'])
+
+    offInsertA()
+    offInsertB()
+    offA()
+    offB()
+    harness.stop()
+    vi.unstubAllGlobals()
+  })
+
+  it('opens the chat beside the caller when the workspace shows none', async () => {
+    resetPanelContextForTests()
+    const opened = vi.fn()
+    subscribeScreenOpen(opened)
+    const { host, harness } = await loadHost('#/')
+
+    expect(
+      host.chat.compose({
+        text: 'ref',
+        beside: 'ext:ide',
+        ifUnambiguous: true,
+      }),
+    ).toBe('composed')
+    expect(opened).toHaveBeenCalledWith({
+      screen: 'chat',
+      relativeTo: 'ext:ide',
+      direction: 'right',
+      sizes: [2, 1],
+    })
+    // Held for the chat that is opening (drained a microtask after the
+    // composer subscribes, so all of its listeners get it).
+    const seen: string[] = []
+    const off = onComposerInsert((insert) => seen.push(insert.text))
+    await Promise.resolve()
+    off()
+    expect(seen).toEqual(['ref'])
+
+    harness.stop()
+    vi.unstubAllGlobals()
+  })
+
+  it('places no chat in the isolated #/worker shell', async () => {
+    resetPanelContextForTests()
+    const opened = vi.fn()
+    subscribeScreenOpen(opened)
+    const { host, harness } = await loadHost('#/worker/ide')
+
+    host.chat.compose({ text: 'ref', beside: 'ext:ide' })
+    expect(opened).not.toHaveBeenCalled()
+    // Drain what was held so it cannot reach a later test's composer.
+    const off = onComposerInsert(() => {})
+    await Promise.resolve()
+    off()
 
     harness.stop()
     vi.unstubAllGlobals()
@@ -438,7 +762,7 @@ describe('injectable page configuration metadata', () => {
     })
 
     harness.emit({
-      event: 'sync',
+      op: 'sync',
       assets: [{ path: 'browser/page.js', kind: 'script', hash: 'one' }],
     })
     await vi.waitFor(() => expect(getExtPage('configured-page')).toBeDefined())
@@ -451,7 +775,7 @@ describe('injectable page configuration metadata', () => {
         <RegisteredPage panelSide="left" tabId="tab-1" paneId="tab-1:pane:0" />
       </TooltipProvider>,
     )
-    expect(markup).toContain('aria-label="Configure worker"')
+    expect(markup).toContain('aria-label="Settings"')
 
     harness.stop()
   })
@@ -468,16 +792,14 @@ describe('injectable UI script updates', () => {
     const harness = createHarness({ importModule })
 
     harness.emit({
-      event: 'sync',
+      op: 'sync',
       assets: [{ path: 'llm-router/page.js', kind: 'script', hash: 'old' }],
     })
     await vi.waitFor(() => expect(renderCurrentForm()).toContain('old form'))
 
     harness.emit({
-      event: 'set',
-      path: 'llm-router/page.js',
-      kind: 'script',
-      hash: 'new',
+      op: 'set',
+      asset: { path: 'llm-router/page.js', kind: 'script', hash: 'new' },
     })
     await vi.waitFor(() => expect(importModule).toHaveBeenCalledTimes(2))
     expect(renderCurrentForm()).toContain('old form')
@@ -498,16 +820,14 @@ describe('injectable UI script updates', () => {
     const harness = createHarness({ importModule })
 
     harness.emit({
-      event: 'sync',
+      op: 'sync',
       assets: [{ path: 'llm-router/page.js', kind: 'script', hash: 'old' }],
     })
     await vi.waitFor(() => expect(renderCurrentForm()).toContain('old form'))
 
     harness.emit({
-      event: 'set',
-      path: 'llm-router/page.js',
-      kind: 'script',
-      hash: 'broken',
+      op: 'set',
+      asset: { path: 'llm-router/page.js', kind: 'script', hash: 'broken' },
     })
     await vi.waitFor(() => expect(error).toHaveBeenCalledTimes(1))
     expect(renderCurrentForm()).toContain('old form')
@@ -515,48 +835,46 @@ describe('injectable UI script updates', () => {
     harness.stop()
   })
 
-  it('hot-reloads trigger renderers atomically and cleans them up on stop', async () => {
+  it('hot-reloads observer renderers atomically and cleans them up on stop', async () => {
     const candidate = deferred<UiModule>()
     const importModule = vi
       .fn<(url: string) => Promise<UiModule>>()
-      .mockResolvedValueOnce(setupTriggerRenderer('old'))
+      .mockResolvedValueOnce(setupObserverRenderer('old'))
       .mockImplementationOnce(() => candidate.promise)
     const harness = createHarness({ importModule })
 
     harness.emit({
-      event: 'sync',
+      op: 'sync',
       assets: [{ path: 'cron/page.js', kind: 'script', hash: 'old' }],
     })
     await vi.waitFor(() =>
       expect(
-        getExtTriggerActivityRenderers().map(({ renderer }) => renderer.id),
+        getExtObserverActivityRenderers().map(({ renderer }) => renderer.id),
       ).toEqual(['cron-old']),
     )
 
     harness.emit({
-      event: 'set',
-      path: 'cron/page.js',
-      kind: 'script',
-      hash: 'new',
+      op: 'set',
+      asset: { path: 'cron/page.js', kind: 'script', hash: 'new' },
     })
     await vi.waitFor(() => expect(importModule).toHaveBeenCalledTimes(2))
     expect(
-      getExtTriggerActivityRenderers().map(({ renderer }) => renderer.id),
+      getExtObserverActivityRenderers().map(({ renderer }) => renderer.id),
     ).toEqual(['cron-old'])
 
-    candidate.resolve(setupTriggerRenderer('new'))
+    candidate.resolve(setupObserverRenderer('new'))
     await vi.waitFor(() =>
       expect(
-        getExtTriggerActivityRenderers().map(({ renderer }) => renderer.id),
+        getExtObserverActivityRenderers().map(({ renderer }) => renderer.id),
       ).toEqual(['cron-new']),
     )
 
     harness.stop()
-    expect(getExtTriggerActivityRenderers()).toEqual([])
+    expect(getExtObserverActivityRenderers()).toEqual([])
   })
 })
 
-describe('console:module assets', () => {
+describe('module assets (ade::ui::asset kind module)', () => {
   const base = 'http://console.test/base/ui'
   // Lets queued `delete`/`sync` pushes apply; neither has a visible effect.
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -565,7 +883,7 @@ describe('console:module assets', () => {
     const importModule = vi.fn(async () => ({}))
     const harness = createHarness({ importModule })
     harness.emit({
-      event: 'sync',
+      op: 'sync',
       assets: [{ path: 'w/heavy.js', kind: 'module', hash: 'one' }],
     })
     await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
@@ -589,7 +907,7 @@ describe('console:module assets', () => {
     const harness = createHarness({ importModule })
     // Listed after the script: its setup still sees the module's hash.
     harness.emit({
-      event: 'sync',
+      op: 'sync',
       assets: [
         { path: 'w/page.js', kind: 'script', hash: 'one' },
         { path: 'w/heavy.js', kind: 'module', hash: 'one' },
@@ -600,23 +918,19 @@ describe('console:module assets', () => {
     await expect(imported).resolves.toBe(heavy)
 
     harness.emit({
-      event: 'delete',
+      op: 'delete',
       path: 'w/heavy.js',
-      kind: 'module',
-      hash: 'one',
     })
     await settle()
     await host?.importModule?.('w/heavy.js')
     expect(importModule).toHaveBeenLastCalledWith(`${base}/w/heavy.js`)
 
     harness.emit({
-      event: 'set',
-      path: 'w/heavy.js',
-      kind: 'module',
-      hash: 'two',
+      op: 'set',
+      asset: { path: 'w/heavy.js', kind: 'module', hash: 'two' },
     })
     harness.emit({
-      event: 'sync',
+      op: 'sync',
       assets: [{ path: 'w/page.js', kind: 'script', hash: 'one' }],
     })
     await settle()
@@ -631,16 +945,12 @@ describe('console:module assets', () => {
       importModule: vi.fn(async () => ({ default: () => teardown })),
     })
     harness.emit({
-      event: 'set',
-      path: 'w/heavy.js',
-      kind: 'script',
-      hash: 'one',
+      op: 'set',
+      asset: { path: 'w/heavy.js', kind: 'script', hash: 'one' },
     })
     harness.emit({
-      event: 'set',
-      path: 'w/heavy.js',
-      kind: 'module',
-      hash: 'two',
+      op: 'set',
+      asset: { path: 'w/heavy.js', kind: 'module', hash: 'two' },
     })
     await vi.waitFor(() => expect(teardown).toHaveBeenCalledOnce())
     harness.stop()
@@ -655,7 +965,9 @@ describe('injectable UI conversation adapters', () => {
       conversationAdapter: {
         openDraft,
         selectConversation,
+        openConversation: vi.fn(),
         composerModel: () => null,
+        startChat: vi.fn(async () => 'chat-1'),
       },
       importModule: async () => ({
         default(host) {
@@ -668,7 +980,7 @@ describe('injectable UI conversation adapters', () => {
     })
 
     harness.emit({
-      event: 'sync',
+      op: 'sync',
       assets: [{ path: 'harness-e2e/page.js', kind: 'script', hash: 'one' }],
     })
     await vi.waitFor(() => expect(openDraft).toHaveBeenCalledOnce())
@@ -677,10 +989,39 @@ describe('injectable UI conversation adapters', () => {
       title: 'Execution investigation',
     })
     expect(selectConversation).not.toHaveBeenCalled()
-    expect(harness.client.trigger).not.toHaveBeenCalledWith(
+    expect(harness.client.call).not.toHaveBeenCalledWith(
       expect.stringMatching(/session::|harness::send/),
       expect.anything(),
     )
+    harness.stop()
+  })
+
+  it('opens a session in a new pane, apart from selecting it', async () => {
+    const selectConversation = vi.fn()
+    const openConversation = vi.fn()
+    const harness = createHarness({
+      conversationAdapter: {
+        selectConversation,
+        openConversation,
+        openDraft: vi.fn(),
+        composerModel: () => null,
+        startChat: vi.fn(async () => 'chat-1'),
+      },
+      importModule: async () => ({
+        default(host) {
+          host.chat.openConversation?.('node-session')
+        },
+      }),
+    })
+
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'workflow/page.js', kind: 'script', hash: 'one' }],
+    })
+    await vi.waitFor(() =>
+      expect(openConversation).toHaveBeenCalledWith('node-session'),
+    )
+    expect(selectConversation).not.toHaveBeenCalled()
     harness.stop()
   })
 
@@ -699,26 +1040,30 @@ describe('injectable UI conversation adapters', () => {
     const first = createHarness({
       conversationAdapter: {
         selectConversation: selectA,
+        openConversation: vi.fn(),
         openDraft: vi.fn(),
         composerModel: modelA,
+        startChat: vi.fn(async () => 'chat-a'),
       },
       importModule: async () => moduleFor('session-a'),
     })
     const second = createHarness({
       conversationAdapter: {
         selectConversation: selectB,
+        openConversation: vi.fn(),
         openDraft: vi.fn(),
         composerModel: modelB,
+        startChat: vi.fn(async () => 'chat-b'),
       },
       importModule: async () => moduleFor('session-b'),
     })
 
     first.emit({
-      event: 'sync',
+      op: 'sync',
       assets: [{ path: 'first/page.js', kind: 'script', hash: 'one' }],
     })
     second.emit({
-      event: 'sync',
+      op: 'sync',
       assets: [{ path: 'second/page.js', kind: 'script', hash: 'one' }],
     })
     await vi.waitFor(() => expect(observed).toHaveLength(2))
@@ -730,10 +1075,8 @@ describe('injectable UI conversation adapters', () => {
 
     first.stop()
     second.emit({
-      event: 'set',
-      path: 'second/page.js',
-      kind: 'script',
-      hash: 'two',
+      op: 'set',
+      asset: { path: 'second/page.js', kind: 'script', hash: 'two' },
     })
     await vi.waitFor(() => expect(selectB).toHaveBeenCalledTimes(2))
     expect(selectA).toHaveBeenCalledTimes(1)

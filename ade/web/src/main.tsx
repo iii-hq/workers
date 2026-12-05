@@ -6,12 +6,19 @@ import * as JsxRuntime from 'react/jsx-runtime'
 import * as ReactDOM from 'react-dom'
 import * as ReactDOMClient from 'react-dom/client'
 import { createRoot } from 'react-dom/client'
-import { TooltipProvider } from '@/components/ui/Tooltip'
-import { routeFromHash, standaloneRouteFromHash } from '@/hooks/use-hash-route'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import {
+  normalizeLegacyControlPlaneHash,
+  replaceHash,
+  routeFromHash,
+  standaloneRouteFromHash,
+} from '@/hooks/use-hash-route'
+import { sideChatsLeftByClosedTabs } from '@/lib/chat-aside'
 import { buildConsoleApi } from '@/lib/console-api'
 import { installRandomUUIDPolyfill } from '@/lib/crypto-polyfill'
 import { getIiiClient } from '@/lib/iii-client'
 import { registerServiceWorker } from '@/lib/register-service-worker'
+import { initTelemetry } from '@/lib/telemetry'
 import { setUiAssetsStatus } from '@/lib/ui-slots'
 import { App } from './App'
 import './index.css'
@@ -24,6 +31,10 @@ import { Standalone } from './Standalone'
 // (main.test.ts guards both). Runs before the injectable-UI boot below —
 // getIiiClient() is exactly the SDK path that needs it.
 installRandomUUIDPolyfill()
+
+// Counts this tab as an open ADE from the start, whatever page it shows:
+// side chats end once every tab is closed (see the function).
+void sideChatsLeftByClosedTabs()
 
 /**
  * Injectable-UI boot contract: the global goes up before anything else can
@@ -68,6 +79,7 @@ favicon.type = 'image/svg+xml'
 favicon.href = new URL('./icons/icon.svg', document.baseURI).href
 if (!favicon.isConnected) document.head.appendChild(favicon)
 registerServiceWorker()
+void initTelemetry()
 
 const root = document.getElementById('root')
 if (!root) throw new Error('missing #root container')
@@ -76,9 +88,16 @@ if (!root) throw new Error('missing #root container')
 // no workspace — instead of the app. The two never share a document:
 // crossing that line by hash reloads into the other. Settings are the one
 // hash both shells own (`#/configuration…` opens the overlay in place).
+const migratedHash = normalizeLegacyControlPlaneHash(window.location.hash)
+if (migratedHash) replaceHash(migratedHash)
 const standalone = standaloneRouteFromHash(window.location.hash) !== null
 window.addEventListener('hashchange', () => {
-  const hash = window.location.hash
+  let hash = window.location.hash
+  const migrated = normalizeLegacyControlPlaneHash(hash)
+  if (migrated) {
+    replaceHash(migrated)
+    hash = migrated
+  }
   const now = standaloneRouteFromHash(hash) !== null
   const crosses = standalone
     ? !now && routeFromHash(hash) !== 'configuration'
@@ -100,7 +119,7 @@ const queryClient = new QueryClient({
 createRoot(root).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <TooltipProvider delayDuration={150}>
+      <TooltipProvider>
         <Root injectableUiRuntime={injectableUiRuntime} />
       </TooltipProvider>
     </QueryClientProvider>

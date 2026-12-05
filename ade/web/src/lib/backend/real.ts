@@ -4,20 +4,21 @@
  * structural floor from those rules on each send. The harness assembles the
  * identity prompt when `system_prompt` is omitted.
  *
- * Transcript content (tokens, message snapshots, function-trigger cards, results)
+ * Transcript content (tokens, message snapshots, function-call cards, results)
  * renders from session-manager events reconciled by the conversations layer
- * (lib/sessions/*). This stream carries only the ephemeral turn surface from
- * the harness/approval triggers: pending approvals (approval::pending-*),
- * stop-reason notices, and the turn-over signal (harness::turn-completed).
+ * (lib/sessions/*). This stream carries only the ephemeral turn surface the
+ * console observes from the harness and approval-gate: pending approvals
+ * (approval::on-pending-*), stop-reason notices, and the turn-over signal
+ * (harness::on-turn-completed).
  */
 
+import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
-import { appendCustomEntry, fetchTranscript } from '@/lib/sessions/api'
-import { COMPACTION_CUSTOM_TYPE } from '@/lib/sessions/entry-mapper'
-import { type ModelId, THINKING_LOWEST } from '@/types/chat'
+import { fetchTranscript } from '@/lib/sessions/api'
+import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
 import type { PendingApprovalRecord } from '@/types/iii-agent-event'
 import {
   acceptPendingApprovalRevision,
@@ -26,6 +27,7 @@ import {
   startApprovalEventsSubscription,
 } from './approval-events-live'
 import { loadApprovalGateDefaults } from './approval-gate-config'
+import { onTurnAutocompact } from './autocompact'
 import { compactionWindow, latestCompactionAnchor } from './compaction-window'
 import {
   getTurnStatus,
@@ -41,18 +43,19 @@ import {
   toSystemPromptOptions,
 } from './harness-send'
 import {
+  disposeSessionObserver,
+  listSessionObservers,
+  type SessionObserverInfo,
+} from './observers'
+import {
   isTerminalSource,
   type TurnSourceEvent,
   translateTurnSource,
 } from './translate'
 import {
-  listSessionTriggers,
-  type SessionTriggerInfo,
-  unregisterTrigger,
-} from './triggers'
-import {
+  startAskEventsSubscription,
+  startObserversChangedSubscription,
   startQueuedEventsSubscription,
-  startTriggersChangedSubscription,
   startTurnEventsSubscription,
 } from './turn-events-live'
 import type {
@@ -73,7 +76,7 @@ interface RunParams {
 
 /**
  * The chat composer is a general-purpose agent surface: expose the whole bus
- * via `agent_trigger`. When approval-gate configuration is unavailable, this
+ * via `agent_call`. When approval-gate configuration is unavailable, this
  * fallback keeps registration and other control-plane functions hidden while
  * allowing updates to already-registered configuration entries.
  */
@@ -86,14 +89,14 @@ export const FALLBACK_FUNCTION_POLICY: HarnessFunctionPolicy = {
     'configuration::ensure',
     'shell::workspace::*',
   ],
-  expose: 'agent_trigger',
+  expose: 'agent_call',
 }
 
 export function toHarnessSendError(err: unknown): Error {
   return err instanceof Error ? err : new Error(errText(err))
 }
 
-function resolveRunParams(model: ModelId): RunParams {
+export function resolveRunParams(model: ModelId): RunParams {
   const parsed = parseCatalogModelKey(model)
   if (parsed) {
     return { provider: parsed.provider, model: parsed.id }
@@ -101,7 +104,7 @@ function resolveRunParams(model: ModelId): RunParams {
   const provider = model.startsWith('claude')
     ? 'anthropic'
     : model.startsWith('gemini')
-      ? 'google'
+      ? 'gemini'
       : 'openai'
   return { provider, model }
 }
@@ -127,19 +130,38 @@ export function toThinkingLevel(
  * Exact model-native effort, routed only to the selected provider. `default`
  * sends `{}`: the harness keeps a session's prior effort when a send names
  * none, so choosing Default must reset explicitly.
+ *
+ * `speed` rides in the same slice (`{ speed: 'fast' }`) and is the
+ * provider's to map onto its own priority route. It is passed only for a
+ * model that advertises speed tiers, and then the slice is always explicit
+ * (`{}` at Standard with no effort) so the harness never carries a previous
+ * turn's Fast forward.
  */
 export function toProviderOptions(
   provider: string,
   effort: ChatStreamOptions['thinkingLevel'],
+  speed?: ChatStreamOptions['speed'],
 ): Record<string, unknown> | undefined {
+  const native =
+    effort &&
+    effort !== 'default' &&
+    // `off` is a harness level, not a provider-native effort string: each
+    // provider maps it to its own switch (or warns), so nothing rides here.
+    effort !== 'off' &&
+    // The harness resolves `lowest` itself (see toReasoningPreset).
+    effort !== THINKING_LOWEST
+      ? effort
+      : undefined
+  if (speed !== undefined) {
+    const slice: Record<string, unknown> = {
+      ...(native ? { reasoning_effort: native } : {}),
+      ...(speed !== SPEED_STANDARD ? { speed } : {}),
+    }
+    return Object.keys(slice).length > 0 ? { [provider]: slice } : {}
+  }
   if (!effort) return undefined
   if (effort === 'default') return {}
-  // `off` is a harness level, not a provider-native effort string: each
-  // provider maps it to its own switch (or warns), so nothing rides here.
-  if (effort === 'off') return undefined
-  // The harness resolves `lowest` itself (see toReasoningPreset).
-  if (effort === THINKING_LOWEST) return undefined
-  return { [provider]: { reasoning_effort: effort } }
+  return native ? { [provider]: { reasoning_effort: native } } : undefined
 }
 
 /** `lowest` asks the harness to choose the model's lowest effort. */
@@ -213,9 +235,15 @@ async function buildSendRequest(
   messageId: string,
   opts?: ChatStreamOptions,
 ): Promise<HarnessSendRequest> {
+  if (opts?.sideChatLocked)
+    return buildLockedSendRequest(prompt, sessionId, messageId, opts)
   const { provider, model: modelId } = resolveRunParams(model)
   const thinkingLevel = toThinkingLevel(opts?.thinkingLevel)
-  const providerOptions = toProviderOptions(provider, opts?.thinkingLevel)
+  const providerOptions = toProviderOptions(
+    provider,
+    opts?.thinkingLevel,
+    opts?.speed,
+  )
   const reasoning = toReasoningPreset(opts?.thinkingLevel)
 
   let functionPolicy = FALLBACK_FUNCTION_POLICY
@@ -243,6 +271,7 @@ async function buildSendRequest(
     model: modelId,
     provider,
     idempotency_key: messageId,
+    ...(opts?.harness ? { harness: opts.harness } : {}),
     session: { metadata: { surface: 'console' } },
     options: {
       functions: functionPolicy,
@@ -258,7 +287,35 @@ async function buildSendRequest(
 }
 
 /**
- * Mid-stream send (MOT-3837): the turn is already streaming, so just trigger
+ * A side chat's send on an engine with side chats: the message and the
+ * tracing ids only. Everything the lock holds is left out, so the harness
+ * fills it from the lock (and the first request reads the conversation's
+ * prompt cache).
+ */
+export function buildLockedSendRequest(
+  prompt: string,
+  sessionId: string,
+  messageId: string,
+  opts?: ChatStreamOptions,
+): HarnessSendRequest {
+  return {
+    session_id: sessionId,
+    message: buildMessageInput(
+      prompt,
+      opts?.attachedBlocks ?? [],
+      opts?.attachedImages ?? [],
+      opts?.attachedFiles ?? [],
+    ),
+    idempotency_key: messageId,
+    session: { metadata: { surface: 'console' } },
+    options: {
+      metadata: { session_id: sessionId, message_id: messageId },
+    },
+  }
+}
+
+/**
+ * Mid-stream send (MOT-3837): the turn is already streaming, so just call
  * `harness::send` — the harness queues the message and delivers it after the
  * stream ends. No second stream loop: the live one keeps rendering, and the
  * queued row lands via session events on drain.
@@ -357,8 +414,8 @@ async function* realStream(
   const sessionId = opts?.sessionId ?? newSessionId()
   const messageId = opts?.messageId ?? newMessageId()
   // The `approval::*` functions live on the optional standalone approval-gate
-  // worker. When it's absent, skip every approval subscription / read so we
-  // don't register triggers for unknown types or call missing functions.
+  // worker. When it's absent, skip every approval observer / read so we
+  // don't observe or call functions nobody hosts.
   const approvalGateAvailable = opts?.approvalGateAvailable !== false
   const approvalSessionMatcher =
     opts?.approvalSessionMatcher ?? ((event) => event.session_id === sessionId)
@@ -379,14 +436,14 @@ async function* realStream(
   }
 
   // Dedupe pending approvals seen by both the catch-up read and the live
-  // trigger (at-least-once, and the two can race on start).
+  // observer (at-least-once, and the two can race on start).
   const seenPending = new Set<string>()
   const pushPending = (
     approvalSessionId: string,
-    functionTriggerId: string,
+    functionCallId: string,
     event: TurnSourceEvent,
   ) => {
-    const key = `${approvalSessionId}:${functionTriggerId}`
+    const key = `${approvalSessionId}:${functionCallId}`
     if (seenPending.has(key)) return
     seenPending.add(key)
     push(event)
@@ -495,7 +552,7 @@ async function* realStream(
 /**
  * The session's server-side message queue: `harness::status` → `queued` rows
  * mapped to previews keyed by their eventual transcript entry id. Includes
- * messages queued by other tabs and subagent/subscription notifications.
+ * messages queued by other tabs and subagent/observer notifications.
  */
 async function realListQueued(
   sessionId: string,
@@ -509,6 +566,8 @@ async function realListQueued(
       .map((b) => b.text)
       .join('\n'),
     queuedAt: row.queued_at,
+    channel: row.channel,
+    origin: row.origin,
   }))
 }
 
@@ -525,23 +584,28 @@ async function realContextUsage(
   const context = status?.context
   if (!context) return null
   const { total, usable, free } = context
-  return typeof total === 'number' &&
-    typeof usable === 'number' &&
-    typeof free === 'number'
-    ? { total, usable, free }
-    : null
+  if (
+    typeof total !== 'number' ||
+    typeof usable !== 'number' ||
+    typeof free !== 'number'
+  )
+    return null
+  const autocompact = parseSnapshotAutocompact(context.autocompact)
+  return { total, usable, free, ...(autocompact ? { autocompact } : {}) }
 }
 
-/** `harness::unqueue` — pull a still-parked message back out of the queue. */
+/** `harness::unqueue` — pull a still-parked message back out of the queue.
+ *  `false` when it was no longer parked (it already went to the agent). */
 async function realRemoveQueued(
   sessionId: string,
   entryId: string,
-): Promise<void> {
+): Promise<boolean> {
   const client = await getIiiClient()
-  await client.trigger('harness::unqueue', {
-    session_id: sessionId,
-    entry_id: entryId,
-  })
+  const res = await client.call<{ removed?: boolean } | null>(
+    'harness::unqueue',
+    { session_id: sessionId, entry_id: entryId },
+  )
+  return res?.removed !== false
 }
 
 /**
@@ -560,7 +624,7 @@ async function realEditQueued(
   },
 ): Promise<void> {
   const client = await getIiiClient()
-  await client.trigger('harness::edit_queued', {
+  await client.call('harness::edit_queued', {
     session_id: sessionId,
     entry_id: entryId,
     message: buildMessageInput(
@@ -573,7 +637,7 @@ async function realEditQueued(
 }
 
 /**
- * `harness::message-queued` subscription: fires when any client's message
+ * `harness::on-message-queued` observer: called when any client's message
  * parks in the queue mid-stream. Sync-return unsubscribe over the async
  * client bootstrap — if disposed before the client resolves, never binds.
  */
@@ -596,14 +660,14 @@ function realOnQueuedMessage(
 }
 
 /**
- * `harness::triggers-changed` subscription: the doorbell to refetch
- * `listTriggers`. Same sync-return-over-async-bootstrap shape as
- * `realOnQueuedMessage`, plus a reconnect reseed: the SDK replays trigger
- * registrations on reconnect, but doorbells rung during the outage are gone,
- * so every `connected` transition fires one catch-up event (the same repair
- * TracesV2 uses).
+ * `harness::on-observers-changed` observer: the doorbell to refetch
+ * `listObservers`. Same sync-return-over-async-bootstrap shape as
+ * `realOnQueuedMessage`, plus a reconnect reseed: the SDK replays observers
+ * on reconnect, but doorbells rung during the outage are gone, so every
+ * `connected` transition fires one catch-up event (the same repair TracesV2
+ * uses).
  */
-function realOnTriggersChanged(
+function realOnObserversChanged(
   sessionId: string,
   onEvent: () => void,
 ): () => void {
@@ -613,7 +677,9 @@ function realOnTriggersChanged(
   getIiiClient()
     .then((client) => {
       if (disposed) return
-      off = startTriggersChangedSubscription(client, sessionId, () => onEvent())
+      off = startObserversChangedSubscription(client, sessionId, () =>
+        onEvent(),
+      )
       offConn = client.addConnectionStateListener((state) => {
         if (state === 'connected') onEvent()
       })
@@ -626,51 +692,145 @@ function realOnTriggersChanged(
   }
 }
 
-async function realListTriggers(
+/** States of a `harness::ask` entry that still wait on the person. */
+const AWAITING_ASK_STATES = new Set(['open', 'expired'])
+
+type AskListReply = {
+  entries?: { session_id?: unknown; question_id?: unknown; state?: unknown }[]
+  cursor?: unknown
+} | null
+
+/** `harness::ask::list` for one session, every page: question id → waiting. */
+async function readAskEntries(
+  client: Awaited<ReturnType<typeof getIiiClient>>,
   sessionId: string,
-): Promise<SessionTriggerInfo[]> {
-  const client = await getIiiClient()
-  return listSessionTriggers(client, sessionId)
+): Promise<Map<string, boolean>> {
+  const states = new Map<string, boolean>()
+  let cursor: string | undefined
+  do {
+    const reply = await client.call<AskListReply>('harness::ask::list', {
+      session_id: sessionId,
+      limit: 200,
+      ...(cursor ? { cursor } : {}),
+    })
+    if (!reply || !Array.isArray(reply.entries)) {
+      throw new Error('Could not read the session’s questions.')
+    }
+    for (const entry of reply.entries) {
+      if (
+        entry.session_id === sessionId &&
+        typeof entry.question_id === 'string' &&
+        typeof entry.state === 'string'
+      ) {
+        states.set(entry.question_id, AWAITING_ASK_STATES.has(entry.state))
+      }
+    }
+    cursor =
+      typeof reply.cursor === 'string' && reply.cursor
+        ? reply.cursor
+        : undefined
+  } while (cursor)
+  return states
 }
 
-async function realUnregisterTrigger(
-  subscriptionId: string,
+/** `harness::ask::settlements`: the cards settled through the chat. */
+async function readAskSettlements(
+  client: Awaited<ReturnType<typeof getIiiClient>>,
+  sessionId: string,
+): Promise<Set<string>> {
+  const reply = await client.call<{
+    settlements?: { question_id?: unknown }[]
+  } | null>('harness::ask::settlements', { session_id: sessionId })
+  if (!reply || !Array.isArray(reply.settlements)) {
+    throw new Error('Could not read the session’s settled questions.')
+  }
+  const settled = new Set<string>()
+  for (const row of reply.settlements) {
+    if (typeof row.question_id === 'string') settled.add(row.question_id)
+  }
+  return settled
+}
+
+/**
+ * Which of the session's question cards still wait on the person. An entry
+ * in the ask store is the truth; a card without one (asked through an
+ * agent's own tool path) is settled once a settlement row names it.
+ */
+async function realAskStates(
+  sessionId: string,
+): Promise<ReadonlyMap<string, boolean>> {
+  const client = await getIiiClient()
+  const [entries, settlements] = await Promise.allSettled([
+    readAskEntries(client, sessionId),
+    readAskSettlements(client, sessionId),
+  ])
+  if (entries.status === 'rejected' && settlements.status === 'rejected') {
+    throw entries.reason
+  }
+  const states =
+    entries.status === 'fulfilled' ? entries.value : new Map<string, boolean>()
+  if (settlements.status === 'fulfilled') {
+    for (const id of settlements.value) {
+      if (!states.has(id)) states.set(id, false)
+    }
+  }
+  return states
+}
+
+/** Ask events for a session, with the same reconnect reseed as
+ *  `realOnObserversChanged`. */
+function realOnAskChanged(sessionId: string, onEvent: () => void): () => void {
+  let disposed = false
+  let off: (() => void) | null = null
+  let offConn: (() => void) | null = null
+  getIiiClient()
+    .then((client) => {
+      if (disposed) return
+      off = startAskEventsSubscription(client, sessionId, onEvent)
+      offConn = client.addConnectionStateListener((state) => {
+        if (state === 'connected') onEvent()
+      })
+    })
+    .catch(() => {})
+  return () => {
+    disposed = true
+    off?.()
+    offConn?.()
+  }
+}
+
+async function realListObservers(
+  sessionId: string,
+): Promise<SessionObserverInfo[]> {
+  const client = await getIiiClient()
+  return listSessionObservers(client, sessionId)
+}
+
+async function realDisposeObserver(
+  observerId: string,
   sessionId: string,
 ): Promise<void> {
   const client = await getIiiClient()
-  await unregisterTrigger(client, subscriptionId, sessionId)
-}
-
-/** `state::get` non-null → the key exists; errors → null (unknown). */
-async function realStateKeyExists(
-  scope: string | undefined,
-  key: string,
-): Promise<boolean | null> {
-  const client = await getIiiClient()
-  try {
-    const value = await client.trigger<unknown>('state::get', {
-      scope: scope ?? 'global',
-      key,
-    })
-    return value !== null && value !== undefined
-  } catch {
-    return null
-  }
+  await disposeSessionObserver(client, observerId, sessionId)
 }
 
 async function realResolveApproval(
   sessionId: string,
-  functionTriggerId: string,
+  functionCallId: string,
   decision: 'allow' | 'deny',
-  opts?: { accessDuration?: 'once' | 'session' | 'always' },
+  opts?: {
+    accessDuration?: 'once' | 'session' | 'always'
+    namespace?: string
+  },
 ): Promise<void> {
   const client = await getIiiClient()
-  await client.trigger('approval::resolve', {
+  await client.call('approval::resolve', {
     session_id: sessionId,
-    function_call_id: functionTriggerId,
+    function_call_id: functionCallId,
     decision,
     // Only ride `access_duration` on filesystem_access resolutions.
     ...(opts?.accessDuration ? { access_duration: opts.accessDuration } : {}),
+    ...(opts?.namespace !== undefined ? { namespace: opts.namespace } : {}),
   })
 }
 
@@ -697,7 +857,7 @@ async function realPreviewModelSwitch(
     )
   }
   const { provider, model: id } = resolveRunParams(model)
-  const policy = await client.trigger<{ allow_prune?: unknown }>(
+  const policy = await client.call<{ allow_prune?: unknown }>(
     'harness::context-policy',
     { model: id },
   )
@@ -708,7 +868,7 @@ async function realPreviewModelSwitch(
   }
   const [items, prompt] = await Promise.all([
     fetchTranscript(sessionId, { includeImageData: true }),
-    client.trigger<{ parts: Array<{ body: string }> }>(
+    client.call<{ parts: Array<{ body: string }> }>(
       'harness::system-prompt::get',
       { session_id: sessionId },
     ),
@@ -718,7 +878,7 @@ async function realPreviewModelSwitch(
   if (!window.length) return { needsCompaction: false, tokens: 0, usable: 0 }
   const categories = status?.context?.categories
   const knownThinkingLevels = ['minimal', 'low', 'medium', 'high', 'xhigh']
-  const preview = await client.trigger<{
+  const preview = await client.call<{
     token_count: number
     usable: number
     model_resolved: string
@@ -755,136 +915,102 @@ async function realPreviewModelSwitch(
   }
 }
 
-/** `context::compact` response, discriminated on `status`. */
-type CompactResponse =
-  | {
-      status: 'ok'
-      summary: string
-      tail_start_index: number | null
-      tokens_before: number
-      tokens_after: number
-      used_prior_summary: boolean
-    }
-  | { status: 'busy' }
-  | { status: 'empty' }
-  | { status: 'overflow' }
+/** `harness::compact`'s outcome (harness `compaction::Outcome`). */
+interface HarnessCompactOutcome {
+  session_id: string
+  compaction_id: string
+  status: 'ok' | 'busy' | 'empty' | 'failed'
+  /** The outcome as every client shows it. */
+  message: string
+  tokens_before?: number
+  tokens_after?: number
+  summary?: string
+  /** Transcript rows it wrote, in order: start notice, then the outcome. */
+  entry_ids: string[]
+}
 
 /**
- * `/compact` — caller-owned compaction (harness.md / context-manager.md): read
- * the transcript, summarise the head via `context::compact`, then persist a
- * `compaction` custom entry the same way the harness does so the marker renders
- * and future turns anchor on it. Refuses while a turn is live.
- *
- * A prior compaction anchors this one the way it anchors the harness's next
- * turn (`compaction-window.ts`): its summary rides as `previous_summary` so the
- * summariser UPDATES it in place, and only the window from its
- * `tail_start_entry_id` onward is re-read — the convergence contract of
- * context-manager `integration.md` §5. `instructions` (the text after
- * `/compact`) is one-shot guidance for the summariser and is not persisted.
+ * Compaction that waits for its outcome — the model switch compacts before it
+ * switches. The harness runs it (`harness::compact`): it reads the window the
+ * next turn would assemble, lets the router resolve the summariser's limits,
+ * persists the `compaction` record, refreshes the context snapshot and tells
+ * every client watching the session (a "compacting…" notice, then the marker
+ * or a notice saying why not, and `harness::on-compaction`). Nothing here
+ * depends on this browser staying connected; `contextWindow` is unused — a
+ * catalog window with a made-up output allowance oversized the summariser's
+ * requests.
  */
 async function realCompactSession(
   sessionId: string,
   model: ModelId,
-  contextWindow?: number,
+  _contextWindow?: number,
   instructions?: string,
 ): Promise<CompactResult> {
   const { provider, model: modelId } = resolveRunParams(model)
-  const client = await getIiiClient()
+  const guidance = instructions?.trim()
   try {
-    // Don't compact under a live turn — the harness owns the active path.
-    const status = await getTurnStatus(client, sessionId).catch(() => null)
-    if (status && isTurnActive(status.status)) return { status: 'busy' }
-
-    // The window below goes straight back to a model, which cannot read an
-    // image block whose bytes were left out; ask for the full transcript.
-    const items = await fetchTranscript(sessionId, { includeImageData: true })
-    const anchor = latestCompactionAnchor(items)
-    const window = compactionWindow(items, anchor)
-    if (window.length === 0) return { status: 'empty' }
-    const messages = window.map((entry) => entry.message)
-    const guidance = instructions?.trim()
-
-    const DEFAULT_MAX_OUTPUT = 4_096
-    const modelInput: {
-      id: string
-      provider?: string
-      limits?: { context_window: number; max_output_tokens: number }
-    } = { id: modelId, provider }
-    if (typeof contextWindow === 'number' && contextWindow > 0) {
-      modelInput.limits = {
-        context_window: contextWindow,
-        max_output_tokens: DEFAULT_MAX_OUTPUT,
-      }
-    }
-
-    const resp = await client.trigger<CompactResponse>(
-      'context::compact',
+    const client = await getIiiClient()
+    const outcome = await client.call<HarnessCompactOutcome>(
+      'harness::compact',
       {
-        messages,
-        model: modelInput,
-        options: {
-          // Serialise concurrent compactions of the same conversation.
-          lease_key: sessionId,
-          ...(anchor?.summary ? { previous_summary: anchor.summary } : {}),
-          ...(guidance ? { instructions: guidance } : {}),
-        },
+        session_id: sessionId,
+        model: modelId,
+        provider,
+        ...(guidance ? { instructions: guidance } : {}),
       },
-      // Compaction makes a summariser LLM call budgeted up to 320s
-      // (context-manager `summarizer_timeout_ms`); the SDK's default 30s
-      // invocation timeout kills it mid-summary. Give the invocation
-      // headroom over the summariser's own budget.
+      // The summariser pipeline is budgeted up to ~300s server-side; the
+      // SDK's default 30s invocation timeout would give up mid-summary.
       { timeoutMs: 330_000 },
     )
-
-    if (resp?.status === 'ok') {
-      // `tail_start_index` indexes the `messages` we sent, i.e. the window.
-      const tailStartEntryId =
-        typeof resp.tail_start_index === 'number' &&
-        window[resp.tail_start_index]
-          ? window[resp.tail_start_index].entry_id
-          : null
-      // Persist the marker the same shape the harness writes, so it renders
-      // (session::message-added → conversations layer) and the next turn's
-      // assemble reads `summary` + `tail_start_entry_id` to anchor. A failed
-      // append is a failed compaction: nothing would anchor on the summary.
-      const appendResult = await appendCustomEntry({
-        session_id: sessionId,
-        custom_type: COMPACTION_CUSTOM_TYPE,
-        data: {
-          summary: resp.summary,
-          tail_start_entry_id: tailStartEntryId,
-          tokens_before: resp.tokens_before,
-          timestamp: Date.now(),
-        },
-      })
-      return {
-        status: 'ok',
-        tokensBefore: resp.tokens_before,
-        autoContinued: false,
-        summaryText:
-          resp.summary.length > 0
-            ? resp.summary
-            : '[prior conversation compacted]',
-        compactionEntryId: appendResult.entry_id,
-      }
-    }
-    if (resp?.status === 'busy') return { status: 'busy' }
-    if (resp?.status === 'empty') return { status: 'empty' }
-    if (resp?.status === 'overflow') {
-      return { status: 'overflow', message: 'compaction unavailable' }
-    }
-    return {
-      status: 'error',
-      message: `unexpected status: ${String(
-        (resp as { status?: unknown })?.status ?? 'null',
-      )}`,
+    switch (outcome?.status) {
+      case 'ok':
+        return {
+          status: 'ok',
+          tokensBefore: outcome.tokens_before ?? 0,
+          autoContinued: false,
+          summaryText: outcome.summary || '[prior conversation compacted]',
+          compactionEntryId: outcome.entry_ids[outcome.entry_ids.length - 1],
+          ownEntryIds: outcome.entry_ids,
+        }
+      case 'busy':
+        return { status: 'busy' }
+      case 'empty':
+        return { status: 'empty' }
+      case 'failed':
+        return { status: 'error', message: outcome.message }
+      default:
+        return {
+          status: 'error',
+          message: `unexpected status: ${String(outcome?.status ?? 'null')}`,
+        }
     }
   } catch (err) {
-    return {
-      status: 'error',
-      message: errText(err),
-    }
+    return { status: 'error', message: errText(err) }
   }
+}
+
+/**
+ * `/compact` typed in the chat: sent through `harness::send` like any message,
+ * which runs it as a server-side compaction instead of a turn. It resolves once
+ * the harness accepted it; progress and outcome arrive as session events every
+ * client sees — the start notice takes this message's `e_idem_` entry id, so
+ * the optimistic `/compact` row turns into it.
+ */
+async function realSendCompactCommand(
+  sessionId: string,
+  model: ModelId,
+  text: string,
+  messageId: string,
+): Promise<void> {
+  const { provider, model: modelId } = resolveRunParams(model)
+  const client = await getIiiClient()
+  await client.call('harness::send', {
+    session_id: sessionId,
+    message: text,
+    model: modelId,
+    provider,
+    idempotency_key: messageId,
+  })
 }
 
 export const realBackend: ChatBackend = {
@@ -896,13 +1022,16 @@ export const realBackend: ChatBackend = {
   removeQueued: realRemoveQueued,
   editQueued: realEditQueued,
   onQueuedMessage: realOnQueuedMessage,
-  listTriggers: realListTriggers,
-  onTriggersChanged: realOnTriggersChanged,
-  unregisterTrigger: realUnregisterTrigger,
-  stateKeyExists: realStateKeyExists,
+  onTurnAutocompact,
+  listObservers: realListObservers,
+  onObserversChanged: realOnObserversChanged,
+  askStates: realAskStates,
+  onAskChanged: realOnAskChanged,
+  disposeObserver: realDisposeObserver,
   watchApprovals: realWatchApprovals,
   resolveApproval: realResolveApproval,
   abortRun: realAbortRun,
   compactSession: realCompactSession,
+  sendCompactCommand: realSendCompactCommand,
   previewModelSwitch: realPreviewModelSwitch,
 }

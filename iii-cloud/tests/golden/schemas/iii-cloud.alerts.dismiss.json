@@ -1,0 +1,42 @@
+{
+  "description": "The page's own: dismiss one alert by id, or all with all: true. A dismissed alert does not come back for the same event. Agents never call it.",
+  "function_id": "iii-cloud::alerts::dismiss",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::alerts::dismiss` input: one alert by id, or `all: true`.",
+    "properties": {
+      "all": {
+        "default": null,
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "id": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "AlertDismiss",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "dismissed": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "dismissed"
+    ],
+    "title": "AlertsDismissed",
+    "type": "object"
+  }
+}

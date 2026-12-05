@@ -3,7 +3,7 @@
 [package]
 name = "provider-integration-testkit"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 publish = false
 license = "Apache-2.0"
 description = "Hermetic iii/llm-router/provider contract tests."
@@ -16,15 +16,16 @@ provider-command-code = ["dep:provider-command-code"]
 provider-deepseek = ["dep:provider-deepseek"]
 provider-kimi = ["dep:provider-kimi"]
 provider-openai = ["dep:provider-openai"]
-provider-openai-codex = ["dep:provider-openai-codex"]
+provider-openai-codex = ["dep:provider-openai-codex", "dep:secrets"]
 provider-openrouter = ["dep:provider-openrouter"]
 provider-xai = ["dep:provider-xai"]
 provider-zai = ["dep:provider-zai"]
 
 [dependencies]
 anyhow = "1"
-axum = "0.8"
-iii-sdk = "=0.22.1-alpha.25"
+# =0.8.8: last axum on tokio-tungstenite 0.28, the iii-sdk major; lift when iii-sdk moves to 0.29.
+axum = "=0.8.8"
+iii-sdk = "=0.27.0"
 llm-router = { path = "../../llm-router", default-features = false }
 provider-anthropic = { path = "../../provider-anthropic", optional = true }
 provider-claude-code = { path = "../../provider-claude-code", optional = true }
@@ -38,6 +39,7 @@ provider-xai = { path = "../../provider-xai", optional = true }
 provider-zai = { path = "../../provider-zai", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+secrets = { path = "../../secrets", optional = true }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net"] }
 tokio-stream = "0.1"

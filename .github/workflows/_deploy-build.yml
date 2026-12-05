@@ -41,6 +41,9 @@ jobs:
   build:
     name: ${{ inputs.worker }} / ${{ inputs.unit }}
     runs-on: ${{ inputs.runner }}
+    # Successful builds finish within 25 minutes. Without a cap, a stalled
+    # apt mirror held paid release runners for the 6-hour default.
+    timeout-minutes: 60
     defaults:
       run:
         # Windows runners default to pwsh; every run step here is written for
@@ -52,9 +55,27 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: runner.os != 'Windows' || inputs.worker != 'voice'
         with:
           persist-credentials: false
           ref: ${{ inputs.prepared_sha }}
+
+      # The Linux hardware fixtures contain Windows-invalid filenames. Use a
+      # sparse index so Git never materializes those entries on this runner.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: runner.os == 'Windows' && inputs.worker == 'voice'
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.prepared_sha }}
+          sparse-checkout: |
+            .github
+            .cargo
+            crates
+            voice
+        env:
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: index.sparse
+          GIT_CONFIG_VALUE_0: 'true'
 
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
@@ -104,6 +125,7 @@ jobs:
 
       - name: Install Linux cross-compilers
         if: runner.os == 'Linux' && inputs.kind == 'rust-binary'
+        timeout-minutes: 10
         env:
           BUILD_TARGET: ${{ inputs.target }}
         run: |
@@ -121,12 +143,63 @@ jobs:
               ;;
           esac
 
+      - name: Install libcap-ng (sandbox-libkrun)
+        if: inputs.worker == 'sandbox-libkrun' && runner.os == 'Linux'
+        timeout-minutes: 10
+        env:
+          BUILD_TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          case "$BUILD_TARGET" in
+            x86_64-unknown-linux-gnu)
+              sudo apt-get install -y libcap-ng-dev
+              ;;
+            aarch64-unknown-linux-gnu)
+              # Multiarch arm64 sources for the target library; the cross
+              # compiler itself came from the step above.
+              sudo dpkg --add-architecture arm64
+              sudo sed -i 's/^deb /deb [arch=amd64] /' /etc/apt/sources.list
+              # Ubuntu 24.04 keeps its own sources in deb822 files, which the
+              # sed above does not reach; unpinned, apt asks the amd64 mirrors
+              # for arm64 indexes and fails on their 404s. Pin per stanza (awk
+              # paragraph mode), since one file can mix pinned and unpinned.
+              for f in /etc/apt/sources.list.d/*.sources; do
+                [ -e "$f" ] || continue
+                tmp=$(mktemp)
+                awk -v RS= -v ORS='\n\n' '!/(^|\n)Architectures:/ { sub(/(^|\n)Types:[^\n]*/, "&\nArchitectures: amd64") } 1' "$f" > "$tmp"
+                sudo cp "$tmp" "$f"
+                rm -f "$tmp"
+              done
+              MIRROR=http://azure.ports.ubuntu.com/ubuntu-ports/
+              echo "deb [arch=arm64] $MIRROR $(lsb_release -cs) main restricted universe" | sudo tee /etc/apt/sources.list.d/arm64.list
+              echo "deb [arch=arm64] $MIRROR $(lsb_release -cs)-updates main restricted universe" | sudo tee -a /etc/apt/sources.list.d/arm64.list
+              # libc6 is multi-arch and must match the security-patched version
+              # already installed for amd64 on the runner.
+              echo "deb [arch=arm64] $MIRROR $(lsb_release -cs)-security main restricted universe" | sudo tee -a /etc/apt/sources.list.d/arm64.list
+              # Refresh the amd64 index too, so apt can upgrade its installed
+              # libc6 alongside the arm64 dependency from the new sources.
+              sudo apt-get update
+              sudo apt-get install -y libcap-ng-dev:arm64
+              # capng's build.rs reads only LIBCAPNG_LIB_PATH (a target-scoped
+              # link search); LIBRARY_PATH also reaches the host linker.
+              echo "LIBCAPNG_LIB_PATH=/usr/lib/aarch64-linux-gnu" >> "$GITHUB_ENV"
+              echo "LIBRARY_PATH=/usr/lib/aarch64-linux-gnu" >> "$GITHUB_ENV"
+              ;;
+          esac
+
       - name: Install Rust toolchain
         if: inputs.kind == 'rust-binary'
         uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
         with:
           toolchain: ${{ steps.metadata.outputs.toolchain_version }}
           targets: ${{ inputs.target }}
+
+      - name: Install descriptor-pinned Go toolchain
+        if: inputs.kind == 'go-binary'
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ steps.metadata.outputs.toolchain_version }}
+          cache-dependency-path: ${{ steps.metadata.outputs.source_path }}/go.sum
 
       - name: Authorize cache access with GitHub OIDC
         if: inputs.kind == 'rust-binary'
@@ -249,13 +322,49 @@ jobs:
       # dangling in target/.
       - name: Provision llama.cpp build tools (llama.cpp workers, Linux)
         if: inputs.kind == 'rust-binary' && (inputs.worker == 'judge-semif' || inputs.worker == 'judge-decider' || inputs.worker == 'judge-laya' || inputs.worker == 'judge-clef') && runner.os == 'Linux'
+        timeout-minutes: 10
         run: |
           sudo apt-get install -y cmake libvulkan-dev glslc spirv-headers
           find . -path '*/target/*' -xtype l -print -delete 2>/dev/null || true
 
+      - name: Provision Vulkan SDK (Voice, Windows x64)
+        if: inputs.worker == 'voice' && inputs.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          $version = '1.4.341.1'
+          $installer = Join-Path $env:RUNNER_TEMP 'vulkan-sdk.exe'
+          $sdk = Join-Path $env:RUNNER_TEMP 'vulkan-sdk'
+          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$version/windows/vulkansdk-windows-X64-$version.exe" -OutFile $installer
+          if ((Get-FileHash $installer).Hash -ne 'BCF2D75AA9556889AB974858666E20B3655B6055A0DB704CCB47279FF33B5BFE') {
+            throw 'Vulkan SDK installer checksum mismatch'
+          }
+          $process = Start-Process $installer -ArgumentList "--root `"$sdk`" --accept-licenses --default-answer --confirm-command install" -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or !(Test-Path "$sdk/Bin/glslc.exe")) { throw 'Vulkan SDK setup failed' }
+          $llvm = Join-Path $env:ProgramFiles 'LLVM\bin'
+          if (!(Test-Path "$llvm/libclang.dll")) { throw 'The Windows build requires libclang' }
+          "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+          "$sdk/Bin" >> $env:GITHUB_PATH
+
+      - name: Provision Whisper build tools (Voice)
+        if: inputs.kind == 'rust-binary' && inputs.worker == 'voice' && runner.os != 'Windows'
+        timeout-minutes: 10
+        run: |
+          if [[ "${RUNNER_OS}" == "Linux" ]]; then
+            sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
+          else
+            command -v cmake >/dev/null || brew install cmake
+          fi
+          cmake --version
+          echo 'WHISPER_DONT_GENERATE_BINDINGS=1' >> "$GITHUB_ENV"
+          c++ --version
+
       - name: Build immutable artifact
         env:
           BUILD_UNIT: ${{ inputs.unit }}
+          SKIP_UI_BUILD: '1'
+          # ade's web/ SPA: reuse the restored dist/ as well, without pnpm.
+          SKIP_WEB_BUILD: '1'
           RUSTC_WRAPPER: ${{ steps.sccache.outputs.wrapper }}
           RUSTFLAGS: ${{ endsWith(inputs.target, '-pc-windows-msvc') && '-C link-arg=/Brepro' || '' }}
           SOURCE_DATE_EPOCH: '0'
@@ -266,6 +375,24 @@ jobs:
             --descriptor deployment-input/deployment-descriptor.json \
             --unit "$BUILD_UNIT" \
             --out release-output
+
+      - name: Verify native build (Voice, Linux)
+        if: inputs.kind == 'rust-binary' && inputs.worker == 'voice' && inputs.target == 'x86_64-unknown-linux-gnu'
+        run: sh voice/scripts/verify-linux-build.sh voice/target/x86_64-unknown-linux-gnu/release/voice
+
+      - name: Smoke-test Windows Voice without the build SDK
+        if: inputs.worker == 'voice' && inputs.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          $env:Path = (($env:Path -split ';') | Where-Object { $_ -notlike "$env:VULKAN_SDK*" }) -join ';'
+          Remove-Item Env:VULKAN_SDK
+          $exe = './voice/target/x86_64-pc-windows-msvc/release/voice.exe'
+          $manifest = & $exe --manifest | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $manifest.supported_targets -notcontains 'x86_64-pc-windows-msvc') { throw 'Voice failed to start' }
+          foreach ($probe in 'Probe', 'ProbeVulkan') {
+            (ConvertTo-Json $probe) | & $exe --sherpa-accelerator-worker
+            if ($LASTEXITCODE -ne 0) { throw "Voice $probe failed" }
+          }
 
       - name: Record sccache metrics
         if: always() && inputs.kind == 'rust-binary'

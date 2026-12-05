@@ -2,6 +2,7 @@ iii: v1
 name: ade
 language: rust
 deploy: binary
+iii_engine_version: ">=0.26.0"
 manifest: Cargo.toml
 license: Apache-2.0
 bin: ade
@@ -21,7 +22,7 @@ scripts:
 
 config:
   http_port: 3113
-  http_host: 0.0.0.0
+  http_host: 127.0.0.1
   # Ephemeral workspace layout (tabs/panes) — never the committed config YAML.
   data_dir: data/ade
 dependencies:

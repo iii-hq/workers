@@ -203,6 +203,17 @@ def resolve_release_version(current: str, kind: str, suffix: str, target: str = 
     return resolved
 
 
+# The engine versions a worker runs on: a node-semver range subset. Comparators are
+# `OP? MAJOR.MINOR.PATCH` (OP: >=, >, <=, <, =, ^, ~), AND-ed by whitespace, OR-ed by `||`.
+# No prerelease/build, `v` prefix, wildcards or hyphen ranges.
+_COMPARATOR = r"(?:>=|<=|>|<|=|\^|~)?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
+_COMPARATOR_SET = rf"{_COMPARATOR}(?:\s+{_COMPARATOR})*"
+# re.ASCII: Unicode `\d`/`\s` would accept digits and separators the Registry rejects.
+III_ENGINE_VERSION_RE = re.compile(
+    rf"{_COMPARATOR_SET}(?:\s*\|\|\s*{_COMPARATOR_SET})*", re.ASCII
+)
+
+
 def parse_semver(v: str) -> SemverKey:
     """Returns a tuple suitable for lexicographic compare.
 
@@ -438,7 +449,7 @@ class WorkerManifest:
     """Parsed view of the public `<worker>/iii.worker.yaml` contract.
 
     Release workflows must use :class:`WorkerSpec` instead. This reader exists
-    for normal CI, scaffolding and the `iii worker` development surface.
+    for normal CI, scaffolding and Compose's local workers.
     """
 
     name: str
@@ -539,13 +550,13 @@ def read_worker_catalog(path: Path | None = None) -> dict[str, WorkerSpec]:
                 raise ValueError(f"{catalog_path}: duplicate publishable worker name {catalog_id!r}")
             publish_names.add(catalog_id)
         artifact_kind = artifact.get("kind")
-        if artifact_kind not in {"rust-binary", "javascript-bundle", "python-bundle", "oci-image"}:
+        if artifact_kind not in {"rust-binary", "go-binary", "javascript-bundle", "python-bundle", "oci-image"}:
             raise ValueError(f"{catalog_path}: workers.{catalog_id}.artifact.kind is unsupported")
         manifest = source.get("package_manifest")
         binary = artifact.get("binary")
         if not isinstance(manifest, str) or not manifest:
             raise ValueError(f"{catalog_path}: workers.{catalog_id}.source.package_manifest is required")
-        if artifact_kind == "rust-binary":
+        if artifact_kind in {"rust-binary", "go-binary"}:
             targets = artifact.get("targets")
             if not isinstance(targets, list) or not targets or not all(isinstance(target, str) for target in targets):
                 raise ValueError(f"{catalog_path}: workers.{catalog_id}.artifact.targets must be non-empty")
@@ -554,7 +565,7 @@ def read_worker_catalog(path: Path | None = None) -> dict[str, WorkerSpec]:
         public = read_iii_worker_yaml(worker_path)
         public_dependencies = public.raw.get("dependencies") or {}
         runtime = {
-            "exec": [binary or catalog_id] if artifact_kind == "rust-binary" else [],
+            "exec": [binary or catalog_id] if artifact_kind in {"rust-binary", "go-binary"} else [],
             "manifest": public.raw.get("runtime") or {},
             "scripts": public.raw.get("scripts") or {},
             "environment": public.raw.get("env") or {},

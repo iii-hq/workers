@@ -26,6 +26,9 @@ pub struct SttReport {
     pub model: String,
     pub installed: bool,
     pub loaded: bool,
+    /// Compute backend of the loaded embedded Whisper model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub whisper_device: Option<&'static str>,
     /// The local streaming model that shows live words and finds sentence
     /// ends while dictating, whatever the engine.
     pub live_model: String,
@@ -42,6 +45,9 @@ pub struct SttReport {
     /// accuracy, and where it stands.
     pub final_model: String,
     pub final_state: FinalState,
+    /// Execution provider of the loaded second-pass model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub final_device: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub final_load_ms: Option<u64>,
 }
@@ -63,9 +69,30 @@ pub struct TtsReport {
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
+pub struct CleanupReport {
+    /// Whether finished dictations go through the language-model clean-up.
+    pub enabled: bool,
+    /// The configured `provider::model`, or the provider default that will
+    /// be used; empty when no provider is configured.
+    pub model: String,
+    /// Set when the pass is on but cannot run (no configured provider, no
+    /// router).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct Response {
     pub stt: SttReport,
     pub tts: TtsReport,
+    /// Whether the Voice setup has applied the selected models.
+    pub setup_completed: bool,
+    /// The clean-up pass over finished dictations.
+    pub cleanup: CleanupReport,
+    /// Whether the Read aloud / Voice chat controls show above the composer.
+    pub chat_controls: bool,
+    /// The fn key as the dictation key (macOS, Input Monitoring).
+    pub fn_key: crate::hotkey::HotkeyStatus,
     pub sessions: usize,
     pub version: String,
 }
@@ -78,12 +105,14 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
     let live_model = cfg.stt.model.clone();
     let live_installed = spec.is_some_and(|s| s.is_installed(&dir));
     let live_loaded = loaded.is_some();
+    let final_loaded = state.engine.final_loaded_for(&cfg).await;
     let stt = match cfg.stt.backend {
         SttBackend::Local => SttReport {
             backend: "local".into(),
             model: cfg.stt.model.clone(),
             installed: live_installed,
             loaded: live_loaded,
+            whisper_device: None,
             live_model: live_model.clone(),
             live_installed,
             live_loaded,
@@ -94,27 +123,26 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
                 .then(|| format!("unknown model `{}`", cfg.stt.model)),
             final_model: cfg.stt.final_model.clone(),
             final_state: state.engine.final_state(&cfg).await,
-            final_load_ms: state
-                .engine
-                .final_loaded_for(&cfg)
-                .await
-                .map(|l| l.load_ms as u64),
+            final_device: final_loaded.as_ref().map(|loaded| loaded.device()),
+            final_load_ms: final_loaded.map(|loaded| loaded.load_ms as u64),
         },
         SttBackend::WhisperCpp => {
-            let problem = crate::whisper_cpp::problem(&cfg);
+            let readiness = state.engine.whisper.readiness(&cfg).await;
             SttReport {
                 backend: "whisper_cpp".into(),
                 model: cfg.stt.whisper_cpp.model.clone(),
-                installed: crate::whisper_cpp::model_installed(&cfg),
-                loaded: false,
+                installed: readiness.installed,
+                loaded: readiness.load_ms.is_some(),
+                whisper_device: readiness.device,
                 live_model: live_model.clone(),
                 live_installed,
                 live_loaded,
-                load_ms: None,
+                load_ms: readiness.load_ms,
                 models_dir: dir.to_string_lossy().into_owned(),
-                problem,
+                problem: readiness.problem,
                 final_model: String::new(),
                 final_state: FinalState::Off,
+                final_device: None,
                 final_load_ms: None,
             }
         }
@@ -127,6 +155,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             },
             installed: true,
             loaded: true,
+            whisper_device: None,
             live_model: live_model.clone(),
             live_installed,
             live_loaded,
@@ -135,6 +164,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             problem: crate::router::problem(&state.iii, "stt").await,
             final_model: String::new(),
             final_state: FinalState::Off,
+            final_device: None,
             final_load_ms: None,
         },
         SttBackend::Openai => SttReport {
@@ -142,6 +172,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             model: cfg.stt.openai.model.clone(),
             installed: true,
             loaded: true,
+            whisper_device: None,
             live_model: live_model.clone(),
             live_installed,
             live_loaded,
@@ -156,6 +187,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
                 .then(|| "stt.openai.base_url is empty".to_string()),
             final_model: String::new(),
             final_state: FinalState::Off,
+            final_device: None,
             final_load_ms: None,
         },
     };
@@ -215,10 +247,68 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             device: None,
         },
     };
+    let cleanup = cleanup_report(state, &cfg).await;
     Ok(Response {
         stt,
         tts,
+        setup_completed: cfg.setup_completed,
+        cleanup,
+        chat_controls: cfg.tts.chat_controls,
+        fn_key: crate::hotkey::status(),
         sessions: state.sessions.count().await,
         version: env!("CARGO_PKG_VERSION").to_string(),
     })
+}
+
+/// Where the clean-up pass stands: off, pinned to a model, or on the first
+/// configured provider's default (resolved now so the Settings page can say
+/// which model will answer).
+async fn cleanup_report(state: &AppState, cfg: &crate::config::WorkerConfig) -> CleanupReport {
+    let pinned = cfg.stt.cleanup.model.trim();
+    if !cfg.stt.cleanup.enabled {
+        return CleanupReport {
+            enabled: false,
+            model: pinned.to_string(),
+            problem: None,
+        };
+    }
+    if !pinned.is_empty() {
+        return CleanupReport {
+            enabled: true,
+            model: pinned.to_string(),
+            problem: None,
+        };
+    }
+    let reply = state
+        .iii
+        .call(iii_sdk::CallRequest {
+            function_id: "router::provider::list".into(),
+            payload: serde_json::json!({}),
+            action: None,
+            timeout_ms: Some(5_000),
+        })
+        .await;
+    match reply {
+        Ok(reply) => match crate::cleanup::default_model_from(&reply) {
+            Some(model) => CleanupReport {
+                enabled: true,
+                model,
+                problem: None,
+            },
+            None => CleanupReport {
+                enabled: true,
+                model: String::new(),
+                problem: Some(
+                    "no llm-router provider is configured; add a provider key in Settings or \
+                     set stt.cleanup.model"
+                        .into(),
+                ),
+            },
+        },
+        Err(error) => CleanupReport {
+            enabled: true,
+            model: String::new(),
+            problem: Some(format!("llm-router is not reachable: {error}")),
+        },
+    }
 }

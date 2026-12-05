@@ -4,9 +4,12 @@
  * legacy `iii-chat-conversations` blob is no longer read or written.
  */
 
+import { pinnedDefaultModel } from './pinned-models'
+
 const ACTIVE_KEY = 'iii-chat-active'
 const LAST_MODEL_KEY = 'iii-chat-last-model'
 const LAST_THINKING_LEVEL_KEY = 'iii-chat-last-thinking-level'
+const LAST_SPEED_KEY = 'iii-chat-last-speed'
 const DEFAULT_PERMISSION_MODE_KEY = 'iii-default-permission-mode'
 
 export type PermissionMode = 'manual' | 'auto' | 'full'
@@ -83,12 +86,20 @@ export function saveActiveId(id: string | null): void {
   }
 }
 
+/**
+ * What a new chat starts on: the model of the chat the person started (or
+ * switched) last, so a provider they chose sticks across new chats. Before
+ * there is one, the first slot of the quick menu once they have arranged it
+ * (it is badged "default" there).
+ */
 export function loadLastModel(): string | null {
   try {
-    return localStorage.getItem(LAST_MODEL_KEY)
+    const last = localStorage.getItem(LAST_MODEL_KEY)
+    if (last) return last
   } catch {
-    return null
+    /* fall through to the pinned default */
   }
+  return pinnedDefaultModel()?.id ?? null
 }
 
 export function saveLastModel(id: string | null): void {
@@ -100,18 +111,42 @@ export function saveLastModel(id: string | null): void {
   }
 }
 
+/** The effort that goes with `loadLastModel`: the last chat's, else the pinned default's. */
 export function loadLastThinkingLevel(): string | null {
   try {
     const level = localStorage.getItem(LAST_THINKING_LEVEL_KEY)
-    return level && level.length > 0 ? level : null
+    if (level && level.length > 0) return level
   } catch {
-    return null
+    /* fall through to the pinned default */
   }
+  return pinnedDefaultModel()?.effort ?? null
 }
 
 export function saveLastThinkingLevel(level: string): void {
   try {
     localStorage.setItem(LAST_THINKING_LEVEL_KEY, level)
+  } catch {
+    /* best-effort */
+  }
+}
+
+/**
+ * The speed new chats start on: the last one chosen, else `null` (callers
+ * fall back to standard, so existing users stay on the default route).
+ */
+export function loadLastSpeed(): string | null {
+  try {
+    const speed = localStorage.getItem(LAST_SPEED_KEY)
+    if (speed && speed.length > 0) return speed
+  } catch {
+    /* fall through to standard */
+  }
+  return null
+}
+
+export function saveLastSpeed(speed: string): void {
+  try {
+    localStorage.setItem(LAST_SPEED_KEY, speed)
   } catch {
     /* best-effort */
   }
@@ -134,6 +169,48 @@ export function saveNewChatDraft(text: string): void {
   try {
     if (text) localStorage.setItem(NEW_CHAT_DRAFT_KEY, text)
     else localStorage.removeItem(NEW_CHAT_DRAFT_KEY)
+  } catch {
+    /* best-effort */
+  }
+}
+
+const DRAFT_TEXTS_KEY = 'iii-draft-texts'
+/** Unsent drafts remembered at most: the newest edits win. */
+const MAX_DRAFT_TEXTS = 20
+
+function loadDraftTexts(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(DRAFT_TEXTS_KEY)
+    const parsed: unknown = raw ? JSON.parse(raw) : {}
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? Object.fromEntries(
+          Object.entries(parsed as Record<string, unknown>).filter(
+            (entry): entry is [string, string] => typeof entry[1] === 'string',
+          ),
+        )
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+/** What was typed in an unsent draft, by its id: a draft a column brings back after a reload keeps its edits. */
+export function loadDraftText(id: string): string | undefined {
+  return loadDraftTexts()[id]
+}
+
+/** Remember (or, with no text, forget) an unsent draft's text under its id. */
+export function saveDraftText(id: string, text: string): void {
+  try {
+    const { [id]: _previous, ...rest } = loadDraftTexts()
+    const next = text ? { ...rest, [id]: text } : rest
+    const kept = Object.entries(next).slice(-MAX_DRAFT_TEXTS)
+    if (kept.length)
+      localStorage.setItem(
+        DRAFT_TEXTS_KEY,
+        JSON.stringify(Object.fromEntries(kept)),
+      )
+    else localStorage.removeItem(DRAFT_TEXTS_KEY)
   } catch {
     /* best-effort */
   }

@@ -10,7 +10,7 @@
 
 mod support;
 
-use harness::surface::{catalog, FunctionSpec};
+use harness::surface::{FunctionSpec, catalog};
 
 fn golden_file_name(function_id: &str) -> String {
     format!("schemas/{}.json", function_id.replace("::", "."))
@@ -28,18 +28,39 @@ fn spec_to_pretty_json(spec: &FunctionSpec) -> String {
 }
 
 #[test]
-fn deletion_trigger_schema_matches_golden() {
+fn deletion_event_schema_matches_golden() {
+    let snapshot =
+        harness::surface::schema_value::<harness::functions::delete_session_tree::Snapshot>();
     let actual = serde_json::json!({
-        "trigger_type": harness::deletion_events::TYPE,
-        "trigger_request_format": harness::surface::schema_value::<harness::deletion_events::DeletionConfig>(),
-        "call_request_format": harness::surface::schema_value::<harness::functions::delete_session_tree::Snapshot>(),
-
+        "function_id": harness::deletion_events::ON_SESSION_TREE_DELETION_FN,
+        "request_format": snapshot,
+        "response_format": snapshot,
     });
     support::check_golden(
-        "schemas/harness.session-tree-deletion.json",
+        "schemas/harness.on-session-tree-deletion.json",
         &(serde_json::to_string_pretty(&actual).unwrap() + "\n"),
     )
     .unwrap();
+}
+
+#[test]
+fn ask_event_schemas_match_goldens() {
+    let entry = harness::surface::schema_value::<harness::ask_store::Entry>();
+    for function_id in [
+        harness::events::ON_ASK_FN,
+        harness::events::ON_ASK_SETTLED_FN,
+    ] {
+        let actual = serde_json::json!({
+            "function_id": function_id,
+            "request_format": entry.clone(),
+            "response_format": entry.clone(),
+        });
+        support::check_golden(
+            &golden_file_name(function_id),
+            &(serde_json::to_string_pretty(&actual).unwrap() + "\n"),
+        )
+        .unwrap();
+    }
 }
 
 #[test]
@@ -49,10 +70,17 @@ fn catalog_lists_all_functions_in_registration_order() {
         ids,
         vec![
             "harness::send",
+            "harness::compact",
             "harness::spawn",
             "harness::ask",
+            "harness::ask::answer",
+            "harness::ask::withdraw",
+            "harness::ask::list",
+            "harness::link-card",
+            "harness::observe",
+            "harness::unobserve",
             "harness::turn",
-            "harness::function::trigger",
+            "harness::function::call",
             "harness::function::resolve",
             "harness::stop",
             "harness::delete-session-tree",
@@ -62,8 +90,34 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::system-prompt::get",
             "harness::session-tree",
             "harness::metrics",
-            "harness::triggers::list",
-            "harness::triggers::unregister",
+            "harness::observers::list",
+            "harness::observers::dispose",
+            "harness::set-description",
+            "harness::agent::extend",
+            "harness::folders::list",
+            "harness::folders::upsert",
+            "harness::folders::delete",
+            "harness::projects::list",
+            "harness::projects::create",
+            "harness::projects::update",
+            "harness::projects::delete",
+            "harness::projects::assign",
+            "harness::projects::upsert",
+            "harness::context-items",
+            "harness::chat-settings::get",
+            "harness::chat-settings::set",
+            "harness::side-chat::open",
+            "harness::side-chat::close",
+            "harness::side-chat::keep",
+            "harness::side-chat::summarize",
+            "harness::retry",
+            "harness::metrics::account-split",
+            "harness::autocompact::models",
+            "harness::autocompact::log",
+            "harness::budget::get",
+            "harness::budget::delete",
+            "harness::harnesses::list",
+            "harness::harnesses::models",
         ]
     );
 }
@@ -128,6 +182,25 @@ fn metrics_request_schema_accepts_exactly_one_session_id_spelling() {
         (json!({"session_id": null}), false),
         (json!({"root_session_id": 42}), false),
         (json!({"session_id": 42}), false),
+        (
+            json!({"root_session_id": "s_root", "omit_context": true}),
+            true,
+        ),
+        (
+            json!({"session_id": "s_child", "omit_context": false}),
+            true,
+        ),
+        (
+            json!({"root_session_id": "s_root", "omit_context": "yes"}),
+            false,
+        ),
+        (json!({"omit_context": true}), false),
+        (
+            json!({"session_id": "s_child", "subtree": true, "omit_traces": true}),
+            true,
+        ),
+        (json!({"session_id": "s_child", "subtree": "yes"}), false),
+        (json!({"session_id": "s_child", "omit_traces": 1}), false),
     ] {
         assert_eq!(
             validator.is_valid(&payload),
@@ -225,4 +298,112 @@ fn deletion_snapshot_schema_rejects_zero_attempt() {
     assert!(validator.is_valid(&valid));
     assert!(!validator.is_valid(&invalid));
     assert!(serde_json::from_value::<Snapshot>(invalid).is_err());
+}
+
+/// Each hook function publishes its point's input as `request_format` and
+/// `response_format` (what observers observe), and `HookArgs` as
+/// `args_format`.
+#[test]
+fn hook_function_formats_match_goldens() {
+    use harness::hooks::{HookArgs, HookPoint};
+    let mut failures = Vec::new();
+    for point in HookPoint::all() {
+        let actual = serde_json::json!({
+            "function_id": point.function_id(),
+            "request_format": point.input_format(),
+            "response_format": point.input_format(),
+            "args_format": harness::surface::schema_value::<HookArgs>(),
+        });
+        if let Err(msg) = support::check_golden(
+            &golden_file_name(point.function_id()),
+            &(serde_json::to_string_pretty(&actual).unwrap() + "\n"),
+        ) {
+            failures.push(msg);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The inputs the harness calls the hook functions with validate against
+/// the formats those functions publish.
+#[test]
+fn hook_inputs_validate_against_their_published_formats() {
+    use harness::hooks::HookPoint;
+    use serde_json::{Value, json};
+
+    let call = json!({ "id": "c_1", "function_id": "shell::run", "namespace": "laptop",
+        "implicit_namespace": "default", "arguments": { "cmd": "ls" } });
+    let cases: [(HookPoint, Value); 6] = [
+        (HookPoint::PreTurn, json!({})),
+        (
+            HookPoint::PreGenerate,
+            json!({ "generate": {
+                "system_prompt": "base",
+                "messages": [{ "role": "user", "content": "hi" }],
+                "model": "m",
+                "provider": "p",
+                "functions_generation": 3,
+                "tools": [{ "name": "shell::run" }],
+                "expose": "agent_call",
+            },
+            "parent": { "session_id": "s_p", "turn_id": "t_p", "function_call_id": "fc" },
+            "parent_session_id": "s_root" }),
+        ),
+        (
+            HookPoint::PostGenerate,
+            json!({ "generated": { "message": { "role": "assistant" } } }),
+        ),
+        (
+            HookPoint::PreCall,
+            json!({ "call": call, "resume_after": "gate::hold" }),
+        ),
+        (
+            HookPoint::PostCall,
+            json!({ "call": call, "result": {
+                "function_call_id": "c_1",
+                "function_id": "shell::run",
+                "content": [{ "type": "text", "text": "ok" }],
+                "is_error": false,
+                "details": null,
+            } }),
+        ),
+        (HookPoint::PostTurn, json!({ "result": { "rows": 4 } })),
+    ];
+    for (point, extra) in cases {
+        let mut input = json!({
+            "point": point.input_name(),
+            "session_id": "s_1",
+            "turn_id": "t_1",
+            "step": 2,
+            "depth": 1,
+            "metadata": { "tenant": "acme" },
+            "own_namespace": "default",
+            "agent_id": "workflow",
+        });
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let schema = point.input_format();
+        let validator = jsonschema::JSONSchema::compile(&schema).unwrap();
+        assert!(
+            validator.is_valid(&input),
+            "{} input {input} against {schema}",
+            point.function_id()
+        );
+        if point != HookPoint::PreTurn {
+            // The point's own field is required.
+            let mut bare = input.clone();
+            for key in extra.as_object().unwrap().keys() {
+                if key != "resume_after" {
+                    bare.as_object_mut().unwrap().remove(key);
+                }
+            }
+            assert!(
+                !validator.is_valid(&bare),
+                "{} without {extra}",
+                point.function_id()
+            );
+        }
+    }
 }

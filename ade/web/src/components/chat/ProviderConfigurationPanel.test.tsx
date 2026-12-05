@@ -27,7 +27,7 @@ const transport = vi.hoisted(() => ({
   setError: null as unknown,
   pendingSet: null as { promise: Promise<unknown> } | null,
   pendingGets: new Map<string, { promise: Promise<unknown> }>(),
-  trigger: vi.fn(),
+  call: vi.fn(),
 }))
 
 const conversationContext = vi.hoisted(() => ({
@@ -43,7 +43,7 @@ vi.mock('@/lib/conversations-context', () => ({
 }))
 
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: () => Promise.resolve({ trigger: transport.trigger }),
+  getIiiClient: () => Promise.resolve({ call: transport.call }),
 }))
 
 const schemaFor = (providerIds: string[] = ['openai-codex']): JsonSchema => ({
@@ -104,8 +104,8 @@ function resetTransport() {
   transport.setError = null
   transport.pendingSet = null
   transport.pendingGets.clear()
-  transport.trigger.mockReset()
-  transport.trigger.mockImplementation(
+  transport.call.mockReset()
+  transport.call.mockImplementation(
     async (functionId: string, payload: Record<string, unknown> = {}) => {
       if (functionId === 'configuration::list') {
         if (transport.listError) throw transport.listError
@@ -142,7 +142,7 @@ function resetTransport() {
         }
         return apply()
       }
-      throw new Error(`unexpected trigger: ${functionId}`)
+      throw new Error(`unexpected call: ${functionId}`)
     },
   )
 }
@@ -258,7 +258,7 @@ async function waitForText(text: string, timeoutMs = 1000) {
 }
 
 function callsFor(functionId: string) {
-  return transport.trigger.mock.calls.filter(
+  return transport.call.mock.calls.filter(
     ([calledId]) => calledId === functionId,
   )
 }
@@ -352,7 +352,7 @@ describe('ProviderConfigurationPanel value boundaries', () => {
   it('also supports the literal llm-router id without inventing an alias', async () => {
     configure({ id: 'llm-router' })
     const view = mount()
-    await flush()
+    await waitForText('Provider settings')
     expect(view.textContent).toContain('Provider settings')
     expect(callsFor('configuration::schema').at(-1)?.[1]).toEqual({
       id: 'llm-router',
@@ -368,7 +368,7 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
   it('hydrates null without an automatic set', async () => {
     configure({ value: null })
     const view = mount()
-    await flush()
+    await waitForText('Provider settings')
     expect(view.querySelector('input[inputmode="url"]')).not.toBeNull()
     expect(callsFor('configuration::set')).toHaveLength(0)
   })
@@ -376,7 +376,7 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
   it('does not read or save when the family is missing or ambiguous', async () => {
     transport.entries = []
     const missing = mount()
-    await flush()
+    await waitForText('No live router configuration')
     expect(missing.textContent).toContain('No live router configuration')
     expect(callsFor('configuration::schema')).toHaveLength(0)
     expect(callsFor('configuration::get')).toHaveLength(0)
@@ -392,7 +392,7 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
     ]
     queryClient.removeQueries({ queryKey: configurationKeys.list() })
     act(() => root?.render(<Harness />))
-    await flush()
+    await waitForText('Open Settings')
     expect(container.textContent).toContain('Open Settings')
     expect(container.textContent).toContain('router-a, router-b')
     expect(callsFor('configuration::schema')).toHaveLength(0)
@@ -485,8 +485,7 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
     transport.schemaErrors.delete('team-blue-router')
     transport.valueErrors.delete('team-blue-router')
     await clickButton('Retry')
-    await flush()
-    await flush()
+    await waitForText('Provider settings')
     expect(
       view.querySelector<HTMLInputElement>('input[inputmode="url"]')?.value,
     ).toBe('https://server.example')
@@ -538,7 +537,7 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
       },
     })
     const view = mount('openai-codex')
-    await flush()
+    await waitForText('Provider settings')
     const input = view.querySelector<HTMLInputElement>('input[inputmode="url"]')
     expect(input).not.toBeNull()
     if (!input) return
@@ -576,7 +575,7 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
       },
     })
     const view = mount('openai-codex')
-    await flush()
+    await waitForText('Provider settings')
     const input = view.querySelector<HTMLInputElement>('input[inputmode="url"]')
     expect(input).not.toBeNull()
     if (!input) return
@@ -642,7 +641,7 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
     expect(
       view.querySelector<HTMLInputElement>('input[inputmode="url"]')?.value,
     ).toBe('https://second.example')
-    expect(view.textContent).toContain('unsaved changes')
+    expect(view.textContent).toContain('Unsaved changes')
   })
 
   it('isolates an old A save after switching A→B→A', async () => {
@@ -658,7 +657,7 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
     const pending = deferred<unknown>()
     transport.pendingSet = pending
     const view = mount('openai-codex')
-    await flush()
+    await waitForText('Provider settings')
     const input = view.querySelector<HTMLInputElement>('input[inputmode="url"]')
     expect(input).not.toBeNull()
     if (!input) return
@@ -884,6 +883,6 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
       (node) => node.textContent,
     )
     expect(alerts).toContain('invalid endpoint')
-    expect(alerts).toContain('error: invalid endpoint')
+    expect(alerts).toContain('Error: invalid endpoint')
   })
 })

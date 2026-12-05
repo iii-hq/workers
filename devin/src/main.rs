@@ -3,7 +3,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use clap::Parser;
 use iii_helpers::observability::OtelConfig;
-use iii_sdk::{register_worker, InitOptions};
+use iii_sdk::{InitOptions, register_worker};
 use tokio::sync::RwLock;
 
 use devin::agent_feed;
@@ -86,14 +86,12 @@ async fn main() -> Result<()> {
 
     let cell: configuration::ConfigCell = Arc::new(RwLock::new(Arc::new(cfg)));
 
-    if let Err(e) = configuration::register_config_trigger(&iii, cell.clone()) {
-        tracing::warn!(error = %e, "configuration change trigger registration failed");
-    }
+    configuration::observe_config_changes(&iii, cell.clone());
     configuration::reconcile(&iii, &cell).await;
 
     let http = api::build_client();
-    // Own the devin::agent-event / devin::raw-event trigger types before the
-    // first turn can emit.
+    // Register the devin::on-agent-event / devin::on-raw-event functions
+    // before the first turn can emit.
     agent_feed::register(&iii);
     register_all(&iii, cell, http);
     tracing::info!("devin worker registered all functions, ready");
@@ -107,7 +105,7 @@ async fn main() -> Result<()> {
 async fn wait_for_shutdown_signal() -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{signal, SignalKind};
+        use tokio::signal::unix::{SignalKind, signal};
         let mut sigterm = signal(SignalKind::terminate())?;
         tokio::select! {
             r = tokio::signal::ctrl_c() => r,

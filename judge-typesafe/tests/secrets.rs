@@ -4,14 +4,14 @@
 //! `missing_key` that never falls back to the boot key.
 #[path = "support/fake_engine.rs"]
 mod fake_engine;
-use iii_sdk::{register_worker, InitOptions};
-use judge_typesafe::{configuration, JevClient, JevConfig};
-use serde_json::{json, Value};
+use iii_sdk::{InitOptions, register_worker};
+use judge_typesafe::{JevClient, JevConfig, configuration};
+use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::mpsc, time::timeout};
 use wiremock::{
-    matchers::{header, method, path},
     Mock, MockServer, ResponseTemplate,
+    matchers::{header, method, path},
 };
 
 /// Call `function_id` once with `api_key` configured; `secrets::resolve`
@@ -156,4 +156,32 @@ async fn a_malformed_reference_is_rejected_without_a_lookup_or_an_echo() {
     let message = result["provider_error"]["message"].as_str().unwrap();
     assert!(message.contains("malformed secret reference"), "{message}");
     assert!(!message.contains("pasted"), "{message}");
+}
+
+#[tokio::test]
+async fn status_follows_the_reference_and_never_falls_back_to_the_boot_key() {
+    let (result, _) = call_with_secret(
+        "judge-typesafe::status",
+        json!({}),
+        "secret://TYPESAFE_API_KEY",
+        Err(json!({"code": "SECRET_NOT_FOUND", "message": "no such secret"})),
+        JevClient::new(Some("boot-env-key".into())),
+    )
+    .await;
+    assert_eq!(
+        result,
+        json!({
+            "configured": false,
+            "reason": "secret TYPESAFE_API_KEY not found in the secrets worker; store it there or fix the reference"
+        })
+    );
+    let (result, _) = call_with_secret(
+        "judge-typesafe::status",
+        json!({}),
+        "secret://TYPESAFE_API_KEY",
+        Ok(json!({"name": "TYPESAFE_API_KEY", "value": "sk-from-secrets"})),
+        JevClient::new(None),
+    )
+    .await;
+    assert_eq!(result, json!({"configured": true}));
 }

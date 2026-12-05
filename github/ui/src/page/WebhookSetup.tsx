@@ -1,7 +1,7 @@
 /**
  * Webhooks view: the PR webhook setup checklist served by
  * `github::setup::webhooks-status`. Each prerequisite turns green only once
- * verified, in order: the quick-tunnel worker, the cloudflared binary it runs,
+ * verified, in order: the tunnel worker, the cloudflared binary it runs,
  * then the http worker's restricted webhook listener. "Enable webhooks"
  * unlocks when all three are green.
  *
@@ -15,7 +15,6 @@
 import {
   Badge,
   Button,
-  Checkbox,
   Dialog,
   DialogClose,
   DialogContent,
@@ -118,66 +117,41 @@ function summarize(status: SetupStatus): string {
     : `${open} of ${total} prerequisites need attention.`
 }
 
-interface QuickTunnelInstallDialogProps {
+interface TunnelInstallDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   onInstall: () => void
 }
 
-/** Require the operator to confirm cloudflared before quick-tunnel is added. */
-export function QuickTunnelInstallDialog({
-  open,
-  onOpenChange,
-  onInstall,
-}: QuickTunnelInstallDialogProps) {
-  const [cloudflaredInstalled, setCloudflaredInstalled] = useState(false)
+/** Confirm adding the tunnel worker; OpenTunnel needs nothing else installed. */
+export function TunnelInstallDialog({ open, onOpenChange, onInstall }: TunnelInstallDialogProps) {
   const installStarted = useRef(false)
 
   useEffect(() => {
     if (open) installStarted.current = false
   }, [open])
 
-  const setOpen = (next: boolean) => {
-    if (!next) setCloudflaredInstalled(false)
-    onOpenChange(next)
-  }
-
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent data-iii-ui="github" className="gh-ui-webhooks__install-dialog">
         <DialogTitle>
           Would you like to add Webhook support so your agents can react to Github events?
         </DialogTitle>
         <DialogDescription className="gh-ui-webhooks__install-description">
-          Clicking install will install the quick-tunnel worker to this project which supports
-          cloudflared. You must first install cloudflared on this computer before proceeding.
+          Clicking install will add the tunnel worker to this project. It publishes a stable
+          public address through OpenTunnel, so nothing else needs to be installed.
         </DialogDescription>
-        <a
-          className="gh-ui-webhooks__install-guide"
-          href={CLOUDFLARED_INSTALL_URL}
-          target="_blank"
-          rel="noreferrer"
-        >
-          Cloudflare installation guide <ExternalLink aria-hidden />
-        </a>
-        <Checkbox
-          className="gh-ui-webhooks__install-check"
-          checked={cloudflaredInstalled}
-          onChange={(event) => setCloudflaredInstalled(event.currentTarget.checked)}
-          label="I have installed cloudflared"
-        />
         <div className="gh-ui-webhooks__install-actions">
           <DialogClose asChild>
             <Button variant="ghost">Cancel</Button>
           </DialogClose>
           <Button
             variant="primary"
-            disabled={!cloudflaredInstalled}
             onClick={() => {
-              if (!cloudflaredInstalled || installStarted.current) return
+              if (installStarted.current) return
               installStarted.current = true
               onInstall()
-              setOpen(false)
+              onOpenChange(false)
             }}
           >
             Install
@@ -218,7 +192,7 @@ export function WebhookSetup({ host }: { host: Host }) {
       setChecking(true)
       const started = Date.now()
       try {
-        const next = await host.iii.trigger<SetupStatus>(STATUS_FN, {}, { timeoutMs: 20_000 })
+        const next = await host.iii.call<SetupStatus>(STATUS_FN, {}, { timeoutMs: 20_000 })
         await new Promise((resolve) =>
           setTimeout(resolve, Math.max(0, MIN_CHECKING_MS - (Date.now() - started))),
         )
@@ -276,7 +250,7 @@ export function WebhookSetup({ host }: { host: Host }) {
   )
 
   const installWorker = async (worker: string) => {
-    if (worker === 'quick-tunnel') {
+    if (worker === 'tunnel') {
       setInstallWorkerPrompt(worker)
       return
     }
@@ -296,7 +270,7 @@ export function WebhookSetup({ host }: { host: Host }) {
     const present = installing ? 'Installing' : 'Updating'
     const functionId = installing ? 'compose::add' : 'compose::update'
     const operationId = `github-${action}-${worker}-${crypto.randomUUID().slice(0, 8)}`
-    const admitted = await host.iii.trigger(
+    const admitted = await host.iii.call(
       functionId,
       { workers: [worker], operation_id: operationId },
       { timeoutMs: 60_000 },
@@ -304,7 +278,7 @@ export function WebhookSetup({ host }: { host: Host }) {
     assertComposeOk(`${present} ${worker}`, admitted)
     const deadline = Date.now() + OPERATION_TIMEOUT_MS
     while (mounted.current) {
-      const snapshot = await host.iii.trigger<OperationSnapshot>(
+      const snapshot = await host.iii.call<OperationSnapshot>(
         'compose::operation',
         { operation_id: operationId },
         { timeoutMs: 15_000 },
@@ -342,14 +316,14 @@ export function WebhookSetup({ host }: { host: Host }) {
     })
     if (!ok) return
     await run('enable', async () => {
-      const next = await host.iii.trigger<SetupStatus>(ENABLE_FN, { enabled }, { timeoutMs: 30_000 })
+      const next = await host.iii.call<SetupStatus>(ENABLE_FN, { enabled }, { timeoutMs: 30_000 })
       if (next.restart_required) await restartGithub()
     })
   }
 
   /** Unconfirmed: callers confirm first (Enable/Disable or restartConfirmed). */
   const restartGithub = async () => {
-    const result = await host.iii.trigger(
+    const result = await host.iii.call(
       'compose::restart',
       { container: GITHUB_CONTAINER },
       { timeoutMs: 180_000 },
@@ -398,7 +372,7 @@ export function WebhookSetup({ host }: { host: Host }) {
             disabled={busy !== null}
             onClick={() =>
               void run('listener', () =>
-                host.iii.trigger(LISTENER_FN, { port: fix.port }, { timeoutMs: 30_000 }),
+                host.iii.call(LISTENER_FN, { port: fix.port }, { timeoutMs: 30_000 }),
               )
             }
           >
@@ -460,7 +434,7 @@ export function WebhookSetup({ host }: { host: Host }) {
   return (
     <PageMain className="gh-ui-main gh-ui-webhooks">
       {dialog}
-      <QuickTunnelInstallDialog
+      <TunnelInstallDialog
         open={installWorkerPrompt !== null}
         onOpenChange={(open) => {
           if (!open) setInstallWorkerPrompt(null)

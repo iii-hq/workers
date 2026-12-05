@@ -1,0 +1,8 @@
+{
+  "type": "functionregistered",
+  "id": "ledger::post-entry",
+  "namespace": "default",
+  "revision": 1,
+  "local_dispatch": false,
+  "observers": []
+}

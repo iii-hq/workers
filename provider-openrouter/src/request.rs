@@ -12,7 +12,7 @@ use crate::wire::tools::functions_to_wire;
 use llm_router::types::messages::AgentMessage;
 use llm_router::types::model::AgentFunction;
 use llm_router::types::router::ResponseFormat;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// App attribution headers OpenRouter reads for its rankings; identifies the
 /// harness stack, never the end user.
@@ -34,7 +34,13 @@ pub struct BodyArgs {
     /// requested schema degrades to `json_object` (with a warning upstream).
     pub allow_json_schema: bool,
     pub session_id: Option<String>,
+    /// `service_tier` (`"priority"` = fast mode: route to a priority
+    /// endpoint); None omits it.
+    pub service_tier: Option<&'static str>,
 }
+
+/// The wire tier for fast mode.
+pub const PRIORITY_TIER: &str = "priority";
 
 /// A requested schema maps to OpenRouter's strict `json_schema` mode when the
 /// model declares `structured_outputs`; otherwise — and when no schema was
@@ -79,6 +85,9 @@ pub fn build_body(args: &BodyArgs) -> Value {
     if let Some(session_id) = &args.session_id {
         body["session_id"] = json!(session_id);
     }
+    if let Some(tier) = args.service_tier {
+        body["service_tier"] = json!(tier);
+    }
     body
 }
 
@@ -112,7 +121,16 @@ mod tests {
             reasoning_effort: None,
             allow_json_schema: true,
             session_id: None,
+            service_tier: None,
         }
+    }
+
+    #[test]
+    fn service_tier_rides_only_for_fast() {
+        assert!(build_body(&args()).get("service_tier").is_none());
+        let mut a = args();
+        a.service_tier = Some(PRIORITY_TIER);
+        assert_eq!(build_body(&a)["service_tier"], "priority");
     }
 
     #[test]
@@ -139,14 +157,14 @@ mod tests {
     fn tools_serialize_when_present() {
         let mut a = args();
         a.tools = vec![AgentFunction {
-            name: "agent::trigger".into(),
+            name: "agent::call".into(),
             description: "d".into(),
             parameters: serde_json::json!({ "type": "object" }),
             label: None,
             execution_mode: None,
         }];
         let body = build_body(&a);
-        assert_eq!(body["tools"][0]["function"]["name"], "agent__trigger");
+        assert_eq!(body["tools"][0]["function"]["name"], "agent__call");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Bounded boot-time discovery for the function surface required by a turn.
 //!
-//! The engine's `engine::functions-available` event has no catch-up
+//! The engine's `engine::on-functions-changed` event has no catch-up
 //! snapshot, so it cannot safely establish initial readiness. This barrier
 //! reads the authoritative registry only during Arm; completion and trace
 //! stabilization remain event-driven.
@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::client::{Client, DEFAULT_CALL_TIMEOUT_MS};
 use crate::deadline::Deadline;

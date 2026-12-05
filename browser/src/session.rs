@@ -1,26 +1,29 @@
 //! The browser model: one shared browser process (a Chromium, or a
-//! `lightpanda serve` driven over CDP — see `config::BrowserEngine`) with
+//! `lightpanda serve` / `obscura serve` driven over CDP — see
+//! `config::BrowserEngine`) with
 //! one page per tab, the way a real browser works. A `Tab` is the durable
 //! record — url, title, history, back/forward stack — that survives the page
 //! being closed and, for regular tabs, the worker restarting (`tabs.json`
 //! under `data_dir`). A `Session` is a tab with its page open: the CDP event
-//! pumps that keep the console/network ring buffers live and fire the
-//! `browser::*` custom triggers hang off it. Selecting or calling into a
+//! pumps that keep the console/network ring buffers live and call the
+//! `browser::on-*` event functions hang off it. Selecting or calling into a
 //! sleeping tab wakes it: the page is opened again at the remembered url.
 //! Incognito tabs live in their own throwaway browser context and never
 //! touch `data_dir`.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use chromiumoxide::Page;
 use chromiumoxide::browser::{Browser, BrowserConfig};
 use chromiumoxide::cdp::browser_protocol::browser as cdp_browser;
 use chromiumoxide::cdp::browser_protocol::dom;
+use chromiumoxide::cdp::browser_protocol::emulation as cdp_emulation;
 use chromiumoxide::cdp::browser_protocol::fetch as cdp_fetch;
 use chromiumoxide::cdp::browser_protocol::log as cdp_log;
 use chromiumoxide::cdp::browser_protocol::network as cdp_network;
@@ -28,20 +31,20 @@ use chromiumoxide::cdp::browser_protocol::page as cdp_page;
 use chromiumoxide::cdp::browser_protocol::target as cdp_target;
 use chromiumoxide::cdp::js_protocol::runtime;
 use chromiumoxide::error::CdpError;
-use chromiumoxide::Page;
 use futures::StreamExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    origin_label, origin_policy_config_key_for, origin_policy_for, BrowserEngine, SharedConfig,
-    WorkerConfig,
+    BrowserEngine, SharedConfig, WorkerConfig, origin_label, origin_policy_config_key_for,
+    origin_policy_for,
 };
 use crate::events::{
     Bounds, ConsoleEventPayload, DownloadChangedEvent, Emitter, EventKind, FrameEventPayload,
     NavigatedEvent, PickedElement, PickedEvent, SessionStoppedEvent, SessionUpdatedEvent,
 };
-use crate::functions::doctor;
+use crate::functions::frame::ViewerLease;
+use crate::functions::{doctor, resize};
 
 /// Truncation caps for values that end up in ring buffers and event
 /// payloads — a page can log megabytes; the model reads a summary.
@@ -54,6 +57,36 @@ const RECENT_ERRORS_IN_PICK: usize = 3;
 /// Chromium emits up to 60; the console cannot show more than this, and each
 /// frame crosses the bus as base64 JSON.
 const FRAME_MIN_INTERVAL_MS: i64 = 33;
+/// How often the reaper drops named screencast viewers whose lease lapsed,
+/// so a viewer that vanished stops holding its tab within its lease plus
+/// this.
+const VIEWER_REAP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a (re)started screencast gets to deliver a frame of the
+/// current viewport before the worker captures one itself
+/// (`Sessions::expect_fresh_frame`). Chromium's own frame comes within tens
+/// of milliseconds when it comes at all.
+const FRESH_FRAME_GRACE: std::time::Duration = std::time::Duration::from_millis(150);
+/// How many times, `FRESH_FRAME_RETRY` apart, the worker tries to capture
+/// that frame while the page has not laid out its new size yet.
+const FRESH_FRAME_ATTEMPTS: u32 = 10;
+const FRESH_FRAME_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How long `Session::capture_frame` waits for Chromium's screenshot: 2 s,
+/// plus 100 ms per megapixel of the JPEG it asks for, at most 30 s. Chromium
+/// encodes the picture while its screencast keeps encoding frames of the
+/// same size, so the time grows with the pixels: the largest frame the
+/// worker asks for (a 4000x2000 viewport at `frame_density` 3, 72
+/// megapixels) takes about 1 s alone and 3-4 s beside a running screencast,
+/// and a fixed 2 s timed out nearly every attempt, leaving the viewers with
+/// no frame at all (KAN-113).
+fn capture_timeout(pixels: f64) -> std::time::Duration {
+    let megapixels = if pixels.is_finite() {
+        (pixels / 1e6).max(0.0)
+    } else {
+        0.0
+    };
+    std::time::Duration::from_millis((2_000.0 + megapixels * 100.0).min(30_000.0).round() as u64)
+}
 /// Chromium's error text for a committed HTTP error status (a 4xx/5xx with
 /// an empty body). The tab shows the response like any browser does, so it is
 /// reported rather than treated as a failed navigation.
@@ -194,6 +227,32 @@ fn remove_oldest_upload_dir(upload_dirs: &mut Vec<PathBuf>) -> Result<(), String
     Ok(())
 }
 
+/// A download the tab's main frame began: what `browser::navigate` reports
+/// when the url it was given turned out to be a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct BeganDownload {
+    /// The download's CDP guid, for `browser::download`.
+    pub guid: String,
+    pub file_name: String,
+    /// The origin policy refused it: nothing was saved.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
+}
+
+/// What `Session::navigate_like_a_browser` ended with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NavigationOutcome {
+    /// The url that ended up loading (an `http://` fallback, say).
+    pub loaded: String,
+    /// Chromium's error text, when the tab shows its error page.
+    pub error: Option<String>,
+    /// The load did not finish inside the budget.
+    pub timed_out: bool,
+    /// The url was a file: Chromium downloaded it and the tab stayed on
+    /// the page it was on.
+    pub download: Option<BeganDownload>,
+}
+
 /// A download Chromium started, tracked by its CDP guid.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct DownloadRecord {
@@ -296,6 +355,17 @@ impl LatestFrame {
     }
 }
 
+/// A named viewer of the live view (`browser::screencast::start` with a
+/// `viewer_id`): it holds one screencast consumer, and one pane viewer
+/// unless it is a preview, until it stops or its lease lapses.
+#[derive(Debug, Clone)]
+struct Viewer {
+    expires_at: std::time::Instant,
+    /// Frame pixels it wants per CSS pixel (0.5..3).
+    scale: f64,
+    preview: bool,
+}
+
 /// Refs kept per session before the safety valve clears the table. Only
 /// reachable without a navigation (navigation clears refs), so hitting it
 /// means thousands of snapshots against one document; clearing degrades to
@@ -377,11 +447,11 @@ impl NavStack {
             self.pending = None;
             return;
         }
-        if let Some(target) = self.pending.take() {
-            if self.urls.get(target).is_some_and(|u| u == url) {
-                self.index = target;
-                return;
-            }
+        if let Some(target) = self.pending.take()
+            && self.urls.get(target).is_some_and(|u| u == url)
+        {
+            self.index = target;
+            return;
         }
         // A reload, or the page coming back after sleep: same entry.
         if self.urls.get(self.index).is_some_and(|u| u == url) {
@@ -455,6 +525,10 @@ pub struct Tab {
     dom_counter: AtomicU64,
     url: Mutex<String>,
     title: Mutex<String>,
+    /// The page's icon for the tab strip: a `data:` URL when the page could
+    /// hand the bytes over, else the icon's own `http(s)` URL; empty when the
+    /// page has none.
+    favicon: Mutex<String>,
     /// Visited pages, newest last, for the history panel. Capped.
     pub history: Mutex<Vec<HistoryVisit>>,
     /// Back/forward stack that outlives the page; see `NavStack`.
@@ -474,6 +548,8 @@ struct TabRecord {
     id: String,
     url: String,
     title: String,
+    #[serde(default)]
+    favicon: String,
     #[serde(default)]
     read_only: bool,
     created_ms: i64,
@@ -513,6 +589,26 @@ impl Tab {
 
     pub fn title(&self) -> String {
         self.title.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub fn favicon(&self) -> String {
+        self.favicon
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// The page reported its icon. False when it is what the tab already
+    /// showed, or not something an `<img>` should load (an oversized or
+    /// non-image `data:` URL, a non-http scheme) — that clears the icon.
+    pub fn set_favicon(&self, icon: &str) -> bool {
+        let icon = if favicon_ok(icon) { icon } else { "" };
+        let mut current = self.favicon.lock().unwrap_or_else(|p| p.into_inner());
+        if *current == icon {
+            return false;
+        }
+        *current = icon.to_string();
+        true
     }
 
     pub fn set_location(&self, url: &str, title: Option<&str>) {
@@ -652,10 +748,10 @@ impl Tab {
         for guid in guids {
             self.remove_download_file(&guid);
         }
-        if self.incognito {
-            if let Some(dir) = &self.downloads_dir {
-                let _ = std::fs::remove_dir_all(dir);
-            }
+        if self.incognito
+            && let Some(dir) = &self.downloads_dir
+        {
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 
@@ -664,6 +760,7 @@ impl Tab {
             id: self.id.clone(),
             url: self.url(),
             title: self.title(),
+            favicon: self.favicon(),
             read_only: self.read_only,
             created_ms: self.created_ms,
             ttl_ms: self.ttl_ms,
@@ -684,12 +781,16 @@ pub struct SharedBrowser {
     browser: tokio::sync::Mutex<Browser>,
     pub engine: BrowserEngine,
     pub headless: bool,
+    /// The `frame_density` this process was launched with
+    /// (`--force-device-scale-factor`): the most device pixels per CSS
+    /// pixel its screencast frames can carry. 1 for Lightpanda and Obscura.
+    pub frame_density: f64,
     /// The browser's user agent with the `Headless` marker dropped, applied
     /// to every page: sites that refuse "HeadlessChrome" (x.com answers 400)
     /// then serve the page they serve any Chrome.
     user_agent: Mutex<String>,
     handler: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// The `lightpanda serve` process when the engine is Lightpanda:
+    /// The `lightpanda serve` / `obscura serve` process for those engines:
     /// chromiumoxide only *connected* to it, so closing the browser means
     /// ending this child ourselves (SIGTERM first, so it writes its cookie
     /// jar on the way out).
@@ -707,16 +808,16 @@ impl SharedBrowser {
     async fn close(&self) {
         let mut browser = self.browser.lock().await;
         if let Some(mut child) = self.child.lock().await.take() {
-            // A spawned `lightpanda serve` is ours to end: SIGTERM is its
+            // A spawned `serve` child is ours to end: SIGTERM is its
             // clean exit (the one that writes the cookie jar), and it does
             // not answer `Browser.close` — waiting on that would stall the
             // caller for chromiumoxide's whole request timeout.
             terminate_child(&mut child).await;
         } else {
-            if browser.close().await.is_err() {
-                if let Some(Err(e)) = browser.kill().await {
-                    tracing::warn!(error = %e, "browser kill failed");
-                }
+            if browser.close().await.is_err()
+                && let Some(Err(e)) = browser.kill().await
+            {
+                tracing::warn!(error = %e, "browser kill failed");
             }
             let _ = browser.wait().await;
         }
@@ -731,8 +832,8 @@ impl SharedBrowser {
     }
 }
 
-/// SIGTERM, a short grace period, then SIGKILL — the sequence that lets
-/// `lightpanda serve` write its cookie jar on the way out.
+/// SIGTERM, a short grace period, then SIGKILL — the sequence that lets a
+/// spawned `serve` child write its cookie jar on the way out.
 async fn terminate_child(child: &mut tokio::process::Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
@@ -781,6 +882,20 @@ pub struct Session {
     pub viewport_width: AtomicU32,
     pub viewport_height: AtomicU32,
     pub latest_frame: Mutex<Option<LatestFrame>>,
+    /// The newest frame for the `browser::on-frame-event` pusher (latest
+    /// wins). Fed only by `Session::publish_frame`, with the slot above.
+    frames: tokio::sync::watch::Sender<Option<LatestFrame>>,
+    /// Bumped by every `Sessions::expect_fresh_frame`, so only the latest
+    /// pending check after a burst of restarts captures.
+    fresh_epoch: AtomicU64,
+    /// The device scale factor `browser::resize` emulates (f64 bits; 1 as
+    /// every page opens), which a captured frame is scaled against.
+    device_scale_factor: AtomicU64,
+    /// Held by whatever changes the page's device emulation: a resize, a
+    /// full-page screenshot, and the worker's own frame capture, whose clip
+    /// Chromium applies as a temporary emulation and then rolls back to what
+    /// it found. Interleaved, that rollback undid a resize sent meanwhile.
+    pub emulation: tokio::sync::Mutex<()>,
     /// Number of live consumers of the Chromium screencast: each console
     /// viewer and each recording counts as one. The CDP screencast runs
     /// while this is > 0; it starts on the 0->1 transition and stops on
@@ -790,6 +905,35 @@ pub struct Session {
     /// Console panes watching (screencast consumers minus previews and
     /// recordings): a pane auto-fit is arbitrated on this count only.
     pub pane_viewers: std::sync::atomic::AtomicUsize,
+    /// Named viewers holding the screencast through a lease, by viewer id
+    /// (`Sessions::join_viewer`). Locked across the acquire or release each
+    /// change pairs with, so a viewer's join, renewals, stop and lapse never
+    /// interleave.
+    viewers: tokio::sync::Mutex<HashMap<String, Viewer>>,
+    /// The largest `scale` among `viewers` (f64 bits; 0 while there is
+    /// none), read without the lock whenever the screencast (re)starts.
+    viewer_scale: AtomicU64,
+    /// Viewers that did not name themselves (the console's panes and
+    /// corner previews): each start adds one, each stop takes one back.
+    anon_viewers: AtomicUsize,
+    /// Frame pixels per CSS pixel the running screencast was started with
+    /// (f64 bits); a change of viewers that moves it restarts the cast.
+    cast_density: AtomicU64,
+    /// The frame-size cap the running screencast was started with (None:
+    /// uncapped). Chromium fixes a cap when the cast starts: a start sent to
+    /// a running cast keeps the old one, and a resize under it keeps
+    /// streaming at the old size, so a change of cap restarts with a stop.
+    cast_limits: Mutex<Option<(i64, i64)>>,
+    /// Held across every `Page.startScreencast` / `Page.stopScreencast` and
+    /// the consumer count it follows, so Chromium's cast always ends up as
+    /// the last transition left it: on while anyone holds it.
+    cast: tokio::sync::Mutex<()>,
+    /// Frames Chromium sent (published or dropped): how the worker tells a
+    /// live cast from one Chromium has gone silent on.
+    cast_frames: AtomicU64,
+    /// Phone emulation in force (`browser::resize` with `mobile: true`):
+    /// touch input and an Android user agent on top of the mobile viewport.
+    mobile: AtomicBool,
     /// Set while a `browser::recording` is capturing; the screencast pump
     /// writes decoded frames into it.
     pub recording: tokio::sync::Mutex<Option<Recording>>,
@@ -826,6 +970,10 @@ pub struct Session {
     /// Held while chromiumoxide has a `Page.navigate` of this tab in hand;
     /// see `navigate_page`.
     page_navigation: Arc<tokio::sync::Mutex<()>>,
+    /// The latest download the main frame began (or the policy refused), so
+    /// a navigation that turned into a download ends instead of waiting for
+    /// a load that never comes; see `navigate_like_a_browser`.
+    download_began: tokio::sync::watch::Sender<Option<BeganDownload>>,
     /// Loud policy denial captured by the session navigation gate for the
     /// explicit navigation or execute call currently holding the lock.
     navigation_error: Mutex<Option<String>>,
@@ -944,23 +1092,30 @@ impl Session {
     /// `budget` bounds the whole call, including the wait for a navigation
     /// the tab is still busy with: past it, or past chromiumoxide's own fixed
     /// 30 s wait for the load, the call reports it timed out, and a
-    /// navigation already handed to chromiumoxide goes on in the tab. Returns
-    /// the url that ended up loading, Chromium's error text, if any, and
-    /// whether the load timed out.
+    /// navigation already handed to chromiumoxide goes on in the tab.
+    ///
+    /// A url that is a file never loads: Chromium hands it to the download
+    /// manager and the tab stays on its page. The call ends as soon as the
+    /// download begins, with `download` set (see `release_after_download`).
     pub async fn navigate_like_a_browser(
         &self,
         url: &str,
         allow_http: bool,
         budget: std::time::Duration,
-    ) -> Result<(String, Option<String>, bool), String> {
+    ) -> Result<NavigationOutcome, String> {
+        // Subscribed before the navigation goes out, so a download that
+        // begins at once is still seen; the document generation tells a
+        // download the navigation became from one a newly loaded page began.
+        let mut began = self.download_began.subscribe();
+        let generation = self.generation();
         let navigation = async {
             let mut loaded = url.to_string();
             let mut error = self.navigate_page(url).await?;
-            if let (true, Some(err)) = (allow_http, error.as_deref()) {
-                if let Some(plain) = http_fallback_url(url, err) {
-                    error = self.navigate_page(&plain).await?;
-                    loaded = plain;
-                }
+            if let (true, Some(err)) = (allow_http, error.as_deref())
+                && let Some(plain) = http_fallback_url(url, err)
+            {
+                error = self.navigate_page(&plain).await?;
+                loaded = plain;
             }
             // An error page is committed already; only a real load waits.
             if error.is_none() {
@@ -968,11 +1123,57 @@ impl Session {
             }
             Ok((loaded, error))
         };
-        match tokio::time::timeout(budget, navigation).await {
-            Ok(Ok((loaded, error))) => Ok((loaded, error, false)),
-            Err(_) | Ok(Err(CdpError::Timeout)) => Ok((url.to_string(), None, true)),
-            Ok(Err(e)) => Err(format!("navigation failed: {e}")),
+        let download = async {
+            loop {
+                if began.changed().await.is_err() {
+                    return std::future::pending::<BeganDownload>().await;
+                }
+                let latest = began.borrow_and_update().clone();
+                if let Some(download) = latest
+                    && self.generation() == generation
+                {
+                    return download;
+                }
+            }
+        };
+        tokio::select! {
+            result = tokio::time::timeout(budget, navigation) => match result {
+                Ok(Ok((loaded, error))) => Ok(NavigationOutcome {
+                    loaded,
+                    error,
+                    timed_out: false,
+                    download: None,
+                }),
+                Err(_) | Ok(Err(CdpError::Timeout)) => Ok(NavigationOutcome {
+                    loaded: url.to_string(),
+                    error: None,
+                    timed_out: true,
+                    download: None,
+                }),
+                Ok(Err(e)) => Err(format!("navigation failed: {e}")),
+            },
+            download = download => {
+                self.release_after_download().await;
+                Ok(NavigationOutcome {
+                    loaded: url.to_string(),
+                    error: download
+                        .refused
+                        .then(|| "downloads from this site are blocked by the origin policy".to_string()),
+                    timed_out: false,
+                    download: Some(download),
+                })
+            }
         }
+    }
+
+    /// chromiumoxide holds a tab's `Page.navigate` until the frame loads a new
+    /// document or its own 30 s deadline passes, and queues every later
+    /// navigation behind it. A navigation that became a download loads
+    /// nothing, so the next address typed would wait out those 30 s. Reloading
+    /// the page the tab stayed on gives the frame the new document the
+    /// navigation waits for, and the tab is free again at once.
+    async fn release_after_download(&self) {
+        let _ = self.page.execute(cdp_page::ReloadParams::default()).await;
     }
 
     pub fn create_upload_dir(&self) -> Result<PathBuf, String> {
@@ -1058,6 +1259,284 @@ impl Session {
         self.screencast_consumers.load(Ordering::Relaxed) > 0
     }
 
+    /// Record the device scale factor `browser::resize` just emulated.
+    pub fn set_device_scale_factor(&self, dpr: f64) {
+        self.device_scale_factor
+            .store(dpr.to_bits(), Ordering::Relaxed);
+    }
+
+    /// The device-metrics override the tab is meant to have: its viewport,
+    /// device scale factor and phone mode, as `browser::resize` last set
+    /// them (or as the page opened).
+    pub fn device_metrics(&self) -> cdp_emulation::SetDeviceMetricsOverrideParams {
+        let (width, height) = self.viewport();
+        cdp_emulation::SetDeviceMetricsOverrideParams::new(
+            i64::from(width),
+            i64::from(height),
+            f64::from_bits(self.device_scale_factor.load(Ordering::Relaxed)),
+            self.is_mobile(),
+        )
+    }
+
+    /// Hand a frame to viewers as the newest: the next `frame_seq`, the
+    /// `browser::frame` slot, and the `browser::on-frame-event` push. The one
+    /// way a frame goes out, for the screencast pump and the worker's own
+    /// capture alike; numbered under the slot's lock so the slot and the
+    /// push only ever move forward.
+    fn publish_frame(&self, frame: Arc<ScreencastFrameEvent>) -> LatestFrame {
+        let mut slot = self.latest_frame.lock().unwrap_or_else(|p| p.into_inner());
+        let latest = LatestFrame {
+            frame,
+            seq: self.tab.frame_seq.fetch_add(1, Ordering::Relaxed) + 1,
+            timestamp: now_ms(),
+        };
+        *slot = Some(latest.clone());
+        self.frames.send_replace(Some(latest.clone()));
+        latest
+    }
+
+    /// Whether a frame of the current viewport has gone out, newer than
+    /// `since` when given. A tab in the user's own browser (attach) is not
+    /// sized by the worker, so any frame counts there.
+    fn has_fresh_frame(&self, since: Option<u64>) -> bool {
+        let slot = self.latest_frame.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(latest) = slot.as_ref() else {
+            return false;
+        };
+        since.is_none_or(|since| latest.seq > since)
+            && (!matches!(self.backing, Backing::Shared(_))
+                || (latest.width(), latest.height()) == self.viewport())
+    }
+
+    /// The visible viewport as a frame like the screencast's: a JPEG at the
+    /// density the viewers call for, described in CSS pixels. Refused (to be
+    /// tried again) while the page still lays out at another size than the
+    /// viewport the worker set: a picture of the old size must never go out
+    /// as a frame of the new one.
+    async fn capture_frame(&self, quality: i64) -> Result<ScreencastFrameEvent, String> {
+        let metrics = self
+            .page
+            .execute(cdp_page::GetLayoutMetricsParams::default())
+            .await
+            .map_err(|e| format!("layout metrics: {e}"))?
+            .result;
+        let visual = &metrics.css_visual_viewport;
+        if let Backing::Shared(_) = &self.backing {
+            let (width, height) = self.viewport();
+            let laid_out = (
+                visual.client_width * visual.scale,
+                visual.client_height * visual.scale,
+            );
+            // A headful window draws scrollbars inside the viewport.
+            let slack = if self.headless { 1.0 } else { 24.0 };
+            if (laid_out.0 - f64::from(width)).abs() > slack
+                || (laid_out.1 - f64::from(height)).abs() > slack
+            {
+                return Err(format!(
+                    "the page still lays out at {:.0}x{:.0}, not {width}x{height}",
+                    laid_out.0, laid_out.1
+                ));
+            }
+        }
+        let (density, _) = self.frame_limits();
+        let (width, height, scale) = match &self.backing {
+            // The clip is in document pixels and comes out at its size times
+            // `scale` times the emulated device scale factor.
+            Backing::Shared(_) => {
+                let (width, height) = self.viewport();
+                let dpr = f64::from_bits(self.device_scale_factor.load(Ordering::Relaxed));
+                (
+                    f64::from(width),
+                    f64::from(height),
+                    density * visual.scale / dpr.max(0.1),
+                )
+            }
+            Backing::Own(_) => (
+                (visual.client_width * visual.scale).round(),
+                (visual.client_height * visual.scale).round(),
+                visual.scale,
+            ),
+        };
+        let clip = cdp_page::Viewport {
+            x: visual.page_x,
+            y: visual.page_y,
+            width: visual.client_width,
+            height: visual.client_height,
+            scale,
+        };
+        let params = cdp_page::CaptureScreenshotParams::builder()
+            .format(cdp_page::CaptureScreenshotFormat::Jpeg)
+            .quality(quality)
+            .clip(clip)
+            .from_surface(true)
+            .capture_beyond_viewport(false)
+            .optimize_for_speed(true)
+            .build();
+        // The JPEG comes out at the clip times its scale times the emulated
+        // device scale factor: `density` CSS-pixel multiples in the worker's
+        // own browser. The bigger it is, the longer Chromium takes.
+        let out_scale = match &self.backing {
+            Backing::Shared(_) => density * visual.scale,
+            Backing::Own(_) => visual.scale,
+        };
+        let limit =
+            capture_timeout(visual.client_width * out_scale * visual.client_height * out_scale);
+        let shot = tokio::time::timeout(limit, self.page.execute(params))
+            .await
+            .map_err(|_| format!("capture timed out after {limit:?}"))?
+            .map_err(|e| format!("capture: {e}"))?;
+        let frame = ScreencastFrameEvent {
+            data: shot.result.data.clone(),
+            metadata: cdp_page::ScreencastFrameMetadata {
+                offset_top: 0.0,
+                page_scale_factor: visual.scale,
+                device_width: width,
+                device_height: height,
+                scroll_offset_x: visual.page_x,
+                scroll_offset_y: visual.page_y,
+                timestamp: None,
+            },
+            session_id: 0,
+        };
+        // The same check the pump makes of Chromium's own frames.
+        let data: &str = frame.data.as_ref();
+        let bytes = STANDARD.decode(data).map_err(|e| format!("capture: {e}"))?;
+        if !self.frame_fits(&frame, &bytes, density) {
+            return Err("the capture came out at another size than its viewport".to_string());
+        }
+        Ok(frame)
+    }
+
+    /// Whether a frame's JPEG is the picture its metadata names. In the
+    /// worker's own headless browser the size is known: the viewport in CSS
+    /// pixels times `density` (±2 px for Chromium's rounding), so a frame
+    /// rendered at the previous size, or squeezed into it, never passes.
+    /// Elsewhere (a headful window, a browser the worker did not launch,
+    /// whose pixel density it does not know) the aspect must match within 2%.
+    fn frame_fits(&self, frame: &ScreencastFrameEvent, jpeg: &[u8], density: f64) -> bool {
+        let known = matches!(self.backing, Backing::Shared(_)) && self.headless;
+        if !known {
+            return frame_matches_metadata(frame, jpeg);
+        }
+        let Some((width, height)) = jpeg_size(jpeg) else {
+            return false;
+        };
+        let expected = |css: f64| (css * density).ceil();
+        (f64::from(width) - expected(frame.metadata.device_width)).abs() <= 2.0
+            && (f64::from(height) - expected(frame.metadata.device_height)).abs() <= 2.0
+    }
+
+    /// The density the running screencast's frames come at: the one it was
+    /// started with when capped, CSS pixels otherwise.
+    fn cast_frame_density(&self) -> f64 {
+        if self
+            .cast_limits
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some()
+        {
+            f64::from_bits(self.cast_density.load(Ordering::Relaxed))
+        } else {
+            1.0
+        }
+    }
+
+    /// `Page.startScreencast` at the density the viewers call for
+    /// (`Session::frame_limits`), remembered so a change of viewers that
+    /// moves it can restart the cast. Called with `cast` held.
+    async fn start_cast(&self, quality: i64) -> Result<(), CdpError> {
+        let (density, limits) = self.frame_limits();
+        let mut params = cdp_page::StartScreencastParams::builder()
+            .format(cdp_page::StartScreencastFormat::Jpeg)
+            .quality(quality)
+            .every_nth_frame(1);
+        if let Some((max_width, max_height)) = limits {
+            params = params.max_width(max_width).max_height(max_height);
+        }
+        self.page.execute(params.build()).await?;
+        self.cast_density
+            .store(density.to_bits(), Ordering::Relaxed);
+        *self.cast_limits.lock().unwrap_or_else(|p| p.into_inner()) = limits;
+        Ok(())
+    }
+
+    /// Start a running screencast again for the current viewport and
+    /// viewers (`force_stop`: from scratch). Called with `cast` held. A
+    /// start sent to the running cast is enough when the frame cap stays
+    /// (and pushes a fresh frame); a new cap only takes with a stop first.
+    /// A stop and start right at a navigation's commit can leave Chromium
+    /// sending nothing at all, so a navigation, whose cap never changes,
+    /// never stops the cast.
+    async fn restart_cast(&self, quality: i64, force_stop: bool) {
+        let running = *self.cast_limits.lock().unwrap_or_else(|p| p.into_inner());
+        if force_stop || running != self.frame_limits().1 {
+            let _ = self
+                .page
+                .execute(cdp_page::StopScreencastParams::default())
+                .await;
+        }
+        let _ = self.start_cast(quality).await;
+    }
+
+    /// Whether anyone still watches the live view: a console pane or
+    /// preview, or a named viewer (a recording is not a viewer).
+    pub async fn has_viewers(&self) -> bool {
+        self.anon_viewers.load(Ordering::Relaxed) > 0 || !self.viewers.lock().await.is_empty()
+    }
+
+    /// The engine of the browser this page lives in: the one the shared
+    /// process launched with (a later config change waits for the next
+    /// launch), or Chromium for an attached tab of the user's own browser.
+    pub fn engine(&self) -> BrowserEngine {
+        match &self.backing {
+            Backing::Shared(shared) => shared.engine,
+            Backing::Own(_) => BrowserEngine::Chromium,
+        }
+    }
+
+    /// True while `browser::resize` keeps the page in phone emulation.
+    pub fn is_mobile(&self) -> bool {
+        self.mobile.load(Ordering::Relaxed)
+    }
+
+    /// Record the largest `scale` among the named viewers (held lock).
+    fn note_viewer_scale(&self, viewers: &HashMap<String, Viewer>) {
+        let largest = viewers.values().map(|v| v.scale).fold(0.0, f64::max);
+        self.viewer_scale
+            .store(largest.to_bits(), Ordering::Relaxed);
+    }
+
+    /// The frame density a (re)started screencast should stream at, and
+    /// the frame-size cap that gives it. The density is the largest named
+    /// viewer's `scale` held to the launch `frame_density` (and to at least
+    /// 1 while a console viewer also watches), or 1 with no named viewer.
+    /// No cap keeps Chromium's own frame, the viewport in CSS pixels, which
+    /// is all a browser launched at `frame_density` 1 paints; a page in a
+    /// browser the worker did not launch (attach) always streams as that
+    /// browser paints it.
+    fn frame_limits(&self) -> (f64, Option<(i64, i64)>) {
+        let Backing::Shared(shared) = &self.backing else {
+            return (1.0, None);
+        };
+        let named = f64::from_bits(self.viewer_scale.load(Ordering::Relaxed));
+        let density = if named > 0.0 {
+            let floor = if self.anon_viewers.load(Ordering::Relaxed) > 0 {
+                1.0
+            } else {
+                0.0
+            };
+            named.max(floor).min(shared.frame_density)
+        } else {
+            1.0
+        };
+        if shared.frame_density <= 1.0 && density >= 1.0 {
+            return (density, None);
+        }
+        let (width, height) = self.viewport();
+        let cap = |css: u32| (f64::from(css) * density).ceil() as i64;
+        (density, Some((cap(width), cap(height))))
+    }
+
     /// Merge new snapshot refs into the table. Names are session-monotonic
     /// so this never overwrites an older snapshot's names; the safety valve
     /// clears everything if the table grows past `MAX_REFS` (subsequent old
@@ -1136,6 +1615,17 @@ impl Session {
     /// Chromium: finalize a recording, stop the event pumps, drop upload
     /// staging. Enough on its own when the browser is already gone.
     async fn detach(&self) {
+        // Named viewers hold nothing past the page: their consumers die with
+        // it. A renewal after a wake joins the new page afresh.
+        let leased = {
+            let mut viewers = self.viewers.lock().await;
+            let count = viewers.len();
+            viewers.clear();
+            count
+        };
+        if leased > 0 {
+            tracing::info!(session_id = %self.id, viewers = leased, "page closed; dropped its leased screencast viewers");
+        }
         // Finalize any recording first: closing the sender ends the writer,
         // which shuts ffmpeg's stdin so it flushes the file; then reap the
         // child so it is not orphaned. Bound the wait so an ffmpeg that
@@ -1281,6 +1771,7 @@ impl Sessions {
         for tab in sessions.list_tabs() {
             sessions.arm_expiry(&tab);
         }
+        sessions.spawn_viewer_reaper();
         sessions
     }
 
@@ -1340,6 +1831,12 @@ impl Sessions {
         self.data_dir.join("lightpanda")
     }
 
+    /// Obscura's profile: its `--storage-dir` (it keeps `cookies.json`
+    /// there), apart from Chromium's and Lightpanda's.
+    fn obscura_dir(&self) -> PathBuf {
+        self.data_dir.join("obscura")
+    }
+
     fn downloads_dir(&self) -> PathBuf {
         self.data_dir.join("downloads")
     }
@@ -1390,6 +1887,7 @@ impl Sessions {
                 dom_counter: AtomicU64::new(0),
                 url: Mutex::new(record.url),
                 title: Mutex::new(record.title),
+                favicon: Mutex::new(record.favicon),
                 history: Mutex::new(record.history),
                 nav: Mutex::new(record.nav),
                 downloads: Mutex::new(Vec::new()),
@@ -1514,6 +2012,7 @@ impl Sessions {
             dom_counter: AtomicU64::new(0),
             url: Mutex::new("about:blank".to_string()),
             title: Mutex::new(String::new()),
+            favicon: Mutex::new(String::new()),
             history: Mutex::new(Vec::new()),
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
@@ -1548,10 +2047,10 @@ impl Sessions {
                 return Err(policy_error);
             }
             match navigation {
-                Ok((loaded, error, load_timed_out)) => {
-                    open_error = error;
-                    timed_out = load_timed_out;
-                    tab.set_location(&loaded, None);
+                Ok(outcome) => {
+                    open_error = outcome.error;
+                    timed_out = outcome.timed_out;
+                    tab.set_location(&outcome.loaded, None);
                 }
                 Err(error) => {
                     self.stop(&id, "stopped").await;
@@ -1680,8 +2179,20 @@ impl Sessions {
             viewport_width: AtomicU32::new(cfg.viewport_width),
             viewport_height: AtomicU32::new(cfg.viewport_height),
             latest_frame: Mutex::new(None),
+            frames: tokio::sync::watch::channel(None).0,
+            fresh_epoch: AtomicU64::new(0),
+            device_scale_factor: AtomicU64::new(1.0f64.to_bits()),
+            emulation: tokio::sync::Mutex::new(()),
             screencast_consumers: std::sync::atomic::AtomicUsize::new(0),
             pane_viewers: std::sync::atomic::AtomicUsize::new(0),
+            viewers: tokio::sync::Mutex::new(HashMap::new()),
+            viewer_scale: AtomicU64::new(0),
+            anon_viewers: AtomicUsize::new(0),
+            cast_density: AtomicU64::new(1.0f64.to_bits()),
+            cast_limits: Mutex::new(None),
+            cast: tokio::sync::Mutex::new(()),
+            cast_frames: AtomicU64::new(0),
+            mobile: AtomicBool::new(false),
             recording: tokio::sync::Mutex::new(None),
             page: page.clone(),
             console: Mutex::new(RingBuffer::new(cfg.console_buffer as usize)),
@@ -1696,12 +2207,19 @@ impl Sessions {
             exec_state: Mutex::new(serde_json::Value::Object(serde_json::Map::new())),
             navigation_lock: tokio::sync::Mutex::new(()),
             page_navigation: Arc::default(),
+            download_began: tokio::sync::watch::Sender::new(None),
             navigation_error: Mutex::new(None),
             upload_dirs: Mutex::new(Vec::new()),
             upload_counter: AtomicU64::new(0),
             tasks: Mutex::new(Vec::new()),
         });
 
+        // Waking is using the tab: the new page's idle timer (started with
+        // the pumps) must count from now. Left at the tab's last use before
+        // it slept, its deadline was already past, so it fired before this
+        // page was live, found no page of its own to sleep, and ended: the
+        // tab then never slept again.
+        tab.touch();
         let pumps =
             match spawn_event_pumps(self.clone(), session.clone(), origin_gate_enabled).await {
                 Ok(pumps) => pumps,
@@ -1756,16 +2274,36 @@ impl Sessions {
 
     /// The shared browser, launched on first use. `headful` overrides the
     /// configured mode for a Chromium launch; a running browser keeps its
-    /// mode, and Lightpanda has no window to show.
+    /// mode, and Lightpanda and Obscura have no window to show.
     async fn ensure_browser(
         self: &Arc<Self>,
         headful: Option<bool>,
     ) -> Result<Arc<SharedBrowser>, String> {
+        // A running browser is reused whatever the config says now.
+        if let Some(shared) = self.browser.lock().await.as_ref() {
+            return Ok(shared.clone());
+        }
+        // Nothing configured or on PATH: an Obscura installs itself first
+        // (the ~70 MB download), outside the browser slot so nothing else
+        // waits on it.
+        let cfg = self.config.load_full();
+        if cfg.engine == BrowserEngine::Obscura
+            && cfg.executable.is_empty()
+            && doctor::detect_executable(&cfg).is_none()
+        {
+            crate::obscura::install(false)
+                .await
+                .map_err(|e| format!("installing Obscura failed: {e}"))?;
+        }
         let mut slot = self.browser.lock().await;
         if let Some(shared) = slot.as_ref() {
             return Ok(shared.clone());
         }
         let cfg = self.config.load_full();
+        let frame_density = match cfg.engine {
+            BrowserEngine::Chromium => cfg.frame_density(),
+            BrowserEngine::Lightpanda | BrowserEngine::Obscura => 1.0,
+        };
         let (browser, mut handler, child, headless) = match cfg.engine {
             BrowserEngine::Chromium => {
                 let headless = match headful {
@@ -1777,8 +2315,11 @@ impl Sessions {
                 (browser, handler, None, headless)
             }
             BrowserEngine::Lightpanda => {
-                let (browser, handler, child) =
-                    launch_lightpanda(&cfg, &self.lightpanda_dir()).await?;
+                let (browser, handler, child) = launch_server(&cfg, &self.lightpanda_dir()).await?;
+                (browser, handler, Some(child), true)
+            }
+            BrowserEngine::Obscura => {
+                let (browser, handler, child) = launch_server(&cfg, &self.obscura_dir()).await?;
                 (browser, handler, Some(child), true)
             }
         };
@@ -1786,6 +2327,7 @@ impl Sessions {
             browser: tokio::sync::Mutex::new(browser),
             engine: cfg.engine,
             headless,
+            frame_density,
             user_agent: Mutex::new(String::new()),
             handler: Mutex::new(None),
             child: tokio::sync::Mutex::new(child),
@@ -1799,6 +2341,14 @@ impl Sessions {
         let handler_task = tokio::spawn(async move {
             while let Some(event) = handler.next().await {
                 if let Err(e) = event {
+                    // chromiumoxide never ends the stream on a dead socket: it
+                    // yields `Ws(AlreadyClosed)` forever, so without this the
+                    // worker kept a corpse and every call on every tab hung
+                    // until its timeout (seen after a ResetWithoutClosingHandshake).
+                    if connection_lost(&e) {
+                        tracing::warn!(error = %e, "cdp connection lost");
+                        break;
+                    }
                     tracing::debug!(error = %e, "cdp handler event error");
                 }
             }
@@ -1818,7 +2368,12 @@ impl Sessions {
             .unwrap_or_default();
         *shared.user_agent.lock().unwrap_or_else(|p| p.into_inner()) = user_agent;
         *slot = Some(shared.clone());
-        tracing::info!(engine = cfg.engine.as_str(), headless, "browser launched");
+        tracing::info!(
+            engine = cfg.engine.as_str(),
+            headless,
+            frame_density,
+            "browser launched"
+        );
         Ok(shared)
     }
 
@@ -1834,7 +2389,14 @@ impl Sessions {
                 _ => return,
             }
         }
-        tracing::warn!("browser process exited; live tabs are asleep until used again");
+        // The socket can drop while the process lives on (a reset
+        // connection): end it, so its profile lock is free for the relaunch.
+        // Bounded: a call stuck holding the browser must not hold this up.
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            lost.browser.lock().await.kill().await
+        })
+        .await;
+        tracing::warn!("browser connection lost; live tabs are asleep until used again");
         for session in self.live_sessions() {
             if session.kind != SessionKind::Launched {
                 continue;
@@ -1863,8 +2425,12 @@ impl Sessions {
         if still_live {
             return;
         }
-        let taken = self.browser.lock().await.take();
-        if let Some(shared) = taken {
+        // The slot stays locked until the process is gone: a tab woken
+        // meanwhile waits in `ensure_browser` instead of launching a second
+        // Chromium on the profile this one still holds (it exits at once,
+        // "profile in use").
+        let mut slot = self.browser.lock().await;
+        if let Some(shared) = slot.take() {
             shared.close().await;
             tracing::info!("browser closed (no live tabs)");
         }
@@ -1962,6 +2528,10 @@ impl Sessions {
         let handler_task = tokio::spawn(async move {
             while let Some(event) = handler.next().await {
                 if let Err(e) = event {
+                    if connection_lost(&e) {
+                        tracing::warn!(error = %e, "attached browser connection lost");
+                        break;
+                    }
                     tracing::debug!(error = %e, "cdp handler event error");
                 }
             }
@@ -2012,6 +2582,7 @@ impl Sessions {
             dom_counter: AtomicU64::new(0),
             url: Mutex::new(url.clone().unwrap_or_else(|| "about:blank".to_string())),
             title: Mutex::new(String::new()),
+            favicon: Mutex::new(String::new()),
             history: Mutex::new(Vec::new()),
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
@@ -2029,8 +2600,20 @@ impl Sessions {
             viewport_width: AtomicU32::new(cfg.viewport_width),
             viewport_height: AtomicU32::new(cfg.viewport_height),
             latest_frame: Mutex::new(None),
+            frames: tokio::sync::watch::channel(None).0,
+            fresh_epoch: AtomicU64::new(0),
+            device_scale_factor: AtomicU64::new(1.0f64.to_bits()),
+            emulation: tokio::sync::Mutex::new(()),
             screencast_consumers: std::sync::atomic::AtomicUsize::new(0),
             pane_viewers: std::sync::atomic::AtomicUsize::new(0),
+            viewers: tokio::sync::Mutex::new(HashMap::new()),
+            viewer_scale: AtomicU64::new(0),
+            anon_viewers: AtomicUsize::new(0),
+            cast_density: AtomicU64::new(1.0f64.to_bits()),
+            cast_limits: Mutex::new(None),
+            cast: tokio::sync::Mutex::new(()),
+            cast_frames: AtomicU64::new(0),
+            mobile: AtomicBool::new(false),
             recording: tokio::sync::Mutex::new(None),
             page: page.clone(),
             console: Mutex::new(RingBuffer::new(cfg.console_buffer as usize)),
@@ -2045,6 +2628,7 @@ impl Sessions {
             exec_state: Mutex::new(serde_json::Value::Object(serde_json::Map::new())),
             navigation_lock: tokio::sync::Mutex::new(()),
             page_navigation: Arc::default(),
+            download_began: tokio::sync::watch::Sender::new(None),
             navigation_error: Mutex::new(None),
             upload_dirs: Mutex::new(Vec::new()),
             upload_counter: AtomicU64::new(0),
@@ -2066,19 +2650,20 @@ impl Sessions {
             .unwrap_or_else(|p| p.into_inner())
             .extend(pumps);
 
-        if origin_gate_enabled && owns_page {
-            if let Some(url) = url.as_deref() {
-                session.clear_navigation_error();
-                let navigation = session.navigate(url).await;
-                let policy_error = session.take_navigation_error();
-                if let Some(error) = policy_error {
-                    session.shutdown().await;
-                    return Err(error);
-                }
-                if let Err(error) = navigation {
-                    session.shutdown().await;
-                    return Err(format!("failed to open tab: {error}"));
-                }
+        if origin_gate_enabled
+            && owns_page
+            && let Some(url) = url.as_deref()
+        {
+            session.clear_navigation_error();
+            let navigation = session.navigate(url).await;
+            let policy_error = session.take_navigation_error();
+            if let Some(error) = policy_error {
+                session.shutdown().await;
+                return Err(error);
+            }
+            if let Err(error) = navigation {
+                session.shutdown().await;
+                return Err(format!("failed to open tab: {error}"));
             }
         }
 
@@ -2387,31 +2972,313 @@ impl Sessions {
     /// Starts the Chromium screencast on the 0->1 transition; later
     /// acquisitions just bump the count. On a CDP start failure the count is
     /// rolled back so it stays honest.
-    pub async fn acquire_screencast(&self, session: &Arc<Session>) -> Result<(), String> {
+    pub async fn acquire_screencast(&self, session: &Arc<Session>) -> Result<bool, String> {
+        let cast = session.cast.lock().await;
         let prev = session
             .screencast_consumers
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if prev > 0 {
-            return Ok(());
+            return Ok(false);
         }
-        let quality = self.config.load().screenshot_quality as i64;
-        let params = cdp_page::StartScreencastParams::builder()
-            .format(cdp_page::StartScreencastFormat::Jpeg)
-            .quality(quality)
-            .every_nth_frame(1)
-            .build();
-        if let Err(e) = session.page.execute(params).await {
+        if let Err(e) = session.start_cast(self.cast_quality()).await {
             session
                 .screencast_consumers
                 .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
             return Err(format!("screencast start failed: {e}"));
         }
+        drop(cast);
+        self.expect_fresh_frame(session, true);
+        Ok(true)
+    }
+
+    /// The JPEG quality screencast frames are encoded at.
+    /// Live frames have their own JPEG quality (`live_view_quality`):
+    /// screenshots are kept small for agents, the live view sharp for people.
+    fn cast_quality(&self) -> i64 {
+        self.config.load().live_view_quality()
+    }
+
+    /// A (re)started screencast owes its viewers a frame of the current
+    /// viewport, and Chromium does not always pay: on a page that does not
+    /// repaint, the frame of a restart can be one of the old size (dropped
+    /// by the pump, rightly) or none at all, and nothing follows. So when no
+    /// frame of the current viewport has gone out `FRESH_FRAME_GRACE` after
+    /// the restart, the worker captures the visible viewport and publishes
+    /// it as the next frame. `newer` asks for a frame newer than the restart
+    /// (the page may have changed); without it any frame of the current
+    /// viewport will do (a viewer joining a running cast). A burst of
+    /// restarts (a resize per animation step) checks once, after the last.
+    fn expect_fresh_frame(&self, session: &Arc<Session>, newer: bool) {
+        if matches!(&session.backing, Backing::Shared(shared) if shared.engine == BrowserEngine::Lightpanda)
+        {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        // Only a restart supersedes a pending check; a join's weaker one
+        // runs on its own.
+        let epoch = newer.then(|| session.fresh_epoch.fetch_add(1, Ordering::Relaxed) + 1);
+        let since = newer.then(|| session.tab.frame_seq.load(Ordering::Relaxed));
+        let quality = self.cast_quality();
+        let session = session.clone();
+        runtime.spawn(async move {
+            tokio::time::sleep(FRESH_FRAME_GRACE).await;
+            for attempt in 1..=FRESH_FRAME_ATTEMPTS {
+                let superseded = epoch
+                    .is_some_and(|epoch| session.fresh_epoch.load(Ordering::Relaxed) != epoch);
+                if superseded || !session.screencast_on() || session.has_fresh_frame(since) {
+                    return;
+                }
+                // No resize may land between the layout check, the capture
+                // (and Chromium's rollback of its clip) and the publish.
+                let emulation = session.emulation.lock().await;
+                let captured = session.capture_frame(quality).await;
+                let current = |frame: &ScreencastFrameEvent| {
+                    !matches!(session.backing, Backing::Shared(_))
+                        || (
+                            frame.metadata.device_width as u32,
+                            frame.metadata.device_height as u32,
+                        ) == session.viewport()
+                };
+                match captured {
+                    // Checked again: a real frame may have come meanwhile,
+                    // and it is the newer picture.
+                    Ok(frame) if !session.has_fresh_frame(since) && current(&frame) => {
+                        let published = session.publish_frame(Arc::new(frame));
+                        tracing::debug!(
+                            session_id = %session.id,
+                            frame_seq = published.seq,
+                            width = published.width(),
+                            height = published.height(),
+                            attempt,
+                            "no screencast frame of the new viewport came; published a capture"
+                        );
+                        drop(emulation);
+                        revive_silent_cast(&session, quality, epoch).await;
+                        return;
+                    }
+                    // The capture's own redraw usually makes Chromium send
+                    // the frame it owed.
+                    Ok(_) => {
+                        tracing::debug!(session_id = %session.id, "the screencast frame came during the capture");
+                        return;
+                    }
+                    Err(error) => {
+                        tracing::debug!(session_id = %session.id, %error, attempt, "fresh frame capture failed");
+                    }
+                }
+                drop(emulation);
+                tokio::time::sleep(FRESH_FRAME_RETRY).await;
+            }
+        });
+    }
+
+    /// The viewers changed: restart a running screencast whose density no
+    /// longer matches theirs, through the counted `nudge` path.
+    async fn refresh_cast_density(&self, session: &Arc<Session>) {
+        if !session.screencast_on() {
+            return;
+        }
+        let wanted = session.frame_limits().0;
+        let running = f64::from_bits(session.cast_density.load(Ordering::Relaxed));
+        if (wanted - running).abs() > f64::EPSILON {
+            tracing::debug!(session_id = %session.id, from = running, to = wanted, "screencast density changed; restarting");
+            self.nudge_screencast(session).await;
+        }
+    }
+
+    /// A viewer without a `viewer_id` (the console's panes and previews)
+    /// starts watching: one more screencast consumer, and a pane viewer for
+    /// fit arbitration unless it is a corner preview.
+    pub async fn join_anonymous_viewer(
+        &self,
+        session: &Arc<Session>,
+        preview: bool,
+    ) -> Result<(), String> {
+        let started = self.acquire_screencast(session).await?;
+        session.anon_viewers.fetch_add(1, Ordering::Relaxed);
+        if !preview {
+            session.pane_viewers.fetch_add(1, Ordering::Relaxed);
+        }
+        self.refresh_cast_density(session).await;
+        // A cast this start began already checks for a frame of its own.
+        if !started {
+            self.expect_fresh_frame(session, false);
+        }
         Ok(())
+    }
+
+    /// An anonymous viewer stops. Releases nothing unless one is watching,
+    /// so a stray stop can never take the slot a named viewer or a
+    /// recording holds.
+    pub async fn leave_anonymous_viewer(&self, session: &Arc<Session>, preview: bool) -> bool {
+        let left = session
+            .anon_viewers
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .is_ok();
+        if !left {
+            return false;
+        }
+        self.release_screencast(session).await;
+        if !preview {
+            let _ = session
+                .pane_viewers
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+        }
+        self.refresh_cast_density(session).await;
+        true
+    }
+
+    /// A named viewer starts or renews its lease. The first start with an
+    /// id joins the screencast (one consumer, one pane viewer unless a
+    /// preview); every later one only moves the lease's end and the
+    /// viewer's `scale`, so repeating it is safe. True when it joined.
+    pub async fn join_viewer(
+        &self,
+        session: &Arc<Session>,
+        lease: &ViewerLease,
+        preview: bool,
+    ) -> Result<bool, String> {
+        let expires_at =
+            std::time::Instant::now() + std::time::Duration::from_millis(lease.lease_ms);
+        let mut viewers = session.viewers.lock().await;
+        let joined = match viewers.get_mut(&lease.viewer_id) {
+            Some(viewer) => {
+                viewer.expires_at = expires_at;
+                viewer.scale = lease.scale;
+                false
+            }
+            None => {
+                viewers.insert(
+                    lease.viewer_id.clone(),
+                    Viewer {
+                        expires_at,
+                        scale: lease.scale,
+                        preview,
+                    },
+                );
+                // Counted before the acquire so a first start already
+                // streams at this viewer's density.
+                session.note_viewer_scale(&viewers);
+                let started = match self.acquire_screencast(session).await {
+                    Ok(started) => started,
+                    Err(error) => {
+                        viewers.remove(&lease.viewer_id);
+                        session.note_viewer_scale(&viewers);
+                        return Err(error);
+                    }
+                };
+                if !preview {
+                    session.pane_viewers.fetch_add(1, Ordering::Relaxed);
+                }
+                // A cast this start began already checks for a frame.
+                if !started {
+                    self.expect_fresh_frame(session, false);
+                }
+                true
+            }
+        };
+        session.note_viewer_scale(&viewers);
+        drop(viewers);
+        if joined {
+            tracing::info!(
+                session_id = %session.id,
+                viewer_id = %lease.viewer_id,
+                lease_ms = lease.lease_ms,
+                scale = lease.scale,
+                "screencast viewer joined"
+            );
+        } else {
+            tracing::trace!(session_id = %session.id, viewer_id = %lease.viewer_id, "screencast viewer lease renewed");
+        }
+        self.refresh_cast_density(session).await;
+        Ok(joined)
+    }
+
+    /// A named viewer stops. False when the id holds nothing (never
+    /// joined, already stopped, or its lease lapsed).
+    pub async fn leave_viewer(&self, session: &Arc<Session>, viewer_id: &str) -> bool {
+        let mut viewers = session.viewers.lock().await;
+        let Some(viewer) = viewers.remove(viewer_id) else {
+            return false;
+        };
+        session.note_viewer_scale(&viewers);
+        self.release_viewer(session, &viewer).await;
+        drop(viewers);
+        tracing::info!(session_id = %session.id, viewer_id, "screencast viewer left");
+        self.refresh_cast_density(session).await;
+        true
+    }
+
+    /// Give back what a named viewer held. Called under the viewers lock.
+    async fn release_viewer(&self, session: &Arc<Session>, viewer: &Viewer) {
+        self.release_screencast(session).await;
+        if !viewer.preview {
+            let _ = session
+                .pane_viewers
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+        }
+    }
+
+    /// Drop every named viewer whose lease lapsed, on every live page. A
+    /// viewer that vanished without a stop (an app killed or sent to the
+    /// background) thereby stops holding its tab awake and streaming.
+    pub async fn reap_viewers(&self) {
+        let now = std::time::Instant::now();
+        // Page by page in parallel: a wedged page waiting out its CDP
+        // timeout must not hold up every other tab's lapsed viewers.
+        let reaps = self
+            .live_sessions()
+            .into_iter()
+            .map(|session| async move {
+                let mut viewers = session.viewers.lock().await;
+                let lapsed: Vec<String> = viewers
+                    .iter()
+                    .filter(|(_, viewer)| viewer.expires_at <= now)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                if lapsed.is_empty() {
+                    return;
+                }
+                for viewer_id in lapsed {
+                    if let Some(viewer) = viewers.remove(&viewer_id) {
+                        self.release_viewer(&session, &viewer).await;
+                        tracing::info!(session_id = %session.id, viewer_id, "screencast viewer lease expired");
+                    }
+                }
+                session.note_viewer_scale(&viewers);
+                drop(viewers);
+                self.refresh_cast_density(&session).await;
+            });
+        futures::future::join_all(reaps).await;
+    }
+
+    /// Run `reap_viewers` every `VIEWER_REAP_INTERVAL` for as long as the
+    /// registry lives. Nothing to do outside a runtime (unit tests that only
+    /// build the registry).
+    fn spawn_viewer_reaper(self: &Arc<Self>) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let sessions = Arc::downgrade(self);
+        runtime.spawn(async move {
+            let mut tick = tokio::time::interval(VIEWER_REAP_INTERVAL);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                let Some(sessions) = sessions.upgrade() else {
+                    return;
+                };
+                sessions.reap_viewers().await;
+            }
+        });
     }
 
     /// Force a fresh screencast frame (e.g. after a viewport resize) without
     /// racing the acquire/release counter: hold a consumer slot of our own
-    /// while re-issuing StartScreencast, so a real viewer's release cannot
+    /// while restarting the cast (`Session::restart_cast`, which also sizes
+    /// its frames to the new viewport), so a real viewer's release cannot
     /// hit the 1 -> 0 stop transition mid-restart. With no other viewer the
     /// acquire starts and the release stops the cast; both are the counted
     /// paths, so the counter and the CDP state stay in step.
@@ -2419,20 +3286,108 @@ impl Sessions {
         if self.acquire_screencast(session).await.is_err() {
             return;
         }
-        if session
-            .screencast_consumers
-            .load(std::sync::atomic::Ordering::Relaxed)
-            > 1
-        {
-            let quality = self.config.load().screenshot_quality as i64;
-            let restart = cdp_page::StartScreencastParams::builder()
-                .format(cdp_page::StartScreencastFormat::Jpeg)
-                .quality(quality)
-                .every_nth_frame(1)
-                .build();
-            let _ = session.page.execute(restart).await;
+        let restarted = {
+            let _cast = session.cast.lock().await;
+            let others = session
+                .screencast_consumers
+                .load(std::sync::atomic::Ordering::Relaxed)
+                > 1;
+            if others {
+                session.restart_cast(self.cast_quality(), false).await;
+            }
+            others
+        };
+        if restarted {
+            self.expect_fresh_frame(session, true);
         }
         self.release_screencast(session).await;
+    }
+
+    /// Switch the page between phone and desktop emulation, the half of
+    /// `browser::resize`'s `mobile` the device-metrics override does not
+    /// cover: touch input (`navigator.maxTouchPoints`, `(pointer: coarse)`,
+    /// touch events) and an Android Chrome user agent with client hints, of
+    /// the running Chromium's major version (`Browser.getVersion`). Back on
+    /// desktop the page gets the touch setting and user agent it was opened
+    /// with. True when the mode changed; the user agent reaches the page on
+    /// its next load.
+    pub async fn emulate_mobile(
+        &self,
+        session: &Arc<Session>,
+        mobile: bool,
+    ) -> Result<bool, String> {
+        if session.is_mobile() == mobile {
+            return Ok(false);
+        }
+        // Lightpanda and Obscura take no touch or agent emulation; their
+        // resize stays the device-metrics override it always was.
+        if matches!(&session.backing, Backing::Shared(shared) if shared.engine.is_spawned_server())
+        {
+            session.mobile.store(mobile, Ordering::Relaxed);
+            return Ok(true);
+        }
+        let page = &session.page;
+        let failed = |what: &str, e: CdpError| format!("mobile emulation failed ({what}): {e}");
+        if mobile {
+            let version = page
+                .execute(cdp_browser::GetVersionParams::default())
+                .await
+                .map_err(|e| failed("browser version", e))?
+                .result;
+            let full = resize::chrome_version(&version.product)
+                .or_else(|| resize::chrome_version(&version.user_agent))
+                .ok_or_else(|| {
+                    format!(
+                        "mobile emulation needs a Chromium; this browser reports '{}'",
+                        version.product
+                    )
+                })?;
+            let major = full.split('.').next().unwrap_or(full);
+            let touch = cdp_emulation::SetTouchEmulationEnabledParams::builder()
+                .enabled(true)
+                .max_touch_points(5)
+                .build()
+                .map_err(|e| format!("mobile emulation failed: {e}"))?;
+            page.execute(touch).await.map_err(|e| failed("touch", e))?;
+            let agent = cdp_emulation::SetUserAgentOverrideParams::builder()
+                .user_agent(resize::android_user_agent(major))
+                .platform("Linux armv8l")
+                .user_agent_metadata(resize::android_user_agent_metadata(full))
+                .build()
+                .map_err(|e| format!("mobile emulation failed: {e}"))?;
+            page.execute(agent)
+                .await
+                .map_err(|e| failed("user agent", e))?;
+        } else {
+            match &session.backing {
+                // As `wake` opened it: chromiumoxide's page setup turns touch
+                // emulation on (one touch point) with the viewport, and the
+                // tab carries the browser's own agent minus `Headless`.
+                Backing::Shared(shared) => {
+                    page.execute(cdp_emulation::SetTouchEmulationEnabledParams::new(true))
+                        .await
+                        .map_err(|e| failed("touch", e))?;
+                    page.execute(cdp_network::SetUserAgentOverrideParams::new(
+                        shared.user_agent(),
+                    ))
+                    .await
+                    .map_err(|e| failed("user agent", e))?;
+                }
+                // A tab of the user's own browser had no overrides: an empty
+                // agent clears the one set here.
+                Backing::Own(_) => {
+                    page.execute(cdp_emulation::SetTouchEmulationEnabledParams::new(false))
+                        .await
+                        .map_err(|e| failed("touch", e))?;
+                    page.execute(cdp_emulation::SetUserAgentOverrideParams::new(""))
+                        .await
+                        .map_err(|e| failed("user agent", e))?;
+                }
+            }
+        }
+        session.mobile.store(mobile, Ordering::Relaxed);
+        tracing::info!(session_id = %session.id, mobile, "phone emulation switched");
+        Ok(true)
     }
 
     /// Release a screencast consumer. Stops the Chromium screencast on the
@@ -2443,6 +3398,7 @@ impl Sessions {
     /// touch comes after the count drops, so the idle timer it wakes sees
     /// the tab unwatched.
     pub async fn release_screencast(&self, session: &Arc<Session>) {
+        let _cast = session.cast.lock().await;
         let prev = session
             .screencast_consumers
             .fetch_update(
@@ -2479,6 +3435,7 @@ impl Sessions {
             self.profile_dir(),
             self.downloads_dir(),
             self.lightpanda_dir(),
+            self.obscura_dir(),
         ] {
             match std::fs::remove_dir_all(&dir) {
                 Ok(()) => {}
@@ -2574,16 +3531,17 @@ async fn launch_chromium(
 /// Open a page target in the shared browser. chromiumoxide's `new_page`
 /// resolves only once the main frame reports `Page.lifecycleEvent(load)`,
 /// which Chromium replays the moment lifecycle events are enabled;
-/// Lightpanda emits it on a real navigation only, so a fresh `about:blank`
-/// target never counts as loaded and `new_page` would wait forever. There
-/// the target is created raw and the handler's `get_page` (which needs the
-/// session, not the load) is polled while it attaches and initializes.
+/// Lightpanda (and Obscura, treated alike) emits it on a real navigation
+/// only, so a fresh `about:blank` target never counts as loaded and
+/// `new_page` would wait forever. There the target is created raw and the
+/// handler's `get_page` (which needs the session, not the load) is polled
+/// while it attaches and initializes.
 async fn open_page(
     shared: &SharedBrowser,
     params: cdp_target::CreateTargetParams,
 ) -> Result<Page, chromiumoxide::error::CdpError> {
     let browser = shared.browser.lock().await;
-    if shared.engine != BrowserEngine::Lightpanda {
+    if !shared.engine.is_spawned_server() {
         return browser.new_page(params).await;
     }
     let target_id = browser.execute(params).await?.result.target_id;
@@ -2599,21 +3557,24 @@ async fn open_page(
     }
 }
 
-/// How long `lightpanda serve` gets to start listening before the launch
-/// is reported failed. The binary starts in well under a second.
-const LIGHTPANDA_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+/// How long a spawned `serve` gets to start listening before the launch is
+/// reported failed. Both binaries start in well under a second.
+const SERVER_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// Spawn `lightpanda serve` on a free loopback port and connect to it over
-/// CDP. The child is returned to be owned (and ended) by the
-/// `SharedBrowser`. Cookies persist through `profile_dir/cookies.json`:
-/// loaded when the file exists, written by Lightpanda at exit. Loopback and
-/// private networks are reachable by default, so a dev server on localhost
-/// loads; the worker's own scheme allowlist and origin policies still gate
-/// every navigation.
-async fn launch_lightpanda(
+/// Spawn the engine's `serve` (`lightpanda serve` or `obscura serve`) on a
+/// free loopback port and connect to it over CDP. The child is returned to
+/// be owned (and ended) by the `SharedBrowser`. Cookies persist in
+/// `profile_dir`: Lightpanda loads and writes `cookies.json` there
+/// (`--cookie` / `--cookie-jar`), Obscura keeps its own `cookies.json` in
+/// its `--storage-dir`. Loopback and private networks are reachable
+/// (Obscura blocks them unless told otherwise), so a dev server on
+/// localhost loads; the worker's own scheme allowlist and origin policies
+/// still gate every navigation.
+async fn launch_server(
     cfg: &WorkerConfig,
     profile_dir: &std::path::Path,
 ) -> Result<(Browser, chromiumoxide::Handler, tokio::process::Child), String> {
+    let name = cfg.engine.as_str();
     let bin = doctor::detect_executable(cfg).ok_or_else(|| {
         let issue = doctor::missing_executable_issue(cfg);
         format!("{}; {}", issue.what, issue.enable_how)
@@ -2622,41 +3583,51 @@ async fn launch_lightpanda(
         .map_err(|e| format!("cannot create profile dir {}: {e}", profile_dir.display()))?;
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .and_then(|l| l.local_addr())
-        .map_err(|e| format!("no free loopback port for lightpanda: {e}"))?
+        .map_err(|e| format!("no free loopback port for {name}: {e}"))?
         .port();
-    reap_orphan_lightpanda(profile_dir);
+    reap_orphan_server(name, profile_dir);
     let cookie_jar = profile_dir.join("cookies.json");
     let mut command = tokio::process::Command::new(&bin);
     command
         .arg("serve")
-        .args(["--host", "127.0.0.1", "--port", &port.to_string()])
-        .arg("--cookie-jar")
-        .arg(&cookie_jar)
+        .args(["--host", "127.0.0.1", "--port", &port.to_string()]);
+    match cfg.engine {
+        BrowserEngine::Obscura => {
+            command
+                .arg("--storage-dir")
+                .arg(profile_dir)
+                .args(["--allow-private-network", "--quiet"]);
+        }
+        _ => {
+            command.arg("--cookie-jar").arg(&cookie_jar);
+            if cookie_jar.is_file() {
+                command.arg("--cookie").arg(&cookie_jar);
+            }
+        }
+    }
+    command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         // Quiet unless it fails (its default log level is warn): a crash
         // message is what an operator needs in the worker's own log.
         .stderr(std::process::Stdio::inherit())
         .kill_on_drop(true);
-    if cookie_jar.is_file() {
-        command.arg("--cookie").arg(&cookie_jar);
-    }
     let mut child = command
         .spawn()
         .map_err(|e| format!("failed to spawn {}: {e}", bin.display()))?;
     if let Some(pid) = child.id() {
-        let _ = std::fs::write(profile_dir.join(LIGHTPANDA_PID_FILE), pid.to_string());
+        let _ = std::fs::write(profile_dir.join(SERVER_PID_FILE), pid.to_string());
     }
 
-    // Straight to the socket: Lightpanda serves CDP on `/`, and its
+    // Straight to the socket: both serve CDP on `/`, and Lightpanda's
     // `/json/version` lacks the `V8-Version`/`WebKit-Version` fields
     // chromiumoxide's discovery parser insists on (it would silently fall
     // back to dialing the http URL as a websocket).
     let endpoint = format!("ws://127.0.0.1:{port}/");
-    let deadline = tokio::time::Instant::now() + LIGHTPANDA_READY_TIMEOUT;
+    let deadline = tokio::time::Instant::now() + SERVER_READY_TIMEOUT;
     loop {
         if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!("lightpanda exited before serving CDP: {status}"));
+            return Err(format!("{name} exited before serving CDP: {status}"));
         }
         let handler_config = chromiumoxide::handler::HandlerConfig {
             viewport: Some(chromiumoxide::handler::viewport::Viewport {
@@ -2668,35 +3639,35 @@ async fn launch_lightpanda(
         };
         match Browser::connect_with_config(endpoint.clone(), handler_config).await {
             Ok((browser, handler)) => {
-                tracing::info!(port, profile = %profile_dir.display(), "lightpanda serve started");
+                tracing::info!(engine = name, port, profile = %profile_dir.display(), "engine serve started");
                 return Ok((browser, handler, child));
             }
             Err(e) if tokio::time::Instant::now() < deadline => {
-                tracing::debug!(error = %e, "lightpanda not accepting CDP yet");
+                tracing::debug!(engine = name, error = %e, "engine not accepting CDP yet");
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
             Err(e) => {
                 terminate_child(&mut child).await;
-                return Err(format!("lightpanda did not accept CDP on {endpoint}: {e}"));
+                return Err(format!("{name} did not accept CDP on {endpoint}: {e}"));
             }
         }
     }
 }
 
-/// Where `launch_lightpanda` notes its child's pid, for the next launch to
-/// reap it if this worker died without closing it.
-const LIGHTPANDA_PID_FILE: &str = "serve.pid";
+/// Where `launch_server` notes its child's pid, for the next launch to reap
+/// it if this worker died without closing it.
+const SERVER_PID_FILE: &str = "serve.pid";
 
-/// A worker killed without cleanup leaves its `lightpanda serve` running
+/// A worker killed without cleanup leaves its `serve` child running
 /// (nothing ties the child to the parent). When the pid noted at the last
-/// launch still runs a `lightpanda serve` on THIS profile's cookie jar,
-/// end it; nothing else is ever touched.
+/// launch still runs that engine's `serve` on THIS profile directory, end
+/// it; nothing else is ever touched.
 #[cfg(not(unix))]
-fn reap_orphan_lightpanda(_profile: &std::path::Path) {}
+fn reap_orphan_server(_name: &str, _profile: &std::path::Path) {}
 
 #[cfg(unix)]
-fn reap_orphan_lightpanda(profile: &std::path::Path) {
-    let pid_file = profile.join(LIGHTPANDA_PID_FILE);
+fn reap_orphan_server(name: &str, profile: &std::path::Path) {
+    let pid_file = profile.join(SERVER_PID_FILE);
     let Some(pid) = std::fs::read_to_string(&pid_file)
         .ok()
         .and_then(|raw| raw.trim().parse::<i32>().ok())
@@ -2711,14 +3682,15 @@ fn reap_orphan_lightpanda(profile: &std::path::Path) {
         return;
     };
     let command = String::from_utf8_lossy(&ps.stdout);
-    if !command.contains("lightpanda") || !command.contains(&*profile.to_string_lossy()) {
+    if !command.contains(name) || !command.contains(&*profile.to_string_lossy()) {
         return;
     }
     tracing::warn!(
         pid,
-        "reaping an orphaned lightpanda serve from a previous run"
+        engine = name,
+        "reaping an orphaned engine serve from a previous run"
     );
-    // SAFETY: plain libc call on a pid we just verified runs lightpanda on
+    // SAFETY: plain libc call on a pid we just verified runs this engine on
     // our own profile directory.
     unsafe {
         libc::kill(pid, libc::SIGKILL);
@@ -2735,14 +3707,29 @@ fn build_browser_config(
     headless: bool,
     profile_dir: &std::path::Path,
 ) -> Result<BrowserConfig, String> {
+    // Every page opens with an explicit device scale factor of 1, so
+    // screenshots, PDFs, picks and `act` coordinates stay in CSS pixels even
+    // when `frame_density` makes the whole browser paint at a higher one.
     let mut builder = BrowserConfig::builder()
         .window_size(cfg.viewport_width, cfg.viewport_height)
         .viewport(chromiumoxide::handler::viewport::Viewport {
             width: cfg.viewport_width,
             height: cfg.viewport_height,
+            device_scale_factor: Some(1.0),
             ..Default::default()
         })
         .user_data_dir(profile_dir);
+    let frame_density = cfg.frame_density();
+    if frame_density > 1.0 {
+        // The one way to get screencast frames denser than the viewport's
+        // CSS pixels: the compositor then renders every page at this scale,
+        // and each screencast caps its frames to what its viewers asked for
+        // (`Session::frame_limits`).
+        builder = builder.arg((
+            "force-device-scale-factor",
+            frame_density.to_string().as_str(),
+        ));
+    }
     builder = if headless {
         builder.new_headless_mode()
     } else {
@@ -2845,8 +3832,8 @@ fn origin_access_denial(config: &WorkerConfig, url: &str) -> Option<String> {
 }
 
 /// A top-document navigation committed: the tab remembers where it is, the
-/// history panel and the back/forward stack learn about it, subscribers
-/// hear `browser::navigated`, and regular tabs are saved.
+/// history panel and the back/forward stack learn about it, observers of
+/// `browser::on-navigated` hear it, and regular tabs are saved.
 async fn note_navigation(sessions: &Arc<Sessions>, session: &Arc<Session>, url: &str) {
     // A wedged renderer must not stall the navigation pump on a title read;
     // after a short wait the visit records untitled.
@@ -2875,7 +3862,7 @@ async fn note_navigation(sessions: &Arc<Sessions>, session: &Arc<Session>, url: 
 }
 
 /// The page's title changed (reported by the title watcher): keep it on the
-/// tab and tell the tab strip (`browser::session-updated`).
+/// tab and tell the tab strip (`browser::on-session-updated`).
 async fn note_title(sessions: &Arc<Sessions>, session: &Arc<Session>, title: &str) {
     if !session.tab.retitle(title) {
         return;
@@ -2886,6 +3873,42 @@ async fn note_title(sessions: &Arc<Sessions>, session: &Arc<Session>, title: &st
     sessions.emit_updated(&session.tab, true).await;
 }
 
+/// A handler error that means the CDP socket itself is gone (closed, reset,
+/// unreadable): nothing more will ever arrive on it.
+fn connection_lost(error: &CdpError) -> bool {
+    matches!(error, CdpError::Ws(_) | CdpError::Io(_))
+}
+
+/// The page's icon changed (reported by the watcher): keep it on the tab and
+/// tell the tab strip, like a title change.
+async fn note_favicon(sessions: &Arc<Sessions>, session: &Arc<Session>, icon: &str) {
+    if !session.tab.set_favicon(icon) {
+        return;
+    }
+    if session.tab.persists() {
+        sessions.persist();
+    }
+    sessions.emit_updated(&session.tab, true).await;
+}
+
+/// Largest icon the tab keeps: a `data:` URL past this (a multi-size .ico)
+/// stays out of every `sessions::list` and `tabs.json`; the watcher sends
+/// the icon's URL instead.
+const FAVICON_MAX_LEN: usize = 24 * 1024;
+
+/// Whether a reported icon is safe and small enough for the tab strip's
+/// `<img>`: an image `data:` URL under the cap, or an http(s) URL.
+fn favicon_ok(icon: &str) -> bool {
+    if icon.len() > FAVICON_MAX_LEN {
+        return false;
+    }
+    let lower = icon.get(..24).unwrap_or(icon).to_ascii_lowercase();
+    lower.starts_with("data:image/")
+        || lower.starts_with("data:application/octet-stream")
+        || lower.starts_with("https://")
+        || lower.starts_with("http://")
+}
+
 /// The tab's inactivity timer: sleeps until `last_used + inactive_after_ms`
 /// and puts the tab to sleep then (incognito and attached tabs close). Use
 /// re-arms it (`Tab::touch`), a watching viewer or a recording holds it off
@@ -2893,19 +3916,28 @@ async fn note_title(sessions: &Arc<Sessions>, session: &Arc<Session>, title: &st
 /// changes. Between those events and the deadline nothing wakes.
 fn spawn_idle_timer(sessions: Arc<Sessions>, session: Arc<Session>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        crate::deadline::until_due(&session.tab.activity, || {
-            let inactive_after_ms = sessions.config.load().inactive_after_ms;
-            // A recording holds a screencast consumer too.
-            if inactive_after_ms == 0 || session.screencast_on() {
-                return None;
+        loop {
+            crate::deadline::until_due(&session.tab.activity, || {
+                let inactive_after_ms = sessions.config.load().inactive_after_ms;
+                // A recording holds a screencast consumer too.
+                if inactive_after_ms == 0 || session.screencast_on() {
+                    return None;
+                }
+                let due_ms = session
+                    .last_used_ms()
+                    .saturating_add(inactive_after_ms as i64);
+                let wait = due_ms.saturating_sub(now_ms()).max(0) as u64;
+                Some(tokio::time::Instant::now() + std::time::Duration::from_millis(wait))
+            })
+            .await;
+            // Due before the page is live (still waking): it is not this
+            // timer's to sleep yet, so wait for the wake's touch and count
+            // again rather than end and leave the tab awake for good.
+            if sessions.get(&session.id).is_some() {
+                break;
             }
-            let due_ms = session
-                .last_used_ms()
-                .saturating_add(inactive_after_ms as i64);
-            let wait = due_ms.saturating_sub(now_ms()).max(0) as u64;
-            Some(tokio::time::Instant::now() + std::time::Duration::from_millis(wait))
-        })
-        .await;
+            session.tab.activity.notified().await;
+        }
         // On its own task: putting the tab to sleep aborts this timer with
         // the page's other tasks.
         tokio::spawn(async move {
@@ -2923,16 +3955,63 @@ fn spawn_idle_timer(sessions: Arc<Sessions>, session: Arc<Session>) -> tokio::ta
 /// The binding the title watcher reports through, and the isolated world it
 /// runs in: the page's own scripts see neither.
 const TITLE_BINDING: &str = "__iiiTitle";
+/// The icon binding, in the same world: the tab strip's favicon.
+const ICON_BINDING: &str = "__iiiIcon";
 const TITLE_WORLD: &str = "iii-title";
 /// Runs in every new top-level document (isolated world): reports the title
-/// once the document parsed, then on every change under `<head>` (a
-/// MutationObserver, so only when the DOM there actually changes).
+/// and the icon once the document parsed, then on every change under
+/// `<head>` (a MutationObserver, so only when the DOM there actually
+/// changes). The icon is the page's `<link rel=icon>` (an SVG first, else
+/// the size closest to 32px), else `/favicon.ico` on an http(s) page, read
+/// into a `data:` URL so the tab strip needs nothing from the page's host;
+/// an icon the page can't read back (cross-origin, too big) goes as its URL,
+/// a missing one as "".
 const TITLE_WATCH_SCRIPT: &str = r#"(() => {
   if (window.top !== window) return;
   const report = globalThis.__iiiTitle;
   if (typeof report !== 'function') return;
+  const reportIcon = globalThis.__iiiIcon;
   let last;
+  let lastIcon;
+  const iconHref = () => {
+    const links = [...document.querySelectorAll('link[rel~="icon" i]')].filter((l) => l.href);
+    const size = (l) => {
+      const m = /(\d+)x\d+/.exec(l.getAttribute('sizes') || '');
+      return m ? Math.abs(Number(m[1]) - 32) : 16;
+    };
+    const svg = links.find((l) => /svg/i.test(l.type) || /\.svg(\?|$)/i.test(l.href));
+    const best = svg || links.sort((a, b) => size(a) - size(b))[0];
+    if (best) return best.href;
+    return /^https?:$/.test(location.protocol) ? location.origin + '/favicon.ico' : '';
+  };
+  const sendIcon = () => {
+    if (typeof reportIcon !== 'function') return;
+    const href = iconHref();
+    if (href === lastIcon) return;
+    lastIcon = href;
+    if (!href || href.startsWith('data:')) {
+      reportIcon(href.length <= 24000 ? href : '');
+      return;
+    }
+    const current = () => href === lastIcon;
+    fetch(href, { credentials: 'include' })
+      .then((res) => {
+        const type = res.headers.get('content-type') || 'image/';
+        return res.ok && /^image\//i.test(type) ? res.blob() : null;
+      })
+      .then((blob) => {
+        if (!current()) return;
+        if (!blob) return reportIcon('');
+        if (blob.size > 16384) return reportIcon(href);
+        const reader = new FileReader();
+        reader.onload = () => current() && reportIcon(String(reader.result));
+        reader.onerror = () => current() && reportIcon(href);
+        reader.readAsDataURL(blob);
+      })
+      .catch(() => current() && reportIcon(href));
+  };
   const send = () => {
+    sendIcon();
     const title = document.title;
     if (title === last) return;
     last = title;
@@ -2973,12 +4052,21 @@ async fn arm_title_watch(page: &Page) -> bool {
     else {
         return false;
     };
+    // The icon is extra: an engine that refuses its binding still gets
+    // titles (the watcher skips an icon it can't report).
+    if let Ok(icon) = runtime::AddBindingParams::builder()
+        .name(ICON_BINDING)
+        .execution_context_name(TITLE_WORLD)
+        .build()
+    {
+        let _ = page.execute(icon).await;
+    }
     page.execute(binding).await.is_ok() && page.execute(script).await.is_ok()
 }
 
 /// Arm the per-session CDP event listeners. Each pump owns one event stream,
-/// pushes into the ring buffer, and (console + pick) forwards to trigger
-/// subscribers.
+/// pushes into the ring buffer, and (console + pick) calls the matching
+/// `browser::on-*` event function.
 async fn spawn_event_pumps(
     sessions: Arc<Sessions>,
     session: Arc<Session>,
@@ -3082,21 +4170,23 @@ async fn spawn_event_pumps(
 
     // A title the page sets once it parsed, or later: the title watcher
     // reports `document.title` through a binding the moment it changes, and
-    // the tab strip hears it as `browser::session-updated` instead of
+    // the tab strip hears it as `browser::on-session-updated` instead of
     // re-reading the list on a timer. Best-effort: an engine without
     // isolated worlds or bindings keeps the title read at each navigation.
-    if let Ok(mut events) = page.event_listener::<runtime::EventBindingCalled>().await {
-        if arm_title_watch(page).await {
-            let s = session.clone();
-            let sx = sessions.clone();
-            tasks.push(tokio::spawn(async move {
-                while let Some(event) = events.next().await {
-                    if event.name == TITLE_BINDING {
-                        note_title(&sx, &s, &event.payload).await;
-                    }
+    if let Ok(mut events) = page.event_listener::<runtime::EventBindingCalled>().await
+        && arm_title_watch(page).await
+    {
+        let s = session.clone();
+        let sx = sessions.clone();
+        tasks.push(tokio::spawn(async move {
+            while let Some(event) = events.next().await {
+                if event.name == TITLE_BINDING {
+                    note_title(&sx, &s, &event.payload).await;
+                } else if event.name == ICON_BINDING {
+                    note_favicon(&sx, &s, &event.payload).await;
                 }
-            }));
-        }
+            }
+        }));
     }
 
     // console.* calls
@@ -3221,89 +4311,81 @@ async fn spawn_event_pumps(
         }));
     }
 
-    // network: request → response/failure, correlated by request id
-    let pending: Arc<Mutex<HashMap<String, (String, String)>>> =
-        Arc::new(Mutex::new(HashMap::new()));
-
-    if let Ok(mut events) = page
-        .event_listener::<cdp_network::EventRequestWillBeSent>()
-        .await
-    {
-        let pending = pending.clone();
-        tasks.push(tokio::spawn(async move {
-            while let Some(event) = events.next().await {
-                let id = event.request_id.inner().to_string();
-                let mut pending = pending.lock().unwrap_or_else(|p| p.into_inner());
-                if pending.len() >= 2_048 {
-                    pending.clear();
-                }
-                pending.insert(
-                    id,
-                    (event.request.method.clone(), event.request.url.clone()),
-                );
-            }
-        }));
-    }
-
-    if let Ok(mut events) = page
-        .event_listener::<cdp_network::EventResponseReceived>()
-        .await
-    {
+    // network: request → response/failure, correlated by request id. One
+    // task takes all four streams, starts first (`biased`): the CDP handler
+    // hands a request's start to its channel before its response, finish or
+    // failure, so every response and failure finds its request's method and
+    // url. Split across tasks, an instant failure (a refused port) could run
+    // before its start and lose its url. A request is kept until it finishes
+    // or fails, so a failure after its response (an aborted body) keeps its
+    // url too.
+    if let (Ok(mut started), Ok(mut responded), Ok(mut finished), Ok(mut failed)) = (
+        page.event_listener::<cdp_network::EventRequestWillBeSent>()
+            .await,
+        page.event_listener::<cdp_network::EventResponseReceived>()
+            .await,
+        page.event_listener::<cdp_network::EventLoadingFinished>()
+            .await,
+        page.event_listener::<cdp_network::EventLoadingFailed>()
+            .await,
+    ) {
         let s = session.clone();
         let sx = sessions.clone();
-        let pending = pending.clone();
         tasks.push(tokio::spawn(async move {
-            while let Some(event) = events.next().await {
-                let key = event.request_id.inner().to_string();
-                let method = {
-                    let mut pending = pending.lock().unwrap_or_else(|p| p.into_inner());
-                    pending.remove(&key).map(|(m, _)| m)
-                };
-                let entry = NetworkEntry {
-                    seq: s.next_seq(),
-                    timestamp: now_ms(),
-                    method: method.unwrap_or_else(|| "GET".to_string()),
-                    url: truncate(&event.response.url, MAX_TEXT_LEN),
-                    status: Some(event.response.status),
-                    mime_type: Some(event.response.mime_type.clone()),
-                    failed: event.response.status >= 400,
-                    error: None,
-                };
-                push_network_and_emit(&sx, &s, entry).await;
-            }
-        }));
-    }
-
-    if let Ok(mut events) = page
-        .event_listener::<cdp_network::EventLoadingFailed>()
-        .await
-    {
-        let s = session.clone();
-        let sx = sessions.clone();
-        let pending = pending.clone();
-        tasks.push(tokio::spawn(async move {
-            while let Some(event) = events.next().await {
-                let key = event.request_id.inner().to_string();
-                let (method, url) = {
-                    let mut pending = pending.lock().unwrap_or_else(|p| p.into_inner());
-                    pending
-                        .remove(&key)
-                        .unwrap_or_else(|| ("GET".to_string(), String::new()))
-                };
-                if event.canceled.unwrap_or(false) {
-                    continue;
+            // request id → (method, url)
+            let mut requests: HashMap<String, (String, String)> = HashMap::new();
+            loop {
+                tokio::select! {
+                    biased;
+                    Some(event) = started.next() => {
+                        if requests.len() >= 2_048 {
+                            requests.clear();
+                        }
+                        requests.insert(
+                            event.request_id.inner().to_string(),
+                            (event.request.method.clone(), event.request.url.clone()),
+                        );
+                    }
+                    Some(event) = responded.next() => {
+                        let method = requests
+                            .get(event.request_id.inner())
+                            .map(|(method, _)| method.clone());
+                        let entry = NetworkEntry {
+                            seq: s.next_seq(),
+                            timestamp: now_ms(),
+                            method: method.unwrap_or_else(|| "GET".to_string()),
+                            url: truncate(&event.response.url, MAX_TEXT_LEN),
+                            status: Some(event.response.status),
+                            mime_type: Some(event.response.mime_type.clone()),
+                            failed: event.response.status >= 400,
+                            error: None,
+                        };
+                        push_network_and_emit(&sx, &s, entry).await;
+                    }
+                    Some(event) = finished.next() => {
+                        requests.remove(event.request_id.inner());
+                    }
+                    Some(event) = failed.next() => {
+                        let (method, url) = requests
+                            .remove(event.request_id.inner())
+                            .unwrap_or_else(|| ("GET".to_string(), String::new()));
+                        if event.canceled.unwrap_or(false) {
+                            continue;
+                        }
+                        let entry = NetworkEntry {
+                            seq: s.next_seq(),
+                            timestamp: now_ms(),
+                            method,
+                            url: truncate(&url, MAX_TEXT_LEN),
+                            status: None,
+                            mime_type: None,
+                            failed: true,
+                            error: Some(event.error_text.clone()),
+                        };
+                        push_network_and_emit(&sx, &s, entry).await;
+                    }
+                    else => break,
                 }
-                let entry = NetworkEntry {
-                    seq: s.next_seq(),
-                    timestamp: now_ms(),
-                    method,
-                    url: truncate(&url, MAX_TEXT_LEN),
-                    status: None,
-                    mime_type: None,
-                    failed: true,
-                    error: Some(event.error_text.clone()),
-                };
-                push_network_and_emit(&sx, &s, entry).await;
             }
         }));
     }
@@ -3346,16 +4428,18 @@ async fn spawn_event_pumps(
     }
 
     // screencast frames: keep only the newest, ack every frame so Chromium
-    // keeps pushing. Delivery to the console (`browser::frame-event`, one
-    // awaited trigger per viewer) runs on its own task fed by a watch
-    // channel — latest frame wins — so a slow bus never stalls the pump or
-    // builds a backlog of stale pictures; the viewer always gets the newest
-    // frame the engine can take.
+    // keeps pushing. Delivery to the console (a call of
+    // `browser::on-frame-event`, delivered to the tab's viewers) runs on its
+    // own task fed by a watch channel — latest frame wins — so a slow bus
+    // never stalls the pump or builds a backlog of stale pictures; a viewer
+    // observes with `max_in_flight: 1` and skips the frames it cannot take.
+    // The worker's own captures (`Sessions::expect_fresh_frame`) go out on
+    // the same channel.
     if let Ok(mut events) = page
         .event_listener::<cdp_page::EventScreencastFrame>()
         .await
     {
-        let (frame_tx, mut frame_rx) = tokio::sync::watch::channel::<Option<LatestFrame>>(None);
+        let mut frame_rx = session.frames.subscribe();
         {
             let s = session.clone();
             let sx = sessions.clone();
@@ -3363,9 +4447,13 @@ async fn spawn_event_pumps(
                 while frame_rx.changed().await.is_ok() {
                     let next = frame_rx.borrow_and_update().clone();
                     if let Some(frame) = next {
+                        // Nobody watches this tab: copy nothing.
+                        if !sx.emitter.is_observed(EventKind::FrameEvent, &s.id) {
+                            continue;
+                        }
                         let data: &str = frame.frame.data.as_ref();
                         sx.emitter
-                            .emit_awaited(
+                            .emit(
                                 EventKind::FrameEvent,
                                 &s.id,
                                 &FrameEventPayload {
@@ -3405,6 +4493,7 @@ async fn spawn_event_pumps(
                     _ = tokio::time::sleep(wait), if held.is_some() => None,
                 };
                 if let Some(event) = next {
+                    s.cast_frames.fetch_add(1, Ordering::Relaxed);
                     let ack = cdp_page::ScreencastFrameAckParams::new(event.session_id);
                     if let Err(e) = s.page.execute(ack).await {
                         tracing::debug!(session_id = %s.id, error = %e, "screencast ack failed");
@@ -3414,11 +4503,23 @@ async fn spawn_event_pumps(
                         continue;
                     };
                     // Right after a (re)start Chromium can emit one frame
-                    // rendered at the previous surface size while its
-                    // metadata already reports the new viewport. Pushed, it
-                    // would show letterboxed and map clicks off by the
-                    // difference; the corrected frame follows at once.
-                    if !frame_matches_metadata(&event, &bytes) {
+                    // rendered at the previous surface size (or squeezed
+                    // into it) while its metadata already reports the new
+                    // viewport. Pushed, it would show letterboxed or blurred
+                    // and map clicks off by the difference. The corrected
+                    // frame usually follows at once; on a page that does
+                    // not repaint it may not, and
+                    // `Sessions::expect_fresh_frame` captures one instead.
+                    if !s.frame_fits(&event, &bytes, s.cast_frame_density()) {
+                        tracing::debug!(
+                            session_id = %s.id,
+                            width = event.metadata.device_width,
+                            height = event.metadata.device_height,
+                            jpeg = ?jpeg_size(&bytes),
+                            viewport = ?s.viewport(),
+                            cap = ?*s.cast_limits.lock().unwrap_or_else(|p| p.into_inner()),
+                            "screencast frame of a stale size dropped"
+                        );
                         continue;
                     }
                     held = Some((event, bytes));
@@ -3430,28 +4531,18 @@ async fn spawn_event_pumps(
                     continue;
                 };
                 last_push_ms = now_ms();
-                let seq = s.tab.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
-                let stream_frame = LatestFrame {
-                    frame: event,
-                    seq,
-                    timestamp: last_push_ms,
-                };
-                // Offer it to the pusher (the console is bound to the frame
-                // trigger); the in-memory slot stays as the seed for a fresh
-                // viewer's first paint.
-                let _ = frame_tx.send(Some(stream_frame.clone()));
+                // Offer it to the pusher (the console observes
+                // `browser::on-frame-event`); the in-memory slot stays as the
+                // seed for a fresh viewer's first paint.
+                s.publish_frame(event);
                 // Feed the recorder the same capped frame flow through a
                 // bounded queue with try_send: the pump never awaits ffmpeg
                 // I/O, and frames are dropped rather than backing up if the
                 // encoder falls behind.
-                {
-                    let rec = s.recording.lock().await;
-                    if let Some(recording) = rec.as_ref() {
-                        let _ = recording.tx.try_send(bytes);
-                    }
+                let rec = s.recording.lock().await;
+                if let Some(recording) = rec.as_ref() {
+                    let _ = recording.tx.try_send(bytes);
                 }
-                let mut slot = s.latest_frame.lock().unwrap_or_else(|p| p.into_inner());
-                *slot = Some(stream_frame);
             }
         }));
     }
@@ -3473,17 +4564,27 @@ async fn spawn_event_pumps(
                     if main_frame.as_ref().is_some_and(|id| *id != event.frame_id) {
                         continue;
                     }
-                    if !origin_policy_for(&sx.config.load(), &event.url).downloads {
+                    let refused = !origin_policy_for(&sx.config.load(), &event.url).downloads;
+                    if refused {
                         let _ = s
                             .page
                             .execute(cdp_browser::CancelDownloadParams::new(event.guid.clone()))
                             .await;
                         s.tab.remove_download_file(&event.guid);
-                        continue;
+                    } else {
+                        s.tab
+                            .download_begin(&event.guid, &event.suggested_filename, &event.url);
                     }
-                    s.tab
-                        .download_begin(&event.guid, &event.suggested_filename, &event.url);
-                    emit_download_changed(&sx, &s).await;
+                    // A navigation waiting on this frame ends here: the url
+                    // was a file, not a page.
+                    s.download_began.send_replace(Some(BeganDownload {
+                        guid: event.guid.clone(),
+                        file_name: event.suggested_filename.clone(),
+                        refused,
+                    }));
+                    if !refused {
+                        emit_download_changed(&sx, &s).await;
+                    }
                 }
             }));
         }
@@ -3527,13 +4628,37 @@ async fn spawn_event_pumps(
     Ok(tasks)
 }
 
+/// How long after a capture stood in for a restart's frame Chromium gets to
+/// show its cast is alive (any frame, published or not) before the worker
+/// starts it again.
+const SILENT_CAST_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// The worker had to capture the frame a restart owed. On a page that does
+/// not repaint that is all there is to it, but Chromium can also have gone
+/// silent on the cast itself (seen after a stop and start racing a
+/// navigation's commit): then not even the capture's redraw brings a frame,
+/// and nothing would until the next restart. So when no frame at all comes
+/// within `SILENT_CAST_WAIT`, start the cast again, once.
+async fn revive_silent_cast(session: &Arc<Session>, quality: i64, epoch: Option<u64>) {
+    let seen = session.cast_frames.load(Ordering::Relaxed);
+    tokio::time::sleep(SILENT_CAST_WAIT).await;
+    let superseded =
+        epoch.is_some_and(|epoch| session.fresh_epoch.load(Ordering::Relaxed) != epoch);
+    if superseded || session.cast_frames.load(Ordering::Relaxed) != seen {
+        return;
+    }
+    let _cast = session.cast.lock().await;
+    if !session.screencast_on() {
+        return;
+    }
+    tracing::info!(session_id = %session.id, "the screencast stayed silent after its restart; starting it again");
+    session.restart_cast(quality, true).await;
+}
+
 /// Whether the JPEG's pixel aspect matches the viewport its metadata claims
 /// (the frame is always CSS-pixel sized, whatever the device scale factor).
 fn frame_matches_metadata(event: &ScreencastFrameEvent, jpeg: &[u8]) -> bool {
-    let Ok(Ok((width, height))) = image::ImageReader::new(std::io::Cursor::new(jpeg))
-        .with_guessed_format()
-        .map(|reader| reader.into_dimensions())
-    else {
+    let Some((width, height)) = jpeg_size(jpeg) else {
         return true;
     };
     let (meta_w, meta_h) = (event.metadata.device_width, event.metadata.device_height);
@@ -3543,6 +4668,15 @@ fn frame_matches_metadata(event: &ScreencastFrameEvent, jpeg: &[u8]) -> bool {
     let jpeg_aspect = width as f64 / height as f64;
     let meta_aspect = meta_w / meta_h;
     (jpeg_aspect - meta_aspect).abs() / meta_aspect < 0.02
+}
+
+/// A JPEG's (or PNG's) pixel size, read from its header.
+fn jpeg_size(jpeg: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(jpeg))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
 }
 
 async fn emit_download_changed(sessions: &Arc<Sessions>, session: &Arc<Session>) {
@@ -3624,7 +4758,7 @@ pub async fn resolve_pick_at(
 }
 
 /// Resolve the picked node into a `PickedElement`, register a ref for it,
-/// and emit `browser::picked`.
+/// and emit `browser::on-picked`.
 async fn handle_pick(
     sessions: &Arc<Sessions>,
     session: &Arc<Session>,
@@ -3799,6 +4933,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_capture_waits_longer_for_a_bigger_picture() {
+        use std::time::Duration;
+        assert_eq!(capture_timeout(0.0), Duration::from_secs(2));
+        assert_eq!(capture_timeout(f64::NAN), Duration::from_secs(2));
+        assert_eq!(capture_timeout(-1.0), Duration::from_secs(2));
+        // 1280x800 at density 2: about 4 megapixels.
+        assert_eq!(
+            capture_timeout(2560.0 * 1600.0),
+            Duration::from_millis(2_410)
+        );
+        // The largest frame the worker asks for: 4000x2000 at density 3.
+        assert_eq!(
+            capture_timeout(12_000.0 * 6_000.0),
+            Duration::from_millis(9_200)
+        );
+        assert_eq!(capture_timeout(1e12), Duration::from_secs(30));
+    }
+
+    #[test]
     fn ring_buffer_drops_oldest_and_counts() {
         let mut buf = RingBuffer::new(2);
         buf.push(1);
@@ -3921,11 +5074,27 @@ mod tests {
             dom_counter: AtomicU64::new(0),
             url: Mutex::new(url.to_string()),
             title: Mutex::new(title.to_string()),
+            favicon: Mutex::new(String::new()),
             history: Mutex::new(Vec::new()),
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
             downloads_dir: None,
         }
+    }
+
+    #[test]
+    fn a_favicon_must_be_an_image_the_strip_can_load() {
+        let tab = tab("https://a.test/", "A");
+        assert!(tab.set_favicon("data:image/png;base64,AAAA"));
+        assert!(!tab.set_favicon("data:image/png;base64,AAAA"));
+        assert!(tab.set_favicon("https://cdn.test/icon.svg"));
+        assert_eq!(tab.favicon(), "https://cdn.test/icon.svg");
+        // Anything else clears the icon rather than reaching an <img>.
+        assert!(tab.set_favicon("javascript:alert(1)"));
+        assert_eq!(tab.favicon(), "");
+        let huge = format!("data:image/png;base64,{}", "A".repeat(FAVICON_MAX_LEN));
+        assert!(!tab.set_favicon(&huge));
+        assert_eq!(tab.favicon(), "");
     }
 
     #[test]
@@ -3965,6 +5134,7 @@ mod tests {
             id: "b7".to_string(),
             url: "https://a.test/".to_string(),
             title: "A".to_string(),
+            favicon: "data:image/png;base64,AAAA".to_string(),
             read_only: false,
             created_ms: 1,
             ttl_ms: Some(5_000),
@@ -3989,6 +5159,7 @@ mod tests {
         assert_eq!(back.tabs[0].id, "b7");
         assert_eq!(back.tabs[0].ttl_ms, Some(5_000));
         assert_eq!(back.tabs[0].nav.urls, ["https://a.test/"]);
+        assert_eq!(back.tabs[0].favicon, "data:image/png;base64,AAAA");
     }
 }
 

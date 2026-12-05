@@ -7,11 +7,13 @@
 use async_trait::async_trait;
 use iii_helpers::observability::opentelemetry::trace::{Status, TraceContextExt as _};
 use iii_helpers::observability::opentelemetry::{Context, KeyValue};
-use iii_sdk::protocol::TriggerRequest;
-use iii_sdk::{IIIClient, TriggerAction};
+use iii_sdk::protocol::CallRequest;
+use iii_sdk::{CallAction, IIIClient};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
+use crate::call;
 use crate::clients::router::{ChatError, ChatParams, StreamSink};
 use crate::clients::{LoadedEntry, SessionClient};
 use crate::deps::Deps;
@@ -19,13 +21,13 @@ use crate::error::HarnessError;
 use crate::ids;
 use crate::policy::{self, CallKind, CompiledPolicy};
 pub use crate::queue::TURN_QUEUE;
-use crate::trigger;
 use crate::types::content::ContentBlock;
 use crate::types::event::ErrorKind;
-use crate::types::message::{empty_assistant, AgentMessage, AssistantMessage};
+use crate::types::message::{AgentMessage, AssistantMessage, ErrorDetails, empty_assistant};
 use crate::types::model::AgentFunction;
 use crate::types::turn::{
-    CallCheckpoint, CallState, ExposeMode, FunctionPolicy, ResponseLanguage, TurnRecord, TurnStatus,
+    CallCheckpoint, CallState, ExposeMode, FunctionPolicy, ResponseLanguage, TurnFailure,
+    TurnFailureDetails, TurnRecord, TurnStatus,
 };
 
 #[derive(Clone, Copy)]
@@ -37,7 +39,55 @@ struct FailureInfo<'a> {
     detail: Option<&'a str>,
     provider: Option<&'a str>,
     model: Option<&'a str>,
+    /// The usage limit a `rate_limited` generation hit (D147).
+    limit: Option<&'a ErrorDetails>,
 }
+
+impl FailureInfo<'_> {
+    /// What the turn record keeps, for `harness::status`.
+    fn stored(&self) -> TurnFailure {
+        TurnFailure {
+            code: self.code.to_string(),
+            retryable: self.retryable,
+            details: self.limit.map(|limit| TurnFailureDetails {
+                usage_limit: limit.usage_limit,
+                window: limit.window.clone(),
+                resets_at_ms: limit.resets_at_ms,
+                account: None,
+            }),
+        }
+    }
+}
+
+/// tmux, or the projects a pin may come from, could not be read when the
+/// turn started, and the transient resumes ran out. Retryable.
+const ACCOUNTS_UNAVAILABLE_FAILURE: FailureInfo<'static> = FailureInfo {
+    code: crate::accounts::ACCOUNTS_UNAVAILABLE_CODE,
+    phase: "pre_turn",
+    retryable: true,
+    kind: None,
+    detail: None,
+    provider: None,
+    model: None,
+    limit: None,
+};
+
+/// A turn pinned (by its conversation, project or side chat lock) to a
+/// Claude Code account that tmux no longer has.
+const UNKNOWN_ACCOUNT_FAILURE: FailureInfo<'static> = FailureInfo {
+    code: crate::accounts::UNKNOWN_ACCOUNT_CODE,
+    phase: "pre_turn",
+    retryable: false,
+    kind: None,
+    detail: None,
+    provider: None,
+    model: None,
+    limit: None,
+};
+
+/// Pause before the first step runs again after tmux (or the projects)
+/// could not be read, per attempt.
+const ACCOUNT_RETRY_BACKOFF_MS: u64 = 500;
 
 const INTERNAL_FAILURE: FailureInfo<'static> = FailureInfo {
     code: "harness.turn_internal",
@@ -47,6 +97,7 @@ const INTERNAL_FAILURE: FailureInfo<'static> = FailureInfo {
     detail: None,
     provider: None,
     model: None,
+    limit: None,
 };
 
 const CONTEXT_OVERFLOW_FAILURE: FailureInfo<'static> = FailureInfo {
@@ -57,6 +108,21 @@ const CONTEXT_OVERFLOW_FAILURE: FailureInfo<'static> = FailureInfo {
     detail: None,
     provider: None,
     model: None,
+    limit: None,
+};
+
+/// An assembly overflow on a model the router catalog does not list: the
+/// context manager fell back to conservative limits, so the overflow says
+/// nothing about the conversation.
+const UNKNOWN_MODEL_FAILURE: FailureInfo<'static> = FailureInfo {
+    code: "harness.unknown_model",
+    phase: "context_assembly",
+    retryable: false,
+    kind: None,
+    detail: None,
+    provider: None,
+    model: None,
+    limit: None,
 };
 
 const BUDGET_EXCEEDED_FAILURE: FailureInfo<'static> = FailureInfo {
@@ -67,6 +133,7 @@ const BUDGET_EXCEEDED_FAILURE: FailureInfo<'static> = FailureInfo {
     detail: None,
     provider: None,
     model: None,
+    limit: None,
 };
 
 const BUDGET_UNAVAILABLE_FAILURE: FailureInfo<'static> = FailureInfo {
@@ -77,15 +144,17 @@ const BUDGET_UNAVAILABLE_FAILURE: FailureInfo<'static> = FailureInfo {
     detail: None,
     provider: None,
     model: None,
+    limit: None,
 };
 
 /// Provider adapters add framing outside the fields visible to the harness.
 /// Keep a small fixed reserve in addition to the deterministic JSON estimate.
 const PROVIDER_FRAMING_ALLOWANCE_TOKENS: u64 = 64;
 
-/// Assembly headroom reserved when pre-generate hooks are bound: hook
-/// appends land AFTER assembly fits the context, so without a reservation
-/// any append overflows an exactly-full context and fails the turn.
+/// Assembly headroom reserved when dynamic pre-generate hooks are bound and
+/// the turn has not measured their text yet: hook appends land AFTER
+/// assembly fits the context, so without a reservation any append overflows
+/// an exactly-full context and fails the turn.
 const PRE_GENERATE_HOOK_ALLOWANCE_TOKENS: u64 = 256;
 
 /// Extra margin folded into the one-shot re-assembly after a post-assembly
@@ -163,10 +232,10 @@ pub async fn enqueue_step(
     let mut last_error = String::new();
     for attempt in 1..=ENQUEUE_ATTEMPTS {
         match iii
-            .trigger(TriggerRequest {
+            .call(CallRequest {
                 function_id: "harness::turn".to_string(),
                 payload: payload.clone(),
-                action: Some(TriggerAction::Enqueue {
+                action: Some(CallAction::Enqueue {
                     queue: TURN_QUEUE.to_string(),
                 }),
                 timeout_ms: None,
@@ -205,9 +274,9 @@ fn origin(turn_id: &str) -> Value {
 
 /// `{ turn_id }` with hook annotations merged in (audit trail — harness.md §
 /// Cautions: mutations are silent; annotations record what ran).
-/// The `description` the model gave an `agent_trigger` call (dropped by
+/// The `description` the model gave an `agent_call` call (dropped by
 /// `plan_calls`): the call's stated purpose, used as reconciliation intent.
-fn call_description<'a>(content: &'a [ContentBlock], call_id: &str) -> Option<&'a str> {
+pub(crate) fn call_description<'a>(content: &'a [ContentBlock], call_id: &str) -> Option<&'a str> {
     content.iter().find_map(|block| match block {
         // Only the wrapper's field: in native exposure `description` would
         // be one of the target's own parameters.
@@ -215,11 +284,89 @@ fn call_description<'a>(content: &'a [ContentBlock], call_id: &str) -> Option<&'
             id,
             function_id,
             arguments,
-        } if id == call_id && function_id == policy::AGENT_TRIGGER_NAME => {
+        } if id == call_id && policy::is_agent_call_name(function_id) => {
             arguments.get("description").and_then(Value::as_str)
         }
         _ => None,
     })
+}
+
+/// Make `proposed`, the working directory a post_call hook moved the session
+/// to (the ide after a `git worktree add`), the record's root. Returns the root
+/// it replaced. A failed call, a relative path or an unscoped session never
+/// moves.
+pub(crate) fn adopt_moved_root(
+    record: &mut TurnRecord,
+    data: &mut call::ResultData,
+    proposed: Option<String>,
+) -> Option<String> {
+    let root = proposed?;
+    let previous = record.options.filesystem_root()?.to_string();
+    if data.is_error || !std::path::Path::new(&root).is_absolute() || root == previous {
+        return None;
+    }
+    // A held call's release is stamped with the record's root: its approver
+    // would have reviewed the old one.
+    let held = record
+        .calls
+        .values()
+        .any(|c| c.state == CallState::Pending && c.held_by.is_some());
+    if held {
+        data.content.push(ContentBlock::text(format!(
+            "The session's working directory did not move to {root}: another call of this \
+             turn is awaiting approval. Use absolute paths or `cwd` to work there."
+        )));
+        return None;
+    }
+    record.options.set_filesystem_root(&root);
+    // The breaker keys on the model's arguments, not the root: a failure under
+    // the old root says nothing about the same relative call under the new one.
+    record.failed_calls.clear();
+    Some(previous)
+}
+
+/// Mirror a moved root into the session's metadata with the root it left
+/// (`moved_from`), the guard a client compares with the folder it shows
+/// before following. The turn record stays the source of truth.
+///
+/// Boxed here, not at the call: built inside `finish_step`'s frame, its state
+/// pushes that debug-build poll frame past a 2 MiB test thread.
+pub(crate) fn mirror_moved_root<'a>(
+    session: &'a SessionClient,
+    record: &'a TurnRecord,
+    moved_from: &'a str,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+    Box::pin(mirror_moved_root_inner(session, record, moved_from))
+}
+
+async fn mirror_moved_root_inner(session: &SessionClient, record: &TurnRecord, moved_from: &str) {
+    let Some(root) = record.options.filesystem_root() else {
+        return;
+    };
+    // shortcut: best-effort read-merge-write on a whole-object store. A failed
+    // write, a crash after the call's checkpoint (it is already Done, so
+    // nothing retries) or a concurrent client write drops this mirror, and a
+    // client that resends its old root then moves the session back; upgrade
+    // when session::set-meta has a revision check and the turn record can
+    // carry a pending mirror.
+    let mirrored = async {
+        let mut metadata = session
+            .metadata_of(&record.session_id)
+            .await?
+            .unwrap_or_default();
+        metadata.insert(
+            crate::types::turn::FS_SCOPE_KEY.into(),
+            json!({ "root": root, "moved_from": moved_from }),
+        );
+        session.set_metadata(&record.session_id, metadata).await
+    };
+    if let Err(error) = mirrored.await {
+        tracing::warn!(
+            session_id = %record.session_id,
+            %error,
+            "could not mirror the moved working directory into session metadata"
+        );
+    }
 }
 
 fn origin_with(turn_id: &str, annotations: &serde_json::Map<String, Value>) -> Value {
@@ -229,6 +376,42 @@ fn origin_with(turn_id: &str, annotations: &serde_json::Map<String, Value>) -> V
         obj.insert(k.clone(), v.clone());
     }
     Value::Object(obj)
+}
+
+/// `origin_with` for the assistant entry of a generate step, also naming the
+/// Harness build that ran it (`build`, see build.rs) and fingerprinting the
+/// request it sent (`req`): sha256 hex of the compact JSON (object keys sorted)
+/// of the system prompt, the tools and the messages exactly as handed to the
+/// router, plus the message count (not `thinking_level`, `response_format`,
+/// `max_output_tokens` or `provider_options`). Stamped after the hook
+/// annotations so a hook cannot overwrite them. Written when the step opens
+/// its entry: `session::update-message` never rewrites a stored `origin`, so a
+/// step redelivered after a restart keeps the stamp of the attempt that
+/// opened it.
+fn generate_origin(
+    turn_id: &str,
+    annotations: &serde_json::Map<String, Value>,
+    system_prompt: Option<&str>,
+    tools: &[AgentFunction],
+    messages: &[Value],
+) -> Value {
+    let mut origin = origin_with(turn_id, annotations);
+    origin["build"] = json!(env!("GIT_SHA"));
+    origin["req"] = json!({
+        "system_sha": json_sha(&system_prompt),
+        "tools_sha": json_sha(&serde_json::to_value(tools).unwrap_or(Value::Null)),
+        "messages_sha": json_sha(messages),
+        "n": messages.len(),
+    });
+    origin
+}
+
+fn json_sha<T: Serialize + ?Sized>(value: &T) -> String {
+    let mut hasher = Sha256::new();
+    // Streams the JSON into the hasher (no copy of a multi-MB transcript).
+    // Infallible here: only strings and `Value`s, and a hasher never errors.
+    let _ = serde_json::to_writer(&mut hasher, value);
+    format!("{:x}", hasher.finalize())
 }
 
 /// Whether the running step must finalise as cancelled after generation.
@@ -299,6 +482,8 @@ impl SkillCorrectionStore for SessionClient {
             &update.content,
             None,
             None,
+            false,
+            None,
             Some(&json!({ "skill_update": true })),
         )
         .await
@@ -337,18 +522,19 @@ async fn sync_skills(
     let catalog = deps.skills().await;
     let view =
         crate::skills::effective_view(&catalog, context.filter.as_deref(), policy, functions);
-    if record.skill_ack.is_none() {
-        if let Some(baseline) = context.baseline.as_deref() {
-            let generation = match &view {
-                crate::skills::EffectiveView::Available(view) => view.generation,
-                crate::skills::EffectiveView::Removed { generation } => *generation,
-                crate::skills::EffectiveView::Unavailable => catalog.generation,
-            };
-            record.skill_ack = Some(crate::types::turn::SkillAck {
-                generation,
-                fingerprint: Some(crate::skills::fingerprint(baseline)),
-            });
-        }
+    if record.skill_ack.is_none()
+        && let Some(baseline) = context.baseline.as_deref()
+    {
+        let generation = match &view {
+            crate::skills::EffectiveView::Available(view) => view.generation,
+            crate::skills::EffectiveView::Removed { generation } => *generation,
+            crate::skills::EffectiveView::Unavailable => catalog.generation,
+        };
+        record.skill_ack = Some(crate::types::turn::SkillAck {
+            generation,
+            fingerprint: Some(crate::skills::fingerprint(baseline)),
+            ids: crate::skills::listed_ids(baseline),
+        });
     }
 
     match crate::skills::plan_sync(record.skill_ack.as_ref(), record.skills_started, &view) {
@@ -390,6 +576,9 @@ struct GeneratedStep {
     outcome: crate::clients::router::ChatOutcome,
     durable_abort: bool,
     guard: tokio::sync::OwnedMutexGuard<()>,
+    /// The stored reply of a redelivered step, not a new generation: it was
+    /// counted when it generated.
+    replayed: bool,
 }
 
 pub async fn run_step(
@@ -404,6 +593,41 @@ pub async fn run_step(
         PreparedStep::Generated(generated) => generated,
     };
     Box::pin(finish_step(deps, generated)).await
+}
+
+/// A redelivered step of a finished turn that still promised a reseed, or still owes its
+/// completion. Only this redelivery can still seed that turn, so a failed store read fails
+/// it for the queue to retry; only a prompt gone for good settles the exchange instead.
+async fn redeliver_finished(
+    deps: &Deps,
+    mut record: TurnRecord,
+    timeout_ms: u64,
+) -> Result<(), HarnessError> {
+    let reseeded = if !record.continues {
+        // Only the completion is left of a settle or a stop that did not finish.
+        if record.abort {
+            Box::pin(end_stopped_exchange(deps, &mut record))
+                .await
+                .map(|_| ())
+        } else {
+            Box::pin(settle_unreseeded(deps, &mut record, timeout_ms)).await
+        }
+    } else {
+        match crate::state::hydrate(&deps.iii, &mut record, timeout_ms).await {
+            Ok(()) => Box::pin(reseed_after_finalize_drain(deps, &mut record)).await,
+            Err(error) if crate::state::is_lost_prompt_body(&error) => {
+                tracing::warn!(session_id = %record.session_id, %error, "could not reload a finished turn to seed the one it promised");
+                Box::pin(settle_unreseeded(deps, &mut record, timeout_ms)).await
+            }
+            Err(error) => Err(error),
+        }
+    };
+    if let Err(error) = reseeded {
+        // The queue's retries can run out: the orphan redrive follows up.
+        crate::inflight::suspect_unenqueued(&record.session_id, &record.turn_id, record.step);
+        return Err(error);
+    }
+    Ok(())
 }
 
 async fn generate_step(
@@ -437,6 +661,15 @@ async fn generate_step(
         return Ok(PreparedStep::Finished(skipped(&payload.session_id)));
     }
     if record.status.is_terminal() {
+        // The process died between the finalize write and its reseed: only
+        // this redelivery can still seed the turn that write promised, so a
+        // failed store read fails it for the queue to retry. Only a prompt
+        // that is gone for good settles the exchange instead.
+        if record.continues || record.owes_completion {
+            // Boxed out of line: inline, these finalize paths grow this frame past a default
+            // thread stack in debug builds.
+            Box::pin(redeliver_finished(deps, record, cfg.session_timeout_ms)).await?;
+        }
         return Ok(PreparedStep::Finished(skipped(&payload.session_id)));
     }
 
@@ -452,10 +685,51 @@ async fn generate_step(
     }
     crate::state::hydrate(&deps.iii, &mut record, cfg.session_timeout_ms).await?;
 
+    // A redelivered step whose reply already dispatched a call that never
+    // returned finishes with that reply instead of regenerating: a new
+    // generation names its calls anew, so the `Dispatched` checkpoint would
+    // never match and the target would run again, and the step would be billed
+    // twice. The call closes with `interrupted_result` (at most once).
+    if let Some(message) = dispatched_reply(&session, &record, payload.step).await? {
+        let strategy = crate::contract::OutputStrategy::resolve(deps, &record).await;
+        return Ok(PreparedStep::Generated(Box::new(GeneratedStep {
+            payload,
+            cfg,
+            session,
+            record,
+            strategy,
+            outcome: crate::clients::router::ChatOutcome {
+                generation_id: None,
+                stop_reason: Some(message.stop_reason),
+                message,
+                ok: true,
+                error: None,
+                streamed: false,
+                retried_usage: None,
+            },
+            durable_abort: false,
+            guard: _guard,
+            replayed: true,
+        })));
+    }
+
     // Deliver messages queued while the previous step streamed: append them in
     // arrival order before the context load, so this generation sees them all
     // at once (harness.md § Concurrency & steering).
-    drain_queued(deps, &session, &record.session_id).await?;
+    let mut drained = Vec::new();
+    let drain = drain_rows(deps, &session, &record.session_id, &mut drained).await;
+    // Stored now, even when the drain failed part-way: a step that fails next
+    // is finalized from the stored record. A re-drain may append one of these
+    // rows again (its delete failed); the append and the wake note are idempotent.
+    if note_took_wakes(&mut record, &drained) {
+        crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+    }
+    drain?;
+    // A user message this step reads is this step's to answer: the kept
+    // reply is no longer the turn's answer.
+    if record.kept_reply.is_some() && has_user_after_watermark(&session, &record).await? {
+        record.kept_reply = None;
+    }
 
     // First-step bookkeeping: mark working + emit turn-started + pre_turn hook.
     // The reason is the live phase detail UIs render while the shimmer shows;
@@ -464,6 +738,35 @@ async fn generate_step(
         .set_status(&record.session_id, "working", Some("preparing context"))
         .await;
     if payload.step == 0 && record.turn_count == 0 {
+        // The Claude Code account, resolved once and frozen on the turn
+        // (chat-projects D139): its first step is where every way a turn
+        // starts (a send, a reseed, a wake, `harness::retry`) meets.
+        let resolution =
+            Box::pin(crate::accounts::resolve_turn(deps, &session, &mut record)).await?;
+        if let crate::accounts::TurnResolution::Unavailable(detail) = &resolution
+            && transient_resume_allowed(
+                true,
+                record.transient_resumes,
+                record.options.max_transient_resumes,
+                record.turn_count,
+                record.options.max_turns,
+            )
+        {
+            return Box::pin(retry_account_resolution(
+                deps,
+                &session,
+                &mut record,
+                detail,
+            ))
+            .await
+            .map(PreparedStep::Finished);
+        }
+        if matches!(
+            resolution,
+            crate::accounts::TurnResolution::Changed | crate::accounts::TurnResolution::Unknown
+        ) {
+            crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+        }
         deps.events
             .emit_started(
                 &record.session_id,
@@ -472,9 +775,44 @@ async fn generate_step(
                 record.display_parent_session_id.as_deref(),
                 record.message_preview.as_deref(),
                 record.depth,
+                record.account.as_ref(),
             )
             .await;
-        if let Err(reason) = deps.hooks.run_pre_turn(&record, payload.step).await {
+        match &resolution {
+            crate::accounts::TurnResolution::Unknown => {
+                let id = record
+                    .account
+                    .as_ref()
+                    .map(|account| account.id.clone())
+                    .unwrap_or_default();
+                return Box::pin(finalize_failed(
+                    deps,
+                    &session,
+                    &mut record,
+                    &crate::accounts::unknown_account_message(&id),
+                    UNKNOWN_ACCOUNT_FAILURE,
+                ))
+                .await
+                .map(PreparedStep::Finished);
+            }
+            // The resumes ran out: a retryable failure `harness::retry` can rerun.
+            crate::accounts::TurnResolution::Unavailable(detail) => {
+                return Box::pin(finalize_failed(
+                    deps,
+                    &session,
+                    &mut record,
+                    crate::accounts::ACCOUNTS_UNAVAILABLE_MESSAGE,
+                    FailureInfo {
+                        detail: Some(detail),
+                        ..ACCOUNTS_UNAVAILABLE_FAILURE
+                    },
+                ))
+                .await
+                .map(PreparedStep::Finished);
+            }
+            _ => {}
+        }
+        if let Err(reason) = Box::pin(deps.hooks.run_pre_turn(&record, payload.step)).await {
             return finalize_failed(
                 deps,
                 &session,
@@ -488,11 +826,22 @@ async fn generate_step(
                     detail: None,
                     provider: None,
                     model: None,
+                    limit: None,
                 },
             )
             .await
             .map(PreparedStep::Finished);
         }
+    }
+
+    // Autocompact (chat-projects phase 3), resolved once per turn next to
+    // its account and kept on the record: the budget every assembly of the
+    // turn sends and the threshold its snapshots mark. A record from before
+    // 1.13 resolves at its next step.
+    if record.autocompact.is_none() {
+        record.autocompact =
+            Some(Box::pin(crate::autocompact::for_turn(deps, &session, &record)).await);
+        crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
     }
 
     // max_turns guard: cap runaway loops with a synthetic notice.
@@ -510,7 +859,8 @@ async fn generate_step(
                 Some(&origin(&record.turn_id)),
             )
             .await;
-        let text = json!(notice);
+        // A reply kept from the last step is the answer the turn reached.
+        let text = json!(record.kept_reply.take().unwrap_or(notice));
         // Readable from the lean `harness::status`: `completed` with no error
         // and an unmet goal looked exactly like success to a live
         // orchestrator polling its children (MOT-4718).
@@ -521,7 +871,7 @@ async fn generate_step(
         // validated (live-caught by the validation_chain e2e: a turn that
         // burned its steps mid-loop finalized "completed" with the goal
         // unmet).
-        return (match deps.hooks.run_post_turn(&record, record.step, &text).await {
+        return (match Box::pin(deps.hooks.run_post_turn(&record, record.step, &text)).await {
             Ok(()) => finalize_completed(deps, &session, &mut record, Some(text)).await,
             Err(deny) => {
                 record.result = Some(text);
@@ -541,6 +891,7 @@ async fn generate_step(
                         detail: None,
                         provider: None,
                         model: None,
+                        limit: None,
                     },
                 )
                 .await
@@ -555,6 +906,16 @@ async fn generate_step(
 
     // Load the active path (custom entries carry the compaction record).
     let entries = session.messages(&record.session_id, true).await?;
+    // Only Memory's pre_generate hook reads recall provenance: a step that does
+    // not call it reads no ledger.
+    let pre_generate = deps.hooks.bindings(crate::hooks::HookPoint::PreGenerate);
+    record.recall_context =
+        if crate::hooks::pre_generate_calls_memory(&pre_generate, &record.session_id) {
+            crate::hooks::recall::resolve(deps, &record, &entries).await
+        } else {
+            None
+        };
+    record.recall_sent |= record.recall_context.is_some();
     // The previous step's watermark marks which entries arrived while that
     // step was generating (the window moves them past the reply they
     // interrupted — see crate::window::build). The new watermark is
@@ -570,12 +931,13 @@ async fn generate_step(
     // ponytail: judged before this step's own compaction; a notice it summarizes away is re-told next step
     let anchor = compaction_anchor(&record.session_id, &entries);
     let mut window = crate::window::build(
+        &record.session_id,
         &entries,
         anchor.window_start,
         prev_watermark.as_deref(),
         Some(&ids::assistant_entry_id(&record.turn_id, payload.step)),
     );
-    if crate::window::binds_thinking(&record.options.model) {
+    if crate::window::strips_thinking_at_compaction(&record.options.model) {
         crate::window::strip_thinking_logged_before(&mut window, &entries[..anchor.record_index]);
     }
 
@@ -588,14 +950,17 @@ async fn generate_step(
     // replayed there on every later step (crate::window).
     let current_generation = functions.generation;
     // The runtime context (session id, working directory, response language,
-    // dispatch policy, seeded contracts) is frozen into the system prompt at
-    // the session's first step; a later change reaches the model as a notice.
+    // composer args, dispatch policy, seeded contracts) is frozen into the
+    // system prompt at the session's first step; a later change reaches the
+    // model as a notice.
     let current_aid = runtime_context_aid(
         &record.session_id,
         record.options.filesystem_root(),
         deps.filesystem_boundary("shell::exec").await,
         record.options.response_language.as_ref(),
+        record.options.composer_args.as_deref(),
         record.options.functions.as_ref(),
+        cfg.co_author.then_some(record.options.model.as_str()),
         record.options.seeded_contracts.as_deref(),
     );
     let (runtime_aid, runtime_changed) = match crate::window::frozen_runtime_context(&entries) {
@@ -620,8 +985,20 @@ async fn generate_step(
             (current_aid, None)
         }
     };
-    let (stable_prompt, assembly_system_prompt) =
-        with_runtime_context(record.options.system_prompt.clone(), &record, &runtime_aid);
+    // Static hook injections join before assembly, so the budget, the
+    // compaction gate and the request count the same prompt (MOT-5569). The
+    // pre_generate chain never calls an observer with a static contribution;
+    // the injections are the ones whose `sessions` globs and filters select
+    // this turn. They join the stable prefix, ahead of the per-session aid.
+    let static_injections = deps
+        .hooks
+        .static_injections(&deps.hooks.static_injection_input(&record, payload.step));
+    let (stable_prompt, assembly_system_prompt) = with_runtime_context(
+        record.options.system_prompt.clone(),
+        &record,
+        &static_injections,
+        &runtime_aid,
+    );
     // Registry-change notice: if a function this session may call changed or
     // left since it last acknowledged them, tell the model its cached
     // contracts may be stale. First sighting stamps silently, and so does a
@@ -676,17 +1053,29 @@ async fn generate_step(
     // the exposure-mode tools plus the synthetic submit_result schema when the
     // contract uses the fallback.
     let strategy = crate::contract::OutputStrategy::resolve(deps, &record).await;
-    let decision_tools = concrete_allowed_tools(
-        &policy,
-        &functions.functions,
-        &record.dispatch_only_functions,
-    );
     let expose = record
         .options
         .functions
         .as_ref()
         .map(|f| f.expose)
-        .unwrap_or(ExposeMode::AgentTrigger);
+        .unwrap_or(ExposeMode::AgentCall);
+    // Stored by the pre-generate turn write below, so a replayed reply resolves the same.
+    let (mut decision_tools, native_names) = concrete_allowed_tools(
+        &policy,
+        &functions.functions,
+        &record.dispatch_only_functions,
+        expose,
+    );
+    record.native_names = native_names;
+    // `harness::set-description` is offered in every exposure mode, with its
+    // own description, while the policy allows it and the Chat setting
+    // `descriptions.agent_writes` is on (chat-projects §1.2.3).
+    let set_description = description_tool(&policy, cfg.descriptions.agent_writes);
+    decision_tools.retain(|tool| tool.name != crate::description::SET_DESCRIPTION_ID);
+    if let (Some(tool), ExposeMode::Native) = (&set_description, expose) {
+        decision_tools.push(tool.clone());
+        decision_tools.sort_by(|a, b| a.name.cmp(&b.name));
+    }
     if expose == ExposeMode::Native && decision_tools.is_empty() {
         tracing::warn!(
             session_id = %record.session_id,
@@ -698,6 +1087,9 @@ async fn generate_step(
         &decision_tools,
         record.options.response_language.as_ref(),
     );
+    if let (Some(tool), ExposeMode::AgentCall) = (set_description, expose) {
+        tools.push(tool);
+    }
     if let Some(submit) = strategy.submit_result_tool() {
         tools.push(submit);
     }
@@ -718,16 +1110,19 @@ async fn generate_step(
     // full context even a tiny hook append overflows the final check
     // (observed live: a ~20-token guidance injection over a 220k-usable
     // request killed a 13-step turn). Two defenses, composable: when
-    // pre-generate hooks are bound, reserve a small allowance up front;
-    // and if the final count still overflows, re-assemble ONCE with the
-    // measured deficit folded into the overhead so assembly makes room —
-    // failing the turn only when even that is not enough.
-    let mut extra_overhead_tokens: u64 = if deps.hooks.pre_generate.is_empty() {
-        0
-    } else {
-        PRE_GENERATE_HOOK_ALLOWANCE_TOKENS
-    };
+    // dynamic pre-generate hooks are bound, reserve the hook text the
+    // previous step measured up front; and if the final count still
+    // overflows, re-assemble ONCE with the measured deficit folded into the
+    // overhead so assembly makes room — failing the turn only when even that
+    // is not enough.
+    let mut extra_overhead_tokens = pre_generate_allowance(
+        pre_generate
+            .iter()
+            .any(|binding| binding.inject_prompt.is_none()),
+        record.pre_generate_hook_tokens,
+    );
     let mut reassembled = false;
+    let mut inline_emitted = false;
     let (
         gen_system_prompt,
         gen_annotations,
@@ -736,6 +1131,7 @@ async fn generate_step(
         generation_input_tokens,
         generation_max_output_tokens,
         assembly_pruned,
+        source_hints,
     ) = loop {
         let assembled = match assemble_context(
             deps,
@@ -745,83 +1141,147 @@ async fn generate_step(
             &window,
             payload.step,
             ContextAssemblyInputs {
+                entries: &entries,
                 system_prompt: assembly_system_prompt.clone(),
                 tools: &tools,
+                response_format: response_format.as_ref(),
                 request_overhead_tokens: request_overhead_tokens
                     .saturating_add(extra_overhead_tokens),
             },
         )
         .await
         {
-            Ok(assembled) => assembled,
+            Ok(assembled) => {
+                after_assembly(deps, &session, &mut record, &assembled, &mut inline_emitted).await;
+                assembled
+            }
             Err(HarnessError::ContextOverflow(reason)) => {
-                return finalize_failed(
-                    deps,
-                    &session,
-                    &mut record,
-                    &reason,
-                    CONTEXT_OVERFLOW_FAILURE,
-                )
-                .await
-                .map(PreparedStep::Finished);
+                let failure = overflow_failure(deps, &record).await;
+                return finalize_failed(deps, &session, &mut record, &reason, failure)
+                    .await
+                    .map(PreparedStep::Finished);
             }
             Err(error) => return Err(error),
         };
 
         // pre_generate hooks: extend the system prompt / append bounded messages,
         // or veto. Annotations ride the assistant entry's origin (audit trail).
-        let (gen_system_prompt, appended, gen_annotations) = match deps
-            .hooks
-            .run_pre_generate(
+        // The hook futures are boxed out of line here and below: inline, they
+        // grow this frame past a default thread stack in debug builds.
+        let (gen_system_prompt, appended, append_sources, gen_annotations) =
+            match Box::pin(deps.hooks.run_pre_generate(
                 &record,
                 payload.step,
                 assembled.system_prompt.clone(),
                 &assembled.messages,
                 current_generation,
                 &decision_tools,
-            )
+                &entries,
+            ))
             .await
-        {
-            crate::hooks::runner::PreGenerateOutcome::Continue {
-                system_prompt,
-                append_messages,
-                annotations,
-            } => (system_prompt, append_messages, annotations),
-            crate::hooks::runner::PreGenerateOutcome::Deny(reason) => {
-                return finalize_failed(
-                    deps,
-                    &session,
-                    &mut record,
-                    &format!("pre_generate hook denied: {reason}"),
-                    FailureInfo {
-                        code: "harness.pre_generate_denied",
-                        phase: "pre_generate",
-                        retryable: false,
-                        kind: None,
-                        detail: None,
-                        provider: None,
-                        model: None,
-                    },
-                )
-                .await
-                .map(PreparedStep::Finished);
-            }
-        };
+            {
+                crate::hooks::runner::PreGenerateOutcome::Continue {
+                    system_prompt,
+                    append_messages,
+                    append_sources,
+                    annotations,
+                } => (system_prompt, append_messages, append_sources, annotations),
+                crate::hooks::runner::PreGenerateOutcome::Deny(reason) => {
+                    return finalize_failed(
+                        deps,
+                        &session,
+                        &mut record,
+                        &format!("pre_generate hook denied: {reason}"),
+                        FailureInfo {
+                            code: "harness.pre_generate_denied",
+                            phase: "pre_generate",
+                            retryable: false,
+                            kind: None,
+                            detail: None,
+                            provider: None,
+                            model: None,
+                            limit: None,
+                        },
+                    )
+                    .await
+                    .map(PreparedStep::Finished);
+                }
+            };
         // The notices land after the hooks ran (they must not read them as
         // the newest user message) and before their appends (hook messages
         // stay last, closest to the decision point).
         // Hook appends are sent exactly as every later step replays them.
-        let new_notices = crate::window::unsent_notices(
-            &entries,
-            &ids::assistant_entry_id(&record.turn_id, payload.step),
-            &notice_prefix,
-            step_notices.iter().cloned().chain(
-                appended
-                    .iter()
-                    .filter_map(crate::window::replayed)
-                    .map(|m| (HOOK_NOTICE_KIND, m)),
-            ),
-        );
+        use crate::clients::router::generation_capture as witness;
+        let mut source_hints = assembled.source_hints.clone();
+        let new_notices = if witness::capture_mode() != witness::CaptureMode::SyntheticIsolation {
+            crate::window::unsent_notices(
+                &entries,
+                &ids::assistant_entry_id(&record.turn_id, payload.step),
+                &notice_prefix,
+                step_notices.iter().cloned().chain(
+                    appended
+                        .iter()
+                        .filter_map(crate::window::replayed)
+                        .map(|m| (HOOK_NOTICE_KIND, m)),
+                ),
+            )
+        } else {
+            // Capture mode: one notice at a time, so each fresh Memory append
+            // is bound to the message slot and notice entry it lands in.
+            let persisted = entries
+                .iter()
+                .filter(|e| e.entry_id.starts_with(&notice_prefix))
+                .count();
+            let candidates = step_notices
+                .iter()
+                .cloned()
+                .map(|(kind, m)| (kind, m, None))
+                .chain(appended.iter().enumerate().filter_map(|(ordinal, m)| {
+                    Some((
+                        HOOK_NOTICE_KIND,
+                        crate::window::replayed(m)?,
+                        append_sources.get(ordinal).cloned().flatten(),
+                    ))
+                }));
+            let mut new_notices = Vec::new();
+            let mut fresh_sources = Vec::new();
+            for (kind, message, source) in candidates {
+                if crate::window::unsent_notices(
+                    &entries,
+                    &ids::assistant_entry_id(&record.turn_id, payload.step),
+                    &notice_prefix,
+                    std::iter::once((kind, message.clone())),
+                )
+                .is_empty()
+                {
+                    continue;
+                }
+                if let Some(source) = source
+                    && let Some(digest) =
+                        witness::message_digest(&message).filter(|_| fresh_sources.len() < 2048)
+                {
+                    fresh_sources.push(witness::SourceSlot {
+                        message_index: assembled.messages.len() + new_notices.len(),
+                        entry_id: ids::notice_entry_id(
+                            &record.turn_id,
+                            payload.step,
+                            persisted + new_notices.len(),
+                        ),
+                        message_sha256: digest,
+                        observer_id: source.observer_id,
+                        append_ordinal: source.append_ordinal,
+                        source: "fresh_memory".into(),
+                    });
+                }
+                new_notices.push((kind, message));
+            }
+            if source_hints.slots.len().saturating_add(fresh_sources.len()) <= 2048 {
+                source_hints.slots.extend(fresh_sources);
+            } else {
+                source_hints.complete = false;
+            }
+            new_notices
+        };
         let hook_appended = !new_notices.is_empty();
         let mut gen_messages = assembled.messages.clone();
         gen_messages.extend(new_notices.iter().map(|(_, m)| m.clone()));
@@ -832,6 +1292,8 @@ async fn generate_step(
         // fully paired — patch the assembled copy only.
         let patched = patch_orphaned_calls(&mut gen_messages);
         if patched > 0 {
+            source_hints.slots.clear();
+            source_hints.complete = false;
             tracing::warn!(
                 session_id = %record.session_id,
                 turn_id = %record.turn_id,
@@ -859,6 +1321,7 @@ async fn generate_step(
                     detail: None,
                     provider: None,
                     model: None,
+                    limit: None,
                 },
             )
             .await
@@ -899,7 +1362,18 @@ async fn generate_step(
                 .map_err(HarnessError::Dependency)?;
             final_count.tokens.saturating_add(request_overhead_tokens)
         };
+        let growth = post_assembly_growth(
+            final_request_tokens,
+            assembled.token_count,
+            extra_overhead_tokens,
+        );
         if final_request_tokens <= assembled.usable {
+            // Only a prompt-only change measures the hook text alone: notices,
+            // hook appends and orphan patches are in the next step's window,
+            // where assembly already counts them.
+            if !hook_appended && patched == 0 {
+                record.pre_generate_hook_tokens = Some(growth);
+            }
             let max_output_tokens = record
                 .options
                 .max_output_tokens
@@ -911,6 +1385,7 @@ async fn generate_step(
                 &assembled,
                 final_request_tokens,
                 request_overhead_tokens,
+                growth,
             );
             record.context_snapshot = Some(snapshot);
             break (
@@ -921,6 +1396,7 @@ async fn generate_step(
                 final_request_tokens,
                 max_output_tokens,
                 assembled.pruned,
+                source_hints,
             );
         }
         if reassembled {
@@ -928,15 +1404,10 @@ async fn generate_step(
                 "final model request exceeds the assembled usable budget: {final_request_tokens} tokens > {} usable (persists after re-assembly with reserved headroom)",
                 assembled.usable
             );
-            return finalize_failed(
-                deps,
-                &session,
-                &mut record,
-                &reason,
-                CONTEXT_OVERFLOW_FAILURE,
-            )
-            .await
-            .map(PreparedStep::Finished);
+            let failure = overflow_failure(deps, &record).await;
+            return finalize_failed(deps, &session, &mut record, &reason, failure)
+                .await
+                .map(PreparedStep::Finished);
         }
         // One-shot recovery: fold the measured post-assembly additions (plus
         // margin for hook variance on the retry — hooks re-run against the
@@ -973,15 +1444,20 @@ async fn generate_step(
             %message,
             "notice appended to the generate request"
         );
+        let id = ids::notice_entry_id(&record.turn_id, payload.step, persisted + index);
         session
             .append_custom(
                 &record.session_id,
                 crate::window::MODEL_NOTICE,
                 crate::window::notice_data(kind, message),
-                &ids::notice_entry_id(&record.turn_id, payload.step, persisted + index),
+                &id,
                 Some(&origin(&record.turn_id)),
             )
             .await?;
+        // Empty unless capture mode bound a fresh Memory slot.
+        if let Some(slot) = source_hints.slots.iter().find(|s| s.entry_id == id) {
+            crate::clients::router::generation_capture::remember(&record.session_id, slot);
+        }
     }
 
     // A stop that landed during context assembly is visible through the
@@ -1004,6 +1480,12 @@ async fn generate_step(
     {
         crate::budget::ReserveOutcome::Unlimited => None,
         crate::budget::ReserveOutcome::Reserved(reservation) => Some(reservation),
+        crate::budget::ReserveOutcome::Cancelled => {
+            record.abort = true;
+            return finalize_cancelled(deps, &session, &mut record, "cancelled")
+                .await
+                .map(PreparedStep::Finished);
+        }
         crate::budget::ReserveOutcome::Rejected(rejection) => {
             let failure = match &rejection {
                 crate::budget::BudgetRejection::Exceeded(_) => BUDGET_EXCEEDED_FAILURE,
@@ -1018,25 +1500,78 @@ async fn generate_step(
     // A contract may be compacted only while its exact earlier full result is
     // still present in the final request after assembly, hooks, and orphan
     // repair. Persisted pruning happens with the normal pre-generation write.
-    trigger::retain_visible_contract_sources(&mut record.function_contract_ledger, &gen_messages);
+    call::retain_visible_contract_sources(&mut record.function_contract_ledger, &gen_messages);
 
-    let assistant_origin = origin_with(&record.turn_id, &gen_annotations);
+    // The router client rewrites file blocks again (hook appends are not
+    // covered by assembly): fingerprint a rewritten copy so it is of what it
+    // sends, without changing what the rest of the step sees.
+    let mut sent_messages = gen_messages.clone();
+    crate::clients::router::strip_file_blocks(&mut sent_messages, Some(&record.session_id));
+    let assistant_origin = generate_origin(
+        &record.turn_id,
+        &gen_annotations,
+        gen_system_prompt.as_deref(),
+        &tools,
+        &sent_messages,
+    );
 
     // Generate: append an empty assistant under a deterministic id, stream
     // deltas into it, then write the final message.
     let assistant_id = ids::assistant_entry_id(&record.turn_id, payload.step);
     let provider = record.options.provider.clone().unwrap_or_default();
-    let empty = empty_assistant(&provider, &record.options.model);
-    if let Err(error) = session
-        .append(
-            &record.session_id,
-            &AgentMessage::Assistant(empty),
-            Some(&assistant_id),
-            None,
-            Some(&assistant_origin),
-        )
-        .await
-    {
+    // Marked streaming until the final write records the real stop reason,
+    // so a reader never takes the placeholder `end` for a finished reply.
+    let empty = AssistantMessage {
+        streaming: true,
+        ..empty_assistant(&provider, &record.options.model)
+    };
+    // A redelivered step regenerating over a reply that was already billed
+    // keeps that generation's usage first, so metrics still see the spend.
+    let superseded = superseded_generation(&entries, &record.turn_id, payload.step);
+    let appended = async {
+        if let Some(data) = superseded {
+            // Named by the reply's revision: a delivery that dies before the
+            // clear below keeps it again under the same id (append is
+            // idempotent), and the clear moves the revision, so the next
+            // generation is kept under a new id even when it bills the same.
+            let revision = session.revision(&record.session_id, &assistant_id).await?;
+            let prefix = ids::superseded_generation_entry_prefix(&record.turn_id, payload.step);
+            session
+                .append_custom(
+                    &record.session_id,
+                    SUPERSEDED_GENERATION,
+                    data,
+                    &format!("{prefix}{revision}"),
+                    Some(&origin(&record.turn_id)),
+                )
+                .await?;
+            session
+                .update_message(
+                    &record.session_id,
+                    &assistant_id,
+                    &[],
+                    Some(&crate::types::event::Usage::default()),
+                    None,
+                    // The idempotent append below keeps this entry, so the
+                    // clear reopens its stream.
+                    true,
+                    None,
+                    Some(&assistant_origin),
+                )
+                .await?;
+        }
+        session
+            .append(
+                &record.session_id,
+                &AgentMessage::Assistant(empty),
+                Some(&assistant_id),
+                None,
+                Some(&assistant_origin),
+            )
+            .await
+    }
+    .await;
+    if let Err(error) = appended {
         if let Some(reservation) = budget_reservation.as_ref() {
             crate::budget::release(deps, reservation).await?;
         }
@@ -1122,6 +1657,9 @@ async fn generate_step(
         );
     }
     let params = ChatParams {
+        source_hints,
+        turn_id: record.turn_id.clone(),
+        step: payload.step,
         request_id: format!("{}:{}", record.turn_id, payload.step),
         session_id: record.session_id.clone(),
         model: record.options.model.clone(),
@@ -1198,14 +1736,16 @@ async fn generate_step(
             // usage. Charge the full reservation so transport failures cannot
             // bypass a hard budget.
             if let Some(reservation) = budget_reservation.as_ref() {
-                crate::budget::reconcile(deps, reservation, None).await?;
+                crate::budget::reconcile(deps, reservation, None, None).await?;
             }
             return Err(error);
         }
     };
     if let Some(reservation) = budget_reservation.as_ref() {
-        crate::budget::reconcile(deps, reservation, outcome.message.usage.as_ref()).await?;
+        crate::budget::settle_send(deps, reservation, &outcome).await?;
     }
+    // The account ledger (D133): `claude-code` usage carries no cost.
+    crate::accounts::record_usage(deps, &record, &outcome.message).await;
 
     // A stop mid-generation truncates tool-call blocks before their arguments
     // stream. An argument-less call can never execute (the turn is cancelled)
@@ -1313,6 +1853,26 @@ async fn generate_step(
                 "context snapshot store failed"
             );
         }
+        // The models index `harness::autocompact::models` lists (D165).
+        crate::autocompact::note_model(
+            deps,
+            snapshot.provider.as_deref(),
+            &snapshot.model,
+            snapshot.usable,
+        )
+        .await;
+    }
+
+    // Capture mode only: origin on the update event names the current
+    // dispatch, unlike the stored append origin (which survives step
+    // redelivery). Consumers must use this authenticated Harness update, never
+    // the stale transcript origin. Origin alone is not authority: session
+    // writers can supply their own annotations.
+    let mut assistant_origin = assistant_origin;
+    if crate::clients::router::generation_capture::capture_mode()
+        == crate::clients::router::generation_capture::CaptureMode::SyntheticIsolation
+    {
+        assistant_origin["generation_id"] = json!(outcome.generation_id);
     }
 
     // Persist the final assistant message into the streamed entry.
@@ -1322,35 +1882,53 @@ async fn generate_step(
             &assistant_id,
             &outcome.message.content,
             outcome.message.usage.as_ref(),
-            None,
+            Some(outcome.message.stop_reason),
+            false,
+            Some(AgentMessage::now_ms()),
             Some(&assistant_origin),
         )
         .await?;
 
     // post_generate hooks: observe only (the message already streamed).
-    deps.hooks
-        .run_post_generate(
-            &record,
-            payload.step,
-            serde_json::to_value(&outcome.message).unwrap_or(Value::Null),
-        )
-        .await;
+    Box::pin(deps.hooks.run_post_generate(
+        &record,
+        payload.step,
+        serde_json::to_value(&outcome.message).unwrap_or(Value::Null),
+    ))
+    .await;
 
     // Re-acquire the lock before any further turn-record write, then refresh
     // the durable fields allowed to change while generation held no lock:
-    // abort and an explicit skill filter from a raced send. The frozen skill
-    // baseline remains the one used for this generation.
+    // abort, function policy, an explicit skill filter from a raced send, and a
+    // wake merged into this turn. The frozen skill baseline remains the one used for this
+    // generation.
     let _guard = deps.locks.guard(&payload.session_id).await;
     let durable_record =
         crate::state::get_turn_unhydrated(&deps.iii, &payload.session_id, cfg.session_timeout_ms)
             .await?;
     let durable_abort = durable_record.as_ref().is_some_and(|record| record.abort);
+    if let Some(durable) = durable_record
+        .as_ref()
+        .filter(|durable| durable.turn_id == record.turn_id)
+    {
+        record.options.functions = durable.options.functions.clone();
+        record.functions_acknowledged = durable.functions_acknowledged.clone();
+    }
     crate::skills::refresh_filter(
         &mut record.options.skill_context,
         durable_record
             .as_ref()
             .and_then(|record| record.options.skill_context.as_ref()),
     );
+    for wake in durable_record
+        .iter()
+        .filter(|durable| durable.turn_id == record.turn_id)
+        .flat_map(|durable| &durable.took_wakes)
+    {
+        if !record.took_wakes.contains(wake) {
+            record.took_wakes.push(wake.clone());
+        }
+    }
 
     Ok(PreparedStep::Generated(Box::new(GeneratedStep {
         payload,
@@ -1361,14 +1939,82 @@ async fn generate_step(
         outcome,
         durable_abort,
         guard: _guard,
+        replayed: false,
     })))
+}
+
+/// Custom entry keeping the usage of a generation a regenerated step
+/// overwrote; `harness::metrics` adds it to tokens and cost, not to steps.
+pub(crate) const SUPERSEDED_GENERATION: &str = "superseded_generation";
+
+/// The usage to keep when a redelivered step is about to regenerate over its
+/// billed reply: `update_message` overwrites the reply's usage, while the
+/// running `session_cost_usd` already counted it. `None` when the stored reply
+/// has no usage, or only the empty one a previous keep cleared it to.
+fn superseded_generation(entries: &[LoadedEntry], turn_id: &str, step: u64) -> Option<Value> {
+    let own = ids::assistant_entry_id(turn_id, step);
+    let Some(AgentMessage::Assistant(reply)) =
+        entries.iter().find(|e| e.entry_id == own)?.message.as_ref()
+    else {
+        return None;
+    };
+    let usage = reply
+        .usage
+        .as_ref()
+        .filter(|usage| **usage != crate::types::event::Usage::default())?;
+    Some(json!({
+        "usage": usage,
+        "model": reply.model,
+        "provider": reply.provider,
+        // A fork's baseline counts the kept generations it copied by this.
+        "timestamp": reply.timestamp,
+    }))
+}
+
+/// This step's stored reply when one of its calls was dispatched and never
+/// returned (checkpoint still `Dispatched`). Calls are dispatched only after
+/// the final reply is written, so a partially streamed reply never matches:
+/// nothing of it ran, and the step regenerates as before.
+async fn dispatched_reply(
+    session: &SessionClient,
+    record: &TurnRecord,
+    step: u64,
+) -> Result<Option<AssistantMessage>, HarnessError> {
+    let dispatched = |id: &str| {
+        record
+            .calls
+            .get(id)
+            .is_some_and(|c| c.state == CallState::Dispatched)
+    };
+    // Spares every ordinary step the transcript read.
+    if !record.calls.keys().any(|id| dispatched(id)) {
+        return Ok(None);
+    }
+    let own = ids::assistant_entry_id(&record.turn_id, step);
+    let entries = session.messages(&record.session_id, false).await?;
+    Ok(entries
+        .into_iter()
+        .find(|entry| entry.entry_id == own)
+        .and_then(|entry| match entry.message {
+            Some(AgentMessage::Assistant(message)) => Some(message),
+            _ => None,
+        })
+        .filter(|message| {
+            message.content.iter().any(
+                |block| matches!(block, ContentBlock::FunctionCall { id, .. } if dispatched(id)),
+            )
+        }))
 }
 
 /// Finish a generated step while the caller holds the session lock.
 ///
 /// This phase is separate from context assembly and provider generation so
 /// the executor does not poll one monolithic future with every turn-loop
-/// state in the same stack frame.
+/// state in the same stack frame. For the same reason every large tail it
+/// awaits (finalization, submit handling, spawn, the observe intercept and
+/// the stoppable dispatch) is boxed: a debug build reserves a slot in this
+/// function's frame for each future it builds inline, and the SDK thread
+/// polls it on a default-size stack (`stack_tests`).
 async fn finish_step(
     deps: &Deps,
     generated: Box<GeneratedStep>,
@@ -1382,13 +2028,16 @@ async fn finish_step(
         outcome,
         durable_abort,
         guard: _guard,
+        replayed,
     } = *generated;
-    record.turn_count += 1;
+    if !replayed {
+        record.turn_count += 1;
+    }
 
     // Cancellation during generation finalises the partial as cancelled.
     if cancel_requested(record.abort, durable_abort, outcome.message.stop_reason) {
         record.abort = true;
-        return finalize_cancelled(deps, &session, &mut record, "cancelled").await;
+        return Box::pin(finalize_cancelled(deps, &session, &mut record, "cancelled")).await;
     }
     if !outcome.ok {
         let generation_error = outcome.error.clone().unwrap_or_else(|| ChatError {
@@ -1396,7 +2045,11 @@ async fn finish_step(
             message: "The provider rejected this request.".into(),
             detail: Some("generation failed".into()),
             kind: outcome.message.error_kind,
-            retryable: outcome.message.error_kind.map(ErrorKind::is_retryable),
+            retryable: crate::clients::router::retryable(
+                outcome.message.error_kind,
+                outcome.message.error_details.as_ref(),
+            ),
+            error_details: outcome.message.error_details.clone(),
         });
         let failure = llm_failure_info(
             Some(&generation_error),
@@ -1411,18 +2064,20 @@ async fn finish_step(
             .unwrap_or(&generation_error.message)
             .to_string();
         preserve_assistant_partial(&mut record.result, &outcome.message);
-        // Recovery continues a partial response. Retrying a failed startup is
-        // the router's responsibility; there is no response to resume here.
-        if assistant_partial_result(&outcome.message).is_some()
-            && transient_resume_allowed(
-                failure.retryable.then_some(ErrorKind::Transient),
-                record.transient_resumes,
-                record.options.max_transient_resumes,
-                record.turn_count,
-                record.options.max_turns,
-            )
-        {
-            let attempt = record.transient_resumes + 1;
+        if transient_resume_allowed(
+            failure.retryable,
+            record.transient_resumes,
+            record.options.max_transient_resumes,
+            record.turn_count,
+            record.options.max_turns,
+        ) {
+            let (attempt, entry) = spend_transient_resume(&mut record);
+            let has_partial = outcome.message.has_content();
+            let action = if has_partial {
+                "Resuming from partial output"
+            } else {
+                "Retrying from the conversation"
+            };
             record_recovery_telemetry(&record, &detail, attempt);
             let _ = session
                 .append_custom(
@@ -1431,7 +2086,7 @@ async fn finish_step(
                     json!({
                         "status": "recovering",
                         "summary": format!(
-                            "Stream interrupted; preserved partial output and resuming ({attempt}/{}).",
+                            "{action} ({attempt}/{}).",
                             record.options.max_transient_resumes
                         ),
                         "reason": reason,
@@ -1446,40 +2101,43 @@ async fn finish_step(
                         "partial_result_available": record.result.is_some(),
                         "timestamp": AgentMessage::now_ms(),
                     }),
-                    &ids::transient_recovery_entry_id(
-                        &record.turn_id,
-                        attempt,
-                        "recovering",
-                    ),
+                    &ids::transient_recovery_entry_id(&record.turn_id, entry, "recovering"),
                     Some(&origin(&record.turn_id)),
                 )
                 .await;
-            let nudge = AgentMessage::user_text(format!(
-                "The provider/router ended transiently after streaming the previous partial \
-                 response: {reason}. Resume from the transcript and return the complete deliverable, \
-                 incorporating the previous partial even if it was already nearly complete. Do not \
-                 repeat function calls that already have successful results."
-            ));
-            let _ = session
-                .append(
+            // With no output, the transcript already ends at the input to retry.
+            if has_partial {
+                append_resume_nudge(
+                    &session,
                     &record.session_id,
-                    &nudge,
-                    Some(&ids::transient_resume_nudge_entry_id(
-                        &record.turn_id,
-                        attempt,
-                    )),
-                    None,
-                    Some(&origin(&record.turn_id)),
+                    &record.turn_id,
+                    entry,
+                    &reason,
                 )
                 .await?;
-            record.transient_resumes = attempt;
-            return advance(deps, &mut record).await;
+            }
+            // An overloaded provider asked again at once fails again: back off.
+            let delay = transient_resume_delay(attempt);
+            persist_next_step(deps, &mut record).await?;
+            crate::session_status::write_phase(
+                deps,
+                &record,
+                &format!("retrying in {} s", delay.as_secs()),
+            )
+            .await;
+            return Ok(enqueue_step_after(deps, &record, delay));
         }
-        return finalize_failed(deps, &session, &mut record, &reason, failure).await;
+        return Box::pin(finalize_failed(
+            deps,
+            &session,
+            &mut record,
+            &reason,
+            failure,
+        ))
+        .await;
     }
 
-    if record.transient_resumes > 0 {
-        let attempt = record.transient_resumes;
+    if let Some((attempt, entry)) = end_transient_streak(&mut record) {
         let _ = session
             .append_custom(
                 &record.session_id,
@@ -1496,34 +2154,75 @@ async fn finish_step(
                     "partial_result_available": record.result.is_some(),
                     "timestamp": AgentMessage::now_ms(),
                 }),
-                &ids::transient_recovery_entry_id(&record.turn_id, attempt, "recovered"),
+                &ids::transient_recovery_entry_id(&record.turn_id, entry, "recovered"),
                 Some(&origin(&record.turn_id)),
             )
             .await;
     }
 
-    // Trigger any function calls in content order.
+    // Call the planned functions in content order.
     let expose = record
         .options
         .functions
         .as_ref()
         .map(|f| f.expose)
-        .unwrap_or(ExposeMode::AgentTrigger);
-    let planned = policy::plan_calls(&outcome.message, expose);
-    let trigger_calls: Vec<_> = planned
+        .unwrap_or(ExposeMode::AgentCall);
+    let mut planned = policy::plan_calls(&outcome.message, expose);
+    if expose == ExposeMode::Native {
+        // The table the model was shown: a name depends on the other tools, so
+        // a newer registry can hand it to another namespace's copy.
+        policy::resolve_native_names(&mut planned, &record.native_names);
+    }
+    let dispatch_calls: Vec<_> = planned
         .iter()
-        .filter(|c| c.kind == CallKind::Trigger)
+        .filter(|c| c.kind == CallKind::Call)
         .collect();
     let submit_call = planned.iter().find(|c| c.kind == CallKind::SubmitResult);
+    // Reply text beside descriptions that all say no work remains is the
+    // final reply: the turn ends on it with no extra model step, so the
+    // answer is never asked for twice. Anything else goes on as a call step.
+    // A kept reply never ends the turn by itself: its step said work remains,
+    // so it may only announce the work.
+    let has_reply_text = crate::description::has_reply_text(&outcome.message.content);
+    let ends_on_reply = crate::description::ends_on_reply(
+        dispatch_calls
+            .iter()
+            .map(|call| (call.function_id.as_str(), &call.arguments)),
+        has_reply_text,
+        submit_call.is_some(),
+    )
+        // Under submit_result the result comes from that call: reply text
+        // beside a description goes on like any call step.
+        && !matches!(
+            strategy,
+            crate::contract::OutputStrategy::SubmitResultJson { .. }
+        );
+    let only_descriptions = dispatch_calls
+        .iter()
+        .all(|call| call.function_id == crate::description::SET_DESCRIPTION_ID);
+    // A description-only step with no text leaves the kept reply as it is.
+    if !dispatch_calls.is_empty() && (has_reply_text || !only_descriptions) {
+        // A reply beside descriptions that goes on stays the turn's answer
+        // if the next step ends with no text.
+        let describes_beside_reply = !ends_on_reply
+            && matches!(strategy, crate::contract::OutputStrategy::Text)
+            && submit_call.is_none()
+            && has_reply_text
+            && only_descriptions;
+        record.kept_reply =
+            describes_beside_reply.then(|| ContentBlock::join_text(&outcome.message.content));
+    }
 
-    if !trigger_calls.is_empty() {
+    if !dispatch_calls.is_empty() {
+        crate::session_status::write_phase(deps, &record, "running tools").await;
         let policy = CompiledPolicy::from(record.options.functions.as_ref());
         let engine = deps.engine().await;
         let session_grants =
             crate::filesystem_grants::roots(&deps.iii, &record.session_id, cfg.session_timeout_ms)
                 .await?;
-        let filesystem_root = record.options.filesystem_root().map(str::to_string);
-        for call in trigger_calls.iter().copied() {
+        // A post_call hook can move the root mid-step: later calls take it.
+        let mut filesystem_root = record.options.filesystem_root().map(str::to_string);
+        for call in dispatch_calls.iter().copied() {
             // Cancel check between tool calls. Only the in-process signal can
             // be observed here: this phase holds the session lock, so the
             // durable abort write in harness::stop is blocked behind it by
@@ -1531,14 +2230,15 @@ async fn finish_step(
             // so finalizing mid-loop loses nothing.
             if deps.cancels.is_fired(&record.turn_id) {
                 record.abort = true;
-                return finalize_cancelled(deps, &session, &mut record, "cancelled").await;
+                return Box::pin(finalize_cancelled(deps, &session, &mut record, "cancelled"))
+                    .await;
             }
 
             // Per-call checkpoint: skip done/pending, recover an interrupted
-            // trigger.
+            // call.
             match record.calls.get(&call.id).map(|c| c.state) {
                 Some(CallState::Done) | Some(CallState::Pending) => continue,
-                Some(CallState::Triggered) => {
+                Some(CallState::Dispatched) => {
                     append_unreturned(&session, &mut record, call, interrupted_result()).await?;
                     let eid = record_entry_id(&record, &call.id);
                     mark_done(&mut record, &call.id, &eid);
@@ -1548,13 +2248,13 @@ async fn finish_step(
                 _ => {}
             }
 
-            // A call still named `agent_trigger` here means plan_calls found
+            // A call still named `agent_call` here means plan_calls found
             // no resolvable `function` in its arguments (empty/null/
             // unparseable — local models flub JSON args). The wrapper is not
             // an engine function; fail locally with a teachable error instead
             // of the engine's cryptic function_not_found.
-            if call.function_id == policy::AGENT_TRIGGER_NAME {
-                let data = trigger::wrapper_without_target_result(&call.arguments);
+            if policy::is_agent_call_name(&call.function_id) {
+                let data = call::wrapper_without_target_result(&call.arguments);
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
                 append_function_result(
                     &session,
@@ -1565,7 +2265,7 @@ async fn finish_step(
                     &origin(&record.turn_id),
                 )
                 .await?;
-                trigger::apply_contract_updates_after_append(
+                call::apply_contract_updates_after_append(
                     &mut record.function_contract_ledger,
                     &call.id,
                     Vec::new(),
@@ -1583,8 +2283,8 @@ async fn finish_step(
             // failing — the complete-looking leading fields may be missing
             // the constraints the model was still writing. The stop reason
             // tells the model which of the two it was.
-            if trigger::arguments_degraded(&call.arguments) {
-                let data = trigger::truncated_arguments_result(
+            if call::arguments_degraded(&call.arguments) {
+                let data = call::truncated_arguments_result(
                     &call.function_id,
                     &call.arguments,
                     outcome.message.stop_reason,
@@ -1599,7 +2299,7 @@ async fn finish_step(
                     &origin(&record.turn_id),
                 )
                 .await?;
-                trigger::apply_contract_updates_after_append(
+                call::apply_contract_updates_after_append(
                     &mut record.function_contract_ledger,
                     &call.id,
                     Vec::new(),
@@ -1609,14 +2309,25 @@ async fn finish_step(
                 continue;
             }
 
+            // Where the call runs, and where a call without `namespace` would:
+            // the harness answers its own controls only when the two agree.
+            let namespace = crate::clients::engine::resolve_namespace(
+                &call.function_id,
+                call.namespace.as_deref(),
+            );
+            let implicit = crate::clients::engine::resolve_namespace(&call.function_id, None);
+
             // Fail-closed glob policy first — structural and final. Hooks run
             // only after it passes (a denial never reaches a hook).
-            if !policy.allows(&call.function_id) {
+            if !policy.allows_in(&namespace, &call.function_id) {
                 let functions = deps.functions().await;
                 let did_you_mean =
-                    trigger::closest_permitted(&call.function_id, &policy, &functions);
-                let data =
-                    trigger::denied_result_with_hint(&call.function_id, did_you_mean.as_deref());
+                    call::closest_permitted(&namespace, &call.function_id, &policy, &functions);
+                let data = call::denied_result_with_hint(
+                    &call.function_id,
+                    did_you_mean.as_deref(),
+                    &call::permitted_namespaces(&call.function_id, &policy, &functions),
+                );
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
                 append_function_result(
                     &session,
@@ -1627,7 +2338,7 @@ async fn finish_step(
                     &origin(&record.turn_id),
                 )
                 .await?;
-                trigger::apply_contract_updates_after_append(
+                call::apply_contract_updates_after_append(
                     &mut record.function_contract_ledger,
                     &call.id,
                     Vec::new(),
@@ -1640,9 +2351,9 @@ async fn finish_step(
             // A call that already failed identically this turn is answered
             // locally before any hook or approval runs: re-running it would
             // only return the error the model has already seen.
-            let failure_key = trigger::call_digest(&call.function_id, &call.arguments);
+            let failure_key = call::call_digest(&namespace, &call.function_id, &call.arguments);
             if let Some(data) = failure_key.as_deref().and_then(|key| {
-                trigger::repeated_failure_result(&record.failed_calls, key, &call.function_id)
+                call::repeated_failure_result(&record.failed_calls, key, &call.function_id)
             }) {
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
                 append_function_result(
@@ -1654,7 +2365,7 @@ async fn finish_step(
                     &origin(&record.turn_id),
                 )
                 .await?;
-                trigger::apply_contract_updates_after_append(
+                call::apply_contract_updates_after_append(
                     &mut record.function_contract_ledger,
                     &call.id,
                     Vec::new(),
@@ -1673,6 +2384,7 @@ async fn finish_step(
             let reconciled = crate::reconcile::reconcile(
                 deps,
                 &cfg,
+                &namespace,
                 &call.function_id,
                 &call.arguments,
                 call_description(&outcome.message.content, &call.id),
@@ -1684,7 +2396,7 @@ async fn finish_step(
 
             // harness::ask is a harness control like submit_result, not a
             // dispatched function, so it is answered HERE, before the
-            // pre_trigger chain: an approval hook could only
+            // pre_call chain: an approval hook could only
             // hold it, and a held call's release re-dispatches it to the
             // registered handler, which cannot show the card. The session's
             // allow/deny policy, the repeated-failure breaker and argument
@@ -1692,17 +2404,27 @@ async fn finish_step(
             // one per step, shape, limits), record the awaiting-answer result
             // or the refusal, and mark it Done. Never parks; refusals leave the
             // turn running so the model can react.
-            if call.function_id == crate::functions::ASK_ID {
+            if call.function_id == crate::functions::ASK_ID && namespace == implicit {
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
                 // One ask per step, persisted on the record so a redelivered
                 // step still refuses a second ask and still ends on the first.
                 let mut data = match gate_ask(&mut record, strategy.is_json(), call_args) {
-                    Ok(req) => crate::ask::awaiting_result(
-                        &record.session_id,
-                        &record.turn_id,
-                        &call.id,
-                        &req,
-                    ),
+                    Ok(req) => {
+                        crate::ask_store::accept(
+                            deps,
+                            &record.session_id,
+                            &record.turn_id,
+                            &call.id,
+                            &req,
+                        )
+                        .await?;
+                        crate::ask::awaiting_result(
+                            &record.session_id,
+                            &record.turn_id,
+                            &call.id,
+                            &req,
+                        )
+                    }
                     Err(msg) => crate::ask::refused(&msg),
                 };
                 let mut ask_annotations = serde_json::Map::new();
@@ -1712,8 +2434,10 @@ async fn finish_step(
                     &mut data,
                     &mut ask_annotations,
                     reconciled.as_ref().map(|r| r.changes.as_slice()),
+                    &namespace,
                     &call.function_id,
                     call_args,
+                    crate::reconcile::contract_in_context(&record, &namespace, &call.function_id),
                 )
                 .await;
                 append_function_result(
@@ -1725,7 +2449,7 @@ async fn finish_step(
                     &origin_with(&record.turn_id, &ask_annotations),
                 )
                 .await?;
-                trigger::apply_contract_updates_after_append(
+                call::apply_contract_updates_after_append(
                     &mut record.function_contract_ledger,
                     &call.id,
                     Vec::new(),
@@ -1735,7 +2459,141 @@ async fn finish_step(
                 continue;
             }
 
-            // pre_trigger chain: deny / hold / rewrite arguments. Hooks see
+            // harness::set-description is answered here too, like the ask:
+            // the turn's own session is the only one it writes (D1, D13),
+            // through one session::patch-meta. Never parks.
+            if call.function_id == crate::description::SET_DESCRIPTION_ID && namespace == implicit {
+                let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
+                let mut data = Box::pin(set_description_result(
+                    &session,
+                    &record.session_id,
+                    call_args,
+                ))
+                .await;
+                let mut annotations = serde_json::Map::new();
+                crate::reconcile::settle_result(
+                    deps,
+                    &cfg,
+                    &mut data,
+                    &mut annotations,
+                    reconciled.as_ref().map(|r| r.changes.as_slice()),
+                    &namespace,
+                    &call.function_id,
+                    call_args,
+                    crate::reconcile::contract_in_context(&record, &namespace, &call.function_id),
+                )
+                .await;
+                append_function_result(
+                    &session,
+                    &record,
+                    call,
+                    &data,
+                    &entry_id,
+                    &origin_with(&record.turn_id, &annotations),
+                )
+                .await?;
+                call::apply_contract_updates_after_append(
+                    &mut record.function_contract_ledger,
+                    &call.id,
+                    Vec::new(),
+                );
+                mark_done(&mut record, &call.id, &entry_id);
+                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                continue;
+            }
+
+            // harness::agent::extend is answered here too: it changes this
+            // turn's own frozen prompt, which the put_turn below makes what
+            // the next generation step sends. Never parks.
+            if call.function_id == crate::agent_extend::EXTEND_ID && namespace == implicit {
+                let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
+                let mut data = Box::pin(agent_extend_result(
+                    deps,
+                    &cfg,
+                    &mut record.options,
+                    call_args,
+                ))
+                .await;
+                let extended = data.details["extended"].as_bool() == Some(true);
+                // A refusal is deterministic: let the breaker answer a third
+                // identical call without asking the directory again.
+                if let Some(key) = &failure_key {
+                    call::note_call_result(&mut record.failed_calls, key, &data);
+                }
+                let mut annotations = serde_json::Map::new();
+                crate::reconcile::settle_result(
+                    deps,
+                    &cfg,
+                    &mut data,
+                    &mut annotations,
+                    reconciled.as_ref().map(|r| r.changes.as_slice()),
+                    &namespace,
+                    &call.function_id,
+                    call_args,
+                    crate::reconcile::contract_in_context(&record, &namespace, &call.function_id),
+                )
+                .await;
+                // Store the extended prompt before the result says it is
+                // there: a failed save leaves no result claiming it.
+                if extended {
+                    crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                }
+                append_function_result(
+                    &session,
+                    &record,
+                    call,
+                    &data,
+                    &entry_id,
+                    &origin_with(&record.turn_id, &annotations),
+                )
+                .await?;
+                call::apply_contract_updates_after_append(
+                    &mut record.function_contract_ledger,
+                    &call.id,
+                    Vec::new(),
+                );
+                mark_done(&mut record, &call.id, &entry_id);
+                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                continue;
+            }
+
+            // A bound approval gate too old to show a namespace could approve a
+            // call in another one unseen: refuse it before any hook runs.
+            let gate = if namespace != implicit
+                && deps
+                    .hooks
+                    .bindings(crate::hooks::HookPoint::PreCall)
+                    .iter()
+                    .any(|b| b.target == crate::hooks::APPROVAL_GATE_ID)
+            {
+                Some(engine.approval_gate_calls_namespaces().await)
+            } else {
+                None
+            };
+            if let Some(data) =
+                call::old_gate_refusal(&call.function_id, &namespace, &implicit, gate)
+            {
+                let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
+                append_function_result(
+                    &session,
+                    &record,
+                    call,
+                    &data,
+                    &entry_id,
+                    &origin(&record.turn_id),
+                )
+                .await?;
+                call::apply_contract_updates_after_append(
+                    &mut record.function_contract_ledger,
+                    &call.id,
+                    Vec::new(),
+                );
+                mark_done(&mut record, &call.id, &entry_id);
+                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                continue;
+            }
+
+            // pre_call chain: deny / hold / rewrite arguments. Hooks see
             // args ALREADY carrying the filesystem scope stamp so an approver
             // reviews the fs_scope the call will actually run under; the stamp is
             // re-applied after the chain so a hook rewrite can never widen it.
@@ -1744,22 +2602,24 @@ async fn finish_step(
                 &call.function_id,
                 call_args.clone(),
                 filesystem_root.as_deref(),
-                &session_grants,
+                crate::filesystem_scope::session_grants_in(&namespace, &implicit, &session_grants),
                 filesystem_boundary,
             );
             let (eff_args, pre_ann) = match deps
                 .hooks
-                .run_pre_trigger(
+                .run_pre_call(
                     &record,
                     payload.step,
                     &call.id,
                     &call.function_id,
+                    &namespace,
                     &trusted_call_args,
+                    call_description(&outcome.message.content, &call.id),
                     None,
                 )
                 .await
             {
-                crate::hooks::runner::PreTriggerOutcome::Continue {
+                crate::hooks::runner::PreCallOutcome::Continue {
                     arguments,
                     annotations,
                 } => {
@@ -1767,13 +2627,17 @@ async fn finish_step(
                         &call.function_id,
                         arguments,
                         filesystem_root.as_deref(),
-                        &session_grants,
+                        crate::filesystem_scope::session_grants_in(
+                            &namespace,
+                            &implicit,
+                            &session_grants,
+                        ),
                         filesystem_boundary,
                     );
                     (arguments, annotations)
                 }
-                crate::hooks::runner::PreTriggerOutcome::Deny(reason) => {
-                    let mut data = trigger::ResultData {
+                crate::hooks::runner::PreCallOutcome::Deny(reason) => {
+                    let mut data = call::ResultData {
                         content: vec![ContentBlock::text(reason.clone())],
                         is_error: true,
                         details: json!({ "error": "hook_denied", "message": reason }),
@@ -1798,7 +2662,7 @@ async fn finish_step(
                         &origin_with(&record.turn_id, &deny_annotations),
                     )
                     .await?;
-                    trigger::apply_contract_updates_after_append(
+                    call::apply_contract_updates_after_append(
                         &mut record.function_contract_ledger,
                         &call.id,
                         Vec::new(),
@@ -1807,10 +2671,10 @@ async fn finish_step(
                     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
                     continue;
                 }
-                crate::hooks::runner::PreTriggerOutcome::Hold {
+                crate::hooks::runner::PreCallOutcome::Hold {
                     held_by, arguments, ..
                 } => {
-                    let info = trigger::PendingInfo {
+                    let info = call::PendingInfo {
                         pending_timeout_ms: None,
                         held_by: Some(held_by),
                         held_arguments: Some(arguments),
@@ -1825,14 +2689,15 @@ async fn finish_step(
             };
 
             // harness::spawn is fire-and-forget: seed a child and return its
-            // ids immediately (never invoke a target, never park). The child's
-            // result reaches consumers only through registered triggers/state.
-            // Guard failures skip post_trigger.
-            if call.function_id == crate::functions::SPAWN_ID {
+            // ids immediately (never invoke a target, never park).
+            // spawn_from_turn arms the parent's child report first; the
+            // child's end reaches the parent through it.
+            // Guard failures skip post_call.
+            if call.function_id == crate::functions::SPAWN_ID && namespace == implicit {
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
-                let (mut data, child) = match crate::subagent::spawn_from_turn(
+                let (mut data, child) = match Box::pin(crate::subagent::spawn_from_turn(
                     deps, &record, &call.id, &eff_args,
-                )
+                ))
                 .await
                 {
                     Ok(child) => (crate::subagent::spawned_result(&child), Some(child)),
@@ -1845,8 +2710,10 @@ async fn finish_step(
                     &mut data,
                     &mut spawn_annotations,
                     reconciled.as_ref().map(|r| r.changes.as_slice()),
+                    &namespace,
                     &call.function_id,
                     call_args,
+                    crate::reconcile::contract_in_context(&record, &namespace, &call.function_id),
                 )
                 .await;
                 append_function_result(
@@ -1858,7 +2725,7 @@ async fn finish_step(
                     &origin_with(&record.turn_id, &spawn_annotations),
                 )
                 .await?;
-                trigger::apply_contract_updates_after_append(
+                call::apply_contract_updates_after_append(
                     &mut record.function_contract_ledger,
                     &call.id,
                     Vec::new(),
@@ -1881,17 +2748,18 @@ async fn finish_step(
                         reconciled: None,
                         pending_timeout_ms: None,
                         pending_at: None,
+                        namespace: call.namespace.clone(),
                     },
                 );
                 crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
                 continue;
             }
 
-            // Checkpoint triggered before invoking the (at-most-once) target.
+            // Checkpoint dispatched before invoking the (at-most-once) target.
             record.calls.insert(
                 call.id.clone(),
                 CallCheckpoint {
-                    state: CallState::Triggered,
+                    state: CallState::Dispatched,
                     function_id: Some(call.function_id.clone()),
                     entry_id: None,
                     child_session_id: None,
@@ -1902,60 +2770,70 @@ async fn finish_step(
                     reconciled: None,
                     pending_timeout_ms: None,
                     pending_at: None,
+                    namespace: call.namespace.clone(),
                 },
             );
             crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
 
             // Single invocation chokepoint: subscription control calls are
             // intercepted (trusted session injected); everything else invokes the
-            // target. Then the post_trigger chain runs over the result.
+            // target. Then the post_call chain runs over the result.
             //
             // An engine dispatch is raced against `harness::stop`: a target
             // that never returns would otherwise hold this step, and the
             // session lock `harness::stop` waits on, until the dispatch
             // timeout. Interceptions are short and not drop-safe, so they run
             // uninterrupted.
-            let raw = if crate::functions::subscribe::is_locally_intercepted(
-                &call.function_id,
-                &eff_args,
-                &record.session_id,
-                true,
-            ) {
-                crate::functions::subscribe::invoke(
+            let raw = if namespace == implicit
+                && crate::functions::observe::is_locally_intercepted(
+                    &call.function_id,
+                    &eff_args,
+                    &record.session_id,
+                    true,
+                ) {
+                Box::pin(crate::functions::observe::invoke(
                     deps,
                     &engine,
                     &policy,
                     &call.function_id,
+                    call.namespace.as_deref(),
                     &eff_args,
                     &record.session_id,
                     true, // run_step holds this session's lock
-                    Some(crate::functions::subscribe::CallerModel::from_options(
+                    Some(crate::functions::observe::CallerModel::from_options(
                         &record.options,
                     )),
-                )
+                ))
                 .await
             } else {
                 let dispatch = {
                     let (deps, engine, policy) = (deps.clone(), engine.clone(), policy.clone());
                     let (function_id, args) = (call.function_id.clone(), eff_args.clone());
                     let (session_id, options) = (record.session_id.clone(), record.options.clone());
+                    let call_namespace = call.namespace.clone();
                     async move {
-                        crate::functions::subscribe::invoke(
+                        crate::functions::observe::invoke(
                             &deps,
                             &engine,
                             &policy,
                             &function_id,
+                            call_namespace.as_deref(),
                             &args,
                             &session_id,
                             true, // as inline: only interceptions read it
-                            Some(crate::functions::subscribe::CallerModel::from_options(
+                            Some(crate::functions::observe::CallerModel::from_options(
                                 &options,
                             )),
                         )
                         .await
                     }
                 };
-                match dispatch_unless_stopped(deps.cancels.watch(&record.turn_id), dispatch).await {
+                match Box::pin(dispatch_unless_stopped(
+                    deps.cancels.watch(&record.turn_id),
+                    dispatch,
+                ))
+                .await
+                {
                     Some(raw) => raw,
                     None => {
                         append_unreturned(&session, &mut record, call, stopped_result(call))
@@ -1963,36 +2841,44 @@ async fn finish_step(
                         let eid = record_entry_id(&record, &call.id);
                         mark_done(&mut record, &call.id, &eid);
                         record.abort = true;
-                        return finalize_cancelled(deps, &session, &mut record, "cancelled").await;
+                        return Box::pin(finalize_cancelled(
+                            deps,
+                            &session,
+                            &mut record,
+                            "cancelled",
+                        ))
+                        .await;
                     }
                 }
             };
             let info_raw = (call.function_id == "engine::functions::info").then(|| raw.clone());
             let post_outcome = deps
                 .hooks
-                .run_post_trigger(
+                .run_post_call(
                     &record,
                     payload.step,
                     &call.id,
                     &call.function_id,
+                    &namespace,
                     &eff_args,
                     raw,
                 )
                 .await;
             let mut annotations = pre_ann;
-            let (data, post_ann) = match post_outcome {
-                crate::hooks::runner::PostTriggerOutcome::Result {
+            let (data, post_ann, moved_root) = match post_outcome {
+                crate::hooks::runner::PostCallOutcome::Result {
                     result,
                     annotations,
-                } => (result, annotations),
-                crate::hooks::runner::PostTriggerOutcome::Hold {
+                    fs_scope_root,
+                } => (result, annotations, fs_scope_root),
+                crate::hooks::runner::PostCallOutcome::Hold {
                     held_by,
                     annotations: _,
                 } => {
-                    let info = trigger::PendingInfo {
+                    let info = call::PendingInfo {
                         pending_timeout_ms: None,
                         held_by: Some(held_by),
-                        // A post-trigger release re-invokes the target: keep
+                        // A post-call release re-invokes the target: keep
                         // the fully pre-mutated args, not the model originals.
                         held_arguments: Some(eff_args.clone()),
                         reconciled: reconciled.as_ref().map(|r| r.changes.clone()),
@@ -2008,7 +2894,7 @@ async fn finish_step(
                 annotations.insert(k, v);
             }
             let (mut data, contract_updates) = match info_raw {
-                Some(raw) => trigger::prepare_info_result(
+                Some(raw) => call::prepare_info_result(
                     &call.id,
                     &eff_args,
                     &data,
@@ -2020,7 +2906,7 @@ async fn finish_step(
             // The breaker digests the target's own result, before the harness
             // adds its reconciliation note or schema diagnosis.
             if let Some(key) = &failure_key {
-                trigger::note_call_result(&mut record.failed_calls, key, &data);
+                call::note_call_result(&mut record.failed_calls, key, &data);
             }
             crate::reconcile::settle_result(
                 deps,
@@ -2028,31 +2914,42 @@ async fn finish_step(
                 &mut data,
                 &mut annotations,
                 reconciled.as_ref().map(|r| r.changes.as_slice()),
+                &namespace,
                 &call.function_id,
                 call_args,
+                crate::reconcile::contract_in_context(&record, &namespace, &call.function_id),
             )
             .await;
+            let moved_from = adopt_moved_root(&mut record, &mut data, moved_root);
+            if moved_from.is_some() {
+                filesystem_root = record.options.filesystem_root().map(str::to_string);
+            }
             let entry_origin = origin_with(&record.turn_id, &annotations);
             let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
             append_function_result(&session, &record, call, &data, &entry_id, &entry_origin)
                 .await?;
-            trigger::apply_contract_updates_after_append(
+            call::apply_contract_updates_after_append(
                 &mut record.function_contract_ledger,
                 &call.id,
                 contract_updates,
             );
             mark_done(&mut record, &call.id, &entry_id);
             crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+            if let Some(from) = moved_from {
+                mirror_moved_root(&session, &record, &from).await;
+            }
         }
     }
 
     // If any call deferred, the turn parks: no re-enqueue while the deferred
-    // work runs (harness.md § Deferred trigger).
+    // work runs (harness.md, deferred calls).
     let has_pending = record.calls.values().any(|c| c.state == CallState::Pending);
     if has_pending {
         record.status = TurnStatus::AwaitingFunctions;
         record.updated_at = AgentMessage::now_ms();
         crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+        crate::session_status::write_phase(deps, &record, crate::session_status::PARKED_PHASE)
+            .await;
         return Ok(TurnStepResult {
             session_id: record.session_id.clone(),
             status: TurnStatus::AwaitingFunctions,
@@ -2061,31 +2958,54 @@ async fn finish_step(
         });
     }
 
-    // submit_result is terminal: triggered calls already landed above; now
+    // submit_result is terminal: dispatched calls already landed above; now
     // the harness consumes the submit_result (validate + record + finalise).
     if let Some(submit) = submit_call {
-        return handle_submit(deps, &session, &mut record, &strategy, submit).await;
+        return Box::pin(handle_submit(
+            deps,
+            &session,
+            &mut record,
+            &strategy,
+            submit,
+        ))
+        .await;
     }
 
-    // With triggered calls and no submit_result, re-enqueue so the model
+    // With dispatched calls and no submit_result, re-enqueue so the model
     // reacts to the results — unless the step showed a harness::ask card:
     // then the turn ends on the question and the answer arrives as the
     // user's next message. A user message already waiting (steering) needs
     // the model, so that step advances as usual. Steering is only read when
     // an ask was accepted, so ordinary function steps pay no extra reads.
-    if !trigger_calls.is_empty() {
+    if !dispatch_calls.is_empty() {
         let asked_this_step = ask_accepted_this_step(&record);
         let steering = asked_this_step
             && (has_user_after_watermark(&session, &record).await?
                 || has_queued(deps, &record).await?);
         if ends_after_ask(asked_this_step, submit_call.is_some(), steering) {
-            return finalize_with_contract(
+            return Box::pin(finalize_with_contract(
                 deps,
                 &session,
                 &mut record,
                 &strategy,
                 &outcome.message,
-            )
+            ))
+            .await;
+        }
+        // Like a text-only step: a waiting user message goes to the model, and
+        // the step cap does not apply. A failed write's error stays in its
+        // result for the next turn: re-asking would only draw a second answer.
+        if ends_on_reply
+            && !(has_user_after_watermark(&session, &record).await?
+                || has_queued(deps, &record).await?)
+        {
+            return Box::pin(finalize_with_contract(
+                deps,
+                &session,
+                &mut record,
+                &strategy,
+                &outcome.message,
+            ))
             .await;
         }
         return advance(deps, &mut record).await;
@@ -2093,10 +3013,78 @@ async fn finish_step(
 
     // No function calls: steering check, then finalise per the contract.
     if has_user_after_watermark(&session, &record).await? || has_queued(deps, &record).await? {
+        // The next step answers the new message, not the kept reply.
+        record.kept_reply = None;
         return advance(deps, &mut record).await;
     }
 
-    finalize_with_contract(deps, &session, &mut record, &strategy, &outcome.message).await
+    Box::pin(finalize_with_contract(
+        deps,
+        &session,
+        &mut record,
+        &strategy,
+        &outcome.message,
+    ))
+    .await
+}
+
+/// Answer one in-turn `harness::set-description` for the turn's own session:
+/// read the conversation, decide, and write with one `session::patch-meta`.
+async fn set_description_result(
+    session: &SessionClient,
+    session_id: &str,
+    args: &Value,
+) -> call::ResultData {
+    let current = match session.summary(session_id).await {
+        Ok(Some(current)) => current,
+        Ok(None) => {
+            return crate::description::write_failed(&HarnessError::Dependency(format!(
+                "session {session_id} does not exist"
+            )));
+        }
+        Err(error) => return crate::description::write_failed(&error),
+    };
+    match crate::description::decide(args, &current, AgentMessage::now_ms()) {
+        crate::description::Decision::Answer(response) => crate::description::result(&response),
+        crate::description::Decision::Write { patch, response } => {
+            match session.patch_meta(session_id, &patch).await {
+                Ok(_) => crate::description::result(&response),
+                Err(error) => crate::description::write_failed(&error),
+            }
+        }
+    }
+}
+
+/// Answer one in-turn `harness::agent::extend`: decide against the turn's
+/// options, resolve the profile under the session's current policy without
+/// the contracts it already preloads, and add it to `options`, which the
+/// caller persists. A resolution failure is the model's to read.
+async fn agent_extend_result(
+    deps: &Deps,
+    cfg: &crate::config::WorkerConfig,
+    options: &mut crate::types::turn::TurnOptions,
+    args: &Value,
+) -> call::ResultData {
+    use crate::agent_extend::{Decision, apply, decide, refused, result};
+    let profile = match decide(options, args) {
+        Decision::Refuse(reason) => return refused(&reason),
+        Decision::Answer(response) => return result(&response),
+        Decision::Resolve(profile) => profile,
+    };
+    let policy = CompiledPolicy::from(options.functions.as_ref());
+    match crate::agents::resolve_extension(
+        deps,
+        cfg,
+        &profile,
+        &policy,
+        options.preloaded_contracts.as_ref(),
+        options.skill_context.is_some(),
+    )
+    .await
+    {
+        Ok(extension) => result(&apply(options, &extension)),
+        Err(error) => refused(&error.to_string()),
+    }
 }
 
 /// Decide one in-turn `harness::ask` against the record's per-step markers
@@ -2167,19 +3155,32 @@ fn count_model_visible(rows: &[crate::state::QueuedMessage]) -> usize {
         .count()
 }
 
-/// Drain the session's message queue into the transcript in arrival order,
-/// returning how many drained rows were MODEL-VISIBLE. Idempotent: each row
-/// appends under its stored deterministic entry id, and rows are deleted only
-/// after the append lands — a redelivered step re-drains as a no-op and reports
-/// zero, since there is nothing left to drain.
-async fn drain_queued(
+/// [`drain_rows`], returning how many drained rows were MODEL-VISIBLE.
+#[cfg(test)]
+pub(crate) async fn drain_queued(
     deps: &Deps,
     session: &SessionClient,
     session_id: &str,
 ) -> Result<usize, HarnessError> {
+    let mut rows = Vec::new();
+    drain_rows(deps, session, session_id, &mut rows).await?;
+    Ok(count_model_visible(&rows))
+}
+
+/// Drain the session's message queue into the transcript in arrival order,
+/// pushing each row onto `delivered` once it is in the transcript — on error
+/// it still holds the rows that reached the transcript before the failure.
+/// Idempotent: each row appends under its stored deterministic entry id, and
+/// rows are deleted only after the append lands — a redelivered step re-drains
+/// as a no-op and delivers nothing, since there is nothing left to drain.
+async fn drain_rows(
+    deps: &Deps,
+    session: &SessionClient,
+    session_id: &str,
+    delivered: &mut Vec<crate::state::QueuedMessage>,
+) -> Result<(), HarnessError> {
     let cfg = deps.cfg().await;
     let rows = crate::state::list_queued(&deps.iii, session_id, cfg.session_timeout_ms).await?;
-    let model_visible = count_model_visible(&rows);
     for row in rows {
         session
             .append(
@@ -2190,9 +3191,19 @@ async fn drain_queued(
                 row.origin.as_ref(),
             )
             .await?;
-        crate::state::delete_queued(&deps.iii, session_id, &row.id, cfg.session_timeout_ms).await?;
+        let id = row.id.clone();
+        delivered.push(row);
+        crate::state::delete_queued(&deps.iii, session_id, &id, cfg.session_timeout_ms).await?;
     }
-    Ok(model_visible)
+    Ok(())
+}
+
+/// [`crate::bindings::note_took_wake`] for every row a drain delivered. True
+/// when one was new.
+fn note_took_wakes(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
+    rows.iter().fold(false, |new, row| {
+        crate::bindings::note_took_wake(record, &row.entry_id, row.origin.as_ref()) | new
+    })
 }
 
 /// Finalize drain: a message that parked after the loop's last in-step queue
@@ -2202,11 +3213,18 @@ async fn drain_queued(
 /// reseed a parked notification sits unread with no turn to process it, which
 /// strands an autonomous run that ended its turn expecting the fire to wake it.
 /// Never blocks the finalise.
-async fn drain_queued_best_effort(deps: &Deps, session: &SessionClient, session_id: &str) -> bool {
-    match drain_queued(deps, session, session_id).await {
-        Ok(model_visible) => model_visible > 0,
+async fn drain_queued_best_effort(
+    deps: &Deps,
+    session: &SessionClient,
+    record: &mut TurnRecord,
+) -> bool {
+    let mut rows = Vec::new();
+    let drained = drain_rows(deps, session, &record.session_id, &mut rows).await;
+    note_took_wakes(record, &rows);
+    match drained {
+        Ok(()) => count_model_visible(&rows) > 0,
         Err(e) => {
-            tracing::warn!(session_id = %session_id, error = %e, "finalize queue drain failed");
+            tracing::warn!(session_id = %record.session_id, error = %e, "finalize queue drain failed");
             false
         }
     }
@@ -2224,7 +3242,10 @@ async fn drain_queued_best_effort(deps: &Deps, session: &SessionClient, session_
 /// finalize (queue at-least-once) drains nothing and does not double-seed; a
 /// concurrent external send racing the same slot is resolved by `run_step`'s
 /// stale-turn guard, exactly as two racing sends already are.
-async fn reseed_after_finalize_drain(deps: &Deps, record: &TurnRecord) {
+async fn reseed_after_finalize_drain(
+    deps: &Deps,
+    record: &mut TurnRecord,
+) -> Result<(), HarnessError> {
     let cfg = deps.cfg().await;
     // Carry the finalized turn's lineage onto the reseeded one: it is the same
     // session continuing, so its depth still counts against the spawn budget
@@ -2235,7 +3256,7 @@ async fn reseed_after_finalize_drain(deps: &Deps, record: &TurnRecord) {
         &cfg,
         &record.session_id,
         record.options.clone(),
-        Some(record),
+        Some(&*record),
         None,
         &lineage,
     )
@@ -2246,7 +3267,61 @@ async fn reseed_after_finalize_drain(deps: &Deps, record: &TurnRecord) {
             error = %e,
             "reseed after finalize drain failed; a parked notification may be stranded",
         );
+        return settle_unreseeded(deps, record, cfg.session_timeout_ms).await;
     }
+    Ok(())
+}
+
+/// No reseeded turn replaces this record, so the terminal decision its
+/// finalize deferred is this turn's to make: drop `continues` and complete it
+/// again. Skipped once a reseeded record replaced it (a reseed whose first
+/// enqueue failed has finalized that turn itself). A failed read or write is
+/// the caller's to retry: the stored record still awaits a step, for the
+/// reseed or for this completion.
+async fn settle_unreseeded(
+    deps: &Deps,
+    record: &mut TurnRecord,
+    timeout_ms: u64,
+) -> Result<(), HarnessError> {
+    match crate::state::get_turn_unhydrated(&deps.iii, &record.session_id, timeout_ms).await? {
+        Some(current) if current.turn_id == record.turn_id => {}
+        _ => return Ok(()),
+    }
+    record.continues = false;
+    record.owes_completion = true;
+    let terminal = turn_is_terminal(deps, record).await;
+    let failed = record.status == TurnStatus::Failed;
+    record.exchange_finished = terminal;
+    // Written before the completion: the orphan redrive reseeds a stored
+    // `continues`, which must not happen after a terminal completion.
+    crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
+    crate::hooks::recall::finish_extraction(deps, record, terminal).await;
+    let error = record.result_error.as_deref().filter(|_| failed);
+    deps.events
+        .emit_completed(
+            &record.session_id,
+            &record.turn_id,
+            if failed { "failed" } else { "completed" },
+            record.result.as_ref(),
+            error,
+            error,
+            record.parent.as_ref(),
+            record.display_parent_session_id.as_deref(),
+            terminal,
+            record.context_snapshot.as_ref(),
+            crate::ask_store::open_count(deps, &record.session_id).await?,
+            record.account.as_ref(),
+        )
+        .await;
+    crate::child_report::on_completed(
+        deps,
+        record,
+        terminal,
+        if failed { "failed" } else { "completed" },
+    );
+    // A failed write leaves the marker: the completion can repeat, never be lost.
+    record.owes_completion = false;
+    crate::state::put_turn(&deps.iii, record, timeout_ms).await
 }
 
 /// Consume a `submit_result` call: validate its arguments against the
@@ -2270,7 +3345,7 @@ async fn handle_submit(
         Ok(()) => ("result recorded".to_string(), false),
         Err(msg) => (msg.clone(), true),
     };
-    let data = crate::trigger::ResultData {
+    let data = crate::call::ResultData {
         content: vec![ContentBlock::text(text)],
         is_error,
         details: Value::Null,
@@ -2285,7 +3360,7 @@ async fn handle_submit(
         &origin(&record.turn_id),
     )
     .await?;
-    trigger::apply_contract_updates_after_append(
+    call::apply_contract_updates_after_append(
         &mut record.function_contract_ledger,
         &submit.id,
         Vec::new(),
@@ -2297,7 +3372,7 @@ async fn handle_submit(
 }
 
 /// Contract-valid result → run the `post_turn` hook chain (validators
-/// attached via `engine::register_trigger` on `harness::hook::post-turn`)
+/// observing `harness::hook::on-post-turn` through `harness::observe`)
 /// before finalising; a deny re-prompts through the same retry budget as a
 /// schema failure.
 async fn complete_validated(
@@ -2334,7 +3409,13 @@ async fn finalize_with_contract(
     strategy: &crate::contract::OutputStrategy,
     message: &AssistantMessage,
 ) -> Result<TurnStepResult, HarnessError> {
-    let text = ContentBlock::join_text(&message.content);
+    let mut text = ContentBlock::join_text(&message.content);
+    // `take` clears the kept reply even when this step has text.
+    if let Some(kept) = record.kept_reply.take()
+        && text.trim().is_empty()
+    {
+        text = kept;
+    }
     match strategy {
         crate::contract::OutputStrategy::Text => {
             complete_validated(deps, session, record, json!(text)).await
@@ -2418,6 +3499,7 @@ async fn retry_or_giveup_with(
                 detail: None,
                 provider: None,
                 model: None,
+                limit: None,
             },
         )
         .await
@@ -2425,18 +3507,18 @@ async fn retry_or_giveup_with(
 }
 
 /// Persist the advanced step and re-enqueue the next `harness::turn`.
-async fn advance(deps: &Deps, record: &mut TurnRecord) -> Result<TurnStepResult, HarnessError> {
-    let cfg = deps.cfg().await;
-    let next = record.step + 1;
-    record.step = next;
-    record.status = TurnStatus::Running;
-    record.updated_at = AgentMessage::now_ms();
-    crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
+pub(crate) async fn advance(
+    deps: &Deps,
+    record: &mut TurnRecord,
+) -> Result<TurnStepResult, HarnessError> {
+    persist_next_step(deps, record).await?;
+    // Stays up through the enqueue retries and the queue wait.
+    crate::session_status::write_phase(deps, record, "queueing next step").await;
     enqueue_step(
         &deps.iii,
         &record.session_id,
         &record.turn_id,
-        next,
+        record.step,
         record.message_preview.as_deref(),
         record.depth,
     )
@@ -2444,9 +3526,17 @@ async fn advance(deps: &Deps, record: &mut TurnRecord) -> Result<TurnStepResult,
     Ok(TurnStepResult {
         session_id: record.session_id.clone(),
         status: TurnStatus::Running,
-        next_step: Some(next),
+        next_step: Some(record.step),
         skipped: false,
     })
+}
+
+async fn persist_next_step(deps: &Deps, record: &mut TurnRecord) -> Result<(), HarnessError> {
+    let cfg = deps.cfg().await;
+    record.step += 1;
+    record.status = TurnStatus::Running;
+    record.updated_at = AgentMessage::now_ms();
+    crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await
 }
 
 /// A completing turn is terminal unless its session still owns an armed wake
@@ -2454,14 +3544,14 @@ async fn advance(deps: &Deps, record: &mut TurnRecord) -> Result<TurnStepResult,
 /// with its `turn_complete` watcher armed and completes non-terminally; the
 /// final compose turn (wake consumed, nothing re-armed) is terminal.
 /// Consumers finalize a logical exchange only on `terminal: true`.
-async fn turn_is_terminal(deps: &Deps, session_id: &str) -> bool {
+async fn turn_is_terminal(deps: &Deps, record: &TurnRecord) -> bool {
     if matches!(
-        crate::functions::delete_session_tree::guard_owner(deps, session_id).await,
+        crate::functions::delete_session_tree::guard_owner(deps, &record.session_id).await,
         Ok(Some(_))
     ) {
         return true;
     }
-    !crate::bindings::session_expects_wake(deps, session_id).await
+    !crate::bindings::session_expects_wake(deps, record).await
 }
 
 /// After the terminal `Completed` write, a failed deletion-guard lookup must
@@ -2504,16 +3594,55 @@ async fn finalize_completed(
         ))
         .await;
     }
-    let woke = drain_queued_best_effort(deps, session, &record.session_id).await;
+    // Autocompact at the end of the turn (D158), before the first drain: the
+    // record stays `running` while it summarises, so a send queues and runs
+    // after it; the refreshed snapshot rides on-turn-completed. A Stop
+    // abandons the summary and the turn still completes.
+    Box::pin(crate::autocompact::at_turn_end(deps, session, record)).await;
+    let woke = drain_queued_best_effort(deps, session, record).await;
     let cfg = deps.cfg().await;
     record.status = TurnStatus::Completed;
     record.result = result.clone();
     record.result_error = None;
     record.updated_at = AgentMessage::now_ms();
     record.slim_finished();
+    record.continues = woke;
     crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
     deps.cancels.clear(&record.turn_id);
+    // Second sweep, right AFTER the terminal write, pairing with `try_enqueue`'s
+    // post-enqueue recheck: a send whose recheck still saw `Running` must have
+    // enqueued before the terminal write landed, so this sweep collects its
+    // row; a recheck that sees the terminal record seeds its own turn. Without
+    // it, a row enqueued between the first drain and the terminal write would
+    // strand — queued against a turn that will never drain again. It runs
+    // before the completion event so `terminal` and `continues` count its row.
+    let late = drain_queued_best_effort(deps, session, record).await;
+    if late && !woke {
+        record.continues = true;
+        // Best effort: failing the step here would skip the reseed below.
+        if let Err(error) = crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await
+        {
+            tracing::warn!(session_id = %record.session_id, %error, "could not mark the finished turn as continuing");
+        }
+    }
+    let woke = woke || late;
+    // A side chat's summary turn (chat-projects §2.2): its reply joins
+    // `side_chat_summaries` before clients hear the turn completed.
+    crate::side_chat::record_summary_reply(session, record).await;
+    // One decision for the proof and the event: a wake can retire in between.
+    let terminal = !woke && turn_is_terminal(deps, record).await;
+    if terminal {
+        // Stored before the event: a stop's closer must not complete this exchange again.
+        record.exchange_finished = true;
+        if let Err(error) = crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await
+        {
+            tracing::warn!(session_id = %record.session_id, %error, "could not mark the finished turn's exchange as over");
+        }
+    }
+    crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     crate::session_status::project(session, record).await;
+    // Before the event: a failed ask read below must not strand the parent until the report's deadline.
+    crate::child_report::on_completed(deps, record, terminal, "completed");
     deps.events
         .emit_completed(
             &record.session_id,
@@ -2524,8 +3653,10 @@ async fn finalize_completed(
             None,
             record.parent.as_ref(),
             record.display_parent_session_id.as_deref(),
-            turn_is_terminal(deps, &record.session_id).await,
+            terminal,
             record.context_snapshot.as_ref(),
+            crate::ask_store::open_count(deps, &record.session_id).await?,
+            record.account.as_ref(),
         )
         .await;
     // An exhausted step cap is reported as its own outcome: `completed` alone
@@ -2554,18 +3685,19 @@ async fn finalize_completed(
                 .await;
         }
     }
-    // Second sweep, AFTER the terminal write, pairing with `try_enqueue`'s
-    // post-enqueue recheck: a send whose recheck still saw `Running` must have
-    // enqueued before the terminal write landed, so this sweep collects its
-    // row; a recheck that sees the terminal record seeds its own turn. Without
-    // it, a row enqueued between the first drain and the terminal write would
-    // strand — queued against a turn that will never drain again.
-    let woke = woke || drain_queued_best_effort(deps, session, &record.session_id).await;
     // A message parked during this turn's final step was just drained to the
     // transcript with no turn to react to it; seed one now (after the terminal
-    // write above, or it would clobber the fresh turn's slot).
+    // write above, or it would clobber the fresh turn's slot). It stays after
+    // the projection and the completion event: seeded earlier, the new turn's
+    // first step (on another instance) could write `working` and emit its
+    // `on-turn-started` before this turn's `done` and `on-turn-completed`.
     if woke {
-        reseed_after_finalize_drain(deps, record).await;
+        // Best effort: the turn is already final. The record keeps `continues`
+        // or the owed completion, so the orphan redrive retries a failed settle.
+        if let Err(error) = reseed_after_finalize_drain(deps, record).await {
+            tracing::warn!(session_id = %record.session_id, %error, "could not settle a finished turn whose reseed failed");
+            crate::inflight::suspect_unenqueued(&record.session_id, &record.turn_id, record.step);
+        }
     }
     Ok(TurnStepResult {
         session_id: record.session_id.clone(),
@@ -2581,7 +3713,25 @@ struct FailurePresentation {
     next_actions: Vec<&'static str>,
 }
 
+/// The failure for an assembly overflow: [`UNKNOWN_MODEL_FAILURE`] only when
+/// the router catalog confirms it does not list the turn's model. A lookup
+/// that fails keeps [`CONTEXT_OVERFLOW_FAILURE`].
+async fn overflow_failure(deps: &Deps, record: &TurnRecord) -> FailureInfo<'static> {
+    let listed = deps
+        .router()
+        .await
+        .model_listed(record.options.provider.as_deref(), &record.options.model)
+        .await;
+    match listed {
+        Some(false) => UNKNOWN_MODEL_FAILURE,
+        _ => CONTEXT_OVERFLOW_FAILURE,
+    }
+}
+
 fn failure_class(failure: FailureInfo<'_>) -> &'static str {
+    if failure.code == UNKNOWN_MODEL_FAILURE.code {
+        return "llm.unknown_model";
+    }
     match failure.kind {
         Some(ErrorKind::AuthExpired) => "llm.auth_expired",
         Some(ErrorKind::RateLimited) => "llm.rate_limited",
@@ -2589,7 +3739,7 @@ fn failure_class(failure: FailureInfo<'_>) -> &'static str {
         Some(ErrorKind::Transient) => "llm.transient",
         Some(ErrorKind::Permanent) => "llm.permanent",
         None if failure.retryable => "llm.transient",
-        None => "llm.permanent",
+        None => "llm.unknown",
     }
 }
 
@@ -2658,6 +3808,13 @@ fn failure_presentation(public_message: &str, failure: FailureInfo<'_>) -> Failu
             "The provider disconnected before completing the response.",
             &["Retry the turn to continue."],
         ),
+        "router/stream_timeout" => (
+            "The response ran past the LLM Router stream time limit.",
+            &[
+                "Raise the stream timeout (stream_timeout_ms) in LLM Router settings, and keep the Harness router timeout (router_timeout_ms) above it.",
+                "Lower the thinking level (reasoning effort) or split the task, then retry the turn.",
+            ],
+        ),
         "router/provider_auth_expired" => (
             "The provider authentication needs attention.",
             &[
@@ -2668,6 +3825,13 @@ fn failure_presentation(public_message: &str, failure: FailureInfo<'_>) -> Failu
         "router/provider_rate_limited" => (
             "The provider is busy right now.",
             &["Wait a moment, then retry the turn."],
+        ),
+        "harness.unknown_model" => (
+            "The selected model is not in the model catalog.",
+            &[
+                "Choose another model.",
+                "Check the model id, or configure a provider that serves it.",
+            ],
         ),
         "harness.context_overflow" => (
             "The conversation could not be compacted to fit the selected model.",
@@ -2690,6 +3854,41 @@ fn failure_presentation(public_message: &str, failure: FailureInfo<'_>) -> Failu
         "router/provider_rejected" => (
             "The provider rejected this request.",
             &["Review the selected model and provider settings, then try again."],
+        ),
+        // Another provider's plan (Antigravity's, say) has no accounts to move to.
+        crate::accounts::USAGE_LIMIT_CODE
+            if failure
+                .provider
+                .is_some_and(|provider| provider != crate::accounts::PROVIDER) =>
+        {
+            (
+                "The provider's plan reached its usage limit.",
+                &[
+                    "Wait until the limit resets, then retry the turn.",
+                    "Or choose a model from another provider.",
+                ],
+            )
+        }
+        crate::accounts::USAGE_LIMIT_CODE => (
+            "This Claude Code account reached its usage limit.",
+            &[
+                "Continue on another Claude Code account.",
+                "Or wait until the limit resets, then retry the turn.",
+            ],
+        ),
+        crate::accounts::ACCOUNTS_UNAVAILABLE_CODE => (
+            "The Claude Code accounts could not be read.",
+            &[
+                "Check that the tmux worker is running and the projects file is readable.",
+                "Then retry the turn.",
+            ],
+        ),
+        crate::accounts::UNKNOWN_ACCOUNT_CODE => (
+            "The Claude Code account this conversation runs on no longer exists.",
+            &[
+                "Choose another account for the conversation or its project.",
+                "Then retry the turn.",
+            ],
         ),
         _ => match failure.kind {
             Some(ErrorKind::AuthExpired) => (
@@ -2730,6 +3929,18 @@ fn failure_presentation(public_message: &str, failure: FailureInfo<'_>) -> Failu
     }
 }
 
+/// The failure the record keeps: a usage limit, and a pin to a gone
+/// account, name the account (contract D).
+fn stored_failure(record: &TurnRecord, failure: FailureInfo<'_>) -> TurnFailure {
+    let mut stored = failure.stored();
+    if let Some(account) = record.account.as_ref()
+        && (stored.details.is_some() || failure.code == UNKNOWN_ACCOUNT_FAILURE.code)
+    {
+        stored.details.get_or_insert_with(Default::default).account = Some(account.id.clone());
+    }
+    stored
+}
+
 async fn finalize_failed(
     deps: &Deps,
     session: &SessionClient,
@@ -2737,52 +3948,82 @@ async fn finalize_failed(
     public_message: &str,
     failure: FailureInfo<'_>,
 ) -> Result<TurnStepResult, HarnessError> {
-    let woke = drain_queued_best_effort(deps, session, &record.session_id).await;
+    let woke = drain_queued_best_effort(deps, session, record).await;
     let cfg = deps.cfg().await;
     let presentation = failure_presentation(public_message, failure);
     let summary = presentation.summary;
     let detail = failure.detail.unwrap_or(public_message);
+    let mut terminal = !woke && turn_is_terminal(deps, record).await;
     record.status = TurnStatus::Failed;
+    record.exchange_finished = terminal;
+    record.continues = woke;
     record.result_error = Some(summary.clone());
+    record.failure = Some(stored_failure(record, failure));
     record.updated_at = AgentMessage::now_ms();
     record_failure_telemetry(record, detail, failure);
     record.slim_finished();
     crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
+    // Second sweep, as in `finalize_completed`: right after the terminal write
+    // and before the proof and the event, so both count a row enqueued between
+    // the first drain and that write.
+    let late = drain_queued_best_effort(deps, session, record).await;
+    if late && !woke {
+        terminal = false;
+        record.exchange_finished = false;
+        record.continues = true;
+        // Best effort: failing the step here would skip the reseed below.
+        if let Err(error) = crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await
+        {
+            tracing::warn!(session_id = %record.session_id, %error, "could not mark the failed turn as continuing");
+        }
+    }
+    let woke = woke || late;
+    crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     deps.cancels.clear(&record.turn_id);
+    let mut entry = json!({
+        "status": "error",
+        "summary": summary,
+        "reason": detail,
+        "code": failure.code,
+        "class": failure_class(failure),
+        "message": public_message,
+        "detail": detail,
+        "provider": failure.provider.or(record.options.provider.as_deref()),
+        "model": failure.model.unwrap_or(&record.options.model),
+        "retryable": failure.retryable,
+        "phase": failure.phase,
+        "partial_result_available": record.result.is_some(),
+        "recovery": {
+            "attempted": record.transient_resumes,
+            "max_attempts": record.options.max_transient_resumes,
+            "outcome": if record.transient_resumes > 0 { "exhausted" } else { "not_attempted" },
+        },
+        "next_actions": presentation.next_actions,
+        "artifacts": {
+            "session_id": record.session_id,
+            "turn_id": record.turn_id,
+        },
+        "timestamp": AgentMessage::now_ms(),
+    });
+    if let Some(details) = record
+        .failure
+        .as_ref()
+        .and_then(|failure| failure.details.as_ref())
+    {
+        entry["details"] = json!(details);
+    }
     let _ = session
         .append_custom(
             &record.session_id,
             "error",
-            json!({
-                "status": "error",
-                "summary": summary,
-                "reason": detail,
-                "code": failure.code,
-                "class": failure_class(failure),
-                "message": public_message,
-                "detail": detail,
-                "provider": failure.provider.or(record.options.provider.as_deref()),
-                "model": failure.model.unwrap_or(&record.options.model),
-                "retryable": failure.retryable,
-                "phase": failure.phase,
-                "partial_result_available": record.result.is_some(),
-                "recovery": {
-                    "attempted": record.transient_resumes,
-                    "max_attempts": record.options.max_transient_resumes,
-                    "outcome": if record.transient_resumes > 0 { "exhausted" } else { "not_attempted" },
-                },
-                "next_actions": presentation.next_actions,
-                "artifacts": {
-                    "session_id": record.session_id,
-                    "turn_id": record.turn_id,
-                },
-                "timestamp": AgentMessage::now_ms(),
-            }),
+            entry,
             &format!("e_{}_error", record.turn_id),
             Some(&origin(&record.turn_id)),
         )
         .await;
     crate::session_status::project(session, record).await;
+    // Before the event: a failed ask read below must not strand the parent until the report's deadline.
+    crate::child_report::on_completed(deps, record, terminal, "failed");
     deps.events
         .emit_completed(
             &record.session_id,
@@ -2793,19 +4034,17 @@ async fn finalize_failed(
             Some(&summary),
             record.parent.as_ref(),
             record.display_parent_session_id.as_deref(),
-            turn_is_terminal(deps, &record.session_id).await,
+            terminal,
             record.context_snapshot.as_ref(),
+            crate::ask_store::open_count(deps, &record.session_id).await?,
+            record.account.as_ref(),
         )
         .await;
     crate::usage_report::report(deps, record, "failed", Some(failure_class(failure))).await;
     if let Some(parent) = record.parent.clone() {
-        // Settle any parked parent call. Fire-and-forget spawns settled `Done`
-        // at spawn time, so this usually no-ops — and that is the whole story:
-        // a child's failure reaches its parent only through the medium the
-        // child was told to write (an `error` status it managed to record) or
-        // through the parent's own deadlines (a `timer` wake, a binding
-        // `lifecycle`, a `harness::status` poll). Nothing is injected into the
-        // parent session on a child's behalf.
+        // Settle any parked parent call. Spawns from a turn settled `Done` at spawn
+        // time, so this usually no-ops; the child's end reaches its parent through
+        // its child report (`child_report`), not here.
         crate::deferred::resolve_parent(
             deps,
             &parent,
@@ -2815,15 +4054,16 @@ async fn finalize_failed(
         )
         .await;
     }
-    // Second post-terminal sweep, as in `finalize_completed`: closes the
-    // enqueue-after-drain window against `try_enqueue`'s recheck.
-    let woke = woke || drain_queued_best_effort(deps, session, &record.session_id).await;
     // As in `finalize_completed`: a message that parked during the failing
     // turn's final step is genuine new input (a notification, a steer) and
     // deserves a turn, the same as an external send arriving at a failed
     // session. Gated on the drain, so it cannot loop on the failure itself.
     if woke {
-        reseed_after_finalize_drain(deps, record).await;
+        // Best effort, as in `finalize_completed`.
+        if let Err(error) = reseed_after_finalize_drain(deps, record).await {
+            tracing::warn!(session_id = %record.session_id, %error, "could not settle a finished turn whose reseed failed");
+            crate::inflight::suspect_unenqueued(&record.session_id, &record.turn_id, record.step);
+        }
     }
     Ok(TurnStepResult {
         session_id: record.session_id.clone(),
@@ -2848,20 +4088,57 @@ fn llm_failure_info<'a>(
         Some(ErrorKind::Permanent) => "llm.permanent",
         None => "llm.generation_failed",
     };
+    // A usage limit stays `rate_limited` on the wire (D147), but no retry
+    // can pass it before its reset: the transient resume skips it.
+    let limit = ErrorDetails::usage_limit(error.and_then(|error| error.error_details.as_ref()));
     FailureInfo {
-        code: error
-            .and_then(|error| error.code.as_deref())
-            .filter(|code| !code.is_empty())
-            .unwrap_or(fallback_code),
+        code: if limit.is_some() {
+            crate::accounts::USAGE_LIMIT_CODE
+        } else {
+            error
+                .and_then(|error| error.code.as_deref())
+                .filter(|code| !code.is_empty())
+                .unwrap_or(fallback_code)
+        },
         phase: "generation",
-        retryable: error
-            .and_then(|error| error.retryable)
-            .unwrap_or_else(|| kind.is_some_and(ErrorKind::is_retryable)),
+        retryable: limit.is_none()
+            && error
+                .and_then(|error| error.retryable)
+                .unwrap_or_else(|| kind.is_some_and(ErrorKind::is_retryable)),
         kind,
         detail: error.and_then(|error| error.detail.as_deref()),
         provider,
         model,
+        limit,
     }
+}
+
+/// The message that resumes a generation cut after streaming part of its
+/// answer: the transient resume's, and `harness::retry`'s when the failed
+/// turn left partial output.
+pub(crate) async fn append_resume_nudge(
+    session: &SessionClient,
+    session_id: &str,
+    turn_id: &str,
+    attempt: u32,
+    reason: &str,
+) -> Result<(), HarnessError> {
+    let nudge = AgentMessage::user_text(format!(
+        "The provider/router ended transiently after streaming the previous partial \
+         response: {reason}. Resume from the transcript and return the complete deliverable, \
+         incorporating the previous partial even if it was already nearly complete. Do not \
+         repeat function calls that already have successful results."
+    ));
+    session
+        .append(
+            session_id,
+            &nudge,
+            Some(&ids::transient_resume_nudge_entry_id(turn_id, attempt)),
+            None,
+            Some(&origin(turn_id)),
+        )
+        .await?;
+    Ok(())
 }
 
 fn record_recovery_telemetry(record: &TurnRecord, reason: &str, attempt: u32) {
@@ -2919,11 +4196,7 @@ fn record_failure_telemetry(record: &TurnRecord, reason: &str, failure: FailureI
 /// into a successful turn result. Text stays ergonomic; non-text blocks retain
 /// their typed wire shape. Blank text alone is not a recoverable partial.
 fn assistant_partial_result(message: &AssistantMessage) -> Option<Value> {
-    if message
-        .content
-        .iter()
-        .all(|block| matches!(block, ContentBlock::Text { text } if text.trim().is_empty()))
-    {
+    if !message.has_content() {
         return None;
     }
     let text = ContentBlock::join_text(&message.content);
@@ -2940,16 +4213,165 @@ fn preserve_assistant_partial(current: &mut Option<Value>, message: &AssistantMe
     }
 }
 
+/// The first step could not decide the turn's Claude Code account (tmux or
+/// the projects could not be read): spend one transient resume and run the
+/// first step again, after a pause. Nothing was generated, so the turn
+/// starts over from the transcript as it is.
+async fn retry_account_resolution(
+    deps: &Deps,
+    session: &SessionClient,
+    record: &mut TurnRecord,
+    detail: &str,
+) -> Result<TurnStepResult, HarnessError> {
+    let cfg = deps.cfg().await;
+    let (attempt, entry) = spend_transient_resume(record);
+    tracing::warn!(
+        session_id = %record.session_id,
+        turn_id = %record.turn_id,
+        attempt,
+        detail,
+        "the turn's Claude Code account could not be decided; trying again"
+    );
+    record_recovery_telemetry(record, detail, attempt);
+    let _ = session
+        .append_custom(
+            &record.session_id,
+            "recovery",
+            json!({
+                "status": "recovering",
+                "summary": format!(
+                    "Reading the Claude Code accounts again ({attempt}/{}).",
+                    record.options.max_transient_resumes
+                ),
+                "reason": crate::accounts::ACCOUNTS_UNAVAILABLE_MESSAGE,
+                "detail": detail,
+                "code": crate::accounts::ACCOUNTS_UNAVAILABLE_CODE,
+                "phase": "pre_turn",
+                "attempt": attempt,
+                "max_attempts": record.options.max_transient_resumes,
+                "partial_result_available": false,
+                "timestamp": AgentMessage::now_ms(),
+            }),
+            &ids::transient_recovery_entry_id(&record.turn_id, entry, "recovering"),
+            Some(&origin(&record.turn_id)),
+        )
+        .await;
+    record.updated_at = AgentMessage::now_ms();
+    crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
+    tokio::time::sleep(std::time::Duration::from_millis(
+        ACCOUNT_RETRY_BACKOFF_MS * u64::from(attempt),
+    ))
+    .await;
+    enqueue_step(
+        &deps.iii,
+        &record.session_id,
+        &record.turn_id,
+        record.step,
+        record.message_preview.as_deref(),
+        record.depth,
+    )
+    .await?;
+    Ok(TurnStepResult {
+        session_id: record.session_id.clone(),
+        status: TurnStatus::Running,
+        next_step: Some(record.step),
+        skipped: false,
+    })
+}
+
 fn transient_resume_allowed(
-    error_kind: Option<crate::types::event::ErrorKind>,
+    retryable: bool,
     resumes: u32,
     max_resumes: u32,
     turn_count: u32,
     max_turns: u32,
 ) -> bool {
-    error_kind.is_some_and(|kind| kind.is_retryable())
-        && resumes < max_resumes
-        && turn_count < max_turns
+    retryable && resumes < max_resumes && turn_count < max_turns
+}
+
+/// Spend one transient resume. Returns its attempt in the current streak (the
+/// "(n/max)" users read) and its turn-wide number, which keys its transcript
+/// entries: attempts restart after a success, entry ids must not.
+pub(crate) fn spend_transient_resume(record: &mut TurnRecord) -> (u32, u32) {
+    // A record from before the turn-wide count has spent at least its streak.
+    let spent = record.transient_resumes_total.max(record.transient_resumes);
+    record.transient_resumes += 1;
+    record.transient_resumes_total = spent + 1;
+    (record.transient_resumes, record.transient_resumes_total)
+}
+
+/// A generation succeeded: end the streak, so a later failure gets the whole
+/// budget again. Returns the streak's last attempt and entry number, if any.
+fn end_transient_streak(record: &mut TurnRecord) -> Option<(u32, u32)> {
+    let attempt = std::mem::take(&mut record.transient_resumes);
+    // A record from before the turn-wide count keeps what its streak spent.
+    record.transient_resumes_total = record.transient_resumes_total.max(attempt);
+    (attempt > 0).then_some((attempt, record.transient_resumes_total))
+}
+
+/// The pause before a streak's `attempt`th resume calls the provider again:
+/// 2 s, 8 s, then 30 s. An overload outlasts an immediate retry, and the cap
+/// keeps a stalled turn responsive and far inside the orphan re-drive window.
+fn transient_resume_delay(attempt: u32) -> std::time::Duration {
+    const FIRST_MS: u64 = 2_000;
+    const MAX_MS: u64 = 30_000;
+    let factor = 4u64.saturating_pow(attempt.saturating_sub(1));
+    std::time::Duration::from_millis(FIRST_MS.saturating_mul(factor).min(MAX_MS))
+}
+
+/// Enqueue `record`'s persisted step after `delay` from a detached task, so the
+/// wait holds no turn-queue slot, session lock or in-flight mark. A stop during
+/// the wait finds the session idle and re-drives the step itself, which ends the
+/// turn cancelled; this enqueue then arrives stale and is dropped. A crash
+/// during the wait leaves a `Running` record for the orphan re-drive.
+fn enqueue_step_after(
+    deps: &Deps,
+    record: &TurnRecord,
+    delay: std::time::Duration,
+) -> TurnStepResult {
+    use iii_helpers::observability::opentelemetry::trace::FutureExt as _;
+    let deps = deps.clone();
+    let (session_id, turn_id, step, preview, depth) = (
+        record.session_id.clone(),
+        record.turn_id.clone(),
+        record.step,
+        record.message_preview.clone(),
+        record.depth,
+    );
+    let wait = async move {
+        pause_unless_stopped(&deps.cancels, &turn_id, delay).await;
+        // A failed enqueue is already followed up (`suspect_unenqueued`).
+        if let Err(error) = enqueue_step(
+            &deps.iii,
+            &session_id,
+            &turn_id,
+            step,
+            preview.as_deref(),
+            depth,
+        )
+        .await
+        {
+            tracing::warn!(%session_id, %turn_id, %error, "could not enqueue the resumed step");
+        }
+    };
+    tokio::spawn(wait.with_context(Context::current()));
+    TurnStepResult {
+        session_id: record.session_id.clone(),
+        status: TurnStatus::Running,
+        next_step: Some(record.step),
+        skipped: false,
+    }
+}
+
+/// Sleep `delay` unless the turn is stopped first. The cancel signal is
+/// level-triggered, so a stop fired before the wait cuts it too.
+async fn pause_unless_stopped(
+    cancels: &crate::locks::TurnCancels,
+    turn_id: &str,
+    delay: std::time::Duration,
+) {
+    let mut stop = cancels.watch(turn_id);
+    let _ = tokio::time::timeout(delay, stop.wait_for(|fired| *fired)).await;
 }
 
 pub(crate) async fn finalize_cancelled(
@@ -2961,25 +4383,23 @@ pub(crate) async fn finalize_cancelled(
     // Deliver any parked rows to the transcript but do NOT reseed: the user
     // stopped this turn, so a parked notification waits for the next explicit
     // send rather than auto-waking a turn they just cancelled.
-    let _ = drain_queued_best_effort(deps, session, &record.session_id).await;
+    let _ = drain_queued_best_effort(deps, session, record).await;
     let cfg = deps.cfg().await;
+    // A stopped session's children are cancelled with it: no report is coming.
+    Box::pin(crate::child_report::drop_own_reports(
+        deps,
+        &record.session_id,
+    ))
+    .await;
+    let terminal = turn_is_terminal(deps, record).await;
     record.status = TurnStatus::Cancelled;
+    record.exchange_finished = terminal;
     record.updated_at = AgentMessage::now_ms();
     record.slim_finished();
     crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
+    crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     deps.cancels.clear(&record.turn_id);
-    // Durable stop marker: without it the transcript just ends mid-thought
-    // after a reload. Deterministic id so the live `stop-reason` notice
-    // (translate.ts) dedupes against this entry, mirroring `e_{turn}_error`.
-    let _ = session
-        .append_custom(
-            &record.session_id,
-            "notice",
-            json!({ "reason": "stopped", "message": "stopped by user." }),
-            &format!("e_{}_stopped", record.turn_id),
-            Some(&origin(&record.turn_id)),
-        )
-        .await;
+    append_stopped_notice(session, record).await;
     crate::session_status::project(session, record).await;
     deps.events
         .emit_completed(
@@ -2991,10 +4411,13 @@ pub(crate) async fn finalize_cancelled(
             Some(reason),
             record.parent.as_ref(),
             record.display_parent_session_id.as_deref(),
-            turn_is_terminal(deps, &record.session_id).await,
+            terminal,
             record.context_snapshot.as_ref(),
+            crate::ask_store::open_count(deps, &record.session_id).await?,
+            record.account.as_ref(),
         )
         .await;
+    crate::child_report::on_completed(deps, record, terminal, "cancelled");
     crate::usage_report::report(deps, record, "cancelled", None).await;
     if let Some(parent) = record.parent.clone() {
         crate::deferred::resolve_parent(deps, &parent, "cancelled", None, Some(reason)).await;
@@ -3002,13 +4425,148 @@ pub(crate) async fn finalize_cancelled(
     // Second post-terminal sweep (see `finalize_completed`): a row enqueued
     // between the first drain and the terminal write still reaches the
     // transcript. Still no reseed — the user cancelled.
-    let _ = drain_queued_best_effort(deps, session, &record.session_id).await;
+    let _ = drain_queued_best_effort(deps, session, record).await;
     Ok(TurnStepResult {
         session_id: record.session_id.clone(),
         status: TurnStatus::Cancelled,
         next_step: None,
         skipped: false,
     })
+}
+
+/// Durable stop marker: without it the transcript just ends mid-thought after a
+/// reload. Deterministic id so the live `stop-reason` notice (translate.ts) dedupes
+/// against this entry, mirroring `e_{turn}_error`.
+async fn append_stopped_notice(session: &SessionClient, record: &TurnRecord) {
+    let _ = session
+        .append_custom(
+            &record.session_id,
+            "notice",
+            json!({ "reason": "stopped", "message": "stopped by user." }),
+            &format!("e_{}_stopped", record.turn_id),
+            Some(&origin(&record.turn_id)),
+        )
+        .await;
+}
+
+/// End an exchange a stop reached while its session waited on wakes, once the last
+/// wake is gone without a delivery. Its turn completed `terminal: false`, leaving the
+/// outcome to a later turn that will not come. A parked turn's output is only its
+/// wiring, so it must not read as the session's result: it ends as cancelled. The
+/// turn's usage and parent were settled when it finished.
+///
+/// The wake that led here is already gone, so no sweep comes back to this: a store
+/// failure is retried in the background, leaving the caller free, and past that the
+/// session stays as it was, logged.
+pub(crate) async fn finish_stopped_exchange(deps: &Deps, session_id: &str, turn_id: &str) {
+    const RETRY_DELAYS_S: [u64; 4] = [1, 2, 4, 8];
+    let Err(error) = try_finish_stopped_exchange(deps, session_id, turn_id).await else {
+        return;
+    };
+    tracing::warn!(session_id, turn_id, %error, "could not end a stopped exchange; retrying");
+    let (deps, session_id, turn_id) = (deps.clone(), session_id.to_string(), turn_id.to_string());
+    tokio::spawn(async move {
+        for delay in RETRY_DELAYS_S {
+            tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+            match try_finish_stopped_exchange(&deps, &session_id, &turn_id).await {
+                Ok(()) => return,
+                Err(error) => tracing::warn!(
+                    session_id,
+                    turn_id,
+                    %error,
+                    "could not end a stopped exchange"
+                ),
+            }
+        }
+    });
+}
+
+/// Under the session lock and on a fresh record: it waits out a turn finishing its
+/// stop, leaves a turn started meanwhile alone, and only the first caller completes
+/// the exchange. A failure can repeat the completion, never lose it: the event goes
+/// first, because a waiter left without one stays stuck.
+async fn try_finish_stopped_exchange(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+) -> Result<(), HarnessError> {
+    let cfg = deps.cfg().await;
+    let _guard = deps.locks.guard(session_id).await;
+    let Some(mut record) =
+        crate::state::get_turn_unhydrated(&deps.iii, session_id, cfg.session_timeout_ms)
+            .await?
+            .filter(|record| {
+                record.turn_id == turn_id
+                    && record.status.is_terminal()
+                    && !record.exchange_finished
+            })
+    else {
+        return Ok(());
+    };
+    end_stopped_exchange(deps, &mut record).await.map(|_| ())
+}
+
+/// [`try_finish_stopped_exchange`] for a caller that holds the session lock and read
+/// `record`, finished and not yet `exchange_finished`, under it. False while a wake
+/// is left, with at most the owed-completion marker dropped: its going ends the
+/// exchange.
+pub(crate) async fn end_stopped_exchange(
+    deps: &Deps,
+    record: &mut TurnRecord,
+) -> Result<bool, HarnessError> {
+    let cfg = deps.cfg().await;
+    let session = deps.session().await;
+    let now = AgentMessage::now_ms();
+    let wake_left = deps
+        .bindings()
+        .await
+        .list_for_owner(&record.session_id)
+        .await?
+        .iter()
+        .any(|binding| crate::bindings::is_armed_wake(binding, now));
+    if wake_left {
+        // A stored marker would have the orphan redrive deliver the step every window.
+        if record.owes_completion {
+            record.owes_completion = false;
+            crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
+        }
+        return Ok(false);
+    }
+    if record.status == TurnStatus::Completed {
+        record.status = TurnStatus::Cancelled;
+        record.updated_at = now;
+        crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
+    }
+    if record.status == TurnStatus::Cancelled {
+        append_stopped_notice(&session, record).await;
+        crate::session_status::project(&session, record).await;
+    }
+    let status = match record.status {
+        TurnStatus::Failed => "failed",
+        _ => "cancelled",
+    };
+    deps.events
+        .emit_completed(
+            &record.session_id,
+            &record.turn_id,
+            status,
+            None,
+            record.result_error.as_deref(),
+            Some("cancelled by user"),
+            record.parent.as_ref(),
+            record.display_parent_session_id.as_deref(),
+            true,
+            record.context_snapshot.as_ref(),
+            crate::ask_store::open_count(deps, &record.session_id).await?,
+            record.account.as_ref(),
+        )
+        .await;
+    crate::child_report::on_completed(deps, record, true, status);
+    record.exchange_finished = true;
+    record.owes_completion = false;
+    crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
+    crate::hooks::recall::finish_extraction(deps, record, true).await;
+    Ok(true)
 }
 
 const ENQUEUE_FAILURE: FailureInfo<'static> = FailureInfo {
@@ -3019,6 +4577,7 @@ const ENQUEUE_FAILURE: FailureInfo<'static> = FailureInfo {
     detail: None,
     provider: None,
     model: None,
+    limit: None,
 };
 
 /// Finalise a freshly seeded turn whose first step could not be enqueued.
@@ -3083,7 +4642,7 @@ fn checkpoint_pending(
     record: &mut TurnRecord,
     call_id: &str,
     call: &policy::PlannedCall,
-    info: &trigger::PendingInfo,
+    info: &call::PendingInfo,
 ) {
     record.calls.insert(
         call_id.to_string(),
@@ -3099,6 +4658,7 @@ fn checkpoint_pending(
             reconciled: info.reconciled.clone(),
             pending_timeout_ms: info.pending_timeout_ms,
             pending_at: Some(AgentMessage::now_ms()),
+            namespace: call.namespace.clone(),
         },
     );
 }
@@ -3121,6 +4681,7 @@ fn mark_done(record: &mut TurnRecord, call_id: &str, entry_id: &str) {
             reconciled: None,
             pending_timeout_ms: None,
             pending_at: None,
+            namespace: record.calls.get(call_id).and_then(|c| c.namespace.clone()),
         },
     );
 }
@@ -3133,7 +4694,7 @@ async fn append_function_result(
     session: &SessionClient,
     record: &TurnRecord,
     call: &policy::PlannedCall,
-    data: &trigger::ResultData,
+    data: &call::ResultData,
     entry_id: &str,
     origin: &Value,
 ) -> Result<(), HarnessError> {
@@ -3150,7 +4711,7 @@ async fn append_function_result(
     // `session::append`. Keep the per-session step lock while the dependency
     // catches up: this append is idempotent on `entry_id`, and retaining the
     // lock prevents a restart-redelivered copy of the same step from
-    // regenerating against the still-triggered call checkpoint.
+    // regenerating against the still-dispatched call checkpoint.
     const ATTEMPTS: u32 = 10;
     const BACKOFF_MS: u64 = 250;
     for attempt in 1..=ATTEMPTS {
@@ -3197,8 +4758,8 @@ fn retryable_function_result_append_error(error: &HarnessError) -> bool {
             || message.contains("timed out"))
 }
 
-fn interrupted_result() -> trigger::ResultData {
-    trigger::ResultData {
+fn interrupted_result() -> call::ResultData {
+    call::ResultData {
         content: vec![ContentBlock::text(
             "interrupted: executed at most once, result unknown (restart during execution)"
                 .to_string(),
@@ -3211,14 +4772,14 @@ fn interrupted_result() -> trigger::ResultData {
 /// The result of a call `harness::stop` cut off before its target returned.
 /// The engine cannot reach the worker running it, so the text tells the model
 /// the effects are unknown, not undone.
-fn stopped_result(call: &policy::PlannedCall) -> trigger::ResultData {
+fn stopped_result(call: &policy::PlannedCall) -> call::ResultData {
     let msg = format!(
         "{} was stopped by the user before it returned. Its result was discarded and it may \
          still be running on its worker: do not assume it completed, and do not assume its \
          side effects were undone.",
         call.function_id
     );
-    trigger::ResultData {
+    call::ResultData {
         content: vec![ContentBlock::text(msg.clone())],
         is_error: true,
         details: json!({ "error": "cancelled", "cancelled_by": "user", "message": msg }),
@@ -3234,9 +4795,9 @@ fn stopped_result(call: &policy::PlannedCall) -> trigger::ResultData {
 async fn dispatch_unless_stopped<F>(
     mut stop: tokio::sync::watch::Receiver<bool>,
     dispatch: F,
-) -> Option<trigger::ResultData>
+) -> Option<call::ResultData>
 where
-    F: std::future::Future<Output = trigger::ResultData> + Send + 'static,
+    F: std::future::Future<Output = call::ResultData> + Send + 'static,
 {
     use iii_helpers::observability::opentelemetry::trace::FutureExt as _;
     // Carry the step's OTel context into the task (the router::chat idiom) so
@@ -3245,7 +4806,7 @@ where
         tokio::spawn(dispatch.with_context(Context::current()))
             .await
             .unwrap_or_else(|error| {
-                trigger::invocation_error_result(None, format!("dispatch task failed: {error}"))
+                call::invocation_error_result(None, format!("dispatch task failed: {error}"))
             })
     };
     tokio::select! {
@@ -3259,7 +4820,7 @@ async fn append_unreturned(
     session: &SessionClient,
     record: &mut TurnRecord,
     call: &policy::PlannedCall,
-    data: trigger::ResultData,
+    data: call::ResultData,
 ) -> Result<(), HarnessError> {
     let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
     append_function_result(
@@ -3271,7 +4832,7 @@ async fn append_unreturned(
         &origin(&record.turn_id),
     )
     .await?;
-    trigger::apply_contract_updates_after_append(
+    call::apply_contract_updates_after_append(
         &mut record.function_contract_ledger,
         &call.id,
         Vec::new(),
@@ -3303,10 +4864,8 @@ async fn has_user_after_watermark(
     let entries = session.messages(&record.session_id, true).await?;
     let mut after = false;
     for entry in entries {
-        if after {
-            if let Some(AgentMessage::User(_)) = &entry.message {
-                return Ok(true);
-            }
+        if after && let Some(AgentMessage::User(_)) = &entry.message {
+            return Ok(true);
         }
         if &entry.entry_id == watermark {
             after = true;
@@ -3341,6 +4900,9 @@ async fn assemble_context(
             .await?;
     }
     let candidate = &window.candidate;
+    let entries = inputs.entries;
+    use crate::clients::router::generation_capture as witness;
+    let capture = witness::capture_mode() == witness::CaptureMode::SyntheticIsolation;
 
     let candidate_values: Vec<Value> = candidate
         .iter()
@@ -3348,6 +4910,24 @@ async fn assemble_context(
         .collect();
 
     let context = deps.context().await;
+    // Autocompact (D159, D160): the soft budget, with the global
+    // instructions, while the setting is set and nothing paused it; the
+    // turn's provider options always, so an inline compaction runs on the
+    // conversation's account (D161).
+    let compaction_budget = record
+        .autocompact
+        .as_ref()
+        .and_then(|autocompact| autocompact.budget(record.context_snapshot.as_ref()));
+    let compaction_instructions = match compaction_budget {
+        Some(_) => crate::autocompact::global_instructions(&deps.cfg().await.autocompact),
+        None => None,
+    };
+    let provider_options = record
+        .options
+        .provider_options
+        .as_ref()
+        .filter(|options| !options.is_empty())
+        .and_then(|options| serde_json::to_value(options).ok());
     let params = crate::clients::AssembleParams {
         messages: candidate_values,
         model_id: record.options.model.clone(),
@@ -3363,12 +4943,17 @@ async fn assemble_context(
         previous_summary: anchor.summary.clone(),
         lease_key: record.session_id.clone(),
         thinking_level: record.options.thinking_level,
+        response_format: inputs.response_format.cloned(),
         tools: inputs.tools.to_vec(),
         request_overhead_tokens: inputs.request_overhead_tokens,
         // Pruning rewrites results the model already reasoned over; on a
         // model that binds thinking to the prefix that drops the reasoning
         // of every later step. Compaction still bounds the window.
         allow_prune: crate::window::binds_thinking(&record.options.model).then_some(false),
+        provenance: capture,
+        compaction_budget,
+        compaction_instructions,
+        provider_options,
     };
 
     let mut out = match context.assemble(params).await {
@@ -3425,33 +5010,88 @@ async fn assemble_context(
             ),
         }
     }
-    if out.applied.compacted {
-        if let Some(summary) = &out.applied.summary {
-            let tail_entry = out
-                .applied
-                .tail_start_index
-                .and_then(|i| usize::try_from(i).ok())
-                .and_then(|i| candidate.get(i))
-                .map(|(id, _)| id.clone());
-            let data = json!({
-                "summary": summary,
-                "tail_start_entry_id": tail_entry,
-                "tokens_before": out.applied.tokens_before,
-                "summarized_head_tokens": out.applied.summarized_head_tokens,
-                "initial_token_count": out.applied.initial_token_count,
-                "assembled_token_count": out.token_count,
-                "usable_input_tokens": out.usable,
-                "effective_max_output_tokens": out.effective_max_output_tokens,
-            });
-            let _ = session
-                .append_custom(
-                    &record.session_id,
-                    "compaction",
-                    data,
-                    &ids::compaction_entry_id(&record.turn_id, step),
-                    Some(&origin(&record.turn_id)),
-                )
-                .await;
+    // The budget context-manager applied: `min(usable, budget)`, or none. A
+    // response without the echo comes from a context-manager older than
+    // 1.3.0, which dropped the budget: the turn runs at the model's limit.
+    let applied_budget = match out.compaction_budget {
+        Some(echo) => echo,
+        None => {
+            if compaction_budget.is_some() {
+                warn_no_budget_echo(&record.session_id);
+            }
+            None
+        }
+    };
+    let mut summary_persisted = false;
+    let mut inline = None;
+    if out.applied.compacted
+        && let Some(summary) = &out.applied.summary
+    {
+        let tail_entry = out
+            .applied
+            .tail_start_index
+            .and_then(|i| usize::try_from(i).ok())
+            .and_then(|i| candidate.get(i))
+            .map(|(id, _)| id.clone());
+        // `budget`: the autocompact budget fired it (below `usable`);
+        // otherwise the model's own limit did, as before autocompact.
+        let by_budget = out
+            .compaction
+            .as_ref()
+            .is_some_and(crate::clients::context::AssembleCompaction::by_budget);
+        let (trigger, threshold_tokens, rule) = match (by_budget, record.autocompact.as_ref()) {
+            (true, Some(autocompact)) => (
+                crate::compaction::Trigger::Inline,
+                crate::autocompact::effective_tokens(autocompact.setting_tokens, out.usable),
+                Some(autocompact.rule.clone()),
+            ),
+            _ => (crate::compaction::Trigger::Limit, None, None),
+        };
+        let compaction_id = ids::inline_compaction_id(&record.turn_id, step);
+        let mut data = json!({
+            "summary": summary,
+            "tail_start_entry_id": tail_entry,
+            "tokens_before": out.applied.tokens_before,
+            "summarized_head_tokens": out.applied.summarized_head_tokens,
+            "initial_token_count": out.applied.initial_token_count,
+            "assembled_token_count": out.token_count,
+            "usable_input_tokens": out.usable,
+            "effective_max_output_tokens": out.effective_max_output_tokens,
+            "compaction_id": compaction_id,
+            "model": record.options.model,
+            "trigger": trigger,
+            "source": trigger.source(),
+            "context_before": out.applied.initial_token_count,
+            "context_after": out.token_count,
+        });
+        if let Some(threshold) = threshold_tokens {
+            data["threshold_tokens"] = json!(threshold);
+        }
+        if let Some(rule) = &rule {
+            data["rule"] = json!(rule);
+        }
+        inline = Some(InlineCompaction {
+            compaction_id,
+            entry_id: ids::compaction_entry_id(&record.turn_id, step),
+            trigger,
+            threshold_tokens,
+            rule,
+            tokens_before: out.applied.tokens_before,
+            context_before: out.applied.initial_token_count,
+            context_after: out.token_count,
+        });
+        summary_persisted = session
+            .append_custom(
+                &record.session_id,
+                "compaction",
+                data,
+                &ids::compaction_entry_id(&record.turn_id, step),
+                Some(&origin(&record.turn_id)),
+            )
+            .await
+            .is_ok();
+        if !summary_persisted {
+            inline = None;
         }
     }
 
@@ -3469,7 +5109,69 @@ async fn assemble_context(
         .iter()
         .map(|m| serde_json::to_value(m).unwrap_or(Value::Null))
         .collect();
+    let mut source_hints = witness::SourceHints::default();
+    // Capture mode only (context-manager returns provenance only when asked).
+    // Mapping comes from this actual context::assemble call, never text lookup.
+    // Summary authority is built from the renderer receipt and actual inputs.
+    if let Some(origin) = out.summary_origin.as_ref().filter(|_| capture) {
+        source_hints.invalid = witness::valid_span(&out.system_prompt, &origin.span).is_none();
+        let previous = anchor.summary.as_ref().and_then(|summary| {
+            entries
+                .get(anchor.record_index)
+                .map(|entry| (entry.entry_id.as_str(), witness::raw_digest(summary)))
+        });
+        source_hints.summary = witness::bind_summary(
+            &record.session_id,
+            origin,
+            &out.system_prompt,
+            candidate,
+            previous
+                .as_ref()
+                .map(|(entry, digest)| (*entry, digest.as_str())),
+        );
+        if summary_persisted && let Some(summary) = &source_hints.summary {
+            witness::remember_summary(
+                &record.session_id,
+                &ids::compaction_entry_id(&record.turn_id, step),
+                summary,
+            );
+        }
+    }
+    if let Some(indices) = out
+        .input_indices
+        .as_ref()
+        .filter(|m| capture && m.len() == messages.len() && m.len() <= 2048)
+    {
+        source_hints.complete = !summarized || source_hints.summary.is_some();
+        let mut seen = std::collections::HashSet::new();
+        for (index, input) in indices.iter().enumerate() {
+            if !seen.insert(*input) {
+                source_hints.complete = false;
+                source_hints.slots.clear();
+                break;
+            }
+            let Some((id, _)) = candidate.get(*input) else {
+                source_hints.complete = false;
+                source_hints.slots.clear();
+                break;
+            };
+            if let Some(slot) =
+                witness::replay_slot(&record.session_id, id, &messages[index], index)
+            {
+                source_hints.slots.push(slot);
+            } else if entries.iter().any(|entry| {
+                entry.entry_id == *id
+                    && entry
+                        .custom
+                        .as_ref()
+                        .is_some_and(|custom| custom.custom_type == crate::window::MODEL_NOTICE)
+            }) {
+                source_hints.complete = false;
+            }
+        }
+    }
     Ok(Assembled {
+        source_hints,
         system_prompt: Some(out.system_prompt),
         messages,
         usable: out.usable,
@@ -3478,19 +5180,22 @@ async fn assemble_context(
         summarized,
         summarized_head_tokens,
         breakdown: out.breakdown,
+        applied_budget,
+        compaction: out.compaction,
+        inline,
         pruned: out.applied.pruned,
     })
 }
 
 /// Everything a compacting step kept was produced before its own compaction:
-/// on a binding model strip its thinking, the same strip every later step
+/// on a model that strips thinking at compaction strip it, the same strip every later step
 /// applies (crate::window::strip_thinking_logged_before). True when it
 /// stripped, so the caller re-counts.
 fn strip_compacted_thinking(
     out: &mut crate::clients::context::AssembleOutput,
     model: &str,
 ) -> bool {
-    if !(out.applied.compacted && crate::window::binds_thinking(model)) {
+    if !(out.applied.compacted && crate::window::strips_thinking_at_compaction(model)) {
         return false;
     }
     out.messages
@@ -3502,16 +5207,16 @@ fn strip_compacted_thinking(
 /// The latest `compaction` custom entry on the path, resolved to where the
 /// model-facing window opens.
 #[derive(Debug, Default, PartialEq)]
-struct CompactionAnchor {
+pub(crate) struct CompactionAnchor {
     /// The persisted summary, passed back as `previous_summary`.
-    summary: Option<String>,
+    pub(crate) summary: Option<String>,
     /// Index into the path of the first entry the window keeps.
-    window_start: usize,
+    pub(crate) window_start: usize,
     /// Size of the history the summary replaced (display only).
-    summarized_head_tokens: Option<u64>,
+    pub(crate) summarized_head_tokens: Option<u64>,
     /// Path index of the record whose summary is in the prompt (0 when none):
     /// the entries before it were logged under a prefix that is gone.
-    record_index: usize,
+    pub(crate) record_index: usize,
 }
 
 /// Resolve the window from the latest compaction entry:
@@ -3525,7 +5230,7 @@ struct CompactionAnchor {
 /// - a record without a summary, or whose boundary is missing or not a
 ///   string: the whole path too — only an explicit JSON `null` opens the
 ///   window after the record.
-fn compaction_anchor(session_id: &str, entries: &[LoadedEntry]) -> CompactionAnchor {
+pub(crate) fn compaction_anchor(session_id: &str, entries: &[LoadedEntry]) -> CompactionAnchor {
     let latest = entries.iter().enumerate().rev().find_map(|(index, entry)| {
         let custom = entry.custom.as_ref()?;
         (custom.custom_type == "compaction").then_some((index, &custom.data))
@@ -3582,15 +5287,16 @@ fn is_context_overflow_error(error: &str) -> bool {
 }
 
 /// Fold the assembly the loop already performed into the session's context
-/// snapshot. `final_request_tokens >= assembled.token_count` when hooks or
-/// orphan repair grew the request; the difference is the hook_guidance
-/// category. No counting round trips happen here.
+/// snapshot. `post_assembly_tokens` is what hooks or orphan repair grew the
+/// request by: the hook_guidance category. No counting round trips happen
+/// here.
 fn build_context_snapshot(
     record: &TurnRecord,
     step: u64,
     assembled: &Assembled,
     final_request_tokens: u64,
     request_overhead_tokens: u64,
+    post_assembly_tokens: u64,
 ) -> crate::context_snapshot::ContextSnapshotV1 {
     use crate::context_snapshot::{ContextSnapshotV1, SnapshotCategoriesV1};
     // A context-manager that predates the breakdown response reports nothing,
@@ -3615,7 +5321,7 @@ fn build_context_snapshot(
             tools: b.tools_tokens,
             messages: b.by_role.into(),
             overhead: request_overhead_tokens,
-            hook_guidance: final_request_tokens.saturating_sub(assembled.token_count),
+            hook_guidance: post_assembly_tokens,
         },
         compacted: assembled.summarized,
         summarized_head_tokens: assembled.summarized_head_tokens,
@@ -3623,6 +5329,10 @@ fn build_context_snapshot(
         prompt_surface_digest: None,
         prompt_sections_fallback: None,
         prefix_divergences: Vec::new(),
+        autocompact: record
+            .autocompact
+            .as_ref()
+            .map(|autocompact| autocompact.snapshot(assembled.usable)),
         timestamp: AgentMessage::now_ms(),
     }
 }
@@ -3662,14 +5372,18 @@ fn compose_system_prompt(
 }
 
 /// The step's system prompt split at the cache seam: the STABLE prefix (the
-/// frozen profile/identity prompt + the frozen skills index — the same bytes
-/// for every session on the same profile) and the full prompt with the
-/// per-session runtime aid after it. The full prompt is exactly
-/// `stable + "\n\n" + aid`, which is what lets the router request carry both
-/// the flat string and the sections (MOT-4798).
+/// frozen profile/identity prompt + the frozen skills index + the static
+/// prompts of the `pre_generate` observers that select this turn
+/// ([`crate::hooks::HookRegistry::static_injections`]) — the same bytes for
+/// every session those observers select on the same profile) and the full
+/// prompt with the per-session runtime aid after it. The full prompt is
+/// exactly `stable + "\n\n" + aid`, which is what lets the router request
+/// carry both the flat string and the sections (MOT-4798); a hook prompt after
+/// the aid would be paid uncached by every session.
 fn with_runtime_context(
     system_prompt: Option<String>,
     record: &TurnRecord,
+    static_injections: &[crate::hooks::HookBinding],
     aid: &str,
 ) -> (String, Option<String>) {
     let baseline = record
@@ -3677,8 +5391,18 @@ fn with_runtime_context(
         .skill_context
         .as_ref()
         .and_then(|context| context.baseline.as_deref());
-    let stable = compose_system_prompt(system_prompt.as_deref(), baseline, None);
-    let full = compose_system_prompt(system_prompt.as_deref(), baseline, Some(aid));
+    let stable = crate::hooks::runner::with_static_prompts(
+        static_injections,
+        Some(compose_system_prompt(
+            system_prompt.as_deref(),
+            baseline,
+            None,
+        )),
+    )
+    .unwrap_or_default()
+    .trim_end_matches('\n')
+    .to_string();
+    let full = compose_system_prompt(Some(&stable), None, Some(aid));
     (stable, Some(full))
 }
 
@@ -3687,15 +5411,22 @@ fn with_runtime_context(
 /// The response-language line names the session's pinned language, once one
 /// is (`crate::language`), right after the working directory, whose path must
 /// never be read as a hint of it. Under `configured_roots` the working
-/// directory only anchors relative paths, and its line says so. A spawned
+/// directory only anchors relative paths, and its line says so. The composer
+/// args line (`crate::composer_args`) follows the language, only when the
+/// turn's agent profile has an entry. `co_author`
+/// names the turn's model for the commit trailer line (`co_author` config,
+/// MOT-5364); a model switch reaches the model as the usual notice. A spawned
 /// child's seeded `<preloaded_functions>` block closes it: after the cache
 /// seam, so it never forks the stable prefix sessions share.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn runtime_context_aid(
     session_id: &str,
     filesystem_root: Option<&str>,
     boundary: crate::filesystem_scope::FilesystemBoundary,
     response_language: Option<&ResponseLanguage>,
+    composer_args: Option<&str>,
     functions: Option<&FunctionPolicy>,
+    co_author: Option<&str>,
     seeded_contracts: Option<&str>,
 ) -> String {
     let mut lines = vec![format!("Your session id is {session_id}.")];
@@ -3711,8 +5442,16 @@ pub(crate) fn runtime_context_aid(
     if let Some(language) = response_language {
         lines.push(crate::language::runtime_line(language));
     }
+    if let Some(args) = composer_args {
+        lines.push(crate::composer_args::runtime_line(args));
+    }
     if let Some(aid) = policy_aid(functions) {
         lines.push(aid);
+    }
+    if let Some(model) = co_author {
+        lines.push(format!(
+            "End every git commit message you write with a blank line, then the trailer `Co-authored-by: iii harness ({model}) <noreply@iii.dev>`."
+        ));
     }
     let aid = lines.join("\n");
     match seeded_contracts {
@@ -3763,17 +5502,28 @@ fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
     } else {
         format!(" Deny-listed on top: {}.", p.deny.join(", "))
     };
+    // The built-in prompt says to observe future work and not to poll; it stays
+    // byte-identical across policies (shared cache prefix), so a turn that cannot
+    // observe gets the correction here instead.
+    let observe = if CompiledPolicy::from(Some(p)).allows("harness::observe") {
+        ""
+    } else {
+        " harness::observe is not available in this turn, so the guidance to observe future \
+         work and not to poll does not apply: if an outcome depends on future events, wait for \
+         it inside your allowed calls before you end the turn."
+    };
     Some(format!(
         "Your dispatch policy allows ONLY these functions: {shown}{ellipsis}.{deny} This \
          narrowed-policy instruction OVERRIDES the general discovery requirement for this turn: \
          call the listed target ids directly when the task already supplies their arguments. \
          Anything else — including discovery (engine::functions::list / ::info) unless listed \
          above — is denied. Do not probe: if the task genuinely needs an unlisted function or an \
-         unknown contract, report that blocker and finish."
+         unknown contract, report that blocker and finish.{observe}"
     ))
 }
 
 struct Assembled {
+    source_hints: crate::clients::router::generation_capture::SourceHints,
     system_prompt: Option<String>,
     messages: Vec<Value>,
     usable: u64,
@@ -3792,11 +5542,118 @@ struct Assembled {
     /// context-manager pruned or reduced function results to fit the budget
     /// this step, rewriting rows an earlier request may have sent.
     pruned: bool,
+    /// The autocompact budget context-manager applied (its echo): `None`
+    /// when none was sent, or from a context-manager older than 1.3.0.
+    applied_budget: Option<u64>,
+    /// The compaction this assembly tried, when it tried one (1.3.0).
+    compaction: Option<crate::clients::context::AssembleCompaction>,
+    /// The compaction this assembly persisted.
+    inline: Option<InlineCompaction>,
+}
+
+/// A compaction `context::assemble` ran inside a turn (contract C):
+/// `inline` at the autocompact budget, `limit` at the model's own.
+#[derive(Debug, Clone)]
+struct InlineCompaction {
+    compaction_id: String,
+    entry_id: String,
+    trigger: crate::compaction::Trigger,
+    threshold_tokens: Option<u64>,
+    rule: Option<crate::autocompact::Rule>,
+    tokens_before: Option<u64>,
+    context_before: u64,
+    context_after: u64,
+}
+
+/// A context-manager older than 1.3.0 ignores `compaction_budget`; said
+/// once per process.
+fn warn_no_budget_echo(session_id: &str) {
+    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        tracing::warn!(
+            session_id,
+            "context::assemble did not echo compaction_budget (context-manager older than 1.3.0): turns run without the autocompact cap; the end of a turn still compacts"
+        );
+    }
+}
+
+/// After an assembly (D160): an inline attempt that failed or was busy
+/// pauses the budget for the rest of the turn (no notice, no back-off), as
+/// does one that gained less than 10 % (it would fire again every step); a
+/// persisted inline or limit compaction emits its completed phase (no
+/// started phase) once, and an inline one joins the autocompact log.
+///
+/// The pause covers a failed or busy attempt at the model's own limit
+/// (`trigger: "usable"`) on purpose: that context is past the budget too,
+/// so every later step of the turn would call the summariser again at the
+/// budget on the same context. Without the budget, context-manager still
+/// compacts at `usable` as it did before autocompact.
+async fn after_assembly(
+    deps: &Deps,
+    session: &SessionClient,
+    record: &mut TurnRecord,
+    assembled: &Assembled,
+    emitted: &mut bool,
+) {
+    let small_gain = assembled.inline.as_ref().is_some_and(|inline| {
+        inline.trigger == crate::compaction::Trigger::Inline
+            && !crate::autocompact::gained_enough(inline.context_before, inline.context_after)
+    });
+    let failed = assembled
+        .compaction
+        .as_ref()
+        .is_some_and(crate::clients::context::AssembleCompaction::failed_or_busy);
+    if (failed || small_gain)
+        && assembled.applied_budget.is_some()
+        && let Some(autocompact) = record.autocompact.as_mut()
+        && !autocompact.paused
+    {
+        autocompact.paused = true;
+        if let Some(compaction) = &assembled.compaction {
+            tracing::info!(
+                session_id = %record.session_id,
+                turn_id = %record.turn_id,
+                status = %compaction.status,
+                failure = ?compaction.failure,
+                small_gain,
+                "inline autocompact paused for the rest of the turn"
+            );
+        }
+        // Stored now: a redelivered step keeps the pause.
+        let timeout = deps.cfg().await.session_timeout_ms;
+        if let Err(error) = crate::state::put_turn(&deps.iii, record, timeout).await {
+            tracing::warn!(session_id = %record.session_id, %error, "the inline autocompact pause was not stored");
+        }
+    }
+    let Some(inline) = assembled.inline.as_ref().filter(|_| !*emitted) else {
+        return;
+    };
+    *emitted = true;
+    let outcome = crate::compaction::inline_outcome(
+        &record.session_id,
+        &inline.compaction_id,
+        inline.trigger,
+        inline.threshold_tokens,
+        inline.rule.clone(),
+        inline.tokens_before,
+        Some(inline.context_before),
+        Some(inline.context_after),
+        vec![inline.entry_id.clone()],
+    );
+    deps.events
+        .emit_compaction(
+            &record.session_id,
+            crate::compaction::event_payload("completed", &outcome),
+        )
+        .await;
+    crate::autocompact::log_compaction(deps, session, &outcome).await;
 }
 
 struct ContextAssemblyInputs<'a> {
+    entries: &'a [crate::clients::session::LoadedEntry],
     system_prompt: Option<String>,
     tools: &'a [AgentFunction],
+    response_format: Option<&'a Value>,
     request_overhead_tokens: u64,
 }
 
@@ -3832,6 +5689,30 @@ fn split_prompt_sections<'a>(final_prompt: &'a str, stable: &'a str) -> Option<(
     Some((stable, rest))
 }
 
+/// Assembly headroom for what dynamic pre_generate hooks add after assembly:
+/// the hook text the session last measured (MOT-5569: code-runner's guidance
+/// alone is ~930 tokens), never below the flat reserve, which still absorbs a
+/// hook that added nothing on the measured step and text again on this one.
+fn pre_generate_allowance(dynamic_hooks: bool, measured: Option<u64>) -> u64 {
+    if !dynamic_hooks {
+        return 0;
+    }
+    measured
+        .unwrap_or_default()
+        .max(PRE_GENERATE_HOOK_ALLOWANCE_TOKENS)
+}
+
+/// What the final request grew past the request assembly built.
+/// `assembled_token_count` was fit with the reservation folded in, which is
+/// not part of the request.
+fn post_assembly_growth(
+    final_request_tokens: u64,
+    assembled_token_count: u64,
+    extra_overhead_tokens: u64,
+) -> u64 {
+    final_request_tokens.saturating_sub(assembled_token_count.saturating_sub(extra_overhead_tokens))
+}
+
 /// The reservation fold for the one-shot re-assembly: everything the final
 /// request grew beyond what assembly believed it built (`token_count`), NOT
 /// merely the overshoot past `usable`. Post-assembly additions can dwarf both
@@ -3857,27 +5738,51 @@ fn reassembly_deficit(final_request_tokens: u64, believed_token_count: u64) -> u
 /// recorded (the process died between dispatch and append), so the model is
 /// told the call ran at most once with an unknown outcome instead of "it
 /// completed earlier".
-fn elided_function_result(call_id: &str, function_id: &str, at_tail: bool) -> Value {
+///
+/// `not_sent` names an orphan whose stored arguments are degraded (a stream
+/// cut while the call was written): dispatch refuses those with a recorded
+/// result, so an orphaned one was never sent, wherever it sits. `submit_result`
+/// skips dispatch and can be recorded with degraded arguments, so it is excluded.
+fn elided_function_result(
+    call_id: &str,
+    function_id: &str,
+    at_tail: bool,
+    not_sent: Option<&str>,
+) -> Value {
     use crate::types::message::{FunctionResultMessage, FunctionResultRoleTag};
-    let (text, is_error) = if at_tail {
+    let (text, is_error, error) = if let Some(name) = not_sent {
+        (
+            format!(
+                "{name} did not run: the response was cut while this call was being written, so \
+                 it was never sent. Nothing ran. Send the complete call again if you still need \
+                 it."
+            ),
+            true,
+            "not_dispatched",
+        )
+    } else if at_tail {
         (
             "result unknown: the harness did not record this call's outcome (it was interrupted \
-             after dispatch); it ran at most once — verify its effect before repeating it",
+             after dispatch); it ran at most once — verify its effect before repeating it"
+                .to_string(),
             true,
+            "interrupted",
         )
     } else {
         (
             "result elided from the assembled context (compaction); the call completed in an \
-             earlier turn — consult the transcript if its output matters",
+             earlier turn — consult the transcript if its output matters"
+                .to_string(),
             false,
+            "elided",
         )
     };
     let message = AgentMessage::FunctionResult(FunctionResultMessage {
         role: FunctionResultRoleTag::FunctionResult,
         function_call_id: call_id.to_string(),
         function_id: function_id.to_string(),
-        content: vec![ContentBlock::text(text.to_string())],
-        details: json!({ "error": if at_tail { "interrupted" } else { "elided" } }),
+        content: vec![ContentBlock::text(text)],
+        details: json!({ "error": error }),
         is_error,
         timestamp: AgentMessage::now_ms(),
     });
@@ -3892,10 +5797,10 @@ fn patch_orphaned_calls(messages: &mut Vec<Value>) -> usize {
         }
         if let Some(blocks) = m.get("content").and_then(Value::as_array) {
             for b in blocks {
-                if b.get("type").and_then(Value::as_str) == Some("function_result") {
-                    if let Some(id) = b.get("function_call_id").and_then(Value::as_str) {
-                        resolved.insert(id.to_string());
-                    }
+                if b.get("type").and_then(Value::as_str) == Some("function_result")
+                    && let Some(id) = b.get("function_call_id").and_then(Value::as_str)
+                {
+                    resolved.insert(id.to_string());
                 }
             }
         }
@@ -3904,25 +5809,36 @@ fn patch_orphaned_calls(messages: &mut Vec<Value>) -> usize {
     let mut patched = 0usize;
     let mut i = 0;
     while i < messages.len() {
-        let mut missing: Vec<(String, String)> = Vec::new();
-        if messages[i].get("role").and_then(Value::as_str) == Some("assistant") {
-            if let Some(blocks) = messages[i].get("content").and_then(Value::as_array) {
-                for b in blocks {
-                    if b.get("type").and_then(Value::as_str) != Some("function_call") {
-                        continue;
-                    }
-                    let Some(id) = b.get("id").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    if resolved.contains(id) {
-                        continue;
-                    }
-                    let fid = b
-                        .get("function_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown");
-                    missing.push((id.to_string(), fid.to_string()));
+        let mut missing: Vec<(String, String, Option<String>)> = Vec::new();
+        if messages[i].get("role").and_then(Value::as_str) == Some("assistant")
+            && let Some(blocks) = messages[i].get("content").and_then(Value::as_array)
+        {
+            for b in blocks {
+                if b.get("type").and_then(Value::as_str) != Some("function_call") {
+                    continue;
                 }
+                let Some(id) = b.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                if resolved.contains(id) {
+                    continue;
+                }
+                let fid = b
+                    .get("function_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let arguments = b.get("arguments");
+                let not_sent = (fid != policy::SUBMIT_RESULT_NAME
+                    && arguments.is_some_and(call::arguments_degraded))
+                .then(|| {
+                    arguments
+                        .filter(|_| policy::is_agent_call_name(fid))
+                        .and_then(|a| a.get("function"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(fid)
+                        .to_string()
+                });
+                missing.push((id.to_string(), fid.to_string(), not_sent));
             }
         }
         let inserted = missing.len();
@@ -3932,8 +5848,11 @@ fn patch_orphaned_calls(messages: &mut Vec<Value>) -> usize {
         let at_tail = !messages[i + 1..]
             .iter()
             .any(|m| m.get("role").and_then(Value::as_str) == Some("assistant"));
-        for (off, (id, fid)) in missing.into_iter().enumerate() {
-            messages.insert(i + 1 + off, elided_function_result(&id, &fid, at_tail));
+        for (off, (id, fid, not_sent)) in missing.into_iter().enumerate() {
+            messages.insert(
+                i + 1 + off,
+                elided_function_result(&id, &fid, at_tail, not_sent.as_deref()),
+            );
             patched += 1;
         }
         i += 1 + inserted;
@@ -4102,37 +6021,130 @@ pub(crate) fn preloaded_stale_notice(
 /// does not list). This is the decision surface hooks reason over,
 /// independent of how tools reach the provider. `hidden` are the spawn's
 /// dispatch-only grants (`TurnRecord::dispatch_only_functions`): still
-/// callable by id, never a tool.
+/// callable by id, never a tool. The copy a bare call reaches is named by its
+/// id. In native exposure every other copy gets its own name
+/// ([`native_tool_name`]), listed in the returned table; other modes keep one
+/// tool per id.
 fn concrete_allowed_tools(
     policy: &CompiledPolicy,
     descriptors: &[crate::clients::FunctionDescriptor],
     hidden: &[String],
-) -> Vec<crate::types::model::AgentFunction> {
-    let mut tools = crate::functions::subscribe::native_control_tools(policy);
-    for descriptor in descriptors {
-        if !policy.allows(&descriptor.function_id)
-            || hidden.iter().any(|id| id == &descriptor.function_id)
-            || tools.iter().any(|tool| tool.name == descriptor.function_id)
-        {
-            continue;
-        }
-        tools.push(crate::types::model::AgentFunction {
-            name: descriptor.function_id.clone(),
-            description: descriptor.description.clone().unwrap_or_default(),
-            parameters: descriptor
+    expose: ExposeMode,
+) -> (Vec<AgentFunction>, policy::NativeNames) {
+    let mut tools = crate::functions::observe::native_control_tools(policy);
+    // A hidden grant is still called by its id, so no other copy takes that name.
+    let mut taken: std::collections::BTreeSet<String> = tools
+        .iter()
+        .map(|tool| tool.name.clone())
+        .chain(hidden.iter().cloned())
+        .collect();
+    let mut names = policy::NativeNames::new();
+    let (own, mut other): (Vec<_>, Vec<_>) = descriptors
+        .iter()
+        .filter(|d| {
+            policy.allows_in(&d.namespace, &d.function_id) && !hidden.contains(&d.function_id)
+        })
+        .partition(|d| {
+            d.namespace == crate::clients::engine::resolve_namespace(&d.function_id, None)
+        });
+    other.sort_by(|a, b| (&a.namespace, &a.function_id).cmp(&(&b.namespace, &b.function_id)));
+    let tool =
+        |name: String, description: String, d: &crate::clients::FunctionDescriptor| AgentFunction {
+            name,
+            description,
+            parameters: d
                 .parameters
                 .clone()
                 .unwrap_or_else(|| json!({ "type": "object" })),
             label: None,
             execution_mode: Some("sequential".to_string()),
-        });
+        };
+    for d in own {
+        if taken.insert(d.function_id.clone()) {
+            let description = d.description.clone().unwrap_or_default();
+            tools.push(tool(d.function_id.clone(), description, d));
+        }
+    }
+    for d in other {
+        let (ns, id) = (&d.namespace, &d.function_id);
+        let name = match expose {
+            ExposeMode::Native => {
+                let name = native_tool_name(ns, id, &taken);
+                names.insert(name.clone(), (ns.clone(), id.clone()));
+                name
+            }
+            ExposeMode::AgentCall if taken.contains(id) => continue,
+            ExposeMode::AgentCall => id.clone(),
+        };
+        taken.insert(name.clone());
+        let description = format!(
+            "Runs in namespace `{ns}`. {}",
+            d.description.as_deref().unwrap_or_default()
+        );
+        tools.push(tool(name, description, d));
     }
     tools.sort_by(|a, b| a.name.cmp(&b.name));
-    tools
+    (tools, names)
+}
+
+/// The `harness::set-description` tool for a turn, or `None` when its policy
+/// denies it or the Chat setting `descriptions.agent_writes` is off.
+fn description_tool(
+    policy: &CompiledPolicy,
+    agent_writes: bool,
+) -> Option<crate::types::model::AgentFunction> {
+    (agent_writes && policy.allows(crate::description::SET_DESCRIPTION_ID))
+        .then(crate::description::tool)
+}
+
+/// The native tool name of `function_id` in a namespace other than its
+/// implicit one: `<namespace>::<id>`, or a head of it plus a hash of the pair
+/// when that is too long or already taken; the hash is salted and retried
+/// until the name is free.
+fn native_tool_name(
+    namespace: &str,
+    function_id: &str,
+    taken: &std::collections::BTreeSet<String>,
+) -> String {
+    // 64 = strictest provider tool-name limit. llm-router sends `::` as `__` (same length) and maps it back,
+    // so a name is free only when no other tool has its wire form. `ns2` has no `_`; an id holding `__`
+    // still decodes wrong (llm-router names.rs).
+    let wire = |name: &str| name.replace("::", "__");
+    let ns2: String = namespace
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let free = |name: &str| {
+        let name = wire(name);
+        !taken.iter().any(|t| wire(t) == name)
+    };
+    let base = format!("{ns2}::{function_id}");
+    if base.len() <= 64 && free(&base) {
+        return base;
+    }
+    let head = base[..base.floor_char_boundary(55)].trim_end_matches(':');
+    // Salt 0 hashes the bare pair, so a name that was free before stays the same.
+    (0u32..)
+        .map(|salt| {
+            let seed = match salt {
+                0 => format!("{namespace}/{function_id}"),
+                n => format!("{namespace}/{function_id}/{n}"),
+            };
+            let hash = format!("{:x}", Sha256::digest(seed.as_bytes()));
+            format!("{head}-{}", &hash[..8])
+        })
+        .find(|name| free(name))
+        .expect("`taken` is finite")
 }
 
 /// The invocation-schema surface attached to the generate request
-/// (harness.md § Exposure modes). Default: the single `agent_trigger`
+/// (harness.md § Exposure modes). Default: the single `agent_call`
 /// schema, its `description` label naming the session's response language.
 /// Native: the concrete allowed tools verbatim.
 fn provider_tools(
@@ -4141,7 +6153,7 @@ fn provider_tools(
     response_language: Option<&ResponseLanguage>,
 ) -> Vec<crate::types::model::AgentFunction> {
     match expose {
-        ExposeMode::AgentTrigger => vec![policy::agent_trigger_schema(response_language)],
+        ExposeMode::AgentCall => vec![policy::agent_call_schema(response_language)],
         ExposeMode::Native => concrete.to_vec(),
     }
 }
@@ -4166,6 +6178,8 @@ impl StreamSink for SessionStreamSink {
                 &self.entry_id,
                 &message.content,
                 message.usage.as_ref(),
+                None,
+                true,
                 None,
                 Some(&origin),
             )
@@ -4192,6 +6206,117 @@ mod stack_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_regenerated_step_keeps_the_billed_generation_it_overwrites() {
+        let entries = |values: serde_json::Value| -> Vec<crate::clients::LoadedEntry> {
+            serde_json::from_value(values).unwrap()
+        };
+        let reply = serde_json::json!({"entry_id": "e_t1_2_assistant", "message": {
+            "role": "assistant", "stop_reason": "end", "model": "m", "provider": "p",
+            "timestamp": 1, "content": [{"type": "text", "text": "hi"}],
+            "usage": {"input": 10, "output": 4, "cost_usd": 0.25}}});
+        assert_eq!(
+            super::superseded_generation(&entries(serde_json::json!([reply])), "t1", 2),
+            Some(serde_json::json!({
+                "usage": {"input": 10, "output": 4, "cost_usd": 0.25}, "model": "m",
+                "provider": "p", "timestamp": 1
+            }))
+        );
+
+        // Nothing billed to keep: a first delivery, a reply cut before usage,
+        // or one a previous keep cleared.
+        assert_eq!(super::superseded_generation(&[], "t1", 2), None);
+        for usage in [serde_json::Value::Null, serde_json::json!({})] {
+            let mut unbilled = reply.clone();
+            unbilled["message"]["usage"] = usage;
+            assert_eq!(
+                super::superseded_generation(&entries(serde_json::json!([unbilled])), "t1", 2),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn an_assistant_step_carries_its_build_and_a_fingerprint_of_the_request() {
+        let tools = vec![super::AgentFunction {
+            name: "agent_call".into(),
+            description: "Call a function".into(),
+            parameters: serde_json::json!({ "type": "object" }),
+            label: None,
+            execution_mode: None,
+        }];
+        let messages = vec![serde_json::json!({ "role": "user", "content": "hi" })];
+        let annotations = serde_json::Map::new();
+        let origin =
+            |system: &str, tools: &[super::AgentFunction], messages: &[serde_json::Value]| {
+                super::generate_origin("t1", &annotations, Some(system), tools, messages)
+            };
+
+        let base = origin("be brief", &tools, &messages);
+        assert_eq!(base["turn_id"], "t1");
+        assert_eq!(base["build"], env!("GIT_SHA"));
+        assert!(!env!("GIT_SHA").is_empty());
+        assert_eq!(base["req"]["n"], 1);
+        for key in ["system_sha", "tools_sha", "messages_sha"] {
+            let sha = base["req"][key].as_str().unwrap();
+            assert!(
+                sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{key}: {sha}"
+            );
+        }
+
+        // Same request, same fingerprint; a different system prompt moves
+        // only its own digest.
+        assert_eq!(base["req"], origin("be brief", &tools, &messages)["req"]);
+        let changed = origin("be verbose", &tools, &messages);
+        assert_ne!(base["req"]["system_sha"], changed["req"]["system_sha"]);
+        for key in ["tools_sha", "messages_sha", "n"] {
+            assert_eq!(base["req"][key], changed["req"][key], "{key}");
+        }
+        let more = [messages[0].clone(), messages[0].clone()];
+        let longer = origin("be brief", &tools, &more);
+        assert_ne!(base["req"]["messages_sha"], longer["req"]["messages_sha"]);
+        assert_eq!(longer["req"]["n"], 2);
+        assert_ne!(
+            base["req"]["tools_sha"],
+            origin("be brief", &[], &messages)["req"]["tools_sha"]
+        );
+    }
+
+    #[test]
+    fn the_request_fingerprint_ignores_key_order_and_resists_hook_annotations() {
+        let forward = serde_json::json!({ "a": 1, "b": { "c": 2, "d": 3 } });
+        let reversed: serde_json::Value =
+            serde_json::from_str(r#"{ "b": { "d": 3, "c": 2 }, "a": 1 }"#).unwrap();
+        assert_eq!(super::json_sha(&forward), super::json_sha(&reversed));
+
+        let mut annotations = serde_json::Map::new();
+        annotations.insert("build".into(), "forged".into());
+        annotations.insert("req".into(), "forged".into());
+        annotations.insert("memory".into(), "bank".into());
+        let origin = super::generate_origin("t1", &annotations, None, &[], &[forward]);
+        assert_eq!(origin["build"], env!("GIT_SHA"));
+        assert!(origin["req"].is_object());
+        assert_eq!(origin["memory"], "bank");
+    }
+
+    #[test]
+    fn the_request_fingerprint_is_the_sha256_of_the_canonical_json() {
+        // The integration runner pins the same vectors when it checks a stamped
+        // entry against the request the router received.
+        let messages = [serde_json::json!({ "role": "user", "content": "hi" })];
+        let origin = super::generate_origin("t1", &serde_json::Map::new(), None, &[], &messages);
+        assert_eq!(
+            origin["req"],
+            serde_json::json!({
+                "system_sha": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+                "tools_sha": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+                "messages_sha": "4e79873118cd9be7a1f0308b9cd772950c5410c74ca3fe1ba2626cba009a9237",
+                "n": 1,
+            })
+        );
+    }
+
     fn valid_ask() -> serde_json::Value {
         serde_json::json!({ "questions": [ {
             "header": "Approach",
@@ -4320,15 +6445,15 @@ mod tests {
     use tokio::sync::Mutex;
 
     use super::{
-        call_description, cancel_requested, concrete_allowed_tools, count_model_visible,
-        dispatch_unless_stopped, retryable_function_result_append_error, transient_resume_allowed,
-        turn_step_matches,
+        ExposeMode, call_description, cancel_requested, concrete_allowed_tools,
+        count_model_visible, dispatch_unless_stopped, retryable_function_result_append_error,
+        transient_resume_allowed, turn_step_matches,
     };
 
     #[test]
     fn compaction_anchor_resolves_where_the_window_opens() {
-        use super::{compaction_anchor, CompactionAnchor, LoadedEntry};
-        use serde_json::{json, Value};
+        use super::{CompactionAnchor, LoadedEntry, compaction_anchor};
+        use serde_json::{Value, json};
         let msg = |id: &str| -> LoadedEntry {
             serde_json::from_value(json!({ "entry_id": id, "message": {
                 "role": "user", "content": [{ "type": "text", "text": id }], "timestamp": 1
@@ -4445,12 +6570,14 @@ mod tests {
                 _ => false,
             })
         };
-        let mut out = assembled(true);
-        assert!(super::strip_compacted_thinking(
-            &mut out,
-            "claude-sonnet-5-5"
-        ));
-        assert!(!thinking(&out), "stale thinking would reach the request");
+        for model in ["claude-sonnet-5-5", "codex/gpt-6.2-sol"] {
+            let mut out = assembled(true);
+            assert!(super::strip_compacted_thinking(&mut out, model));
+            assert!(
+                !thinking(&out),
+                "{model}: stale thinking would reach the request"
+            );
+        }
         for (compacted, model) in [(false, "claude-opus-5-5"), (true, "claude-sonnet-4-6")] {
             let mut out = assembled(compacted);
             assert!(!super::strip_compacted_thinking(&mut out, model));
@@ -4462,11 +6589,11 @@ mod tests {
     }
 
     #[test]
-    fn call_description_reads_only_the_agent_trigger_wrapper() {
+    fn call_description_reads_only_the_agent_call_wrapper() {
         let blocks = vec![
             ContentBlock::FunctionCall {
                 id: "c1".into(),
-                function_id: "agent_trigger".into(),
+                function_id: "agent_call".into(),
                 arguments: serde_json::json!({ "function": "x::y", "description": "look up" }),
             },
             ContentBlock::FunctionCall {
@@ -4540,6 +6667,7 @@ mod tests {
             SkillAck {
                 generation: 2,
                 fingerprint: Some("sha256:b".into()),
+                ids: None,
             },
         )
         .await
@@ -4556,6 +6684,7 @@ mod tests {
             SkillAck {
                 generation: 3,
                 fingerprint: Some("sha256:c".into()),
+                ids: None,
             },
         )
         .await
@@ -4569,7 +6698,8 @@ mod tests {
             ack,
             Some(SkillAck {
                 generation: 3,
-                fingerprint: Some("sha256:c".into())
+                fingerprint: Some("sha256:c".into()),
+                ids: None,
             })
         );
     }
@@ -4586,6 +6716,7 @@ mod tests {
         let mut ack = Some(SkillAck {
             generation: 2,
             fingerprint: Some("sha256:b".into()),
+            ids: None,
         });
 
         let result = super::persist_skill_correction(
@@ -4597,6 +6728,7 @@ mod tests {
             SkillAck {
                 generation: 3,
                 fingerprint: Some("sha256:c".into()),
+                ids: None,
             },
         )
         .await;
@@ -4616,7 +6748,7 @@ mod tests {
             "request_schema": { "type": "object" },
             "response_schema": { "type": "object" }
         });
-        let data = crate::trigger::ResultData {
+        let data = crate::call::ResultData {
             content: vec![ContentBlock::text(details.to_string())],
             is_error: false,
             details,
@@ -4625,15 +6757,15 @@ mod tests {
         let mut ledger = std::collections::BTreeMap::new();
 
         let (first, updates) =
-            crate::trigger::prepare_info_result("call-1", &arguments, &data, &ledger, true);
-        crate::trigger::apply_contract_updates_after_append(&mut ledger, "call-1", updates);
+            crate::call::prepare_info_result("call-1", &arguments, &data, &ledger, true);
+        crate::call::apply_contract_updates_after_append(&mut ledger, "call-1", updates);
 
         let (second, updates) =
-            crate::trigger::prepare_info_result("call-2", &arguments, &data, &ledger, true);
+            crate::call::prepare_info_result("call-2", &arguments, &data, &ledger, true);
         assert_eq!(second.content, first.content, "a sibling result stays full");
-        crate::trigger::apply_contract_updates_after_append(&mut ledger, "call-2", updates);
+        crate::call::apply_contract_updates_after_append(&mut ledger, "call-2", updates);
 
-        crate::trigger::retain_visible_contract_sources(
+        crate::call::retain_visible_contract_sources(
             &mut ledger,
             &[serde_json::json!({
                 "role": "function_result",
@@ -4643,7 +6775,7 @@ mod tests {
             })],
         );
         let (third, updates) =
-            crate::trigger::prepare_info_result("call-3", &arguments, &data, &ledger, true);
+            crate::call::prepare_info_result("call-3", &arguments, &data, &ledger, true);
 
         assert_eq!(
             third.content,
@@ -4662,15 +6794,9 @@ mod tests {
         assert_eq!(updates[0].1.repeats, 1);
         assert_eq!(
             first.content,
-            crate::trigger::prepare_info_result(
-                "probe",
-                &arguments,
-                &data,
-                &Default::default(),
-                true
-            )
-            .0
-            .content,
+            crate::call::prepare_info_result("probe", &arguments, &data, &Default::default(), true)
+                .0
+                .content,
             "the first result is the full (response-schema-stripped) rendering"
         );
     }
@@ -4686,20 +6812,24 @@ mod tests {
         let descriptors = vec![
             crate::clients::FunctionDescriptor {
                 function_id: "db::x".into(),
+                namespace: "default".into(),
                 description: None,
                 parameters: None,
             },
             crate::clients::FunctionDescriptor {
                 function_id: "directory::skills::get".into(),
+                namespace: "default".into(),
                 description: None,
                 parameters: None,
             },
         ];
         let hidden = vec!["directory::skills::get".to_string()];
-        let names: Vec<_> = concrete_allowed_tools(&policy, &descriptors, &hidden)
-            .into_iter()
-            .map(|tool| tool.name)
-            .collect();
+        let names: Vec<_> =
+            concrete_allowed_tools(&policy, &descriptors, &hidden, ExposeMode::AgentCall)
+                .0
+                .into_iter()
+                .map(|tool| tool.name)
+                .collect();
         assert_eq!(names, vec!["db::x"], "the grant is not a tool");
         assert!(
             policy.allows("directory::skills::get"),
@@ -4737,7 +6867,7 @@ mod tests {
             ("worker::other".into(), unrelated_source.clone()),
         ]);
 
-        crate::trigger::apply_contract_updates_after_append(
+        crate::call::apply_contract_updates_after_append(
             &mut ledger,
             "reused-call",
             vec![("worker::function".into(), replacement)],
@@ -4747,6 +6877,31 @@ mod tests {
             ledger,
             std::collections::BTreeMap::from([("worker::other".into(), unrelated_source)])
         );
+    }
+
+    #[test]
+    fn a_denied_adapter_id_is_not_a_native_tool() {
+        let policy =
+            crate::policy::CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
+                allow: vec!["*".into()],
+                deny: vec!["sandbox::fs::rm".into()],
+                expose: crate::types::turn::ExposeMode::Native,
+            }));
+        let descriptors = ["sandbox-libkrun::fs::rm", "sandbox-libkrun::fs::ls"].map(|id| {
+            crate::clients::FunctionDescriptor {
+                function_id: id.into(),
+                namespace: "default".into(),
+                description: None,
+                parameters: None,
+            }
+        });
+        let names: Vec<_> = concrete_allowed_tools(&policy, &descriptors, &[], ExposeMode::Native)
+            .0
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
+        assert!(!names.iter().any(|name| name == "sandbox-libkrun::fs::rm"));
+        assert!(names.iter().any(|name| name == "sandbox-libkrun::fs::ls"));
     }
 
     #[test]
@@ -4760,23 +6915,208 @@ mod tests {
         let descriptors = vec![
             crate::clients::FunctionDescriptor {
                 function_id: "z::last".into(),
+                namespace: "default".into(),
                 description: None,
                 parameters: None,
             },
             crate::clients::FunctionDescriptor {
                 function_id: "a::first".into(),
+                namespace: "default".into(),
                 description: None,
                 parameters: None,
             },
         ];
 
-        let names: Vec<_> = concrete_allowed_tools(&policy, &descriptors, &[])
+        let names: Vec<_> = concrete_allowed_tools(&policy, &descriptors, &[], ExposeMode::Native)
+            .0
             .into_iter()
             .map(|tool| tool.name)
             .collect();
         let mut sorted = names.clone();
         sorted.sort();
         assert_eq!(names, sorted);
+    }
+
+    #[test]
+    fn native_tools_name_other_namespace_copies_apart() {
+        use sha2::{Digest, Sha256};
+        let own = crate::clients::engine::own_namespace();
+        // `*shell::exec` keeps the harness control tools out of the list.
+        let policy =
+            crate::policy::CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
+                allow: vec!["*shell::exec".into()],
+                deny: vec![],
+                expose: ExposeMode::Native,
+            }));
+        let d = |ns: &str, id: &str| crate::clients::FunctionDescriptor {
+            function_id: id.into(),
+            namespace: ns.into(),
+            description: Some("run".into()),
+            parameters: None,
+        };
+        let hash = |s: &str| format!("{:x}", Sha256::digest(s.as_bytes()))[..8].to_string();
+        let long = "n".repeat(70);
+        let (tools, names) = concrete_allowed_tools(
+            &policy,
+            &[
+                d(&own, "shell::exec"),
+                d("zz-a", "shell::exec"),
+                d("my.box_1", "shell::exec"),
+                d(&own, "zz-a::shell::exec"),
+                d(&long, "shell::exec"),
+            ],
+            &[],
+            ExposeMode::Native,
+        );
+        let collided = format!("zz-a::shell::exec-{}", hash("zz-a/shell::exec"));
+        let shortened = format!(
+            "{}-{}",
+            "n".repeat(55),
+            hash(&format!("{long}/shell::exec"))
+        );
+        let tool_names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            tool_names,
+            vec![
+                "my-box-1::shell::exec",
+                shortened.as_str(),
+                "shell::exec",
+                "zz-a::shell::exec",
+                collided.as_str()
+            ]
+        );
+        assert_eq!(
+            names.get(&collided),
+            Some(&("zz-a".to_string(), "shell::exec".to_string()))
+        );
+        assert_eq!(
+            names.get("my-box-1::shell::exec"),
+            Some(&("my.box_1".to_string(), "shell::exec".to_string()))
+        );
+        assert_eq!(names.len(), 3);
+        assert!(
+            tools
+                .iter()
+                .find(|t| t.name == collided)
+                .unwrap()
+                .description
+                .starts_with("Runs in namespace `zz-a`. ")
+        );
+    }
+
+    #[test]
+    fn native_names_stay_apart_in_their_wire_form() {
+        let own = crate::clients::engine::own_namespace();
+        let policy =
+            crate::policy::CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
+                allow: vec!["*b::exec".into()],
+                deny: vec![],
+                expose: ExposeMode::Native,
+            }));
+        let d = |ns: &str, id: &str| crate::clients::FunctionDescriptor {
+            function_id: id.into(),
+            namespace: ns.into(),
+            description: None,
+            parameters: None,
+        };
+        let (tools, names) = concrete_allowed_tools(
+            &policy,
+            &[d(&own, "zz__b::exec"), d("zz", "b::exec")],
+            &[],
+            ExposeMode::Native,
+        );
+        // llm-router sends `::` as `__`, so `zz::b::exec` would reach the provider as the own tool's name.
+        let wire: std::collections::BTreeSet<String> =
+            tools.iter().map(|t| t.name.replace("::", "__")).collect();
+        assert_eq!(wire.len(), 2);
+        // A reply for the own tool decodes to `zz::b::exec`; it must not reach zz's copy.
+        assert_eq!(names.get("zz::b::exec"), None);
+        assert_eq!(
+            names.values().collect::<Vec<_>>(),
+            vec![&("zz".to_string(), "b::exec".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_taken_hashed_native_name_is_not_reused() {
+        use sha2::{Digest, Sha256};
+        let own = crate::clients::engine::own_namespace();
+        // The own namespace already holds zz's hashed fallback name.
+        let reserved = format!(
+            "zz::b::exec-{}",
+            &format!("{:x}", Sha256::digest(b"zz/b::exec"))[..8]
+        );
+        let policy =
+            crate::policy::CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
+                allow: vec!["*b::exec".into(), reserved.clone()],
+                deny: vec![],
+                expose: ExposeMode::Native,
+            }));
+        let d = |ns: &str, id: &str| crate::clients::FunctionDescriptor {
+            function_id: id.into(),
+            namespace: ns.into(),
+            description: None,
+            parameters: None,
+        };
+        let (tools, names) = concrete_allowed_tools(
+            &policy,
+            &[
+                d(&own, "zz__b::exec"),
+                d(&own, &reserved),
+                d("zz", "b::exec"),
+            ],
+            &[],
+            ExposeMode::Native,
+        );
+        let wire: std::collections::BTreeSet<String> =
+            tools.iter().map(|t| t.name.replace("::", "__")).collect();
+        assert_eq!(wire.len(), 3);
+        // A call to the own `reserved` tool must not be sent to zz.
+        assert_eq!(names.get(&reserved), None);
+        assert_eq!(
+            names.values().collect::<Vec<_>>(),
+            vec![&("zz".to_string(), "b::exec".to_string())]
+        );
+        assert!(tools.iter().all(|t| t.name.len() <= 64));
+    }
+
+    #[test]
+    fn other_modes_keep_one_tool_per_id_own_copy_first() {
+        let own = crate::clients::engine::own_namespace();
+        let policy =
+            crate::policy::CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
+                allow: vec!["*shell::exec".into(), "only::there".into()],
+                deny: vec![],
+                expose: ExposeMode::AgentCall,
+            }));
+        let d = |ns: &str, id: &str, description: &str| crate::clients::FunctionDescriptor {
+            function_id: id.into(),
+            namespace: ns.into(),
+            description: Some(description.into()),
+            parameters: None,
+        };
+        let (tools, names) = concrete_allowed_tools(
+            &policy,
+            &[
+                d("zz-a", "shell::exec", "theirs"),
+                d(&own, "shell::exec", "ours"),
+                d("zz-a", "only::there", "theirs"),
+            ],
+            &[],
+            ExposeMode::AgentCall,
+        );
+        let tools: Vec<(&str, &str)> = tools
+            .iter()
+            .map(|t| (t.name.as_str(), t.description.as_str()))
+            .collect();
+        assert_eq!(
+            tools,
+            vec![
+                ("only::there", "Runs in namespace `zz-a`. theirs"),
+                ("shell::exec", "ours")
+            ]
+        );
+        assert!(names.is_empty());
     }
 
     #[test]
@@ -4833,14 +7173,20 @@ mod tests {
             Some(&english),
             None,
             None,
+            None,
+            None,
         );
         let lines: Vec<&str> = named.lines().collect();
         assert_eq!(lines[1], "Your working directory is /home/sergio/app.");
-        assert!(lines[2].starts_with("Response language: English (from the user's first message)."));
+        assert!(
+            lines[2].starts_with("Response language: English (from the user's first message).")
+        );
         let unknown = super::runtime_context_aid(
             "s_1",
             Some("/home/sergio/app"),
             crate::filesystem_scope::FilesystemBoundary::Workspace,
+            None,
+            None,
             None,
             None,
             None,
@@ -4853,14 +7199,68 @@ mod tests {
         assert!(notice.contains("Response language: English"));
     }
 
+    /// Prevents: composer run settings missing from the model's session
+    /// context, sitting anywhere but right after the response language, or
+    /// changing an aid that has none (byte-identical prompts).
     #[test]
-    fn the_agent_trigger_tool_names_the_response_language() {
+    fn runtime_context_names_composer_args_after_the_response_language() {
+        let english = super::ResponseLanguage {
+            code: "eng".into(),
+            name: "English".into(),
+        };
+        let aid = |args: Option<&str>| {
+            super::runtime_context_aid(
+                "s_1",
+                Some("/w"),
+                crate::filesystem_scope::FilesystemBoundary::Workspace,
+                Some(&english),
+                args,
+                None,
+                None,
+                None,
+            )
+        };
+        let plain = aid(None);
+        assert!(!plain.contains("Composer args"));
+        let picked = aid(Some("approve=on finish=pr"));
+        let lines: Vec<&str> = picked.lines().collect();
+        assert!(lines[2].starts_with("Response language: English"));
+        assert_eq!(
+            lines[3],
+            crate::composer_args::runtime_line("approve=on finish=pr")
+        );
+        assert!(
+            lines[4].starts_with("Function dispatch"),
+            "before the policy aid"
+        );
+        assert_eq!(
+            aid(Some("none")).lines().nth(3),
+            Some("Composer args: none (the person cleared their composer settings).")
+        );
+
+        // A pick changed after the first step: told once, as the whole aid.
+        let notice = super::runtime_change_notice(&plain, &picked, None).expect("changed");
+        assert!(notice.ends_with(&picked));
+        assert_eq!(
+            super::runtime_change_notice(&plain, &picked, Some(&notice)),
+            None
+        );
+        let cleared = aid(Some("none"));
+        let again = super::runtime_change_notice(&plain, &cleared, Some(&notice)).expect("cleared");
+        assert!(again.contains("Composer args: none"));
+        // An entry removed outright (not `{}`): the notice merely lacks the line.
+        let removed = super::runtime_change_notice(&plain, &plain, Some(&notice)).expect("removed");
+        assert!(!removed.contains("Composer args"));
+    }
+
+    #[test]
+    fn the_agent_call_tool_names_the_response_language() {
         let english = super::ResponseLanguage {
             code: "eng".into(),
             name: "English".into(),
         };
         let label = |language: Option<&super::ResponseLanguage>| {
-            super::provider_tools(super::ExposeMode::AgentTrigger, &[], language)[0].parameters
+            super::provider_tools(super::ExposeMode::AgentCall, &[], language)[0].parameters
                 ["properties"]["description"]["description"]
                 .as_str()
                 .unwrap()
@@ -4892,14 +7292,17 @@ mod tests {
                 crate::filesystem_scope::FilesystemBoundary::Workspace,
                 None,
                 None,
+                None,
+                None,
                 seeded,
             )
         };
         let (plain_stable, plain_full) =
-            super::with_runtime_context(Some("identity".into()), &record(None), &aid(None));
+            super::with_runtime_context(Some("identity".into()), &record(None), &[], &aid(None));
         let (stable, full) = super::with_runtime_context(
             Some("identity".into()),
             &record(Some(block)),
+            &[],
             &aid(Some(block)),
         );
         let full = full.unwrap();
@@ -4912,18 +7315,89 @@ mod tests {
         assert!(rest.ends_with(&format!("\n\n{block}")));
     }
 
+    /// Prevents: the static prompts hooks inject riding after the per-session
+    /// aid, where every session pays them uncached although their bytes are
+    /// the same in all of them.
+    #[test]
+    fn static_hook_prompts_sit_in_the_stable_prefix_before_the_aid() {
+        let record: crate::types::turn::TurnRecord = serde_json::from_value(serde_json::json!({
+            "turn_id": "t_1", "session_id": "s_1", "status": "running",
+            "step": 0, "turn_count": 0, "depth": 1,
+            "options": { "model": "m", "max_turns": 16 },
+            "created_at": 1, "updated_at": 1
+        }))
+        .unwrap();
+        let hook = |inject_prompt: Option<&str>| crate::hooks::HookBinding {
+            observer_id: "o_memory".into(),
+            target: "memory::hook".into(),
+            inject_prompt: inject_prompt.map(str::to_string),
+            functions: None,
+            sessions: None,
+            payload: None,
+            result_into: None,
+            retry_prompt: None,
+            priority: 0,
+            timeout_ms: 1_000,
+            fail_closed: false,
+            input: None,
+        };
+        let bindings = [hook(Some("memory rules")), hook(None)];
+        let (stable, full) = super::with_runtime_context(
+            Some("identity".into()),
+            &record,
+            &bindings,
+            "Your session id is s_1.",
+        );
+        assert_eq!(stable, "identity\n\nmemory rules");
+        let full = full.unwrap();
+        assert_eq!(full, format!("{stable}\n\nYour session id is s_1."));
+        let (head, rest) = super::split_prompt_sections(&full, &stable).unwrap();
+        assert_eq!(head, stable);
+        assert_eq!(rest, "Your session id is s_1.");
+        // Without a profile prompt the hook text still leads the aid.
+        let (stable, full) = super::with_runtime_context(None, &record, &bindings, "aid");
+        assert_eq!(stable, "memory rules");
+        assert_eq!(full.as_deref(), Some("memory rules\n\naid"));
+        let (stable, full) = super::with_runtime_context(None, &record, &[], "aid");
+        assert_eq!((stable.as_str(), full.as_deref()), ("", Some("aid")));
+    }
+
     /// Prevents: the model reading its working directory as an access
     /// boundary when the worker only uses it to anchor relative paths
     /// (MOT-5167).
     #[test]
     fn working_directory_line_says_when_it_is_not_a_boundary() {
         use crate::filesystem_scope::FilesystemBoundary::*;
-        let aid =
-            |boundary| super::runtime_context_aid("s_1", Some("/w"), boundary, None, None, None);
+        let aid = |boundary| {
+            super::runtime_context_aid("s_1", Some("/w"), boundary, None, None, None, None, None)
+        };
         assert!(aid(Workspace).contains("Your working directory is /w.\n"));
         assert!(aid(ConfiguredRoots).contains(
             "Your working directory is /w (default directory, not an access boundary).\n"
         ));
+    }
+
+    /// Prevents: agent commits landing without the harness co-author trailer
+    /// naming the turn's model, or carrying it once an operator opted out
+    /// (MOT-5364).
+    #[test]
+    fn co_author_line_names_the_turn_model_only_when_enabled() {
+        let aid = |co_author| {
+            super::runtime_context_aid(
+                "s_1",
+                None,
+                crate::filesystem_scope::FilesystemBoundary::Workspace,
+                None,
+                None,
+                None,
+                co_author,
+                None,
+            )
+        };
+        assert!(aid(Some("claude-opus-5-5")).ends_with(
+            "\nEnd every git commit message you write with a blank line, then the trailer `Co-authored-by: iii harness (claude-opus-5-5) <noreply@iii.dev>`."
+        ));
+        assert!(!aid(None).contains("Co-authored-by"));
     }
 
     /// Prevents: a runtime context that changed after it was frozen into the
@@ -4936,6 +7410,8 @@ mod tests {
                 "s_1",
                 None,
                 crate::filesystem_scope::FilesystemBoundary::Workspace,
+                None,
+                None,
                 None,
                 None,
                 seeded,
@@ -4977,15 +7453,13 @@ mod tests {
     fn authorized_virtual_controls_are_not_removed_by_public_catalog() {
         let policy =
             crate::policy::CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
-                allow: vec![
-                    "engine::register_trigger".into(),
-                    "engine::unregister_trigger".into(),
-                ],
+                allow: vec!["harness::observe".into(), "harness::unobserve".into()],
                 deny: vec![],
                 expose: crate::types::turn::ExposeMode::Native,
             }));
         let public_catalog = crate::discovery::snapshot_of(vec![]);
-        let tools = concrete_allowed_tools(&policy, &public_catalog.functions, &[]);
+        let (tools, _) =
+            concrete_allowed_tools(&policy, &public_catalog.functions, &[], ExposeMode::Native);
         assert_eq!(tools.len(), 2, "both controls are effectively offered");
         let frozen = tools
             .iter()
@@ -5020,6 +7494,7 @@ mod tests {
         let descriptor =
             |id: &str, desc: &str, params: Option<serde_json::Value>| FunctionDescriptor {
                 function_id: id.into(),
+                namespace: "default".into(),
                 description: Some(desc.into()),
                 parameters: params,
             };
@@ -5077,6 +7552,7 @@ mod tests {
             detail: Some("provider openai stream function was not found".into()),
             kind: Some(ErrorKind::Transient),
             retryable: Some(true),
+            error_details: None,
         };
         let failure = super::llm_failure_info(
             Some(&error),
@@ -5098,6 +7574,137 @@ mod tests {
     }
 
     #[test]
+    fn a_usage_limit_fails_the_turn_without_a_resume_and_names_the_account() {
+        let limit = crate::types::message::ErrorDetails {
+            usage_limit: true,
+            window: Some("five_hour".into()),
+            resets_at_ms: Some(1_700_000_000_000),
+        };
+        let error = ChatError {
+            code: Some("router/provider_rate_limited".into()),
+            message: "Limited.".into(),
+            detail: None,
+            kind: Some(ErrorKind::RateLimited),
+            retryable: Some(true),
+            error_details: Some(limit),
+        };
+        let failure = super::llm_failure_info(Some(&error), None, None, None);
+        assert_eq!(failure.code, "llm.usage_limit");
+        assert!(!failure.retryable, "a usage limit is never resumed");
+        assert!(!transient_resume_allowed(failure.retryable, 0, 3, 1, 16));
+        assert_eq!(super::failure_class(failure), "llm.rate_limited");
+        assert_eq!(
+            super::failure_presentation("Limited.", failure).summary,
+            "This Claude Code account reached its usage limit."
+        );
+        // Another provider's limit keeps the code and offers no account.
+        let other = super::llm_failure_info(Some(&error), None, Some("antigravity"), None);
+        assert_eq!(other.code, "llm.usage_limit");
+        let presentation = super::failure_presentation("Limited.", other);
+        assert_eq!(
+            presentation.summary,
+            "The provider's plan reached its usage limit."
+        );
+        assert!(
+            presentation
+                .next_actions
+                .iter()
+                .all(|action| !action.contains("account")),
+            "{:?}",
+            presentation.next_actions
+        );
+        let claude = super::llm_failure_info(Some(&error), None, Some("claude-code"), None);
+        assert_eq!(
+            super::failure_presentation("Limited.", claude).summary,
+            "This Claude Code account reached its usage limit."
+        );
+
+        let mut record = crate::types::turn::tests::record();
+        record.account = Some(crate::accounts::TurnAccount {
+            id: "work".into(),
+            source: crate::accounts::AccountSource::Project,
+            project_id: None,
+        });
+        assert_eq!(
+            serde_json::to_value(super::stored_failure(&record, failure)).unwrap(),
+            serde_json::json!({
+                "code": "llm.usage_limit",
+                "retryable": false,
+                "details": {
+                    "usage_limit": true,
+                    "window": "five_hour",
+                    "resets_at_ms": 1_700_000_000_000u64,
+                    "account": "work"
+                }
+            })
+        );
+
+        // A plain rate limit (no usage limit) stays retryable and detail-less.
+        let plain = ChatError {
+            error_details: Some(crate::types::message::ErrorDetails::default()),
+            ..error
+        };
+        let failure = super::llm_failure_info(Some(&plain), None, None, None);
+        assert_eq!(failure.code, "router/provider_rate_limited");
+        assert!(failure.retryable);
+        assert_eq!(super::stored_failure(&record, failure).details, None);
+    }
+
+    #[test]
+    fn a_pin_to_a_gone_account_names_it_in_the_failure() {
+        let mut record = crate::types::turn::tests::record();
+        record.account = Some(crate::accounts::TurnAccount {
+            id: "old".into(),
+            source: crate::accounts::AccountSource::Session,
+            project_id: None,
+        });
+        let stored = super::stored_failure(&record, super::UNKNOWN_ACCOUNT_FAILURE);
+        assert_eq!(stored.code, "harness.unknown_account");
+        assert!(!stored.retryable);
+        assert_eq!(
+            stored
+                .details
+                .and_then(|details| details.account)
+                .as_deref(),
+            Some("old")
+        );
+        // Any other failure of an account's turn carries no details.
+        assert_eq!(
+            super::stored_failure(&record, super::INTERNAL_FAILURE).details,
+            None
+        );
+    }
+
+    #[test]
+    fn a_stored_failure_keeps_the_code_and_whether_a_retry_may_succeed() {
+        let error = ChatError {
+            code: Some("router/provider_transient".into()),
+            message: "The provider temporarily failed.".into(),
+            detail: None,
+            kind: Some(ErrorKind::Transient),
+            retryable: None,
+            error_details: None,
+        };
+        let failure = super::llm_failure_info(Some(&error), None, None, None);
+        assert_eq!(
+            failure.stored(),
+            crate::types::turn::TurnFailure {
+                code: "router/provider_transient".into(),
+                retryable: true,
+                details: None,
+            }
+        );
+        assert_eq!(
+            super::INTERNAL_FAILURE.stored(),
+            crate::types::turn::TurnFailure {
+                code: "harness.turn_internal".into(),
+                retryable: false,
+                details: None,
+            }
+        );
+    }
+
+    #[test]
     fn router_code_selects_a_friendly_summary_and_actions() {
         let error = ChatError {
             code: Some("router/provider_unavailable".into()),
@@ -5105,6 +7712,7 @@ mod tests {
             detail: Some("legacy raw provider text".into()),
             kind: Some(ErrorKind::Transient),
             retryable: Some(true),
+            error_details: None,
         };
         let failure = super::llm_failure_info(Some(&error), None, Some("openai"), Some("gpt-test"));
         let presentation = super::failure_presentation(&error.message, failure);
@@ -5122,6 +7730,28 @@ mod tests {
         );
     }
 
+    /// Prevents: the router's own stream budget being resumed (every resume
+    /// meets the same budget) or shown as a provider rejection.
+    #[test]
+    fn router_stream_timeout_is_not_resumed_and_names_the_setting() {
+        let error = ChatError {
+            code: Some("router/stream_timeout".into()),
+            message: "raw router text".into(),
+            detail: None,
+            kind: Some(ErrorKind::Permanent),
+            retryable: Some(false),
+            error_details: None,
+        };
+        let failure = super::llm_failure_info(Some(&error), None, Some("openai-codex"), Some("m"));
+        assert!(!transient_resume_allowed(failure.retryable, 0, 3, 1, 16));
+        let presentation = super::failure_presentation(&error.message, failure);
+        assert_eq!(
+            presentation.summary,
+            "The response ran past the LLM Router stream time limit."
+        );
+        assert!(presentation.next_actions[0].contains("stream_timeout_ms"));
+    }
+
     #[test]
     fn assembly_overflow_preserves_context_class_and_recovery_actions() {
         let failure = super::CONTEXT_OVERFLOW_FAILURE;
@@ -5137,6 +7767,30 @@ mod tests {
         assert!(presentation.next_actions[1].contains("new conversation"));
     }
 
+    /// Prevents: a model missing from the catalog reporting as a context
+    /// overflow ("could not be compacted"), which sends the user and the
+    /// usage reports after the wrong cause.
+    #[test]
+    fn an_unknown_model_has_its_own_class_and_copy() {
+        let failure = super::UNKNOWN_MODEL_FAILURE;
+        assert_eq!(super::failure_class(failure), "llm.unknown_model");
+        let presentation = super::failure_presentation("context/overflow: 9000 > 4000", failure);
+        assert_eq!(
+            presentation.summary,
+            "The selected model is not in the model catalog."
+        );
+    }
+
+    #[test]
+    fn an_unclassified_failure_is_unknown() {
+        assert_eq!(super::failure_class(super::INTERNAL_FAILURE), "llm.unknown");
+        let retryable = super::FailureInfo {
+            retryable: true,
+            ..super::INTERNAL_FAILURE
+        };
+        assert_eq!(super::failure_class(retryable), "llm.transient");
+    }
+
     #[test]
     fn generic_permanent_presentation_has_stable_copy() {
         let error = ChatError {
@@ -5145,6 +7799,7 @@ mod tests {
             detail: Some("raw rejection with upstream diagnostics".into()),
             kind: Some(ErrorKind::Permanent),
             retryable: Some(false),
+            error_details: None,
         };
         let failure = super::llm_failure_info(Some(&error), None, None, Some("m"));
         let presentation = super::failure_presentation(&error.message, failure);
@@ -5200,6 +7855,7 @@ mod tests {
             message,
             entry_id: "e".into(),
             origin: None,
+            channel: None,
             queued_at: 0,
         }
     }
@@ -5292,6 +7948,41 @@ mod tests {
     }
 
     #[test]
+    fn pre_generate_allowance_is_the_previous_steps_measured_hook_text() {
+        // Static injections are already in the assembled prompt: nothing to reserve.
+        assert_eq!(super::pre_generate_allowance(false, Some(928)), 0);
+        // Before the turn measured anything, the flat reserve.
+        assert_eq!(
+            super::pre_generate_allowance(true, None),
+            super::PRE_GENERATE_HOOK_ALLOWANCE_TOKENS
+        );
+        // code-runner's guidance (928 DeepSeek tokens) is reserved whole, not 256 of it.
+        assert_eq!(super::pre_generate_allowance(true, Some(928)), 928);
+        // A step whose hooks added nothing (disabled, failed open) keeps the
+        // flat floor for the step where they add text again.
+        assert_eq!(
+            super::pre_generate_allowance(true, Some(0)),
+            super::PRE_GENERATE_HOOK_ALLOWANCE_TOKENS
+        );
+    }
+
+    #[test]
+    fn post_assembly_growth_is_measured_from_the_unreserved_count() {
+        // MOT-5569: assembly counted 92_688 with the 256 reserve, the hook added 928.
+        let assembled = 92_688;
+        let final_request = assembled - 256 + 928;
+        assert_eq!(
+            super::post_assembly_growth(final_request, assembled, 256),
+            928
+        );
+        // An unchanged request's final count drops the unused reserve: no growth.
+        assert_eq!(
+            super::post_assembly_growth(assembled - 256, assembled, 256),
+            0
+        );
+    }
+
+    #[test]
     fn reassembly_deficit_covers_post_assembly_additions_not_just_the_overshoot() {
         // Live incident (2026-07-21, session scan-x7k2-c11-l2): assembly
         // measured ~146_050 under a 148_000 ceiling, the guidance hook
@@ -5322,6 +8013,7 @@ mod tests {
     fn exec_fn(id: &str, schema: serde_json::Value) -> crate::clients::FunctionDescriptor {
         crate::clients::FunctionDescriptor {
             function_id: id.into(),
+            namespace: "default".into(),
             description: Some("Run one command".into()),
             parameters: Some(schema),
         }
@@ -5358,6 +8050,7 @@ mod tests {
             }));
         let other = crate::clients::FunctionDescriptor {
             function_id: "other::worker".into(),
+            namespace: "default".into(),
             description: None,
             parameters: None,
         };
@@ -5409,13 +8102,15 @@ mod tests {
         assert!(super::registry_notice(Some(&lagging), &current, &broad, &caught_up).is_none());
 
         let gone = snap(&[]);
-        assert!(super::registry_notice(
-            Some(&current),
-            &gone.permitted_digests(&broad),
-            &broad,
-            &gone
-        )
-        .is_some());
+        assert!(
+            super::registry_notice(
+                Some(&current),
+                &gone.permitted_digests(&broad),
+                &broad,
+                &gone
+            )
+            .is_some()
+        );
     }
 
     #[test]
@@ -5435,9 +8130,11 @@ mod tests {
         // No policy / empty allow: dispatch is off entirely — say so.
         assert!(super::policy_aid(None).unwrap().contains("disabled"));
         let empty = FunctionPolicy::default();
-        assert!(super::policy_aid(Some(&empty))
-            .unwrap()
-            .contains("disabled"));
+        assert!(
+            super::policy_aid(Some(&empty))
+                .unwrap()
+                .contains("disabled")
+        );
         // A `*` allow is the full surface: the discovery doctrine applies, no aid.
         let full = FunctionPolicy {
             allow: vec!["*".into()],
@@ -5455,6 +8152,32 @@ mod tests {
         assert!(aid.contains("Deny-listed on top: state::delete"));
         assert!(aid.contains("engine::functions::list"));
         assert!(aid.contains("OVERRIDES the general discovery requirement"));
+        // A narrowed turn that cannot observe is told the no-poll guidance is void.
+        let observe_note = "harness::observe is not available in this turn, so the guidance to \
+                            observe future work and not to poll does not apply: if an outcome \
+                            depends on future events, wait for it inside your allowed calls \
+                            before you end the turn.";
+        assert!(aid.ends_with(&format!(" {observe_note}")));
+        // An allow glob covering harness::observe drops the note; a deny entry wins.
+        let observes = FunctionPolicy {
+            allow: vec!["state::get".into(), "harness::*".into()],
+            ..Default::default()
+        };
+        assert!(
+            !super::policy_aid(Some(&observes))
+                .unwrap()
+                .contains(observe_note)
+        );
+        let denied = FunctionPolicy {
+            allow: vec!["harness::*".into()],
+            deny: vec!["harness::observe".into()],
+            ..Default::default()
+        };
+        assert!(
+            super::policy_aid(Some(&denied))
+                .unwrap()
+                .contains(observe_note)
+        );
         // Long allow-lists are capped, not dumped.
         let long = FunctionPolicy {
             allow: (0..40).map(|i| format!("w{i:02}::fn")).collect(),
@@ -5466,43 +8189,187 @@ mod tests {
         assert!(aid.contains("…"));
     }
 
+    /// Prevents: a turn whose policy denies harness::observe following the
+    /// built-in "observe, do not poll" guidance into a dead end, or the fix
+    /// forking the built-in prompt prefix sessions share.
     #[test]
-    fn transient_resume_is_bounded_and_only_for_retryable_midstream_failures() {
-        assert!(transient_resume_allowed(
-            Some(ErrorKind::Transient),
-            0,
-            1,
-            1,
-            16
-        ));
-        assert!(transient_resume_allowed(
-            Some(ErrorKind::RateLimited),
-            0,
-            1,
-            1,
-            16
-        ));
-        assert!(!transient_resume_allowed(
-            Some(ErrorKind::Permanent),
-            0,
-            1,
-            1,
-            16
-        ));
-        assert!(!transient_resume_allowed(
-            Some(ErrorKind::Transient),
-            1,
-            1,
-            1,
-            16
-        ));
-        assert!(!transient_resume_allowed(
-            Some(ErrorKind::Transient),
-            0,
-            1,
-            16,
-            16
-        ));
+    fn observe_note_rides_the_runtime_aid_only_when_observe_is_denied() {
+        use crate::types::turn::FunctionPolicy;
+        let note = "harness::observe is not available in this turn";
+        let aid = |functions: Option<&FunctionPolicy>| {
+            super::runtime_context_aid(
+                "s_1",
+                None,
+                crate::filesystem_scope::FilesystemBoundary::Workspace,
+                None,
+                None,
+                functions,
+                None,
+                None,
+            )
+        };
+        let denies = FunctionPolicy {
+            allow: vec!["state::get".into()],
+            ..Default::default()
+        };
+        let allows = FunctionPolicy {
+            allow: vec!["state::get".into(), "harness::observe".into()],
+            ..Default::default()
+        };
+        let full = FunctionPolicy {
+            allow: vec!["*".into()],
+            ..Default::default()
+        };
+        assert!(aid(Some(&denies)).contains(note));
+        assert!(!aid(Some(&allows)).contains(note));
+        assert!(!aid(Some(&full)).contains(note));
+
+        let record: crate::types::turn::TurnRecord = serde_json::from_value(serde_json::json!({
+            "turn_id": "t_1", "session_id": "s_1", "status": "running",
+            "step": 0, "turn_count": 0, "depth": 1,
+            "options": { "model": "m", "max_turns": 16 },
+            "created_at": 1, "updated_at": 1
+        }))
+        .unwrap();
+        let builtin = crate::prompt::DEFAULT.to_string();
+        let (denied_stable, denied_full) =
+            super::with_runtime_context(Some(builtin.clone()), &record, &[], &aid(Some(&denies)));
+        let (full_stable, _) =
+            super::with_runtime_context(Some(builtin.clone()), &record, &[], &aid(Some(&full)));
+        assert_eq!(denied_stable, full_stable);
+        assert_eq!(denied_stable, builtin.trim_end_matches('\n'));
+        let denied_full = denied_full.unwrap();
+        let (_, rest) = super::split_prompt_sections(&denied_full, &denied_stable).unwrap();
+        assert!(rest.contains(note));
+    }
+
+    #[test]
+    fn transient_resume_requires_a_retryable_failure_and_remaining_budgets() {
+        assert!(transient_resume_allowed(true, 0, 1, 1, 16));
+        assert!(!transient_resume_allowed(false, 0, 1, 1, 16));
+        assert!(!transient_resume_allowed(true, 0, 0, 1, 16));
+        assert!(!transient_resume_allowed(true, 1, 1, 1, 16));
+        assert!(!transient_resume_allowed(true, 0, 1, 16, 16));
+    }
+
+    /// Runs `failures` retryable generation failures in a row, then one
+    /// success unless the turn failed: whether each failure was resumed, and
+    /// the entry numbers spent.
+    fn streak(record: &mut crate::types::turn::TurnRecord, failures: u32) -> (bool, Vec<u32>) {
+        let mut entries = Vec::new();
+        for _ in 0..failures {
+            if !transient_resume_allowed(
+                true,
+                record.transient_resumes,
+                record.options.max_transient_resumes,
+                record.turn_count,
+                record.options.max_turns,
+            ) {
+                return (false, entries);
+            }
+            entries.push(super::spend_transient_resume(record).1);
+        }
+        let recovered = super::end_transient_streak(record);
+        assert_eq!(recovered.map(|(_, entry)| entry), entries.last().copied());
+        (true, entries)
+    }
+
+    #[test]
+    fn a_successful_generation_gives_a_later_failure_a_fresh_budget() {
+        let mut record = crate::types::turn::tests::record();
+        record.options.max_transient_resumes = 3;
+        assert_eq!(streak(&mut record, 3), (true, vec![1, 2, 3]));
+        assert_eq!(record.transient_resumes, 0);
+        // The fourth failure of the turn is the first of a new streak.
+        assert_eq!(streak(&mut record, 1), (true, vec![4]));
+        assert_eq!(super::spend_transient_resume(&mut record), (1, 5));
+    }
+
+    #[test]
+    fn consecutive_failures_past_the_budget_fail_the_turn() {
+        let mut record = crate::types::turn::tests::record();
+        record.options.max_transient_resumes = 3;
+        assert_eq!(streak(&mut record, 4), (false, vec![1, 2, 3]));
+        assert_eq!(
+            record.transient_resumes, 3,
+            "the failure reports the streak"
+        );
+    }
+
+    #[test]
+    fn recovery_entry_ids_never_repeat_within_a_turn() {
+        let mut record = crate::types::turn::tests::record();
+        record.options.max_transient_resumes = 3;
+        let mut ids = std::collections::HashSet::new();
+        for failures in [3, 1, 2, 3] {
+            let (_, entries) = streak(&mut record, failures);
+            for entry in entries {
+                for id in [
+                    crate::ids::transient_recovery_entry_id(&record.turn_id, entry, "recovering"),
+                    crate::ids::transient_resume_nudge_entry_id(&record.turn_id, entry),
+                ] {
+                    assert!(ids.insert(id.clone()), "{id} repeated");
+                }
+            }
+        }
+        assert_eq!(record.transient_resumes_total, 9);
+
+        // A record stored mid-streak before the turn-wide count existed.
+        let mut old = crate::types::turn::tests::record();
+        old.transient_resumes = 2;
+        let mut stored = serde_json::to_value(&old).unwrap();
+        stored
+            .as_object_mut()
+            .unwrap()
+            .remove("transient_resumes_total");
+        let mut old: crate::types::turn::TurnRecord = serde_json::from_value(stored).unwrap();
+        assert_eq!(old.transient_resumes_total, 0);
+        assert_eq!(super::spend_transient_resume(&mut old), (3, 3));
+        assert_eq!(super::end_transient_streak(&mut old), Some((3, 3)));
+        assert_eq!(super::spend_transient_resume(&mut old), (1, 4));
+
+        // One stored after it already recovered: the streak was never reset.
+        let mut stored = serde_json::to_value(&old).unwrap();
+        let fields = stored.as_object_mut().unwrap();
+        fields.insert("transient_resumes".into(), serde_json::json!(2));
+        fields.remove("transient_resumes_total");
+        let mut old: crate::types::turn::TurnRecord = serde_json::from_value(stored).unwrap();
+        assert_eq!(super::end_transient_streak(&mut old), Some((2, 2)));
+        assert_eq!(super::spend_transient_resume(&mut old), (1, 3));
+    }
+
+    #[test]
+    fn transient_resumes_back_off_up_to_thirty_seconds() {
+        let secs = (1..=5)
+            .map(|attempt| super::transient_resume_delay(attempt).as_secs())
+            .collect::<Vec<_>>();
+        assert_eq!(secs, [2, 8, 30, 30, 30]);
+        assert_eq!(super::transient_resume_delay(u32::MAX).as_secs(), 30);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_cuts_the_back_off_wait() {
+        let cancels = crate::locks::TurnCancels::new();
+        let delay = std::time::Duration::from_secs(30);
+        let start = tokio::time::Instant::now();
+        super::pause_unless_stopped(&cancels, "t_other", std::time::Duration::from_secs(2)).await;
+        assert_eq!(start.elapsed().as_secs(), 2, "an unstopped wait runs out");
+
+        // Fired before the wait (level-triggered) and during it.
+        cancels.fire("t_before");
+        let start = tokio::time::Instant::now();
+        super::pause_unless_stopped(&cancels, "t_before", delay).await;
+        assert!(start.elapsed() < delay);
+
+        let start = tokio::time::Instant::now();
+        let stopper = cancels.clone();
+        let stop = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            stopper.fire("t_during");
+        });
+        super::pause_unless_stopped(&cancels, "t_during", delay).await;
+        assert_eq!(start.elapsed().as_secs(), 1);
+        stop.await.unwrap();
     }
 
     #[test]
@@ -5634,6 +8501,68 @@ mod tests {
         assert_eq!(tail.details["error"], "interrupted");
     }
 
+    /// Prevents: a call cut mid-stream (never sent) reported as "ran at most
+    /// once" or "completed earlier", so the model trusts an effect that
+    /// never happened.
+    #[test]
+    fn patched_degraded_calls_report_that_they_never_ran() {
+        use crate::types::message::AgentMessage;
+        use serde_json::json;
+        let mut msgs = vec![
+            json!({"role": "user", "content": [{"type": "text", "text": "hi"}]}),
+            json!({"role": "assistant", "content": [
+                {"type": "function_call", "id": "c_old", "function_id": "shell::exec",
+                 "arguments": {"_raw": "{\"cmd\":\"ls"}},
+                {"type": "function_call", "id": "c_ok", "function_id": "a::b", "arguments": {}},
+                {"type": "function_call", "id": "c_sub", "function_id": "submit_result",
+                 "arguments": {"answer": 1, "_partial": true}},
+            ]}),
+            json!({"role": "user", "content": [{"type": "text", "text": "later"}]}),
+            json!({"role": "assistant", "content": [
+                {"type": "function_call", "id": "c_tail", "function_id": "agent_call",
+                 "arguments": {"function": "harness::spawn", "_partial": true}},
+            ]}),
+        ];
+        assert_eq!(super::patch_orphaned_calls(&mut msgs), 4);
+        let result = |i: usize| match serde_json::from_value(msgs[i].clone()).unwrap() {
+            AgentMessage::FunctionResult(r) => r,
+            _ => panic!("patch is a function_result"),
+        };
+        let text = |r: &crate::types::message::FunctionResultMessage| match &r.content[0] {
+            ContentBlock::Text { text, .. } => text.clone(),
+            other => panic!("text block, got {other:?}"),
+        };
+        let cut = |name: &str| {
+            format!(
+                "{name} did not run: the response was cut while this call was being written, so \
+                 it was never sent. Nothing ran. Send the complete call again if you still need it."
+            )
+        };
+
+        let old = result(2);
+        assert_eq!(old.function_call_id, "c_old");
+        assert!(old.is_error);
+        assert_eq!(old.details, json!({"error": "not_dispatched"}));
+        assert_eq!(text(&old), cut("shell::exec"));
+
+        let ok = result(3);
+        assert_eq!(ok.function_call_id, "c_ok");
+        assert!(!ok.is_error);
+        assert_eq!(ok.details["error"], "elided");
+        assert!(text(&ok).starts_with("result elided from the assembled context"));
+
+        // A degraded submit_result can still have been recorded as the turn's result.
+        let sub = result(4);
+        assert_eq!(sub.function_call_id, "c_sub");
+        assert_eq!(sub.details["error"], "elided");
+
+        let tail = result(7);
+        assert_eq!(tail.function_call_id, "c_tail");
+        assert!(tail.is_error);
+        assert_eq!(tail.details, json!({"error": "not_dispatched"}));
+        assert_eq!(text(&tail), cut("harness::spawn"));
+    }
+
     #[test]
     fn durable_abort_is_observed_even_when_local_is_stale_and_stream_completed() {
         // The post-generation race: a harness::stop landed after a normal `Done`
@@ -5722,6 +8651,7 @@ mod tests {
         }));
         let desc = |id: &str, schema| FunctionDescriptor {
             function_id: id.into(),
+            namespace: "default".into(),
             description: Some("real internal".into()),
             parameters: schema,
         };
@@ -5779,12 +8709,14 @@ mod tests {
                 );
             }
             let missing = std::collections::BTreeMap::from([(id.to_string(), None)]);
-            assert!(stale(Some(&missing), &snap(&live), &all)
-                .unwrap()
-                .contains("now available"));
+            assert!(
+                stale(Some(&missing), &snap(&live), &all)
+                    .unwrap()
+                    .contains("now available")
+            );
             assert!(stale(Some(&missing), &snap(&live), &CompiledPolicy::from(None)).is_none());
         }
-        for id in ["engine::register_trigger", "engine::unregister_trigger"] {
+        for id in ["harness::observe", "harness::unobserve"] {
             let effective = effective_contract(id, &all, &snap(&[])).unwrap();
             let frozen = std::collections::BTreeMap::from([(
                 id.to_string(),
@@ -5811,9 +8743,11 @@ mod tests {
             assert!(changed.contains("changed:"));
             assert!(!changed.contains("no longer registered"));
             let missing = std::collections::BTreeMap::from([(id.to_string(), None)]);
-            assert!(stale(Some(&missing), &snap(&[]), &all)
-                .unwrap()
-                .contains("now available"));
+            assert!(
+                stale(Some(&missing), &snap(&[]), &all)
+                    .unwrap()
+                    .contains("now available")
+            );
             let denied = CompiledPolicy::from(Some(&FunctionPolicy {
                 allow: vec!["*".into()],
                 deny: vec![id.into(), "engine::functions::info".into()],
@@ -5845,6 +8779,7 @@ mod tests {
         let id = "x::fn";
         let live = snap(&[FunctionDescriptor {
             function_id: id.into(),
+            namespace: "default".into(),
             description: Some("d".into()),
             parameters: Some(schema.clone()),
         }]);
@@ -5863,8 +8798,43 @@ mod tests {
         assert!(stale(Some(&frozen), &live, &all).is_none());
     }
 
-    fn dispatched(text: &str) -> crate::trigger::ResultData {
-        crate::trigger::ResultData {
+    /// A move resets the repeated-failure breaker, keyed on the model's
+    /// arguments: the same relative call under the new root is a new call. No
+    /// move (same root, failed call) leaves it alone.
+    #[test]
+    fn a_moved_root_clears_the_repeated_failure_breaker() {
+        let tripped = || {
+            let mut record = crate::types::turn::tests::record();
+            record.options.set_filesystem_root("/repo");
+            let key =
+                crate::call::call_digest("default", "coder::read-file", &serde_json::json!({}));
+            record.failed_calls.insert(
+                key.unwrap(),
+                crate::types::turn::FailedCall {
+                    error_digest: "e".into(),
+                    count: 2,
+                },
+            );
+            record
+        };
+        let failed = || crate::call::ResultData {
+            is_error: true,
+            ..dispatched("boom")
+        };
+        for (root, mut data, moves) in [
+            ("/repo.feat", dispatched("ok"), true),
+            ("/repo", dispatched("ok"), false),
+            ("/repo.feat", failed(), false),
+        ] {
+            let mut record = tripped();
+            let moved = super::adopt_moved_root(&mut record, &mut data, Some(root.into()));
+            assert_eq!(moved.is_some(), moves, "{root}");
+            assert_eq!(record.failed_calls.is_empty(), moves, "{root}");
+        }
+    }
+
+    fn dispatched(text: &str) -> crate::call::ResultData {
+        crate::call::ResultData {
             content: vec![crate::types::content::ContentBlock::text(text)],
             is_error: false,
             details: serde_json::Value::Null,

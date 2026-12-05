@@ -1,16 +1,17 @@
 //! POST /v1/messages (stream:true) → SSE → mpsc<AssistantMessageEvent>.
 //! The receiver dropping aborts the upstream: every send error returns,
 //! which drops the reqwest response mid-body and closes the connection.
+use crate::PROVIDER_ID;
 use crate::errors::classify;
 use crate::sse::{
-    build_partial, handle_sse_event, synthetic_error_event, synthetic_error_event_from_state,
-    PartialState,
+    PartialState, build_partial, handle_sse_event, synthetic_error_event,
+    synthetic_error_event_from_state,
 };
-use crate::PROVIDER_ID;
 use futures::StreamExt;
+use llm_router::chat::speed::StandardFallback;
 use llm_router::provider_scaffold::sse_transport::{
-    append_utf8_chunk, classify_stream_end, drain_sse_blocks, error_chain, tail_frame_is_partial,
-    truncated_stream_error, CloseFraming, StreamEnd, TailFlush,
+    CloseFraming, StreamEnd, TailFlush, append_utf8_chunk, classify_stream_end, drain_sse_blocks,
+    error_chain, tail_frame_is_partial, truncated_stream_error,
 };
 use llm_router::types::events::{AssistantMessageEvent, ErrorKind};
 use serde_json::Value;
@@ -25,6 +26,10 @@ pub struct UpstreamArgs {
     pub headers: Vec<(&'static str, String)>,
     /// Report-and-continue notices for the final message (spec § stream contract).
     pub warnings: Vec<String>,
+    /// For a fast-mode request: the same body without `speed`, sent once if
+    /// the upstream refuses fast mode (its own rate limit, or the account or
+    /// model not allowed it) so the turn still runs, at standard speed.
+    pub standard_fallback: Option<StandardFallback>,
 }
 
 pub fn spawn_upstream(
@@ -82,25 +87,75 @@ async fn run_upstream(
     args: UpstreamArgs,
     tx: mpsc::Sender<AssistantMessageEvent>,
 ) {
-    let mut req = client.post(&args.api_url);
-    for (name, value) in &args.headers {
-        req = req.header(*name, value);
-    }
-    let resp = match req.json(&args.body).send().await {
+    let mut args = args;
+    let post = |body: &Value, headers: &[(&'static str, String)]| {
+        let mut req = client.post(&args.api_url);
+        for (name, value) in headers {
+            req = req.header(*name, value);
+        }
+        req.json(body).send()
+    };
+    let fetch_failed = |e: reqwest::Error| {
+        synthetic_error_event(
+            &format!("anthropic fetch failed: {}", error_chain(&e)),
+            &args.model,
+            ErrorKind::Transient,
+        )
+    };
+    let mut resp = match post(&args.body, &args.headers).await {
         Ok(r) => r,
         Err(e) => {
-            let _ = tx
-                .send(synthetic_error_event(
-                    &format!("anthropic fetch failed: {}", error_chain(&e)),
-                    &args.model,
-                    ErrorKind::Transient,
-                ))
-                .await;
+            let _ = tx.send(fetch_failed(e)).await;
             return;
         }
     };
 
-    let status = resp.status();
+    let mut status = resp.status();
+    let mut refused = None;
+    if !status.is_success()
+        && let Some(fallback) = &args.standard_fallback
+    {
+        let text = resp.text().await.unwrap_or_default();
+        match llm_router::chat::speed::refused_fast(status.as_u16(), &text) {
+            Some(reason) => {
+                tracing::warn!(
+                    session_id = %args.session_id.as_deref().unwrap_or("-"),
+                    model = %args.model,
+                    %status,
+                    upstream = %reason_text(&text),
+                    "anthropic refused fast mode; retrying at standard speed"
+                );
+                refused = Some(llm_router::chat::speed::fallback_warning(
+                    &fallback.speed,
+                    &args.model,
+                    reason,
+                ));
+                let headers = fallback.headers.as_deref().unwrap_or(&args.headers);
+                resp = match post(&fallback.body, headers).await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let _ = tx.send(fetch_failed(e)).await;
+                        return;
+                    }
+                };
+                status = resp.status();
+            }
+            None => {
+                let kind = classify(Some(status.as_u16()), &text);
+                let msg = if text.is_empty() {
+                    format!("anthropic http {status}")
+                } else {
+                    text
+                };
+                let _ = tx
+                    .send(synthetic_error_event(&msg, &args.model, kind))
+                    .await;
+                return;
+            }
+        }
+    }
+    args.warnings.extend(refused);
+
     if !status.is_success() {
         let text = resp.text().await.unwrap_or_default();
         let kind = classify(Some(status.as_u16()), &text);
@@ -182,6 +237,21 @@ async fn run_upstream(
     let _ = tx.send(event).await;
 }
 
+/// The upstream's own words for a refused fast request, for the log line:
+/// the error message when the body is the usual JSON envelope, else the
+/// first 300 characters.
+fn reason_text(body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/error/message")
+                .or_else(|| v.get("detail"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| body.chars().take(300).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,7 +281,135 @@ mod tests {
             body: serde_json::json!({ "stream": true }),
             headers: vec![("x-api-key", "sk-test".into())],
             warnings: vec![],
+            standard_fallback: None,
         }
+    }
+
+    /// Sequential HTTP stub: answers one connection per response, in order,
+    /// recording each request body.
+    async fn stub_seq(
+        responses: Vec<&'static str>,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = bodies.clone();
+        tokio::spawn(async move {
+            for response in responses {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 65536];
+                loop {
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    if let Some(head_end) = text.find("\r\n\r\n") {
+                        let len = text[..head_end]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if raw.len() >= head_end + 4 + len || n == 0 {
+                            let body = &text[head_end + 4..];
+                            seen.lock()
+                                .unwrap()
+                                .push(serde_json::from_str(body).unwrap_or(Value::Null));
+                            break;
+                        }
+                    } else if n == 0 {
+                        break;
+                    }
+                }
+                let _ = sock.write_all(response.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        (format!("http://{addr}/v1/messages"), bodies)
+    }
+
+    fn fast_args(api_url: String) -> UpstreamArgs {
+        let mut a = args(api_url);
+        a.body = serde_json::json!({ "stream": true, "speed": "fast" });
+        a.standard_fallback = StandardFallback::without(&a.body, "speed", "fast");
+        a
+    }
+
+    const RATE_LIMITED: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"fast mode rate limit\"}}";
+    const BAD_REQUEST: &str = "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages: at least one message is required\"}}";
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_fast_request_retries_once_at_standard_speed() {
+        let (url, bodies) = stub_seq(vec![RATE_LIMITED, HAPPY]).await;
+        let events = drain(spawn_upstream(reqwest::Client::new(), fast_args(url))).await;
+        let Some(AssistantMessageEvent::Done { message }) = events.last() else {
+            panic!("want done, got {events:?}");
+        };
+        let warnings = message.warnings.clone().unwrap_or_default();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("retried at standard speed")),
+            "{warnings:?}"
+        );
+        let bodies = bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0]["speed"], "fast");
+        assert!(bodies[1].get("speed").is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_standard_retry_sends_its_own_headers() {
+        // Records each request's anthropic-beta header.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let betas = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = betas.clone();
+        tokio::spawn(async move {
+            for response in [RATE_LIMITED, HAPPY] {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buf = vec![0u8; 65536];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                seen.lock().unwrap().push(
+                    head.lines()
+                        .find_map(|l| l.strip_prefix("anthropic-beta: ").map(str::to_owned)),
+                );
+                let _ = sock.write_all(response.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        let mut a = fast_args(format!("http://{addr}/v1/messages"));
+        a.headers
+            .push(("anthropic-beta", "fast-mode-2026-02-01".into()));
+        a.standard_fallback = a
+            .standard_fallback
+            .map(|f| f.with_headers(vec![("x-api-key", "sk-test".into())]));
+        let events = drain(spawn_upstream(reqwest::Client::new(), a)).await;
+        assert!(
+            matches!(events.last(), Some(AssistantMessageEvent::Done { .. })),
+            "{events:?}"
+        );
+        let betas = betas.lock().unwrap();
+        assert_eq!(betas[0].as_deref(), Some("fast-mode-2026-02-01"));
+        assert_eq!(betas[1], None, "the retry dropped the preview beta");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unrelated_error_on_a_fast_request_is_not_retried() {
+        let (url, bodies) = stub_seq(vec![BAD_REQUEST, HAPPY]).await;
+        let events = drain(spawn_upstream(reqwest::Client::new(), fast_args(url))).await;
+        assert!(
+            matches!(events.as_slice(), [AssistantMessageEvent::Error { .. }]),
+            "{events:?}"
+        );
+        assert_eq!(bodies.lock().unwrap().len(), 1);
     }
 
     async fn drain(mut rx: mpsc::Receiver<AssistantMessageEvent>) -> Vec<AssistantMessageEvent> {
@@ -461,8 +659,8 @@ mod tests {
             events.last(),
             Some(AssistantMessageEvent::Error { .. })
         ));
-        let log = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
-        log // edition 2021: the lock guard temp must drop before `buf`
+
+        String::from_utf8(buf.0.lock().unwrap().clone()).unwrap() // edition 2021: the lock guard temp must drop before `buf`
     }
 
     #[tokio::test]

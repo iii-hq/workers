@@ -7,13 +7,13 @@ to a provider directly.
 
 llm-router is a standalone iii worker. Providers plug in as separate workers
 at runtime through a self-registration protocol
-(`iii trigger compose::add worker=provider-<x>`); the router never compiles against a provider, and removing a
+(`iii call compose::add worker=provider-<x>`); the router never compiles against a provider, and removing a
 provider worker removes the provider.
 
 ## Install
 
 ```bash
-iii trigger compose::add worker=llm-router
+iii call compose::add worker=llm-router
 ```
 
 ## Quickstart
@@ -23,7 +23,7 @@ channel's **write** endpoint, and reading frames from the **read** endpoint
 while `router::chat` runs. Any SDK works; Node shown:
 
 ```ts
-import { createChannel } from 'iii-sdk';
+import { createChannel } from 'iii-sdk/helpers';
 
 const { reader, writerRef } = await createChannel(iii);
 reader.onMessage((frame) => {
@@ -31,18 +31,37 @@ reader.onMessage((frame) => {
   if (event.type === 'text_delta') process.stdout.write(event.delta);
 });
 
-const res = await iii.trigger('router::chat', {
-  writer_ref: writerRef, // direction "write"
-  model: 'claude-sonnet-4',
-  messages: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }], timestamp: Date.now() }],
-}, { timeout_ms: 620_000 }); // outer timeout ≥ the router's 600s stream budget
-// res: { ok, provider, model, stop_reason, usage }
+const res = await iii.call({
+  function_id: 'router::chat',
+  payload: {
+    writer_ref: writerRef, // direction "write"
+    model: 'claude-sonnet-4',
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }], timestamp: Date.now() }],
+  },
+  timeoutMs: 1_520_000, // outer timeout ≥ the router's 1500s stream budget
+});
+// res: { ok, provider, model, stop_reason, usage, retried_usage? }
 ```
 
 The streaming contract: every stream ends with exactly one terminal frame
 (`done` or `error`). When the router has to kill a stream itself (idle
-timeout, provider crash), it synthesizes the terminal frame and attaches the
+timeout, stream budget, provider crash), it synthesizes the terminal frame and attaches the
 partial content, so consumers never hang on a half-open stream.
+
+Both `router::chat` and `router::complete` accept an optional `retry_max`:
+the maximum number of retries **after** the first provider attempt. Omit it
+to keep the router's configured retry behavior, or pass `0` when the caller
+must authorize and budget each attempt itself. A caller can only reduce the
+configured limit: the effective ceiling is the smaller of the two, fixed
+for the turn. This bounds router dispatches; it does not change a provider's
+own retry policy or make missing usage a billable cost of zero. `usage` is the
+final attempt's alone; when the router retried an attempt that reported usage,
+the response also carries `retried_usage`, the sum over those attempts, so a
+caller that budgets adds the two. If a caller
+may need to abort, it must send its own unique `request_id` with the original
+request: an omitted id is generated internally and is not returned in the
+response. Caller timeouts still require explicit `router::abort` with that
+same caller-supplied `request_id`.
 
 ## Functions
 
@@ -57,10 +76,10 @@ partial content, so consumers never hang on a half-open stream.
 | `router::models::list` | List catalog models, filterable by `provider` / `capability` / `modality` (`chat` by default, `stt`, `tts`, `any`). |
 | `router::models::get` | Fetch one model record (`null` when unknown). |
 | `router::models::supports` | Check one capability flag for one model. |
-| `router::embed` | Batch text embeddings through the first embed-capable provider in the registry (`{model?, provider?, input[]}` → `{provider, model, embeddings[][]}`); providers without an embed surface are skipped. |
+| `router::embed` | Batch text embeddings through the first embed-capable provider in the registry, then embed-only workers (`{model?, provider?, input[]}` → `{provider, model, embeddings[][]}`); providers without an embed surface are skipped. |
 | `router::transcribe` | Speech to text: `{model?, provider?, audio_base64, mime?, language?, prompt?}` → `{provider, model, text, segments[]?, language?, duration_secs?}`. The provider comes from the named `provider`, else from the catalog owner of the `stt` model, else the first provider that declared one. |
 | `router::speak` | Text to speech: `{model?, provider?, text, voice?, format?, language?, speed?}` → `{provider, model, audio_base64, mime, voice?, duration_secs?}`. Same resolution over `tts` models. |
-| `router::count_tokens` | Count prompt tokens: `{model, provider?, system_prompt?, tools?, messages}` → `{provider, model, tokens, estimator}`, resolved with the same routing rules as `router::chat` and forwarded to `provider::<id>::count_tokens`. Never runs the model and costs nothing; `estimator` is `provider` (metering API) or `tiktoken` (local tokenizer). A provider without the surface is a typed `router/no_token_counter` error, so callers can fall back to their own estimate. |
+| `router::count_tokens` | Count prompt tokens: `{model, provider?, system_prompt?, tools?, messages, thinking_level?, response_format?}` → `{provider, model, tokens, estimator}`, resolved with the same routing rules as `router::chat` and forwarded to `provider::<id>::count_tokens`. Never runs the model and costs nothing; `estimator` is `provider` (metering API) or `tiktoken` (local tokenizer). A provider without the surface is a typed `router/no_token_counter` error, so callers can fall back to their own estimate. |
 | `router::provider::list` | Registered providers with `configured` / `available` status, where each credential comes from (`credential_source`, `credential_ref`, `credential_error` — never a value), and each provider's starting point: `default_model` and `default_thinking_level` (see [Default model](#default-model)). |
 
 Only the read surface is agent-callable (`router::models::list` / `get` /
@@ -77,9 +96,37 @@ on `code` and `retryable`, never parse the prose.
 
 The main recovery codes are `router/provider_unavailable`,
 `router/capacity_exceeded`, `router/stream_idle_timeout`,
-`router/stream_incomplete`, `router/provider_auth_expired`,
-`router/provider_rate_limited`, `router/context_overflow`, and
-`router/provider_rejected`.
+`router/stream_incomplete`, `router/stream_timeout`,
+`router/provider_auth_expired`, `router/provider_rate_limited`,
+`router/context_overflow`, and `router/provider_rejected`.
+
+A provider can add `error_details` to its error terminal's assistant message:
+`{usage_limit, window?, resets_at_ms?}`, with `window` `five_hour` or `week`
+and `resets_at_ms` in milliseconds since the epoch. `usage_limit: true` means
+the account's usage limit is reached (today `provider-claude-code` sets it from
+Anthropic's `anthropic-ratelimit-unified-*` headers). The kind stays
+`rate_limited` and the code `router/provider_rate_limited`, but the router does
+not retry it, the `error` object says `retryable: false`, and it carries the
+same `error_details`. The field is omitted when absent, and readers that do not
+know it ignore it; any other `rate_limited` is retried as before.
+
+`router/stream_timeout` means the router's own `stream_timeout_ms` budget ran
+out before the provider finished. It is `permanent` and not retryable, because
+the same request would meet the same budget; raise `stream_timeout_ms` (and
+keep the caller's outer `router::chat` timeout above it) for longer
+generations.
+
+A malformed request fails before any provider call as a permanent
+`router/invalid_request` naming the first bad field. For `messages`, the router
+checks only the shape every message type it defines has always had, and every
+Rust provider in this repo requires: an object with a string
+`role`, an integer `timestamp` in milliseconds, and a `content` array of blocks
+tagged by a string `type`. OpenAI-style string content (`"content": "hi"`) is
+rejected here, with `messages[i].content` in the message. Everything else in a
+message is forwarded verbatim, so a provider newer than the router can accept
+roles and block types the router does not know. When the provider's typed input
+rejects a message, the caller gets the provider's own permanent
+`provider/invalid_request`, never a retried stream failure.
 
 ### Provider protocol
 
@@ -93,11 +140,35 @@ registration token, and every later protocol call must present it.
 | `router::provider::update_credential` | Persist a refreshed credential (OAuth write-back). |
 | `router::models::reconcile` | Replace the provider's catalog slice in one write. |
 
+These four are registered with `observable: false`: their payloads carry the
+registration token (every one) or a credential (`resolve`'s output,
+`update_credential`'s input), so an `observe` of any of them fails with
+`NOT_OBSERVABLE`.
+
 The provider worker itself exposes `provider::<id>::stream` and, when
 capable, `provider::<id>::refresh_models` (model discovery),
 `provider::<id>::count_tokens` (prompt token counting),
 `provider::<id>::embed` (embeddings), and the speech pair
 `provider::<id>::transcribe` / `provider::<id>::speak`.
+
+A worker that serves only embeddings registers `provider::<id>::embed` and
+never calls `router::provider::register`, so it stays out of
+`router::provider::list` and out of every model picker; iii-directory's local
+MiniLM (`minilm`) is one. A `router::embed` call that names no provider tries
+these embed-only surfaces last, alphabetically, found through
+`engine::functions::list` in the router's namespace, and only when every
+registered provider either has no embed surface (Anthropic only, say) or is
+not configured for good (provider-openai with no API key). Configuring that
+provider later moves callers to its vector space: memory re-embeds into the
+model the reply reports. One rule blocks the fallback with
+`router/provider_unavailable`, since another embedder would put the caller's
+vectors in another space, so the caller retries later: a registered provider
+whose `embed` has answered before (its registry record keeps an `embeds` flag)
+is not found and was live in the last 15 minutes (its registration, its last
+answered embed, or the first 3 minutes after the router starts), whatever else of it is live
+(restarting, partly re-registered, or the router just restarted). After that
+window it no longer blocks: the registry keeps every record, so a removed
+provider must not hold the fallback for good.
 
 `router::chat` accepts an optional structured prompt next to the flat
 `system_prompt`: `system_sections` (ordered `{text, cache_boundary}` blocks)
@@ -118,9 +189,9 @@ entry. The digest is a routing hint, never evidence of a hit — read
 All operator configuration lives in the engine's `llm-router` configuration
 entry — no env vars, no config file. The entry schema is composed at runtime
 from each registered provider's declaration. The router fetches the complete
-entry at boot and keeps an in-memory snapshot synchronized by the
-`configuration:updated` trigger; request handlers never poll
-`configuration::get`.
+entry at boot and keeps an in-memory snapshot synchronized by its observer of
+`configuration::on-updated` (the entry's `configuration:updated` events);
+request handlers never poll `configuration::get`.
 
 ```json
 {
@@ -134,7 +205,7 @@ entry at boot and keeps an in-memory snapshot synchronized by the
   },
   "routing_heuristics": [{ "pattern": "^gpt-", "provider": "openai" }],
   "settings": {
-    "stream_timeout_ms": 600000,
+    "stream_timeout_ms": 1500000,
     "idle_timeout_ms": 120000,
     "retry_max": 2,
     "output_token_max": 32000
@@ -144,7 +215,7 @@ entry at boot and keeps an in-memory snapshot synchronized by the
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `stream_timeout_ms` | `600000` | Hard budget for one streamed turn. |
+| `stream_timeout_ms` | `1500000` | Hard budget for one provider stream attempt. Expiry ends the turn with `router/stream_timeout` and is not retried. |
 | `idle_timeout_ms` | `120000` | Max silence between provider frames before the attempt is cut. |
 | `retry_max` | `2` | Retries per turn for retryable failures before the first forwarded frame (`0`–`10`). |
 | `output_token_max` | unset | Optional ceiling on `max_output_tokens`. Unset forwards each model's own output ceiling, so providers run without an artificial limit; set it only to cap spend. |
@@ -207,8 +278,8 @@ field keeps its `config` | `env` | `none` values: a resolved reference reports
 Resolved values live only in the router's memory: never in the entry,
 logs or traces, and a cached value is wiped when replaced. They are re-read:
 
-- on `secrets::changed` (the router binds it at boot; without a secrets worker
-  the engine holds the binding until the type registers). A rotated, deleted
+- on `secrets::on-changed` (the router observes it at boot; without a secrets
+  worker the observer waits `pending` until the function registers). A rotated, deleted
   or revoked secret then nudges every provider whose slice references it
   through `provider::<id>::on_router_ready`, so the provider drops its cached
   resolve, re-declares and refreshes its models;
@@ -262,36 +333,51 @@ and provider workers reach the full surface — only in-run agents are
 restricted. Provider credentials live in the configuration entry, or behind a
 `secret://` or `env://` reference in the `secrets` worker, and are never readable back
 through any allowed function: `router::provider::list` reports where a
-credential comes from, never its value.
+credential comes from, never its value. The provider protocol functions are
+not observable, so registration tokens and credentials reach no observer (see
+[Provider protocol](#provider-protocol)).
 
 ## Events
 
-The router registers three custom trigger types and fans out to every bound
-handler. Bind with the standard two-step pattern; the handler receives the
-payload verbatim (no envelope).
+The router hosts three event functions. Each is private (only the router
+calls it) and returns the event it is called with, so its observers observe
+the event; none takes args, so observers select events with filters on
+`input`.
 
-| Trigger type | Fires when | Payload |
-|---|---|---|
-| `router::models::changed` | a provider reconciles its catalog slice | `{ "provider": "<id>", "count": <n> }` |
-| `router::provider::changed` | the registry changes (declare / availability flip) | `{ "provider": "<id>", "op": "register" \| "available" \| "unavailable" }` |
-| `router::ready` | the router finishes booting; providers re-declare on it | `{}` |
+| Function | Called when | Event | Filter on |
+|---|---|---|---|
+| `router::models::on-changed` | a provider reconciles its catalog slice | `{ "provider": "<id>", "count": <n> }` | `input.provider` |
+| `router::provider::on-changed` | the registry changes: a declaration, a discovery result or an availability flip | `{ "provider": "<id>", "op": "register" \| "discovery" \| "available" \| "unavailable" }` | `input.provider`, `input.op` |
+| `router::on-ready` | the router is ready: each observer receives the event once the router has booted and the observer is accepted, once per router start and once more when its worker reconnects within the observer grace period | `{}` | — |
 
-The router itself binds the engine's `configuration` trigger (its entry) and,
-when the optional `secrets` worker is installed, `secrets::changed`
-(`router::on_secret_changed`).
+Delivery is iii's: every call reaches each observer whose filters match, and
+the router calls a function only while it is observed. The ready event is a
+call for one observer: the router calls `router::on-ready` with metadata
+`{ "for_observer": "<observer id>" }`, and only that observer matches it, so
+its target receives the `Observed` envelope like any other event. Observe
+with `capture: ['output']` so the envelope carries the event at `output`:
 
 ```ts
-iii.registerFunction('my-worker::on-models-changed', async (payload) => {
-  console.log('catalog changed:', payload); // { provider, count }
+iii.registerFunction('my-worker::on-models-changed', async ({ output: event }) => {
+  console.log('catalog changed:', event); // { provider, count }
   return {};
 });
 
-iii.registerTrigger({
-  type: 'router::models::changed',
-  function_id: 'my-worker::on-models-changed',
-  config: {},
-});
+iii.observe(
+  {
+    function_id: 'router::models::on-changed',
+    filters: { 'input.provider': { $eq: 'anthropic' } },
+    capture: ['output'],
+  },
+  'my-worker::on-models-changed',
+);
 ```
+
+The router itself observes `configuration::on-updated` (its entry,
+`router::on_config_changed`), `engine::on-functions-changed`
+(`router::on_functions_changed`) and, when the optional `secrets` worker is
+installed, `secrets::on-changed` (`router::on_secret_changed`). The last
+observer waits `pending` until the `secrets` worker registers its function.
 
 ## Writing a provider worker
 
@@ -302,8 +388,11 @@ A provider worker must:
    `writer_ref` it receives, ending with one terminal frame.
 2. Declare itself at startup via `router::provider::register` — retrying with
    backoff until acknowledged (covers provider-before-router boot order) —
-   and re-declare on the `router::ready` event after a router restart. The
-   declaration may carry `icon_svg`: one self-contained, monochrome `<svg>`
+   and re-declare on every `router::on-ready` event. Observe it once at boot
+   (Rust providers use `provider_scaffold::router_client::observe_router_ready`
+   with their `provider::<id>::on_router_ready` handler as the target); the
+   observer outlives router restarts. The declaration may carry `icon_svg`:
+   one self-contained, monochrome `<svg>`
    document (square `viewBox`, no fixed size, at most 32 KiB). The router
    echoes it in `router::provider::list` and the console paints it as a
    `currentColor` mask beside the provider's models; a missing or malformed
@@ -323,7 +412,9 @@ A provider worker must:
    the provider's.
 
 A provider may also register `provider::<id>::count_tokens` (`{model,
-system_prompt?, tools?, messages}` → `{model, tokens, estimator}`) to serve
+system_prompt?, tools?, messages, thinking_level?, response_format?}` →
+`{model, tokens, estimator}`; the last two are the turn's `router::chat`
+values, sent only when set) to serve
 `router::count_tokens`: an exact count from a provider metering API
 (`estimator: "provider"`) or a local tokenizer estimate (`estimator:
 "tiktoken"`). Providers without it simply make `router::count_tokens` return
@@ -381,6 +472,25 @@ Sonnet 5.5 `between_tools`). `false` means the model always reasons or the
 provider has no switch; absent means the provider does not know. Consoles
 offer, hide or disable the Off choice accordingly. A provider that cannot
 switch reasoning off sends its lowest effort instead and reports a warning.
+
+### Speed (fast mode)
+
+A model's descriptor may list `speeds`: faster inference routes beyond the
+standard one, e.g. `[{"speed": "fast", "description": "...", "pricing": {...}}]`
+(`pricing` is the per-MTok card billed at that speed, when known). A caller
+asks for one with a neutral `speed` in the provider's options slice,
+`provider_options: {"<provider>": {"speed": "fast"}}` — the same channel as
+`reasoning_effort` — and the provider maps it onto its own wire field
+(Anthropic and Claude Code `speed: "fast"`; OpenAI, Codex, Gemini, xAI and
+OpenRouter `service_tier: "priority"`).
+Absent, blank or `standard` sends the request unchanged. A provider sends a
+tier only for a model whose descriptor lists it; otherwise it runs at
+standard speed and reports a warning. A fast request the upstream refuses
+(fast mode not enabled, its own rate limit) is retried once at standard
+speed with a warning, and a provider that reports the tier it served (and
+downgrades priority to standard under load) warns on a downgrade and bills
+the standard rate (`llm_router::chat::speed`). Models without `speeds`
+run at standard speed only; consoles hide the choice for them.
 
 ### Speech providers
 

@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::process::{ProcessSpec, ProcessSupervisor, TeardownReport, DEFAULT_TEARDOWN_BUDGET};
+use crate::process::{DEFAULT_TEARDOWN_BUDGET, ProcessSpec, ProcessSupervisor, TeardownReport};
 
-use super::config::{write_engine_config, write_seed, ENV_ALLOWLIST, WORKER_START_ORDER};
+use super::config::{ENV_ALLOWLIST, WORKER_START_ORDER, write_engine_config, write_seed};
 use super::manifest::write_stack_manifest;
 use super::{EarlyExit, RunLayout, StackBins};
 
@@ -146,7 +146,7 @@ impl Stack {
         self.spawn_worker_with_env("harness", &bins.harness, extra_env)
     }
 
-    /// Spawn the production Console on a run-scoped loopback port.
+    /// Spawn the production ADE worker on a run-scoped loopback port.
     pub fn spawn_console(&mut self, bin: &Path) -> anyhow::Result<String> {
         let port = free_loopback_port()?;
         let args = vec![

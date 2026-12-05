@@ -1,10 +1,11 @@
 //! The Workers page's reach into the compose project: what the compose file
 //! declares, one container's entry to edit, registry versions and search, a
-//! look at a directory before a worker points at it, and a trigger type that
-//! fires when the daemon writes its state or the compose file changes.
+//! look at a directory before a worker points at it, and
+//! `ade::compose::on-changed`, called when the daemon writes its state
+//! or the compose file changes.
 //!
 //! Lifecycle stays the daemon's: the page calls `compose::*` itself. The one
-//! write here, `console::compose::edit`, merges a settings change with the
+//! write here, `ade::compose::edit`, merges a settings change with the
 //! declared entry and hands the result to `compose::add`.
 
 pub mod declaration;
@@ -17,18 +18,47 @@ use std::path::Path;
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
-use iii_sdk::protocol::TriggerRequest;
-use iii_sdk::{IIIClient, RegisterFunction, RegisterTriggerType};
+use iii_sdk::{CallRequest, CallRequestWithMetadata, IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use declaration::{read_project, ContainerSource, ProjectDeclaration};
-use entry::{container_object, read_entry, EditInput};
-use inspect::{inspect, InspectInput, Inspection};
+use declaration::{ContainerSource, ProjectDeclaration, read_project};
+use entry::{EditInput, container_object, read_entry};
+use inspect::{InspectInput, Inspection, inspect};
 use registry::{PackageVersion, RegistryWorker};
-use watch::{compose_status, ChangedEvent, ChangedTriggerHandler, ChangedTriggerSpec};
+use watch::{ChangedEvent, StateWatcher, compose_status};
 
-pub const CHANGED_TRIGGER: &str = "console::compose::changed";
+/// Called when the daemon writes state.json or the compose file changes.
+pub const ON_CHANGED_FN: &str = "ade::compose::on-changed";
+
+/// The Compose daemon's namespace, which Compose hands every worker it
+/// starts as `III_COMPOSE_NAMESPACE`. It registers `compose::*` there only,
+/// and it differs from this worker's namespace when the project joined a
+/// daemon another project started.
+pub fn daemon_namespace() -> Option<String> {
+    std::env::var("III_COMPOSE_NAMESPACE")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// This worker's compose file (`III_COMPOSE_FILE`, absolute), the project
+/// an install from this ADE belongs to. Without it a daemon running several
+/// projects adds to the one in its own working directory.
+pub fn project_file() -> Option<String> {
+    std::env::var("III_COMPOSE_FILE")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// A `compose::*` request routed to the daemon's namespace when known.
+pub fn compose_request(request: CallRequest) -> CallRequestWithMetadata {
+    match daemon_namespace() {
+        Some(namespace) => request.namespace(namespace),
+        None => request.into(),
+    }
+}
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct ProjectInput {
@@ -97,7 +127,13 @@ fn coded_error(fallback: &str, error: String) -> Error {
     }
 }
 
+/// The compose file a request means: the one it names, else this ADE's own
+/// project (`III_COMPOSE_FILE`), else whatever the daemon calls its default.
+/// A daemon running several projects would otherwise edit the one in its
+/// working directory, not the project this ADE belongs to.
 async fn compose_file(iii: &IIIClient, file: Option<&str>) -> Result<String, Error> {
+    let own = project_file();
+    let file = file.or(own.as_deref());
     compose_status(iii, file).await?.file.ok_or_else(|| {
         Error::Handler(
             "COMPOSE_UNAVAILABLE: compose::status answered without a compose file".to_string(),
@@ -113,22 +149,27 @@ async fn read_compose_file(iii: &IIIClient, file: Option<&str>) -> Result<(Strin
     Ok((file, source))
 }
 
-/// Register the trigger type, then every `console::compose::*` function.
+/// Register `ade::compose::on-changed` with the watch hooks, then every
+/// other `ade::compose::*` function.
 pub fn register(iii: &Arc<IIIClient>) {
-    let _ = iii.register_trigger_type(
-        RegisterTriggerType::new(
-            CHANGED_TRIGGER,
-            "Fires when the compose daemon writes state.json or the compose file changes. Bind with an empty config.",
-            ChangedTriggerHandler::new(iii.clone()),
-        )
-        .trigger_request_format::<ChangedTriggerSpec>()
-        .call_request_format::<ChangedEvent>(),
+    let watcher = StateWatcher::new(iii.clone());
+    iii.on_observer_added_for(ON_CHANGED_FN, watcher.clone());
+    iii.on_observer_removed_for(ON_CHANGED_FN, watcher);
+    iii.register_function(
+        ON_CHANGED_FN,
+        RegisterFunction::new(|event: ChangedEvent| Ok::<_, Error>(event))
+            .description(
+                "Called when the compose daemon writes state.json (kind: state) or the compose \
+                 file changes (kind: file). Takes no args; filter on input.kind, input.file or \
+                 input.namespace. The first observer starts the watch, the last one closes it.",
+            )
+            .private(),
     );
 
     {
         let iii = iii.clone();
         iii.clone().register_function(
-            "console::compose::project",
+            "ade::compose::project",
             RegisterFunction::new_async(move |input: ProjectInput| {
                 let iii = iii.clone();
                 async move {
@@ -147,7 +188,7 @@ pub fn register(iii: &Arc<IIIClient>) {
     {
         let iii = iii.clone();
         iii.clone().register_function(
-            "console::compose::versions",
+            "ade::compose::versions",
             RegisterFunction::new_async(move |input: VersionsInput| {
                 let iii = iii.clone();
                 async move { versions(&iii, input).await }
@@ -159,7 +200,7 @@ pub fn register(iii: &Arc<IIIClient>) {
     }
 
     iii.register_function(
-        "console::compose::search",
+        "ade::compose::search",
         RegisterFunction::new_async(|input: SearchInput| async move {
             registry::search(&input.query)
                 .await
@@ -172,7 +213,7 @@ pub fn register(iii: &Arc<IIIClient>) {
     );
 
     iii.register_function(
-        "console::compose::inspect",
+        "ade::compose::inspect",
         RegisterFunction::new_async(|input: InspectInput| async move {
             Ok::<Inspection, Error>(inspect(&input).await)
         })
@@ -184,7 +225,7 @@ pub fn register(iii: &Arc<IIIClient>) {
     {
         let iii = iii.clone();
         iii.clone().register_function(
-            "console::compose::container",
+            "ade::compose::container",
             RegisterFunction::new_async(move |input: ContainerInput| {
                 let iii = iii.clone();
                 async move {
@@ -202,7 +243,7 @@ pub fn register(iii: &Arc<IIIClient>) {
     {
         let iii = iii.clone();
         iii.clone().register_function(
-            "console::compose::edit",
+            "ade::compose::edit",
             RegisterFunction::new_async(move |input: EditInput| {
                 let iii = iii.clone();
                 async move { edit(&iii, input).await }
@@ -272,12 +313,12 @@ async fn edit(iii: &IIIClient, input: EditInput) -> Result<EditAccepted, Error> 
         payload["operation_id"] = serde_json::json!(operation_id);
     }
     let accepted = iii
-        .trigger(TriggerRequest {
+        .call(compose_request(CallRequest {
             function_id: "compose::add".to_string(),
             payload,
             action: None,
             timeout_ms: Some(60_000),
-        })
+        }))
         .await?;
     serde_json::from_value(accepted)
         .map_err(|error| handler_error("INVALID_COMPOSE_RESPONSE", error))

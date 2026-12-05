@@ -4,12 +4,17 @@
 //! thinking blocks in their original position relative to tool_use).
 use crate::errors::classify;
 use crate::wire::names::decode_tool_name;
-use crate::{now_ms, PROVIDER_ID};
-use llm_router::provider_scaffold::sse_transport::{arguments_incomplete, StreamEndView};
+use crate::{PROVIDER_ID, now_ms};
+use llm_router::provider_scaffold::sse_transport::{StreamEndView, arguments_incomplete};
 use llm_router::types::content::ContentBlock;
 use llm_router::types::events::{AssistantMessageEvent, ErrorKind, StopReason, Usage};
 use llm_router::types::messages::{AssistantMessage, AssistantRoleTag};
 use serde_json::Value;
+
+/// Upper bound on content blocks in one message. `api_url` is
+/// operator-overridable, so the stream's `index` is untrusted input and must
+/// not size the Vec (`resize(index + 1)` also overflows at u64::MAX).
+const MAX_CONTENT_BLOCKS: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BlockKind {
@@ -56,6 +61,10 @@ pub struct PartialState {
     error_message: Option<String>,
     warnings: Vec<String>,
     pub saw_message_stop: bool,
+    /// The speed the request asked for (`speed` in the body); `None` = standard.
+    pub requested_speed: Option<String>,
+    /// The speed Anthropic reports it served (`usage.speed`), when it says.
+    pub served_speed: Option<String>,
 }
 
 impl PartialState {
@@ -73,7 +82,41 @@ impl PartialState {
             error_message: None,
             warnings,
             saw_message_stop: false,
+            requested_speed: None,
+            served_speed: None,
         }
+    }
+
+    /// Any output block has started (thinking, text, a call): generation began.
+    pub fn output_started(&self) -> bool {
+        self.has_content()
+    }
+
+    /// Visible text has started streaming.
+    pub fn text_started(&self) -> bool {
+        self.text_blocks.iter().any(|block| !block.is_empty())
+    }
+
+    pub fn usage(&self) -> &Usage {
+        &self.usage
+    }
+}
+
+/// Fold `usage.speed`: a fast request Anthropic served at standard (its
+/// fast capacity was full) says so once in the warnings.
+fn note_speed(raw: &Value, state: &mut PartialState) {
+    let Some(served) = raw.get("speed").and_then(Value::as_str) else {
+        return;
+    };
+    let first = state.served_speed.is_none();
+    state.served_speed = Some(served.to_string());
+    if first
+        && let Some(requested) = state.requested_speed.as_deref()
+        && requested != served
+    {
+        state.warnings.push(format!(
+            "speed {requested:?} was requested but Anthropic served {served:?}"
+        ));
     }
 }
 
@@ -85,27 +128,27 @@ fn push_block_content(
 ) {
     match kind {
         BlockKind::Thinking => {
-            if let Some(th) = state.thinking_blocks.get(idx) {
-                if !th.text.is_empty() || th.signature.is_some() {
-                    out.push(ContentBlock::Thinking {
-                        text: th.text.clone(),
-                        signature: th.signature.clone(),
-                    });
-                }
+            if let Some(th) = state.thinking_blocks.get(idx)
+                && (!th.text.is_empty() || th.signature.is_some())
+            {
+                out.push(ContentBlock::Thinking {
+                    text: th.text.clone(),
+                    signature: th.signature.clone(),
+                });
             }
         }
         BlockKind::RedactedThinking => {
-            if let Some(data) = state.redacted_blocks.get(idx) {
-                if !data.is_empty() {
-                    out.push(ContentBlock::RedactedThinking { data: data.clone() });
-                }
+            if let Some(data) = state.redacted_blocks.get(idx)
+                && !data.is_empty()
+            {
+                out.push(ContentBlock::RedactedThinking { data: data.clone() });
             }
         }
         BlockKind::Text => {
-            if let Some(t) = state.text_blocks.get(idx) {
-                if !t.is_empty() {
-                    out.push(ContentBlock::Text { text: t.clone() });
-                }
+            if let Some(t) = state.text_blocks.get(idx)
+                && !t.is_empty()
+            {
+                out.push(ContentBlock::Text { text: t.clone() });
             }
         }
         BlockKind::ToolUse => {
@@ -177,6 +220,7 @@ pub fn build_partial(state: &PartialState, model: &str) -> AssistantMessage {
         native_stop_reason: state.native_stop_reason.clone(),
         error_message: state.error_message.clone(),
         error_kind: None,
+        error_details: None,
         warnings: if state.warnings.is_empty() {
             None
         } else {
@@ -229,14 +273,7 @@ pub fn synthetic_error_event_from_state(
     model: &str,
     kind: ErrorKind,
 ) -> AssistantMessageEvent {
-    let mut error = build_partial(state, model);
-    error.content.push(ContentBlock::Text {
-        text: message.to_string(),
-    });
-    error.stop_reason = StopReason::Error;
-    error.error_message = Some(message.to_string());
-    error.error_kind = Some(kind);
-    AssistantMessageEvent::Error { error }
+    AssistantMessageEvent::error(build_partial(state, model), kind, message)
 }
 
 fn wire_index(parsed: &Value) -> Option<usize> {
@@ -244,6 +281,7 @@ fn wire_index(parsed: &Value) -> Option<usize> {
         .get("index")
         .and_then(Value::as_u64)
         .map(|n| n as usize)
+        .filter(|&n| n < MAX_CONTENT_BLOCKS)
 }
 
 fn ensure_slot(state: &mut PartialState, index: usize) {
@@ -285,6 +323,7 @@ pub fn handle_sse_event(
         "message_start" => {
             if let Some(u) = parsed.pointer("/message/usage") {
                 merge_usage(u, &mut state.usage);
+                note_speed(u, state);
                 // spec: usage SHOULD be emitted as soon as it is known
                 events.push(AssistantMessageEvent::Usage {
                     usage: state.usage.clone(),
@@ -453,6 +492,7 @@ pub fn handle_sse_event(
             }
             if let Some(u) = parsed.get("usage") {
                 merge_usage(u, &mut state.usage);
+                note_speed(u, state);
                 events.push(AssistantMessageEvent::Usage {
                     usage: state.usage.clone(),
                 });
@@ -713,6 +753,37 @@ mod tests {
     }
 
     #[test]
+    fn the_served_speed_is_recorded_and_a_downgrade_warns_once() {
+        let start = |speed: &str| {
+            format!(
+                r#"data: {{"type":"message_start","message":{{"usage":{{"input_tokens":3,"speed":"{speed}"}}}}}}"#
+            )
+        };
+        let mut state = PartialState::new(vec![]);
+        state.requested_speed = Some("fast".into());
+        handle_sse_event(&start("fast"), &mut state, "m");
+        assert_eq!(state.served_speed.as_deref(), Some("fast"));
+        assert!(state.warnings.is_empty());
+
+        let mut state = PartialState::new(vec![]);
+        state.requested_speed = Some("fast".into());
+        handle_sse_event(&start("standard"), &mut state, "m");
+        handle_sse_event(
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2,"speed":"standard"}}"#,
+            &mut state,
+            "m",
+        );
+        assert_eq!(state.served_speed.as_deref(), Some("standard"));
+        assert_eq!(state.warnings.len(), 1);
+        assert!(state.warnings[0].contains("served \"standard\""));
+
+        // A standard request never warns.
+        let mut state = PartialState::new(vec![]);
+        handle_sse_event(&start("standard"), &mut state, "m");
+        assert!(state.warnings.is_empty());
+    }
+
+    #[test]
     fn unknown_block_type_does_not_corrupt_prior_tool_use() {
         let (state, events) = run(&[
             "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"shell__exec\"}}",
@@ -730,9 +801,11 @@ mod tests {
             }
             other => panic!("want function_call, got {other:?}"),
         }
-        assert!(!events
-            .iter()
-            .any(|e| matches!(e, AssistantMessageEvent::TextEnd { .. })));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, AssistantMessageEvent::TextEnd { .. }))
+        );
     }
 
     #[test]

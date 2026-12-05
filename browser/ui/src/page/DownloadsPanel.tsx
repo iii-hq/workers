@@ -1,7 +1,7 @@
 /**
  * Downloads for the selected session: what a browser's downloads panel
- * shows. Seeded from `browser::downloads::list`, refreshed on the
- * session-filtered `browser::download-changed` event. Each row can go to the
+ * shows. Seeded from `browser::downloads::list`, refreshed on every call of
+ * `browser::on-download-changed` for the session. Each row can go to the
  * chat, save to disk, or be removed.
  */
 
@@ -15,7 +15,7 @@ import { formatBytes } from '@iii-dev/console-ui/format'
 import { Download, MessageSquarePlus, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  BROWSER_DOWNLOAD_CHANGED_TRIGGER,
+  BROWSER_ON_DOWNLOAD_CHANGED_FUNCTION_ID,
   type BrowserDownload,
   downloadFile,
   errorMessage,
@@ -73,7 +73,7 @@ export function DownloadsPanel({
   useBrowserSessionEvent({
     host,
     enabled,
-    triggerType: BROWSER_DOWNLOAD_CHANGED_TRIGGER,
+    functionId: BROWSER_ON_DOWNLOAD_CHANGED_FUNCTION_ID,
     sessionId,
     fnId: DOWNLOADS_FEED_FN,
     onEvent: () => refresh(),
@@ -184,25 +184,58 @@ export function DownloadsPanel({
   )
 }
 
+/**
+ * The downloads in `list` that `seen` did not have. `seen` null means the
+ * tab's first list: what it already downloaded is history, not news.
+ */
+export function newDownloadGuids(
+  seen: ReadonlySet<string> | null,
+  list: readonly BrowserDownload[],
+): string[] {
+  if (seen === null) return []
+  return list.filter((d) => !seen.has(d.guid)).map((d) => d.guid)
+}
+
+/**
+ * How many downloads the tab has, live. `onNew` runs when one begins after
+ * the first list loaded (from the address bar or a link in the page), so the
+ * tab can show it the way a browser's download bubble does.
+ */
 export function useDownloadCount(
   host: Host,
   sessionId: string,
   enabled: boolean,
+  onNew?: (guids: string[]) => void,
 ): number {
   const [count, setCount] = useState(0)
+  const onNewRef = useRef(onNew)
+  onNewRef.current = onNew
+  const seenRef = useRef<ReadonlySet<string> | null>(null)
+  // Stale guard: a list for the previous session must not count as news in
+  // the next one.
+  const revisionRef = useRef(0)
   const refresh = useCallback(() => {
+    const revision = revisionRef.current
     void listBrowserDownloads(host.iii, sessionId)
-      .then((list) => setCount(list.length))
+      .then((list) => {
+        if (revision !== revisionRef.current) return
+        const fresh = newDownloadGuids(seenRef.current, list)
+        seenRef.current = new Set(list.map((d) => d.guid))
+        setCount(list.length)
+        if (fresh.length > 0) onNewRef.current?.(fresh)
+      })
       .catch(() => {})
   }, [host, sessionId])
   useEffect(() => {
+    revisionRef.current += 1
+    seenRef.current = null
     setCount(0)
     refresh()
   }, [refresh])
   useBrowserSessionEvent({
     host,
     enabled,
-    triggerType: BROWSER_DOWNLOAD_CHANGED_TRIGGER,
+    functionId: BROWSER_ON_DOWNLOAD_CHANGED_FUNCTION_ID,
     sessionId,
     fnId: `${DOWNLOADS_FEED_FN}-count`,
     onEvent: () => refresh(),

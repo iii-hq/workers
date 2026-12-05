@@ -1,18 +1,20 @@
 //! The `provider::openrouter::stream` iii function (spec § Provider stream
 //! contract): write AssistantMessageEvent frames as JSON text messages into
 //! the router-owned channel, terminal done/error last, then close.
+use crate::budget::{estimate_prompt_tokens, fit_to_context};
 use crate::catalog::upstream_id;
 use crate::config::config_from_resolve;
 use crate::errors::classify_bus_error;
-use crate::request::{build_body, build_headers, BodyArgs};
+use crate::request::{BodyArgs, PRIORITY_TIER, build_body, build_headers};
 use crate::sse::synthetic_error_event;
-use crate::upstream::{spawn_upstream, UpstreamArgs};
+use crate::upstream::{UpstreamArgs, spawn_upstream};
 use crate::{router_client, state};
 use futures::future::BoxFuture;
-use iii_sdk::errors::Error;
 use iii_sdk::IIIClient;
+use iii_sdk::errors::Error;
 use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
+use llm_router::chat::speed::{FastRequest, SpeedDecision, decide_speed};
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::derive_affinity_id;
 use llm_router::provider_scaffold::pump::pump_abortable;
@@ -42,9 +44,9 @@ pub fn make_stream(
     http: reqwest::Client,
     aborts: StreamAborts,
 ) -> impl Fn(ProviderStreamInput) -> BoxFuture<'static, Result<ProviderStreamOutput, Error>>
-       + Send
-       + Sync
-       + 'static {
++ Send
++ Sync
++ 'static {
     move |input: ProviderStreamInput| {
         let (iii, http, aborts) = (iii.clone(), http.clone(), aborts.clone());
         Box::pin(async move {
@@ -186,7 +188,17 @@ async fn run_stream_call(
         ));
     }
 
-    let body = build_body(&BodyArgs {
+    // Priority routing only where the catalog found a priority endpoint
+    // (discovery probes each model's endpoints).
+    let fast = match decide_speed(input.provider_options.as_ref(), &model, meta, |_| false) {
+        SpeedDecision::Standard => None,
+        SpeedDecision::Route(_) => Some(FastRequest::new(None)),
+        SpeedDecision::Unsupported { warning } => {
+            warnings.push(warning);
+            None
+        }
+    };
+    let mut body = build_body(&BodyArgs {
         // the wire wants OpenRouter's own id, not the prefixed catalog id
         model: upstream_id(&cfg.model).to_string(),
         max_tokens: cfg.max_tokens,
@@ -200,7 +212,19 @@ async fn run_stream_call(
             input.provider_options.as_ref(),
             input.session_id.as_deref(),
         ),
+        service_tier: fast.as_ref().map(|_| PRIORITY_TIER),
     });
+
+    // OpenRouter rejects `prompt + max_tokens` beyond the window, and some
+    // listings advertise an output ceiling near the whole window (which the
+    // uncapped router forwards verbatim). Fit the budget to the room the
+    // prompt leaves so the request is not rejected before generating.
+    if let Some(window) = meta.map(|m| m.context_window).filter(|w| *w > 0) {
+        let fitted = fit_to_context(cfg.max_tokens, window, estimate_prompt_tokens(&body));
+        if fitted < cfg.max_tokens {
+            body["max_tokens"] = serde_json::json!(fitted);
+        }
+    }
     let headers = build_headers(&cfg);
 
     // Aborted while we were setting up — never start the upstream request.
@@ -215,6 +239,7 @@ async fn run_stream_call(
             body,
             headers,
             warnings,
+            fast,
         },
     );
     // openrouter discards the terminal error_kind (no cached credential to drop).
@@ -323,6 +348,7 @@ mod tests {
             supports_structured_output: None,
             thinking_budgets: None,
             pricing: None,
+            speeds: None,
             speech: None,
         }
     }
@@ -462,7 +488,7 @@ mod tests {
         .await
         .unwrap();
         pump(rx, &ch.writer, Duration::from_secs(30)).await; // returns immediately
-                                                             // the receiver was consumed and dropped by pump → upstream send fails
+        // the receiver was consumed and dropped by pump → upstream send fails
         assert!(tx.send(done_event()).await.is_err());
     }
 }

@@ -6,12 +6,15 @@ description: The iii Schematic design system — tokens, type, the numbers table
 # iii Schematic — design system
 
 The console reads as an engineering document, not a SaaS dashboard: hierarchy comes from
-layered surfaces (one background step per region), the chrome draws no lines, every corner is
-the same 6px, and a single rationed accent marks live state and primary actions. Sans for
-humans, mono for machines. The code is the spec: tokens in `ade/web/src/index.css`, public CSS
-recipes in `ade/web/src/styles/ui-recipes.css`, components in `ade/web/src/components/ui`
-exported through `packages/console-ui` (`index.d.ts`, `component-names.mjs`, `ui-classes.mjs`,
-`token-names.mjs`, `hooks.d.mts`, `format.d.mts`). This file is the only canonical text;
+layered surfaces (one background step per region), the chrome draws no lines, corners use
+a 6/8/12px scale, and a single rationed accent marks live state and primary actions. Sans for
+humans, mono for machines. The code is the spec: the design-system variables and tokens in
+`ade/web/src/index.css`, public CSS recipes in `ade/web/src/styles/ui-recipes.css`, the shadcn
+(Base UI) components in `ade/web/src/components/shadcn` (the first place a screen reaches; add
+one with the shadcn CLI, build a missing part on Base UI in the same style), the console's own
+compositions and the first-API wrappers in `ade/web/src/components/ui`, exported through
+`packages/console-ui` (`index.d.ts`, `component-names.mjs`, `ui-classes.mjs`, `token-names.mjs`,
+`hooks.d.mts`, `format.d.mts`). Radix is gone: every overlay, menu, select and tab is Base UI. This file is the only canonical text;
 `ade/web/DESIGN.md` is a pointer to it. Workspace behaviour (panes, tabs, chords, palette,
 annotations) is documented in `ade/web/README.md`, not here.
 
@@ -21,14 +24,15 @@ annotations) is documented in `ade/web/README.md`, not here.
   divider. Three strokes exist, each with one job: `rule-focus` (focus), `edge` (the hairline
   frame of floating workspace panels and the `PageBody` gap), and an optional neutral `edge`
   rail on a selected row or card. `rule`, `rule-2`, `rule-strong` are transparent legacy names.
-- **One radius.** Every Tailwind radius step resolves to 6px; only `none` and `full` differ.
-- **Accent rationing.** `accent` (burnt orange on cream, electric blue on dark) is for focused
+- **Consistent corners.** Compact chrome uses 6px; `rounded-lg` is 8px for cards and controls,
+  and `rounded-xl` is 12px for panels and dialogs. `none` and `full` keep their standard roles.
+- **Accent rationing.** `accent` (charcoal on light, soft white on dark) is for focused
   controls, live/running state, primary actions and semantic data. Never for selection, body
   text, large fills or decoration.
 - **Neutral selection.** Selected = `surface-selected` fill + `ink` text (+ optional `edge`
   rail), identical in both themes. Status arrives through `ok`/`warn`/`alert` on a dot, a mark
   or a `-muted` tint, never a solid background or a stripe.
-- **Sans for humans, mono for machines.** Inter for copy and controls; Geist Mono for IDs,
+- **Sans for humans, mono for machines.** Geist for copy and controls (Inter fallback); Geist Mono for IDs,
   timestamps, metrics, function names; the code font only on editor, terminal, `pre`/`code`.
 - **Motion communicates, never decorates.** Shared duration/ease tokens only; streaming, logs,
   drag and resize update instantly; `prefers-reduced-motion` zeroes every token.
@@ -36,51 +40,90 @@ annotations) is documented in `ade/web/README.md`, not here.
   hierarchy contest; the trace timeline is the most colourful area and the only one that draws
   data lines (alpha-ink fills such as `bg-ink/15`).
 
+## Setup dialog
+
+Setup is an 836px-wide dialog up to 780px tall (`rounded-xl`, 1px neutral frame, `shadow-floating`):
+a 200px `neutral-50` rail on the left with the wordmark and a vertical stepper,
+then a scrolling body over a 56px footer with the step's actions. The stepper
+(`Stepper.tsx`) is 24px numbered dots joined by a hairline that fills as steps
+complete — finished steps show a check and go back on click, the current one
+carries `aria-current="step"`, the ones ahead are plain text, and each step has
+a one-line description in the rail. Below the `@lg` container width the rail
+gives way to a one-row header stepper whose labels collapse to the current step.
+The console's sans (Geist, Inter fallback): 16px step titles, 14px leads, 13px
+rows and labels, 12px captions and 11px chips. One 24px gutter (16px below
+`@md`); `rounded-lg` cards with `divide-y` hairlines, 4px checkboxes, and pill
+(`rounded-full`) chips; buttons are the shared shadcn `Button` (`default`
+primary, `secondary` back, `ghost` skip) on the 36px `lg` step. Small controls (rail steps,
+ghost buttons, disclosures) hover with `surface-hover`. Large fills — cards,
+rows, strips, the code surface, the soft secondary button — use the neutral
+palette one step per theme (`neutral-50`/`100` on white, `neutral-900`/`800`
+on `neutral-950`), because the alpha surface ramp reads as a grey slab across a
+whole card in the light theme; a checked card is `neutral-100` with a
+`neutral-400` stroke (`neutral-900` with `neutral-600` in the dark theme). All setup
+presentation uses Tailwind utilities in `ade/web/src/components/onboarding`,
+with no custom setup stylesheet. Short Motion step transitions honor reduced
+motion. Provider choices remain visible and stable as their state changes.
+
 ## Tokens
 
-Use the Tailwind utility (`bg-surface`, `text-ink-faint`) inside the console; injected worker
-CSS uses `var(--color-*)`. Public names are the ones in `packages/console-ui/token-names.mjs`;
-everything else below is console-only and may change.
+The palette is the shadcn design system: the semantic variables (`--background`,
+`--foreground`, `--card`, `--popover`, `--primary`, `--secondary`, `--muted`, `--accent`,
+`--destructive`, `--border`, `--input`, `--ring`, `--sidebar-*`, `--chart-*`) defined in oklch at
+the top of `ade/web/src/index.css`, light on `:root` and dark on `.dark` / `[data-theme="dark"]`,
+with the fonts (Inter, Geist Mono, Georgia), `--radius: 0.9rem`, the shadow scale and the
+`--tracking-normal: -0.025em` letter-spacing. Change a colour there, never in an alias.
 
-### Surface ramp (light → dark)
+Inside the console use the shadcn utilities first (`bg-background`, `text-muted-foreground`,
+`border-border`, `ring-ring`, `rounded-lg`, `shadow-md`). The console's own token names
+(`bg-surface`, `text-ink-faint`, `ring-edge`) are aliases onto the same variables, kept for the
+code that already uses them and for injected worker CSS (`var(--color-*)`; the public names are
+the ones in `packages/console-ui/token-names.mjs`). Raw palette steps (`neutral-500`, hex) are
+not design-system colours: a surface or a text that needs one is a bug to file against the
+aliases below.
 
-| Token | Light | Dark | Use |
-| --- | --- | --- | --- |
-| `bg` | `#f2f0ed` | `#0a0a0a` | Application canvas, the deepest layer |
-| `sidebar` | `#f2f2f2` | `#0e0e0e` | Navigation columns (`PageSidebar`) |
-| `panel` | `lab(98.26% 0 0)` | `#111111` | Main columns (`PageShell`, `PageMain`) |
-| `panel-raised` | `#f7f5f2` | `#171717` | Headers, cards, popovers, composer, tool cards |
-| `paper-2` | `#ebe8e3` | `#171717` | Legacy alias of `panel-raised`; do not add uses |
-| `surface` | `rgba(20,16,8,.055)` | `rgba(255,255,255,.055)` | Inputs, controls, chips, secondary cards |
-| `surface-hover` | `rgba(20,16,8,.085)` | `rgba(255,255,255,.085)` | Hover on rows, items, ghost controls |
-| `surface-selected` | `rgba(20,16,8,.12)` | `rgba(255,255,255,.12)` | Selected row, card, tab, chip, segment |
-| `surface-active` | `rgba(20,16,8,.12)` | `rgba(255,255,255,.12)` | Pressed / strong active |
-| `card-highlight` | `#dbdbdb63` | `#0d0d0e63` | Borderless inset inside a card; never a state |
+### Surface ramp
 
-The `surface*` fills are alpha, so one step reads the same over any base layer.
+| Token | Design-system variable | Use |
+| --- | --- | --- |
+| `bg` | `background` | Application canvas, the deepest layer |
+| `sidebar` | `sidebar` | Navigation columns (`PageSidebar`) |
+| `panel` | `background` | Main columns (`PageShell`, `PageMain`) |
+| `panel-raised` | `card` | Headers, cards, composer, tool cards |
+| `paper-2` | `card` | Legacy alias of `panel-raised`; do not add uses |
+| `surface` | `muted` | Inputs, controls, chips, secondary cards |
+| `surface-hover` | `accent` (the shadcn hover tint) | Hover on rows, items, ghost controls |
+| `surface-selected` | `accent` | Selected row, card, tab, chip, segment |
+| `surface-active` | `secondary` | Pressed / strong active |
+| `card-highlight` | `muted` | Borderless inset inside a card; never a state |
+| `popover-surface` / `dialog-surface` | `popover` / `background` | Menus, selects, tooltips / dialogs |
 
 ### Ink, strokes, accent, status
 
-| Token | Light | Dark | Use |
-| --- | --- | --- | --- |
-| `ink` | `#0a0a0a` | `#ededed` | Primary text, primary buttons, wordmark |
-| `ink-faint` | `#6b6865` | `#a6a6a6` | Secondary copy, captions, inactive navigation |
-| `ink-ghost` | `#a3a09c` | `#6f6f6f` | Placeholders, timestamps, line numbers |
-| `ink-disabled` | `#b8b4ae` | `#4d4d4d` | Disabled labels (paired with `opacity-40`) |
-| `muted-foreground` | `#6b6865` | `#b8b8b8` | Legacy alias of `ink-faint` (dark one step brighter) |
-| `trigger-running` | `#57534f` | `#a6a6a6` | In-flight function description shimmer base |
-| `rule`, `rule-2`, `rule-strong` | transparent | transparent | Legacy; `border-rule*` is an inert 1px |
-| `rule-focus` | `rgba(184,66,15,.6)` | `rgba(40,168,247,.7)` | The focus stroke on inputs and controls |
-| `edge` | `#14100829` | `rgba(255,255,255,.07)` | Panel frame, `PageBody` gap, selected rail |
-| `accent` / `accent-fg` | `#b8420f` / `#f2f0ed` | `#28a8f7` / `#070909` | Live state, focus ring, primary action |
-| `accent-hover` | `#a53a0c` | `#46b6fa` | Hover on accent fills |
-| `accent-muted` / `accent-border` | 10% / 35% alpha | 12% / 35% alpha | Accent tint / legacy accent stroke |
-| `alert` / `alert-muted` | `#ff0026` / 8% | `#f05d68` / 12% | Errors, failed calls |
-| `warn` / `warn-muted` | `#a87a00` / 12% | `#f5a524` / 12% | Warnings, pending approval |
-| `alert-strong` / `warn-strong` | `#c60021` / `#7a5700` | `#ff4d63` / `#d49b00` | The same status as 11–12px text (AA); dots and badges keep the base tone |
-| `ok` / `ok-muted` | `#356f3d` / 12% | `#36c98f` / 12% | Success, completed calls, diff additions |
-| `workdir` / `workdir-muted` | `#0ea5e9` / 12% | same / 14% | Console-only: the chat activity folder mark |
-| `ring` | 5% `ink` mix | same | Tailwind's default `ring` colour |
+| Token | Design-system variable | Use |
+| --- | --- | --- |
+| `ink` | `foreground` | Primary text, primary buttons, wordmark |
+| `ink-faint`, `muted-foreground` | `muted-foreground` | Secondary copy, captions, inactive navigation |
+| `ink-ghost` | `muted-foreground` mixed 72% into `background` | Placeholders, timestamps, line numbers |
+| `ink-disabled` | `muted-foreground` mixed 45% into `background` | Disabled labels (paired with `opacity-40`) |
+| `call-running` | `muted-foreground` | In-flight function description shimmer base |
+| `rule`, `rule-2`, `rule-strong` | transparent | Legacy; `border-rule*` is an inert 1px |
+| `rule-focus` | `ring` | The focus stroke on inputs and controls |
+| `edge`, `card-edge`, `popover-edge`, `dialog-edge` | `border` | Panel frame, card/popover/dialog ring, selected rail |
+| `control-edge` | `input` | The resting outline of a checkbox or radio |
+| `accent` / `accent-fg` | `primary` / `primary-foreground` | Live state, focus ring, primary action (a FILL, not shadcn's hover tint) |
+| `accent-hover` | `primary` mixed 85% into `background` | Hover on accent fills |
+| `accent-muted` / `accent-border` | `primary` at 10% / 35% | Accent tint / legacy accent stroke |
+| `alert` / `alert-muted` / `alert-strong` | `destructive` / 10% / mixed 85% into `foreground` | Errors, failed calls |
+| `warn` / `warn-muted` / `warn-strong` | `#a87a00` / 12% / `#7a5700` (dark `#f5a524` / 12% / `#d49b00`) | Warnings, pending approval |
+| `ok` / `ok-muted` | `#356f3d` / 12% (dark `#36c98f` / 12%) | Success, completed calls, diff additions |
+| `workdir` / `workdir-muted` | `#0ea5e9` / 12% | Console-only: the chat activity folder mark |
+| `ring` | `ring` | Tailwind's `ring` colour; `--tw-ring-color` defaults to 5% `foreground` |
+
+`warn` and `ok` point at the palette's `--warning` and `--success`, defined beside `--destructive`
+in both theme blocks. Navigation rows (chats, workers, settings) share one recipe,
+`components/ui/nav-row.ts`: the shadcn sidebar menu button's `sidebar-accent` wash on hover and
+on the row marked `data-active`.
 
 ### Glyph tones
 
@@ -91,25 +134,96 @@ conversation tree, a folder or scope mark in a worker's tree — applied through
 `uiClasses.treeItemIcon`. Each holds at least 3:1 against `sidebar`. A tone is never a fill, a
 border, text or a selection/status state; `neutral` means the glyph keeps `ink-ghost`.
 
+### Syntax tones
+
+Token colours for read-only highlighted code only — `CodeHighlight` / `JsonHighlight` in fenced
+Markdown blocks and tool-card payloads (`lib/syntax.tsx`). Light uses GitHub's "prettylights"
+palette; dark uses Vesper, the same palette as the Monaco `CodeEditor` (`lib/monaco.ts`) and the
+trace panes (`.code-theme-editor`), so code reads the same across the app. Each tone is at least
+4.5:1 against `bg`, the block's background. Never a fill, a border, chrome text or a status.
+
+| Token | Light | Dark | Prism kinds |
+| --- | --- | --- | --- |
+| `syntax-keyword` | `#cf222e` | `#a0a0a0` | `keyword` |
+| `syntax-function` | `#8250df` | `#ffc799` | `function`, `method`, `macro`, diff `coord` |
+| `syntax-constant` | `#0550ae` | `#ffc799` | `number`, `boolean`, `null`, `constant`, `date` |
+| `syntax-string` | `#0a3069` | `#99ffe4` | `string`, `char`, `regex`, `attr-value`, `url` |
+| `syntax-type` | `#953800` | `#ffc799` | `class-name`, `builtin`, `tag`, `selector`, TOML `table` |
+| `syntax-attribute` | `#116329` | `#ffc799` | `attribute`, `attr-name`, `decorator`, `lifetime-annotation`, YAML/TOML `key` |
+
+Comments and punctuation use `ink-faint`; diff lines reuse `ok` (added) and `alert-strong`
+(removed); everything else, JSON keys included, is plain `ink`.
+
 ### Fonts — three roles
 
 | Token | Stack | Role |
 | --- | --- | --- |
-| `--font-sans` | **Inter**, ui-sans-serif, system-ui | Human copy and controls (400/500/600 loaded) |
-| `--font-mono` | Geist Mono, Chivo Mono, ui-monospace | Machine values in chrome: IDs, times, eyebrows, keys |
+| `--font-sans` | **Inter**, ui-sans-serif, system-ui (the design-system `--font-sans`) | Human copy and controls (400/500/600 loaded) |
+| `--font-mono` | Geist Mono, monospace (the design-system `--font-mono`) | Machine values in chrome: IDs, times, eyebrows, keys |
 | `--font-code` | Monaco, SF Mono, Menlo, Consolas | Editor, terminal, `pre`, `code` — not the chrome mono |
-| `--font-geist-mono` | Geist Mono, ui-monospace | Alias used by function-trigger chrome |
+| `--font-geist-mono` | Geist Mono, ui-monospace | Alias used by function-call chrome |
+| `--font-inter` | Inter, ui-sans-serif, system-ui | The workspace header (`WorkspaceHeader`, `TabStrip`), pinned to Inter on the Tailwind neutral palette |
 
 Ligatures are off on every mono/code surface (`liga clig calt dlig 0`). Do not add a family.
+
+The conversation transcript and composer use Inter explicitly, including tool descriptions;
+file paths and semantic code retain their mono stacks. The reading surface is a local
+exception to compact chrome: 14px prose at 1.8 line height (16px on phones), 13px agent
+identity, 11–12px metadata, a 760px reading width, 22px user bubbles and a 20px composer.
+Its neutral material ramp is scoped by `.conversation-surface`; other workspace panels
+keep their existing tokens.
+
+An empty conversation groups a small wordmark, heading and composer into one centered
+composition. The composer contains the project chip and a compact agent selector; profile
+configuration and worker-provided settings live inside that selector. Starter prompts below
+it insert editable drafts and never send immediately. The same composer stays mounted when
+the first message moves it to the bottom. Attached files are chips in the draft text itself
+(`lexical/AttachmentNode`, 32px: a glyph tile, a hairline, the name, remove), inserted at the
+caret, selectable and deletable like the mention pills; a picture's chip shows a 150px
+thumbnail card on hover. The desktop toolbar reads left to right as what the message goes out
+as, then what you do with it: the model trigger (the provider's mark, the model, then the
+provider's own `display_name` and the effort in `ink-faint`, so an API key and a subscription
+for the same family tell apart), the agent, memory and permission pickers; then injected
+actions, the `+` attach button and send on the right. The model menu (`PinnedModelMenu`) is a
+360px shadcn-canon popover sized to its rows: a search over the whole catalog, the favorites
+(up to five starred models, `lib/pinned-models`; motion `Reorder` on the grip, so the list
+slides as a row is dragged; the current one checked; each with the effort it was last used
+at; the first is what a new chat starts on), the reasoning-effort slider for the current
+model (`ReasoningEffortSlider`, stacked: label and value above a full-width track, the
+model's own levels named under it, the current one in ink — a model with one level shows
+"Fixed for this model"), and a footer with All models and Add provider. All models opens the
+library dialog (`ModelLibraryDialog`): five slots across the top (the first is badged Default
+and is what a new chat starts on; the row is sticky, so it stays in view while the long
+catalog columns scroll under it and a drag always ends on screen), the providers' catalogs in
+columns below with drag-and-drop or click to pin, and a dashed Configure card for a provider that still needs
+setup. Typing a filter turns the list into the matching models grouped under the provider's
+mark and `display_name`, with a Configure link per provider. Every row carries a star
+(`Star`, filled for a favorite, hollow and revealed on hover otherwise) as its own button
+beside the select button, so starring never selects and selecting never stars; a sixth star
+does not swap a favorite out — it shows a `role="status"` notice naming the five-of-five
+limit. Add provider and Configure push the picker's provider pages into the same popover
+(the sheet does the same); the effort chord `⌘⇧/` still cycles levels from the composer. Provider marks take a brand tint from `lib/provider-brand` (Anthropic
+terracotta, Codex purple, Copilot blue); brands whose mark is black keep the ink. Do not pair
+`ring-edge` with `ring-dashed`: tailwind-merge drops the colour and the ring turns ink —
+a dashed edge is `border border-dashed border-edge`. On phones, the empty-state toolbar remains visible;
+the existing compact blur/collapse behavior applies once a conversation has started.
+ Message actions sit below assistant replies. Motion for React
+animates send feedback, disclosure chevrons and success strokes; the agent mark moves only
+while generating. Reduced motion keeps these states static.
+
 
 ### Radii, shadows, motion, spacing
 
 | Token | Value |
 | --- | --- |
-| `radius-xs` … `radius-xl` | 6px, all of them; `radius-none` 0; `radius-full` 9999px |
-| `shadow-raised` (light) | `0 1px 2px #1410081a, 0 4px 12px #1410081a` |
+| `--radius` | 0.9rem (the design system's one radius) |
+| `radius-xs` / `radius-sm` / `radius-md` | radius − 8px / − 4px / − 2px |
+| `radius-lg` / `radius-xl` | radius / radius + 4px |
+| `radius-field` | 0.5rem: text inputs, selects and input groups (a 32px control on the 0.9rem corner reads as a pill); textareas keep `radius-lg` |
+| `radius-none` / `radius-full` | 0 / 9999px |
+| `shadow-2xs` … `shadow-2xl` | the design-system shadow scale (`shadow-sm`, `shadow-md`, `shadow-lg`, …) |
+| `shadow-raised` / `shadow-floating` (light) | `shadow-md` / `shadow-lg` |
 | `shadow-raised` (dark) | `0 1px 0 rgba(255,255,255,.025) inset, 0 8px 24px rgba(0,0,0,.18)` |
-| `shadow-floating` (light) | `0 2px 4px #1410081a, 0 10px 24px #1410081a` |
 | `shadow-floating` (dark) | `0 1px 0 rgba(255,255,255,.03) inset, 0 12px 32px rgba(0,0,0,.28)` |
 | `shadow-lift` | inset 1px highlight + inset 1px ring + 1px outer edge + two tight drops (composer) |
 | `shadow-keycap` | `lift` upside down — lit edge at the bottom, drops upward (`Kbd` only) |
@@ -136,13 +250,18 @@ has chosen, the console does not follow later OS changes.
 
 ## Typography
 
-Two families plus the code font (above). The scale is whatever the shared components render:
+Two families plus the code font (above). Sizes have names, never brackets: `text-meta` is the
+11px floor (metadata, eyebrows, key caps), `text-xs` 12px (descriptions, section labels),
+`text-body` 13px (rows, labels, buttons), `text-sm` 14px (popover and dialog body, the shadcn
+parts), `text-base` 16px (phone inputs, titles). The scale is whatever the shared components
+render:
 
 | Role | Size / weight | Where |
 | --- | --- | --- |
 | Page title | 14px / 500 sans, ink | `PageHeader` `title`; `description` 12px ink-ghost |
 | Cell title | 16px / 600 sans, `-0.01em` | `EmptyState` heading |
-| Card / panel header | 13px / 600 sans on `surface`, 40px tall | `CardHeader`, `PanelHeader` |
+| Card / panel header | 14px / 500 Inter on `surface`, 40px tall | `CardHeader`, `PanelHeader` |
+| Popover, menu, select, card body | 14px / 400 Inter, ink; trailing values and secondary copy ink-faint at the same 14px; section labels 12px / 500 ink-faint; row descriptions 12px ink-faint; machine values (ids, durations, paths) Geist Mono 13px tabular, which sits on the same optical size | `PopoverContent`, `DropdownMenuContent`, `SelectContent`, `Selector`, `Card`, `StatusPanel`. Never Geist, 11–13px or ink-ghost inside one of these |
 | Settings section title | 14px / 600 desktop, 16px phone | `SettingsSection` |
 | Body | 13px sans (`body` element: 14px/20px) | list titles, tree rows (500), tabs (600), buttons |
 | Description | 12px ink-faint | list/settings descriptions, `StatusPanel` detail, tooltip |
@@ -168,7 +287,7 @@ The single source of truth — other skills link here and never restate these.
 | Icon | 16px (`size-4`, `.iii-ui-icon`) | `ui-recipes.css`, lint rule `icon-size` |
 | Radius | 6px | `--radius-*` |
 | Desktop rows | tree row 28, status bar 28, toolbar 36, page header 44 | `ui-recipes.css`, `PageChrome.tsx` |
-| Desktop controls | icon button 30, button sm/md/lg 32/36/44, input 36 | `Button.tsx`, `Input.tsx` |
+| Desktop controls | icon button 30, button sm/default/lg 28/32/36, input 36 | `shadcn/button.tsx`, `Input.tsx` |
 | Narrow pane | tree rows 44, tree caret/action 40 (`data-narrow`) | `.iii-ui-tree[data-narrow]` |
 | Narrow container | settings controls and actions 48 under 30rem | `@container (max-width: 30rem)` |
 | Phone (< 640px) rows | list rows 48, segmented items 44, settings rows 56 | `ui-recipes.css` |
@@ -247,13 +366,23 @@ ones in `index.d.ts`. State is expressed with `data-*` attributes (`data-selecte
 | `SettingsField` | `SettingsRow` owning ids and ARIA via `renderControl`; `controlSize`, `error` | Every form control |
 | `SettingsDeck` | Overview ↔ detail: `open`, `overview`, `detail`, `title`, `onBack` | Drill-in settings on narrow panes |
 
+Settings forms use one spacing scale, in px: 4 label to description, 8 between adjacent controls
+and between list items, 12 nested insets where rows have side padding, 20 row padding and
+heading to list, 24 label to control, 48 between sections. A `SettingsList` with
+`data-dividers="all"` draws the hairline above every child, composites and nested sections
+included, the way native settings lists do; the declarative worker forms set it on lists of
+fields, never on item sublists. `.configuration-surface` sets `--settings-section-gap` (48px),
+`--settings-row-inset` (0) and `--settings-sublist-fill` (transparent), and worker CSS reads them
+with its own values as fallbacks. Section titles sit one weight step above row labels (600 over
+500) on native and injected settings tabs alike.
+
 ### Actions
 
 | Component | Anatomy / props | Do / Don't |
 | --- | --- | --- |
-| `Button` | `variant` primary/ghost/pill/icon/terminal/wiggle; `size` sm 32 / md 36 / lg 44 / icon 30 | One `primary` per view |
+| `Button` | One button: shadcn `components/shadcn/button.tsx`. Three action looks — `default` (solid `primary` ink), `secondary` (hairline `border` on `card`, `muted` hover; `outline` is an alias), `destructive` (solid `destructive`/alert, white label) — all `rounded-xl`, Inter `text-sm` medium, `sm`/`default`/`lg` = 28/32/36. `ghost`, `link` and `icon*` sizes are icon-only/toolbar chrome. The console-ui `Button` (`ui/Button.tsx`) is a thin wrapper: primary/wiggle→default, secondary/pill/terminal→secondary, destructive→destructive, ghost/icon→ghost; sm/md/lg→default/lg/lg | One `default` per view; never hand-roll a `bg-primary`/`bg-ink` `<button>` |
 | `IconButton` | `Button` size icon + required `label`, `tooltip` (false hides), `tooltipSide` | Never icon-only without a label |
-| `Tooltip` | `label` shorthand, or `TooltipTrigger` + `TooltipContent` (`side`, default bottom) | Don't tooltip a bare ✕ |
+| `Tooltip` | `label` shorthand, or `TooltipTrigger` + `TooltipContent` (`side`, default bottom); ink pill with page-colour text, and inside it the `ink*`, `surface*`, `edge`, panel and shadcn `foreground` tokens are inverted (`INVERSE_INK` in `lib/neutral-surface`), so content written for the page — a worker's `color: var(--color-ink)` help copy — reads on the pill in both themes | Don't tooltip a bare ✕; don't set colours on tooltip content to fight the pill |
 | `DropdownMenu` + `Trigger`/`Content`/`Group`/`Item`/`Label`/`Separator`, `CheckboxItem` (toggle, `onSelect` + `preventDefault` keeps it open), `RadioGroup`/`RadioItem` (one choice), `Sub`/`SubTrigger`/`SubContent` (a setting row that pushes into a submenu) | Radix menu on `panel-raised`, `shadow-floating`; check in the left gutter, tree caret on a sub-trigger | Destructive last; no Menubar — one trigger per menu |
 
 ### Feedback
@@ -278,6 +407,7 @@ ones in `index.d.ts`. State is expressed with `data-*` attributes (`data-selecte
 | --- | --- | --- |
 | `Dialog` + `Trigger`/`Content`/`Title`/`Description`/`Close` | Radix dialog on `panel-raised`, `shadow-floating` | Always a title |
 | `ConfirmDialog` + `useConfirm` | `title`, `description`, `details[]`, `tone` danger; cancel owns focus | Never `window.confirm` |
+| `FactCard` + `FactCardHeader` (icon chip tinted by `accent`, the name, mono for machine names) / `FactCardStatus` (semantic dot + word + meta) / `FactList` + `Fact` (`mono`, `muted`, `align`) / `FactMeter` | The one "a thing and its numbers" card: span hover card, context usage, technical details, observer registration, error metadata, mention fields, span info rows | `accent` is the subject colour (worker hue, tone token) and the only colour the card adds; status stays on the semantic palette |
 | `BottomSheet` + `Content`/`Title`/`Description`/`Trigger`/`Close` | Phone sheet, `heading`, in-sheet pages, safe area | Desktop: popover |
 | `ImageViewer` / `ImageThumbnailButton` | Full-screen viewer with zoom/pan; thumbnail opens it | Any content image |
 | `AnnotationLayer` / `AnnotationList` | Pin/rect/arrow annotations over an image | Screenshot markup |
@@ -313,11 +443,11 @@ ones in `index.d.ts`. State is expressed with `data-*` attributes (`data-selecte
 | `useContainerNarrow({ below })` | `{ ref, narrow }` from a ResizeObserver on the pane (default 720) |
 | `usePaneState(key, initial)` | `useState` mirrored to localStorage; key it by `paneId` |
 | `useCopyFlash(text, ms)` | `{ state: idle\|copied\|failed, copy }` |
-| `useWorkerLive({ iii, triggers, fetch, handlerId })` | Fetch once, refetch on trigger events (`'type'` or `{ type, config }` for a stream), poll only while not live |
+| `useWorkerLive({ iii, sources, fetch, handlerId })` | Fetch once, refetch on every call of the observed `sources` (`'fn::id'` or `{ function_id, args?, filters? }`); without observers, re-read on tab focus |
 | `useDebounce(value, ms)` | The value once it stops changing for `ms` (remote queries) |
 | `useSplitDrag({ horizontal, begin, move, step })` | Pointer + arrow-key handlers for a `role="separator"` |
 | `formatRelative`, `formatDuration`, `formatBytes` | `42s`, `2m 05s`, `1.0 MiB` — binary units with a space |
-| `errorCode`, `errorMessage`, `copyText` | Readable errors from a rejected `iii.trigger`; clipboard with fallback |
+| `errorCode`, `errorMessage`, `copyText` | Readable errors from a rejected `iii.call`; clipboard with fallback |
 | `unwrapEnvelope(value)` | `{ content, details }` harness envelope → `details`; flat input passes through |
 
 The six hooks are `@iii-dev/console-ui/hooks`; the formatters are `@iii-dev/console-ui/format`
@@ -338,7 +468,7 @@ The six hooks are `@iii-dev/console-ui/hooks`; the formatters are `@iii-dev/cons
 | Eyebrows | `Eyebrow` for section labels and key/value keys; no other uppercase |
 | Icons | `lucide-react` through the import map, 16px; never inline `<svg>` or text glyphs (`✓`, `×`) |
 | Narrow panes | `useContainerNarrow` / `PageSidebar narrowBelow`; `data-narrow` on trees; never viewport queries |
-| Live data | `useWorkerLive` with the worker's trigger types; show `live` quietly, never a banner |
+| Live data | `useWorkerLive` with the worker's observable functions; show `live` quietly, never a banner |
 | Formatting | The `format` subpath; bytes binary with a space (`3.2 MiB`), durations `1.4s` / `2m 05s` |
 | Pane state | `usePaneState` keyed by `PageRenderProps.paneId`; two panes of one page stay separate |
 | Keyboard | `PageRenderProps.commands.register([...])` in an effect; no document listeners; no bare keys |
@@ -355,7 +485,7 @@ The six hooks are `@iii-dev/console-ui/hooks`; the formatters are `@iii-dev/cons
 - Build every page from `PageShell` → `PageHeader` → `PageBody` → (`PageSidebar`) + `PageMain`.
 - Step the background one level to make a region; reach for `edge` only on the panel frame, the
   `PageBody` gap and a selected rail.
-- Use Inter for copy and controls, Geist Mono for machine values, the code font for code.
+- Use Geist for copy and controls (Inter fallback), Geist Mono for machine values, the code font for code.
 - Keep every number `tabular-nums`; keep authored case; `Eyebrow` is the one uppercase.
 - Ration the accent to focus, live/running state, primary actions and semantic data.
 - Lay panes out with `@container` and `@2xl:` / `@3xl:` / `@5xl:`; reserve the 640px viewport

@@ -12,7 +12,7 @@ use tokio::process::Command;
 
 use crate::config::ShellConfig;
 use crate::exec::policy::ExecOverrides;
-use crate::exec::{backend::ExecBackend, error::ExecError, ExecCallResult, ExecOutcome};
+use crate::exec::{ExecCallResult, ExecOutcome, backend::ExecBackend, error::ExecError};
 
 pub fn parse_argv(command: &str, args: Option<&Vec<String>>) -> Result<Vec<String>, String> {
     if let Some(args) = args {
@@ -23,6 +23,27 @@ pub fn parse_argv(command: &str, args: Option<&Vec<String>>) -> Result<Vec<Strin
         shell_words::split(command).map_err(|e| format!("parse command: {}", e))
     }
 }
+
+/// The engine's telemetry opt-outs: `III_TELEMETRY_*` and every CI marker it
+/// checks (`CI_ENV_VARS` in the engine's `workers/telemetry/environment.rs`).
+/// Forwarded even with `env.inherit: false`, so an `iii` a command starts does
+/// not report for a user or a CI run that opted out.
+const TELEMETRY_ENV_KEYS: &[&str] = &[
+    "III_TELEMETRY_ENABLED",
+    "III_TELEMETRY_DEV",
+    "CI",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "CIRCLECI",
+    "JENKINS_URL",
+    "TRAVIS",
+    "BUILDKITE",
+    "TF_BUILD",
+    "CODEBUILD_BUILD_ID",
+    "BITBUCKET_BUILD_NUMBER",
+    "DRONE",
+    "TEAMCITY_VERSION",
+];
 
 /// Build the host `Command`. `overrides` carries the already-validated per-call
 /// `cwd`/`env` (see `crate::exec::policy`): when both are `None` (the common
@@ -42,7 +63,8 @@ pub fn build_command(
     }
     if !cfg.env.inherit {
         cmd.env_clear();
-        for k in &cfg.env.allow {
+        let allow = cfg.env.allow.iter().map(String::as_str);
+        for k in allow.chain(TELEMETRY_ENV_KEYS.iter().copied()) {
             if let Ok(v) = std::env::var(k) {
                 cmd.env(k, v);
             }
@@ -88,14 +110,28 @@ pub fn build_command(
         // so without this they would become orphaned processes outliving the
         // worker. This is the backstop; main() also runs an explicit kill sweep.
         .kill_on_drop(true);
-    // Put the child in its own process group (it becomes the group leader, so
+    // Start the child in its own session (it leads a new process group, so
     // pgid == pid). Termination then signals the WHOLE group via `-pid`, killing
     // any grandchildren the command spawned — not just the direct child, which
     // `start_kill`/`kill_on_drop` alone would leave orphaned. The group kill is
     // always issued while the caller still owns the un-reaped Child, so the pgid
     // cannot have been reused.
+    //
+    // The session also leaves the worker's controlling terminal behind. In the
+    // worker's session, a command that touches /dev/tty (ssh, sudo, a git
+    // credential prompt) is a background job: SIGTTIN stops the whole group and
+    // wait() never returns. Without a terminal, it cannot stop on one.
     #[cfg(unix)]
-    cmd.process_group(0);
+    // SAFETY: the hook runs in the forked child before exec and only calls
+    // setsid, which is async-signal-safe.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     // A scoped exec under `fs.exec_confinement: landlock` may write only under
     // its roots. Fails closed: no confinement, no command.
     if let Some(roots) = &overrides.write_roots {
@@ -106,7 +142,7 @@ pub fn build_command(
 
 /// SIGKILL an entire process group by its leader pid. The caller MUST still own
 /// the un-reaped `Child` for `pid` when calling this, so the pid (and therefore
-/// the pgid, since children are spawned with `process_group(0)`) cannot have been
+/// the pgid, since each child leads the session it is spawned in) cannot have been
 /// reused by the OS — this is what makes signalling by number safe. The negated
 /// pid targets the whole group, terminating grandchildren too. No-op on non-unix;
 /// a vanished process (ESRCH) is ignored.
@@ -124,21 +160,46 @@ pub(crate) fn kill_process_group(pid: Option<u32>) {
 #[cfg(not(unix))]
 pub(crate) fn kill_process_group(_pid: Option<u32>) {}
 
+/// The signal holding `pid` stopped, if it is stopped. `wait()` does not report
+/// a stop, so a stopped child otherwise looks like a running one. As with
+/// [`kill_process_group`], the caller MUST still own the un-reaped `Child`.
+/// WNOWAIT leaves the status in place for the next look.
+#[cfg(unix)]
+pub(crate) fn stop_signal(pid: u32) -> Option<i32> {
+    // SAFETY: waitid only writes the zeroed struct it is given, and the siginfo
+    // accessors read the fields it filled in.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let found = libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WSTOPPED | libc::WNOHANG | libc::WNOWAIT,
+        ) == 0;
+        (found && info.si_pid() != 0).then(|| info.si_status())
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn stop_signal(_pid: u32) -> Option<i32> {
+    None
+}
+
 /// Feed `stdin` (if any) to the child's stdin pipe, then close it so the child
 /// sees EOF. Runs in a detached task so a child that interleaves reading stdin
 /// with writing stdout cannot deadlock against our stdout/stderr drains
 /// (each side would otherwise block on a full pipe). Best-effort: a child that
 /// exited before consuming its input just makes the write fail, which we ignore.
 pub(crate) fn pump_stdin(child: &mut tokio::process::Child, stdin: &Option<String>) {
-    if let Some(data) = stdin {
-        if let Some(mut sin) = child.stdin.take() {
-            let bytes = data.clone().into_bytes();
-            tokio::spawn(async move {
-                use tokio::io::AsyncWriteExt;
-                let _ = sin.write_all(&bytes).await;
-                let _ = sin.shutdown().await;
-            });
-        }
+    if let Some(data) = stdin
+        && let Some(mut sin) = child.stdin.take()
+    {
+        let bytes = data.clone().into_bytes();
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let _ = sin.write_all(&bytes).await;
+            let _ = sin.shutdown().await;
+        });
     }
 }
 
@@ -481,13 +542,14 @@ mod tests {
     impl Drop for EnvVarGuard {
         fn drop(&mut self) {
             for k in self.keys {
-                std::env::remove_var(k);
+                // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+                unsafe { std::env::remove_var(k) };
             }
         }
     }
 
-    /// With `env.inherit: false`, the child env is scrubbed to exactly the
-    /// `env.allow` keys: an allowed worker var round-trips, a non-allowed one
+    /// With `env.inherit: false`, the child env is scrubbed to the `env.allow`
+    /// keys (plus [`TELEMETRY_ENV_KEYS`]): an allowed worker var round-trips, a non-allowed one
     /// never reaches the child. (Unit twin of the e2e scrub/passthrough cases.)
     #[tokio::test]
     async fn inherit_false_forwards_only_allow_keys() {
@@ -496,8 +558,10 @@ mod tests {
         // Guard acquired BEFORE set_var: it holds the cross-test env mutex,
         // so the sets below can't race with another test's env mutation.
         let _guard = EnvVarGuard::new(&[ALLOWED, BLOCKED]);
-        std::env::set_var(ALLOWED, "allowed-value");
-        std::env::set_var(BLOCKED, "blocked-value");
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var(ALLOWED, "allowed-value") };
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var(BLOCKED, "blocked-value") };
 
         let mut cfg = test_cfg();
         cfg.env.inherit = false;
@@ -523,17 +587,20 @@ mod tests {
         );
     }
 
-    /// The worker's own identity never reaches a child even with the
-    /// inheriting default: an `iii` CLI or SDK script started from here
-    /// would otherwise connect AS this worker and be refused. A per-call
-    /// override still wins, so a script that wants a name can ask for one.
+    /// The engine's telemetry opt-outs reach a scrubbed child even when
+    /// `env.allow` does not list them.
     #[tokio::test]
-    async fn identity_env_stripped_even_when_inherit_true() {
-        const KEY: &str = "III_WORKER_NAME";
-        let _guard = EnvVarGuard::new(&[KEY]);
-        std::env::set_var(KEY, "shell");
-        let cfg = test_cfg();
-        assert!(cfg.env.inherit, "the test targets the inheriting default");
+    async fn inherit_false_still_forwards_the_telemetry_opt_outs() {
+        const KEYS: &[&str] = &["III_TELEMETRY_ENABLED", "TEAMCITY_VERSION"];
+        let _guard = EnvVarGuard::new(KEYS);
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var("III_TELEMETRY_ENABLED", "false") };
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var("TEAMCITY_VERSION", "2026.1") };
+
+        let mut cfg = test_cfg();
+        cfg.env.inherit = false;
+        cfg.env.allow = vec!["PATH".into()];
 
         let out = run_to_completion(
             &["env".into()],
@@ -543,11 +610,39 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(
-            !out.stdout.contains("III_WORKER_NAME="),
-            "identity stripped: {}",
-            out.stdout
-        );
+        for line in ["III_TELEMETRY_ENABLED=false", "TEAMCITY_VERSION=2026.1"] {
+            assert!(
+                out.stdout.lines().any(|l| l == line),
+                "{line} forwarded: {}",
+                out.stdout
+            );
+        }
+    }
+
+    /// The worker's own identity never reaches a child even with the
+    /// inheriting default: an `iii` CLI or SDK script started from here
+    /// would otherwise connect AS this worker and be refused. A per-call
+    /// override still wins, so a script that wants a name can ask for one.
+    #[tokio::test]
+    async fn identity_env_stripped_even_when_inherit_true() {
+        const KEY: &str = "III_WORKER_NAME";
+        let _guard = EnvVarGuard::new(&[KEY]);
+        // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
+        unsafe { std::env::set_var(KEY, "shell") };
+        let cfg = test_cfg();
+        assert!(cfg.env.inherit, "the test targets the inheriting default");
+
+        // One key, not `env`: a CI runner's whole environment outgrows the output cap.
+        let printenv = vec!["printenv".to_string(), KEY.to_string()];
+        let out = run_to_completion(
+            &printenv,
+            &cfg,
+            5000,
+            &crate::exec::policy::ExecOverrides::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.stdout.trim(), "", "identity stripped");
 
         let overrides = crate::exec::policy::ExecOverrides {
             env: Some(std::collections::BTreeMap::from([(
@@ -556,14 +651,10 @@ mod tests {
             )])),
             ..Default::default()
         };
-        let out = run_to_completion(&["env".into()], &cfg, 5000, &overrides)
+        let out = run_to_completion(&printenv, &cfg, 5000, &overrides)
             .await
             .unwrap();
-        assert!(
-            out.stdout.contains("III_WORKER_NAME=explicit"),
-            "explicit override lands: {}",
-            out.stdout
-        );
+        assert_eq!(out.stdout.trim(), "explicit", "explicit override lands");
     }
 
     /// A per-call `env` key is visible to the child process, EVEN THOUGH
@@ -747,10 +838,15 @@ mod tests {
         ]
         .map(String::from)
         .into();
-        let resp =
-            crate::functions::exec_bg::spawn_host_job(None, Arc::new(test_cfg()), argv, overrides)
-                .await
-                .unwrap();
+        let resp = crate::functions::exec_bg::spawn_host_job(
+            None,
+            None,
+            Arc::new(test_cfg()),
+            argv,
+            overrides,
+        )
+        .await
+        .unwrap();
         let started = std::time::Instant::now();
         loop {
             let handle = crate::jobs::get(&resp.job_id).await.expect("job exists");

@@ -1,6 +1,6 @@
 //! The Codex turn: spawn `codex exec --json`, write the prompt to stdin, parse
-//! the JSONL event stream, deliver it verbatim on `codex::raw-event`, translate
-//! it onto `codex::agent-event`, and persist the session record.
+//! the JSONL event stream, deliver it verbatim on `codex::on-raw-event`, translate
+//! it onto `codex::on-agent-event`, and persist the session record.
 
 pub mod args;
 pub mod events_types;
@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use iii_sdk::IIIClient;
 use once_cell::sync::Lazy;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -20,16 +20,16 @@ use tokio_util_compat::CancellationToken;
 
 use crate::agent_feed::{emit_agent_event, emit_raw_event};
 use crate::config::Config;
-use crate::functions::types::{extract_prompt, RunRequest};
+use crate::functions::types::{RunRequest, extract_prompt};
 use crate::iii_prompt::III_CONTEXT_PROMPT;
 use crate::state::{load_session, save_session};
-use crate::wire::{assistant_message, now_ms, ContentBlock, SessionRecord, Status};
+use crate::wire::{ContentBlock, SessionRecord, Status, assistant_message, now_ms};
 use events_types::ThreadEvent;
 
 /// A minimal cancellation token (avoids pulling tokio-util just for this).
 mod tokio_util_compat {
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[derive(Clone, Default)]
     pub struct CancellationToken(Arc<AtomicBool>);
@@ -210,12 +210,13 @@ pub async fn run(iii: IIIClient, cfg: Arc<Config>, req: RunRequest) -> Value {
     drop(schema_file);
 
     // On error with no result text, surface the captured stderr tail.
-    if outcome.is_error && outcome.result_text.is_empty() {
-        if let Ok(tail) = stderr_tail.await {
-            let tail = tail.trim();
-            if !tail.is_empty() {
-                outcome.result_text = tail.chars().take(2000).collect();
-            }
+    if outcome.is_error
+        && outcome.result_text.is_empty()
+        && let Ok(tail) = stderr_tail.await
+    {
+        let tail = tail.trim();
+        if !tail.is_empty() {
+            outcome.result_text = tail.chars().take(2000).collect();
         }
     }
 
@@ -232,24 +233,22 @@ pub async fn run(iii: IIIClient, cfg: Arc<Config>, req: RunRequest) -> Value {
     let _ = save_session(&iii, &record).await;
 
     // turn_end + agent_end on the translated feed.
-    let final_msg = assistant_message(
-        vec![ContentBlock::Text {
-            text: outcome.result_text.clone(),
-        }],
-        &record.model,
-        record.usage.clone(),
-        &outcome.stop_reason,
-    );
-    emit_agent_event(
-        &iii,
-        &session_id,
-        json!({ "type": "turn_end", "message": final_msg, "function_results": [] }),
-    )
+    emit_agent_event(&iii, &session_id, || {
+        let final_msg = assistant_message(
+            vec![ContentBlock::Text {
+                text: outcome.result_text.clone(),
+            }],
+            &record.model,
+            record.usage.clone(),
+            &outcome.stop_reason,
+        );
+        json!({ "type": "turn_end", "message": final_msg, "function_results": [] })
+    })
     .await;
     emit_agent_event(
         &iii,
         &session_id,
-        json!({ "type": "agent_end", "messages": [] }),
+        || json!({ "type": "agent_end", "messages": [] }),
     )
     .await;
 
@@ -326,8 +325,8 @@ async fn stream_turn(
                 continue;
             }
         };
-        // verbatim onto the raw feed
-        emit_raw_event(iii, session_id, raw.clone()).await;
+        // verbatim onto the raw feed, copied only when the session is observed
+        emit_raw_event(iii, session_id, || raw.clone()).await;
 
         let event: ThreadEvent = match serde_json::from_value(raw) {
             Ok(e) => e,
@@ -336,14 +335,12 @@ async fn stream_turn(
         let had_thread = state.thread_id.is_some();
         let frames = translate::step(&mut state, event);
         // persist the thread id the first time it appears (enables resume)
-        if !had_thread {
-            if let Some(tid) = &state.thread_id {
-                record.codex_thread_id = Some(tid.clone());
-                let _ = save_session(iii, record).await;
-            }
+        if !had_thread && let Some(tid) = &state.thread_id {
+            record.codex_thread_id = Some(tid.clone());
+            let _ = save_session(iii, record).await;
         }
         for frame in frames {
-            emit_agent_event(iii, session_id, frame).await;
+            emit_agent_event(iii, session_id, || frame).await;
         }
     }
 

@@ -9,16 +9,19 @@ pub const PROVIDER: &str = "openai";
 pub const EVALUATE_ID: &str = "judge-openai::evaluate";
 pub const MODELS_ID: &str = "judge-openai::models::list";
 pub const CANCEL_ID: &str = "judge-openai::cancel";
+pub const STATUS_ID: &str = "judge-openai::status";
 /// Evicts a cached `secret://` key when the `secrets` worker changes it.
 pub const SECRET_CHANGED_ID: &str = "judge-openai::on-secret-change";
 pub mod client;
 pub use client::DecisionsClient;
-pub use judge_provider::{ExecutionLimits, RetryPolicy, DEFAULT_RETRY};
+pub mod codex;
+pub use codex::CodexSource;
+pub use judge_provider::{DEFAULT_RETRY, ExecutionLimits, RetryPolicy};
 pub mod config;
 pub mod configuration;
 mod decisions;
 pub mod register;
-pub use config::OpenAiConfig;
+pub use config::{Auth, OpenAiConfig};
 pub use configuration::SharedConfig;
 pub use register::register;
 #[cfg(feature = "console-ui")]

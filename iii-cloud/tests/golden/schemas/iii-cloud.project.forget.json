@@ -1,0 +1,104 @@
+{
+  "description": "The page's own: take a project off this machine. Only what is in iii cloud stays: its row on Home, the worker's records of its environments, its local runs, the worktrees this worker made and their iii-cloud/ branches are deleted; the person's checkout stays. Without confirm nothing is deleted and the answer lists what would be, unsaved work included. Agents never call it.",
+  "function_id": "iii-cloud::project::forget",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::project::forget` input: the row of Home's projects on this machine to drop.",
+    "properties": {
+      "cloud_project_id": {
+        "type": "string"
+      },
+      "confirm": {
+        "default": null,
+        "description": "true: delete. Otherwise nothing is deleted and the answer says what would be.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "path": {
+        "description": "The folder, as `recent_projects[].path` has it.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "cloud_project_id",
+      "path"
+    ],
+    "title": "ProjectForget",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "UnsavedWork": {
+        "description": "Work found only on this machine: in a worktree (`place` is its folder) or on a branch with none.",
+        "properties": {
+          "commits": {
+            "description": "Commits on no remote.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "files": {
+            "description": "Files changed and not committed.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "place": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "commits",
+          "files",
+          "place"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`iii-cloud::project::forget` answer.",
+    "properties": {
+      "agent_working": {
+        "description": "An agent is still working on the project: it is stopped.",
+        "type": "boolean"
+      },
+      "branches": {
+        "description": "Its `iii-cloud/` branches.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "removed": {
+        "description": "true: it was deleted. false: nothing was (no `confirm`, or the list had no such row).",
+        "type": "boolean"
+      },
+      "unsaved": {
+        "description": "What only this machine holds and is lost with them.",
+        "items": {
+          "$ref": "#/definitions/UnsavedWork"
+        },
+        "type": "array"
+      },
+      "worktrees": {
+        "description": "The worktrees this worker made of the folder.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "agent_working",
+      "branches",
+      "removed",
+      "unsaved",
+      "worktrees"
+    ],
+    "title": "ProjectForgotten",
+    "type": "object"
+  }
+}

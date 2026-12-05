@@ -28,7 +28,8 @@ describe('SandboxErrorView', () => {
     const html = renderToStaticMarkup(<SandboxErrorView display={wireError} />)
 
     expect(html).toContain('data-error-card=""')
-    expect(html).toContain('class="iii-ui-card @container"')
+    expect(html).toContain('data-slot="card"')
+    expect(html).toMatch(/class="[^"]*\biii-ui-card\b[^"]*@container"/)
     expect(html).toContain('role="alert"')
     expect(html).toContain('S200')
     expect(html).toContain('data-error-retryable="true"')
@@ -75,7 +76,7 @@ describe('SandboxErrorView', () => {
     expect(html).toContain('Blocked function')
     expect(html).toContain('web::fetch')
     expect(html).toContain('How to resolve')
-    expect(html).toContain('agent.functions')
+    expect(html).toContain('node’s <code class="text-ink">functions</code>')
     expect(html).toContain('options.functions.allow')
   })
 })

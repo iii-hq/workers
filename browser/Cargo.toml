@@ -4,8 +4,8 @@ exclude = ["vendor/cssselect", "vendor/curl_impersonate_sys", "vendor/rustpython
 
 [package]
 name = "browser"
-version = "0.2.29"
-edition = "2021"
+version = "0.3.10"
+edition = "2024"
 publish = false
 
 [features]
@@ -21,16 +21,18 @@ name = "browser"
 path = "src/lib.rs"
 
 [dependencies]
-iii-sdk = "=0.22.1-alpha.25"
+iii-sdk = "=0.27.0"
 iii-worker-paths = { path = "../crates/worker-paths" }
 iii-config-client = { path = "../crates/config-client" }
 iii-console-ui = { path = "../crates/console-ui" }
+# The native app for the iii app (src/native_ui.rs): descriptor, bundle, hot reload.
+iii-native-ui = { path = "../crates/native-ui" }
 # Typed judge::evaluate messages for browser::run; the judge worker itself is
 # optional at runtime.
 judge-contract = { path = "../crates/judge-contract" }
 # Same major as iii-sdk's, so Context::current() sees the handler's baggage
 # (the calling session's judge provider).
-opentelemetry = { version = "0.31", default-features = false }
+opentelemetry = { version = "0.32", default-features = false }
 arc-swap = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "process", "net", "fs", "io-util"] }
 serde = { version = "1", features = ["derive"] }
@@ -38,7 +40,7 @@ serde = { version = "1", features = ["derive"] }
 # Python-generated schemas, so JSON object key order is load-bearing
 # (tests/behavior.rs also relies on Map::shift_remove, IndexMap-only).
 serde_json = { version = "1", features = ["preserve_order"] }
-serde_yaml = "0.9"
+serde_yaml_ng = "0.10"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
@@ -58,7 +60,7 @@ curl_impersonate_sys = { path = "vendor/curl_impersonate_sys", optional = true }
 html-escape = "0.2"
 encoding_rs = "0.8"
 psl = "=2.1.180"
-rusqlite = { version = "=0.31.0", features = ["bundled"] }
+rusqlite = { version = "=0.41.1", features = ["bundled", "fallible_uint"] }
 uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
@@ -78,11 +80,13 @@ ipnet = "2"
 # (that is all the archives use; no zopfli compressor), through flate2's
 # pure-Rust backend, named here so it never depends on another crate's
 # feature choice.
-zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 jpeg-encoder = "0.7.1"
 siphasher = "1.0.3"
+# browser::obscura::install checks the pinned release archive digests.
+sha2 = "0.10"
 
 [dev-dependencies]
 serde_json = "1"

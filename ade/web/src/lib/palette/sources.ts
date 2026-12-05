@@ -13,6 +13,7 @@
  */
 
 import type { LucideIcon } from 'lucide-react'
+import type { ReactNode } from 'react'
 import { getIiiClient } from '@/lib/iii-client'
 
 export type PaletteKind =
@@ -26,8 +27,9 @@ export type PaletteKind =
   | 'file'
   | 'item'
 
-/** A group header: a kind, or the recents the empty query opens on. */
-export type PaletteGroup = PaletteKind | 'recent'
+/** A group header: a kind, the recents the empty query opens on, or the
+ *  one row a typed query ranked above everything else. */
+export type PaletteGroup = PaletteKind | 'recent' | 'best'
 
 /**
  * A leading character picks a mode, the way editors and chat apps do: `>`
@@ -95,6 +97,8 @@ export interface PaletteEntry {
   detail?: string
   /** Right-aligned tag: the owning worker, the page's scope, a status. */
   meta?: string
+  /** The tag is a machine value (a worker name, a version), set in mono. */
+  metaMono?: boolean
   /** Extra words that should match without being displayed. */
   keywords?: string[]
   /** The keybinding that runs this row, if one is registered for it. Shown
@@ -104,8 +108,27 @@ export interface PaletteEntry {
    *  so a page looks the same here as it does in the attach menu; anything
    *  without one falls back to its category icon. */
   icon?: LucideIcon
+  /** Drawn in place of the icon: a provider's own logo, say. */
+  media?: ReactNode
+  /** Where the title matched, when the row's own search already knows
+   *  (a server-side fuzzy match the palette's scorer cannot reproduce). */
+  titleRanges?: readonly MatchRange[]
+  /** A line of the content that matched, shown under the title: the
+   *  message a chat was found by. Replaces `detail` on the row. */
+  snippet?: { text: string; ranges: readonly MatchRange[] }
   run: () => void
 }
+
+/**
+ * A first-party search the palette runs as the query is typed, beside the
+ * worker sources: rows whose answer lives on the server (a chat found by its
+ * messages). A row that shares an id with a local row replaces it, so the
+ * server's richer answer wins over the title-only one.
+ */
+export type PaletteLiveSearch = (input: {
+  text: string
+  signal: AbortSignal
+}) => Promise<PaletteEntry[]>
 
 export interface EngineSnapshot {
   workers: Array<{
@@ -143,8 +166,8 @@ export async function readEngine(): Promise<EngineSnapshot> {
     // Settled, not all: the two reads are independent, and a worker list that
     // times out should not also cost you the function list.
     const [workerResult, functionResult] = await Promise.allSettled([
-      client.trigger<{ workers?: unknown }>('engine::workers::list', {}),
-      client.trigger<{ functions?: unknown }>('engine::functions::list', {}),
+      client.call<{ workers?: unknown }>('engine::workers::list', {}),
+      client.call<{ functions?: unknown }>('engine::functions::list', {}),
     ])
     const failures = [
       workerResult.status === 'rejected'
@@ -217,6 +240,54 @@ const SUBSEQUENCE_KINDS: ReadonlySet<PaletteKind> = new Set([
   'file',
 ])
 
+/**
+ * Verbs and nouns people use interchangeably for the same intent. "change
+ * theme", "switch theme" and "toggle theme" are one request, so a word also
+ * matches through its group, a step below a match on the word itself.
+ */
+const SYNONYM_GROUPS: readonly (readonly string[])[] = [
+  ['change', 'switch', 'toggle', 'set', 'pick', 'select'],
+  ['open', 'show', 'view', 'go', 'goto', 'jump'],
+  ['new', 'create', 'add', 'start'],
+  ['close', 'hide', 'dismiss', 'exit'],
+  ['delete', 'remove', 'clear'],
+  ['find', 'search', 'look'],
+  ['settings', 'preferences', 'config', 'configuration', 'options'],
+  ['theme', 'appearance', 'mode'],
+  ['panel', 'pane', 'column', 'split'],
+  ['workspace', 'tab'],
+  ['chat', 'conversation', 'session'],
+  ['shortcut', 'shortcuts', 'keys', 'keybinding', 'hotkey'],
+]
+
+const SYNONYMS = new Map<string, readonly string[]>()
+for (const group of SYNONYM_GROUPS) {
+  for (const word of group) {
+    SYNONYMS.set(
+      word,
+      group.filter((other) => other !== word),
+    )
+  }
+}
+
+/** A word's own score, or 45 when a synonym appears as a whole word. Whole
+ *  words only: "mode" must not find "model". */
+function scoreIntent(
+  haystacks: string[],
+  word: string,
+  fuzzy: boolean,
+): number {
+  const direct = scoreWord(haystacks, word, fuzzy)
+  if (direct > 0) return direct
+  const others = SYNONYMS.get(word)
+  if (!others) return 0
+  for (const hay of haystacks) {
+    const tokens = hay.split(/[\s:/._-]+/)
+    if (others.some((other) => tokens.includes(other))) return 45
+  }
+  return 0
+}
+
 export function scoreEntry(entry: PaletteEntry, query: string): number {
   if (!query) return 1
   const haystacks = [
@@ -231,14 +302,14 @@ export function scoreEntry(entry: PaletteEntry, query: string): number {
   if (words.length > 1) {
     let weakest = Number.POSITIVE_INFINITY
     for (const word of words) {
-      const score = scoreWord(haystacks, word, fuzzy)
+      const score = scoreIntent(haystacks, word, fuzzy)
       if (score === 0) return 0
       weakest = Math.min(weakest, score)
     }
     const whole = scoreWord(haystacks, words.join(' '), fuzzy)
     return Math.max(whole, weakest)
   }
-  return scoreWord(haystacks, words[0] ?? '', fuzzy)
+  return scoreIntent(haystacks, words[0] ?? '', fuzzy)
 }
 
 function scoreWord(
@@ -295,7 +366,21 @@ export function filterEntries(
     .map((row) => row.entry)
 }
 
+/** How many rows of each kind match `query`, whatever kinds the current
+ *  mode shows: the filter chips say where the other matches are. */
+export function countKinds(
+  entries: PaletteEntry[],
+  query: string,
+): Map<PaletteKind, number> {
+  const counts = new Map<PaletteKind, number>()
+  for (const entry of filterEntries(entries, query, null)) {
+    counts.set(entry.kind, (counts.get(entry.kind) ?? 0) + 1)
+  }
+  return counts
+}
+
 export const KIND_LABEL: Record<PaletteGroup, string> = {
+  best: 'Best match',
   recent: 'Recent',
   worker: 'Workers',
   function: 'Functions',
@@ -322,10 +407,30 @@ export const KIND_ORDER: PaletteKind[] = [
 ]
 
 /** Group in a fixed order so the list does not reshuffle as scores change;
-    `recent` rows, when given, lead and are not repeated below. */
+    `recent` rows, when given, lead and are not repeated below. `best`, the
+    top-scoring row of a typed query, leads on its own when the fixed order
+    would otherwise bury it under a weaker group ("new ticket" landing on a
+    command below every page). */
 export function groupEntries(
   entries: PaletteEntry[],
   recent: PaletteEntry[] = [],
+  best: PaletteEntry | null = null,
+): Array<[PaletteGroup, PaletteEntry[]]> {
+  const ordered = orderedGroups(entries, recent)
+  const first = ordered[0]?.[1][0]
+  if (!best || !first || first.id === best.id) return ordered
+  const rest = ordered
+    .map(([group, rows]): [PaletteGroup, PaletteEntry[]] => [
+      group,
+      rows.filter((row) => row.id !== best.id),
+    ])
+    .filter(([, rows]) => rows.length > 0)
+  return [['best', [best]], ...rest]
+}
+
+function orderedGroups(
+  entries: PaletteEntry[],
+  recent: PaletteEntry[],
 ): Array<[PaletteGroup, PaletteEntry[]]> {
   const recentIds = new Set(recent.map((entry) => entry.id))
   const groups = new Map<PaletteKind, PaletteEntry[]>()
@@ -339,4 +444,66 @@ export function groupEntries(
     (kind) => groups.has(kind),
   ).map((kind) => [kind, groups.get(kind) as PaletteEntry[]])
   return recent.length > 0 ? [['recent', recent], ...ordered] : ordered
+}
+
+/** A half-open `[start, end)` slice of a label that the query matched. */
+export type MatchRange = readonly [number, number]
+
+/**
+ * Which characters of `text` the query matched, for highlighting. It follows
+ * the scorer: each word lands on its best occurrence (a word start before a
+ * match inside a word), and an id-like label falls back to the subsequence
+ * (`ewl` lighting e, w and l of `engine::workers::list`). Ranges come back
+ * sorted and merged.
+ */
+export function matchRanges(
+  text: string,
+  query: string,
+  kind?: PaletteKind,
+): MatchRange[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  if (words.length === 0 || !text) return []
+  const hay = text.toLowerCase()
+  const found: Array<[number, number]> = []
+  for (const typed of words) {
+    // "switch model" lights the "Change" it matched through.
+    const tokens = hay.split(/[\s:/._-]+/)
+    const word =
+      hay.includes(typed) || !SYNONYMS.has(typed)
+        ? typed
+        : ((SYNONYMS.get(typed) ?? []).find((other) =>
+            tokens.includes(other),
+          ) ?? typed)
+    let at = -1
+    for (let from = hay.indexOf(word); from !== -1; ) {
+      const boundary = from === 0 || /[\s:/._-]/.test(hay[from - 1])
+      if (at === -1) at = from
+      if (boundary) {
+        at = from
+        break
+      }
+      from = hay.indexOf(word, from + 1)
+    }
+    if (at !== -1) found.push([at, at + word.length])
+  }
+  if (found.length === 0 && kind && SUBSEQUENCE_KINDS.has(kind)) {
+    const needle = words.join('')
+    let cursor = 0
+    const chars: Array<[number, number]> = []
+    for (const char of needle) {
+      const at = hay.indexOf(char, cursor)
+      if (at === -1) return []
+      chars.push([at, at + 1])
+      cursor = at + 1
+    }
+    found.push(...chars)
+  }
+  found.sort((a, b) => a[0] - b[0])
+  const merged: Array<[number, number]> = []
+  for (const range of found) {
+    const last = merged.at(-1)
+    if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1])
+    else merged.push([range[0], range[1]])
+  }
+  return merged
 }

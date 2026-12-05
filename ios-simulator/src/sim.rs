@@ -12,8 +12,8 @@
 //!
 //! State is observed, not remembered: a watcher lists every tenant's set
 //! every two seconds (and right after each lifecycle call) and turns the
-//! differences into `device-changed` events, so simulators booted from Xcode
-//! or a terminal show up live too.
+//! differences into calls of `ios-simulator::on-device-changed`, so simulators
+//! booted from Xcode or a terminal show up live too.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -21,16 +21,16 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use base64::Engine;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::{Mutex, Notify};
 
-use crate::bridge::{now_ms, Bridge, Bridges};
+use crate::bridge::{Bridge, Bridges, now_ms};
 use crate::config::SharedConfig;
 use crate::events::{ActivityEvent, DeviceChangedEvent, Events, MediaChangedEvent};
 use crate::input;
-use crate::simctl::{is_udid, Device, Runtime};
+use crate::simctl::{Device, Runtime, is_udid};
 use crate::tenant::{self, Tenant};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -199,7 +199,7 @@ impl Sim {
         Ok(())
     }
 
-    /// `preview: false` marks the boot's `device-changed` event so live
+    /// `preview: false` marks the boot's `on-device-changed` event so live
     /// previews skip it (the caller is already showing the simulator).
     pub async fn boot(&self, tenant: &Tenant, udid: &str, preview: bool) -> Result<Device, String> {
         let device = self.device(tenant, udid).await?;
@@ -246,12 +246,11 @@ impl Sim {
         let lock = self.device_lock(udid);
         let _guard = lock.lock().await;
         self.release(&tenant.name, udid).await;
-        if device.state != "Shutdown" {
-            if let Err(e) = tenant.set.run(&["shutdown", udid]).await {
-                if !e.contains("current state: Shutdown") {
-                    return Err(e);
-                }
-            }
+        if device.state != "Shutdown"
+            && let Err(e) = tenant.set.run(&["shutdown", udid]).await
+            && !e.contains("current state: Shutdown")
+        {
+            return Err(e);
         }
         self.poke.notify_one();
         self.device(tenant, udid).await

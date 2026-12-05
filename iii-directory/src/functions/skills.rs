@@ -1,6 +1,6 @@
 //! Filesystem-backed skills reader.
 //!
-//! Public API (reachable by any worker over `iii.trigger`):
+//! Public API (reachable by any worker over `iii.call`):
 //!
 //!   * `directory::skills::list` — enriched listing of every markdown
 //!     skill under `skills_folder`, sorted by id. Each row carries
@@ -23,18 +23,17 @@
 //!
 //! There are no write paths in this module. Files arrive on disk via
 //! `directory::skills::download` (see [`crate::functions::download`])
-//! or by direct editing under `skills_folder`. Mutations fan out
-//! through the `directory::skills::on-change` trigger type which is
-//! fired from the download function on success.
+//! or by direct editing under `skills_folder`. The write paths call
+//! `directory::skills::on-change` on success, and its observers see each
+//! mutation.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use iii_sdk::errors::Error;
-use iii_sdk::protocol::{TriggerRequest, TriggerRequestWithMetadata};
-use iii_sdk::{IIIClient, RegisterFunction};
+use iii_sdk::{CallRequest, CallRequestWithMetadata, IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
@@ -43,7 +42,7 @@ use tokio::sync::Mutex;
 
 use crate::config::{SharedConfig, SkillsConfig};
 use crate::fs_source::{self, FsSkill, SkillFrontmatter};
-use crate::functions::error::{invalid_input_message, not_found_message, NextAction, SuggestEntry};
+use crate::functions::error::{NextAction, SuggestEntry, invalid_input_message, not_found_message};
 
 /// Soft-cap on a single skill body (matches the historic state-backed
 /// limit the registry enforced).
@@ -66,8 +65,7 @@ const ID_TOTAL_MAX_LEN: usize = 1024;
 const URI_PREFIX: &str = "iii://";
 
 /// Description for the `directory::skills::get` registration.
-const GET_DESCRIPTION: &str =
-    "Fetch one skill by id and return its raw markdown body plus id, title, \
+const GET_DESCRIPTION: &str = "Fetch one skill by id and return its raw markdown body plus id, title, \
      type, function_id, and modified_at. A worker overview is addressed by \
      the bare worker name; `<id>.md` and `iii://<id>` forms are accepted. On \
      a miss, D110 names the closest ids.";
@@ -123,7 +121,7 @@ pub(crate) struct SkillEntry {
     /// function id this skill documents (e.g. `sandbox::create`). The
     /// row's `id` field is the SKILL path on disk (e.g.
     /// `sandbox/skills/sandbox/create`); `function_id` is what an
-    /// agent should pass to `agent_trigger`. `null` for skills that
+    /// agent should pass to `agent_call`. `null` for skills that
     /// aren't 1:1 with a single function (index/reference).
     function_id: Option<String>,
     /// Whether model-facing indexes should omit this skill from invocation candidates.
@@ -185,7 +183,7 @@ pub struct SkillGetOutput {
     /// Frontmatter `function_id:` when present — the canonical bus
     /// function id this skill documents (e.g. `sandbox::create`). The
     /// response's `id` field is the SKILL path on disk; `function_id`
-    /// is what the agent should pass to `agent_trigger`. `null` when
+    /// is what the agent should pass to `agent_call`. `null` when
     /// the skill isn't 1:1 with a single function.
     pub function_id: Option<String>,
     /// Whether model-facing indexes should omit this skill from invocation candidates.
@@ -220,7 +218,9 @@ pub struct SkillGetOutput {
 // doesn't hit `compose::status` on every read.  The cache is:
 //
 //   1. Populated lazily on first read.
-//   2. Invalidated when the `worker` trigger fires an `add`/`remove`.
+//   2. Invalidated on every `engine::on-workers-changed` event (with
+//      auto_download on), after an auto-download writes skills, and after
+//      a kit apply moves workers.
 //   3. On error / daemon-down, falls back to the last-known set.
 //      If no cached set exists yet, returns `None` (meaning: unfiltered).
 
@@ -265,7 +265,7 @@ impl RegisteredWorkersCache {
     /// there is no stale cached set — caller should fall back to
     /// unfiltered.
     ///
-    /// The mutex is NOT held across the `iii.trigger` await — the lock
+    /// The mutex is NOT held across the `iii.call` await — the lock
     /// is acquired only to check / update the cache entry. A brief
     /// duplicate fetch on simultaneous cache misses is acceptable and
     /// far cheaper than serialising all reads behind a 5 s RPC.
@@ -273,12 +273,11 @@ impl RegisteredWorkersCache {
         // Phase 1: check for a fresh cache entry under the lock.
         {
             let lock = self.inner.lock().await;
-            if let Some(entry) = lock.as_ref() {
-                if entry.fetched_at.elapsed().as_millis()
+            if let Some(entry) = lock.as_ref()
+                && entry.fetched_at.elapsed().as_millis()
                     < self.ttl_ms.load(Ordering::Relaxed) as u128
-                {
-                    return Some(entry.workers.clone());
-                }
+            {
+                return Some(entry.workers.clone());
             }
             // Drop the guard before the async fetch.
         }
@@ -290,7 +289,7 @@ impl RegisteredWorkersCache {
     /// cache, and return the current registered set (falling back to the
     /// last-known set on error). Used by `directory::skills::index` so a
     /// just-registered worker shows up immediately instead of waiting on
-    /// the TTL or a worker-add cache invalidation.
+    /// the TTL or a worker-change cache invalidation.
     pub async fn get_fresh(&self, iii: &IIIClient) -> Option<HashSet<String>> {
         self.fetch_and_store(iii).await
     }
@@ -300,7 +299,7 @@ impl RegisteredWorkersCache {
     /// error). `compose::status` replaced `worker::list` in iii 0.23; see
     /// [`compose_status_request`] for how the call is routed.
     async fn fetch_and_store(&self, iii: &IIIClient) -> Option<HashSet<String>> {
-        let result = iii.trigger(compose_status_request(5_000)).await;
+        let result = iii.call(compose_status_request(5_000)).await;
 
         // Re-acquire the lock and store or fall back.
         let mut lock = self.inner.lock().await;
@@ -338,10 +337,10 @@ impl RegisteredWorkersCache {
 /// daemon's; when the supervisor sets `III_COMPOSE_NAMESPACE` (and
 /// `III_COMPOSE_FILE`) the request is routed and scoped the way the harness
 /// does it. Unset, the call stays in this worker's own namespace.
-pub fn compose_status_request(timeout_ms: u64) -> TriggerRequestWithMetadata {
+pub fn compose_status_request(timeout_ms: u64) -> CallRequestWithMetadata {
     let nonempty = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
     let namespace = nonempty("III_COMPOSE_NAMESPACE");
-    let request = TriggerRequest {
+    let request = CallRequest {
         function_id: "compose::status".to_string(),
         payload: compose_status_payload(
             namespace.as_deref(),
@@ -439,7 +438,9 @@ pub async fn resolve_visible_skills(
     let global_root = cfg.resolved_skills_folder();
     let local_root = cfg.local_skills_folder();
     let agents_roots = cfg.resolved_agents_skills_roots();
-    let (merged, _skipped) = fs_source::scan_skills_merged(&global_root, &local_root);
+    let kit_ns = crate::kits::service::kit_namespaces();
+    let (merged, _skipped) =
+        fs_source::scan_skills_merged_with_kits(&global_root, &local_root, &kit_ns);
 
     let filtered = if !cfg.filter_unregistered {
         merged
@@ -459,7 +460,7 @@ pub async fn resolve_visible_skills(
                     .iter()
                     .flat_map(|root| fs_source::agents_namespaces(root))
                     .collect();
-                filter_to_registered(merged, &registered, &agents_ns)
+                filter_to_registered(merged, &registered, &agents_ns, &kit_ns)
             }
             None => {
                 tracing::info!(
@@ -498,17 +499,25 @@ pub const ENGINE_NAMESPACE: &str = "iii";
 ///    not workers, so `compose::status` never contains them. Matching by
 ///    NAME (not path) keeps a manual global-root copy of an agents
 ///    skill visible as well.
+/// 6. Its first TWO segments are an installed kit's namespace
+///    (`<handle>/<kit>`, from `kits.lock`): kits are not workers either.
 ///
 /// Everything else (skills from uninstalled workers) is dropped.
 pub(crate) fn filter_to_registered(
     merged: Vec<FsSkill>,
     registered: &HashSet<String>,
     agents_ns: &[String],
+    kit_ns: &[String],
 ) -> Vec<FsSkill> {
     merged
         .into_iter()
         .filter(|s| {
             let top_seg = s.id.split('/').next().unwrap_or("");
+            let in_kit = kit_ns.iter().any(|ns| {
+                s.id.len() > ns.len()
+                    && s.id.starts_with(ns.as_str())
+                    && s.id.as_bytes()[ns.len()] == b'/'
+            });
             // Single-segment ids (no `/`) are root/bundle docs — always keep.
             !s.id.contains('/')
                 // The iii-directory worker's own docs namespace.
@@ -519,6 +528,8 @@ pub(crate) fn filter_to_registered(
                 || registered.contains(top_seg)
                 // A system-installed agents skill namespace.
                 || agents_ns.iter().any(|ns| ns == top_seg)
+                // An installed kit's two-segment namespace.
+                || in_kit
         })
         .collect()
 }
@@ -575,7 +586,7 @@ fn register_list_skills(
              description, bytes, modified_at). Filters: `search` (substring on \
              id/title/description), `prefix` (worker namespace), `type`; \
              `include_description: false` for lighter rows. Pass a row's \
-             `function_id`, not its `id`, to agent_trigger.",
+             `function_id`, not its `id`, to agent_call.",
         ),
     );
 }
@@ -792,11 +803,7 @@ fn engine_fallback_worker(
     let has_doc = visible
         .iter()
         .any(|s| s.id == ns || s.id.starts_with(&prefix));
-    if has_doc {
-        None
-    } else {
-        Some(ns)
-    }
+    if has_doc { None } else { Some(ns) }
 }
 
 /// Markdown note prepended to the engine overview when `get` falls back
@@ -966,16 +973,16 @@ async fn get_skill_visible(
     // 1. A wrong sub-path under a single-skill worker (agents fabricate
     //    skill paths from function ids, e.g. `iii-sandbox/sandbox/create`)
     //    collapses straight to that worker's overview — one call, not three.
-    if let Some(overview_id) = worker_overview_fallback(&id, &visible, &registered) {
-        if let Some(fs) = find_fs_skill_in(&visible, &overview_id) {
-            let mut out = read_skill_output(&fs, &siblings, include_raw)?;
-            out.body = format!(
-                "{}{}",
-                worker_overview_redirect_note(&id, &overview_id, &siblings),
-                out.body
-            );
-            return Ok(out);
-        }
+    if let Some(overview_id) = worker_overview_fallback(&id, &visible, &registered)
+        && let Some(fs) = find_fs_skill_in(&visible, &overview_id)
+    {
+        let mut out = read_skill_output(&fs, &siblings, include_raw)?;
+        out.body = format!(
+            "{}{}",
+            worker_overview_redirect_note(&id, &overview_id, &siblings),
+            out.body
+        );
+        return Ok(out);
     }
 
     // 2. If the requested namespace is an installed worker that ships
@@ -1146,7 +1153,7 @@ pub(crate) fn reject_function_id_shaped(id: &str) -> Result<(), String> {
             &format!(
                 "{id:?} looks like a FUNCTION id (service::name), not a skill id. \
                  Skill ids use '/' (e.g. \"database/index\"). To CALL that function pass \
-                 the id to agent_trigger; to READ its skill doc, look up the skill id."
+                 the id to agent_call; to READ its skill doc, look up the skill id."
             ),
             SKILL_NOT_FOUND_NEXT,
         ));
@@ -1181,10 +1188,10 @@ pub fn resolve_title(fm: &SkillFrontmatter, body: &str, id: &str) -> String {
             return trimmed.to_string();
         }
     }
-    if let Some(h1) = extract_title(body) {
-        if !h1.is_empty() {
-            return h1.to_string();
-        }
+    if let Some(h1) = extract_title(body)
+        && !h1.is_empty()
+    {
+        return h1.to_string();
     }
     id.to_string()
 }
@@ -1770,7 +1777,7 @@ mod tests {
         // hunting through the body. They must NOT become the picker's
         // description — that's reserved for the first real paragraph.
         let md = "\
-> **Function id:** `sandbox::create` — pass this to agent_trigger.
+> **Function id:** `sandbox::create` — pass this to agent_call.
 
 # When to use
 
@@ -1786,7 +1793,7 @@ Boot a sandbox to run untrusted code.
     fn extract_description_skips_multi_line_blockquote_callout() {
         let md = "\
 > **Function id:** `sandbox::create`
-> Pass this to agent_trigger, not the skill path.
+> Pass this to agent_call, not the skill path.
 
 The actual description starts here.
 ";
@@ -2040,10 +2047,12 @@ First paragraph.
             serde_json::to_value(&enabled).unwrap()["disable_model_invocation"],
             false
         );
-        assert!(serde_json::to_value(&enabled)
-            .unwrap()
-            .get("body")
-            .is_none());
+        assert!(
+            serde_json::to_value(&enabled)
+                .unwrap()
+                .get("body")
+                .is_none()
+        );
         assert!(disabled.disable_model_invocation);
         assert_eq!(
             serde_json::to_value(&disabled).unwrap()["disable_model_invocation"],
@@ -2500,7 +2509,7 @@ First paragraph.
     async fn get_surfaces_function_id_from_frontmatter() {
         // Documents the canonical bus function id alongside the skill
         // id so callers don't conflate the two. Models call
-        // `agent_trigger { function: <skill_id> }` when only the id is
+        // `agent_call { function: <skill_id> }` when only the id is
         // visible, then loop on `function_not_found`.
         let tmp = tempfile::tempdir().unwrap();
         let ns = tmp.path().join("sandbox").join("skills").join("sandbox");
@@ -3030,9 +3039,11 @@ First paragraph.
     #[test]
     fn parse_worker_names_empty_project_is_a_valid_empty_set() {
         let val = json!({"containers": []});
-        assert!(parse_worker_names(&val)
-            .expect("empty project parses")
-            .is_empty());
+        assert!(
+            parse_worker_names(&val)
+                .expect("empty project parses")
+                .is_empty()
+        );
     }
 
     #[test]
@@ -3061,6 +3072,31 @@ First paragraph.
 
     // ── filter_to_registered ──────────────────────────────────────────
 
+    #[test]
+    fn filter_keeps_installed_kit_namespaces() {
+        let merged = vec![
+            FsSkill {
+                id: "acme/team/flow".into(),
+                abs_path: Default::default(),
+            },
+            FsSkill {
+                id: "acme/teamx/flow".into(),
+                abs_path: Default::default(),
+            },
+            FsSkill {
+                id: "acme/flow".into(),
+                abs_path: Default::default(),
+            },
+        ];
+        let registered = HashSet::new();
+        let kits = vec!["acme/team".to_string()];
+        let ids: Vec<String> = filter_to_registered(merged, &registered, &[], &kits)
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(ids, vec!["acme/team/flow"]);
+    }
+
     fn fs_skill(id: &str) -> FsSkill {
         FsSkill {
             id: id.into(),
@@ -3072,7 +3108,7 @@ First paragraph.
     fn filter_keeps_root_doc_without_namespace() {
         let registered = HashSet::from(["resend".to_string()]);
         let merged = vec![fs_skill("index")];
-        let result = filter_to_registered(merged, &registered, &[]);
+        let result = filter_to_registered(merged, &registered, &[], &[]);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].id, "index");
     }
@@ -3081,7 +3117,7 @@ First paragraph.
     fn filter_keeps_directory_namespace_docs() {
         let registered = HashSet::new(); // nothing registered
         let merged = vec![fs_skill("directory/engine/functions/info")];
-        let result = filter_to_registered(merged, &registered, &[]);
+        let result = filter_to_registered(merged, &registered, &[], &[]);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].id, "directory/engine/functions/info");
     }
@@ -3101,7 +3137,7 @@ First paragraph.
             engine_fallback_worker("iii-sandbox/index", &visible, &registered),
             Some("iii-sandbox".to_string())
         );
-        // Any sub-path under the skill-less worker triggers the same fallback.
+        // Any sub-path under the skill-less worker takes the same fallback.
         assert_eq!(
             engine_fallback_worker("iii-sandbox/anything/here", &visible, &registered),
             Some("iii-sandbox".to_string())
@@ -3138,7 +3174,7 @@ First paragraph.
     fn filter_keeps_engine_namespace_docs() {
         let registered = HashSet::new(); // nothing registered; `iii` is not a worker
         let merged = vec![fs_skill("iii/index"), fs_skill("iii/SKILL")];
-        let result = filter_to_registered(merged, &registered, &[]);
+        let result = filter_to_registered(merged, &registered, &[], &[]);
         let ids: Vec<&str> = result.iter().map(|s| s.id.as_str()).collect();
         assert!(ids.contains(&"iii/index"));
         assert!(ids.contains(&"iii/SKILL"));
@@ -3156,7 +3192,7 @@ First paragraph.
             fs_skill("impeccable/notes"),
             fs_skill("orphan/index"),
         ];
-        let result = filter_to_registered(merged, &registered, &agents_ns);
+        let result = filter_to_registered(merged, &registered, &agents_ns, &[]);
         let ids: Vec<&str> = result.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, vec!["impeccable/index", "impeccable/notes"]);
     }
@@ -3421,7 +3457,7 @@ First paragraph.
     fn filter_keeps_registered_worker_skills() {
         let registered = HashSet::from(["resend".to_string()]);
         let merged = vec![fs_skill("resend/index"), fs_skill("resend/emails/send")];
-        let result = filter_to_registered(merged, &registered, &[]);
+        let result = filter_to_registered(merged, &registered, &[], &[]);
         assert_eq!(result.len(), 2);
     }
 
@@ -3434,7 +3470,7 @@ First paragraph.
             fs_skill("index"),
             fs_skill("directory/skills/list"),
         ];
-        let result = filter_to_registered(merged, &registered, &[]);
+        let result = filter_to_registered(merged, &registered, &[], &[]);
         let ids: Vec<&str> = result.iter().map(|s| s.id.as_str()).collect();
         assert!(ids.contains(&"resend/index"));
         assert!(ids.contains(&"index"));
@@ -3446,7 +3482,7 @@ First paragraph.
     fn filter_drops_resend_when_not_registered() {
         let registered = HashSet::from(["agent-memory".to_string()]);
         let merged = vec![fs_skill("resend/index"), fs_skill("agent-memory/index")];
-        let result = filter_to_registered(merged, &registered, &[]);
+        let result = filter_to_registered(merged, &registered, &[], &[]);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].id, "agent-memory/index");
     }

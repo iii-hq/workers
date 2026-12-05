@@ -16,6 +16,7 @@ pub enum RouterCode {
     StreamSetupFailed,
     StreamIdleTimeout,
     StreamIncomplete,
+    StreamTimeout,
     ProviderAuthExpired,
     ProviderRateLimited,
     ContextOverflow,
@@ -39,6 +40,7 @@ impl RouterCode {
             RouterCode::StreamSetupFailed => "router/stream_setup_failed",
             RouterCode::StreamIdleTimeout => "router/stream_idle_timeout",
             RouterCode::StreamIncomplete => "router/stream_incomplete",
+            RouterCode::StreamTimeout => "router/stream_timeout",
             RouterCode::ProviderAuthExpired => "router/provider_auth_expired",
             RouterCode::ProviderRateLimited => "router/provider_rate_limited",
             RouterCode::ContextOverflow => "router/context_overflow",
@@ -89,6 +91,18 @@ pub fn invalid_request_from_serde(e: serde_json::Error) -> iii_sdk::errors::Erro
 /// configuration worker's missing-entry code and must not match here.
 pub fn is_function_not_found(err: &iii_sdk::errors::Error) -> bool {
     matches!(err, iii_sdk::errors::Error::Remote { code, .. } if code.eq_ignore_ascii_case("function_not_found"))
+}
+
+/// A provider that failed on its own configuration (`provider/not_configured`,
+/// `provider/config`, e.g. no api key): it cannot serve anyone until someone
+/// reconfigures it, unlike a transient `provider/upstream*` failure.
+pub fn is_provider_unconfigured(err: &iii_sdk::errors::Error) -> bool {
+    let message = match err {
+        iii_sdk::errors::Error::Remote { message, .. } => message.as_str(),
+        iii_sdk::errors::Error::Handler(message) => message.as_str(),
+        _ => return false,
+    };
+    message.contains("provider/not_configured:") || message.contains("provider/config:")
 }
 
 #[cfg(test)]

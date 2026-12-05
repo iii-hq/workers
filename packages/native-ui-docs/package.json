@@ -1,0 +1,37 @@
+{
+  "name": "@iii-dev/native-ui-docs",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The native-ui documentation site and live catalogue (served at iii.dev/components): a page per component with live examples drawn by @iii-dev/native-ui-web, the icons, the protocol and the iii API, plus llms.txt and a Markdown version of every page.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "examples": "node scripts/build-examples.mjs",
+    "dev": "node scripts/build-examples.mjs && next dev -H 127.0.0.1 -p ${PORT:-4920}",
+    "build": "node scripts/build-examples.mjs && next build",
+    "start": "next start -H ${HOST:-127.0.0.1} -p ${PORT:-4920}",
+    "typecheck": "node scripts/build-examples.mjs --types-only && tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.examples.json",
+    "test": "node scripts/build-examples.mjs --types-only && vitest run"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.2.8",
+    "@iii-dev/native-ui": "workspace:*",
+    "@iii-dev/native-ui-web": "workspace:*",
+    "geist": "^1.7.2",
+    "highlight.js": "^11.11.1",
+    "lucide-react": "catalog:",
+    "next": "16.4.5",
+    "react": "catalog:",
+    "react-dom": "catalog:"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.0",
+    "@types/node": "^25.8.0",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "solid-js": "catalog:",
+    "tailwindcss": "^4.3.0",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

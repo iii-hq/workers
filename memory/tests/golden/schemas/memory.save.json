@@ -1,12 +1,12 @@
 {
-  "description": "Save one memory explicitly. Content-fingerprinted: re-saving the same text reinforces the existing memory instead of duplicating it. Use when the user says `remember this`.",
+  "description": "Save one memory explicitly. Content-fingerprinted: re-saving the same text reinforces the existing memory instead of duplicating it. A text a newer memory superseded is refused with `memory_retired`, naming that memory. Called from a turn it is the agent's note: 3 to 500 characters, in the turn's own bank, at most `max_memories_per_turn` new notes per turn, with that session and turn as its source; a pin, another bank, the `user` entity and the `demoted-rule` tag are refused there, and so is a save from an automation or test session. From a turn a repeat adds no corroboration: it restates the turn's own note and leaves any other memory as it is. Needed where the `# Memory` header asks for it (a sub-agent, extraction off): save what a later session would need. With `agent_notes_in_captured` on, the user's own captured session is asked too, for a verified finding its messages do not state.",
   "function_id": "memory::save",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "bank": {
         "default": null,
-        "description": "Target bank; the configured default when omitted.",
+        "description": "Target bank; omitted: the calling session's bank, else the configured default. From a turn only the turn's own bank.",
         "type": [
           "string",
           "null"
@@ -14,7 +14,7 @@
       },
       "entities": {
         "default": [],
-        "description": "Entity handles (people/projects/tools) used as a retrieval signal.",
+        "description": "Entity handles (people/projects/tools) used as a retrieval signal. None into the default bank from outside a turn (the memory page, the CLI): `user`, read under every repository's bank. From a turn `user` is refused.",
         "items": {
           "type": "string"
         },
@@ -22,11 +22,12 @@
       },
       "pinned": {
         "default": false,
+        "description": "Refused from a turn.",
         "type": "boolean"
       },
       "session_id": {
         "default": null,
-        "description": "Provenance session, when saved on behalf of a conversation.",
+        "description": "Provenance session for a save made outside a turn on behalf of a conversation. A save from a turn records that turn's session and turn id instead.",
         "type": [
           "string",
           "null"
@@ -72,7 +73,7 @@
             "type": "string"
           },
           {
-            "description": "Saved explicitly by an agent or a human (highest trust).",
+            "description": "Saved explicitly through `memory::save`: by a human (console, REST, CLI), or by an agent from a turn: then `source.turn_id` is set and it is that agent's note, not a fact the user stated.",
             "enum": [
               "stated"
             ],
@@ -142,6 +143,15 @@
               }
             ]
           },
+          "stated_at": {
+            "description": "When the fact was last STATED (said, re-observed, text edited): an extracted memory takes its message's time, not the pass's. Unlike `updated_at`, pin/tag/entity edits never bump it, so recency, the shown date and \"which statement is current\" go by it. Legacy records load as None.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "superseded_by": {
             "description": "Memory id that replaced this one, when superseded by content.",
             "type": [
@@ -184,13 +194,35 @@
               "null"
             ]
           },
+          "correction_reason": {
+            "description": "Set on a record written by `memory::correct`: why the old text was replaced, quoting the source conversation.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "entry_id": {
+            "description": "The last entry of the run the memory was extracted from.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "first_entry_id": {
+            "description": "The first entry of that run: with `entry_id` it bounds the span of transcript the memory came from. Absent on records written before spans were kept.",
             "type": [
               "string",
               "null"
             ]
           },
           "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "turn_id": {
+            "description": "The turn an explicit save was called from (`memory::save` inside a turn).",
             "type": [
               "string",
               "null"
@@ -202,7 +234,7 @@
     },
     "properties": {
       "created": {
-        "description": "False when the text fingerprint matched an existing memory (it was reinforced instead).",
+        "description": "False when the text fingerprint matched an existing memory (it was reinforced instead, or, from a turn, left as it was).",
         "type": "boolean"
       },
       "memory": {

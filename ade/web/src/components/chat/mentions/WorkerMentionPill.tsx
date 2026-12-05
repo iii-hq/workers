@@ -2,9 +2,8 @@ import type { RefObject } from 'react'
 import {
   Tooltip,
   TooltipContent,
-  TooltipProvider,
   TooltipTrigger,
-} from '@/components/ui/Tooltip'
+} from '@/components/shadcn/tooltip'
 import { useMentionProviders } from '@/lib/mentions/providers'
 import { useMentionView } from '@/lib/mentions/views'
 import { cn } from '@/lib/utils'
@@ -67,11 +66,11 @@ export function WorkerMentionPill({
           : undefined
 
   const pillClass = cn(
-    'inline-flex min-w-0 max-w-[24rem] items-center gap-1 overflow-hidden px-1.5 h-[20px] -mt-[2px] rounded-xs align-middle text-[13px] text-ink select-none transition-colors',
+    'inline-flex min-w-0 max-w-[24rem] items-center gap-1 overflow-hidden px-1.5 h-[20px] -mt-[2px] rounded-xs align-middle text-body text-ink select-none transition-colors',
     selected ? 'bg-surface-selected' : 'bg-surface',
     (pillRef || clickable) && 'cursor-pointer',
     clickable &&
-      'hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rule-focus',
+      'hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
   )
   const pillData = {
     'data-worker-mention': name,
@@ -84,7 +83,7 @@ export function WorkerMentionPill({
       {view ? (
         <>
           {view.hint ? (
-            <span className="shrink-0 font-mono text-[12px] leading-none text-ink-faint">
+            <span className="shrink-0 font-mono text-xs leading-none text-ink-faint">
               {view.hint}
             </span>
           ) : null}
@@ -95,7 +94,7 @@ export function WorkerMentionPill({
       ) : (
         <span
           className={cn(
-            'min-w-0 truncate font-mono text-[12px] leading-none text-ink-faint',
+            'min-w-0 truncate font-mono text-xs leading-none text-ink-faint',
             missing && 'line-through',
           )}
         >
@@ -106,8 +105,8 @@ export function WorkerMentionPill({
   )
 
   /* In a rendered message the pill is a button onto its target; in the
-     composer a click selects it (the decorator owns that), so it stays a
-     plain inline element there. */
+ composer a click selects it (the decorator owns that), so it stays a
+ plain inline element there. */
   const pill = clickable ? (
     <button
       {...pillData}
@@ -135,16 +134,15 @@ export function WorkerMentionPill({
 
   if (!view || !hoverCard) return pill
   return (
-    <TooltipProvider delayDuration={450}>
-      <Tooltip>
-        <TooltipTrigger asChild>{pill}</TooltipTrigger>
-        <TooltipContent
-          side="top"
-          className="w-[22rem] max-w-[calc(100vw-1rem)] bg-transparent p-0 shadow-none"
-        >
-          <MentionPreviewCard name={name} id={id} />
-        </TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
+    <Tooltip>
+      <TooltipTrigger delay={450} render={pill} />
+      {/* A card, not a label: no pill colour, padding or arrow. */}
+      <TooltipContent
+        side="top"
+        className="w-[22rem] max-w-[calc(100vw-1rem)] bg-transparent p-0 shadow-none *:data-[slot=tooltip-arrow]:hidden"
+      >
+        <MentionPreviewCard name={name} id={id} />
+      </TooltipContent>
+    </Tooltip>
   )
 }

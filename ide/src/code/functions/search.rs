@@ -25,7 +25,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::code::config::CoderConfig;
-use crate::code::error::{err_to_string, CoderError};
+use crate::code::error::{CoderError, err_to_string};
 use crate::code::path::PathResolver;
 
 // examples are wire-contract; goldens pin them. `remote = "Self"` derives
@@ -133,20 +133,20 @@ impl<'de> Deserialize<'de> for SearchInput {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut value = serde_json::Value::deserialize(deserializer)?;
         let mut notice = None;
-        if let Some(obj) = value.as_object_mut().filter(|o| !o.contains_key("query")) {
-            if let Some(pattern) = obj.remove("pattern").filter(serde_json::Value::is_string) {
-                obj.insert("query".into(), pattern);
-                let regex = if obj.contains_key("regex") {
-                    ""
-                } else {
-                    obj.insert("regex".into(), true.into());
-                    " with `regex: true`"
-                };
-                notice = Some(format!(
-                    "`pattern` was read as `query`{regex}; send `query` (and \
+        if let Some(obj) = value.as_object_mut().filter(|o| !o.contains_key("query"))
+            && let Some(pattern) = obj.remove("pattern").filter(serde_json::Value::is_string)
+        {
+            obj.insert("query".into(), pattern);
+            let regex = if obj.contains_key("regex") {
+                ""
+            } else {
+                obj.insert("regex".into(), true.into());
+                " with `regex: true`"
+            };
+            notice = Some(format!(
+                "`pattern` was read as `query`{regex}; send `query` (and \
                      `regex: true` for a regex)."
-                ));
-            }
+            ));
         }
         let mut input = SearchInput::deserialize(value).map_err(serde::de::Error::custom)?;
         input.notice = notice;
@@ -178,7 +178,7 @@ fn example_search_input() -> serde_json::Value {
 /// Regex form: `query` is a regex only with `regex: true`.
 fn example_search_regex() -> serde_json::Value {
     serde_json::json!({
-        "query": "registerTrigger|registerFunction",
+        "query": "observe|registerFunction",
         "regex": true,
         "path": "src",
         "search_paths": false
@@ -440,15 +440,15 @@ fn inner(
         if use_default_excludes && resolver.is_default_excluded(abs) {
             continue;
         }
-        if let Some(set) = &include {
-            if !set.is_match(&rel) {
-                continue;
-            }
+        if let Some(set) = &include
+            && !set.is_match(&rel)
+        {
+            continue;
         }
-        if let Some(set) = &exclude {
-            if set.is_match(&rel) {
-                continue;
-            }
+        if let Some(set) = &exclude
+            && set.is_match(&rel)
+        {
+            continue;
         }
 
         // Matching runs on the root-relative form; emitted paths are the
@@ -617,17 +617,19 @@ fn scan_files_in_order(
             let tx = tx.clone();
             let next = &next;
             let stop = &stop;
-            scope.spawn(move || loop {
-                if stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                let Some((abs, abs_wire)) = files.get(index) else {
-                    break;
-                };
-                let matches = scan_file(abs, abs_wire, matcher, options);
-                if tx.send((index, matches)).is_err() {
-                    break;
+            scope.spawn(move || {
+                loop {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((abs, abs_wire)) = files.get(index) else {
+                        break;
+                    };
+                    let matches = scan_file(abs, abs_wire, matcher, options);
+                    if tx.send((index, matches)).is_err() {
+                        break;
+                    }
                 }
             });
         }
@@ -2412,10 +2414,11 @@ mod tests {
         assert_eq!(paths, vec![abs(&tmp, "shown.txt")]);
         let out = handle(r, c, list(true)).await.unwrap();
         assert!(out.path_matches.iter().any(|m| m.path.ends_with("ci.yml")));
-        assert!(out
-            .path_matches
-            .iter()
-            .any(|m| m.path.ends_with(".hidden.txt")));
+        assert!(
+            out.path_matches
+                .iter()
+                .any(|m| m.path.ends_with(".hidden.txt"))
+        );
     }
 
     #[tokio::test]
@@ -2515,12 +2518,8 @@ mod tests {
     #[tokio::test]
     async fn file_path_searches_that_one_file() {
         let (tmp, r, c) = setup();
-        write(
-            &tmp,
-            "src/a.ts",
-            "one\nregisterTrigger(x)\nthree\nsubscribe()\n",
-        );
-        write(&tmp, "src/b.ts", "registerTrigger elsewhere\n");
+        write(&tmp, "src/a.ts", "one\nobserve(x)\nthree\nsubscribe()\n");
+        write(&tmp, "src/b.ts", "observe elsewhere\n");
         let out = handle(
             r,
             c,
@@ -2528,7 +2527,7 @@ mod tests {
                 path: "src/a.ts".into(),
                 regex: true,
                 context_lines_before: Some(1),
-                ..base_input("registerTrigger|subscribe")
+                ..base_input("observe|subscribe")
             },
         )
         .await
@@ -2542,7 +2541,7 @@ mod tests {
         assert_eq!(
             hits,
             vec![
-                (a.as_str(), 2, "registerTrigger(x)"),
+                (a.as_str(), 2, "observe(x)"),
                 (a.as_str(), 4, "subscribe()")
             ]
         );
@@ -2558,14 +2557,14 @@ mod tests {
         write(
             &tmp,
             "node_modules/@iii-dev/console-ui/index.d.ts",
-            "export declare function registerTrigger(): void;\n",
+            "export declare function observe(): void;\n",
         );
         let out = handle(
             r,
             c,
             SearchInput {
                 path: "node_modules/@iii-dev/console-ui/index.d.ts".into(),
-                ..base_input("registerTrigger")
+                ..base_input("observe")
             },
         )
         .await
@@ -2775,9 +2774,9 @@ mod tests {
     fn pattern_stands_in_for_query_as_a_regex() {
         let req = input(serde_json::json!({
             "path": "src",
-            "pattern": "registerTrigger|subscribe"
+            "pattern": "observe|subscribe"
         }));
-        assert_eq!(req.query, "registerTrigger|subscribe");
+        assert_eq!(req.query, "observe|subscribe");
         assert!(req.regex);
         assert_eq!(req.path, "src");
         assert_eq!(
@@ -2829,23 +2828,25 @@ mod tests {
     #[tokio::test]
     async fn pattern_search_runs_as_regex_and_returns_the_notice() {
         let (tmp, r, c) = setup();
-        write(&tmp, "a.txt", "registerTrigger(x)\n");
+        write(&tmp, "a.txt", "observe(x)\n");
         write(&tmp, "b.txt", "subscribe()\n");
         let out = handle(
             r.clone(),
             c.clone(),
             input(serde_json::json!({
-                "pattern": "registerTrigger|subscribe", "search_paths": false
+                "pattern": "observe|subscribe", "search_paths": false
             })),
         )
         .await
         .unwrap();
         assert_eq!(out.content_matches.len(), 2);
         let wire = serde_json::to_value(&out).unwrap();
-        assert!(wire["notice"]
-            .as_str()
-            .unwrap()
-            .starts_with("`pattern` was read as `query` with `regex: true`"));
+        assert!(
+            wire["notice"]
+                .as_str()
+                .unwrap()
+                .starts_with("`pattern` was read as `query` with `regex: true`")
+        );
         // Path-only: the regex runs against paths, notice still set.
         let out = handle(
             r.clone(),
