@@ -102,6 +102,23 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           ),
         ],
       },
+      {
+        title: 'Finding agents',
+        fields: [
+          toggle(
+            'auto_detect',
+            'Find installed agent CLIs',
+            'On: each known agent CLI found on this computer becomes a harness in the Chat. It is started once to learn its models and whether it is signed in. An agent you add with the same id or the same command replaces it; an entry with only Disabled on turns it off. Off: only the agents above.',
+            { defaultValue: true },
+          ),
+          toggle(
+            'login_shell_path',
+            'Read PATH from the login shell',
+            "On: agent CLIs are also looked for in the folders your login shell adds to PATH. The worker runs your shell with its startup files once, in the background, when it starts. Off: the worker's own PATH and the usual install folders only.",
+            { defaultValue: true },
+          ),
+        ],
+      },
     ],
     expectedFields: [
       'agents.*.name',
@@ -115,6 +132,8 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'turn_idle_timeout_s',
       'iii_cli',
       'auto_allow',
+      'auto_detect',
+      'login_shell_path',
     ],
   },
   {

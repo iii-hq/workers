@@ -248,6 +248,41 @@ test('acp-client has a switch, on by default, that allows every permission reque
   assert.deepEqual(saved, { agents: {}, auto_allow: false })
 })
 
+test('acp-client has the switches, on by default, that find agent CLIs', async () => {
+  const manifest = await loadManifest()
+  const spec = manifest.workerConfigurationSpecs.get('acp-client')
+  const section = spec.sections[2]
+  assert.equal(section.title, 'Finding agents')
+  assert.deepEqual(
+    section.fields.map((f) => f.path.join('.')),
+    ['auto_detect', 'login_shell_path'],
+  )
+  const [autoDetect, loginShellPath] = section.fields
+  assert.equal(autoDetect.kind, 'switch')
+  assert.equal(autoDetect.label, 'Find installed agent CLIs')
+  assert.equal(
+    autoDetect.description,
+    'On: each known agent CLI found on this computer becomes a harness in the Chat. It is started once to learn its models and whether it is signed in. An agent you add with the same id or the same command replaces it; an entry with only Disabled on turns it off. Off: only the agents above.',
+  )
+  assert.equal(autoDetect.defaultValue, true)
+  assert.equal(loginShellPath.kind, 'switch')
+  assert.equal(loginShellPath.label, 'Read PATH from the login shell')
+  assert.equal(
+    loginShellPath.description,
+    "On: agent CLIs are also looked for in the folders your login shell adds to PATH. The worker runs your shell with its startup files once, in the background, when it starts. Off: the worker's own PATH and the usual install folders only.",
+  )
+  assert.equal(loginShellPath.defaultValue, true)
+  assert.deepEqual(spec.expectedFields.slice(-2), ['auto_detect', 'login_shell_path'])
+  assert.deepEqual(manifest.declaredFields(spec), [...spec.expectedFields].sort())
+
+  const normalization = await loadConfigurationNormalization()
+  const shown = normalization.normalizeWorkerConfiguration('acp-client', { agents: {} })
+  assert.equal('auto_detect' in shown, false)
+  assert.equal('login_shell_path' in shown, false)
+  const values = await loadConfigurationValues()
+  assert.deepEqual(values.setAtPath(shown, autoDetect.path, false), { agents: {}, auto_detect: false })
+})
+
 test('the ide configuration entry (ui_form "ide") renders the shell spec', async () => {
   const entry = await readFile('config-form.tsx', 'utf8')
   assert.match(entry, /host\.configForms\.register\('ide', configurationForm\('shell'\)\)/)
