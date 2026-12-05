@@ -345,13 +345,18 @@ Claude Code runs through its ACP adapter, documented in
 
 An agent's command is looked up on the agent PATH: the worker's own `PATH`,
 then the absolute folders the person's login shell adds (read once at boot
-while `login_shell_path` is on), then the usual install folders that belong
-to the person or to root. With `auto_detect` on (the default), each agent CLI
-of the worker's table of known ones that is found on the agent PATH is a
-harness `acp-<key>` too, started once to probe it and run by the absolute
+while `login_shell_path` is on, and again when it is turned off and on), then
+the usual install folders that belong to the person or to root and that no
+group or other account can write to. With `auto_detect` on (the default),
+each agent CLI of the worker's table of known ones that is found on the agent
+PATH is a harness `acp-<key>` too, started once to probe it and run by the absolute
 path it was found at. The person's entry wins: one with the same key replaces
 the built-in, and one that runs the same command under another key hides it.
 Nothing is downloaded, and detection never writes the configuration entry.
+Every 5 minutes the worker applies its entry again, so the built-ins follow
+the agent PATH (a CLI installed or removed since), and probes again each agent
+that is not ready and has no running process or turn, except a built-in that
+failed its probe and whose file has not changed.
 
 ### 6. Sending to another harness
 

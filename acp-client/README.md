@@ -32,7 +32,7 @@ iii call harness::harnesses::list
 
 `state` is `ready`, `sign_in` (with a `detail` that says how to sign in), `install` (the command is not found) or `soon` (the first start has not ended, or it failed; `detail` says why).
 
-An agent that can report whether it is signed in is asked when it is probed, so a signed-out agent shows `sign_in` before a turn fails. When the agent lists a terminal sign-in method, the `detail` names the command to run in a terminal, with the method's own hint after it in parentheses. The worker tells every agent that it can show such commands, so an agent that gave only a hint before may now name a command. A `sign_in` agent cannot be picked for a new chat until it is probed again, or a turn in an existing chat opens a session with it. The worker probes every agent that is not `ready` again every 5 minutes, so after you sign in it becomes `ready` within 5 minutes with no call; to do it at once, run `acp-client::agents::probe` (step 3).
+An agent that can report whether it is signed in is asked when it is probed, so a signed-out agent shows `sign_in` before a turn fails. When the agent lists a terminal sign-in method, the `detail` names the command to run in a terminal, with the method's own hint after it in parentheses. The worker tells every agent that it can show such commands, so an agent that gave only a hint before may now name a command. A `sign_in` agent cannot be picked for a new chat until it is probed again, or a turn in an existing chat opens a session with it. Every 5 minutes the worker probes again each agent that is not `ready` and has no running process or turn (a built-in that failed its probe only once its file changed), so after you sign in it usually becomes `ready` at the next recheck with no call; to do it at once, run `acp-client::agents::probe` (step 3).
 
 ```bash
 # 3. After you sign in or update the CLI, start the agent again to refresh what it offers.
@@ -43,7 +43,7 @@ iii call acp-client::agents::probe --json '{"agent":"opencode"}'
 {"agent": "opencode", "harness": "acp-opencode", "name": "OpenCode", "state": "ready", "agent_name": "OpenCode", "agent_version": "…", …}
 ```
 
-`acp-client::agents::list` shows every agent the same way, and the entries that were skipped and why.
+`acp-client::agents::list` shows every agent the same way, and the entries that were skipped and why. Its rows carry `builtin: true` for the agents the worker found on the agent PATH (see [Built-in agents](#built-in-agents)).
 
 ## Configuration
 
@@ -59,7 +59,8 @@ The worker reads one configuration entry: the name in `III_CONFIG_NAME` (under C
   "turn_idle_timeout_s": 900,
   "iii_cli": true,
   "auto_allow": true,
-  "auto_detect": true
+  "auto_detect": true,
+  "login_shell_path": true
 }
 ```
 
@@ -83,7 +84,7 @@ The key of an agent is its id: it matches `[a-z][a-z0-9-]*`, `acp-<key>` is at m
 
 Of the worker's own environment the agent CLI gets only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (on Windows: `APPDATA`, `HOMEDRIVE`, `HOMEPATH`, `LOCALAPPDATA`, `PATH`, `PROCESSOR_ARCHITECTURE`, `SYSTEMDRIVE`, `SYSTEMROOT`, `TEMP`, `USERNAME`, `USERPROFILE`), plus `III_URL` while `iii_cli` is on. Anything else the agent needs goes in the entry's `env`, API keys included: a key exported in the shell that started the worker does not reach the agent. The agent's own sign-in keeps a key out of the configuration.
 
-An agent's command is looked up on the agent PATH, and the agent gets it as its `PATH` unless its entry's `env` sets one. The agent PATH is the worker's own `PATH`, its entries first, unchanged and in order; then the folders your login shell adds; then the usual install folders that exist and belong to you or to root (`/home/linuxbrew/.linuxbrew/bin` on Linux or `/opt/homebrew/bin` on macOS, `/usr/local/bin`, `~/.local/bin`, `~/.opencode/bin`). Where this README says "the worker's PATH", it means the agent PATH. To learn the login shell's folders, the worker runs your login shell (`$SHELL -ilc`, with its startup files) once, in the background, when it starts: at most 5 s, and once more with 20 s if that timed out. It runs it again only when `login_shell_path` is turned off and on. Only `PATH` is read from it, and only its absolute entries are used. Lines in your startup files that start programs (such as `eval $(ssh-agent)`) run then too. When the read fails, the agent PATH is the worker's `PATH` and the usual folders. A folder added to your startup files later is used after the worker restarts.
+An agent's command is looked up on the agent PATH, and the agent gets it as its `PATH` unless its entry's `env` sets one. The agent PATH is the worker's own `PATH`, its entries first, unchanged and in order; then the folders your login shell adds; then the usual install folders that exist, belong to you or to root, and that no group or other account can write to (`/home/linuxbrew/.linuxbrew/bin` on Linux or `/opt/homebrew/bin` on macOS, `/usr/local/bin`, `~/.local/bin`, `~/.opencode/bin`; a group-writable `~/.local/bin`, as umask 002 makes it, is skipped). Where this README says "the worker's PATH", it means the agent PATH. To learn the login shell's folders, the worker runs your login shell (`$SHELL -ilc`, with its startup files; when `SHELL` is unset or not an absolute path to a program, `/bin/bash`, or `/bin/zsh` on macOS) once, in the background, when it starts: at most 5 s, and once more with 20 s if that timed out. It runs it again only when `login_shell_path` is turned off and on. Only `PATH` is read from it, and only its absolute entries are used. Lines in your startup files that start programs (such as `eval $(ssh-agent)`) run then too. When a read fails, the last PATH read is kept; when no read has succeeded yet, the agent PATH is the worker's `PATH` and the usual folders. A folder added to your startup files later is used after the worker restarts.
 
 **Warning:** an agent in `auto` mode runs commands on this computer as the worker's user, with no iii approval. The agent's own permission rules are the only check.
 
@@ -93,12 +94,12 @@ Changing `command`, `args` or `env` starts the agent again to learn what it offe
 
 **Warning:** on a new install the worker looks for each known agent CLI below on the agent PATH, starts each one it finds once to probe it, and makes each a Chat harness `acp-<key>`. With `auto_allow` on (the default), those agents run commands and change files on this computer with no approval from iii. `"auto_detect": false` in the entry turns detection off.
 
-Nothing is downloaded: no `npx`, no `uvx`. Only a command already on the agent PATH is used, and the worker runs the file it found there by its absolute path, with that file's folder first on the agent's `PATH`. The usual install folders count only when they belong to you or to root. Detection never writes the configuration entry.
+Nothing is downloaded: no `npx`, no `uvx`. Only a command already on the agent PATH is used, and the worker runs the file it found there by its absolute path, with that file's folder first on the agent's `PATH`. The usual install folders count only when they belong to you or to root and no group or other account can write to them. Detection never writes the configuration entry.
 
-- **Turn one off** with `"agents": {"<key>": {"disabled": true}}` (a disabled entry needs no `command`); all of them with `"auto_detect": false`.
-- **Your own entry wins.** An entry with a built-in's key replaces it and keeps its harness id and its conversations. An entry under another key that runs the same command (by name, by path, or another name for the same file) hides the built-in, enabled or not; the built-in's conversations then say it is not available when sent to, until it comes back. An entry that runs the same agent through `npx` or a wrapper script is not recognized, so give it the built-in's key.
+- **Turn one off** with `"agents": {"<key>": {"disabled": true}}` (a disabled entry needs no `command`); all of them with `"auto_detect": false`. A turn that is running on a built-in you turn off this way, or hide with your own entry, ends at once with a reason.
+- **Your own entry wins.** An entry with a built-in's key replaces it and keeps its harness id and its conversations. If that entry fails a check (such as `"args": "acp"`), it is skipped and still hides the built-in, so `acp-<key>` goes away; `acp-client::agents::list` says why. An entry under another key that runs the same command (by name, by path, or another name for the same file) hides the built-in, enabled or not; the built-in's conversations then say it is not available when sent to, until it comes back. An entry that runs the same agent through `npx` or a wrapper script is not recognized, so give it the built-in's key.
 - **A CLI installed or removed later** is seen within 5 minutes. One removed while it runs goes once its process has stopped (no running turn and no running process); its conversations say it is not available until it is installed again.
-- **A program that only shares a command's name** (another `goose`, `copilot` or `kilo`) is started for its probe, fails it, and shows as `soon` with a `detail` that says how to turn it off. A built-in that failed its probe is started again only after its file changes (an update or a reinstall).
+- **A program that only shares a command's name** (another `goose`, `copilot` or `kilo`) is started for its probe, fails it, and shows as `soon` with a `detail` that says how to turn it off. The 5-minute recheck does not start a built-in that failed its probe again until its file changes (an update or a reinstall); a worker restart, or the built-in coming back after it was turned off or hidden, probes it again.
 
 The agent CLIs the worker knows:
 
