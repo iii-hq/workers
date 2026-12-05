@@ -45,8 +45,9 @@ pub struct Fallback {
 pub const CLAUDE_ACP: &str = "@agentclientprotocol/claude-agent-acp@0.114.0";
 
 /// The detail of Claude Code found with `claude` alone.
-pub const CLAUDE_ACP_MISSING: &str = "Claude Code needs its ACP adapter. Download the `claude-agent-acp` binary for this computer from \
-     https://github.com/agentclientprotocol/claude-agent-acp/releases and put it on the PATH (for example in ~/.local/bin).";
+pub const CLAUDE_ACP_MISSING: &str = "Claude Code needs its ACP adapter. Download the `claude-agent-acp` archive for this computer from \
+     https://github.com/agentclientprotocol/claude-agent-acp/releases, unpack it into its own folder, and put a symlink to \
+     its `claude-agent-acp` in a folder on the PATH.";
 
 pub const NPX: &str = "npx";
 
@@ -1010,8 +1011,9 @@ mod tests {
         let detail = missing_adapter(BUILTINS, entry).unwrap();
         assert_eq!(
             detail,
-            "Claude Code needs its ACP adapter. Download the `claude-agent-acp` binary for this computer from \
-             https://github.com/agentclientprotocol/claude-agent-acp/releases and put it on the PATH (for example in ~/.local/bin)."
+            "Claude Code needs its ACP adapter. Download the `claude-agent-acp` archive for this computer from \
+             https://github.com/agentclientprotocol/claude-agent-acp/releases, unpack it into its own folder, and put a symlink to \
+             its `claude-agent-acp` in a folder on the PATH."
         );
         assert!(detail.chars().count() <= 300);
         // The other forms run something.
@@ -1105,6 +1107,35 @@ mod tests {
             };
             assert_eq!(merged_with(true), old.agents["claude"], "{names:?}");
             assert_eq!(merged_with(false).command, "claude-agent-acp", "{names:?}");
+        }
+    }
+
+    #[test]
+    fn claude_code_without_its_adapter_moves_to_npx_or_to_the_adapter_once_found() {
+        for live in [false, true] {
+            for names in [&["npx"][..], &["npx", "claude-agent-acp"][..]] {
+                let dir = installed(&["claude"]);
+                let old = claude_for(dir.path(), json!({}));
+                for name in names {
+                    write_exe(&dir.path().join(name));
+                }
+                let hits = detect(BUILTINS, Some(&path_of(&[dir.path()])));
+                let raw = raw(json!({}));
+                let mut s = parse(&raw);
+                merge(&mut s, &raw, BUILTINS, &hits, &[], &old, &|_| live);
+                let entry = &s.agents["claude"];
+                let case = format!("{names:?} live {live}");
+                if names.len() == 2 {
+                    let adapter = dir.path().join("claude-agent-acp");
+                    assert_eq!(Path::new(&entry.command), adapter, "{case}");
+                    assert!(entry.args.is_empty(), "{case}");
+                } else if live {
+                    assert_eq!(entry, &old.agents["claude"], "{case}");
+                } else {
+                    assert_eq!(Path::new(&entry.command), dir.path().join("npx"), "{case}");
+                    assert_eq!(fallback_of(BUILTINS, entry).unwrap().package, CLAUDE_ACP);
+                }
+            }
         }
     }
 
