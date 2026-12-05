@@ -962,7 +962,7 @@ class ProfileContractTests(unittest.TestCase):
             "arm the backstop of Runs again, write `active` with its id as `timer`",
             "`<its label> waits for your approval of <the function_id of each of its pending_calls>`",
             # A capped (omitted) status reply never reads as "not held": the holds are read again, else held.
-            'when that reply is an `<omitted: …>` marker, read the holds instead with `fp::pipe {"through":[{"function":"workflow::status","payload":{"run_id":…,"details":true}},{"function":"fp::get","payload":{"path":"/paused"}}],"preview_chars":20000}` and the same with path `/node_details` (a miss reads as no hold).',
+            'when that reply is an `<omitted: …>` marker, read the holds instead with `fp::pipe {"through":[{"function":"workflow::status","payload":{"run_id":…,"details":true}},{"function":"fp::get","payload":{"path":"/paused"}}],"preview_chars":20000}` and the same with path `/node_details` (a miss reads as no hold) and with path `/status`.',
             "`could not read the run's holds: checking again at the next deadline` for a failed read"])
         self.assertLess(deadline.index("<omitted: …>"), deadline.index("stop nothing"))
         self.assertLess(deadline.index("stop nothing"), deadline.index("workflow::stop"))
@@ -1226,6 +1226,10 @@ class ProfileContractTests(unittest.TestCase):
         self.assertIn("and every other wake of this run still armed (`harness::observers::list {}`: each `label` that starts `df <R> `", abort)
         self.assertIn("type `stop` there first (that ends its run in flight, and the resume runs that work again)", self.readme)
         self.assertIn("A `stop` after the report, while a wake of this run is still armed (Land's CI wake), is not a goal: remove each as Abort's sweep does (Step G)", self.annex)
+        # A removal that failed is never reported as done.
+        self.assertIn("an `unobserve` that ends in an error, not in `\"removed\":false` (that wake was already gone), leaves its wake armed, and the report names it", abort)
+        self.assertIn("or `stopped: <label> is still armed: <error>` for one it could not remove", self.annex)
+        self.assertIn("pub removed: bool,", (KIT.parents[1] / "harness/src/functions/observe.rs").read_text())
 
     def test_a_denied_start_ends_the_run_with_the_base_line(self):
         runs = self.annex.split("\n## Runs\n", 1)[1].split("\nLead deny list DL:", 1)[0]
@@ -1249,11 +1253,13 @@ class ProfileContractTests(unittest.TestCase):
         deadline = self.annex.split("- **Deadline:**", 1)[1].split("\n", 1)[0]
         self.assertIn("When it already reads `cancelled` and you sent it no `workflow::stop`, someone else stopped it and its notification was lost: stop nothing", deadline)
         self.assertLess(deadline.index("When it already reads `cancelled`"), deadline.index("Otherwise `workflow::stop {"))
+        # The fallback for an omitted reply reads the status too, or the rule above has nothing to read.
+        self.assertIn("and the same with path `/node_details` (a miss reads as no hold) and with path `/status`.", deadline)
 
     def test_moving_target_counts_the_second_vote(self):
         rule = self.annex.split("**Moving target.**", 1)[1].split("When it reaches 2 or more", 1)[0]
         self.assertHasAll(rule, ["A `fail`, or a `pass` that the second vote's `fail` keeps a card from, moved the target",
-                                 "every reason, the verdict's and the vote's, is a review finding", "`<file>:<line>: …`, or a `vote:` entry)",
+                                 "every reason, the verdict's and a failed vote's, is a review finding", "`<file>:<line>: …`, or a `vote:` entry)",
                                  "for such a result sets `moving` to the stored count + 1 when it moved the target"])
         self.assertIn("rounds in a row its check, or its second vote, failed only on review findings", self.annex)
         self.assertIn("The check of <B keys>, or its second vote, failed <moving> rounds in a row", self.annex)
