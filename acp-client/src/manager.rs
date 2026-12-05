@@ -96,6 +96,10 @@ struct Inner {
     /// file changed, so a program that only shares a row's name is not
     /// started on every recheck.
     failed_files: HashMap<String, FileStamp>,
+    /// How many whole results each agent's cache took: a probe's, or what a
+    /// turn's `initialize` and `session/new` found. A probe started before
+    /// the latest one is older than it.
+    outcomes: HashMap<String, u64>,
 }
 
 /// The login shell's PATH and its one read at a time.
@@ -160,6 +164,7 @@ impl Manager {
                 shell: ShellRead::default(),
                 found_files: HashMap::new(),
                 failed_files: HashMap::new(),
+                outcomes: HashMap::new(),
             }),
             applying: tokio::sync::Mutex::default(),
             writes: tokio::sync::Mutex::new(()),
@@ -217,6 +222,10 @@ impl Manager {
         }
         let mut new = parse(&raw);
         let detection = self.detect_builtins(applying, &raw, &new).await;
+        // A detection can outlast the start of `shutdown`.
+        if self.is_closing() {
+            return vec![];
+        }
         let old = self.lock().settings.clone();
         let missed = detection.is_none();
         let (found, declared) = detection.unwrap_or_default();
@@ -293,7 +302,7 @@ impl Manager {
         for entry in fresh {
             self.load_cache(&entry).await;
             let manager = self.clone();
-            tokio::spawn(async move { manager.run_probe(&entry.key).await });
+            tokio::spawn(async move { manager.run_probe(&entry.key, false).await });
         }
         let wanted = {
             let inner = self.lock();
@@ -457,14 +466,15 @@ impl Manager {
         probes.entry(key.to_string()).or_default().clone()
     }
 
-    async fn run_probe(&self, key: &str) {
+    async fn run_probe(&self, key: &str, asked: bool) {
         let one = self.probe_lock(key);
         let _one = one.lock().await;
-        self.probe_held(key).await;
+        self.probe_held(key, asked).await;
     }
 
-    /// The probe of `key`; the caller holds its probe lock.
-    async fn probe_held(&self, key: &str) {
+    /// The probe of `key`; the caller holds its probe lock. `asked`: a person
+    /// asked for it, so its result is stored even when a turn stored a newer one.
+    async fn probe_held(&self, key: &str, asked: bool) {
         if self.is_closing() {
             return;
         }
@@ -474,7 +484,7 @@ impl Manager {
         let (file, before) = {
             let inner = self.lock();
             let file = inner.found_files.get(key).cloned();
-            (file, inner.caches.get(key).cloned())
+            (file, inner.outcomes.get(key).copied())
         };
         let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(&entry));
         let cache = probe(
@@ -492,11 +502,13 @@ impl Manager {
             if current.is_none_or(|e| e.fingerprint() != cache.fingerprint) {
                 return;
             }
-            // A turn wrote the cache while it ran (a turn takes no probe
-            // lock): what that turn saw is newer than this probe's start.
-            if inner.caches.get(key) != before.as_ref() {
+            // A turn's `initialize` or `session/new` ended while it ran (a
+            // turn takes no probe lock): what that turn found is newer than
+            // this probe's start. A live session's option or mode update is not.
+            if !asked && inner.outcomes.get(key).copied() != before {
                 return;
             }
+            *inner.outcomes.entry(key.to_string()).or_default() += 1;
             inner.caches.insert(key.to_string(), cache.clone());
             match file.filter(|_| entry.builtin && cache.status == ProbeStatus::Failed) {
                 Some(file) => inner.failed_files.insert(key.to_string(), file),
@@ -527,7 +539,7 @@ impl Manager {
                 continue;
             }
             tracing::debug!(agent = %key, "the recheck probes the agent again");
-            self.probe_held(&key).await;
+            self.probe_held(&key, false).await;
         }
         true
     }
@@ -624,7 +636,7 @@ impl Manager {
     /// Probes the agent now, after any probe already running for it.
     pub async fn probe(self: &Arc<Self>, key: &str) -> Result<AgentRow, String> {
         self.snapshot(key)?;
-        self.run_probe(key).await;
+        self.run_probe(key, true).await;
         let (entry, cache) = self.snapshot(key)?;
         Ok(row(&entry, cache.as_ref(), self.runs.live_sessions(key)))
     }
@@ -639,8 +651,19 @@ impl Manager {
     }
 
     /// Applies `f` to the agent's cache, a new one when none is cached, and
-    /// stores it. Does nothing for a key with no enabled entry.
+    /// stores it. Does nothing for a key with no enabled entry. For a live
+    /// session's partial update: a probe running meanwhile still stores its result.
     pub async fn update_cache(&self, key: &str, f: impl FnOnce(&mut AgentCache) + Send) {
+        self.write_cache(key, false, f).await;
+    }
+
+    /// `update_cache` with what a turn's `initialize` or `session/new` found:
+    /// newer than any probe already running, which then stores nothing.
+    pub(crate) async fn record_outcome(&self, key: &str, f: impl FnOnce(&mut AgentCache) + Send) {
+        self.write_cache(key, true, f).await;
+    }
+
+    async fn write_cache(&self, key: &str, outcome: bool, f: impl FnOnce(&mut AgentCache) + Send) {
         let _write = self.writes.lock().await;
         let cache = {
             let mut inner = self.lock();
@@ -658,7 +681,11 @@ impl Manager {
                 .entry(key.to_string())
                 .or_insert_with(|| AgentCache::new(&fingerprint));
             f(cache);
-            cache.clone()
+            let cache = cache.clone();
+            if outcome {
+                *inner.outcomes.entry(key.to_string()).or_default() += 1;
+            }
+            cache
         };
         self.persist(key, &cache).await;
     }

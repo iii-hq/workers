@@ -385,6 +385,120 @@ async fn a_turn_during_a_recheck_probe_keeps_what_it_found() {
     assert_eq!(status(&s.manager, "fake").await, Some(ProbeStatus::Ready));
 }
 
+/// What a live chat writes when the agent sends `config_option_update`.
+fn option_update() -> Value {
+    json!({"sessionUpdate": "config_option_update", "configOptions": [{"id": "mode", "currentValue": "plan"}]})
+}
+
+#[tokio::test]
+async fn a_recheck_probe_keeps_its_result_beside_a_live_chats_option_update() {
+    let s = boot(initialize_fails(), json!({}), fast_run()).await;
+    let first = s.manager.cache("fake").await.unwrap();
+    assert_eq!(first.status, ProbeStatus::Failed);
+    s.agent.rewrite(initialize_hangs());
+    let recheck = rechecking(&s.manager, &s.agent).await;
+
+    let update = option_update();
+    s.manager
+        .update_cache("fake", |c| c.absorb_update(&update))
+        .await;
+    assert!(recheck.await.unwrap());
+    let cache = s.manager.cache("fake").await.unwrap();
+    assert!(
+        cache.probed_at_ms > first.probed_at_ms,
+        "the recheck's probe was dropped"
+    );
+}
+
+#[tokio::test]
+async fn an_asked_probe_keeps_its_result_beside_a_turn() {
+    let s = boot(initialize_fails(), json!({}), fast_run()).await;
+    let first = s.manager.cache("fake").await.unwrap();
+    s.agent.rewrite(initialize_hangs());
+    let before = initializes(&s.agent);
+    let asked = {
+        let manager = s.manager.clone();
+        tokio::spawn(async move { manager.probe("fake").await })
+    };
+    eventually("the asked probe started", || async {
+        initializes(&s.agent) > before
+    })
+    .await;
+
+    // A live chat's update, then a turn that opens a session: both while
+    // the asked probe's process hangs.
+    let update = option_update();
+    s.manager
+        .update_cache("fake", |c| c.absorb_update(&update))
+        .await;
+    s.agent.rewrite(json!({}));
+    run_turn(&s.host, "fake", s.folder.path(), "s1", "t1").await;
+    assert_eq!(status(&s.manager, "fake").await, Some(ProbeStatus::Ready));
+
+    let row = asked.await.unwrap().unwrap();
+    let cache = s.manager.cache("fake").await.unwrap();
+    assert!(
+        cache.probed_at_ms > first.probed_at_ms,
+        "the asked probe was dropped"
+    );
+    assert_eq!(cache.status, ProbeStatus::Failed);
+    // The answer shows what the probe found, not the turn's `ready`.
+    assert_ne!(row.state, "ready");
+}
+
+#[tokio::test]
+async fn an_apply_whose_detection_outlasts_shutdown_registers_nothing() {
+    let agent = Scripted::new(says_ok());
+    let (held, started) = (
+        Arc::new(AtomicBool::new(true)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let hook = {
+        let (held, started) = (held.clone(), started.clone());
+        move || {
+            started.store(true, Ordering::SeqCst);
+            while held.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    };
+    let lab = Lab::unconfigured(Some(&agent), |dir| ManagerOptions {
+        detect_timeout: Some(Duration::from_secs(30)),
+        detect_hook: Some(Arc::new(hook)),
+        ..options(dir, fast_run())
+    });
+    struct Release(Arc<AtomicBool>);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+    let _release = Release(held.clone());
+    let apply = {
+        let manager = lab.manager.clone();
+        let raw = RawConfig::from_value(&json!({"agents": {}}));
+        tokio::spawn(async move { manager.apply_config(raw).await })
+    };
+    eventually("the detection started", || async {
+        started.load(Ordering::SeqCst)
+    })
+    .await;
+
+    // Shutdown does not wait for the held detection.
+    tokio::time::timeout(Duration::from_secs(5), lab.manager.shutdown())
+        .await
+        .expect("shutdown waited for the detection");
+    held.store(false, Ordering::SeqCst);
+    apply.await.unwrap();
+    assert!(
+        lab.host.registered_ids().is_empty(),
+        "{:?}",
+        lab.host.registered_ids()
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(agent.log().is_empty(), "a CLI was started after shutdown");
+}
+
 #[tokio::test]
 async fn a_recheck_probes_a_builtin_found_again_once() {
     let signed_out = json!({"answers": {"session/new": {"error": {"code": -32000, "message": "Authentication required"}}}});

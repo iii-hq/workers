@@ -381,7 +381,7 @@ impl Turn {
             .await?;
         values.absorb_initialize(&init);
         self.manager
-            .update_cache(&key, |c| c.absorb_initialize(&init))
+            .record_outcome(&key, |c| c.absorb_initialize(&init))
             .await;
         let reopened = match self.row.acp_session_id.clone() {
             None => None,
@@ -411,7 +411,7 @@ impl Turn {
             }
         };
         self.manager
-            .update_cache(&key, |c| {
+            .record_outcome(&key, |c| {
                 if let Some(session) = &new {
                     c.absorb_session(session);
                 }
@@ -1026,7 +1026,7 @@ impl Turn {
                     .sign_in_detail(&self.entry.command, &self.entry.args);
                 let detail = text.clone();
                 self.manager
-                    .update_cache(key, move |c| {
+                    .record_outcome(key, move |c| {
                         c.status = ProbeStatus::SignIn;
                         c.detail = Some(detail);
                     })
