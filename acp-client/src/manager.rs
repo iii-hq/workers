@@ -6,7 +6,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
 use crate::builtin::{Builtin, Found, declared_files, detect, merge};
-use crate::cache::{AgentCache, SCOPE};
+use crate::cache::{AgentCache, ProbeStatus, SCOPE};
 use crate::config::{AgentEntry, Issue, RawConfig, Settings, parse};
 use crate::describe;
 use crate::functions::agent_functions;
@@ -27,6 +27,9 @@ use crate::runtime::{RunTimings, Runs};
 /// How long an apply waits for the built-ins' detection, which stats files
 /// and can hang on a stale network mount.
 const DETECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How often the recheck runs, unless `ManagerOptions.recheck_every` says otherwise.
+pub const RECHECK_EVERY: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct AgentRow {
@@ -66,13 +69,26 @@ pub struct ManagerOptions {
     /// The known agent CLIs looked for on the agent PATH. The default looks
     /// for none, so a test never starts a CLI installed on the machine.
     pub builtins: &'static [Builtin],
+    /// How often the timer of `start_rechecks` runs a recheck; `None` is
+    /// [`RECHECK_EVERY`].
+    pub recheck_every: Option<Duration>,
 }
+
+/// A found file as a detection saw it: canonical path, length and modified time.
+type FileStamp = (Option<PathBuf>, Option<(u64, SystemTime)>);
 
 struct Inner {
     settings: Settings,
     /// Only for enabled entries, and always for the entry's fingerprint.
     caches: HashMap<String, AgentCache>,
     shell: ShellRead,
+    /// The file of each row the latest detection that returned found, by key.
+    found_files: HashMap<String, FileStamp>,
+    /// For a built-in whose last probe failed: its file as the detection
+    /// before that probe saw it. A recheck probes it again only once its
+    /// file changed, so a program that only shares a row's name is not
+    /// started on every recheck.
+    failed_files: HashMap<String, FileStamp>,
 }
 
 /// The login shell's PATH and its one read at a time.
@@ -116,6 +132,10 @@ pub struct Manager {
     writes: tokio::sync::Mutex<()>,
     /// One probe at a time per agent.
     probes: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// One recheck at a time.
+    rechecking: tokio::sync::Mutex<()>,
+    /// The task of `start_rechecks`.
+    rechecks: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Manager {
@@ -129,10 +149,14 @@ impl Manager {
                 settings: parse(&RawConfig(Map::new())),
                 caches: HashMap::new(),
                 shell: ShellRead::default(),
+                found_files: HashMap::new(),
+                failed_files: HashMap::new(),
             }),
             applying: tokio::sync::Mutex::default(),
             writes: tokio::sync::Mutex::new(()),
             probes: Mutex::new(HashMap::new()),
+            rechecking: tokio::sync::Mutex::new(()),
+            rechecks: Mutex::new(None),
         })
     }
 
@@ -174,6 +198,12 @@ impl Manager {
         let old = self.lock().settings.clone();
         let missed = detection.is_none();
         let (found, declared) = detection.unwrap_or_default();
+        if !missed {
+            self.lock().found_files = found
+                .iter()
+                .map(|f| (f.key.to_string(), (f.canonical.clone(), f.stamp)))
+                .collect();
+        }
         // A CLI missing for a moment (mid reinstall) must not end a turn.
         let keep = |e: &AgentEntry| missed || self.runs.live_sessions(&e.key) > 0;
         merge(
@@ -223,6 +253,12 @@ impl Manager {
                 inner.caches.remove(key);
             }
             inner.settings = new;
+            let Inner {
+                settings,
+                failed_files,
+                ..
+            } = &mut *inner;
+            failed_files.retain(|key, _| enabled(settings, key).is_some_and(|e| e.builtin));
             let shell = self.claim_shell_read(&mut inner);
             (fresh, gone, shell)
         };
@@ -383,18 +419,24 @@ impl Manager {
         }
     }
 
+    /// The lock that keeps the probes of `key` one at a time.
+    fn probe_lock(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut probes = self.probes.lock().unwrap_or_else(|e| e.into_inner());
+        probes.entry(key.to_string()).or_default().clone()
+    }
+
     async fn run_probe(&self, key: &str) {
-        let one = self
-            .probes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(key.to_string())
-            .or_default()
-            .clone();
+        let one = self.probe_lock(key);
         let _one = one.lock().await;
+        self.probe_held(key).await;
+    }
+
+    /// The probe of `key`; the caller holds its probe lock.
+    async fn probe_held(&self, key: &str) {
         let Some(entry) = self.entry(key).await else {
             return;
         };
+        let file = self.lock().found_files.get(key).cloned();
         let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(&entry));
         let cache = probe(
             &entry,
@@ -412,8 +454,81 @@ impl Manager {
                 return;
             }
             inner.caches.insert(key.to_string(), cache.clone());
+            match file.filter(|_| entry.builtin && cache.status == ProbeStatus::Failed) {
+                Some(file) => inner.failed_files.insert(key.to_string(), file),
+                None => inner.failed_files.remove(key),
+            };
         }
         self.persist(key, &cache).await;
+    }
+
+    /// The timed pass: the built-ins follow the agent PATH (the stored entry
+    /// applied again; the shell is not read), then each agent that is not
+    /// ready is probed again, one after another. False at once when a
+    /// recheck is already running.
+    pub async fn recheck(self: &Arc<Self>) -> bool {
+        let Ok(_one) = self.rechecking.try_lock() else {
+            return false;
+        };
+        self.reapply().await;
+        let keys: Vec<String> = self.lock().settings.agents.keys().cloned().collect();
+        for key in keys {
+            let lock = self.probe_lock(&key);
+            // A probe already running for it tells what this one would.
+            let Ok(_probing) = lock.try_lock() else {
+                continue;
+            };
+            if !self.probes_again(&key) {
+                continue;
+            }
+            tracing::debug!(agent = %key, "the recheck probes the agent again");
+            self.probe_held(&key).await;
+        }
+        true
+    }
+
+    /// True for an enabled agent whose last probe did not end ready and that
+    /// has no live process or running turn. A `failed` built-in only once its
+    /// file changed. No cache: its first probe is still running.
+    fn probes_again(&self, key: &str) -> bool {
+        let inner = self.lock();
+        let Some(entry) = inner.settings.agents.get(key).filter(|e| !e.disabled) else {
+            return false;
+        };
+        let Some(cache) = inner.caches.get(key) else {
+            return false;
+        };
+        let unchanged = || {
+            let failed = inner.failed_files.get(key);
+            failed.is_some_and(|f| inner.found_files.get(key) == Some(f))
+        };
+        cache.status != ProbeStatus::Ready
+            && self.runs.live_sessions(key) == 0
+            && !(entry.builtin && cache.status == ProbeStatus::Failed && unchanged())
+    }
+
+    /// Runs a recheck every `recheck_every`, the first one interval from now,
+    /// until `shutdown`. A second call starts nothing.
+    pub fn start_rechecks(self: &Arc<Self>) {
+        let mut task = self.rechecks.lock().unwrap_or_else(|e| e.into_inner());
+        if task.is_some() {
+            return;
+        }
+        let every = self.options.recheck_every.unwrap_or(RECHECK_EVERY);
+        let manager = Arc::downgrade(self);
+        *task = Some(tokio::spawn(async move {
+            let start = tokio::time::Instant::now() + every;
+            let mut ticks = tokio::time::interval_at(start, every);
+            // A recheck that outlasts the interval makes the next tick skip.
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                let Some(manager) = manager.upgrade() else {
+                    return;
+                };
+                manager.recheck().await;
+            }
+        }));
     }
 
     async fn persist(&self, key: &str, cache: &AgentCache) {
@@ -575,6 +690,17 @@ impl Manager {
     }
 
     pub async fn shutdown(&self) {
+        // First: a recheck after the registry is cleared would register the
+        // built-ins again.
+        let task = self
+            .rechecks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(task) = task {
+            task.abort();
+            let _ = task.await;
+        }
         self.stop_all().await;
         self.registry.clear().await;
     }

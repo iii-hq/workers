@@ -1,6 +1,9 @@
 //! The probe: start the agent once in an empty folder, learn what it
 //! advertises, and stop it. It leaves one empty session in the agent's
-//! history, which is why it never runs on a timer.
+//! history, which is why it is not on a timer for an agent that is ready:
+//! the recheck probes again only an agent whose last probe did not end
+//! ready (a `failed` built-in only after its file changed), so a probe that
+//! ends ready leaves at most one empty session.
 
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

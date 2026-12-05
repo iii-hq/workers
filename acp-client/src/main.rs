@@ -74,6 +74,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         () = &mut shutdown => false,
     };
     if booted {
+        manager.start_rechecks();
         shutdown.await;
     }
     manager.shutdown().await;
