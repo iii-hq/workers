@@ -17,4 +17,5 @@ pub mod rpc;
 pub mod runtime;
 pub mod transcript;
 pub mod turn;
+pub mod ui;
 pub mod writer;

@@ -101,6 +101,7 @@ async fn boot(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
         tracing::warn!(%error, "could not register the configuration entry");
     }
     functions::register_static(iii, manager);
+    acp_client::ui::register(iii);
     match configuration::fetch_config(iii).await {
         Ok(raw) => manager.apply_config(raw).await,
         Err(error) => tracing::warn!(%error, "could not read the configuration entry; no agents"),
