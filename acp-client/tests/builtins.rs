@@ -437,9 +437,16 @@ async fn claude_and_npx_give_claude_code_through_npx() {
     assert_eq!(row["builtin"], true);
     let entry = lab.manager.entry("claude").await.unwrap();
     assert_eq!(Path::new(&entry.command), npx);
-    assert_eq!(entry.args, ["-y", CLAUDE_ACP]);
+    // npm takes the folder above `npx`'s as the project, never the working folder.
+    let prefix = format!("--prefix={}", npx_dir.path().parent().unwrap().display());
+    assert_eq!(entry.args, [prefix.as_str(), "-y", CLAUDE_ACP]);
     let args = std::fs::read_to_string(&args_file).unwrap();
-    assert_eq!(args, "-y\n@agentclientprotocol/claude-agent-acp@0.114.0\n");
+    assert_eq!(
+        args,
+        format!("{prefix}\n-y\n@agentclientprotocol/claude-agent-acp@0.114.0\n")
+    );
+    let command = format!("{} {prefix} -y {CLAUDE_ACP}", npx.display());
+    assert_eq!(row["command"], command);
     // `npx`'s folder comes first, so the `node` beside it is found.
     let env = agent.envs()[0].clone();
     assert_eq!(env["PATH"], path_of(&[npx_dir.path(), claude_dir.path()]));

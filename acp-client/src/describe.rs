@@ -3,6 +3,7 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::builtin::{self, BUILTINS};
 use crate::cache::{AgentCache, ProbeStatus};
 use crate::config::AgentEntry;
 
@@ -22,7 +23,7 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
                 None => format!("{name}, over ACP"),
             }
         }
-        None => format!("`{}`, over ACP", entry.command),
+        None => format!("`{}`, over ACP", builtin::command_line(entry)),
     };
     let (state, detail) = match cache {
         None => ("soon", Some("Checking the agent".to_string())),
@@ -62,15 +63,24 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
 }
 
 /// A built-in that fails may be another program sharing its row's command
-/// name, so its detail says how to turn it off.
+/// name, so its detail says how to turn it off. One run through `npx` most
+/// likely failed its download, so its detail says how to do without it.
 fn failed_detail(entry: &AgentEntry, detail: Option<&str>) -> Option<String> {
     if !entry.builtin {
         return detail.map(str::to_string);
     }
-    let off = format!(
+    let mut off = format!(
         "Turn it off with `\"agents\": {{\"{}\": {{\"disabled\": true}}}}`.",
         entry.key
     );
+    if let Some(fallback) = builtin::fallback_of(BUILTINS, entry) {
+        let package = fallback.package;
+        let name = builtin::package_name(package);
+        off = format!(
+            "Through `npx`, the first start downloads `{package}` from npm; a slow, offline or blocked download fails it. \
+             Install it with `npm install -g {name}`, and the next recheck runs it. {off}"
+        );
+    }
     Some(match detail {
         Some(detail) => format!("{detail} {off}"),
         None => off,
@@ -251,6 +261,60 @@ mod tests {
             "Turn it off with `\"agents\": {\"antigravity\": {\"disabled\": true}}`."
         );
         assert_eq!(describe(&entry(), Some(&failed))["detail"], "boom");
+    }
+
+    /// The Claude Code built-in run through `npx`.
+    fn claude_through_npx() -> AgentEntry {
+        AgentEntry {
+            key: "claude".into(),
+            name: "Claude Code".into(),
+            command: "/usr/bin/npx".into(),
+            args: vec![
+                "--prefix=/usr".into(),
+                "-y".into(),
+                builtin::CLAUDE_ACP.into(),
+            ],
+            builtin: true,
+            ..entry()
+        }
+    }
+
+    #[test]
+    fn a_builtin_before_its_probe_shows_its_command_with_its_args() {
+        assert_eq!(
+            describe(&claude_through_npx(), None)["description"],
+            "`/usr/bin/npx --prefix=/usr -y @agentclientprotocol/claude-agent-acp@0.114.0`, over ACP"
+        );
+        // An entry of the person's shows its command alone: its args may hold a secret.
+        let mine = AgentEntry {
+            builtin: false,
+            ..claude_through_npx()
+        };
+        assert_eq!(
+            describe(&mine, None)["description"],
+            "`/usr/bin/npx`, over ACP"
+        );
+    }
+
+    #[test]
+    fn a_failed_builtin_through_npx_names_the_download_and_the_way_out() {
+        let failed = with(ProbeStatus::Failed, Some("initialize timed out"));
+        assert_eq!(
+            describe(&claude_through_npx(), Some(&failed))["detail"],
+            "initialize timed out Through `npx`, the first start downloads `@agentclientprotocol/claude-agent-acp@0.114.0` from npm; \
+             a slow, offline or blocked download fails it. Install it with `npm install -g @agentclientprotocol/claude-agent-acp`, \
+             and the next recheck runs it. Turn it off with `\"agents\": {\"claude\": {\"disabled\": true}}`."
+        );
+        // Claude Code run by the adapter's own command is not told about `npx`.
+        let adapter = AgentEntry {
+            command: "/usr/bin/claude-agent-acp".into(),
+            args: vec![],
+            ..claude_through_npx()
+        };
+        assert_eq!(
+            describe(&adapter, Some(&failed))["detail"],
+            "initialize timed out Turn it off with `\"agents\": {\"claude\": {\"disabled\": true}}`."
+        );
     }
 
     #[test]

@@ -39,6 +39,8 @@ pub struct AgentRow {
     /// `acp-<agent>`.
     pub harness: String,
     pub name: String,
+    /// The command the agent starts with; for a built-in, with its arguments.
+    pub command: String,
     /// `ready`, `sign_in`, `install`, `soon` or `disabled`.
     pub state: String,
     pub detail: Option<String>,
@@ -803,6 +805,7 @@ fn row(entry: &AgentEntry, cache: Option<&AgentCache>, live_sessions: usize) -> 
         agent: entry.key.clone(),
         harness: entry.harness_id(),
         name: entry.name.clone(),
+        command: crate::builtin::command_line(entry),
         state,
         detail,
         agent_name: info.map(|i| i.title.clone().unwrap_or_else(|| i.name.clone())),

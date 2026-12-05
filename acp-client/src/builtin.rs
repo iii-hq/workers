@@ -25,20 +25,68 @@ pub struct Builtin {
 /// found but `needs` and `npx` are. `npx` downloads the package the first time.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Fallback {
-    /// The CLI the package drives. A recheck watches its file.
+    /// Its presence makes the fallback apply; a recheck watches its file.
     pub needs: &'static str,
     /// The package with its exact version.
     pub package: &'static str,
+    /// Earlier package and executable names of the same adapter: an entry
+    /// that runs one of them hides the row too.
+    pub earlier: &'static [&'static str],
+    /// A variable only this adapter reads: an entry whose `env` sets it runs
+    /// the adapter, whatever its command.
+    pub env: &'static str,
 }
 
 /// The Claude Code ACP adapter, pinned to the version verified live.
 pub const CLAUDE_ACP: &str = "@agentclientprotocol/claude-agent-acp@0.114.0";
 
-const NPX: &str = "npx";
+pub const NPX: &str = "npx";
 
-/// `npx` without a prompt to install the package.
-fn fallback_args(fallback: &Fallback) -> Vec<String> {
-    vec!["-y".to_string(), fallback.package.to_string()]
+/// `npx` without a prompt to install the package. `--prefix` makes npm take
+/// `prefix` as the project, so it reads no `.npmrc` or `node_modules` of the
+/// working folder or the folders above it, which other accounts may write.
+pub fn fallback_args(fallback: &Fallback, prefix: &str) -> Vec<String> {
+    vec![
+        format!("--prefix={prefix}"),
+        "-y".to_string(),
+        fallback.package.to_string(),
+    ]
+}
+
+/// The folder npm installs `npx` into: the parent of `npx`'s folder (`/usr`
+/// for `/usr/bin/npx`), npm's own global prefix when `node` sits beside
+/// `npx`. Whoever can write there can already replace `npx`.
+fn npx_prefix(npx: &Path) -> &Path {
+    npx.ancestors().nth(2).unwrap_or(Path::new("/"))
+}
+
+/// The package of `package`, without its version: `@scope/name@1.2.3` is
+/// `@scope/name`; the first `@` starts the scope.
+pub fn package_name(package: &str) -> &str {
+    match package.rsplit_once('@') {
+        Some((name, _)) if !name.is_empty() => name,
+        _ => package,
+    }
+}
+
+/// The fallback of `entry`'s row in `table`, when `entry` is the built-in
+/// that runs it through `npx`.
+pub fn fallback_of(table: &[Builtin], entry: &AgentEntry) -> Option<Fallback> {
+    let fallback = table.iter().find(|r| r.key == entry.key)?.fallback?;
+    let runs_it = entry.args.last().map(String::as_str) == Some(fallback.package);
+    (entry.builtin && runs_it).then_some(fallback)
+}
+
+/// The command line a built-in runs, with its arguments; for an entry of the
+/// person's the command alone, as its arguments may hold a secret.
+pub fn command_line(entry: &AgentEntry) -> String {
+    if !entry.builtin {
+        return entry.command.clone();
+    }
+    std::iter::once(entry.command.as_str())
+        .chain(entry.args.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The agent CLIs the worker knows, in the README's order: three verified
@@ -50,6 +98,8 @@ pub const BUILTINS: &[Builtin] = &[
         fallback: Some(Fallback {
             needs: "claude",
             package: CLAUDE_ACP,
+            earlier: &["@zed-industries/claude-code-acp", "claude-code-acp"],
+            env: "CLAUDE_CODE_EXECUTABLE",
         }),
         ..row("claude", "Claude Code", "claude-agent-acp", &[])
     },
@@ -175,11 +225,12 @@ pub fn declared_files(raw: &RawConfig, agent_path: Option<&str>) -> Vec<PathBuf>
 /// Adds the built-in entries to `settings`, which `parse` made from `raw`.
 /// A row is skipped when a raw entry (enabled, disabled or invalid) has its
 /// key, runs its command by name, found path, canonical path or file name,
-/// or names its fallback's package in its `args`, or when `declared` (from
-/// [`declared_files`]) holds its file. Found through the fallback, only the
-/// key, the command's file name and the package count: `npx` runs other
-/// things too. A built-in of `old` that was not found again stays when
-/// `keep` says so and the configuration does not skip it.
+/// or runs its fallback's adapter another way ([`runs_adapter`]), or when
+/// `declared` (from [`declared_files`]) holds its file. Found through the
+/// fallback, the found path and file do not count: `npx` runs other things
+/// too. A built-in of `old` that was not found again stays when `keep` says
+/// so and the configuration does not skip it; so does one that runs the
+/// row's command while only its fallback is found.
 pub fn merge(
     settings: &mut Settings,
     raw: &RawConfig,
@@ -207,20 +258,34 @@ pub fn merge(
         let same_command = commands.iter().any(|c| {
             (!found.fallback && Some(*c) == found.path.to_str())
                 || Some(*c) == canonical.and_then(Path::to_str)
-                || Path::new(c).file_name() == Some(OsStr::new(row.command))
+                || runs_by_name(c, row)
         });
         let same_file =
             canonical.is_some_and(|f| declared.iter().any(|d| d == f) || added.contains(&f));
         let Some(path) = found.path.to_str() else {
             continue;
         };
-        if has_key(row.key) || same_command || same_file || runs_package(raw, row) {
+        if has_key(row.key) || same_command || same_file || runs_adapter(raw, row, declared) {
             skipped.push(row.key);
+            continue;
+        }
+        // The adapter missing for a moment (mid reinstall) must not move a
+        // live entry to `npx` and back: the loop below keeps it.
+        if found.fallback
+            && old
+                .agents
+                .get(row.key)
+                .is_some_and(|e| e.builtin && fallback_of(table, e).is_none() && keep(e))
+        {
             continue;
         }
         added.extend(canonical);
         let args = match row.fallback.filter(|_| found.fallback) {
-            Some(fallback) => fallback_args(&fallback),
+            // `path` is UTF-8, so its ancestors are too.
+            Some(fallback) => {
+                let prefix = npx_prefix(Path::new(path)).to_str().unwrap_or("/");
+                fallback_args(&fallback, prefix)
+            }
             None => row.args.iter().map(|a| a.to_string()).collect(),
         };
         settings.agents.insert(
@@ -248,21 +313,69 @@ pub fn merge(
             continue;
         }
         let row = table.iter().find(|r| r.key == key.as_str());
-        let fallback = row
-            .and_then(|r| r.fallback)
-            .is_some_and(|f| entry.args == fallback_args(&f));
-        let file_name = match row.filter(|_| fallback) {
-            Some(row) => Some(OsStr::new(row.command)),
-            None => Path::new(&entry.command).file_name(),
-        };
-        let declared = commands
-            .iter()
-            .any(|c| (!fallback && *c == entry.command) || Path::new(c).file_name() == file_name)
-            || row.is_some_and(|r| runs_package(raw, r));
+        let fallback = fallback_of(table, entry).is_some();
+        let file_name = Path::new(&entry.command).file_name();
+        let declared = commands.iter().any(|c| {
+            let same = !fallback && (*c == entry.command || Path::new(c).file_name() == file_name);
+            same || row.is_some_and(|r| runs_by_name(c, r))
+        }) || row.is_some_and(|r| runs_adapter(raw, r, declared));
         if !declared {
             settings.agents.insert(key.clone(), entry.clone());
         }
     }
+}
+
+/// True when `command`'s file name is `row`'s command, or an earlier name of
+/// its fallback's adapter.
+fn runs_by_name(command: &str, row: &Builtin) -> bool {
+    let earlier = row.fallback.map_or(&[][..], |f| f.earlier);
+    let name = Path::new(command).file_name();
+    std::iter::once(&row.command)
+        .chain(earlier)
+        .any(|n| name == Some(OsStr::new(n)))
+}
+
+/// True when a raw entry, valid or not, runs the adapter of `row`'s fallback
+/// another way than by its command's name: its `args` name the package or an
+/// earlier name ([`names_package`]), its `env` sets the adapter's variable,
+/// or one of `declared` lies in the package's folder.
+fn runs_adapter(raw: &RawConfig, row: &Builtin, declared: &[PathBuf]) -> bool {
+    let Some(fallback) = row.fallback else {
+        return false;
+    };
+    let names: Vec<&str> = std::iter::once(package_name(fallback.package))
+        .chain(fallback.earlier.iter().copied())
+        .collect();
+    let in_args = |v: &Value| {
+        v.get("args")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|a| names.iter().any(|n| names_package(a, n)))
+    };
+    let in_env = |v: &Value| {
+        v.get("env")
+            .and_then(Value::as_object)
+            .is_some_and(|e| e.contains_key(fallback.env))
+    };
+    let in_folder = |d: &PathBuf| {
+        d.to_str()
+            .is_some_and(|d| names.iter().any(|n| d.contains(&format!("/{n}/"))))
+    };
+    raw_entries(raw).any(|v| in_args(v) || in_env(v)) || declared.iter().any(in_folder)
+}
+
+/// True when `arg` names the package `name`, with or without a version: as
+/// it is, after an `=` (`--package=<name>`) or `npm:` (an alias), or as a
+/// folder in a path (`…/node_modules/<name>/dist/index.js`).
+fn names_package(arg: &str, name: &str) -> bool {
+    let spec = arg.rsplit_once('=').map_or(arg, |(_, v)| v);
+    let spec = spec.rsplit_once("npm:").map_or(spec, |(_, v)| v);
+    let named = spec
+        .strip_prefix(name)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['@', '/']));
+    named || arg.contains(&format!("/{name}/")) || arg.ends_with(&format!("/{name}"))
 }
 
 fn absolute_dirs(agent_path: Option<&str>) -> Vec<PathBuf> {
@@ -291,27 +404,6 @@ fn raw_entries(raw: &RawConfig) -> impl Iterator<Item = &Value> {
 /// The `command` strings of the raw `agents` entries, valid or not.
 fn raw_commands(raw: &RawConfig) -> impl Iterator<Item = &str> {
     raw_entries(raw).filter_map(|v| v.get("command")?.as_str())
-}
-
-/// True when the `args` of a raw entry, valid or not, name the package of
-/// `row`'s fallback, with or without a version.
-fn runs_package(raw: &RawConfig, row: &Builtin) -> bool {
-    let Some(fallback) = row.fallback else {
-        return false;
-    };
-    // `@scope/name@1.2.3` is `@scope/name`; the first `@` starts the scope.
-    let name = match fallback.package.rsplit_once('@') {
-        Some((name, _)) if !name.is_empty() => name,
-        _ => fallback.package,
-    };
-    raw_entries(raw)
-        .filter_map(|v| v.get("args")?.as_array())
-        .flatten()
-        .filter_map(Value::as_str)
-        .any(|a| {
-            a.strip_prefix(name)
-                .is_some_and(|version| version.is_empty() || version.starts_with('@'))
-        })
 }
 
 #[cfg(test)]
@@ -401,7 +493,7 @@ mod tests {
             .unwrap_or_else(|i| panic!("{}: {i:?}", row.key));
             assert!(!entry.disabled, "{}", row.key);
             if let Some(f) = row.fallback {
-                let args = fallback_args(&f);
+                let args = fallback_args(&f, "/usr");
                 check_agent(
                     row.key,
                     &json!({"name": row.name, "command": "npx", "args": args}),
@@ -460,6 +552,8 @@ mod tests {
             Some(Fallback {
                 needs: "claude",
                 package: "@agentclientprotocol/claude-agent-acp@0.114.0",
+                earlier: &["@zed-industries/claude-code-acp", "claude-code-acp"],
+                env: "CLAUDE_CODE_EXECUTABLE",
             })
         );
         assert_eq!(BUILTINS[0].key, "antigravity");
@@ -487,9 +581,10 @@ mod tests {
                     .join(" ");
                 let mut command = format!("`{command}`");
                 if let Some(f) = r.fallback {
+                    let args = fallback_args(&f, "<prefix>").join(" ");
                     command += &format!(
-                        ", else `npx -y {}` when `{}` and `npx` are found",
-                        f.package, f.needs
+                        ", else `{NPX} {args}` when `{}` and `{NPX}` are found",
+                        f.needs
                     );
                 }
                 let source = if ["antigravity", "opencode", "claude"].contains(&r.key) {
@@ -823,6 +918,7 @@ mod tests {
                 name: "Claude Code".into(),
                 command: d.join("npx").to_str().unwrap().into(),
                 args: vec![
+                    format!("--prefix={}", d.parent().unwrap().display()),
                     "-y".into(),
                     "@agentclientprotocol/claude-agent-acp@0.114.0".into()
                 ],
@@ -874,6 +970,17 @@ mod tests {
             json!({"command": "npx", "args": [package], "env": 5}),
             json!({"command": "claude-agent-acp"}),
             json!({"command": "/opt/elsewhere/claude-agent-acp", "disabled": true}),
+            // The package after an `=`, as an alias, or as a folder in a path.
+            json!({"command": "npx", "args": [format!("--package={package}"), "claude-agent-acp"]}),
+            json!({"command": "npm", "args": ["exec", format!("--package={package}@0.114.0"), "--", "claude-agent-acp"]}),
+            json!({"command": "npx", "args": ["-p", format!("cc@npm:{package}"), "cc"]}),
+            json!({"command": "node", "args": [format!("/usr/lib/node_modules/{package}/dist/index.js")]}),
+            // The adapter's earlier package and executable names.
+            json!({"command": "npx", "args": ["-y", "@zed-industries/claude-code-acp"]}),
+            json!({"command": "claude-code-acp"}),
+            json!({"command": "/home/u/bin/claude-code-acp", "disabled": true}),
+            // A wrapper script that points the adapter at a Claude CLI.
+            json!({"command": "/home/u/bin/claude-acp.sh", "env": {"CLAUDE_CODE_EXECUTABLE": "/usr/bin/claude"}}),
         ] {
             for dir in [&npx, &adapter] {
                 let s = claude_for(dir.path(), json!({"agents": {"mine": mine}}));
@@ -882,10 +989,14 @@ mod tests {
         }
         // `npx` running something else, or a package that only starts the
         // same, hides nothing.
+        let found_npx = npx.path().join("npx");
         for mine in [
             json!({"command": "npx", "args": ["-y", "some-other-agent"]}),
             json!({"command": "npx", "args": ["-y", format!("{package}-extra")]}),
+            json!({"command": "npx", "args": [format!("--package={package}-extra")]}),
             json!({"command": "claude"}),
+            // The exact `npx` the built-in runs, running something else.
+            json!({"command": found_npx.to_str().unwrap(), "args": ["cowsay"]}),
         ] {
             let s = claude_for(npx.path(), json!({"agents": {"mine": mine}}));
             assert_eq!(builtins(&s), vec!["claude"], "{mine}");
@@ -921,8 +1032,71 @@ mod tests {
         // Another `npx` entry does not hide it; the adapter's package does.
         let other = json!({"agents": {"mine": {"command": "npx", "args": ["cowsay"]}}});
         assert_eq!(kept(other), vec!["claude"]);
+        let found_npx = dir.path().join("npx");
+        let exact = json!({"agents": {"mine": {"command": found_npx.to_str().unwrap(), "args": ["cowsay"]}}});
+        assert_eq!(kept(exact), vec!["claude"]);
         let package = json!({"agents": {"mine": {"command": "npx", "args": [CLAUDE_ACP]}}});
         assert_eq!(kept(package), Vec::<String>::new());
+        let earlier = json!({"agents": {"mine": {"command": "/opt/bin/claude-code-acp"}}});
+        assert_eq!(kept(earlier), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_declared_file_inside_the_adapters_package_hides_claude_code() {
+        let npx = installed(&["claude", "npx"]);
+        let package = npx
+            .path()
+            .join("lib/node_modules/@agentclientprotocol/claude-agent-acp/dist");
+        std::fs::create_dir_all(&package).unwrap();
+        write_exe(&package.join("index.js"));
+        let links = tempfile::tempdir().unwrap();
+        let link = links.path().join("cc-acp");
+        std::os::unix::fs::symlink(package.join("index.js"), &link).unwrap();
+        let s = claude_for(
+            npx.path(),
+            json!({"agents": {"mine": {"command": link.to_str().unwrap()}}}),
+        );
+        assert_eq!(builtins(&s), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn the_fallback_runs_npx_with_its_install_folder_as_the_project() {
+        assert_eq!(npx_prefix(Path::new("/usr/bin/npx")), Path::new("/usr"));
+        assert_eq!(
+            npx_prefix(Path::new("/opt/node/bin/npx")),
+            Path::new("/opt/node")
+        );
+        assert_eq!(npx_prefix(Path::new("/npx")), Path::new("/"));
+        let f = BUILTINS.iter().find_map(|r| r.fallback).unwrap();
+        assert_eq!(
+            fallback_args(&f, "/usr"),
+            [
+                "--prefix=/usr",
+                "-y",
+                "@agentclientprotocol/claude-agent-acp@0.114.0"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_live_claude_code_stays_on_the_adapter_while_only_npx_is_found() {
+        let adapter = installed(&["claude", "npx", "claude-agent-acp"]);
+        let old = claude_for(adapter.path(), json!({}));
+        assert!(fallback_of(BUILTINS, &old.agents["claude"]).is_none());
+        std::fs::remove_file(adapter.path().join("claude-agent-acp")).unwrap();
+        let agent_path = path_of(&[adapter.path()]);
+        let hits = detect(BUILTINS, Some(&agent_path));
+        assert!(hits[0].fallback);
+        let merged_with = |live: bool| {
+            let raw = raw(json!({}));
+            let mut s = parse(&raw);
+            merge(&mut s, &raw, BUILTINS, &hits, &[], &old, &|_| live);
+            s.agents["claude"].clone()
+        };
+        assert_eq!(merged_with(true), old.agents["claude"]);
+        let moved = merged_with(false);
+        assert_eq!(moved.command, adapter.path().join("npx").to_str().unwrap());
+        assert!(fallback_of(BUILTINS, &moved).is_some());
     }
 
     #[test]
