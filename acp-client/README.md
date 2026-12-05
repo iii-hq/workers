@@ -32,7 +32,7 @@ iii call harness::harnesses::list
 
 `state` is `ready`, `sign_in` (with a `detail` that says how to sign in), `install` (the command is not found) or `soon` (the first start has not ended, or it failed; `detail` says why).
 
-An agent that can report whether it is signed in is asked when it is probed, so a signed-out agent shows `sign_in` before a turn fails. When the agent lists a terminal sign-in method, the `detail` names the command to run in a terminal, with the method's own hint after it in parentheses. The worker tells every agent that it can show such commands, so an agent that gave only a hint before may now name a command. A `sign_in` agent cannot be picked for a new chat until it is probed again, or a turn in an existing chat opens a session with it: after you sign in, run `acp-client::agents::probe` again (step 3).
+An agent that can report whether it is signed in is asked when it is probed, so a signed-out agent shows `sign_in` before a turn fails. When the agent lists a terminal sign-in method, the `detail` names the command to run in a terminal, with the method's own hint after it in parentheses. The worker tells every agent that it can show such commands, so an agent that gave only a hint before may now name a command. A `sign_in` agent cannot be picked for a new chat until it is probed again, or a turn in an existing chat opens a session with it. The worker probes every agent that is not `ready` again every 5 minutes, so after you sign in it becomes `ready` within 5 minutes with no call; to do it at once, run `acp-client::agents::probe` (step 3).
 
 ```bash
 # 3. After you sign in or update the CLI, start the agent again to refresh what it offers.
@@ -97,8 +97,8 @@ Nothing is downloaded: no `npx`, no `uvx`. Only a command already on the agent P
 
 - **Turn one off** with `"agents": {"<key>": {"disabled": true}}` (a disabled entry needs no `command`); all of them with `"auto_detect": false`.
 - **Your own entry wins.** An entry with a built-in's key replaces it and keeps its harness id and its conversations. An entry under another key that runs the same command (by name, by path, or another name for the same file) hides the built-in, enabled or not; the built-in's conversations then say it is not available when sent to, until it comes back. An entry that runs the same agent through `npx` or a wrapper script is not recognized, so give it the built-in's key.
-- **A CLI that is removed** goes away once it has no running turn and no running process; its conversations say it is not available until it is installed again.
-- **A program that only shares a command's name** (another `goose`, `copilot` or `kilo`) is started for its probe, fails it, and shows as `soon` with a `detail` that says how to turn it off.
+- **A CLI installed or removed later** is seen within 5 minutes. One removed while it runs goes once its process has stopped (no running turn and no running process); its conversations say it is not available until it is installed again.
+- **A program that only shares a command's name** (another `goose`, `copilot` or `kilo`) is started for its probe, fails it, and shows as `soon` with a `detail` that says how to turn it off. A built-in that failed its probe is started again only after its file changes (an update or a reinstall).
 
 The agent CLIs the worker knows:
 
