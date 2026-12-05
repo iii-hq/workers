@@ -212,7 +212,8 @@ function fenceInjected(entry: RegisteredRenderer): FunctionCallRenderer {
       ? (message: FunctionCallMessage) => {
           if (!matches(message.functionId)) return null
           try {
-            return renderer.rowSummary?.(message) ?? null
+            // Read inside the fence: a throwing getter on the value keeps the host's row.
+            return normalizeRowSummary(renderer.rowSummary?.(message))
           } catch (error) {
             console.error(`[iii-ui] rowSummary of ${renderer.id} threw`, error)
             return null

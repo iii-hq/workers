@@ -84,6 +84,8 @@ describe('rowSummary', () => {
     register({ rowSummary: () => ({ title: 'ls -la', subtitle: 'exit 0' }) })
     const html = collapsedHtml()
     expect(titleOf(html)).toBe('ls -la')
+    // The row cuts a long title with an ellipsis: hovering shows it whole.
+    expect(html).toContain('title="ls -la">ls -la</span>')
     expect(html).toContain(
       '<span data-mono="true" title="exit 0">exit 0</span>',
     )
@@ -117,6 +119,7 @@ describe('rowSummary', () => {
     register({ rowSummary: () => ({ title: 'make', subtitle: 'exit 0' }) })
     const html = collapsedHtml({ description: 'Build it' })
     expect(titleOf(html)).toBe('Build it')
+    expect(html).not.toContain('title="make"')
     expect(html).toContain('exit 0')
   })
 
@@ -156,6 +159,32 @@ describe('rowSummary', () => {
         String(call[0]).includes('rowSummary of'),
       ),
     ).toBe(true)
+  })
+
+  it("a summary whose title getter throws keeps the host's row", () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    register({
+      rowSummary: () => ({
+        get title(): string {
+          throw new Error('x')
+        },
+      }),
+    })
+    const html = collapsedHtml()
+    expect(titleOf(html)).toContain('execute')
+    expect(html).toContain('kind: &quot;execute&quot;')
+    expect(
+      error.mock.calls.some((call) =>
+        String(call[0]).includes('rowSummary of'),
+      ),
+    ).toBe(true)
+  })
+
+  it('a claimer with no usable summary hands the row to the next one', () => {
+    register({ rowSummary: () => null })
+    register({ rowSummary: () => ({ title: ' ' }) })
+    register({ rowSummary: () => ({ title: 'second' }) })
+    expect(titleOf(collapsedHtml())).toBe('second')
   })
 
   it('the summary sees the redacted message', () => {

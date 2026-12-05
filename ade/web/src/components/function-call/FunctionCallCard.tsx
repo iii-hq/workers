@@ -441,10 +441,18 @@ function FunctionCallRowText({
     summaryLine ??
     (!description && !title && settled ? preview : null)
   const mono = subtitle === null && line !== null
+  // The row cuts a long summary title (often a whole command): hover shows it.
+  const summaryShown =
+    !title && functionId !== OBSERVE_FUNCTION_ID && !description
+      ? summaryTitle
+      : undefined
   return (
     <div className="chat-tool-row__text">
       <div className="chat-tool-row__title">
-        <span className={cn(status === 'running' && 'function-call-shimmer')}>
+        <span
+          className={cn(status === 'running' && 'function-call-shimmer')}
+          title={summaryShown || undefined}
+        >
           {title && 'functionId' in title ? (
             <>
               Observing{' '}
