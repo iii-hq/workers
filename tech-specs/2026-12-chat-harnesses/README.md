@@ -343,6 +343,16 @@ is probed. A first message that starts with `/` goes without the iii note.
 Claude Code runs through its ACP adapter, documented in
 `acp-client/README.md`.
 
+An agent's command is looked up on the agent PATH: the worker's own `PATH`,
+then the absolute folders the person's login shell adds (read once at boot
+while `login_shell_path` is on), then the usual install folders that belong
+to the person or to root. With `auto_detect` on (the default), each agent CLI
+of the worker's table of known ones that is found on the agent PATH is a
+harness `acp-<key>` too, started once to probe it and run by the absolute
+path it was found at. The person's entry wins: one with the same key replaces
+the built-in, and one that runs the same command under another key hides it.
+Nothing is downloaded, and detection never writes the configuration entry.
+
 ### 6. Sending to another harness
 
 ```typescript

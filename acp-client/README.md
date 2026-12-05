@@ -1,6 +1,6 @@
 # acp-client
 
-Launches the Agent Client Protocol (ACP) agent CLIs you configure, such as OpenCode (`opencode acp`) or Antigravity (`agy acp`), and makes each one a Chat harness named `acp-<agent>`. A conversation started in that harness runs in the agent CLI, with the agent's own models, sign-in and tools, while the Chat keeps the transcript. The worker starts each agent once to learn its models and whether it is signed in, so the harness selector shows them without starting a process. It runs on the host, next to the CLIs and their sign-ins, and needs the [`harness`](https://github.com/iii-hq/workers/tree/main/harness) worker.
+Launches the Agent Client Protocol (ACP) agent CLIs you configure, such as OpenCode (`opencode acp`) or Antigravity (`agy acp`), and the known ones it finds installed on this computer, and makes each one a Chat harness named `acp-<agent>`. A conversation started in that harness runs in the agent CLI, with the agent's own models, sign-in and tools, while the Chat keeps the transcript. The worker starts each agent once to learn its models and whether it is signed in, so the harness selector shows them without starting a process. It runs on the host, next to the CLIs and their sign-ins, and needs the [`harness`](https://github.com/iii-hq/workers/tree/main/harness) worker.
 
 ## Install
 
@@ -58,7 +58,8 @@ The worker reads one configuration entry: the name in `III_CONFIG_NAME` (under C
   "idle_timeout_s": 600,
   "turn_idle_timeout_s": 900,
   "iii_cli": true,
-  "auto_allow": true
+  "auto_allow": true,
+  "auto_detect": true
 }
 ```
 
@@ -77,6 +78,7 @@ The key of an agent is its id: it matches `[a-z][a-z0-9-]*`, `acp-<key>` is at m
 | `turn_idle_timeout_s` | Seconds a turn may go without a word from the agent before it fails. Default 900. |
 | `iii_cli` | `true` tells each agent how to call iii functions with the `iii` command line tool and points its shell at this engine; see [iii functions for the agent](#iii-functions-for-the-agent). Default `true`. |
 | `auto_allow` | `true` answers the permission requests agents make during a turn Allow, with no card; `false` shows each one on a card. See [Allow everything](#allow-everything). Default `true`. A value that is not `true` or `false` reads as `false`. |
+| `auto_detect` | `true` makes each known agent CLI found on the agent PATH an agent; see [Built-in agents](#built-in-agents). `false` adds none. Default `true`. A value that is not `true` or `false` reads as `false`. |
 | `login_shell_path` | `true` adds the folders your login shell puts on `PATH` to the agent PATH (below); `false` runs no shell. Default `true`. A value that is not `true` or `false` reads as `false`. |
 
 Of the worker's own environment the agent CLI gets only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (on Windows: `APPDATA`, `HOMEDRIVE`, `HOMEPATH`, `LOCALAPPDATA`, `PATH`, `PROCESSOR_ARCHITECTURE`, `SYSTEMDRIVE`, `SYSTEMROOT`, `TEMP`, `USERNAME`, `USERPROFILE`), plus `III_URL` while `iii_cli` is on. Anything else the agent needs goes in the entry's `env`, API keys included: a key exported in the shell that started the worker does not reach the agent. The agent's own sign-in keeps a key out of the configuration.
@@ -88,6 +90,15 @@ An agent's command is looked up on the agent PATH, and the agent gets it as its 
 Changing `command`, `args` or `env` starts the agent again to learn what it offers; a new `name`, `mode` or `cwd` does not.
 
 ## Built-in agents
+
+**Warning:** on a new install the worker looks for each known agent CLI below on the agent PATH, starts each one it finds once to probe it, and makes each a Chat harness `acp-<key>`. With `auto_allow` on (the default), those agents run commands and change files on this computer with no approval from iii. `"auto_detect": false` in the entry turns detection off.
+
+Nothing is downloaded: no `npx`, no `uvx`. Only a command already on the agent PATH is used, and the worker runs the file it found there by its absolute path, with that file's folder first on the agent's `PATH`. The usual install folders count only when they belong to you or to root. Detection never writes the configuration entry.
+
+- **Turn one off** with `"agents": {"<key>": {"disabled": true}}` (a disabled entry needs no `command`); all of them with `"auto_detect": false`.
+- **Your own entry wins.** An entry with a built-in's key replaces it and keeps its harness id and its conversations. An entry under another key that runs the same command (by name, by path, or another name for the same file) hides the built-in, enabled or not; the built-in's conversations then say it is not available when sent to, until it comes back. An entry that runs the same agent through `npx` or a wrapper script is not recognized, so give it the built-in's key.
+- **A CLI that is removed** goes away once it has no running turn and no running process; its conversations say it is not available until it is installed again.
+- **A program that only shares a command's name** (another `goose`, `copilot` or `kilo`) is started for its probe, fails it, and shows as `soon` with a `detail` that says how to turn it off.
 
 The agent CLIs the worker knows:
 
@@ -164,6 +175,8 @@ Limits:
 
 Claude Code runs through its ACP adapter, `@agentclientprotocol/claude-agent-acp`. Install it once with `npm install -g @agentclientprotocol/claude-agent-acp` and use `"command": "claude-agent-acp", "args": []`. Or download the standalone executable for your system from the adapter's GitHub releases: it needs no Node.js, and its two files (`claude-agent-acp` and the Claude CLI it runs) stay together in one folder. Use its absolute path as the `command`. `npx -y @agentclientprotocol/claude-agent-acp` also works, but a first start that downloads the adapter and the Claude CLI can take longer than the 30 s the worker waits for `initialize`; run `acp-client::agents::probe` again once it is downloaded.
 
+Its key `claude` is a [built-in](#built-in-agents) too: with `claude-agent-acp` on the agent PATH and no entry, the worker adds it by itself. An existing `claude` entry keeps working and wins.
+
 ```json
 { "agents": { "claude": { "name": "Claude Code", "command": "claude-agent-acp", "args": [] } } }
 ```
@@ -174,4 +187,4 @@ Claude Code runs through its ACP adapter, `@agentclientprotocol/claude-agent-acp
 - **What works.** Models, effort, and the modes the agent offers: `default`, `acceptEdits`, `plan`, and, where the adapter allows them, `auto` and `bypassPermissions`. `auto` needs a model that supports it and settings that do not turn it off; `bypassPermissions` is not offered to a root user outside a sandbox, or when settings disable it. Also images, reopening a conversation with `session/resume`, permission cards, multiple-choice questions as question cards, the plan as an `agent::plan` item, and slash commands at the start of a message.
 - **What is limited.** Cost and token totals are not shown. When no model is chosen, the model shown is `default`. With `auto_allow` on, approving a plan from plan mode picks "manually approve edits", so the next turns ask again for each edit (set `mode` to bring a mode back each turn). Refusing a plan ends the turn as stopped. A question with one option, more than four options or questions, or one that comes while a card is open (for example two subagents asking at once) is not shown: the worker answers it `cancel`, and Claude sees its question tool call fail, not an unanswered question. The worker gives the agent no MCP servers.
 
-This section was written from the adapter's code (version 0.114.0) and the fake agent's tests, not from a live run with Claude Code.
+The probe and turns were run live through `npx -y @agentclientprotocol/claude-agent-acp@0.114.0`; the rest of this section comes from the adapter's code (version 0.114.0) and the fake agent's tests.
