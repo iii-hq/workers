@@ -74,6 +74,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::spawn",
             "harness::ask",
             "harness::ask::answer",
+            "harness::ask::dismiss",
             "harness::ask::withdraw",
             "harness::ask::list",
             "harness::link-card",

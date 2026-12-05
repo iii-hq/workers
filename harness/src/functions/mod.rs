@@ -343,6 +343,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         "Answer a durable ask; only human console/operator calls may answer.",
         |d, r| async move { crate::ask_store::answer(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        crate::ask_store::DISMISS_ID,
+        "Dismiss a stale ask without telling the agent; only human console/operator calls may dismiss.",
+        |d, r| async move { crate::ask_store::dismiss(&d, r).await },
+    );
     register(
         iii,
         deps,

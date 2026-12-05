@@ -80,6 +80,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::ask_store::AnswerRequest, crate::ask_store::Entry>(
             crate::ask_store::ANSWER_ID,
         ),
+        spec::<crate::ask_store::DismissRequest, crate::ask_store::Entry>(
+            crate::ask_store::DISMISS_ID,
+        ),
         spec::<crate::ask_store::WithdrawRequest, crate::ask_store::Entry>(
             crate::ask_store::WITHDRAW_ID,
         ),

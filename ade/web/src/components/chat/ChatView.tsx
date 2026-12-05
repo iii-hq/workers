@@ -290,7 +290,10 @@ import {
   turnEstablishedFrom,
 } from './system-prompt-selection'
 import { deriveTurnVisualState } from './turn-visual-state'
-import { useAwaitingQuestions } from './use-awaiting-questions'
+import {
+  type AwaitingQuestion,
+  useAwaitingQuestions,
+} from './use-awaiting-questions'
 import { useModelSwitch } from './use-model-switch'
 import {
   type KeptReason,
@@ -3249,12 +3252,67 @@ export function ChatView({
   )
   // Question cards still waiting on the person: the list keeps them mounted
   // and offers a jump to any that scrolled out of view.
+  // Questions being dismissed from the notice: out of its count at once,
+  // while the harness settles them. Keyed to the chat they belong to.
+  const [dismissing, setDismissing] = useState<{
+    sessionId: string
+    ids: ReadonlySet<string>
+  }>(() => ({ sessionId: conversation.id, ids: new Set() }))
+  const dismissedQuestions =
+    dismissing.sessionId === conversation.id ? dismissing.ids : undefined
+  const [dismissError, setDismissError] = useState<{
+    sessionId: string
+    message: string
+  } | null>(null)
+  const { dismissAsk, settleAsk } = backend
+  // Clear a stale question: the harness closes it as dismissed and tells
+  // the agent nothing (no message, no turn); a card with no ask entry gets
+  // a settlement only. Either way every client shows the card dismissed.
+  const dismissQuestion = useCallback(
+    async (question: AwaitingQuestion) => {
+      if (!dismissAsk) return
+      const sessionId = conversation.id
+      const mark = (add: boolean) =>
+        setDismissing((current) => {
+          const ids = new Set(
+            current.sessionId === sessionId ? current.ids : [],
+          )
+          if (add) ids.add(question.questionId)
+          else ids.delete(question.questionId)
+          return { sessionId, ids }
+        })
+      mark(true)
+      setDismissError(null)
+      try {
+        if ((await dismissAsk(sessionId, question.questionId)) === 'no-entry') {
+          if (!settleAsk) throw new Error('no settlement store')
+          await settleAsk(
+            sessionId,
+            question.questionId,
+            'dismissed',
+            question.turnId,
+          )
+        }
+      } catch {
+        mark(false)
+        setDismissError({
+          sessionId,
+          message: 'Could not dismiss the question. Try again from its card.',
+        })
+      }
+    },
+    [dismissAsk, settleAsk, conversation.id],
+  )
   const awaitingQuestions = useAwaitingQuestions({
     backend,
     sessionId: conversation.id,
     messages: shownMessages,
     waitingOnAnswer,
+    dismissed: dismissedQuestions,
   })
+  // Once every question is answered or dismissed there is nothing to wait
+  // on, whatever a status not yet re-projected says.
+  const showWaitingOnAnswer = waitingOnAnswer && awaitingQuestions.length > 0
   const awaitingQuestionIds = useMemo(
     () => awaitingQuestions.map((question) => question.messageId),
     [awaitingQuestions],
@@ -4260,12 +4318,12 @@ export function ChatView({
                           appearance: conversation.subagentAppearance,
                         }}
                         transcriptHydrated={conversation.hydrated !== false}
-                        isThinking={isThinking || waitingOnAnswer}
-                        waitingOnPerson={waitingOnAnswer}
+                        isThinking={isThinking || showWaitingOnAnswer}
+                        waitingOnPerson={showWaitingOnAnswer}
                         turnVisualPhase={turnVisualState.phase}
                         turnKey={turnVisualState.turnKey}
                         thinkingDetail={
-                          waitingOnAnswer
+                          showWaitingOnAnswer
                             ? WAITING_ON_ANSWER_LABEL
                             : conversation.status === 'working' &&
                                 conversation.statusReason
@@ -4380,6 +4438,14 @@ export function ChatView({
               ) : null}
               <QuestionNotice
                 questions={awaitingQuestions}
+                onDismiss={
+                  dismissAsk && !readOnly ? dismissQuestion : undefined
+                }
+                error={
+                  dismissError?.sessionId === conversation.id
+                    ? dismissError.message
+                    : null
+                }
                 notice={
                   offscreenQuestions
                     ? {
