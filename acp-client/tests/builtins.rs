@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use acp_client::agent_path::{END_MARKER, PathSources, START_MARKER};
-use acp_client::builtin::Builtin;
+use acp_client::builtin::{BUILTINS, Builtin, CLAUDE_ACP};
 use acp_client::config::RawConfig;
 use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::process::BASE_ENV;
@@ -25,6 +25,7 @@ const TABLE: &[Builtin] = &[Builtin {
     name: "Found CLI",
     command: "fake-cli",
     args: &[],
+    fallback: None,
 }];
 
 const DESCRIBE: &str = "acp-found::harness::describe";
@@ -384,6 +385,64 @@ async fn detection_writes_no_configuration() {
         .filter(|id| id.starts_with("configuration::"))
         .collect();
     assert!(written.is_empty(), "{written:?}");
+}
+
+/// The real table's Claude Code row alone.
+fn claude_row() -> &'static [Builtin] {
+    let at = BUILTINS.iter().position(|r| r.key == "claude").unwrap();
+    &BUILTINS[at..=at]
+}
+
+fn executable(file: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(file, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[tokio::test]
+async fn claude_and_npx_give_claude_code_through_npx() {
+    let agent = Scripted::new(says_ok());
+    let (npx_dir, claude_dir, inner) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    // A fake `npx` that writes down its arguments and runs the fake agent.
+    let wrapper = agent.wrapper(inner.path(), "agent");
+    let args_file = inner.path().join("npx-args");
+    let npx = npx_dir.path().join("npx");
+    let body = format!(
+        "printf '%s\\n' \"$@\" > '{}'\nexec '{}' \"$@\"",
+        args_file.display(),
+        wrapper.display()
+    );
+    executable(&npx, &body);
+    // A fake `claude`, never run.
+    executable(&claude_dir.path().join("claude"), "exit 1");
+
+    let worker = path_of(&[claude_dir.path(), npx_dir.path()]);
+    let options = ManagerOptions {
+        builtins: claude_row(),
+        ..options(worker)
+    };
+    let lab = Lab::new(options, json!({"agents": {}})).await;
+    eventually("Claude Code's probe ended", || async {
+        lab.manager.cache("claude").await.is_some()
+    })
+    .await;
+
+    let row = lab.row("claude").await;
+    assert_eq!(row["state"], "ready", "{row}");
+    assert_eq!(row["harness"], "acp-claude");
+    assert_eq!(row["builtin"], true);
+    let entry = lab.manager.entry("claude").await.unwrap();
+    assert_eq!(Path::new(&entry.command), npx);
+    assert_eq!(entry.args, ["-y", CLAUDE_ACP]);
+    let args = std::fs::read_to_string(&args_file).unwrap();
+    assert_eq!(args, "-y\n@agentclientprotocol/claude-agent-acp@0.114.0\n");
+    // `npx`'s folder comes first, so the `node` beside it is found.
+    let env = agent.envs()[0].clone();
+    assert_eq!(env["PATH"], path_of(&[npx_dir.path(), claude_dir.path()]));
 }
 
 #[test]

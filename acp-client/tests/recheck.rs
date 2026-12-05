@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use acp_client::agent_path::PathSources;
-use acp_client::builtin::Builtin;
+use acp_client::builtin::{Builtin, Fallback};
 use acp_client::cache::ProbeStatus;
 use acp_client::config::RawConfig;
 use acp_client::manager::{Manager, ManagerOptions};
@@ -27,6 +27,7 @@ const TABLE: &[Builtin] = &[Builtin {
     name: "Found CLI",
     command: "fake-cli",
     args: &[],
+    fallback: None,
 }];
 
 const DESCRIBE: &str = "acp-found::harness::describe";
@@ -266,6 +267,84 @@ async fn a_failed_builtin_is_probed_again_only_when_its_file_changed() {
         status(&lab.manager, "found").await,
         Some(ProbeStatus::Ready)
     );
+}
+
+/// The test row, with a fallback that runs `npx` when `fake-needs` is found.
+const WITH_FALLBACK: &[Builtin] = &[Builtin {
+    fallback: Some(Fallback {
+        needs: "fake-needs",
+        package: "@fake/agent-acp@1.0.0",
+    }),
+    ..TABLE[0]
+}];
+
+/// A manager on the fallback table, `npx` the fake agent and `fake-needs`
+/// a file never run, both in the worker PATH's folder, with `{"agents": {}}` applied.
+async fn through_npx(agent: &Scripted) -> Lab {
+    let lab = Lab::unconfigured(None, |dir| ManagerOptions {
+        builtins: WITH_FALLBACK,
+        ..options(dir, fast_run())
+    });
+    agent.wrapper(lab.dir.path(), "npx");
+    agent.wrapper(lab.dir.path(), "fake-needs");
+    let raw = RawConfig::from_value(&json!({"agents": {}}));
+    lab.manager.apply_config(raw).await;
+    lab
+}
+
+fn append(file: &Path, line: &str) {
+    let text = std::fs::read_to_string(file).unwrap();
+    std::fs::write(file, format!("{text}{line}\n")).unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_builtin_through_npx_is_probed_again_only_when_needs_changed() {
+    let agent = Scripted::new(initialize_fails());
+    let lab = through_npx(&agent).await;
+    lab.probed().await;
+    let entry = lab.manager.entry("found").await.unwrap();
+    assert_eq!(Path::new(&entry.command), lab.dir.path().join("npx"));
+    let failed = Some(ProbeStatus::Failed);
+    assert_eq!(status(&lab.manager, "found").await, failed);
+
+    agent.rewrite(json!({}));
+    let before = initializes(&agent);
+    assert!(lab.manager.recheck().await);
+    // An update of `npx` is not the agent's.
+    append(&lab.dir.path().join("npx"), "# updated");
+    assert!(lab.manager.recheck().await);
+    assert_eq!(initializes(&agent), before);
+    assert_eq!(status(&lab.manager, "found").await, failed);
+
+    append(&lab.dir.path().join("fake-needs"), "# updated");
+    assert!(lab.manager.recheck().await);
+    assert_eq!(
+        status(&lab.manager, "found").await,
+        Some(ProbeStatus::Ready)
+    );
+}
+
+#[tokio::test]
+async fn a_builtin_through_npx_follows_the_agent_path() {
+    let agent = Scripted::new(says_ok());
+    let lab = through_npx(&agent).await;
+    lab.probed().await;
+
+    // The row's own command installed later: the entry runs it instead.
+    agent.wrapper(lab.dir.path(), "fake-cli");
+    assert!(lab.manager.recheck().await);
+    let entry = lab.manager.entry("found").await.unwrap();
+    assert_eq!(Path::new(&entry.command), lab.wrapper());
+    assert!(entry.args.is_empty());
+
+    std::fs::remove_file(lab.wrapper()).unwrap();
+    assert!(lab.manager.recheck().await);
+    let entry = lab.manager.entry("found").await.unwrap();
+    assert_eq!(entry.args, ["-y", "@fake/agent-acp@1.0.0"]);
+
+    std::fs::remove_file(lab.dir.path().join("fake-needs")).unwrap();
+    assert!(lab.manager.recheck().await);
+    assert!(lab.found_ids().is_empty(), "{:?}", lab.found_ids());
 }
 
 #[tokio::test]

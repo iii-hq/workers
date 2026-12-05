@@ -89,7 +89,8 @@ struct Inner {
     /// Only for enabled entries, and always for the entry's fingerprint.
     caches: HashMap<String, AgentCache>,
     shell: ShellRead,
-    /// The file of each row the latest detection that returned found, by key.
+    /// The file of each row the latest detection that returned found, by
+    /// key: the one a recheck watches (`claude` for Claude Code through `npx`).
     found_files: HashMap<String, FileStamp>,
     /// For a built-in whose last probe failed: its file as the detection
     /// before that probe saw it. A recheck probes it again only once its
