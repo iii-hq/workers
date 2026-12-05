@@ -485,12 +485,19 @@ mod tests {
                     .chain(r.args.iter().copied())
                     .collect::<Vec<_>>()
                     .join(" ");
+                let mut command = format!("`{command}`");
+                if let Some(f) = r.fallback {
+                    command += &format!(
+                        ", else `npx -y {}` when `{}` and `npx` are found",
+                        f.package, f.needs
+                    );
+                }
                 let source = if ["antigravity", "opencode", "claude"].contains(&r.key) {
                     "Verified live"
                 } else {
                     "ACP registry"
                 };
-                format!("| `{}` | {} | `{command}` | {source} |", r.key, r.name)
+                format!("| `{}` | {} | {command} | {source} |", r.key, r.name)
             })
             .collect();
         assert_eq!(rows, want);
