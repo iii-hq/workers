@@ -59,15 +59,27 @@ enum Failure {
     Other(String),
 }
 
-/// `engine_url` is set as the agent's `III_URL`, as for a turn.
+/// `engine_url` is set as the agent's `III_URL` and `agent_path` as its
+/// `PATH` (under the entry's own `env`), as for a turn.
 pub async fn probe(
     entry: &AgentEntry,
     engine_url: Option<&str>,
+    agent_path: Option<&str>,
     timings: &ProbeTimings,
 ) -> AgentCache {
     let mut cache = AgentCache::new(&entry.fingerprint());
     let (status, detail) = match tempfile::tempdir() {
-        Ok(tmp) => run(entry, engine_url, timings, tmp.path(), &mut cache).await,
+        Ok(tmp) => {
+            run(
+                entry,
+                engine_url,
+                agent_path,
+                timings,
+                tmp.path(),
+                &mut cache,
+            )
+            .await
+        }
         Err(e) => (
             ProbeStatus::Failed,
             Some(format!("could not make a temporary folder: {e}")),
@@ -87,6 +99,7 @@ pub async fn probe(
 async fn run(
     entry: &AgentEntry,
     engine_url: Option<&str>,
+    agent_path: Option<&str>,
     timings: &ProbeTimings,
     cwd: &Path,
     cache: &mut AgentCache,
@@ -96,6 +109,7 @@ async fn run(
         args: &entry.args,
         env: &entry.env,
         engine_url,
+        path: agent_path,
         cwd,
     };
     let (mut agent, mut inbound) = match process::spawn(&spec) {

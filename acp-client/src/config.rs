@@ -78,6 +78,8 @@ pub struct Settings {
     pub iii_cli: bool,
     /// Every permission request is answered with its allow option, with no card.
     pub auto_allow: bool,
+    /// The agent PATH gets the folders the person's login shell adds.
+    pub login_shell_path: bool,
     pub issues: Vec<Issue>,
 }
 
@@ -143,12 +145,25 @@ pub fn parse(raw: &RawConfig) -> Settings {
             false
         }
     };
+    // Off when mistyped: it runs the person's shell and its startup files.
+    let login_shell_path = match present(&raw.0, "login_shell_path") {
+        None => true,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => {
+            issues.push(issue(
+                "login_shell_path",
+                "Read PATH from the login shell must be true or false.",
+            ));
+            false
+        }
+    };
     Settings {
         agents,
         idle_timeout,
         turn_idle_timeout,
         iii_cli,
         auto_allow,
+        login_shell_path,
         issues,
     }
 }
@@ -647,6 +662,37 @@ mod tests {
         let on = settings(json!({"auto_allow": true, "agents": {"k": agent}}));
         let off = settings(json!({"auto_allow": false, "agents": {"k": agent}}));
         assert_eq!(on.agents["k"].fingerprint(), off.agents["k"].fingerprint());
+    }
+
+    #[test]
+    fn login_shell_path_is_on_by_default() {
+        let s = settings(json!({}));
+        assert_eq!((s.login_shell_path, s.issues), (true, vec![]));
+        assert!(settings(json!({"login_shell_path": null})).login_shell_path);
+    }
+
+    #[test]
+    fn login_shell_path_reads_true_and_false() {
+        let s = settings(json!({"login_shell_path": true}));
+        assert_eq!((s.login_shell_path, s.issues), (true, vec![]));
+        let s = settings(json!({"login_shell_path": false}));
+        assert_eq!((s.login_shell_path, s.issues), (false, vec![]));
+    }
+
+    #[test]
+    fn a_wrong_login_shell_path_is_an_issue_and_reads_as_off() {
+        for bad in [json!("true"), json!(1), json!({})] {
+            let s = settings(json!({ "login_shell_path": bad }));
+            assert!(!s.login_shell_path, "{bad}");
+            assert_eq!(
+                s.issues,
+                vec![issue(
+                    "login_shell_path",
+                    "Read PATH from the login shell must be true or false."
+                )],
+                "{bad}"
+            );
+        }
     }
 
     #[test]

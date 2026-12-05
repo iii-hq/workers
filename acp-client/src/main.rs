@@ -1,6 +1,7 @@
 use std::pin::pin;
 use std::sync::Arc;
 
+use acp_client::agent_path::PathSources;
 use acp_client::host::EngineHost;
 use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::{configuration, functions};
@@ -63,6 +64,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     }
     let options = ManagerOptions {
         engine_url,
+        paths: PathSources::from_env(),
         ..ManagerOptions::default()
     };
     let manager = Manager::new(EngineHost::new(iii.clone()), options);

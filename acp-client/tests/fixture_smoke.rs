@@ -28,11 +28,13 @@ fn start_with(
     let mut env: BTreeMap<String, String> =
         serde_json::from_value(agent.entry()["env"].clone()).unwrap();
     env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    let path = std::env::var("PATH").ok();
     let spec = SpawnSpec {
         command: BIN,
         args: &[],
         env: &env,
         engine_url: None,
+        path: path.as_deref(),
         cwd: agent.dir.path(),
     };
     spawn(&spec).unwrap()
@@ -307,11 +309,13 @@ async fn stop_kills_an_agent_that_ignores_stdin_eof() {
 async fn a_missing_command_is_not_found() {
     let env = BTreeMap::new();
     let cwd = std::env::temp_dir();
+    let path = std::env::var("PATH").ok();
     let spec = SpawnSpec {
         command: "/nonexistent/acp-agent",
         args: &[],
         env: &env,
         engine_url: None,
+        path: path.as_deref(),
         cwd: &cwd,
     };
     let Err(error) = spawn(&spec) else {

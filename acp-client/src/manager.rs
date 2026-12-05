@@ -2,6 +2,7 @@
 //! cached probe, the probes themselves, and the per-agent functions.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -9,6 +10,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
 use crate::cache::{AgentCache, SCOPE};
 use crate::config::{AgentEntry, Issue, RawConfig, Settings, parse};
 use crate::describe;
@@ -48,12 +50,28 @@ pub struct ManagerOptions {
     /// The engine the worker connected to, given to agents as `III_URL`.
     /// `None` keeps agents from being told about the iii command line tool.
     pub engine_url: Option<String>,
+    /// Where the agent PATH comes from. The default runs no shell and adds
+    /// no folder, so a test never runs the person's shell.
+    pub paths: PathSources,
 }
 
 struct Inner {
     settings: Settings,
     /// Only for enabled entries, and always for the entry's fingerprint.
     caches: HashMap<String, AgentCache>,
+    shell: ShellRead,
+}
+
+/// The login shell's PATH and its one read at a time.
+#[derive(Default)]
+struct ShellRead {
+    /// The last PATH a read got; a failed read keeps it.
+    path: Option<String>,
+    running: bool,
+    /// A read was started since boot or since `login_shell_path` was last off.
+    started: bool,
+    /// The last read failed and that was logged at `warn`.
+    warned: bool,
 }
 
 pub struct Manager {
@@ -81,6 +99,7 @@ impl Manager {
             inner: Mutex::new(Inner {
                 settings: parse(&RawConfig(Map::new())),
                 caches: HashMap::new(),
+                shell: ShellRead::default(),
             }),
             applying: tokio::sync::Mutex::new(()),
             writes: tokio::sync::Mutex::new(()),
@@ -103,7 +122,7 @@ impl Manager {
             tracing::warn!(path = %i.path, "{}", i.message);
         }
         let enabled = |s: &Settings, key: &str| s.agents.get(key).filter(|e| !e.disabled).cloned();
-        let (fresh, gone) = {
+        let (fresh, gone, shell) = {
             let mut inner = self.lock();
             let old = &inner.settings;
             // Removed, disabled or now invalid, with the text its running
@@ -136,8 +155,14 @@ impl Manager {
                 inner.caches.remove(key);
             }
             inner.settings = new;
-            (fresh, gone)
+            let shell = self.claim_shell_read(&mut inner);
+            (fresh, gone, shell)
         };
+        // In the background: a login shell runs the person's startup files.
+        if let Some(shell) = shell {
+            let manager = self.clone();
+            tokio::spawn(async move { manager.read_shell(shell).await });
+        }
         for entry in fresh {
             self.load_cache(&entry).await;
             let manager = self.clone();
@@ -156,6 +181,56 @@ impl Manager {
         self.registry.apply(self.host.as_ref(), wanted).await;
         for (key, why) in gone {
             self.stop_agent(&key, why).await;
+        }
+    }
+
+    /// The shell to read now, if any: only when `login_shell_path` is on and
+    /// no read was started since boot or since it was last seen off, so rc
+    /// files that start a program (`eval $(ssh-agent)`) run once, not on
+    /// every apply.
+    fn claim_shell_read(&self, inner: &mut Inner) -> Option<PathBuf> {
+        let state = &mut inner.shell;
+        if !inner.settings.login_shell_path {
+            state.started = false;
+            return None;
+        }
+        if state.started || state.running {
+            return None;
+        }
+        state.started = true;
+        let Some(shell) = self.options.paths.shell.clone() else {
+            tracing::debug!("no login shell found, so the agent PATH has nothing from one");
+            return None;
+        };
+        state.running = true;
+        Some(shell)
+    }
+
+    /// One read, and one more with the longer bound when it timed out. A
+    /// failure keeps the last PATH read.
+    async fn read_shell(&self, shell: PathBuf) {
+        let paths = &self.options.paths;
+        let mut read = read_shell_path(&shell, paths.shell_timeout).await;
+        if read.as_ref().is_err_and(|why| why.starts_with("timed out")) {
+            read = read_shell_path(&shell, paths.shell_retry_timeout).await;
+        }
+        let mut inner = self.lock();
+        let state = &mut inner.shell;
+        state.running = false;
+        let shell = shell.display();
+        match read {
+            Ok(path) => {
+                tracing::debug!(%shell, %path, "read PATH from the login shell");
+                state.path = Some(path);
+                state.warned = false;
+            }
+            Err(reason) if !state.warned => {
+                state.warned = true;
+                tracing::warn!(%shell, %reason, "could not read PATH from the login shell; agents get the worker's PATH and the usual install folders");
+            }
+            Err(reason) => {
+                tracing::debug!(%shell, %reason, "could not read PATH from the login shell")
+            }
         }
     }
 
@@ -193,7 +268,14 @@ impl Manager {
         let Some(entry) = self.entry(key).await else {
             return;
         };
-        let cache = probe(&entry, self.iii_url().as_deref(), &self.options.probe).await;
+        let (engine_url, agent_path) = (self.iii_url(), self.agent_path());
+        let cache = probe(
+            &entry,
+            engine_url.as_deref(),
+            agent_path.as_deref(),
+            &self.options.probe,
+        )
+        .await;
         let _write = self.writes.lock().await;
         {
             let mut inner = self.lock();
@@ -309,6 +391,31 @@ impl Manager {
     pub(crate) fn iii_url(&self) -> Option<String> {
         let on = self.lock().settings.iii_cli;
         self.options.engine_url.clone().filter(|_| on)
+    }
+
+    /// What an agent's command is looked up on and its `PATH`, unless its
+    /// entry's `env` sets one. Built when used, so a CLI installed into a
+    /// usual folder since boot is found.
+    pub fn agent_path(&self) -> Option<String> {
+        let on = self.lock().settings.login_shell_path;
+        self.agent_path_with(on)
+    }
+
+    /// The worker PATH, then the last shell PATH read when
+    /// `login_shell_path`, then the usual folders that are usable now.
+    fn agent_path_with(&self, login_shell_path: bool) -> Option<String> {
+        let paths = &self.options.paths;
+        let worker = paths.worker.clone().or_else(|| std::env::var("PATH").ok());
+        if cfg!(windows) {
+            return build(worker.as_deref(), None, &[]);
+        }
+        let shell = if login_shell_path {
+            self.lock().shell.path.clone()
+        } else {
+            None
+        };
+        let folders = usable_folders(&paths.well_known, paths.home.as_deref());
+        build(worker.as_deref(), shell.as_deref(), &folders)
     }
 
     /// Read per request, so a change reaches agents that are already running.

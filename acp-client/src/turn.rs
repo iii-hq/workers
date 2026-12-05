@@ -296,12 +296,14 @@ impl Turn {
         events: &mut UnboundedReceiver<TurnEvent>,
     ) -> Result<Option<Live>, Failure> {
         let engine_url = self.manager.iii_url();
+        let agent_path = self.manager.agent_path();
         let entry = &self.entry;
         let spec = SpawnSpec {
             command: &entry.command,
             args: &entry.args,
             env: &entry.env,
             engine_url: engine_url.as_deref(),
+            path: agent_path.as_deref(),
             cwd: Path::new(cwd),
         };
         let (process, mut inbound) = process::spawn(&spec).map_err(|error| match error {
@@ -327,7 +329,8 @@ impl Turn {
                 // A reopened session has the note only if an earlier prompt
                 // carried it: a first slash command leaves it to the next
                 // prompt, which never comes if the process stops first.
-                let note_owed = new && engine_url.is_some() && self.iii_on_path(cwd);
+                let note_owed =
+                    new && engine_url.is_some() && self.iii_on_path(agent_path.as_deref(), cwd);
                 Ok(Some(Live {
                     process,
                     inbound,
@@ -348,11 +351,14 @@ impl Turn {
     }
 
     /// Whether `iii` is on the PATH the agent was started with in `cwd`.
-    fn iii_on_path(&self, cwd: &str) -> bool {
-        match process::find_on_agent_path("iii", &self.entry.env, Path::new(cwd)) {
+    fn iii_on_path(&self, agent_path: Option<&str>, cwd: &str) -> bool {
+        let entry = &self.entry;
+        match process::find_on_agent_path("iii", &entry.env, agent_path, Path::new(cwd)) {
             Ok(()) => true,
             Err(path) => {
-                tracing::warn!(agent = %self.entry.key, %path, "iii is not on the agent's PATH, so the agent is not told how to call iii functions");
+                // The PATH only at debug: it can be long and name private folders.
+                tracing::warn!(agent = %entry.key, "iii is not on the agent's PATH, so the agent is not told how to call iii functions");
+                tracing::debug!(agent = %entry.key, %path, "the PATH iii was looked up on");
                 false
             }
         }

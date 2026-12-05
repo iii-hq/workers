@@ -290,6 +290,8 @@ pub struct Started {
     pub agent: fake_agent::Scripted,
     /// The conversation's working folder.
     pub folder: tempfile::TempDir,
+    /// The configuration entry boot applied.
+    pub config: Value,
     /// The agent's log length when the probe ended.
     mark: usize,
 }
@@ -312,11 +314,15 @@ pub async fn boot_with(
     run: RunTimings,
     engine_url: Option<&str>,
 ) -> Started {
-    use acp_client::config::RawConfig;
-    use acp_client::manager::{Manager, ManagerOptions};
-    use acp_client::probe::ProbeTimings;
+    boot_with_options(script, entry_extra, top, options(run, engine_url)).await
+}
 
-    let host = FakeHost::new();
+/// Short probe timings, `run`, the worker told it connected to
+/// `engine_url`, and the agent PATH sources of `ManagerOptions::default()`.
+#[cfg(feature = "test-fixtures")]
+pub fn options(run: RunTimings, engine_url: Option<&str>) -> acp_client::manager::ManagerOptions {
+    use acp_client::manager::ManagerOptions;
+    use acp_client::probe::ProbeTimings;
     let probe = ProbeTimings {
         initialize: Duration::from_secs(2),
         session_new: Duration::from_secs(2),
@@ -325,11 +331,26 @@ pub async fn boot_with(
         stop_grace: Duration::from_millis(300),
         auth_status: Duration::from_secs(1),
     };
-    let options = ManagerOptions {
+    ManagerOptions {
         probe,
         run,
         engine_url: engine_url.map(str::to_string),
-    };
+        ..ManagerOptions::default()
+    }
+}
+
+/// `boot_with`, on a manager built with `options`.
+#[cfg(feature = "test-fixtures")]
+pub async fn boot_with_options(
+    script: Value,
+    entry_extra: Value,
+    top: Value,
+    options: acp_client::manager::ManagerOptions,
+) -> Started {
+    use acp_client::config::RawConfig;
+    use acp_client::manager::Manager;
+
+    let host = FakeHost::new();
     let manager = Manager::new(host.clone(), options);
     let agent = fake_agent::Scripted::new(script);
     let mut entry = agent.entry();
@@ -354,8 +375,20 @@ pub async fn boot_with(
         manager,
         agent,
         folder: tempfile::tempdir().unwrap(),
+        config,
         mark,
     }
+}
+
+/// An executable `sh` script named `shell` in `dir` that runs `body`: a
+/// login shell for the agent PATH tests, so none runs the person's own.
+#[cfg(unix)]
+pub fn fake_shell(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let file = dir.join("shell");
+    std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    file
 }
 
 /// Sets each key of `extra` on `target`; a null value is kept as null.

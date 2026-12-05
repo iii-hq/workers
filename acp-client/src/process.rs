@@ -105,15 +105,26 @@ fn path_of(env: &[(String, String)]) -> &str {
         .map_or("", |(_, v)| v.as_str())
 }
 
+/// The worker's environment as an agent inherits it: `PATH` is the agent
+/// PATH (`None`: no `PATH`), every other name the worker's own.
+fn parent_env(agent_path: Option<&str>) -> impl Fn(&str) -> Option<String> + '_ {
+    move |k| match k {
+        "PATH" => agent_path.map(str::to_string),
+        _ => std::env::var(k).ok(),
+    }
+}
+
 /// Whether `program` is an executable file on the PATH an agent with
-/// `entry_env` is started with in `cwd`; `Err` holds that PATH. Relative and
-/// empty entries are resolved in `cwd`, as the agent's shell resolves them.
+/// `entry_env` and `agent_path` is started with in `cwd`; `Err` holds that
+/// PATH. Relative and empty entries are resolved in `cwd`, as the agent's
+/// shell resolves them.
 pub fn find_on_agent_path(
     program: &str,
     entry_env: &BTreeMap<String, String>,
+    agent_path: Option<&str>,
     cwd: &Path,
 ) -> Result<(), String> {
-    let env = child_env(&|k| std::env::var(k).ok(), entry_env, None);
+    let env = child_env(&parent_env(agent_path), entry_env, None);
     let path = path_of(&env);
     // No PATH at all is no lookup, not a lookup in `cwd`.
     let found = !path.is_empty()
@@ -226,6 +237,8 @@ pub struct SpawnSpec<'a> {
     pub env: &'a BTreeMap<String, String>,
     /// Set as `III_URL`, under the entry's own `env`.
     pub engine_url: Option<&'a str>,
+    /// The agent PATH, under the entry's own `env`; `None` is no `PATH`.
+    pub path: Option<&'a str>,
     pub cwd: &'a Path,
 }
 
@@ -263,7 +276,7 @@ pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inboun
             "working directory `{cwd}` does not exist"
         )));
     }
-    let env = child_env(&|k| std::env::var(k).ok(), spec.env, spec.engine_url);
+    let env = child_env(&parent_env(spec.path), spec.env, spec.engine_url);
     let mut command = CommandWrap::with_new(spec.command, |c| {
         c.args(spec.args)
             .env_clear()
@@ -534,16 +547,37 @@ mod tests {
     fn relative_and_empty_path_entries_are_resolved_in_the_agents_folder() {
         let agent_cwd = tempfile::tempdir().unwrap();
         executable(&agent_cwd.path().join("bin"), "iii-probe");
+        let path = std::env::var("PATH").ok();
         let entry = map(&[("PATH", "/nonexistent:bin")]);
         assert_eq!(
-            find_on_agent_path("iii-probe", &entry, agent_cwd.path()),
+            find_on_agent_path("iii-probe", &entry, path.as_deref(), agent_cwd.path()),
             Ok(())
         );
         executable(agent_cwd.path(), "iii-here");
         let entry = map(&[("PATH", "/nonexistent:")]);
         assert_eq!(
-            find_on_agent_path("iii-here", &entry, agent_cwd.path()),
+            find_on_agent_path("iii-here", &entry, path.as_deref(), agent_cwd.path()),
             Ok(())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_agent_path_is_the_childs_path_under_the_entrys_own() {
+        let dir = tempfile::tempdir().unwrap();
+        executable(dir.path(), "iii-probe");
+        let agent_path = dir.path().to_str();
+        let cwd = std::env::temp_dir();
+        assert_eq!(
+            find_on_agent_path("iii-probe", &BTreeMap::new(), agent_path, &cwd),
+            Ok(())
+        );
+        let other = tempfile::tempdir().unwrap();
+        let own = other.path().to_str().unwrap();
+        let entry = map(&[("PATH", own)]);
+        assert_eq!(
+            find_on_agent_path("iii-probe", &entry, agent_path, &cwd),
+            Err(own.to_string())
         );
     }
 
@@ -556,8 +590,9 @@ mod tests {
         let relative = worker_side.path().file_name().unwrap().to_str().unwrap();
         let entry = map(&[("PATH", relative)]);
         let agent_cwd = tempfile::tempdir().unwrap();
+        let path = std::env::var("PATH").ok();
         assert_eq!(
-            find_on_agent_path("iii-probe", &entry, agent_cwd.path()),
+            find_on_agent_path("iii-probe", &entry, path.as_deref(), agent_cwd.path()),
             Err(relative.to_string())
         );
     }
@@ -589,11 +624,13 @@ mod tests {
         ];
         let env = BTreeMap::new();
         let cwd = std::env::temp_dir();
+        let path = std::env::var("PATH").ok();
         let spec = SpawnSpec {
             command: "sh",
             args: &args,
             env: &env,
             engine_url: None,
+            path: path.as_deref(),
             cwd: &cwd,
         };
         let (process, _inbound) = spawn(&spec).unwrap();

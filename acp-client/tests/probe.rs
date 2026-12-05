@@ -30,13 +30,24 @@ fn hang_bound() -> Duration {
     t.initialize + t.stop_grace + Duration::from_secs(1)
 }
 
+/// The process's PATH as the agent PATH, as the worker's default options give.
+fn worker_path() -> Option<String> {
+    std::env::var("PATH").ok()
+}
+
 fn entry(raw: Value) -> AgentEntry {
     check_agent("fake", &raw).expect("a valid entry")
 }
 
 async fn probe_script(script: Value) -> (AgentCache, Scripted) {
     let agent = Scripted::new(script);
-    let cache = probe(&entry(agent.entry()), None, &timings()).await;
+    let cache = probe(
+        &entry(agent.entry()),
+        None,
+        worker_path().as_deref(),
+        &timings(),
+    )
+    .await;
     (cache, agent)
 }
 
@@ -220,7 +231,7 @@ async fn an_auth_status_that_hangs_is_waited_for_at_most_its_timeout() {
         ..timings()
     };
     let started = Instant::now();
-    let cache = probe(&entry(agent.entry()), None, &t).await;
+    let cache = probe(&entry(agent.entry()), None, worker_path().as_deref(), &t).await;
     let bound = t.auth_status + t.usage_wait + t.close + t.stop_grace + Duration::from_millis(700);
     assert!(bound < t.initialize);
     assert!(started.elapsed() < bound, "took {:?}", started.elapsed());
@@ -293,7 +304,7 @@ async fn minus_32000_on_session_new_is_sign_in() {
 #[tokio::test]
 async fn a_missing_command_is_install() {
     let missing = entry(json!({"command": "acp-client-test-no-such-agent"}));
-    let cache = probe(&missing, None, &timings()).await;
+    let cache = probe(&missing, None, worker_path().as_deref(), &timings()).await;
     assert_eq!(cache.status, ProbeStatus::Install);
     assert_eq!(
         cache.detail.as_deref(),
@@ -315,7 +326,10 @@ async fn an_initialize_that_never_answers_fails_after_the_timeout() {
     let agent = Scripted::new(json!({"answers": {"initialize": {"hang": true}}}));
     let started = Instant::now();
     let hanging = entry(agent.entry());
-    let probing = tokio::spawn(async move { probe(&hanging, None, &timings()).await });
+    let probing =
+        tokio::spawn(
+            async move { probe(&hanging, None, worker_path().as_deref(), &timings()).await },
+        );
     eventually("initialize reached the agent", || async {
         !agent.log().is_empty()
     })
@@ -342,7 +356,7 @@ async fn an_initialize_that_never_answers_fails_after_the_timeout() {
 async fn a_command_that_only_prints_text_fails_with_the_reason() {
     let shell = entry(json!({"command": "/bin/sh", "args": ["-c", "echo not an agent; sleep 30"]}));
     let started = Instant::now();
-    let cache = probe(&shell, None, &timings()).await;
+    let cache = probe(&shell, None, worker_path().as_deref(), &timings()).await;
     assert!(
         started.elapsed() < hang_bound(),
         "took {:?}",
