@@ -1622,3 +1622,38 @@ async fn folders_lists_a_home_folder_with_each_repository_read() {
         );
     }
 }
+
+#[tokio::test]
+async fn clone_refuses_a_bad_repository_a_path_outside_home_and_a_folder_with_files() {
+    use iii_cloud::project::clone_under;
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("workspaces/taken")).unwrap();
+    std::fs::write(home.path().join("workspaces/taken/a"), "x").unwrap();
+    let req = |repository: &str, path: &str| CloneRequest {
+        repository: repository.into(),
+        path: path.into(),
+    };
+    for (repository, path) in [
+        ("acme", "~/workspaces/x"),
+        ("acme/x y", "~/workspaces/x"),
+        ("acme/x", "/x"),
+        ("acme/x", "~/../x"),
+        ("acme/x", "~/nowhere/x"),
+        ("acme/x", "~/workspaces/.."),
+    ] {
+        let err = clone_under(home.path(), req(repository, path))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "INVALID_REQUEST", "{repository} {path}");
+    }
+    // git refuses a folder with files before it reaches GitHub.
+    let err = clone_under(home.path(), req("acme/x", "~/workspaces/taken/"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "CLONE_FAILED");
+    assert!(
+        err.message.starts_with("There is already a folder at "),
+        "{}",
+        err.message
+    );
+}

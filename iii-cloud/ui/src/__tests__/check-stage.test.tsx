@@ -3823,5 +3823,7 @@ describe('your agent doing it for you', () => {
     await stage({ ...s, agent: { ...s.agent!, state: 'starting', session_id: null, draft: true } })
     expect(region('Your agent')?.className).toContain('iii-cloud-cs-agent')
     expect(el.querySelector('.iii-cloud-mini')).toBeNull()
+    // The window gives way to the bar, and its pill stays: the agent is one press away.
+    expect(el.querySelector('.iii-cloud-mini-pill')).toBeTruthy()
   })
 })

@@ -143,6 +143,7 @@ fn ready_req() -> HandoffRequest {
         problem_ids: None,
         draft: None,
         mode: None,
+        own_words: None,
     }
 }
 
@@ -362,6 +363,7 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         problem_ids: None,
         draft: None,
         mode: None,
+        own_words: None,
     };
     let follow_up = create(&h.ctx, other_kind.clone()).await.unwrap();
     assert_eq!(
@@ -400,6 +402,7 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         problem_ids: None,
         draft: None,
         mode: None,
+        own_words: None,
     };
     assert_eq!(
         create(&h.ctx, bad).await.unwrap_err().code,
@@ -414,6 +417,7 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         problem_ids: None,
         draft: None,
         mode: None,
+        own_words: None,
     };
     assert_eq!(
         create(&h.ctx, fix).await.unwrap_err().code,
@@ -661,6 +665,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
             problem_ids: None,
             draft: None,
             mode: None,
+            own_words: None,
         },
     )
     .await
@@ -682,6 +687,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
                 problem_ids: None,
                 draft: None,
                 mode: None,
+                own_words: None,
             }
         )
         .await
@@ -823,6 +829,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
             problem_ids: None,
             draft: None,
             mode: None,
+            own_words: None,
         },
     )
     .await
@@ -876,6 +883,7 @@ async fn an_import_from_the_add_project_steps_briefs_the_folder_being_added_and_
         problem_ids: None,
         draft: None,
         mode: None,
+        own_words: None,
     };
     let brief_path = || async {
         iii_cloud::status::status(&h.ctx, StatusRequest::default())
@@ -1708,6 +1716,7 @@ async fn a_chat_with_no_folder_works_in_the_hand_offs_worktree() {
         problem_ids: None,
         draft: None,
         mode: None,
+        own_words: None,
     };
     create(&h.ctx, req).await.unwrap();
     let folder = h.ctx.store.read(|s| s.handoffs[0].workspace_path.clone());
@@ -1755,6 +1764,7 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
         problem_ids: None,
         draft: None,
         mode: None,
+        own_words: None,
     };
     // The first one is over; the follow-up goes into its chat.
     h.ctx
@@ -1835,6 +1845,7 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
         problem_ids: None,
         draft: None,
         mode: None,
+        own_words: None,
     };
     h.ctx
         .store
@@ -1869,6 +1880,7 @@ async fn a_hand_off_whose_chat_is_gone_ends_and_no_longer_takes_new_ones() {
         problem_ids: None,
         draft: None,
         mode: None,
+        own_words: None,
     };
     let b = create(&h.ctx, other).await.unwrap();
     assert!(!b.reused && b.id != first.id);
@@ -3854,6 +3866,7 @@ async fn a_failed_deployment_reaches_the_agent_whose_question_is_about_the_check
             problem_ids: None,
             draft: None,
             mode: None,
+            own_words: None,
         },
     )
     .await
@@ -3903,6 +3916,7 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
         problem_ids: None,
         draft: None,
         mode: None,
+        own_words: None,
     };
     let followed = create(&h.ctx, fix.clone()).await.unwrap();
     assert_eq!(
@@ -3949,6 +3963,7 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
                 problem_ids: None,
                 draft: None,
                 mode: None,
+                own_words: None,
             }
         }),
     )
@@ -4072,6 +4087,7 @@ fn fix_req() -> HandoffRequest {
         problem_ids: None,
         draft: None,
         mode: None,
+        own_words: None,
     }
 }
 
@@ -4539,4 +4555,115 @@ async fn with_no_agent_there_is_no_feed_and_nothing_is_sent() {
     .await
     .unwrap_err();
     assert_eq!(err.code, "NO_AGENT");
+}
+
+/// The page's sentence and its pointer, as the page sends them for a click.
+const PAGE_TEXT: &str =
+    "Fix what the check found.\nDetails: iii-cloud::handoff::brief · skill iii://iii-cloud";
+
+/// The chat's first message is `text` under the marker.
+fn first_message(h: &Harness, marker: &str, text: &str) {
+    let (marker, text) = (marker.to_string(), text.to_string());
+    let rest = h
+        .fake
+        .fns
+        .lock()
+        .unwrap()
+        .get("session::messages")
+        .cloned()
+        .unwrap();
+    h.fake.on("session::messages", move |req| {
+        if req["roles"] == json!(["user"]) && req["session_id"] == "s-ours" {
+            return Ok(json!({"messages": [{"entry_id": "u1", "message": {"role": "user", "content": [{"type": "text", "text": format!("{marker}\n{text}")}], "timestamp": 1}}]}));
+        }
+        rest(req)
+    });
+}
+
+/// The agent answers and ends its turn: what the worker sends after it, and the checks it ran.
+async fn after_one_turn(h: &Harness, w: &World) -> (Vec<String>, usize) {
+    until(h, "working", |a| a.state == AgentPhase::Working).await;
+    let checks = h.ctx.store.read(|s| s.checks.len());
+    idle_for(w, 0).await;
+    for _ in 0..40 {
+        if !continues(h).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    (continues(h), h.ctx.store.read(|s| s.checks.len()) - checks)
+}
+
+#[tokio::test]
+async fn the_persons_own_words_get_no_continue_and_no_check_of_the_workers_own() {
+    let (h, _s, _r, _ws) = setup().await;
+    accept_sends(&h);
+    let w = world();
+    let req = HandoffRequest {
+        text: Some("what can you do?".into()),
+        own_words: Some(true),
+        ..ready_req()
+    };
+    let created = create(&h.ctx, req).await.unwrap();
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    let (sent, checked) = after_one_turn(&h, &w).await;
+    assert_eq!(
+        sent,
+        Vec::<String>::new(),
+        "the agent answered: nothing pushes it on"
+    );
+    assert_eq!(checked, 0, "no check of the worker's own");
+    until(&h, "done", |a| a.state == AgentPhase::Done).await;
+    let b = h
+        .ctx
+        .store
+        .read(|s| iii_cloud::handoff::brief(s, &s.handoffs[0], &[]));
+    assert!(
+        b.next_step
+            .starts_with("The person wrote this request in their own words"),
+        "{}",
+        b.next_step
+    );
+    // The page's own request for the same thing gives it back to the check.
+    create(&h.ctx, ready_req()).await.unwrap();
+    assert!(!h.ctx.store.read(|s| s.handoffs[0].own_words));
+}
+
+#[tokio::test]
+async fn a_page_message_the_person_rewrote_before_sending_is_their_own_words() {
+    for (text, own) in [
+        ("what can you do?", true),
+        ("Fix what the check found.", false),
+    ] {
+        let (h, _s, _r, _ws) = setup().await;
+        accept_sends(&h);
+        let w = world();
+        let req = HandoffRequest {
+            text: Some(PAGE_TEXT.into()),
+            draft: Some(true),
+            ..ready_req()
+        };
+        let created = create(&h.ctx, req).await.unwrap();
+        install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+        first_message(
+            &h,
+            &created.marker,
+            &format!("{text}\nDetails: iii-cloud::handoff::brief · skill iii://iii-cloud"),
+        );
+        let (sent, _) = after_one_turn(&h, &w).await;
+        assert_eq!(h.ctx.store.read(|s| s.handoffs[0].own_words), own, "{text}");
+        assert_eq!(sent.is_empty(), own, "{text}: {sent:?}");
+    }
+}
+
+#[test]
+fn rewritten_ignores_the_marker_the_pointer_and_blank_lines() {
+    use iii_cloud::handoff::rewritten;
+    let sent = "iii-cloud hand-off 1234abcd\nFix what the check found.\n\nDetails: iii-cloud::handoff::brief · skill iii://iii-cloud";
+    assert!(!rewritten(sent, PAGE_TEXT));
+    assert!(rewritten(
+        "iii-cloud hand-off 1234abcd\nwhat can you do?",
+        PAGE_TEXT
+    ));
 }

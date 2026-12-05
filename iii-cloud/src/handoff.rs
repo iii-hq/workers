@@ -431,6 +431,8 @@ async fn join_active(
                     h.agent.problem_ids.push(id.clone());
                 }
             }
+            // The page's own request: the check leads again.
+            h.own_words = false;
             // The new items are not "told" yet by a check that ended before.
             h.person_check_sent = None;
         }
@@ -535,7 +537,9 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     }
     // The person picks items one by one: an active ready hand-off of this environment takes them
     // in (its scope grows, or becomes all) instead of a second agent starting.
+    let own = request.own_words == Some(true);
     if request.kind == HandoffKind::Ready
+        && !own
         && let Some(done) = join_active(ctx, &sel.env.id, &request).await
     {
         return Ok(done);
@@ -670,7 +674,14 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
                 .unwrap_or(h),
             _ => h,
         };
-        let sent = send_on(ctx, &h).await;
+        // The person's own words lead it from now on; the page's request gives it back to the check.
+        ctx.store.update(|s| {
+            if let Some(r) = s.handoffs.iter_mut().find(|x| x.id == h.id) {
+                r.own_words = own;
+            }
+        });
+        // Their words go as they are: never replaced by the check's open problems.
+        let sent = !own && send_on(ctx, &h).await;
         // The continue went: one message, not two.
         let delivered = if sent {
             true
@@ -768,6 +779,8 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         person_check: None,
         person_check_told: None,
         person_check_sent: None,
+        own_words: request.own_words == Some(true),
+        page_text: request.text.clone(),
     };
     // A follow-up goes into the chat the previous hand-off used, when it is still
     // there: the console's composer would only keep the text as a draft while
@@ -1185,11 +1198,40 @@ async fn find_session(ctx: &Ctx, handoff: &Handoff, local: &mut Local) -> Option
             .map(first_text)
             .unwrap_or_default();
         if text.contains(&handoff.marker) {
+            if !handoff.own_words
+                && handoff
+                    .page_text
+                    .as_deref()
+                    .is_some_and(|page| rewritten(&text, page))
+            {
+                ctx.store.update(|s| {
+                    if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == handoff.id) {
+                        h.own_words = true;
+                    }
+                });
+            }
             return Some(id.to_string());
         }
         local.other.insert(id.to_string());
     }
     None
+}
+
+/// The message that started the chat is not the page's text: the person rewrote it before sending.
+/// The marker and the pointer to the brief are the page's lines, not theirs.
+pub fn rewritten(sent: &str, page: &str) -> bool {
+    let words = |t: &str| {
+        t.lines()
+            .map(str::trim)
+            .filter(|l| {
+                !l.is_empty()
+                    && !l.starts_with("iii-cloud hand-off ")
+                    && !l.starts_with("Details: iii-cloud::handoff::brief")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    words(sent) != words(page)
 }
 
 /// Count the function calls added since the watermark.
@@ -1227,7 +1269,7 @@ async fn count_steps(ctx: &Ctx, session: &str, local: &mut Local) {
 }
 
 async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
-    let Some(handoff) = ctx
+    let Some(mut handoff) = ctx
         .store
         .read(|s| s.handoffs.iter().find(|h| h.id == id).cloned())
     else {
@@ -1265,6 +1307,10 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             Some(session) => {
                 agent.session_id = Some(session);
                 agent.draft = false;
+                // Finding the chat may have shown the person rewrote the page's message.
+                handoff.own_words = ctx
+                    .store
+                    .read(|s| s.handoffs.iter().any(|h| h.id == handoff.id && h.own_words));
             }
             None => {
                 // Never `starting` forever: no chat after 90 s means the message did not land
@@ -1497,6 +1543,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     // agent's: it hears it now (the Done branch judges only the hand-off's own checks).
     let mut person_sent = false;
     if phase == AgentPhase::Done
+        && !handoff.own_words
         && waiting_for.is_none()
         && !confirm_pending
         && matches!(
@@ -1533,6 +1580,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         if let Some(check_id) = handoff
             .person_check
             .clone()
+            .filter(|_| !handoff.own_words)
             .filter(|c| handoff.person_check_told.as_deref() != Some(c.as_str()))
         {
             // None: its run still goes; the failure reaches the agent when the run ends.
@@ -1603,10 +1651,12 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             // The agent proposed a worktree folder and waits for the person's confirmation.
             phase = AgentPhase::WaitingForYou;
             question = Some(CONFIRM_TEXT.to_string());
-        } else if matches!(
-            handoff.kind,
-            HandoffKind::Ready | HandoffKind::DeployFix | HandoffKind::Auto
-        ) {
+        } else if !handoff.own_words
+            && matches!(
+                handoff.kind,
+                HandoffKind::Ready | HandoffKind::DeployFix | HandoffKind::Auto
+            )
+        {
             // One fast check per idle stretch: does the agent still have problems to fix?
             // The agent's own mistake (the worktree on another branch) is its to fix;
             // another failure is retried, and after three in a row the hand-off stalls.
@@ -2671,7 +2721,13 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         HandoffKind::Auto => "Fix the problems that are yours in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open the pull request and hand the merge and deploy to the person (production is theirs: you never deploy it).",
     }
     .to_string();
-    let next_step = if diagnosed && h.kind == HandoffKind::DeployFix {
+    // The person's own words lead: the kind's work is context, not the task.
+    let next_step = if h.own_words {
+        "The person wrote this request in their own words: do what it asks, and only that. The problems below are context, not your task: fix, commit, push, check or open a pull request only when they ask for it.".to_string()
+    } else {
+        next_step
+    };
+    let next_step = if diagnosed && h.kind == HandoffKind::DeployFix && !h.own_words {
         format!(
             "{next_step} iii cloud's diagnosis (deploy.diagnosis) is a read-only lead, not proof: confirm it against the log before you change anything. A missing variable is never yours: only the person sets variables."
         )

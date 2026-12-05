@@ -823,6 +823,31 @@ describe('step 1: a project in iii cloud (Ov15)', () => {
     expect(go()?.textContent).toBe('Use and check')
   })
 
+  it('Run clones the repository into the folder shown, then uses it; a refused clone says why in the panel', async () => {
+    const refusal = 'There is already a folder at /home/me/workspaces/billing. Use it, or pick another path.'
+    let refuse = true
+    const h = await mount(
+      status,
+      add,
+      answers({
+        'iii-cloud::clone': () => {
+          if (refuse) throw Object.assign(new Error(`CLONE_FAILED: ${refusal}`), { code: 'CLONE_FAILED' })
+          return { path: '/home/me/workspaces/billing' }
+        },
+      }),
+    )
+    await tab()
+    await click(btn('Choose its folder'))
+    await click(btn('Run'))
+    expect(of(h, 'iii-cloud::clone')).toEqual([{ repository: 'acme/billing', path: '~/workspaces/billing' }])
+    expect(text()).toContain(refusal)
+    expect(of(h, 'iii-cloud::project::resolve')).toEqual([])
+    refuse = false
+    await click(btn('Run'))
+    expect(text()).not.toContain(refusal)
+    expect(of(h, 'iii-cloud::project::resolve')).toEqual([{ path: '~/workspaces/billing', cloud_project_id: 'p-b' }])
+  })
+
   it("a folder of another repository is refused in the project's own panel, with the worker sentence only", async () => {
     const sentence =
       'This folder is iii-hq/notes. billing is built from acme/billing: pick a folder of that repository.'
