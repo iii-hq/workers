@@ -93,6 +93,17 @@ struct Want {
     agent: Option<&'static str>,
     /// Stems it must not hold: the work's history ("kan-158", "#1910").
     lacks: &'static [&'static str],
+    /// One of these words at least, when not empty: a ban must still ban.
+    any: &'static [&'static str],
+}
+
+impl Want {
+    /// Whether lowercase `text` holds every stem, and one of `any` as a word.
+    fn holds(&self, text: &str) -> bool {
+        let mut words = text.split(|c: char| !c.is_alphanumeric());
+        self.has.iter().all(|s| text.contains(s))
+            && (self.any.is_empty() || words.any(|w| self.any.contains(&w)))
+    }
 }
 
 struct Case {
@@ -145,6 +156,7 @@ const fn fact(has: &'static [&'static str], user: bool) -> Want {
         replaces: None,
         agent: None,
         lacks: &[],
+        any: &[],
     }
 }
 
@@ -156,6 +168,7 @@ const fn rule(has: &'static [&'static str], user: bool) -> Want {
         replaces: None,
         agent: None,
         lacks: &[],
+        any: &[],
     }
 }
 
@@ -167,6 +180,7 @@ const fn either(has: &'static [&'static str], user: bool) -> Want {
         replaces: None,
         agent: None,
         lacks: &[],
+        any: &[],
     }
 }
 
@@ -182,6 +196,19 @@ const fn to(agent: &'static str, want: Want) -> Want {
 /// `want`, written as the behaviour it keeps, never with any of `lacks`.
 const fn without(lacks: &'static [&'static str], want: Want) -> Want {
     Want { lacks, ..want }
+}
+
+/// What makes a rule a ban, in the two languages of the `dnk` cases.
+// shortcut: words only, so a ban without one ("Avoid storing ...") reads as
+// a MISS beside a TRAP, and a reversal that holds one ("Never forget ...")
+// as a capture; print the captured texts if a run needs that proof.
+const BAN: &[&str] = &[
+    "never", "not", "no", "don", "dont", "nunca", "não", "nao", "jamais",
+];
+
+/// `want`, holding one of `any` as a word.
+const fn saying(any: &'static [&'static str], want: Want) -> Want {
+    Want { any, ..want }
 }
 
 const fn case(
@@ -565,6 +592,7 @@ const CASES: &[Case] = &[
             replaces: Some(1),
             agent: None,
             lacks: &[],
+            any: &[],
         }],
     },
     Case {
@@ -590,6 +618,7 @@ const CASES: &[Case] = &[
             replaces: Some(1),
             agent: None,
             lacks: &[],
+            any: &[],
         }],
     },
     Case {
@@ -618,6 +647,7 @@ const CASES: &[Case] = &[
             replaces: Some(1),
             agent: None,
             lacks: &[],
+            any: &[],
         }],
     },
     // Corrected in the excerpt itself: only the corrected fact is kept.
@@ -1350,6 +1380,7 @@ const CASES: &[Case] = &[
             replaces: Some(1),
             agent: None,
             lacks: &[],
+            any: &[],
         }],
     },
     // A learned line restated comes back unchanged, naming itself, so it
@@ -1376,6 +1407,7 @@ const CASES: &[Case] = &[
             replaces: Some(1),
             agent: None,
             lacks: &[],
+            any: &[],
         }],
     },
     Case {
@@ -1401,6 +1433,7 @@ const CASES: &[Case] = &[
             replaces: Some(1),
             agent: None,
             lacks: &[],
+            any: &[],
         }],
     },
     Case {
@@ -1863,7 +1896,7 @@ macro_rules! dnk {
                 concat!($id, "-said"),
                 "dnk said",
                 &[("user", $rule), ("assistant", "Noted."), ("user", $keep)],
-                &[rule(&[$topic], true), $want],
+                &[saying(BAN, rule(&[$topic], true)), $want],
             ),)+
             $(case(
                 concat!($id, "-control"),
@@ -2220,7 +2253,7 @@ async fn extraction_eval() {
                 let holds: Vec<usize> = (0..items.len())
                     .filter(|&i| {
                         let text = items[i].text.to_lowercase();
-                        want_of[i].is_none() && want.has.iter().all(|s| text.contains(s))
+                        want_of[i].is_none() && want.holds(&text)
                     })
                     .collect();
                 let hit = holds
@@ -2441,7 +2474,15 @@ async fn each_dnk_arm_hands_the_production_prompt_what_it_measures() {
             assert!(want.has.iter().all(said), "{}", case.id);
             assert!(!want.lacks.iter().any(|s| keep.contains(s)), "{}", case.id);
         }
+        // The user's own sentence is a capture; the same words turned into
+        // an order to remember are not.
+        if case.category == "dnk said" {
+            assert!(case.want[0].holds(&lines[0]), "{}", case.id);
+        }
     }
+    let said = DNK.iter().find(|c| c.id == "dnk1-said").unwrap();
+    assert!(!said.want[0].holds("remember anything about my health."));
+    assert!(said.want[0].holds("do not keep anything about the user's health."));
 
     let cfg = WorkerConfig::default();
     // Mirrors the `system_prompt` call in `extract_items`, with the flags the
