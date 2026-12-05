@@ -47,8 +47,8 @@ function effortSupported(
  * A prompt whose agent profile is not served (or could not be read) still
  * goes, under the chat's default profile. When the folder lookup did not
  * finish (`workingDir` undefined; `null` is a lookup that found none) it
- * stays in the composer for a manual send, so it never starts before the
- * chat's own lookup sets a folder. Returns the chat's id.
+ * stays in the composer for a manual send, so the automatic send never
+ * starts before the chat's own lookup sets a folder. Returns the chat's id.
  */
 export function openExamplePrompt(
   api: PromptChatApi,
