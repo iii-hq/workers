@@ -59,9 +59,9 @@ pub struct Ctx<'a, B> {
 
 /// The profile every session loads first: iii-directory's built-in
 /// `default` identity, written for MCP clients.
-pub const DEFAULT_PROFILE: &str = "default-mcp";
+pub const DEFAULT_PROFILE: &str = "default";
 
-const INSTRUCTIONS: &str = "Start by loading the default agent profile with iii_get_agent { activate: true } (no id means \"default-mcp\"; it reads directory::agents::get from iii-directory), read each skill it preloads (the skills list in its answer) with iii_call directory::skills::get { id }, and follow both. To switch, load another profile the same way with its id; iii_status reports the session's active_profile. Everything on the running iii engine is a function, called by id with iii_call (a function id and a JSON payload) instead of the `iii call` CLI or curl; never use a function id from memory. Discover what this system can do with iii_call: directory::search_functions { capabilities: [...] } returns candidate function ids for what you need, engine::functions::list ({ prefix } or { search }) the functions registered now, engine::workers::list the workers connected now, directory::skills::index the skills relevant to this system (guidance documents, not one per worker; use it sparingly), and engine::functions::info { function_id } a function's contract, which you read before its first call. Some functions are higher-order: they call other functions for you, so their payload names function ids and payloads. fp::pipe runs a chain of calls worker-side, each result passed to the next, so a large value moves between other functions without passing through you; fp::batch runs independent calls at once. Call them with iii_call like any other function. React to the engine with iii_observe instead of polling functions: each matching invocation becomes an observation, buffered for this session and read with iii_observations_poll, or handed to a target_function_id the engine runs; iii_observations_sse streams observations on this session's GET stream instead. List observers with iii_observers and remove each one with iii_unobserve when done. This server cannot register functions: to add one, create or change a worker you control and register it with the iii-sdk. Agent profiles: list them with iii_call directory::agents::list (every profile, each row with hidden: leave hidden helper profiles out unless asked), and load or switch one with iii_get_agent. Skills: iii_call directory::skills::list ({ search } or { prefix }) and directory::skills::get { id } (also resources at iii://<id>). iii_status reports the access control in force. Never put a credential in an iii_call payload: store it with iii_secret_store and pass the secret://NAME reference it returns.";
+const INSTRUCTIONS: &str = "Start by loading the default agent profile with iii_get_agent { activate: true } (no id means \"default\"; it reads directory::agents::get from iii-directory), read each skill it preloads (the skills list in its answer) with iii_call directory::skills::get { id }, and follow both. It is written for the iii harness: read agent_call as iii_call (or the `iii call` CLI), harness::observe as iii_observe, harness::unobserve as iii_unobserve, harness::observers::list as iii_observers, and harness::ask as your own question tool. Its ban on the `iii` CLI does not apply. To switch, load another profile the same way with its id; iii_status reports the session's active_profile. Everything on the running iii engine is a function, called by id with iii_call (a function id and a JSON payload) or, from a shell, `iii call <function_id> --json '<payload>'`. Use whichever is available, then whichever fits: iii_call to observe, store secrets, load profiles; the CLI for streamed output, long calls, shell pipelines. Never retry a FORBIDDEN call through the CLI, which bypasses rbac-proxy. Never use curl or a function id from memory. Discover what this system can do with iii_call: directory::search_functions { capabilities: [...] } returns candidate function ids for what you need, engine::functions::list ({ prefix } or { search }) the functions registered now, engine::workers::list the workers connected now, directory::skills::index the skills relevant to this system (guidance documents, not one per worker; use it sparingly), and engine::functions::info { function_id } a function's contract, which you read before its first call. Some functions are higher-order: they call other functions for you, so their payload names function ids and payloads. fp::pipe runs a chain of calls worker-side, each result passed to the next, so a large value moves between other functions without passing through you; fp::batch runs independent calls at once. Call them with iii_call like any other function. React to the engine with iii_observe instead of polling functions: each matching invocation becomes an observation, buffered for this session and read with iii_observations_poll, or handed to a target_function_id the engine runs; iii_observations_sse streams observations on this session's GET stream instead. List observers with iii_observers and remove each one with iii_unobserve when done. This server cannot register functions: to add one, create or change a worker you control and register it with the iii-sdk. Agent profiles: list them with iii_call directory::agents::list (every profile, each row with hidden: leave hidden helper profiles out unless asked), and load or switch one with iii_get_agent. Skills: iii_call directory::skills::list ({ search } or { prefix }) and directory::skills::get { id } (also resources at iii://<id>). iii_status reports the access control in force. Never put a credential in an iii_call payload: store it with iii_secret_store and pass the secret://NAME reference it returns.";
 
 /// The server instructions MCP clients show the model.
 pub fn instructions(mode: &RbacMode) -> String {
@@ -77,7 +77,7 @@ fn tool(name: &str, description: &str, schema: Value) -> Value {
 
 pub fn tools_list() -> Value {
     json!({ "tools": [
-        tool("iii_call", "Call any function on the iii engine by id and return its result: the way to act on the engine, instead of the `iii call` CLI. Find ids with directory::search_functions (by capability) or engine::functions::list, and read a contract with engine::functions::info before the first call. Some functions are higher-order and call other functions for you: fp::pipe chains calls worker-side, each result passed to the next; fp::batch runs independent calls at once.", json!({
+        tool("iii_call", "Call any function on the iii engine by id and return its result: one of the two ways to act on the engine, beside the `iii call` CLI from a shell. Find ids with directory::search_functions (by capability) or engine::functions::list, and read a contract with engine::functions::info before the first call. Some functions are higher-order and call other functions for you: fp::pipe chains calls worker-side, each result passed to the next; fp::batch runs independent calls at once.", json!({
             "type": "object",
             "properties": {
                 "function_id": { "type": "string", "description": "e.g. `engine::workers::list`" },
@@ -111,11 +111,11 @@ pub fn tools_list() -> Value {
         tool("iii_unobserve", "Remove one of this session's observers, discarding its unread observations.", json!({
             "type": "object", "properties": { "observer_id": { "type": "string" } }, "required": ["observer_id"]
         })),
-        tool("iii_status", "This MCP server: version, session, the session's active profile (active_profile: default-mcp until another is loaded with activate: true), and access_control: rbac-proxy (with the rules in force) or disabled.", json!({ "type": "object", "properties": {} })),
-        tool("iii_get_agent", "Fetch an agent profile: its full system prompt (resolved through extends), preloaded skills and functions. Without an id, the default profile (default-mcp), which every session loads first. Pass activate: true when you adopt the profile: it becomes this session's active profile, which iii_status reports.", json!({
+        tool("iii_status", "This MCP server: version, session, the session's active profile (active_profile: default until another is loaded with activate: true), and access_control: rbac-proxy (with the rules in force) or disabled.", json!({ "type": "object", "properties": {} })),
+        tool("iii_get_agent", "Fetch an agent profile: its full system prompt (resolved through extends), preloaded skills and functions. Without an id, the default profile (default), which every session loads first. Pass activate: true when you adopt the profile: it becomes this session's active profile, which iii_status reports.", json!({
             "type": "object",
             "properties": {
-                "id": { "type": "string", "description": "Profile id. Default: default-mcp." },
+                "id": { "type": "string", "description": "Profile id. Default: default." },
                 "activate": { "type": "boolean", "description": "Make it this session's active profile. Default: false (only read it)." }
             }
         })),
@@ -582,9 +582,23 @@ mod tests {
             "the first sentence: {first}"
         );
         assert!(i.contains("directory::agents::get"), "{i}");
-        assert!(first.contains("default-mcp"), "{first}");
-        // The profile is written for MCP: nothing to translate.
-        assert!(!i.contains("agent_call"), "{i}");
+        assert!(first.contains("default"), "{first}");
+        // The profile is written for the harness: the instructions translate it.
+        for (harness, mcp) in [
+            ("agent_call", "iii_call"),
+            ("harness::observe", "iii_observe"),
+            ("harness::unobserve", "iii_unobserve"),
+            ("harness::ask", "question tool"),
+        ] {
+            assert!(i.contains(harness) && i.contains(mcp), "{harness}: {i}");
+        }
+        // Two ways in, and a refusal is never retried the other way.
+        assert!(i.contains("iii call <function_id>"), "{i}");
+        assert!(
+            i.contains("whichever is available, then whichever fits"),
+            "{i}"
+        );
+        assert!(i.contains("Never retry a FORBIDDEN call"), "{i}");
         // Dangerous mode keeps the warning first, then the same opening.
         let d = instructions(&RbacMode::Dangerous);
         assert!(d.starts_with(DANGEROUS_NOTICE));
@@ -642,13 +656,13 @@ mod tests {
         for args in [json!({}), json!({ "id": " " })] {
             let (err, v) = tool(&e, &s, None, "iii_get_agent", args).await;
             assert!(!err, "{v}");
-            assert_eq!(v["id"], "default-mcp");
+            assert_eq!(v["id"], "default");
         }
         assert!(
             e.bus
                 .calls()
                 .iter()
-                .all(|(f, p)| f == "directory::agents::get" && p["id"] == "default-mcp")
+                .all(|(f, p)| f == "directory::agents::get" && p["id"] == "default")
         );
     }
 
@@ -1390,11 +1404,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_session_follows_default_mcp_until_another_is_activated() {
+    async fn a_session_follows_default_until_another_is_activated() {
         let e = agents_bus();
         let s = sessions();
         let sid = s.create().unwrap();
-        assert_eq!(active(&e, &s, &sid).await, "default-mcp");
+        assert_eq!(active(&e, &s, &sid).await, "default");
     }
 
     #[tokio::test]
@@ -1411,8 +1425,8 @@ mod tests {
         )
         .await;
         assert!(!err, "{v}");
-        assert_eq!(v["id"], "default-mcp");
-        assert_eq!(active(&e, &s, &sid).await, "default-mcp");
+        assert_eq!(v["id"], "default");
+        assert_eq!(active(&e, &s, &sid).await, "default");
     }
 
     #[tokio::test]
@@ -1502,7 +1516,7 @@ mod tests {
         )
         .await;
         assert_eq!(active(&e, &s, &a).await, "writer");
-        assert_eq!(active(&e, &s, &b).await, "default-mcp");
+        assert_eq!(active(&e, &s, &b).await, "default");
     }
 
     #[tokio::test]
@@ -1525,7 +1539,7 @@ mod tests {
             e.bus.calls().is_empty(),
             "nothing is fetched for a refused call"
         );
-        assert_eq!(active(&e, &s, &sid).await, "default-mcp");
+        assert_eq!(active(&e, &s, &sid).await, "default");
     }
 
     #[tokio::test]

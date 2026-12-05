@@ -1,5 +1,5 @@
 import { formatRelative } from '@iii-dev/console-ui/format'
-import { CircleAlert, KeyRound, LoaderCircle } from 'lucide-react'
+import { CircleAlert, ExternalLink, KeyRound, LoaderCircle } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Chip } from '@/components/ui/Chip'
@@ -19,8 +19,10 @@ import {
   keyInputReady,
   keyReference,
   keyStore,
+  preferredSource,
   SECRETS_WORKER,
   type SecretMeta,
+  secretRef,
   secretRefName,
   storeKey,
 } from '@/lib/secrets'
@@ -216,6 +218,8 @@ export function SecretKeyField({
     }
   }
 
+  // With no key yet there is nothing to report on: the empty field says it.
+  const hasKey = Boolean(value?.trim()) || Boolean(referenced)
   const tone = status?.checking
     ? 'neutral'
     : status?.error
@@ -232,6 +236,7 @@ export function SecretKeyField({
         : status
           ? 'Not connected'
           : null
+  const shownChip = hasKey || status?.checking ? chip : null
   const locked = disabled || busy !== null
 
   const actions = (
@@ -287,14 +292,79 @@ export function SecretKeyField({
     )
   } else if (editing || (!value?.trim() && !referenced)) {
     const pending = input ?? defaultKeyInput(detection)
-    body = (
+    // Nothing to choose between (no key found on this machine, one store):
+    // the field is the paste box with Save beside it, and one line under.
+    const simple =
+      stores.length === 1 &&
+      !detection?.stored &&
+      !preferredSource(detection) &&
+      pending.mode === 'paste'
+    const inUseFromEnv =
+      !value?.trim() && status?.source === 'env' ? (
+        <p className="text-body leading-relaxed text-ink-faint">
+          In use now: <span className="font-mono">{name}</span> from the
+          worker's environment. Choose where to keep it to manage it here.
+        </p>
+      ) : null
+    body = simple ? (
       <div className="flex flex-col gap-2">
-        {!value?.trim() && status?.source === 'env' ? (
-          <p className="text-body leading-relaxed text-ink-faint">
-            In use now: <span className="font-mono">{name}</span> from the
-            worker's environment. Choose where to keep it to manage it here.
-          </p>
-        ) : null}
+        {inUseFromEnv}
+        <div className="flex items-start gap-2">
+          <KeyChoice
+            name={name}
+            detection={detection}
+            value={pending}
+            onChange={setInput}
+            disabled={locked}
+            stores={stores}
+            envFile={envFile}
+            className="min-w-0 flex-1"
+          />
+          {editing && (value?.trim() || referenced) ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setEditing(false)}
+              disabled={locked}
+              className="h-9 shrink-0"
+            >
+              Cancel
+            </Button>
+          ) : null}
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => void store(pending)}
+            disabled={locked || !keyInputReady(pending)}
+            className="h-9 shrink-0"
+          >
+            {busy === 'store' ? 'Saving…' : 'Save key'}
+          </Button>
+        </div>
+        <p className="text-xs leading-4 text-ink-faint">
+          {keysUrl ? (
+            <>
+              <a
+                href={keysUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-sm text-ink hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              >
+                Create an API key
+                <ExternalLink className="size-4" aria-hidden />
+              </a>
+              <span aria-hidden className="mx-1.5">
+                ·
+              </span>
+            </>
+          ) : null}
+          Encrypted on this machine; configuration only gets{' '}
+          <span className="font-mono text-ink">{secretRef(name)}</span>.
+        </p>
+      </div>
+    ) : (
+      <div className="flex flex-col gap-2">
+        {inUseFromEnv}
         <KeyChoice
           name={name}
           detection={detection}
@@ -419,19 +489,19 @@ export function SecretKeyField({
     <section
       aria-label={label}
       className={cn(
-        'flex flex-col gap-4 rounded-xl bg-surface p-5 font-inter text-[15px] text-ink ring-1 ring-inset ring-edge',
+        'flex flex-col gap-3 rounded-xl bg-surface p-4 font-inter text-sm text-ink ring-1 ring-inset ring-edge',
         className,
       )}
     >
       <header className="flex items-center justify-between gap-3">
         <span className="flex min-w-0 items-center gap-2.5">
           <KeyRound className="size-4 shrink-0 text-ink-faint" aria-hidden />
-          <span className="text-[15px] font-medium text-ink">{label}</span>
+          <span className="text-sm font-medium text-ink">{label}</span>
         </span>
-        {chip ? <Chip tone={tone}>{chip}</Chip> : null}
+        {shownChip ? <Chip tone={tone}>{shownChip}</Chip> : null}
       </header>
       {body}
-      {status?.error && !status.checking ? (
+      {status?.error && !status.checking && hasKey ? (
         <p className="flex items-start gap-2 text-body leading-relaxed text-warn-strong">
           <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
           <span>{status.error}</span>

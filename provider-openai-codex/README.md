@@ -176,6 +176,15 @@ provider id `openai`.
   streaming starts; it never replays content already delivered. The router
   owns other retry policy.
 
+## Fast mode
+
+The Codex `/models` catalog lists each model's `service_tiers`; a model with
+a `priority` tier gets a `fast` speed in the router catalog, with the
+catalog's own description. `provider_options.openai-codex.speed: "fast"` then
+sends `service_tier: "priority"` (what the Codex CLI's Fast sends). Models
+without the tier never get the field. A 400/403 about the tier is retried
+once at standard; a 429 is not (the plan's limits are shared).
+
 ## Image generation
 
 `provider::openai-codex::image::generate` and

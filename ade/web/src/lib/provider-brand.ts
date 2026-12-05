@@ -15,6 +15,10 @@ const BRAND_COLORS: Record<string, string> = {
   kimi: 'var(--color-glyph-teal)',
   openrouter: 'var(--color-glyph-purple)',
   zai: 'var(--color-glyph-rose)',
+  // The judges' marks (`lib/judge-marks`), by `judge-<id>`.
+  'judge-typesafe': '#e551ba',
+  'judge-clef': '#f38020',
+  'judge-laya': '#2a78d6',
 }
 
 export function providerBrandColor(

@@ -1,7 +1,7 @@
 # workflow worker
 
 A deterministic DAG orchestrator running over the iii harness. Accepts
-`workflow::start` / `workflow::tick` / `workflow::stop` / `workflow::pause` /
+`workflow::start` / `workflow::stop` / `workflow::pause` /
 `workflow::resume` / `workflow::skip` calls; persists run
 state in state; fans out nodes as child harness sessions with deterministic
 ids so duplicate deliveries are idempotent.
@@ -22,7 +22,10 @@ The last — `harness::hook::on-pre-generate` → inject-guidance — follows th
 `inject_guidance` knob in the `workflow` configuration entry (ON by default):
 turning it off shrinks prompts (the harness's `# Granted functions` catalog
 still advertises the `workflow::*` ids) and the worker observes or disposes it
-hot, no restart.
+hot, no restart. Its filter leaves out node sessions and sessions running as
+the kit's `workflow` profile (hook input `agent_id: "workflow"`), whose prompt
+carries its own run protocol; a harness that sends no `agent_id` gives the
+guidance to every other session.
 
 ---
 
@@ -1025,12 +1028,16 @@ to wait for one run, use args, never filters.
 | `harness::hook::on-pre-call` | args `{ functions: ["workflow::start", "workflow::list", "workflow-result::submit"], on_error: "fail_closed", timeout_ms: 30000 }` | `workflow::stamp-reply` | the pre-call hook input; returns the hook decision, with the caller's session stamped as `caller_session_id` and, on `workflow::start` without a `title`, the call's `description` as `title`. A hook error or timeout refuses the agent's call |
 | `harness::hook::on-post-turn` | args `{ sessions: ["wf_*"], on_error: "fail_open", timeout_ms: 30000, retry_prompt: <answer-format nudge> }` | `workflow::validate-result` | the post-turn hook input; returns `deny` with a reason for a JSON node's answer that is not a JSON value matching its schema, unless a wake is armed. An error or timeout passes the turn, and reconcile still checks the result |
 | `harness::hook::on-pre-generate` | args `{ sessions: ["wf_*"], on_error: "fail_open", timeout_ms: 5000, input: ["generate.system_prompt"] }` | `workflow::inject-result-contract` | the envelope and the system prompt; returns the prompt with the JSON node's result contract appended, or no mutation for a text node, a finished or stale attempt and any failed read. An error or timeout leaves the prompt as it is |
-| `harness::hook::on-pre-generate` | args `{ on_error: "fail_open", inject_prompt: <workflow guidance> }`, only while `inject_guidance` is on | `workflow::inject-guidance` | not called: the harness joins `inject_prompt` into the system prompt |
+| `harness::hook::on-pre-generate` | args `{ on_error: "fail_open", inject_prompt: <workflow guidance> }`, filters `{ "$and": [{ "$not": { "input.session_id": { "$prefix": "wf_" } } }, { "input.agent_id": { "$nin": ["workflow"] } }] }`, only while `inject_guidance` is on | `workflow::inject-guidance` | not called: the harness joins `inject_prompt` into the system prompt |
 | `configuration::on-updated` | filters on `input.id` and `input.event_type` (through `iii-config-client`) | `workflow::on-config-change` | the configuration event (`capture: [output]`, read as `payload.output`) |
 
 A `sweep_expression` change observes the new expression first, then disposes
 the old observer; if the cron worker refuses the new expression
 (`INVALID_CRON_EXPRESSION`), the old observer and schedule stay.
+
+These targets and the queued `workflow::tick` are registered with
+`metadata.internal`: hidden from `engine::functions::list` and
+`directory::search_functions`, still delivered by id.
 
 ## Console UI
 

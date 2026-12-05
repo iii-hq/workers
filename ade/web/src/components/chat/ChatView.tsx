@@ -216,6 +216,7 @@ import {
   type AssistantMessage,
   type Attachment,
   type Conversation,
+  DEFAULT_SPEED,
   DEFAULT_THINKING_LEVEL,
   type FunctionCallMessage,
   type Message,
@@ -223,13 +224,18 @@ import {
   type ModelId,
   type ModelOption,
   type ObserverFiredData,
+  type SpeedLevel,
   type SystemMessage,
   type ThinkingLevel,
   type ThoughtMessage,
   type UserMessage,
   type WorkingDirScope,
 } from '@/types/chat'
-import type { PageCommandsApi } from '@/types/injectable-ui'
+import type {
+  ComposerControlProps,
+  ComposerControlRegistration,
+  PageCommandsApi,
+} from '@/types/injectable-ui'
 import { AccountDot } from './AccountCard'
 import { ActiveSubagentChips } from './ActiveSubagentChips'
 import { AgentProfilePicker } from './AgentProfilePicker'
@@ -262,6 +268,7 @@ import { isSessionSubmitBlockedByHydration } from './chat-submit-blocking'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
+import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
 import { MessageList } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
@@ -270,6 +277,7 @@ import type { OffscreenQuestions, QuestionJumps } from './question-jump'
 import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
+import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
 import {
   draftWithPulledBack,
   pullBackQueued,
@@ -373,6 +381,8 @@ interface ChatViewProps {
   onBack?: () => void
   onUpdateModel: (id: string, model: ModelId) => void
   onUpdateThinkingLevel: (id: string, level: ThinkingLevel) => void
+  /** Persist the chat's inference speed; absent hides the Speed switch. */
+  onUpdateSpeed?: (id: string, speed: SpeedLevel) => void
   onUpdateWorkingDir: (id: string, dir: string | null) => void
   onAppendMessage: (id: string, message: Message) => void
   onPatchMessage: (id: string, messageId: string, patch: MessagePatch) => void
@@ -420,6 +430,15 @@ interface ChatViewProps {
   asideSide?: 'left' | 'right'
 }
 
+/** The Judge row while no judge worker's picker is registered. */
+const JUDGE_SETUP_CONTROL: ComposerControlRegistration = {
+  id: 'judge-setup',
+  label: 'Judge',
+  render: ({ locked }: ComposerControlProps) => (
+    <JudgeSetupPill disabled={locked} />
+  ),
+}
+
 /** Coordinate a conversation's composer, transcript and file navigation using its own workspace. */
 export function ChatView({
   conversation,
@@ -433,6 +452,7 @@ export function ChatView({
   onBack,
   onUpdateModel,
   onUpdateThinkingLevel,
+  onUpdateSpeed,
   onUpdateWorkingDir,
   onAppendMessage,
   onPatchMessage,
@@ -497,6 +517,14 @@ export function ChatView({
   const handleThinkingLevelChange = useCallback(
     (next: ThinkingLevel) => onUpdateThinkingLevel(conversation.id, next),
     [conversation.id, onUpdateThinkingLevel],
+  )
+  const speed = conversation.speed ?? DEFAULT_SPEED
+  const handleSpeedChange = useMemo(
+    () =>
+      onUpdateSpeed
+        ? (next: SpeedLevel) => onUpdateSpeed(conversation.id, next)
+        : undefined,
+    [conversation.id, onUpdateSpeed],
   )
   /* Lives on the conversation record, not in local state: the interactive
  picker is on the new-session screen, so a reset on a tab switch (ChatPanel
@@ -1556,6 +1584,17 @@ export function ChatView({
     return match?.contextWindow
   }, [modelOptions, effectiveModel])
 
+  /* The speed a send names: only for a model that advertises speed tiers
+ (anything else keeps today's request byte-for-byte), and then always,
+ standard included, so switching back from Fast takes effect on the next
+ turn instead of the harness carrying the last turn's choice forward. */
+  const sendSpeed = useMemo(() => {
+    const match = modelOptions.find((o) => o.id === effectiveModel)
+    return speedOptionsFor(match).length > 0
+      ? effectiveSpeed(match, speed)
+      : undefined
+  }, [modelOptions, effectiveModel, speed])
+
   /* What the send path may do with an attached picture. `undefined` when the
  catalog has no row or the router said nothing — the attachment router
  treats that as "send it", so a missing capability flag never silently
@@ -1703,12 +1742,24 @@ export function ChatView({
   // The same test as `agentPicker` below: without the picker, `agent` controls sit in the Options list.
   const hasAgentPicker = !!conversationsCtx && !side
   const composerControls = useMemo(() => {
-    if (extComposerControls.length === 0 || !setSessionMetadata) return null
+    if (!setSessionMetadata) return null
+    // The judge worker's picker appears only once its hub runs; until then
+    // the Judge row offers to set one up, so there is always a way in.
+    const controls: ComposerControlRegistration[] = [
+      ...[...extComposerControls].sort(compareChips),
+    ]
+    if (
+      backend.id === 'real' &&
+      !controls.some((control) => control.id === JUDGE_CONTROL_ID)
+    ) {
+      controls.push(JUDGE_SETUP_CONTROL)
+    }
+    if (controls.length === 0) return null
     const metadata = conversation.sessionMetadata ?? {}
     const setMetadata = (patch: Record<string, unknown>) =>
       setSessionMetadata(conversation.id, patch)
     return composerControlNodes(
-      [...extComposerControls].sort(compareChips),
+      controls,
       {
         sessionId: conversation.id,
         isStreaming: streamingIndicator,
@@ -1723,6 +1774,7 @@ export function ChatView({
   }, [
     extComposerControls,
     setSessionMetadata,
+    backend.id,
     conversation.id,
     conversation.sessionMetadata,
     conversation.agentProfile,
@@ -1906,8 +1958,18 @@ export function ChatView({
   const [defaultWorkingDir, setDefaultWorkingDir] = useState<string | null>(
     null,
   )
+  // The default comes from the harness, which a starting stack brings up
+  // last: both lookups below run again once it is there, so a page opened
+  // early still starts new chats in the project folder. Its worker shows up
+  // before its functions register, so they also run again when the folder
+  // catalogue (registered with `harness::filesystem::info`) arrives.
+  const harnessReady = conversationsCtx
+    ? isHarnessAvailable(conversationsCtx.harnessStatus)
+    : false
+  const harnessFolders = chatCaps.folders
+  // biome-ignore lint/correctness/useExhaustiveDependencies: harnessFolders re-runs the lookup once the harness's functions register.
   useEffect(() => {
-    if (!workingDirEnabled) return
+    if (!workingDirEnabled || !harnessReady) return
     let cancelled = false
     void fetchDefaultWorkingDir().then((dir) => {
       if (!cancelled) setDefaultWorkingDir(dir)
@@ -1915,7 +1977,7 @@ export function ChatView({
     return () => {
       cancelled = true
     }
-  }, [workingDirEnabled])
+  }, [workingDirEnabled, harnessReady, harnessFolders])
 
   // Default a fresh draft to the last-used harness project (the catalog in
   // data/harness-projects.json), falling back to the stack's launch dir
@@ -1924,8 +1986,9 @@ export function ChatView({
   // the patch so an explicit pick or the first send racing this fetch wins).
   // Visible immediately in the picker chip — a default, not a silent one.
   const prefillWorkingDir = conversationsCtx?.prefillWorkingDir
+  // biome-ignore lint/correctness/useExhaustiveDependencies: harnessFolders re-runs the prefill once the harness's functions register.
   useEffect(() => {
-    if (!workingDirEnabled || !prefillWorkingDir) return
+    if (!workingDirEnabled || !harnessReady || !prefillWorkingDir) return
     if (!conversation.draft || conversation.workingDir != null) return
     let cancelled = false
     void fetchNewChatWorkingDir().then((dir) => {
@@ -1936,6 +1999,8 @@ export function ChatView({
     }
   }, [
     workingDirEnabled,
+    harnessReady,
+    harnessFolders,
     prefillWorkingDir,
     conversation.draft,
     conversation.workingDir,
@@ -2644,6 +2709,7 @@ export function ChatView({
               sessionId,
               messageId,
               thinkingLevel,
+              speed: sendSpeed,
               systemPrompt,
               skills,
               ...(agentId ? { agent: agentId } : {}),
@@ -2709,6 +2775,7 @@ export function ChatView({
             sessionId,
             messageId,
             thinkingLevel,
+            speed: sendSpeed,
             systemPrompt,
             skills,
             ...(agentId ? { agent: agentId } : {}),
@@ -3041,6 +3108,7 @@ export function ChatView({
       conversation.workingDir,
       effectiveModel,
       thinkingLevel,
+      sendSpeed,
       handleThinkingLevelChange,
       effectiveSystemPrompt,
       sessionId,
@@ -4459,6 +4527,8 @@ export function ChatView({
                 showPermissionMode={approvalEnabled}
                 thinkingLevel={thinkingLevel}
                 onThinkingLevelChange={handleThinkingLevelChange}
+                speed={speed}
+                onSpeedChange={side ? undefined : handleSpeedChange}
                 onModelChange={modelSwitch.request}
                 showWorkingDir={workingDirEnabled && !side}
                 workingDir={conversation.workingDir ?? null}

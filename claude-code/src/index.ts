@@ -77,7 +77,7 @@ const holder: ConfigHolder = { current: bootConfig };
 // it is chained off the config reload rather than awaited: `claude::*` must
 // register whether or not there is a terminal host to prepare. Everything a
 // SESSION depends on (its folder, the plugin there, the http address,
-// default-mcp) is prepared when the session starts, by
+// the default profile) is prepared when the session starts, by
 // claude::terminal::describe.
 let prepared: HostPrepared = {
   home: bootConfig.terminal.workspace_dir,

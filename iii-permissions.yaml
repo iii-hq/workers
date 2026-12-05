@@ -680,15 +680,16 @@ rules:
   - fp::max
   - fp::groupBy
   - fp::countBy
-  # github: read-only GitHub queries (list/view/diff/checks/search) are safe
-  # reads. Mutations (create/edit/merge/comment/review/close/rerun/cancel/
-  # workflow run/release create) and the escape hatches (github::exec —
-  # arbitrary gh commands; github::api — any REST endpoint including writes)
-  # stay at the needs_approval default.
+  # github: read-only GitHub queries (list/view/diff/checks/attention/search)
+  # are safe reads. Mutations (create/edit/merge/comment/reply/review/close/
+  # rerun/cancel/workflow run/release create) and the escape hatches
+  # (github::exec — arbitrary gh commands; github::api — any REST endpoint
+  # including writes) stay at the needs_approval default.
   - github::pr::list
   - github::pr::view
   - github::pr::diff
   - github::pr::checks
+  - github::pr::attention
   - github::pr::watch-status
   # Read-only webhook prerequisite checklist; enable-http-listener and
   # enable-webhooks change configuration and keep needs_approval.

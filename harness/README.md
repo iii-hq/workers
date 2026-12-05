@@ -131,7 +131,7 @@ workers from the local source tree with `iii compose`.
 ## Working with iii
 
 iii is a language agnostic runtime where services, agents, and tools are
-composed of the same things: workers, functions, and observers. One engine
+composed of functions, organized as workers that roughly map to individual services. One engine
 holds a live registry of every connected worker, their functions, and the
 observers of those functions. Calls route worker to engine to worker, so the
 language, runtime, and location of a worker are invisible; the function id is
@@ -382,13 +382,18 @@ Reasoning is sticky the same way: a send that names neither
 `thinking_level` nor `provider_options` keeps the prior turn's pair, so an
 omitted field never silently resets the effort (which would also bust the
 provider's messages cache). Naming either field replaces the pair —
-`provider_options: {}` resets to the provider default.
+`provider_options: {}` resets to the provider default. The provider's
+`speed` (fast mode, see llm-router § Speed) rides in the same
+`provider_options` slice, so it is sticky with the effort: a send that names
+neither field keeps the prior turn's speed, and naming either replaces it.
 
 `options.reasoning: "lowest"` asks the harness to choose the effort instead:
 the first entry other than `none` in the model's `reasoning_efforts`, else
 `minimal` for a model that only reports `supports_thinking`, else no effort
-(the provider decides). It cannot be combined with `thinking_level` or
-`provider_options`, fails the send when the router has no catalog row for
+(the provider decides). It cannot be combined with `thinking_level` or a
+`provider_options` reasoning key (`reasoning_effort`, `thinking`); other
+provider knobs, such as `speed`, ride along and survive the resolution. It
+fails the send when the router has no catalog row for
 the model, and the send response reports the choice as `reasoning`
 (`thinking_level` and the native `reasoning_effort`). Later sends inherit it
 like any explicit effort, and it beats an agent profile's `reasoning_effort`.
@@ -465,7 +470,9 @@ written to session metadata for clients that render established sessions. The fr
 travels with the prompt-stickiness rule: bare later sends
 inherit it, an explicit prompt field sheds it. Refused on an existing
 session or combined with either prompt field. Directory edits after
-resolution never reach a live session — start a new one to pick them up.
+resolution never reach a live session — start a new one to pick them up. A
+session can add another profile's prompt to its own mid-session with
+[`harness::agent::extend`](#extending-a-sessions-profile-harnessagentextend).
 
 `harness::spawn` takes the same id as a top-level `agent` field: the profile's
 resolved prompt (preloaded functions and skills included) is the child's whole identity, its model slots in the same way
@@ -673,7 +680,17 @@ run ends, and its waiters wait for their node's timeout. A session's own
 budget does not wait: a generation it cannot fit fails at once. A provider
 call that fails in transport, or whose failed response reports no complete
 usage, charges its full reservation; a failed response that reports complete
-usage is charged that usage. A deployment whose workflow worker runs under
+usage is charged that usage. A refusal that comes alone, before any other
+frame and with no output or usage, charges nothing when its kind is
+`auth_expired`, `rate_limited` or `context_overflow` (a failed sign-in, a
+rate or usage limit the provider reports as one, a context too large): the
+provider never took the request. Any other kind is charged, such as Codex's
+subscription cap, which arrives as `permanent`. The router pings the caller
+before it retries an attempt that may have reached the provider, so a
+refusal after such a retry is charged like a transport failure. The usage a
+retried attempt reported (`retried_usage` on the router's response) is
+charged on top of the send's own.
+A deployment whose workflow worker runs under
 another name than `workflow` cannot join ledgers.
 
 ## Compacting a conversation (`/compact`)
@@ -1002,6 +1019,43 @@ with a valid default instead of ending `blocked`. Neither `harness::ask::answer`
 `kanban::question::answer` can be granted to an agent by policy; only a person
 through a console/operator surface answers.
 
+## Extending a session's profile (`harness::agent::extend`)
+
+`harness::agent::extend { profile }` lets a session that runs as an agent
+profile add another directory profile's resolved prompt to its own frozen
+system prompt, mid-session. Like `harness::ask` it is registered in the catalog
+but answered by the turn loop for the turn's own session: never dispatched,
+never parked, never seen by `on-pre-call` hooks. A direct call fails with
+`harness/invalid_request: harness::agent::extend only works inside an agent
+turn, for the session the turn runs in: call it from a model turn, not
+directly`.
+
+The profile is resolved by the code that resolves one at session start: its
+body, then the `<preloaded_functions>` block of its `functions` and the
+`<preloaded_skills>` block of its `skills`. The contracts render under the
+session's current policy (a denied or unknown id is named as unavailable) and
+skip every id the session already preloads, so no contract appears twice. The
+text is appended to the frozen prompt after a blank line, the contract
+digests join the session's preloaded contracts (the stale notice covers them),
+and the id joins the turn record's `options.agent_extensions`. The next
+generation step of the same turn sends the new prompt, so that step misses the
+provider's prompt cache once. The profile's `model`, `reasoning_effort`,
+`skills_index`, `functions_policy` and other options are not applied.
+
+The result is `{ extended, profile, functions, unavailable, note }`:
+`functions` counts the contracts rendered and `unavailable` lists the ids named
+as unavailable. A profile the session already added changes nothing and
+answers `extended: false`. The call is refused with an error result, and the
+turn goes on, when the session runs as no profile, when `profile` is empty or
+the session's own profile, when the directory cannot serve the profile or its
+`extends` chain does not resolve, and when the session already added 4
+profiles.
+
+The added profiles travel with the frozen identity: later sends and
+`harness::retry` inherit them, a send that names a prompt field sheds them
+with the identity, and a spawned child that continues its parent's profile
+resolves the parent's added profiles again, under its own policy.
+
 ## Chat projects, saved folders and descriptions
 
 **Saved folders** (`harness::folders::list | upsert | delete`) are the
@@ -1082,8 +1136,8 @@ when every call says `work_remains: false` (a waiting user message still
 goes to the model; under a `submit_result` contract the step never ends
 there); otherwise the model is asked again as after any call. If that next
 step ends with no text (or the step cap ends the turn), the earlier reply is
-the turn's result; a next step that is only descriptions with no text keeps
-that reply and ends on it when they all say `work_remains: false`. A user
+the turn's result; a next step that is only descriptions with no text goes
+on like any call step (the reply stays kept for an empty end). A user
 message read after that reply drops it.
 
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
@@ -1420,7 +1474,8 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-ask` | none | `input.session_id`, `input.question_id` | The whole durable ask entry when a question is accepted. |
 | `harness::on-ask-settled` | none | `input.session_id`, `input.question_id` | The whole durable ask entry after it closes. |
 | `harness::on-turn-started` | none | `input.session_id`, `input.parent_session_id`, `input.parent.session_id` | `{ session_id, turn_id, timestamp, depth, message_preview?, parent?, parent_session_id?, account? }`: a turn began executing (first loop step); `depth` is 0 at the top level. `account` is `{ id, source }` on a `claude-code` turn (see [Claude Code accounts](#claude-code-accounts)). |
-| `harness::on-turn-completed` | none | as `harness::on-turn-started` | `{ session_id, turn_id, status, terminal, open_asks, timestamp, result?, result_error?, reason?, parent?, parent_session_id?, context?, account? }`: a turn reached `completed` / `cancelled` / `failed`. `terminal` is `false` while the session still owns an armed wake (a claimed one counts until its delivery has seeded the woken turn, and never for the turn that took it, drained from that turn's queue or merged into it), or when the turn's finalize drained a queued message and reseeds the session, so consumers finalize an exchange on `terminal: true`. `harness::status` reports the same as `expects_wake: true`. A turn that ended with a wake armed and was then stopped completes twice: `terminal: false`, then `terminal: true` when its last wake is gone. A turn whose reseed fails also completes twice, the second time with the terminal decision its finalize deferred. A reseed continues the exchange in a new turn, so its terminal completion can carry another `turn_id` than the one `harness::send` returned: correlate on `session_id`. A finalize interrupted before its reseed (the process died), or whose reseed and settle both failed, is finished by a redelivery of the same step: the queue's, or the orphan redrive's, which re-delivers a finished turn that still promises a continuation, or still owes the completion a failed settle or stop left unsent, as it does a running one. |
+| `harness::on-turn-completed` | none | as `harness::on-turn-started` | `{ session_id, turn_id, status, terminal, open_asks, timestamp, result?, result_error?, reason?, parent?, parent_session_id?, context?, account? }`: a turn reached `completed` / `cancelled` / `failed`. `terminal` is `false` while the session still owns an armed wake (a turn that spawned children owns a child report per child until it ends, unless it armed its own wake in that turn; a claimed one counts until its delivery has seeded the woken turn, and never for the turn that took it, drained from that turn's queue or merged into it), or when the turn's finalize drained a queued message and reseeds the session, so consumers finalize an exchange on `terminal: true`. `harness::status` reports the same as `expects_wake: true`. A turn that ended with a wake armed and was then stopped completes twice: `terminal: false`, then `terminal: true` when its last wake is gone. A turn whose reseed fails also completes twice, the second time with the terminal decision its finalize deferred. A reseed continues the exchange in a new turn, so its terminal completion can carry another `turn_id` than the one `harness::send` returned: correlate on `session_id`. A finalize interrupted before its reseed (the process died), or whose reseed and settle both failed, is finished by a redelivery of the same step: the queue's, or the orphan redrive's, which re-delivers a finished turn that still promises a continuation, or still owes the completion a failed settle or stop left unsent, as it does a running one. |
+| `harness::child-report` | `{ session_id, name, report: "all" \| "failures" }` | `input.session_id`, `input.parent_session_id` | `{ session_id, parent_session_id, turn_id, ended_at }`: a spawned child's turn ended for good. It points at the ending and carries no reply. Internal and for the harness only: it backs the child reports below, and agents can neither call nor observe it. |
 | `harness::on-message-queued` | none | `input.session_id` | `{ session_id, entry_id, queued_at, timestamp }`: a message parked in the session's queue while its turn streams. |
 | `harness::on-observers-changed` | none | `input.session_id` | `{ session_id, timestamp }`: the session's observers or their fire counts changed; read `harness::observers::list`. |
 | `harness::on-compaction` | none | `input.session_id`, `input.compaction_id` | `{ session_id, compaction_id, phase, timestamp, trigger, source, threshold_tokens?, rule?, ... }`: a compaction started (`phase: started`) or finished (`phase: completed` with `status` ok/busy/empty/failed/cancelled, the user-facing `message`, `tokens_before` / `tokens_after`, `context_before` / `context_after`, `failure?` and the transcript `entry_ids`). `trigger` is `command`, `auto`, `inline` or `limit`; `inline` and `limit` emit only `completed`. |
@@ -1455,8 +1510,10 @@ hook input carried `own_namespace`. A target answers
 The handler returns the hook input, so the function's `request_format` and
 `response_format` are the input, and that is what observers observe. Every
 input carries `{ point, session_id, turn_id, step, depth, own_namespace,
-metadata? }` (`own_namespace` is the namespace the harness runs in, where a
-call without a namespace goes; `metadata` is the turn's `options.metadata`)
+metadata?, agent_id? }` (`own_namespace` is the namespace the harness runs in, where a
+call without a namespace goes; `metadata` is the turn's `options.metadata`;
+`agent_id` is the id of the agent profile the session runs as, absent when it
+runs as none, so an observer can filter on `input.agent_id`)
 plus the point's own fields. The harness gets back the merged outcome,
 `{ decision, reason?, held_by?, system_prompt?, append_messages?, arguments?,
 result?, prompt?, annotations? }`, with `decision` `continue`, `deny` or `hold`.
@@ -1487,7 +1544,7 @@ refused (`OVERFLOW`, `OBSERVER_NOT_ACTIVE`) follows `on_error`. `input` lists th
 input fields the target reads as dotted paths, `[]` mapping over a list
 (`generate.tools[].name` sends each tool as `{ name }`); the target gets those
 plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`,
-`metadata`, `own_namespace`). An `on-pre-generate` input carries the whole
+`metadata`, `own_namespace`, `agent_id`). An `on-pre-generate` input carries the whole
 prompt, every message and every tool schema, so a target that reads a few of
 them should list them.
 
@@ -1586,6 +1643,14 @@ translated at boot, or retired with a notice to their owner. `harness::observers
 `harness::observers::dispose { observer_id, session_id }` are the console's
 read and teardown over a session's observers; new transcript records use the
 custom type `observer_fired`.
+
+A spawn from a turn also gives the parent a harness-owned once wake (none when the parent already holds 64 bindings; the spawn result then says no report will come): source
+`harness::child-report`, args `{ session_id, name, report }`, 6 h deadline,
+backed by an engine observer on the private event `harness::child-report`. The
+child's end delivers its final reply through it. `harness::observers::list`
+shows it, and so does `harness::status { verbose }` `armed_wakes` when it parks
+the turn (`report: "all"`); disposing a parking one wakes the parent with a
+`wake removed` notice; agents cannot observe it.
 
 The harness also observes, for its own plumbing: `engine::on-workers-changed`,
 `engine::on-functions-changed`, `directory::skills::on-change`, `cron::on-tick`

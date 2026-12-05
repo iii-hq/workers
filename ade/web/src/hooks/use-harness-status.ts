@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
+import { awaitFunctions } from '@/lib/onboarding/functions'
 import { normalizeErrorMessage } from '@/lib/providers'
 import { followOperation } from '@/pages/Workers/follow-operation'
 import { workerListed } from './use-worker-presence'
@@ -56,6 +57,11 @@ export interface HarnessStatus {
   action: HarnessAction | null
   /** Last action's error message, or null. */
   error: string | null
+  /**
+   * What the action in progress waits on right now ("Waiting for the Compose
+   * daemon to register compose::add"), or null while it runs its command.
+   */
+  note: string | null
   /** Add the harness registry worker to the active Compose project. */
   install: () => void
   /** Start the declared, stopped harness container (`compose::up`). */
@@ -136,10 +142,18 @@ function withFile(
   return file ? { file, ...payload } : payload
 }
 
-/** Add harness to the active Compose project and wait for reconciliation. */
+/**
+ * Add harness to the active Compose project and wait for reconciliation.
+ * The daemon may still be registering `compose::add` right after the
+ * project started: the add waits for it (`report` says so) instead of
+ * failing with "function not found".
+ */
 export async function addHarnessToCompose(
   client: Pick<IiiClient, 'call'>,
+  report?: (progress: { note: string }) => void,
 ): Promise<void> {
+  await awaitFunctions(['compose::add'], { report })
+  report?.({ note: '' })
   await client.call('compose::add', {
     workers: [HARNESS_WORKER_NAME],
   })
@@ -213,6 +227,7 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
   const [busy, setBusy] = useState<boolean>(false)
   const [action, setAction] = useState<HarnessAction | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [note, setNote] = useState<string | null>(null)
   const declaredRef = useRef(declared)
   declaredRef.current = declared
 
@@ -330,15 +345,23 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
   }, [enabled, applyPresence, applyDeclaration])
 
   const run = useCallback(
-    (next: HarnessAction, perform: (client: IiiClient) => Promise<void>) => {
+    (
+      next: HarnessAction,
+      perform: (
+        client: IiiClient,
+        report: (progress: { note: string }) => void,
+      ) => Promise<void>,
+    ) => {
       if (!enabled) return
       setError(null)
+      setNote(null)
       setAction(next)
       setBusy(true)
+      const report = ({ note }: { note: string }) => setNote(note || null)
       void (async () => {
         const client = await getIiiClient()
         try {
-          await perform(client)
+          await perform(client, report)
           // Terminal success. A workers-changed event may have already set
           // present; setting it again is harmless. Reads still in flight are
           // older than this and must not undo it.
@@ -362,6 +385,7 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
           }
           setError(normalizeErrorMessage(err))
         } finally {
+          setNote(null)
           recheckCompose()
         }
       })()
@@ -369,7 +393,10 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
     [enabled, applyPresence, recheckCompose],
   )
 
-  const install = useCallback(() => run('add', addHarnessToCompose), [run])
+  const install = useCallback(
+    () => run('add', (client, report) => addHarnessToCompose(client, report)),
+    [run],
+  )
   const start = useCallback(
     () =>
       run('start', (client) =>
@@ -404,6 +431,7 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
       installing,
       action: busy || error !== null ? action : installing ? 'start' : null,
       error,
+      note: busy ? note : null,
       install,
       start,
       updateAndStart,
@@ -416,6 +444,7 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
     busy,
     action,
     error,
+    note,
     install,
     start,
     updateAndStart,

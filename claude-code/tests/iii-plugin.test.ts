@@ -14,7 +14,7 @@ import {
   pluginCoverage,
   mcpEnv,
   pluginSourceLine,
-  readDefaultMcp,
+  readDefaultProfile,
   resolveWorkerMcp,
 } from '../src/iii-plugin/install.js';
 import { CLAUDE, fakeClaude } from './_helpers/fake-claude.js';
@@ -286,13 +286,13 @@ describe('mcpEnv: where one Claude process finds mcp-server', () => {
   });
 });
 
-describe('readDefaultMcp', () => {
+describe('readDefaultProfile', () => {
   const iiiWith = (answer: () => unknown) => ({ call: async () => answer() }) as never;
 
-  it("is default-mcp's prompt, with its skills to read", async () => {
-    const r = await readDefaultMcp(
+  it("is the default profile's prompt, with its skills to read", async () => {
+    const r = await readDefaultProfile(
       iiiWith(() => ({
-        id: 'default-mcp',
+        id: 'default',
         system_prompt: 'You are an iii agent.',
         skills: ['iii'],
       })),
@@ -303,7 +303,7 @@ describe('readDefaultMcp', () => {
   });
 
   it('is empty, saying why, when iii-directory does not answer', async () => {
-    const r = await readDefaultMcp(
+    const r = await readDefaultProfile(
       iiiWith(() => {
         throw new Error('function_not_found');
       }),
@@ -313,7 +313,7 @@ describe('readDefaultMcp', () => {
   });
 
   it('is empty when the profile has no prompt', async () => {
-    const r = await readDefaultMcp(iiiWith(() => ({ id: 'default-mcp' })));
+    const r = await readDefaultProfile(iiiWith(() => ({ id: 'default' })));
     expect(r.text).toBe('');
     expect(r.detail).toContain('no prompt');
   });

@@ -3,7 +3,7 @@
  * with the folder it wants the session in (or a listed session to open), and
  * gets the binary, argv, folder and environment of a session prepared for it
  * NOW (`prepareSession`): the `iii` plugin checked in that folder, the http
- * worker's current address, the default-mcp file written. That is what keeps
+ * worker's current address, the profile file written. That is what keeps
  * the page a Claude terminal rather than a shell with extra steps.
  */
 
@@ -33,7 +33,7 @@ const DescribePayloadSchema = z.object({
 /**
  * The argv that opens a listed session. `resolveOpen` answers it relative to
  * the session's own prepared argv (the inventory host carries none): a resume
- * is appended to it, so the session keeps default-mcp and the operator's
+ * is appended to it, so the session keeps the default profile and the operator's
  * args; `attach` joins a running background session and takes nothing else.
  */
 export function openArgs(prepared: string[], open: OpenSpec): string[] {

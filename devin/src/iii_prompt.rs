@@ -6,7 +6,7 @@
 pub const III_CONTEXT_PROMPT: &str = r#"# iii runtime
 
 This machine runs an iii engine. iii is a language agnostic runtime where services, agents, and
-tools are composed of the same things: workers, functions, and observers. The single engine process
+tools are composed of functions, organized as workers that roughly map to individual services. The single engine process
 holds a live registry of every connected worker, every function those workers expose, and every
 observer that runs one function when another runs. Events (a cron tick, an HTTP request, a state
 write) are functions too. Every call routes worker -> engine -> worker, so the language, runtime,

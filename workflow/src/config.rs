@@ -28,7 +28,8 @@ pub struct WorkerConfig {
     pub max_node_retries: u32,
 
     /// Append the workflow orchestration guidance to every agent system
-    /// prompt via the harness `pre-generate` hook. On by default; turn it
+    /// prompt except node sessions and the kit's workflow profile, via the
+    /// harness `pre-generate` hook. On by default; turn it
     /// off to shrink prompts (the harness's `# Granted functions` catalog
     /// still advertises the `workflow::*` ids). Hot-applies — the worker
     /// binds or unbinds the hook on change.

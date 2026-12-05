@@ -71,6 +71,7 @@ pub fn fast_timings() -> Timings {
         stable_after: ms(600),
         stop_grace: ms(500),
         relist_min_interval: ms(300),
+        callback_wait: ms(6_000),
     }
 }
 

@@ -100,7 +100,7 @@ async fn main() -> Result<()> {
     // attribute the assets.
     github::ui::register(&iii);
 
-    tracing::info!("github worker ready: 30 typed functions + github::exec + github::api");
+    tracing::info!("github worker ready: 32 typed functions + github::exec + github::api");
 
     wait_for_shutdown_signal().await?;
     tracing::info!("github worker shutting down");

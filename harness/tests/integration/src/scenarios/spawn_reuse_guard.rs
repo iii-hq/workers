@@ -16,11 +16,12 @@
 //!   3. spawn `{{run_id}}-fresh` → created, reported `reused: false`;
 //!   4. spawn `{{run_id}}-fresh` AGAIN → own-child reuse is allowed, reported
 //!      with the reuse note + `reused: true`, and the second task arrives as
-//!      a new turn on top of the child's retained transcript (the gen-6
+//!      a new turn on top of the child's retained transcript (the gen-7
 //!      matcher pins task one, its reply, and task two in one history).
 //!
-//! The child session is untracked; its recorder call is the whole-run
-//! completion signal (the INT-015 pattern).
+//! Each child turn's end wakes the parent with its report, so the parent re-tasks
+//! from the turn the first report woke, and the second report arrives as its own
+//! notification: one per spawn, none deduped.
 
 use serde_json::json;
 
@@ -73,10 +74,15 @@ pub(super) fn scenario() -> ScenarioFixture {
     // Parent and child turns are independently scheduled. Match each request
     // by its strict contract instead of relying on queue arrival order.
     .match_any_dispatch()
-    // Only the parent's turn is tracked; the child's recorder call is the
-    // whole-run completion signal for its second (re-tasked) turn.
+    // Only the parent's turns are tracked: each child turn's report wakes the
+    // parent, so turns one and two park and turn three is the terminal one.
     .await_target_calls(1)
+    .terminal_turn_statuses(["completed", "completed", "completed"])
+    .parked_completions(2)
     .expect_traces(1)
+    // Hold each child turn until the parent parked on its report.
+    .release_gate_after_parked(1, "first-hold")
+    .release_gate_after_parked(2, "retask-hold")
     .function(record.clone())
     // Parent step 0: plant the foreign-owned session. `session::ensure` is an
     // ordinary registry function — this is exactly how a colliding id comes to
@@ -159,8 +165,8 @@ pub(super) fn scenario() -> ScenarioFixture {
                 4,
             )),
     )
-    // The fresh child's opening step and the parent's post-spawn step may
-    // arrive in either order; match-any dispatch keeps both contracts strict.
+    // The fresh child's opening step, held until its parent parked on its
+    // report, so the report wakes a parked turn.
     .generation(
         Generation::new(4)
             .expect(
@@ -172,10 +178,10 @@ pub(super) fn scenario() -> ScenarioFixture {
                     ])
                     .tools_subset([]),
             )
+            .gate("first-hold")
             .respond(Response::text("first assignment done", 10, 2)),
     )
-    // Parent step 3: re-task the OWN child by its explicit id — the allowed
-    // reuse (retry/re-task flows must keep working).
+    // Parent step 3: the fresh spawn settled; the turn parks on its report.
     .generation(
         Generation::new(5)
             .expect(
@@ -196,6 +202,19 @@ pub(super) fn scenario() -> ScenarioFixture {
                     ])
                     .tools_subset([]),
             )
+            .respond(Response::text("fresh child spawned", 10, 2)),
+    )
+    // Parent turn 2, woken by the first report: re-task the OWN child by its
+    // explicit id — the allowed reuse (retry/re-task flows must keep working).
+    .generation(
+        Generation::new(6)
+            .expect(
+                Request::new()
+                    .turn_request_step(0)
+                    .system_prompt_sha256("{{system_prompt_sha256}}")
+                    .messages_subset(parent_history(9))
+                    .tools_subset([]),
+            )
             .respond(Response::function_call_raw(
                 "call-retask",
                 SPAWN,
@@ -207,13 +226,10 @@ pub(super) fn scenario() -> ScenarioFixture {
     // The reuse semantics made visible: the child's SECOND turn assembles the
     // retained transcript — task one, its reply, then task two appended.
     .generation(
-        Generation::new(6)
+        Generation::new(7)
             .expect(
                 Request::new()
-                    // The re-task either appends to the still-active child
-                    // turn or starts a new turn after the first one settles.
-                    // Both schedules preserve the same session transcript.
-                    .turn_request_steps([0, 1])
+                    .turn_request_step(0)
                     .system_prompt_regex(SUBAGENT_PROMPT)
                     .messages_subset([
                         json!({ "role": "user", "content": [{ "type": "text", "text": TASK_ONE }] }),
@@ -222,6 +238,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     ])
                     .tools_subset([]),
             )
+            .gate("retask-hold")
             .respond(Response::function_call(
                 "call-record",
                 &record,
@@ -230,36 +247,11 @@ pub(super) fn scenario() -> ScenarioFixture {
                 4,
             )),
     )
-    // Parent step 4: the re-task settled without error; the parent finishes.
-    .generation(
-        Generation::new(7)
-            .expect(
-                Request::new()
-                    .turn_request_step(4)
-                    .system_prompt_sha256("{{system_prompt_sha256}}")
-                    .messages_subset([
-                        json!({ "role": "user" }),
-                        json!({ "role": "assistant" }),
-                        json!({ "role": "function_result" }),
-                        json!({ "role": "assistant" }),
-                        json!({ "role": "function_result" }),
-                        json!({ "role": "assistant" }),
-                        json!({ "role": "function_result" }),
-                        json!({ "role": "assistant", "content": [
-                            { "type": "function_call", "id": "call-retask" }
-                        ] }),
-                        json!({ "role": "function_result", "function_call_id": "call-retask",
-                                "is_error": false }),
-                    ])
-                    .tools_subset([]),
-            )
-            .respond(Response::text("collision refused; own child re-tasked", 16, 3)),
-    )
     .generation(
         Generation::new(8)
             .expect(
                 Request::new()
-                    .turn_request_steps([1, 2])
+                    .turn_request_step(1)
                     .system_prompt_regex(SUBAGENT_PROMPT)
                     .messages_subset([
                         json!({ "role": "user" }),
@@ -275,8 +267,53 @@ pub(super) fn scenario() -> ScenarioFixture {
             )
             .respond(Response::text("retask done", 10, 2)),
     )
+    // Parent turn 2, step 1: the re-task settled without error; it parks on
+    // the second report.
+    .generation(
+        Generation::new(9)
+            .expect(
+                Request::new()
+                    .turn_request_step(1)
+                    .system_prompt_sha256("{{system_prompt_sha256}}")
+                    .messages_subset({
+                        let mut history = parent_history(9);
+                        history.push(json!({ "role": "assistant", "content": [
+                            { "type": "function_call", "id": "call-retask" }
+                        ] }));
+                        history.push(json!({ "role": "function_result",
+                            "function_call_id": "call-retask", "is_error": false }));
+                        history
+                    })
+                    .tools_subset([]),
+            )
+            .respond(Response::text("own child re-tasked", 10, 2)),
+    )
+    // Parent turn 3, woken by the second report.
+    .generation(
+        Generation::new(10)
+            .expect(
+                Request::new()
+                    .turn_request_step(0)
+                    .system_prompt_sha256("{{system_prompt_sha256}}")
+                    .messages_subset(parent_history(13))
+                    .tools_subset([]),
+            )
+            .respond(Response::text("collision refused; own child re-tasked", 16, 3)),
+    )
     .verify(|run| {
-        run.expect_assistant_texts(["collision refused; own child re-tasked"])?;
+        run.expect_assistant_texts([
+            "fresh child spawned",
+            "own child re-tasked",
+            "collision refused; own child re-tasked",
+        ])?;
+        // One report per child turn: the re-task's report is not deduped.
+        let notifications = run.notifications();
+        anyhow::ensure!(
+            notifications.len() == 2
+                && notifications[0].contains("first assignment done")
+                && notifications[1].contains("retask done"),
+            "each child turn must report once, in order: {notifications:?}"
+        );
         run.expect_target_calls(1)?;
         anyhow::ensure!(
             run.target_calls[0] == json!({ "value": "retasked" }),
@@ -308,6 +345,19 @@ pub(super) fn scenario() -> ScenarioFixture {
     .build()
 }
 
+/// The parent's history as roles only: the opening user message, then
+/// assistant and reply pairs, a report closing each parked turn.
+fn parent_history(len: usize) -> Vec<serde_json::Value> {
+    // The reports land at 8 (after turn 1) and 12 (after turn 2).
+    (0..len)
+        .map(|i| match i {
+            0 | 8 | 12 => json!({ "role": "user" }),
+            i if i % 2 == 1 => json!({ "role": "assistant" }),
+            _ => json!({ "role": "function_result" }),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,7 +384,7 @@ mod tests {
         assert_eq!(fixture.expected_terminal_turns, 1);
         assert_eq!(fixture.await_target_calls, Some(1));
         assert_eq!(fixture.expected_traces(), 1);
-        assert_eq!(fixture.script.generations.len(), 8);
+        assert_eq!(fixture.script.generations.len(), 10);
         assert_eq!(
             fixture.script.dispatch,
             crate::types::script::RouterDispatchV1::MatchAny
@@ -350,7 +400,7 @@ mod tests {
         let script = serde_json::to_string(&fixture.script.generations).unwrap();
         assert_eq!(script.matches("{{run_id}}-fresh").count(), 2, "{script}");
 
-        for (generation, expected) in [(5, "(?:0|1)$"), (7, "(?:1|2)$")] {
+        for (generation, expected) in [(6, "0$"), (7, "1$"), (9, "0$")] {
             assert!(matches!(
                 &fixture.script.generations[generation].match_.request_id,
                 JsonMatcherV1::Regex { pattern } if pattern.ends_with(expected)

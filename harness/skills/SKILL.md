@@ -91,11 +91,13 @@ Consumer-facing:
 - `harness::status` — read the current turn state for a session; `null` when no
   turn ever ran. For recovery and guards, not rendering.
 - `harness::spawn` — spawn a sub-agent in a child session. Model-facing (invoked
-  through `agent_call`), not a consumer entry point.
+  through `agent_call`), not a consumer entry point. Its end wakes the spawning
+  session with the child's final reply.
 - `harness::observe` / `harness::unobserve` — the agent's observe tools,
   intercepted by the turn loop for the calling session (see Agent observers).
 - `harness::observers::list` / `harness::observers::dispose` — read and remove a
-  session's agent observers (in-turn calls default to the calling session).
+  session's agent observers (in-turn calls default to the calling session); rows
+  include the harness-owned child reports (`harness::child-report`).
 - `harness::ask` — put a decision with discrete options to the user as a
   clickable card (1–4 questions, 2–4 options each). Model-facing (invoked
   through `agent_call`) and answered by the turn loop itself: the turn ends
@@ -111,6 +113,12 @@ Consumer-facing:
   final reply ends the turn on that reply with no extra step; when more work
   follows, pass true. A description the
   user wrote is never replaced (`The user wrote this description; leave it.`).
+- `harness::agent::extend { profile }` — add another directory agent profile's
+  prompt (with the contracts it preloads) to this session's system prompt,
+  from the next reply on. Model-facing and answered by the turn loop for the
+  turn's own session, so a direct call fails. Only in a session that runs as
+  an agent profile; at most 4 profiles per session, and a profile already
+  added answers `extended: false` and changes nothing.
 - `harness::projects::list { version: 2 }` — the chat projects: named,
   coloured groups of folders; a conversation's `metadata.project_id` names
   its project (`"none"` = kept out on purpose). Always send `version: 2`;
@@ -216,7 +224,9 @@ them (see [Agent observers](#agent-observers)).
 - `harness::on-turn-completed` — a turn reached a terminal status
   (`completed` / `cancelled` / `failed`), carrying the result or error for
   chaining, failure toasts, auto-titling, and result delivery; `terminal` is
-  `false` while the session still owns an armed wake. A turn that ended with a
+  `false` while the session still owns an armed wake (a turn that spawned
+  children owns one per child until each ends, unless it armed its own wake
+  in that turn). A turn that ended with a
   wake armed and was then stopped completes twice: `terminal: false`, then
   `terminal: true` when its last wake is gone.
 - `harness::on-message-queued`, `harness::on-observers-changed`,
@@ -281,10 +291,16 @@ function ...: turn events are not agent-observable`. The two exceptions are
 target, scoped to the calling session or the children it names under the
 `<session_id>-` prefix (see [Hooks](#hooks-policy-siblings-only)).
 
-Watch what the work writes instead. To wait for a sub-agent, name a state key
-in its brief, have it write its result there, and observe that key with a
-deadline before you `harness::spawn` it, so a fast child cannot finish
-unobserved and a failed one cannot park you forever:
+Watch what the work writes instead. A sub-agent reports back by itself: when a
+child spawned in your turn ends, its final reply wakes you as
+`[notification] child <name> finished: …`. If you armed another wake in that
+turn (a timer, a cron tick, a workflow run's end or a shell job's end does not count), only a `failed` or `max_turns` end wakes you, as
+`[notification] child ended: …`. A cancelled child never does. Each report ends with
+the other children still running and, once none is, any wake of yours still armed. A report that would
+bring the final reply wakes you with an expiry notice if nothing came within 6 h. When the result must land in shared state,
+name a state key in its brief, have it write its result there, and observe that
+key with a deadline before you `harness::spawn` it, so a fast child cannot
+finish unobserved:
 
 ```json
 harness::observe {

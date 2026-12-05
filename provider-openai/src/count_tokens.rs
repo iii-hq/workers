@@ -104,6 +104,7 @@ fn build_count_body(req: &CountTokensRequest) -> Value {
             system_sections: None,
             explicit_cache_breakpoints: false,
             cache_retention: None,
+            service_tier: None,
         },
         ApiMode::Responses,
     );

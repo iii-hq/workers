@@ -29,6 +29,9 @@ pub struct FloorExpectations<'a> {
     pub traces: usize,
     /// The session's final status, when no turn in the traces reached it.
     pub final_status: Option<&'a str>,
+    /// A spawned child is scripted to fail, so another session's error spans
+    /// in the run's traces are accepted; strict by default.
+    pub child_errors_expected: bool,
 }
 
 impl FloorExpectations<'_> {
@@ -55,6 +58,7 @@ pub fn floor_failure(run: &RunEvidence) -> Option<String> {
             terminal_turns: 1,
             traces: 1,
             final_status: None,
+            child_errors_expected: false,
         },
     )
 }
@@ -133,7 +137,7 @@ fn trace_failure(run: &RunEvidence, expected: &FloorExpectations) -> Option<Stri
     {
         cancelled_or_recovered_errors_are_bound(run, expected)
     } else {
-        completed_errors_are_recovered(run)
+        completed_errors_are_recovered(run, expected.child_errors_expected)
     };
     let latest_bound = if run.tree_sessions.len() > 1 {
         run.turn_id
@@ -158,12 +162,19 @@ fn trace_failure(run: &RunEvidence, expected: &FloorExpectations) -> Option<Stri
     ))
 }
 
-fn completed_errors_are_recovered(run: &RunEvidence) -> bool {
+fn completed_errors_are_recovered(run: &RunEvidence, child_errors_expected: bool) -> bool {
     let recovered = recovered_enqueue_error_spans(run);
     run.traces
         .spans()
         .filter(|span| span.status.eq_ignore_ascii_case("error"))
-        .all(|span| recovered.contains(&(span.trace_id.clone(), span.span_id.clone())))
+        .all(|span| {
+            recovered.contains(&(span.trace_id.clone(), span.span_id.clone()))
+                // A spawned child's failed turn chains into this trace; it is the child's outcome.
+                || child_errors_expected
+                    && span
+                        .attribute("iii.session.id")
+                        .is_some_and(|session| session != run.session_id)
+        })
 }
 
 fn cancelled_or_recovered_errors_are_bound(
@@ -639,6 +650,43 @@ mod tests {
         assert!(floor_failure(&error).unwrap().contains("error spans: 1"));
     }
 
+    /// A spawned child's failed turn chains into the run's trace; its errors
+    /// pass only when the scenario expects a child failure, while the run's
+    /// own errors always fail it.
+    #[test]
+    fn a_child_sessions_error_spans_pass_only_when_expected() {
+        let mut evidence = clean_evidence();
+        let mut child = evidence.traces.traces[0].roots[0].clone();
+        child.span_id = "child-step".into();
+        child.status = "error".into();
+        child.children.clear();
+        child
+            .attributes
+            .insert("iii.session.id".into(), "session-1-child".into());
+        evidence.traces.traces[0].roots[0].children = vec![child.clone()];
+        evidence.traces = TraceEvidenceV1::new(evidence.traces.traces);
+        assert_eq!(evidence.traces.summary.error_count, 1);
+        // Strict by default: an unexpected child failure fails the run.
+        assert!(floor_failure(&evidence).unwrap().contains("error spans: 1"));
+        let statuses = vec!["completed".to_string()];
+        let child_fails = FloorExpectations {
+            child_errors_expected: true,
+            ..expectations(&statuses, 1)
+        };
+        assert_eq!(floor_failure_for(&evidence, &child_fails), None);
+
+        child
+            .attributes
+            .insert("iii.session.id".into(), "session-1".into());
+        evidence.traces.traces[0].roots[0].children = vec![child];
+        evidence.traces = TraceEvidenceV1::new(evidence.traces.traces);
+        assert!(
+            floor_failure_for(&evidence, &child_fails)
+                .unwrap()
+                .contains("error spans: 1")
+        );
+    }
+
     #[test]
     fn recovered_turn_enqueue_errors_are_accepted() {
         let mut evidence = clean_evidence();
@@ -721,6 +769,7 @@ mod tests {
             terminal_turns: turn_statuses.len(),
             traces,
             final_status: None,
+            child_errors_expected: false,
         }
     }
 
@@ -803,6 +852,7 @@ mod tests {
             terminal_turns: 1,
             traces: 2,
             final_status: None,
+            child_errors_expected: false,
         };
         assert_eq!(floor_failure_for(&evidence, &parked_one), None);
 

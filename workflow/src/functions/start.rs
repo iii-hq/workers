@@ -905,7 +905,15 @@ impl<'de> Deserialize<'de> for StartRequest {
         D: serde::Deserializer<'de>,
     {
         use serde::de::Error as _;
-        let v = Value::deserialize(deserializer)?;
+        let mut v = Value::deserialize(deserializer)?;
+        // A caller whose transport sends every argument as text writes the
+        // list as its JSON; the harness leaves it, since a string is valid here.
+        if let Some(text) = v.get("output").and_then(Value::as_str)
+            && v["nodes"].get(text).is_none()
+            && let Ok(ids) = serde_json::from_str::<Vec<String>>(text)
+        {
+            v["output"] = json!(ids);
+        }
         let problems = collect_problems(&v);
         if !problems.is_empty() {
             return Err(D::Error::custom(format_problems(&problems)));
@@ -3931,6 +3939,31 @@ mod tests {
             "output": output
         }))
         .expect("parse")
+    }
+
+    #[test]
+    fn output_sent_as_the_json_text_of_a_list_is_read_as_the_list() {
+        let req = text_nodes_request(json!("[\"a\", \"b\"]"));
+        assert_eq!(req.definition.output.from.node_ids(), vec!["a", "b"]);
+        // A node with that exact id keeps the text as its id.
+        let id = "[\"a\"]";
+        let req = serde_json::from_value::<StartRequest>(json!({
+            "nodes": { id: { "task": "x" }, "a": { "task": "y" } },
+            "output": id,
+        }))
+        .unwrap();
+        assert_eq!(req.definition.output.from.node_ids(), vec![id]);
+        // Text that is not a list of strings stays one id, and is refused as before.
+        let err = serde_json::from_value::<StartRequest>(json!({
+            "nodes": { "a": { "task": "x" } },
+            "output": "[1]",
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("`output` names `[1]`, which is not a node"),
+            "{err}"
+        );
     }
 
     #[test]

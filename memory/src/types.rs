@@ -152,13 +152,21 @@ pub fn ticket_keys(text: &str) -> Vec<String> {
         .collect()
 }
 
+static PR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:pr|pull request)\s*#?\d+\b|#\d{2,5}\b").unwrap());
+
+/// The pull requests a text names (`PR 12`, `#1895`), by number.
+pub fn pull_requests(text: &str) -> Vec<String> {
+    PR.find_iter(text)
+        .map(|m| m.as_str().chars().filter(char::is_ascii_digit).collect())
+        .collect()
+}
+
 /// Whether a text names a work item, whose state ends with the work: a ticket
 /// key ([`ticket_keys`]), a pull request (`PR 12`, `#1895`) or a commit hash.
 // shortcut: `#` takes 2-5 digits so colours pass; a 3-digit colour ("#333")
 // reads as a pull request.
 pub fn names_work_item(text: &str) -> bool {
-    static PR: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b(?:pr|pull request)\s*#?\d+\b|#\d{2,5}\b").unwrap());
     static HASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[0-9a-f]{7,40}\b").unwrap());
     let bytes = text.as_bytes();
     !ticket_keys(text).is_empty()
@@ -196,9 +204,29 @@ pub struct BankInfo {
     pub description: String,
     /// Live memory (memory) count.
     pub memories: usize,
+    /// Live memories with a vector in the current embedding space (the model
+    /// the provider last reported; any vector before its first reply since
+    /// boot). Below `memories` while backfill has work left.
+    #[serde(default)]
+    pub vectors: usize,
     pub pinned: usize,
     /// Rule (always-injected markdown) count.
     pub rules: usize,
+    /// The entity on the most live memories, `user` aside (recall links on
+    /// the rest); `""` when none.
+    #[serde(default)]
+    pub largest_entity: String,
+    /// Live memories on `largest_entity`.
+    #[serde(default)]
+    pub largest_entity_memories: usize,
+    /// Entities on more than 5 live memories: topics, which link no update
+    /// to a told line.
+    #[serde(default)]
+    pub entities_over_link: usize,
+    /// Entities on more than 4 x `recall_limit` live memories (24 by
+    /// default): more than the pair passes read.
+    #[serde(default)]
+    pub entities_over_pool: usize,
 }
 
 /// Milliseconds since the Unix epoch.

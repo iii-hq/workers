@@ -84,6 +84,7 @@ pub fn make_complete(
             Ok(CompleteResponse {
                 message,
                 usage,
+                retried_usage: response.retried_usage,
                 provider: response.provider,
                 model: response.model,
             })

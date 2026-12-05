@@ -244,9 +244,10 @@ describe('AgentProfilePicker catalog', () => {
     harness.agents = [profile('default', 'Default'), profile('zeta', 'Zeta')]
     const onAgentProfileChange = await mount()
     await act(async () => trigger()?.click())
+    // Default stays on top; the kits take their place by name after it.
     expect(rows()).toEqual([
-      'Install the Deepwork agent',
       'Use Default agent profile',
+      'Install the Deepwork agent',
       'Install the Workflow agent',
       'Use Zeta agent profile',
     ])

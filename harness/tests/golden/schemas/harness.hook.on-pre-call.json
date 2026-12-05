@@ -22,7 +22,7 @@
         ]
       },
       "input": {
-        "description": "The hook-input fields the target reads, as dotted paths; `[]` after a name maps over a list (`generate.tools[].name` sends each tool as `{ name }`). The target gets those plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`, `metadata`, `own_namespace`). Omit to get the whole input. An on-pre-generate input carries the whole prompt, so a target that reads a few fields of it should list them.",
+        "description": "The hook-input fields the target reads, as dotted paths; `[]` after a name maps over a list (`generate.tools[].name` sends each tool as `{ name }`). The target gets those plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`, `metadata`, `own_namespace`, `agent_id`). Omit to get the whole input. An on-pre-generate input carries the whole prompt, so a target that reads a few fields of it should list them.",
         "items": {
           "type": "string"
         },
@@ -128,6 +128,13 @@
     },
     "description": "`harness::hook::on-pre-call` input.",
     "properties": {
+      "agent_id": {
+        "description": "The id of the agent profile the session runs as (`options.agent`), so an observer can filter on `input.agent_id`; absent when it runs as none.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "call": {
         "$ref": "#/definitions/CallInput"
       },
@@ -222,6 +229,13 @@
     },
     "description": "`harness::hook::on-pre-call` input.",
     "properties": {
+      "agent_id": {
+        "description": "The id of the agent profile the session runs as (`options.agent`), so an observer can filter on `input.agent_id`; absent when it runs as none.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "call": {
         "$ref": "#/definitions/CallInput"
       },

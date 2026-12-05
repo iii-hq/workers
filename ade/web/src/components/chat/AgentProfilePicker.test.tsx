@@ -6,6 +6,7 @@ import { requestPanelOpen } from '@/lib/panel-context'
 import {
   AgentProfilePicker,
   type AgentProfilePickerProps,
+  orderAgents,
 } from './AgentProfilePicker'
 import { DEFAULT_SYSTEM_PROMPT_STATE } from './system-prompt-selection'
 
@@ -158,5 +159,32 @@ describe('agent profile picker', () => {
     expect(unmount).not.toHaveBeenCalled()
     await open()
     expect(unmount).not.toHaveBeenCalled()
+  })
+})
+
+describe('agent order', () => {
+  const entry = (id: string, name: string) => ({
+    id,
+    name,
+    description: '',
+    logo: null,
+    icon: null,
+    model: null,
+    skill_count: null,
+    modified_at: '2026-12-04T00:00:00Z',
+  })
+  it('puts Default first, then every other profile by name', () => {
+    const ordered = orderAgents([
+      entry('workflow', 'Workflow'),
+      entry('deepwork', 'Deepwork'),
+      entry('default', 'Default'),
+      entry('code-review', 'Code review'),
+    ])
+    expect(ordered.map((agent) => agent.id)).toEqual([
+      'default',
+      'code-review',
+      'deepwork',
+      'workflow',
+    ])
   })
 })

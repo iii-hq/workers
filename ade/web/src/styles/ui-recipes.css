@@ -1418,21 +1418,36 @@ a.iii-ui-tree-item {
 }
 
 @container (max-width: 30rem) {
+  /* The action keeps the title's line: under the description it read as a
+     stray control, a row away from what it acts on. */
   .iii-ui-settings-section__header {
-    grid-template-columns: minmax(0, 1fr);
     align-items: start;
   }
 
   .iii-ui-settings-section__action {
-    justify-content: flex-start;
+    align-self: start;
   }
 
-  .iii-ui-settings-row[data-layout="auto"] .iii-ui-settings-row__inner {
+  /* A switch or bare checkbox stays on the trailing edge, beside the label:
+     stacked, it sat a row under the description as a stray box. */
+  .iii-ui-settings-row[data-layout="auto"]:not(:has(
+      > .iii-ui-settings-row__inner > .iii-ui-settings-row__control
+        > :is([role="switch"], [data-standalone]),
+      > .iii-ui-settings-row__inner > .iii-ui-settings-row__control
+        > [data-settings-field-control] > :is([role="switch"], [data-standalone])
+    ))
+    .iii-ui-settings-row__inner {
     grid-template-columns: minmax(0, 1fr);
     align-items: start;
   }
 
-  .iii-ui-settings-row[data-layout="auto"] .iii-ui-settings-row__control {
+  .iii-ui-settings-row[data-layout="auto"]:not(:has(
+      > .iii-ui-settings-row__inner > .iii-ui-settings-row__control
+        > :is([role="switch"], [data-standalone]),
+      > .iii-ui-settings-row__inner > .iii-ui-settings-row__control
+        > [data-settings-field-control] > :is([role="switch"], [data-standalone])
+    ))
+    .iii-ui-settings-row__control {
     width: 100%;
     justify-content: flex-start;
   }

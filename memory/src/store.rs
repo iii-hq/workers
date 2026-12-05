@@ -1444,21 +1444,29 @@ impl Store {
     /// picks the bank implicitly (a session's bank, extraction) must not
     /// bring it back; an explicit `bank` may.
     pub fn is_deleted(&self, name: &str) -> bool {
-        if self.root.join(name).is_dir() {
-            return false;
-        }
+        !self.root.join(name).is_dir() && matches!(self.deleted_at(name), Ok(Some(_)))
+    }
+
+    /// When `name` was last trashed (ms, its newest `.trash/<name>-<ms>`),
+    /// live again or not; `None` when it never was (no `.trash` too).
+    pub fn deleted_at(&self, name: &str) -> std::io::Result<Option<u64>> {
+        let entries = match std::fs::read_dir(self.root.join(TRASH_DIR)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
         let prefix = format!("{name}-");
-        std::fs::read_dir(self.root.join(TRASH_DIR))
-            .into_iter()
+        Ok(entries
             .flatten()
-            .flatten()
-            .any(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .and_then(|n| n.strip_prefix(&prefix))
-                    .is_some_and(|ms| !ms.is_empty() && ms.bytes().all(|b| b.is_ascii_digit()))
+            .filter_map(|entry| {
+                let file = entry.file_name();
+                let ms = file.to_str()?.strip_prefix(&prefix)?;
+                // Digits only (`parse` takes a `+`): `foo` never matches `foo-bar-123`.
+                ms.bytes()
+                    .all(|b| b.is_ascii_digit())
+                    .then(|| ms.parse().ok())?
             })
+            .max())
     }
 
     /// Drop all in-RAM state and reload from disk (the recovery hatch after
@@ -3135,6 +3143,27 @@ mod tests {
             !store.is_deleted("blog"),
             "an explicit re-create revives it"
         );
+    }
+
+    #[test]
+    fn deleted_at_is_the_newest_trash_of_exactly_that_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        assert_eq!(store.deleted_at("foo").unwrap(), None, "no .trash");
+        for name in [
+            "foo-100",
+            "foo-300",
+            "foo-200",
+            "foo-bar-900",
+            "foo-+999",
+            "foo-",
+            "foo",
+        ] {
+            std::fs::create_dir_all(dir.path().join(TRASH_DIR).join(name)).unwrap();
+        }
+        assert_eq!(store.deleted_at("foo").unwrap(), Some(300));
+        assert_eq!(store.deleted_at("foo-bar").unwrap(), Some(900));
+        assert_eq!(store.deleted_at("fo").unwrap(), None);
     }
 
     #[tokio::test]

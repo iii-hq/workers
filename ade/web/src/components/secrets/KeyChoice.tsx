@@ -16,6 +16,7 @@ import {
   secretRef,
   sourceLabel,
 } from '@/lib/secrets'
+import { cn } from '@/lib/utils'
 
 const STORE_OPTIONS: {
   value: KeyStore
@@ -53,9 +54,11 @@ export function KeyChoice({
   disabled,
   stores = ['vault'],
   envFile = DEFAULT_ENV_FILE,
+  className,
 }: {
   /** The secret name; also the variable the key was looked up under. */
   name: string
+  className?: string
   detection: KeyDetection | null
   value: KeyInput | undefined
   onChange: (next: KeyInput) => void
@@ -78,7 +81,10 @@ export function KeyChoice({
     />
   )
   return (
-    <fieldset className="flex flex-col gap-1.5" disabled={disabled}>
+    <fieldset
+      className={cn('flex flex-col gap-1.5', className)}
+      disabled={disabled}
+    >
       <legend className="sr-only">{`Where ${name} comes from`}</legend>
       {stores.includes('env') && stores.includes('vault') ? (
         <SegmentedControl
@@ -250,15 +256,15 @@ export function KeyDestination({
       {keyStore(input) === 'env' ? (
         <>
           The secrets worker reads <span className="font-mono">{name}</span>{' '}
-          from this project's <span className="font-mono">{envFile}</span> each
-          time it is used. Configuration gets{' '}
+          from this project's <span className="font-mono">{envFile}</span>;
+          configuration gets{' '}
           <span className="font-mono text-ink">{envRef(name)}</span>.
         </>
       ) : (
         <>
-          Stored encrypted by the secrets worker. Configuration gets{' '}
-          <span className="font-mono text-ink">{secretRef(name)}</span>, so the
-          key never lands in a file you commit.
+          Encrypted on this machine; configuration gets{' '}
+          <span className="font-mono text-ink">{secretRef(name)}</span>, never
+          the key.
         </>
       )}
     </p>

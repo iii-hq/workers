@@ -87,7 +87,7 @@ fn learn_model(configured: &str, reported: &str) {
     }
 }
 
-fn current_model(configured: &str) -> Option<String> {
+pub(crate) fn current_model(configured: &str) -> Option<String> {
     current_models()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -173,11 +173,14 @@ pub async fn backfill_bank(deps: Arc<Deps>, bank_name: String) {
     let configured = cfg.embedding_model.clone();
     let known = current_model(&configured);
     let total = backfill_pass(&bank, known, |texts| {
-        let (iii, configured) = (deps.iii.clone(), configured.clone());
+        let (iii, configured, name) = (deps.iii.clone(), configured.clone(), bank_name.clone());
         async move {
             let reply = embed_texts(&iii, &configured, &texts, BACKFILL_TIMEOUT_MS)
                 .await
-                .inspect_err(|e| tracing::debug!(error = %e, "router::embed failed"))
+                .inspect_err(|e| {
+                    tracing::debug!(error = %e, "router::embed failed");
+                    embed_errors().insert(name, e.clone());
+                })
                 .ok();
             if let Some((reported, _)) = &reply {
                 learn_model(&configured, reported);
@@ -189,6 +192,26 @@ pub async fn backfill_bank(deps: Arc<Deps>, bank_name: String) {
     if total > 0 {
         tracing::info!(bank = %bank_name, embedded = total, "vector backfill pass complete");
     }
+    // Covered again: an older failure no longer explains a gap.
+    let space = current_model(&configured).unwrap_or_default();
+    if bank.unembedded(1, &space).await.is_empty() {
+        embed_errors().remove(&bank_name);
+    }
+}
+
+/// Per bank, the latest `router::embed` failure of a backfill pass, kept
+/// until a pass leaves the bank with nothing to embed.
+fn embed_errors() -> std::sync::MutexGuard<'static, HashMap<String, String>> {
+    static ERRORS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    ERRORS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// Why `bank`'s backfill last failed to embed, while it still has work left.
+pub fn last_embed_error(bank: &str) -> Option<String> {
+    embed_errors().get(bank).cloned()
 }
 
 /// One mutex per bank name. Parallel saves, extraction, and the boot
@@ -803,6 +826,27 @@ mod tests {
             2
         );
         assert_eq!(bank.semantic(&[0.0, 1.0], "m2", 5, false).await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_pass_that_leaves_nothing_to_embed_forgets_the_embed_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::config::WorkerConfig {
+            embeddings_enabled: true,
+            embedding_model: "forget-test".into(),
+            ..Default::default()
+        };
+        // An empty bank: the pass calls no embedder.
+        let deps = crate::deps::offline_deps(dir.path(), cfg);
+        deps.store()
+            .await
+            .ensure_bank("covered", None)
+            .await
+            .unwrap();
+        embed_errors().insert("covered".into(), "router::embed timed out".into());
+        assert!(last_embed_error("covered").is_some());
+        backfill_bank(Arc::new(deps), "covered".into()).await;
+        assert_eq!(last_embed_error("covered"), None);
     }
 
     #[test]

@@ -3,7 +3,8 @@
 //! the subscription OAuth bearer (401/403), so the picker still shows usable
 //! models. Pricing is intentionally absent — a Pro/Max subscription is flat-fee,
 //! not per-token.
-use llm_router::types::model::Model;
+use llm_router::chat::speed::FAST;
+use llm_router::types::model::{Model, SpeedTier};
 
 /// Base model ids offered on the Claude Pro/Max subscription. Keep roughly in
 /// step with the live catalog; a stale entry only affects the fallback path
@@ -40,6 +41,7 @@ fn fallback_model(base_id: &str, display_name: &str, adaptive: bool) -> Model {
         thinking_budgets: None,
         // Subscription billing: no per-token pricing to enrich with.
         pricing: None,
+        speeds: speed_tiers(base_id),
         speech: None,
     }
 }
@@ -50,6 +52,42 @@ pub fn curated_models() -> Vec<Model> {
         .iter()
         .map(|(id, name, adaptive)| fallback_model(id, name, *adaptive))
         .collect()
+}
+
+/// Fast mode (`speed: "fast"`) on a Pro/Max plan bills as extra usage, and
+/// an account without it is refused (the stream then retries at standard
+/// speed, see upstream.rs). GA on Opus 5.5, Fable 5.2 and Mythos 5.2; a
+/// research preview on Opus 5 behind [`FAST_MODE_PREVIEW_BETA`] and waitlist
+/// access. Takes the bare or `claude-code/`-namespaced id.
+pub fn supports_fast(model_id: &str) -> bool {
+    let id = model_id.strip_prefix("claude-code/").unwrap_or(model_id);
+    matches!(
+        base_id(id),
+        "claude-opus-5-5" | "claude-fable-5-2" | "claude-mythos-5-2" | "claude-opus-5"
+    )
+}
+
+/// The beta header fast mode needs on a research-preview model.
+pub const FAST_MODE_PREVIEW_BETA: &str = "fast-mode-2026-02-01";
+
+/// `Some(beta)` when fast mode on this model is a research preview.
+pub fn fast_mode_beta(model_id: &str) -> Option<&'static str> {
+    let id = model_id.strip_prefix("claude-code/").unwrap_or(model_id);
+    (base_id(id) == "claude-opus-5").then_some(FAST_MODE_PREVIEW_BETA)
+}
+
+/// The speed tiers a model advertises in the catalog (no pricing: the plan
+/// is flat-fee, fast mode draws on extra usage).
+pub fn speed_tiers(model_id: &str) -> Option<Vec<SpeedTier>> {
+    supports_fast(model_id).then(|| {
+        vec![SpeedTier {
+            speed: FAST.into(),
+            description: Some(
+                "Up to 2.5x faster output; billed as extra usage on your plan".into(),
+            ),
+            pricing: None,
+        }]
+    })
 }
 
 /// Strip a trailing `-YYYYMMDD` date suffix
@@ -87,6 +125,30 @@ mod tests {
             .find(|m| m.id == "claude-code/claude-opus-4-8")
             .unwrap();
         assert_eq!(opus.supports_thinking, Some(true));
+    }
+
+    #[test]
+    fn fast_mode_is_offered_only_where_it_is_ga() {
+        for id in [
+            "claude-opus-5-5",
+            "claude-code/claude-opus-5-5",
+            "claude-opus-5-5-20260901",
+            "claude-fable-5-2",
+            "claude-mythos-5-2",
+        ] {
+            assert!(supports_fast(id), "{id}");
+            let tiers = speed_tiers(id).unwrap();
+            assert_eq!(tiers[0].speed, "fast");
+            assert!(tiers[0].pricing.is_none());
+        }
+        for id in [
+            "claude-opus-4-8",
+            "claude-sonnet-5-5",
+            "claude-code/claude-haiku-4-5",
+        ] {
+            assert!(!supports_fast(id), "{id}");
+            assert!(speed_tiers(id).is_none(), "{id}");
+        }
     }
 
     #[test]

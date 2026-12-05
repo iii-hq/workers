@@ -975,4 +975,13 @@ mod tests {
             Upgrade::Unreadable
         ));
     }
+
+    /// The boot pass must keep a report as it is: retiring it would strand
+    /// the parked parent.
+    #[test]
+    fn a_child_report_record_is_current() {
+        use crate::child_report::{Mode, tests::report_binding};
+        let raw = serde_json::to_value(report_binding("cr_a", "p", "c", Mode::All)).unwrap();
+        assert!(matches!(upgrade(&raw), Upgrade::Current(_)));
+    }
 }

@@ -61,6 +61,10 @@ pub struct PartialState {
     error_message: Option<String>,
     warnings: Vec<String>,
     pub saw_message_stop: bool,
+    /// The speed the request asked for (`speed` in the body); `None` = standard.
+    pub requested_speed: Option<String>,
+    /// The speed Anthropic reports it served (`usage.speed`), when it says.
+    pub served_speed: Option<String>,
 }
 
 impl PartialState {
@@ -78,7 +82,41 @@ impl PartialState {
             error_message: None,
             warnings,
             saw_message_stop: false,
+            requested_speed: None,
+            served_speed: None,
         }
+    }
+
+    /// Any output block has started (thinking, text, a call): generation began.
+    pub fn output_started(&self) -> bool {
+        self.has_content()
+    }
+
+    /// Visible text has started streaming.
+    pub fn text_started(&self) -> bool {
+        self.text_blocks.iter().any(|block| !block.is_empty())
+    }
+
+    pub fn usage(&self) -> &Usage {
+        &self.usage
+    }
+}
+
+/// Fold `usage.speed`: a fast request Anthropic served at standard (its
+/// fast capacity was full) says so once in the warnings.
+fn note_speed(raw: &Value, state: &mut PartialState) {
+    let Some(served) = raw.get("speed").and_then(Value::as_str) else {
+        return;
+    };
+    let first = state.served_speed.is_none();
+    state.served_speed = Some(served.to_string());
+    if first
+        && let Some(requested) = state.requested_speed.as_deref()
+        && requested != served
+    {
+        state.warnings.push(format!(
+            "speed {requested:?} was requested but Anthropic served {served:?}"
+        ));
     }
 }
 
@@ -285,6 +323,7 @@ pub fn handle_sse_event(
         "message_start" => {
             if let Some(u) = parsed.pointer("/message/usage") {
                 merge_usage(u, &mut state.usage);
+                note_speed(u, state);
                 // spec: usage SHOULD be emitted as soon as it is known
                 events.push(AssistantMessageEvent::Usage {
                     usage: state.usage.clone(),
@@ -453,6 +492,7 @@ pub fn handle_sse_event(
             }
             if let Some(u) = parsed.get("usage") {
                 merge_usage(u, &mut state.usage);
+                note_speed(u, state);
                 events.push(AssistantMessageEvent::Usage {
                     usage: state.usage.clone(),
                 });
@@ -710,6 +750,37 @@ mod tests {
         assert_eq!(usage.cache_read, Some(11));
         assert_eq!(usage.cache_write, Some(13));
         assert_eq!(usage.output, Some(17));
+    }
+
+    #[test]
+    fn the_served_speed_is_recorded_and_a_downgrade_warns_once() {
+        let start = |speed: &str| {
+            format!(
+                r#"data: {{"type":"message_start","message":{{"usage":{{"input_tokens":3,"speed":"{speed}"}}}}}}"#
+            )
+        };
+        let mut state = PartialState::new(vec![]);
+        state.requested_speed = Some("fast".into());
+        handle_sse_event(&start("fast"), &mut state, "m");
+        assert_eq!(state.served_speed.as_deref(), Some("fast"));
+        assert!(state.warnings.is_empty());
+
+        let mut state = PartialState::new(vec![]);
+        state.requested_speed = Some("fast".into());
+        handle_sse_event(&start("standard"), &mut state, "m");
+        handle_sse_event(
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2,"speed":"standard"}}"#,
+            &mut state,
+            "m",
+        );
+        assert_eq!(state.served_speed.as_deref(), Some("standard"));
+        assert_eq!(state.warnings.len(), 1);
+        assert!(state.warnings[0].contains("served \"standard\""));
+
+        // A standard request never warns.
+        let mut state = PartialState::new(vec![]);
+        handle_sse_event(&start("standard"), &mut state, "m");
+        assert!(state.warnings.is_empty());
     }
 
     #[test]

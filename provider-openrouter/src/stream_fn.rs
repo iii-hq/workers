@@ -5,7 +5,7 @@ use crate::budget::{estimate_prompt_tokens, fit_to_context};
 use crate::catalog::upstream_id;
 use crate::config::config_from_resolve;
 use crate::errors::classify_bus_error;
-use crate::request::{BodyArgs, build_body, build_headers};
+use crate::request::{BodyArgs, PRIORITY_TIER, build_body, build_headers};
 use crate::sse::synthetic_error_event;
 use crate::upstream::{UpstreamArgs, spawn_upstream};
 use crate::{router_client, state};
@@ -14,6 +14,7 @@ use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
+use llm_router::chat::speed::{FastRequest, SpeedDecision, decide_speed};
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::derive_affinity_id;
 use llm_router::provider_scaffold::pump::pump_abortable;
@@ -187,6 +188,16 @@ async fn run_stream_call(
         ));
     }
 
+    // Priority routing only where the catalog found a priority endpoint
+    // (discovery probes each model's endpoints).
+    let fast = match decide_speed(input.provider_options.as_ref(), &model, meta, |_| false) {
+        SpeedDecision::Standard => None,
+        SpeedDecision::Route(_) => Some(FastRequest::new(None)),
+        SpeedDecision::Unsupported { warning } => {
+            warnings.push(warning);
+            None
+        }
+    };
     let mut body = build_body(&BodyArgs {
         // the wire wants OpenRouter's own id, not the prefixed catalog id
         model: upstream_id(&cfg.model).to_string(),
@@ -201,6 +212,7 @@ async fn run_stream_call(
             input.provider_options.as_ref(),
             input.session_id.as_deref(),
         ),
+        service_tier: fast.as_ref().map(|_| PRIORITY_TIER),
     });
 
     // OpenRouter rejects `prompt + max_tokens` beyond the window, and some
@@ -227,6 +239,7 @@ async fn run_stream_call(
             body,
             headers,
             warnings,
+            fast,
         },
     );
     // openrouter discards the terminal error_kind (no cached credential to drop).
@@ -335,6 +348,7 @@ mod tests {
             supports_structured_output: None,
             thinking_budgets: None,
             pricing: None,
+            speeds: None,
             speech: None,
         }
     }

@@ -35,7 +35,8 @@ pub const BANK_CREATE_DESC: &str = "Create a named memory bank: an isolated scop
      what is kept. Idempotent; sessions select it via metadata `memory_bank`.";
 
 pub const BANK_LIST_ID: &str = "memory::bank::list";
-pub const BANK_LIST_DESC: &str = "List every memory bank with memory/rule/pin counts.";
+pub const BANK_LIST_DESC: &str = "List every memory bank with memory/vector/rule/pin counts, its largest \
+     entity and how many entities pass 5 and 4 x recall_limit live memories.";
 
 pub const BANK_DELETE_ID: &str = "memory::bank::delete";
 pub const BANK_DELETE_DESC: &str =
@@ -110,8 +111,10 @@ pub const CONVERSATIONS_DESC: &str = "Search a bank's past conversations for wha
      somewhere in the session's messages of that bank; one line per session, its best message, which may hold only some of the words, redacted, past 1,000 \
      characters cut around the query's longest word. Lines are quotes, not memories: verify \
      them, and memory::save what should be kept. From a turn: only the turn's own bank, and \
-     never from an automation or test session. retrieval session-search-unavailable (no \
-     lines, NOT \"no match\") means session-manager did not answer or cannot filter by bank.";
+     never from an automation or test session. A bank created again under a deleted bank's \
+     name finds only messages written after its latest deletion. retrieval \
+     session-search-unavailable (no lines, NOT \"no match\") means session-manager did not \
+     answer or cannot filter by bank.";
 
 pub const RULE_LIST_ID: &str = "memory::rule::list";
 pub const RULE_LIST_DESC: &str = "List a bank's rules (markdown, injected whole into the system prompt on every turn). \
@@ -126,7 +129,8 @@ pub const RULE_SET_DESC: &str = "Create or replace one rule (atomic write; empty
 pub const DOCTOR_ID: &str = "memory::doctor";
 pub const DOCTOR_DESC: &str = "Self-test memory end to end: data-dir writability, a scratch-bank write/read/delete \
      roundtrip, sibling reachability (router, session-manager, state), whether embeddings \
-     answer, whether recent extraction passes failed, which model extraction calls and why, \
+     answer, each bank's vector coverage and the embed error stalling its backfill, whether \
+     recent extraction passes failed, which model extraction calls and why, \
      how many extraction jobs wait in the dead-letter queue, and what extraction spent (model \
      calls, tokens, the router's cost) and wrote since boot. Reports degraded states explicitly, not \
      a bare process-up health.";

@@ -40,6 +40,10 @@
       "types": "./hooks.d.mts",
       "default": "./hooks.mjs"
     },
+    "./agent-symbol": {
+      "types": "./agent-symbol.d.mts",
+      "default": "./agent-symbol.mjs"
+    },
     "./build-worker-ui": {
       "types": "./build-worker-ui.d.mts",
       "default": "./build-worker-ui.mjs"
@@ -65,6 +69,8 @@
     "format.d.mts",
     "hooks.mjs",
     "hooks.d.mts",
+    "agent-symbol.mjs",
+    "agent-symbol.d.mts",
     "build-worker-ui.mjs",
     "build-worker-ui.d.mts",
     "lint-worker-ui.mjs",

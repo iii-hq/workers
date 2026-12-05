@@ -1066,6 +1066,23 @@ async fn injection_gate(vectors_file: &str, baseline_file: &str) {
             stale_alone, 0,
             "{mode}: a stale line injected without the current one\n{report}"
         );
+        // A superseded line beside its update, in either language. Only
+        // `q-upd-manager` stays: its update names the value it left before
+        // the verb ("o Ricardo Teixeira deixou de ser seu gestor"), which the
+        // change rule reads in neither language; consolidation retires it.
+        let stale_beside: Vec<&str> = rows
+            .iter()
+            .filter(|(_, s)| s.as_ref().is_some_and(|s| s.stale && s.current))
+            .map(|(m, _)| m.id)
+            .collect();
+        let known_stale: &[&str] = match mode {
+            "hybrid-consolidated" => &[],
+            _ => &["q-upd-manager"],
+        };
+        assert_eq!(
+            stale_beside, known_stale,
+            "{mode}: a stale line injected beside its update\n{report}"
+        );
         // A needed line recall ranks but the hook drops: only the three
         // paraphrases that share no word with their question, reached through
         // a bare `user` alone, in lexical mode; and `id-age`, which hybrid

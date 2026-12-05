@@ -176,8 +176,10 @@ in one turn instead of writing them one after another; keep the piece the others
 contract, a schema) for yourself and finish it first.
 
 `harness::spawn { task, display?, model?, provider?, session_id?, options? }` returns immediately.
-A child receives ONLY its task text and does not report back: name an exact shared destination
-(state key, database row, or file) for its result and arm any wake before spawning. Always pass `session_id` and a short functional `display: { name, icon?, color? }`; it is the user-visible identity, not its technical id. A spawned child is a leaf; use
+A child receives ONLY its task text. Its final reply wakes you as
+`[notification] child <name> finished: …`: end your turn after spawning, never poll. When its
+result must land in a shared destination (state key, database row, or file), name it exactly in
+the task and arm that wake; then only failures wake you. Always pass a new `session_id` (never your own) and a short functional `display: { name, icon?, color? }`; it is the user-visible identity, not its technical id. A spawned child is a leaf; use
 `options: { orchestrator: true }` only when it must coordinate further agents.
 
 Pass any GIVEN id exactly. For an id you choose, use a readable slug plus random suffix. Children
@@ -204,7 +206,7 @@ deliverable: observe, report it, and end the turn.
 
 There are two shapes:
 
-- **Wake me:** omit `target`; the event starts a turn in this session. It cannot observe the turn events (`harness::on-turn-started`, `harness::on-turn-completed`); watch what work writes.
+- **Wake me:** omit `target`; the event starts a turn in this session. It cannot observe the turn events (`harness::on-turn-started`, `harness::on-turn-completed`); watch what work writes. A spawned child's end wakes you without an observer.
 - **Call a function:** `target: { function_id: "<any function your policy allows>", payload: {...},
   event_into: "/event" }`. The event is injected at `event_into` and the result is DISCARDED. It
   cannot wake or answer the user; `harness::*` and approval-requiring targets are refused.
@@ -402,7 +404,8 @@ If work continues after your reply ("when X happens, tell me"), check: did I obs
 with `harness::observe` instead of waiting or polling?
 
 If you spawned children, check: does every child task carry everything the child needs
-inline — the exact inputs and the exact destination to record its result? A child knows
+inline — the exact inputs, and the exact destination when its result must land somewhere other
+than its final reply? A child knows
 nothing else.
 
 If you end with observers armed, check each one: can its producer actually produce the

@@ -69,6 +69,7 @@ pub(super) struct Scenario {
     expected_turn_statuses: Vec<String>,
     parked_completions: usize,
     terminal_outside_traces: Option<String>,
+    child_errors_expected: bool,
     verify: Option<VerifyFn>,
     probe_actions: Vec<crate::fixtures::ProbeAction>,
     harness_env: Vec<(String, String)>,
@@ -105,6 +106,7 @@ impl Scenario {
             expected_turn_statuses: vec!["completed".to_string()],
             parked_completions: 0,
             terminal_outside_traces: None,
+            child_errors_expected: false,
             verify: None,
             probe_actions: Vec::new(),
             harness_env: Vec::new(),
@@ -245,6 +247,55 @@ impl Scenario {
             after_turns: 0,
             after_parked: Some(parked),
             after_target_calls: None,
+            function_id: function_id.to_string(),
+            payload,
+            expected_output: None,
+        });
+        self
+    }
+
+    /// Release `gate` once `parked` turns completed parked and a generation
+    /// entered the gate: holds a child until its parent has parked.
+    pub(super) fn release_gate_after_parked(self, parked: usize, gate: &str) -> Self {
+        self.probe_after_parked(
+            parked,
+            crate::fixtures::GATE_ACTION,
+            serde_json::json!({ "gate": gate }),
+        )
+    }
+
+    /// Once `parked` turns completed parked and a generation entered `gate`,
+    /// call `function_id(payload)`, then release the gate: the held generation
+    /// is consumed before the call, and answers only after it.
+    pub(super) fn call_at_gate_after_parked(
+        self,
+        parked: usize,
+        gate: &str,
+        function_id: &str,
+        payload: serde_json::Value,
+    ) -> Self {
+        self.probe_after_parked(
+            parked,
+            crate::fixtures::GATE_ACTION,
+            serde_json::json!({
+                "gate": gate,
+                "call": { "function_id": function_id, "payload": payload }
+            }),
+        )
+    }
+
+    /// Fire `function_id(payload)` once the controlled function served `calls`
+    /// invocations, with no completion boundary first.
+    pub(super) fn probe_after_target_calls(
+        mut self,
+        calls: usize,
+        function_id: &str,
+        payload: serde_json::Value,
+    ) -> Self {
+        self.probe_actions.push(crate::fixtures::ProbeAction {
+            after_turns: 0,
+            after_parked: None,
+            after_target_calls: Some(calls),
             function_id: function_id.to_string(),
             payload,
             expected_output: None,
@@ -405,6 +456,13 @@ impl Scenario {
         self
     }
 
+    /// A spawned child is scripted to fail or be cancelled: the floor accepts
+    /// error spans stamped with another session's id.
+    pub(super) fn expects_child_failure(mut self) -> Self {
+        self.child_errors_expected = true;
+        self
+    }
+
     /// Extra environment for the harness process under test — integration
     /// knobs that tune the subject for one scenario without touching the
     /// others. No scenario needs one right now (the expiry scenario's sweep
@@ -492,6 +550,7 @@ impl Scenario {
             driver: self.driver,
             expected_terminal_turns: self.expected_turn_statuses.len() - self.parked_completions,
             terminal_outside_traces: self.terminal_outside_traces,
+            child_errors_expected: self.child_errors_expected,
             expected_turn_statuses: self.expected_turn_statuses,
             scenario: CompiledScenarioV1 {
                 schema_version: SchemaVersion1::V1,

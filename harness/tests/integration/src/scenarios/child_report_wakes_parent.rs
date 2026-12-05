@@ -1,0 +1,190 @@
+//! INT-052 — a spawned child reports back: the parent spawns a reply-only
+//! child and parks on nothing it armed itself; when the child ends, its final
+//! reply wakes the parent once, as `[notification] child <name> finished: …`,
+//! through one engine activation of the report observer on
+//! `harness::child-report`, stamped for the parent.
+//!
+//! The child is held at a gate until the parent parked, so the report always
+//! wakes a parked turn rather than being drained into a running one.
+
+use serde_json::{Value, json};
+
+use super::ScenarioDriver;
+use super::dsl::{Generation, Message, Model, Request, Response, Scenario, Send};
+use crate::fixtures::ScenarioFixture;
+
+const SPAWN: &str = "harness::spawn";
+const SUBAGENT_PROMPT: &str = "You are an iii agent";
+const TASK: &str = "Reply with the number 42.";
+
+pub(super) fn scenario() -> ScenarioFixture {
+    const ID: &str = "INT-052";
+    const MESSAGE: &str = "Ask the reader for the number.";
+
+    let model = Model::scripted("fixture-model");
+
+    Scenario::new(
+        ID,
+        "child-report-wakes-parent",
+        "A parent that spawns a reply-only child parks on its report and is woken once with \
+         the child's final reply.",
+        ScenarioDriver::Direct,
+        model.clone(),
+    )
+    .send(
+        Send::message(MESSAGE)
+            .idempotency_key("{{run_id}}:integration-052")
+            .allow_id(SPAWN),
+    )
+    .match_any_dispatch()
+    .terminal_turn_statuses(["completed", "completed"])
+    .parked_completions(1)
+    .expect_traces(1)
+    .release_gate_after_parked(1, "reader-hold")
+    .generation(
+        Generation::new(1)
+            .expect(
+                Request::new()
+                    .turn_request_step(0)
+                    .system_prompt_sha256("{{system_prompt_sha256}}")
+                    .messages_exact([Message::user(MESSAGE)])
+                    .tools_subset([]),
+            )
+            .respond(Response::function_call_raw(
+                "call-spawn",
+                SPAWN,
+                json!({
+                    "task": TASK,
+                    "session_id": "{{run_id}}-reader",
+                    "display": { "name": "Reader" }
+                }),
+                8,
+                4,
+            )),
+    )
+    .generation(
+        Generation::new(2)
+            .expect(
+                Request::new()
+                    .turn_request_step(0)
+                    .system_prompt_regex(SUBAGENT_PROMPT)
+                    .messages_subset([
+                        json!({ "role": "user", "content": [{ "type": "text", "text": TASK }] }),
+                    ])
+                    .tools_subset([]),
+            )
+            .gate("reader-hold")
+            .respond(Response::text("child result 42", 10, 2)),
+    )
+    .generation(
+        Generation::new(3)
+            .expect(
+                Request::new()
+                    .turn_request_step(1)
+                    .system_prompt_sha256("{{system_prompt_sha256}}")
+                    .messages_subset([
+                        json!({ "role": "user" }),
+                        json!({ "role": "assistant", "content": [
+                            { "type": "function_call", "id": "call-spawn", "function_id": SPAWN }
+                        ] }),
+                        json!({ "role": "function_result", "function_call_id": "call-spawn",
+                                "is_error": false }),
+                    ])
+                    .tools_subset([]),
+            )
+            .respond(Response::text("spawned the reader", 10, 2)),
+    )
+    .generation(
+        Generation::new(4)
+            .expect(
+                Request::new()
+                    .turn_request_step(0)
+                    .system_prompt_sha256("{{system_prompt_sha256}}")
+                    .messages_subset([
+                        json!({ "role": "user" }),
+                        json!({ "role": "assistant" }),
+                        json!({ "role": "function_result" }),
+                        json!({ "role": "assistant" }),
+                        json!({ "role": "user" }),
+                    ])
+                    .tools_subset([]),
+            )
+            .respond(Response::text("the reader says 42", 10, 2)),
+    )
+    .verify(|run| {
+        run.expect_assistant_texts(["spawned the reader", "the reader says 42"])?;
+        let notifications = run.notifications();
+        anyhow::ensure!(
+            notifications.len() == 1
+                && notifications[0].starts_with("[notification] child Reader finished: session ")
+                && notifications[0].contains("status=completed")
+                && notifications[0].contains("child result 42"),
+            "the child's report must wake the parent once with its final reply: {notifications:?}"
+        );
+        let spawned =
+            Value::Array(run.function_results(SPAWN).into_iter().cloned().collect()).to_string();
+        anyhow::ensure!(
+            spawned.contains("When it ends, its final reply wakes you"),
+            "the spawn result must say the reply wakes the parent: {spawned}"
+        );
+        let fired: Vec<&Value> = run
+            .transcript
+            .iter()
+            .filter(|item| item.pointer("/custom/custom_type") == Some(&json!("observer_fired")))
+            .filter_map(|item| item.pointer("/custom/data"))
+            .collect();
+        anyhow::ensure!(
+            fired.len() == 1
+                && fired[0]["function_id"] == json!("harness::child-report")
+                && fired[0]["retired"] == json!(true),
+            "one retiring record of the report expected: {fired:?}"
+        );
+        // The engine itself delivered the report: one observer activation of
+        // `harness::child-report`, stamped for the parent. The harness's
+        // catch-up calls the hop in-process and leaves no such span.
+        let activations: Vec<Value> = run
+            .spans_named("execute harness::observer::deliver")
+            .into_iter()
+            .filter_map(|span| span.invocation_input())
+            .filter(|input| input["function_id"] == json!("harness::child-report"))
+            .collect();
+        anyhow::ensure!(
+            activations.len() == 1
+                && activations[0]["observer_id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("cr_"))
+                && activations[0]["activation_id"].is_string()
+                && activations[0]["caller"]["worker_name"] == json!("harness")
+                && activations[0]["metadata"]["__harness_session"] == json!(run.session_id)
+                && activations[0]["input"]["parent_session_id"] == json!(run.session_id),
+            "one engine activation of the report observer, stamped for the parent: {activations:?}"
+        );
+        anyhow::ensure!(
+            run.status.get("expects_wake").and_then(Value::as_bool) == Some(false),
+            "the delivered report must leave no wake expected: {}",
+            run.status
+        );
+        run.expect_no_duplicate_messages()
+    })
+    .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixture_parks_on_the_report_and_releases_the_child_after_the_park() {
+        let fixture = scenario();
+        fixture.validate().unwrap();
+        assert_eq!(fixture.expected_terminal_turns, 1);
+        assert_eq!(fixture.expected_traces(), 1);
+        assert_eq!(fixture.script.generations.len(), 4);
+        assert_eq!(fixture.probe_actions.len(), 1);
+        assert_eq!(fixture.probe_actions[0].after_parked, Some(1));
+        assert_eq!(
+            fixture.probe_actions[0].function_id,
+            crate::fixtures::GATE_ACTION
+        );
+    }
+}

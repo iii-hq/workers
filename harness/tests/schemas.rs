@@ -93,6 +93,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::observers::list",
             "harness::observers::dispose",
             "harness::set-description",
+            "harness::agent::extend",
             "harness::folders::list",
             "harness::folders::upsert",
             "harness::folders::delete",
@@ -379,6 +380,7 @@ fn hook_inputs_validate_against_their_published_formats() {
             "depth": 1,
             "metadata": { "tenant": "acme" },
             "own_namespace": "default",
+            "agent_id": "workflow",
         });
         input
             .as_object_mut()

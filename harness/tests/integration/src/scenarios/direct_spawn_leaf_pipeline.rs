@@ -7,15 +7,18 @@
 //! It pins the three claims of a parent-owned control plane:
 //!   * no observer ever creates an agent — the only spawn is the parent's own
 //!     direct `harness::spawn` call;
-//!   * child outcomes flow ONLY through the medium — the parent's transcript
-//!     gains exactly one `[notification]` (the barrier payload) and never a
-//!     `[child-failure]` or injected child result;
+//!   * a successful leaf's outcome flows only through the medium — the
+//!     parent's transcript gains exactly one `[notification]` (the barrier
+//!     payload); its failures-only report stays silent, and only a failed or
+//!     `max_turns` leaf would add `[notification] child ended: …`;
 //!   * the leaf runs on the shared identity and needs no observer
 //!     knowledge — its generations are plain task → `state::set` writes.
 //!
 //! The leaf runs in its own session (untracked by the probe), so its turns
 //! appear nowhere in the primary floor; its generations being consumed and
 //! the parent actually WAKING are the evidence it ran and wrote.
+//!
+//! A successful leaf in barrier mode is silent: its report is failures-only.
 
 use serde_json::{Value, json};
 
@@ -256,23 +259,7 @@ pub(super) fn scenario() -> ScenarioFixture {
 
         // Exactly one notification, carrying the barrier's aggregate — both
         // arrivals — because the condition's payload REPLACED the raw event.
-        let notifications: Vec<String> = run
-            .transcript
-            .iter()
-            .filter_map(|item| {
-                let msg = item.get("message")?;
-                if msg.get("role").and_then(Value::as_str) != Some("user") {
-                    return None;
-                }
-                let text: String = msg
-                    .get("content")
-                    .and_then(Value::as_array)?
-                    .iter()
-                    .filter_map(|b| b.get("text").and_then(Value::as_str))
-                    .collect();
-                text.contains("[notification]").then_some(text)
-            })
-            .collect();
+        let notifications = run.notifications();
         anyhow::ensure!(
             notifications.len() == 1,
             "the barrier must admit exactly ONE wake, got {}: {notifications:?}",
@@ -284,13 +271,11 @@ pub(super) fn scenario() -> ScenarioFixture {
             notifications[0]
         );
 
-        // No second channel: nothing anywhere in the parent's transcript is a
-        // child-failure injection or a child result outside the medium.
-        for item in &run.transcript {
-            let text = serde_json::to_string(item).unwrap_or_default();
+        // No second channel: the leaf succeeded, so its failures-only report stays silent.
+        for notification in &notifications {
             anyhow::ensure!(
-                !text.contains("[child-failure]"),
-                "a child outcome was injected outside the medium: {text}"
+                !notification.contains("[notification] child "),
+                "a successful leaf reported to its barrier parent: {notification}"
             );
         }
 

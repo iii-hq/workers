@@ -172,10 +172,15 @@ async fn not_found() -> (StatusCode, &'static str) {
 /// A browser has no process environment, so it needs the ADE worker to
 /// tell it which namespace its proxied engine connection must join, which
 /// engine `/ws` forwards to (credentials stripped, so the header can name
-/// it), and whether telemetry may run (see [`crate::telemetry`]).
+/// it), the Compose daemon's namespace (where `compose::*` lives; not the
+/// project's when the project joined another project's daemon), this
+/// worker's compose file (where installs from the page belong), and
+/// whether telemetry may run (see [`crate::telemetry`]).
 async fn runtime_handler(State(state): State<AppState>) -> Response {
     let mut response = Json(serde_json::json!({
         "namespace": state.namespace,
+        "compose_namespace": crate::compose::daemon_namespace(),
+        "compose_file": crate::compose::project_file(),
         "engine_url": crate::config::redact_url(&state.engine_url),
         "telemetry": crate::telemetry::runtime(state.iii.as_deref()).await,
     }))
@@ -502,6 +507,9 @@ mod tests {
             .unwrap();
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["namespace"], "project-a");
+        // The daemon's namespace (III_COMPOSE_NAMESPACE): null outside Compose.
+        assert!(value.get("compose_namespace").is_some());
+        assert!(value.get("compose_file").is_some());
         assert_eq!(value["engine_url"], "ws://127.0.0.1:1");
         assert!(value["telemetry"]["enabled"].is_boolean());
     }

@@ -256,9 +256,7 @@ async fn retire_spent(deps: &Deps, store: &BindingStore, binding: &Binding) -> b
 /// A wake binding that never delivered — the only shape whose retirement
 /// strands a parked session, so the only one that warrants a notification.
 pub fn is_unfired_wake(binding: &Binding) -> bool {
-    binding.lifecycle.once
-        && binding.target.function_id == crate::functions::SEND_ID
-        && binding.fires == 0
+    super::is_armed_wake(binding, 0) && binding.fires == 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -380,7 +378,7 @@ pub async fn report_wake_removed(deps: &Deps, binding: &Binding, by: &str) {
 /// flagged while parked (`harness::stop`'s `quiet_deadlines`). A failed read is tried
 /// again, because a wrong answer starts the turn the stop ruled out. Past that it
 /// counts as not stopped: better one notice than a stranded session.
-async fn stopped_turn(deps: &Deps, session_id: &str) -> Option<String> {
+pub(crate) async fn stopped_turn(deps: &Deps, session_id: &str) -> Option<String> {
     const RETRY_DELAYS_MS: [u64; 2] = [1_000, 2_000];
     let timeout_ms = deps.cfg().await.session_timeout_ms;
     let mut record = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout_ms).await;
@@ -444,6 +442,29 @@ fn wake_lost_text(binding: &Binding, cause: &WakeLost<'_>) -> String {
     let watch = binding
         .source_text()
         .unwrap_or_else(|| "unknown watch".to_string());
+    if crate::child_report::mode(binding).is_some() {
+        // A report has no source to re-arm: point the parent at the child's status instead.
+        let args = binding.source.as_ref().and_then(|s| s.args.as_ref());
+        let arg = |k: &str| {
+            args.and_then(|a| a.get(k))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let (child, name, id) = (arg("session_id"), arg("name"), &binding.id);
+        return match cause {
+            WakeLost::Expired => format!(
+                "[notification] wake expired unfired: {watch} (binding {id}): no report arrived \
+                 in 6 h from child {name}. It may still be running: read harness::status \
+                 {{\"session_id\":\"{child}\"}} once. Nothing else will wake this session for it."
+            ),
+            WakeLost::Unregistered { by } => format!(
+                "[notification] wake removed: {watch} (binding {id}) was unobserved by session \
+                 {by} before child {name} ended. Its reply will not reach this session; read \
+                 harness::status {{\"session_id\":\"{child}\"}} once if you need it."
+            ),
+        };
+    }
     match cause {
         WakeLost::Expired => format!(
             "[notification] wake expired unfired: {watch} (binding {}) passed its lifecycle \
@@ -666,6 +687,51 @@ mod tests {
             "got: {removed}"
         );
         assert!(removed.contains("Nothing else will wake this session"));
+    }
+
+    #[test]
+    fn a_child_report_expiry_says_no_report_arrived() {
+        let b = crate::child_report::tests::report_binding(
+            "cr_t_call",
+            "p",
+            "s_c",
+            crate::child_report::Mode::All,
+        );
+        let t = wake_lost_text(&b, &WakeLost::Expired);
+        assert!(
+            t.starts_with("[notification] wake expired unfired: `harness::child-report`"),
+            "{t}"
+        );
+        assert!(
+            t.contains("(binding cr_t_call): no report arrived in 6 h from child Reader."),
+            "{t}"
+        );
+        assert!(
+            t.contains("harness::status {\"session_id\":\"s_c\"} once"),
+            "{t}"
+        );
+        assert!(!t.contains("re-arm"), "{t}");
+    }
+
+    #[test]
+    fn a_removed_child_report_says_its_reply_will_not_come() {
+        let b = crate::child_report::tests::report_binding(
+            "cr_t_call",
+            "p",
+            "s_c",
+            crate::child_report::Mode::All,
+        );
+        let t = wake_lost_text(&b, &WakeLost::Unregistered { by: "s_x" });
+        assert!(
+            t.starts_with("[notification] wake removed: `harness::child-report`"),
+            "{t}"
+        );
+        assert!(
+            t.contains(
+                "(binding cr_t_call) was unobserved by session s_x before child Reader ended."
+            ),
+            "{t}"
+        );
     }
 
     #[test]
