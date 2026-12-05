@@ -74,8 +74,8 @@ its own session and result key.
 
 - Choose a fresh `session_id`, `<profile-id>-reference-<suffix>`. Before
   spawning, arm a once wake with `harness::observe` on `state::on-changed`,
-  filtered to scope `results` and a key equal to that id, with no `target` and
-  an expiry, as the orchestration skill specifies.
+  with `filters` `{"input.scope": {"$eq": "results"}, "input.key": {"$eq": "<session_id>"}}`,
+  no `target` and an expiry.
 - Spawn an **ad hoc leaf**, without creating or selecting an agent profile.
   Omit `agent` and supply `options.system_prompt`; omitting both would
   inherit your profile. Use this options block:

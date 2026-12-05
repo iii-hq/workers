@@ -45,10 +45,10 @@ function effortSupported(
  * of them available the chat keeps its usual default model.
  *
  * A prompt whose agent profile is not served (or could not be read) still
- * goes, under the chat's default profile. It waits in the composer only
- * while the folder lookup has not finished (`workingDir` undefined; `null`
- * is a lookup that found none), so it does not start before the chat's own
- * lookup sets one. Returns the chat's id.
+ * goes, under the chat's default profile. When the folder lookup did not
+ * finish (`workingDir` undefined; `null` is a lookup that found none) it
+ * stays in the composer for a manual send, so it never starts before the
+ * chat's own lookup sets a folder. Returns the chat's id.
  */
 export function openExamplePrompt(
   api: PromptChatApi,

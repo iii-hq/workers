@@ -74,7 +74,7 @@ The admin page is the operator's console for the app, not a list. `PageShell` â†
    - Call `ade::workspace::open { "screen": "ext:<name>" }`, `http::status {}` and `ade::status {}` in one turn. `http::status`'s `url` is where this project's public pages answer (`http://127.0.0.1:3111` unless the project moved the port). Call it `<base>` below. Never assume 3111: another project on this machine may own that port. Only an `http` worker too old to have `http::status` (function not found) falls back to `http://127.0.0.1:3111`.
    - Call `browser::sessions::start { "url": "<base>/<name>" }`. In the next turn, `browser::snapshot`. Use `browser::act` when the request asks you to use the form.
    - If start fails with `tab limit reached`, list the sessions, stop one old `<base>` tab, and start again.
-   - If `http::status` reports no `url` or a `last_reload_error`, the `http` container is not serving: read `compose::logs { "container": "http", "tail": 60 }` and report it under "not verified" (for example `Address in use`: another project owns the port, see the README's "Ports and network access").
+   - If `http::status` reports no `url` or a `last_reload_error`, the `http` container is not serving: read `compose::logs { "container": "http", "tail": 60 }` and report it under "not verified" (for example `Address in use`: another project owns the port, and this one needs another `port` in its `http` configuration).
    - Prove an extra route on its URL with its own method:
      - a `GET` in a second browser session (the returned `url` shows where it led);
      - a `POST` with `shell::exec` running `curl -sS -i -X POST -H 'content-type: application/json' -d '<json body>' <base>/<name>/<path>`.
