@@ -171,7 +171,7 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_manifest_raises_the_worker_floors(self):
         self.assertHasAll([line.strip() for line in self.manifest.splitlines()],
-                          ["version: 0.1.29", 'workflow: ">=0.3.13"', "harness: ^1.11.8", 'fp: ">=0.4.3"',
+                          ["version: 0.1.30", 'workflow: ">=0.3.13"', "harness: ^1.11.8", 'fp: ">=0.4.3"',
                            'iii-directory: ">=1.3.14"', "kanban: ^0.2.7", 'github: ">=0.6.1"'])
 
     def test_readme_names_the_new_calls_and_no_longer_leaves_out_ci(self):
@@ -199,7 +199,7 @@ class ProfileContractTests(unittest.TestCase):
             "when the reply's `current` names another `session`, a resume took the run",
             "Otherwise, and before your first `active` of this run, send it once more",
             "A refused or failed read is no answer and blocks the same way",
-            "only a `null` result (no such session) or another status lets the resume go on"])
+            "only a `null` result (no such session), or another status with `\"expects_wake\":false`, lets the resume go on"])
         self.assertEqual(self.profile.count("a refused or failed read is neither"), 0)
 
     def test_land_never_reads_missing_checks_as_green(self):
@@ -895,7 +895,6 @@ class ProfileContractTests(unittest.TestCase):
                         section.index("- **A review finding can get several votes.**"))
         self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
         self.assertLess(changelog.index("\n## 0.1.27\n"), changelog.index("\n## 0.1.26\n"))
-        self.assertNotIn("\n## 0.1.30", changelog)
 
     def test_lens_refuters_vote_on_the_deduped_findings(self):
         review = self.profile[self.profile.index("**Review** (label `review`): three nodes."):].split("\n\n", 1)[0]
@@ -1183,13 +1182,81 @@ class ProfileContractTests(unittest.TestCase):
 
     def test_changelog_readme_and_manifest_describe_0129(self):
         changelog = (KIT / "CHANGELOG.md").read_text()
-        self.assertIn("# Changelog\n\n## 0.1.29\n\n- **A small goal's session no longer carries the run protocol.**", changelog)
+        self.assertIn("\n## 0.1.29\n\n- **A small goal's session no longer carries the run protocol.**", changelog)
         section = changelog.split("\n## 0.1.29\n", 1)[1].split("\n## 0.1.28\n", 1)[0]
         self.assertHasAll(section, ["`harness::agent::extend", "`agents/workflow-run.md`", "**The run protocol loads once, before the brief.**",
                                     "harness 1.11.8", "The other worker floors do not change."])
         self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
         self.assertHasAll(self.readme, ["| `workflow-run` |", "`agents/workflow-run.md`", "`harness::agent::extend`"])
         self.assertIn("1.11.8, the first release after 1.11.7: harness::agent::extend", self.manifest)
+
+    def test_changelog_readme_and_manifest_describe_0130(self):
+        changelog = (KIT / "CHANGELOG.md").read_text()
+        self.assertIn("# Changelog\n\n## 0.1.30\n\n- **A resume no longer takes a run its session still waits for.**", changelog)
+        section = changelog.split("\n## 0.1.30\n", 1)[1].split("\n## 0.1.29\n", 1)[0]
+        self.assertHasAll(section, ["**A denied start ends the run.**", "**A run someone else stops is a stop.**",
+                                    "**The Moving target card also counts the second vote.**",
+                                    "The worker floors do not change."])
+        self.assertNotRegex(section, r"\b(MOT|KAN)-\d")
+        self.assertIn("version: 0.1.30\n", self.manifest)
+        self.assertIn("or still waits for a wake (its run's end, a timer): type `stop` there first", self.readme)
+        self.assertIn("was stopped by your own Deadline wake; a run someone else stopped: Step D, Run ended", self.annex)
+        self.assertEqual(self.readme.count("adopts a run that is still working instead of stopping it"), 0)
+
+    def test_a_resume_leaves_a_run_its_session_still_waits_for(self):
+        # The guard sits before the pointer is taken: a session that lost its run settled its cards first.
+        step = self.annex.split("## Step A-R: resume", 1)[1].split("## Step B:", 1)[0]
+        guard = '`harness::status {"session_id":"<old>"}`, a call of its own (`fp::batch` refuses it), before anything else of this item'
+        # The read is not conditional on the agent's own comparison of two ids.
+        self.assertIn("2. First: " + guard + ", also when you take old for this session", step)
+        self.assertHasAll(step, [guard, "Its `status` decides before any id does.",
+                                 # The status comes first: a resume that took a like id for its own went on.
+                                 "A reply that does not read `running` is another session's, however alike the two ids read (your own turn reads `running` while you ask), and its wake goes to that session, never to you",
+                                 'or with `"expects_wake":true`, it stops the resume there',
+                                 "A reply that reads `running` is this session's only when its `session_id` is yours, character for character: then go on, whatever its `expects_wake` says; any other `running` reply stops the resume there too.",
+                                 "`blocked: <old> still waits for its run; say stop there first, or resume once it has finished`",
+                                 "and no other session waits for it (the guard above): adopt it, never stop it"])
+        self.assertLess(step.index(guard), step.index("Read the pointer and compute N (step 3) first"))
+        self.assertLess(step.index(guard), step.index("Then take the run, before you stop or start anything"))
+        # The field the guard reads is the harness's own.
+        status = (KIT.parents[1] / "harness/src/functions/status.rs").read_text()
+        self.assertIn("pub expects_wake: bool,", status)
+        # The way out the reply names works for every wake of the run, Land's included.
+        abort = self.annex.split("**Abort** (the user says stop)", 1)[1].split("**Pause, resume, skip**", 1)[0]
+        self.assertIn("and every other wake of this run still armed (`harness::observers::list {}`: each `label` that starts `df <R> `", abort)
+        self.assertIn("type `stop` there first (that ends its run in flight, and the resume runs that work again)", self.readme)
+        self.assertIn("A `stop` after the report, while a wake of this run is still armed (Land's CI wake), is not a goal: remove each as Abort's sweep does (Step G)", self.annex)
+
+    def test_a_denied_start_ends_the_run_with_the_base_line(self):
+        runs = self.annex.split("\n## Runs\n", 1)[1].split("\nLead deny list DL:", 1)[0]
+        self.assertHasAll(runs, ["A denied start is not a refused one", "Never send it again on your own, and never do its work yourself or another way",
+                                 "whatever that start was for, a card check included",
+                                 "finish (Step G) with `blocked: workflow::start denied: <the reason, as given>`",
+                                 "`FAILED: workflow::start is denied by policy; needed to <what the run was for>`"])
+        self.assertIn("A refused start (not a denied one, which ends the run: Runs): fix what the error names", self.annex)
+        self.assertIn("still refused (not denied: Runs) after the sends a refused start allows", self.annex)
+        # The first line is the base profile's, so the two never disagree.
+        base = (KIT.parents[1] / "iii-directory/prompts/iii.md").read_text()
+        self.assertIn("`FAILED: <function> is denied by policy;", base)
+
+    def test_a_run_someone_else_stopped_is_not_a_lost_node(self):
+        wake = self.annex.split("- **Run ended:**", 1)[1].split("- **Deadline:**", 1)[0]
+        self.assertHasAll(wake, ["A run that reads `cancelled` on this wake (never Step A-R's read of a run that ended before the resume), when you sent it no `workflow::stop`, was stopped by someone else",
+                                 "not a deadline loss or a failed node, whatever the run's kind, a card check included",
+                                 "this rule comes before that kind's own reading of a run with no result",
+                                 "Start nothing in its place: go on as Abort does after its `workflow::stop` (Step G)",
+                                 "`aborted: <the run's title> was stopped outside this session`"])
+        deadline = self.annex.split("- **Deadline:**", 1)[1].split("\n", 1)[0]
+        self.assertIn("When it already reads `cancelled` and you sent it no `workflow::stop`, someone else stopped it and its notification was lost: stop nothing", deadline)
+        self.assertLess(deadline.index("When it already reads `cancelled`"), deadline.index("Otherwise `workflow::stop {"))
+
+    def test_moving_target_counts_the_second_vote(self):
+        rule = self.annex.split("**Moving target.**", 1)[1].split("When it reaches 2 or more", 1)[0]
+        self.assertHasAll(rule, ["A `fail`, or a `pass` that the second vote's `fail` keeps a card from, moved the target",
+                                 "every reason, the verdict's and the vote's, is a review finding", "`<file>:<line>: …`, or a `vote:` entry)",
+                                 "for such a result sets `moving` to the stored count + 1 when it moved the target"])
+        self.assertIn("rounds in a row its check, or its second vote, failed only on review findings", self.annex)
+        self.assertIn("The check of <B keys>, or its second vote, failed <moving> rounds in a row", self.annex)
 
     def test_the_harness_registers_the_extend_call(self):
         # The core calls it before every run, so the floor's harness must have it.

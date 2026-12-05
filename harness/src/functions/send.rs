@@ -4152,6 +4152,7 @@ mod tests {
             functions: Vec::new(),
             model: model.map(str::to_string),
             contract_digests: Default::default(),
+            contracts_unread: Vec::new(),
             reasoning_effort: None,
             skills_index: true,
             name: "Tech Leader".into(),

@@ -306,19 +306,7 @@ pub async fn invoke(
     // harness check reads only this namespace's session store.
     let implicit = crate::clients::engine::resolve_namespace(function_id, None);
     if let Some(ns) = namespace.filter(|ns| *ns != implicit)
-        && (matches!(
-            function_id,
-            crate::functions::SEND_ID
-                | crate::functions::SPAWN_ID
-                | crate::functions::ASK_ID
-                | crate::description::SET_DESCRIPTION_ID
-                | crate::agent_extend::EXTEND_ID
-        ) || is_locally_intercepted(
-            function_id,
-            arguments,
-            session_id,
-            caller_holds_session_lock,
-        ))
+        && is_harness_control(function_id)
     {
         return error_result(format!(
             "harness controls run only in this harness's namespace ({implicit}); \
@@ -429,6 +417,21 @@ pub fn is_locally_intercepted(
     )
     .is_some()
         || matches!(function_id, OBSERVE_ID | UNOBSERVE_ID)
+}
+
+/// The controls this harness answers itself, in its own namespace, instead
+/// of dispatching them: the turn loop's own and every [`is_locally_intercepted`] id.
+pub fn is_harness_control(function_id: &str) -> bool {
+    matches!(
+        function_id,
+        crate::functions::SEND_ID
+            | crate::functions::SPAWN_ID
+            | crate::functions::ASK_ID
+            | crate::description::SET_DESCRIPTION_ID
+            | crate::agent_extend::EXTEND_ID
+            | OBSERVE_ID
+            | UNOBSERVE_ID
+    )
 }
 
 /// A harness-hosted event, hook or internal trigger target (`harness::on-timer`,

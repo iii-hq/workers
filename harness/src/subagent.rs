@@ -379,7 +379,8 @@ async fn seed_contracts(
     if contracts.is_empty() {
         return (None, BTreeMap::new());
     }
-    let block = crate::agents::render_preloaded_functions(&contracts, &[], "this sub-agent task");
+    let block =
+        crate::agents::render_preloaded_functions(&contracts, &[], &[], "this sub-agent task");
     let digests = digests
         .into_iter()
         .filter(|(_, digest)| digest.is_some())
@@ -2512,6 +2513,7 @@ mod tests {
             skills_index: true,
             name: name.to_string(),
             contract_digests: Default::default(),
+            contracts_unread: Vec::new(),
             icon,
             color: None,
         }
