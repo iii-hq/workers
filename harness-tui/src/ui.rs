@@ -1,0 +1,1709 @@
+//! Drawing, in the "Focus" layout: one column for the conversation, the
+//! rest on demand (sessions, sub-agents, traces), a status line and a hint
+//! line at the bottom. Everything here reads `App`; the only state it
+//! writes is the transcript's line cache and the scroll bookkeeping.
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{
+    Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Scrollbar,
+    ScrollbarOrientation, ScrollbarState, Wrap,
+};
+use serde_json::Value;
+
+use crate::app::{
+    App, ApprovalKey, AskState, ComposerOwner, Focus, Mode, Popup, Suggest, SuggestKind, View,
+};
+use crate::markdown;
+use crate::model::{Approval, CallStatus, CallView, Item, Tone};
+use crate::present::{self, DiffKind, Kind};
+use crate::text::{self, ago, now_ms, one_line, strip_ansi, truncate, wrap, wrap_hard, wrap_plain};
+use crate::theme;
+use crate::traces;
+
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const COLLAPSED_DIFF_LINES: usize = 5;
+const COLLAPSED_OUTPUT_LINES: usize = 3;
+const MAX_DETAIL_LINES: usize = 80;
+const SIDEBAR_MIN_WIDTH: u16 = 90;
+/// Argument lines the approval card shows before pointing at :approvals.
+const APPROVAL_ARGUMENT_LINES: usize = 4;
+
+/// The transcript laid out for one width, rebuilt only when the entries,
+/// the selection/expansion state or the width change.
+#[derive(Default)]
+pub struct TranscriptCache {
+    key: Option<(u64, u64, u16)>,
+    lines: Vec<Line<'static>>,
+    ranges: Vec<(usize, usize)>,
+    /// Visible height, for paging.
+    pub page: usize,
+    /// The oldest loaded line is on screen: time to load an older page.
+    pub at_top: bool,
+}
+
+fn spinner(app: &App) -> &'static str {
+    SPINNER[app.spinner % SPINNER.len()]
+}
+
+fn spans_width(spans: &[Span<'_>]) -> usize {
+    spans.iter().map(|s| text::width(&s.content)).sum()
+}
+
+/// Left spans, then right spans flush against `width`; the left side is cut
+/// when both do not fit.
+fn headline(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize) -> Line<'static> {
+    let right_width = spans_width(&right);
+    let room = width.saturating_sub(right_width + usize::from(right_width > 0));
+    let mut kept = Vec::new();
+    let mut used = 0;
+    for span in left {
+        let w = text::width(&span.content);
+        if used + w <= room {
+            used += w;
+            kept.push(span);
+        } else {
+            let cut = truncate(&span.content, room.saturating_sub(used));
+            used += text::width(&cut);
+            kept.push(Span::styled(cut, span.style));
+            break;
+        }
+    }
+    kept.push(Span::raw(
+        " ".repeat(width.saturating_sub(used + right_width)),
+    ));
+    kept.extend(right);
+    Line::from(kept)
+}
+
+pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
+    let [header, rule, body, status, hints] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(frame.area());
+    draw_header(frame, header, app);
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            "─".repeat(rule.width as usize),
+            theme::faint(),
+        )),
+        rule,
+    );
+    match app.view {
+        View::Traces => traces::draw(frame, body, &mut app.traces, now_ms()),
+        View::Chat => draw_chat(frame, body, app),
+    }
+    draw_status(frame, status, app);
+    draw_hints(frame, hints, app);
+    draw_popup(frame, app);
+}
+
+// ---------------------------------------------------------------- chrome
+
+fn draw_header(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let mut left = vec![
+        Span::styled(" iii ", theme::accent().add_modifier(Modifier::BOLD)),
+        Span::styled("harness  ", theme::bold()),
+    ];
+    match (app.view, app.current_meta()) {
+        (View::Traces, _) => left.push(Span::styled("traces", theme::muted())),
+        (View::Chat, Some(meta)) => {
+            left.push(Span::raw(meta.display_title().to_string()));
+            if let Some(parent) = meta.parent_id() {
+                left.push(Span::styled(
+                    format!("  ↳ sub-agent of {}", app.session_title(parent)),
+                    Style::new().fg(theme::INFO),
+                ));
+            }
+        }
+        (View::Chat, None) => left.push(Span::styled("new conversation", theme::muted())),
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let cwd = if !home.is_empty() && app.cwd.starts_with(&home) {
+        format!("~{}", &app.cwd[home.len()..])
+    } else {
+        app.cwd.clone()
+    };
+    let mut model = app.model_label();
+    if let Some(effort) = &app.effort {
+        model.push_str(&format!(" · {effort}"));
+    }
+    let dot = if app.engine.is_connected() {
+        Span::styled("●", Style::new().fg(theme::OK))
+    } else {
+        Span::styled("○ engine offline", Style::new().fg(theme::ERROR))
+    };
+    let right = vec![
+        Span::styled(truncate(&cwd, 40), theme::faint()),
+        Span::styled(format!("   {model}   "), theme::muted()),
+        dot,
+        Span::raw(" "),
+    ];
+    frame.render_widget(
+        Paragraph::new(headline(left, right, area.width as usize)),
+        area,
+    );
+}
+
+fn mode_badge(app: &App) -> Option<Span<'static>> {
+    if !app.vim || app.view != View::Chat {
+        return None;
+    }
+    let (label, bg) = match (app.focus, app.mode) {
+        (Focus::Composer, Mode::Insert) => (" INSERT ", theme::OK),
+        (Focus::Composer, Mode::Normal) => (" NORMAL ", theme::ACCENT),
+        (Focus::Transcript, _) => (" TRANSCRIPT ", theme::INFO),
+        (Focus::Sidebar, _) => (" LIST ", theme::INFO),
+    };
+    Some(Span::styled(
+        label,
+        Style::new()
+            .fg(Color::Black)
+            .bg(bg)
+            .add_modifier(Modifier::BOLD),
+    ))
+}
+
+fn separator() -> Span<'static> {
+    Span::styled("  ·  ", theme::faint())
+}
+
+fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let mut left = vec![Span::raw(" ")];
+    if let Some(badge) = mode_badge(app) {
+        left.push(badge);
+        left.push(Span::raw("  "));
+    }
+    if app.approval_gate() {
+        let (label, color) = match app.permission_mode.as_deref() {
+            Some("auto") => ("⏵⏵ auto permissions", theme::OK),
+            Some("full") => ("⏵⏵ full permissions", theme::ERROR),
+            _ => ("⏵⏵ ask permissions", theme::WARN),
+        };
+        left.push(Span::styled(label, Style::new().fg(color)));
+    } else {
+        left.push(Span::styled("approvals off", theme::faint()));
+    }
+    if app.is_working() {
+        left.push(separator());
+        left.push(Span::styled(
+            format!(
+                "{} {}",
+                spinner(app),
+                app.working_reason().unwrap_or("working")
+            ),
+            Style::new().fg(theme::WARN),
+        ));
+    }
+    let children: Vec<&str> = app
+        .tree
+        .iter()
+        .filter(|n| n.depth > 0)
+        .map(|n| n.session_id.as_str())
+        .collect();
+    // Sub-agents have no list row: their status comes from the live map.
+    let running: Vec<String> = children
+        .iter()
+        .filter(|id| app.session_working(id))
+        .map(|id| app.session_title(id))
+        .collect();
+    if !running.is_empty() {
+        left.push(separator());
+        left.push(Span::styled(
+            format!("{} {}", truncate(&running.join(", "), 28), spinner(app)),
+            Style::new().fg(theme::WARN),
+        ));
+    } else if !children.is_empty() {
+        left.push(separator());
+        left.push(Span::styled(
+            format!("↳ {} sub-agents", children.len()),
+            theme::muted(),
+        ));
+    }
+    if app.observer_count > 0 {
+        left.push(separator());
+        left.push(Span::styled(
+            format!(
+                "◉ {} observer{}",
+                app.observer_count,
+                if app.observer_count == 1 { "" } else { "s" }
+            ),
+            Style::new().fg(theme::INFO),
+        ));
+    }
+    if !app.queued.is_empty() {
+        left.push(separator());
+        left.push(Span::styled(
+            format!("↳ {} queued", app.queued.len()),
+            Style::new().fg(theme::INFO),
+        ));
+    }
+    let elsewhere = app.approvals.len() - app.current_approvals().len();
+    if elsewhere > 0 {
+        left.push(separator());
+        left.push(Span::styled(
+            format!("⚠ {elsewhere} approval(s) elsewhere :approvals"),
+            Style::new().fg(theme::WARN).add_modifier(Modifier::BOLD),
+        ));
+    }
+
+    let mut right = Vec::new();
+    if let Some(context) = app.context.filter(|c| c.usable > 0) {
+        let pct = (context.total as f64 / context.usable as f64 * 100.0)
+            .round()
+            .min(100.0) as usize;
+        let filled = (pct + 5) / 10;
+        let color = match pct {
+            0..=59 => theme::ACCENT,
+            60..=84 => theme::WARN,
+            _ => theme::ERROR,
+        };
+        right.push(Span::styled("ctx ", theme::muted()));
+        right.push(Span::styled("▰".repeat(filled), Style::new().fg(color)));
+        right.push(Span::styled(
+            "▱".repeat(10 - filled.min(10)),
+            theme::faint(),
+        ));
+        right.push(Span::styled(format!(" {pct}% "), theme::bold()));
+    } else if let Some(window) = app.context_window() {
+        right.push(Span::styled(
+            format!("window {} ", text::tokens(window)),
+            theme::faint(),
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(headline(left, right, area.width as usize)),
+        area,
+    );
+}
+
+fn draw_hints(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    if let Some(input) = &app.command_line {
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(":", theme::accent()),
+                Span::raw(input.text()),
+            ])),
+            area,
+        );
+        let (_, (_, column)) = input.layout(area.width.saturating_sub(1) as usize);
+        frame.set_cursor_position((area.x + 1 + column as u16, area.y));
+        return;
+    }
+    let hint = match (app.view, app.focus, app.mode) {
+        (View::Traces, _, _) => {
+            "/ filter · e errors · enter open · h/l list and tree · r reload · q back"
+        }
+        (_, Focus::Transcript, _) => {
+            "j/k move · enter expand · o open sub-agent · { } messages · t traces · i back to the message"
+        }
+        (_, Focus::Sidebar, _) => {
+            "j/k move · enter open · o new · r rename · dd delete · ctrl-w l back"
+        }
+        _ if !app.current_approvals().is_empty() => {
+            "1/y allow · 2/a allow for this session · 3/n deny · j/k choose"
+        }
+        (_, _, Mode::Normal) if app.vim => {
+            "i insert · : command · ctrl-s sessions · ctrl-g sub-agents · ctrl-t traces · shift-tab permissions · ctrl-o details · ? help"
+        }
+        _ if app.vim => {
+            "ctrl-s sessions · ctrl-g sub-agents · ctrl-t traces · shift-tab permissions · ctrl-o details · esc, : command · F1 help"
+        }
+        _ => {
+            "ctrl-s sessions · ctrl-g sub-agents · ctrl-t traces · shift-tab permissions · ctrl-o details · ctrl-k commands · F1 help"
+        }
+    };
+    let mut right = Vec::new();
+    if !app.pending.is_empty() {
+        right.push(Span::styled(format!("{}  ", app.pending), theme::bold()));
+    }
+    if let Some(notice) = &app.notice {
+        let style = match notice.tone {
+            Tone::Error => Style::new().fg(theme::ERROR),
+            Tone::Warn => Style::new().fg(theme::WARN),
+            Tone::Info => Style::new().fg(theme::INFO),
+        };
+        let room = (area.width as usize).saturating_sub(4).min(90);
+        right.push(Span::styled(
+            format!("{} ", truncate(&one_line(&notice.text), room)),
+            style,
+        ));
+    }
+    let left = vec![Span::styled(format!(" {hint}"), theme::faint())];
+    frame.render_widget(
+        Paragraph::new(headline(left, right, area.width as usize)),
+        area,
+    );
+}
+
+// ------------------------------------------------------------------ chat
+
+fn draw_chat(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let main = if app.show_sidebar && area.width >= SIDEBAR_MIN_WIDTH {
+        let sidebar_width = (area.width / 4).clamp(28, 44);
+        let [side, main] =
+            Layout::horizontal([Constraint::Length(sidebar_width), Constraint::Min(40)])
+                .areas(area);
+        draw_sidebar(frame, side, app);
+        main
+    } else {
+        area
+    };
+
+    let input_width = main.width.saturating_sub(4) as usize;
+    let bottom_height = match &app.ask {
+        Some(ask) if !ask.typing_other => ask_height(ask, main.width.saturating_sub(2) as usize),
+        _ => {
+            let (lines, _) = app.composer.layout(input_width);
+            lines.len().clamp(1, 8) as u16 + 2
+        }
+    };
+    // The card grows with the arguments it shows, plus its two borders.
+    let approval_lines = app
+        .current_approvals()
+        .first()
+        .map(|approval| approval_lines(app, approval, main.width.saturating_sub(2) as usize))
+        .unwrap_or_default();
+    let approval_height = if approval_lines.is_empty() {
+        0
+    } else {
+        u16::try_from(approval_lines.len() + 2).unwrap_or(u16::MAX)
+    };
+    let queue_height = (app.queued.len() + app.held_messages().len()).min(3) as u16;
+    let [transcript, approval, queue, bottom] = Layout::vertical([
+        Constraint::Min(3),
+        Constraint::Length(approval_height),
+        Constraint::Length(queue_height),
+        Constraint::Length(bottom_height),
+    ])
+    .areas(main);
+
+    draw_transcript(frame, transcript, app);
+    if approval_height > 0 {
+        draw_approval(frame, approval, app, approval_lines);
+    }
+    if queue_height > 0 {
+        draw_queue(frame, queue, app);
+    }
+    match &app.ask {
+        Some(ask) if !ask.typing_other => draw_ask(frame, bottom, ask),
+        _ => draw_composer(frame, bottom, app),
+    }
+    if let Some(suggest) = &app.suggest {
+        draw_suggest(frame, bottom, suggest);
+    }
+}
+
+fn draw_sidebar(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let focused = app.focus == Focus::Sidebar && app.popup.is_none();
+    let sessions = app.sidebar_sessions();
+    let now = now_ms();
+    let width = area.width.saturating_sub(2) as usize;
+    let current_index = sessions
+        .iter()
+        .position(|s| Some(s.session_id.as_str()) == app.current.as_deref());
+    let items: Vec<ListItem<'_>> = sessions
+        .iter()
+        .map(|session| {
+            let (glyph, style) = match session.status.as_str() {
+                "working" => (spinner(app), Style::new().fg(theme::WARN)),
+                "error" => ("✖", Style::new().fg(theme::ERROR)),
+                _ => ("○", theme::faint()),
+            };
+            let is_current = Some(session.session_id.as_str()) == app.current.as_deref();
+            let title_style = if is_current {
+                theme::accent().add_modifier(Modifier::BOLD)
+            } else {
+                Style::new()
+            };
+            ListItem::new(headline(
+                vec![
+                    Span::styled(format!("{glyph} "), style),
+                    Span::styled(session.display_title().to_string(), title_style),
+                ],
+                vec![Span::styled(ago(session.updated_at, now), theme::faint())],
+                width,
+            ))
+        })
+        .collect();
+    let list = List::new(items)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(theme::border(focused))
+                .title(format!(" Conversations ({}) ", sessions.len())),
+        )
+        .highlight_style(theme::selected().add_modifier(Modifier::BOLD));
+    let mut state = ListState::default().with_selected(if focused {
+        Some(app.sidebar_sel)
+    } else {
+        current_index
+    });
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
+// ------------------------------------------------------------ transcript
+
+fn gutter() -> Span<'static> {
+    Span::raw(" ")
+}
+
+fn kind_style(kind: Kind) -> Style {
+    match kind {
+        Kind::Muted => theme::muted(),
+        Kind::Ok => Style::new().fg(theme::OK),
+        Kind::Warn => Style::new().fg(theme::WARN),
+        Kind::Error => Style::new().fg(theme::ERROR),
+    }
+}
+
+fn bullet(status: CallStatus) -> Span<'static> {
+    let color = match status {
+        CallStatus::Running => theme::WARN,
+        CallStatus::Ok => theme::OK,
+        CallStatus::Error => theme::ERROR,
+    };
+    Span::styled("⏺ ", Style::new().fg(color))
+}
+
+/// The `⎿` elbow that opens a call's detail, and the indent that follows.
+fn elbow() -> [Span<'static>; 2] {
+    [gutter(), Span::styled("  ⎿  ", theme::faint())]
+}
+
+fn indent() -> [Span<'static>; 2] {
+    [gutter(), Span::raw("     ")]
+}
+
+fn user_lines(text: &str, chips: &[String], width: usize, pending: bool) -> Vec<Line<'static>> {
+    let first = [
+        gutter(),
+        Span::styled(
+            "› ",
+            Style::new().fg(theme::USER).add_modifier(Modifier::BOLD),
+        ),
+    ];
+    let rest = [gutter(), Span::raw("  ")];
+    let style = if pending {
+        theme::muted()
+    } else {
+        theme::bold()
+    };
+    let mut lines = wrap(&[(text.to_string(), style)], width, &first, &rest);
+    if !chips.is_empty() {
+        lines.push(Line::from(vec![
+            gutter(),
+            Span::raw("  "),
+            Span::styled(format!("⎘ {}", chips.join(" · ")), theme::muted()),
+        ]));
+    }
+    if pending {
+        lines.push(Line::from(vec![
+            gutter(),
+            Span::raw("  "),
+            Span::styled("sending…", theme::faint()),
+        ]));
+    }
+    lines
+}
+
+fn build_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usize, usize)>) {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if app.transcript.has_more {
+        lines.push(Line::from(Span::styled(
+            if app.transcript.loading_older {
+                " ↑ loading earlier messages…"
+            } else {
+                " ↑ earlier messages (scroll up or gg)"
+            },
+            theme::faint(),
+        )));
+    }
+    let selected = if app.focus == Focus::Transcript {
+        app.sel_item
+    } else {
+        None
+    };
+    let mut ranges = Vec::with_capacity(app.items.len());
+    for (i, item) in app.items.iter().enumerate() {
+        if !lines.is_empty() {
+            lines.push(Line::default());
+        }
+        let start = lines.len();
+        let expanded = app.verbose || app.expanded.contains(item.key());
+        item_lines(item, expanded, &app.cwd, width, &mut lines);
+        let end = lines.len();
+        if selected == Some(i) {
+            for line in &mut lines[start..end] {
+                if let Some(first) = line.spans.first_mut() {
+                    *first = Span::styled("┃", theme::accent());
+                }
+                line.style = theme::selected();
+            }
+        }
+        ranges.push((start, end));
+    }
+    (lines, ranges)
+}
+
+fn item_lines(item: &Item, expanded: bool, cwd: &str, width: usize, out: &mut Vec<Line<'static>>) {
+    match item {
+        Item::User { text, chips, .. } => out.extend(user_lines(text, chips, width, false)),
+        Item::Text { text, .. } => out.extend(markdown::render(text, width, &[gutter()])),
+        Item::Thinking { text, .. } => {
+            let style = theme::muted().add_modifier(Modifier::ITALIC);
+            let count = text.lines().count();
+            let mut spans = vec![
+                gutter(),
+                Span::styled(
+                    format!(
+                        "∴ Thought · {count} line{}",
+                        if count == 1 { "" } else { "s" }
+                    ),
+                    style,
+                ),
+            ];
+            if !expanded {
+                spans.push(Span::styled("   ctrl-o shows it", theme::faint()));
+            }
+            out.push(Line::from(spans));
+            if expanded {
+                out.extend(wrap_plain(text, width, style, &[gutter(), Span::raw("  ")]));
+            }
+        }
+        Item::Call(call) => call_lines(call, expanded, cwd, width, out),
+        Item::Group { calls, .. } => group_lines(calls, expanded, cwd, width, out),
+        Item::Notice { text, tone, .. } => {
+            let style = match tone {
+                Tone::Info => theme::muted(),
+                Tone::Warn => Style::new().fg(theme::WARN),
+                Tone::Error => Style::new().fg(theme::ERROR),
+            };
+            out.extend(wrap(
+                &[(format!("◆ {text}"), style)],
+                width,
+                &[gutter()],
+                &[gutter(), Span::raw("  ")],
+            ));
+        }
+    }
+}
+
+/// `(target)`, or the call's description in gray when the arguments are
+/// not loaded.
+fn target_spans(call: &CallView, target: &str) -> Vec<Span<'static>> {
+    if !target.is_empty() {
+        return vec![Span::raw(format!("({target})"))];
+    }
+    call.description
+        .as_deref()
+        .map(|d| vec![Span::styled(format!("  {}", one_line(d)), theme::muted())])
+        .unwrap_or_default()
+}
+
+fn call_lines(
+    call: &CallView,
+    expanded: bool,
+    cwd: &str,
+    width: usize,
+    out: &mut Vec<Line<'static>>,
+) {
+    let (verb, target) = present::title(call, cwd);
+    let mut left = vec![
+        gutter(),
+        bullet(call.status()),
+        Span::styled(verb, theme::bold()),
+    ];
+    left.extend(target_spans(call, &target));
+    let diff = present::diff(call);
+    let is_edit = !diff.is_empty() && call.status() != CallStatus::Error;
+    let mut right = Vec::new();
+    if is_edit {
+        let (adds, dels) = present::diff_counts(&diff);
+        right.push(Span::styled(format!("+{adds}"), Style::new().fg(theme::OK)));
+        right.push(Span::styled(
+            format!(" −{dels}"),
+            Style::new().fg(theme::ERROR),
+        ));
+    }
+    if call.child_session().is_some() {
+        right.push(Span::styled("  o opens", Style::new().fg(theme::INFO)));
+    }
+    out.push(headline(left, right, width));
+
+    let room = width.saturating_sub(7);
+    if is_edit {
+        let limit = if expanded {
+            MAX_DETAIL_LINES
+        } else {
+            COLLAPSED_DIFF_LINES
+        };
+        for (i, (kind, line)) in diff.iter().take(limit).enumerate() {
+            let (mark, style) = match kind {
+                DiffKind::Add => ("+ ", theme::added()),
+                DiffKind::Del | DiffKind::Removed(_) => ("- ", theme::removed()),
+                DiffKind::Hunk => ("@@ ", theme::faint()),
+            };
+            let body = truncate(&format!("{mark}{line}"), room);
+            let pad = room.saturating_sub(text::width(&body));
+            let prefix = if i == 0 { elbow() } else { indent() };
+            let mut spans = prefix.to_vec();
+            spans.push(Span::styled(format!("{body}{}", " ".repeat(pad)), style));
+            out.push(Line::from(spans));
+        }
+        if diff.len() > limit {
+            let mut spans = indent().to_vec();
+            spans.push(Span::styled(
+                format!("… {} more lines   ctrl-o expands", diff.len() - limit),
+                theme::faint(),
+            ));
+            out.push(Line::from(spans));
+        }
+    } else {
+        let (summary, kind) = present::outcome(call);
+        let mut spans = elbow().to_vec();
+        spans.push(Span::styled(truncate(&summary, room), kind_style(kind)));
+        out.push(Line::from(spans));
+        if !expanded {
+            out.extend(output_preview(call, room));
+        }
+    }
+    if expanded {
+        detail_lines(call, width, out);
+    }
+}
+
+/// The first lines a shell command printed, under its outcome.
+fn output_preview(call: &CallView, room: usize) -> Vec<Line<'static>> {
+    let Some(result) = call.result.as_ref().filter(|r| !r.elided) else {
+        return Vec::new();
+    };
+    if call.function_id != "shell::exec" {
+        return Vec::new();
+    }
+    let Ok(value) = serde_json::from_str::<Value>(&result.text) else {
+        return Vec::new();
+    };
+    let failed = value.get("exit_code").and_then(Value::as_i64).unwrap_or(0) != 0;
+    let (stream, style) = if failed {
+        ("stderr", Style::new().fg(theme::ERROR))
+    } else {
+        ("stdout", theme::muted())
+    };
+    let body = strip_ansi(value.get(stream).and_then(Value::as_str).unwrap_or(""));
+    let lines: Vec<&str> = body.lines().filter(|l| !l.trim().is_empty()).collect();
+    let mut out: Vec<Line<'static>> = lines
+        .iter()
+        .take(COLLAPSED_OUTPUT_LINES)
+        .map(|line| {
+            let mut spans = indent().to_vec();
+            spans.push(Span::styled(truncate(line, room), style));
+            Line::from(spans)
+        })
+        .collect();
+    if lines.len() > COLLAPSED_OUTPUT_LINES {
+        let mut spans = indent().to_vec();
+        spans.push(Span::styled(
+            format!(
+                "… {} more lines   ctrl-o expands",
+                lines.len() - COLLAPSED_OUTPUT_LINES
+            ),
+            theme::faint(),
+        ));
+        out.push(Line::from(spans));
+    }
+    out
+}
+
+fn group_lines(
+    calls: &[CallView],
+    expanded: bool,
+    cwd: &str,
+    width: usize,
+    out: &mut Vec<Line<'static>>,
+) {
+    let running = calls.iter().any(|c| c.status() == CallStatus::Running);
+    let failed = calls
+        .iter()
+        .filter(|c| c.status() == CallStatus::Error)
+        .count();
+    let status = if running {
+        CallStatus::Running
+    } else if failed > 0 {
+        CallStatus::Error
+    } else {
+        CallStatus::Ok
+    };
+    let left = vec![
+        gutter(),
+        bullet(status),
+        Span::styled(
+            if running { "Exploring" } else { "Explored" },
+            theme::bold(),
+        ),
+        Span::raw(format!(" {}", present::group_summary(calls))),
+    ];
+    let right = if failed > 0 {
+        vec![Span::styled(
+            format!("{failed} failed"),
+            Style::new().fg(theme::ERROR),
+        )]
+    } else {
+        Vec::new()
+    };
+    out.push(headline(left, right, width));
+    let room = width.saturating_sub(7);
+    if !expanded {
+        let joined = calls
+            .iter()
+            .map(|c| {
+                let (verb, target) = present::title(c, cwd);
+                let target = if target.is_empty() {
+                    c.description.as_deref().map(one_line).unwrap_or_default()
+                } else {
+                    target
+                };
+                if target.is_empty() {
+                    verb
+                } else {
+                    format!("{verb} {target}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let mut spans = elbow().to_vec();
+        spans.push(Span::styled(truncate(&joined, room), theme::muted()));
+        out.push(Line::from(spans));
+        return;
+    }
+    for (i, call) in calls.iter().enumerate() {
+        let (verb, target) = present::title(call, cwd);
+        let (summary, kind) = present::outcome(call);
+        let prefix = if i == 0 { elbow() } else { indent() };
+        let mut left = prefix.to_vec();
+        left.push(Span::styled(verb, theme::bold()));
+        left.extend(target_spans(call, &target));
+        out.push(headline(
+            left,
+            vec![Span::styled(truncate(&summary, 40), kind_style(kind))],
+            width,
+        ));
+        // Each member's input and output, so a grouped call can be read
+        // as fully as a lone one.
+        detail_lines(call, width, out);
+    }
+}
+
+fn push_limited(out: &mut Vec<Line<'static>>, lines: Vec<Line<'static>>, max: usize) {
+    let total = lines.len();
+    out.extend(lines.into_iter().take(max));
+    if total > max {
+        let mut spans = indent().to_vec();
+        spans.push(Span::styled(
+            format!("… {} more lines", total - max),
+            theme::faint(),
+        ));
+        out.push(Line::from(spans));
+    }
+}
+
+/// The full input and output of an expanded call.
+fn detail_lines(call: &CallView, width: usize, out: &mut Vec<Line<'static>>) {
+    let prefix = [
+        gutter(),
+        Span::raw("     "),
+        Span::styled("│ ", theme::faint()),
+    ];
+    let header = |label: &str, style: Style| {
+        Line::from(vec![
+            gutter(),
+            Span::raw("     "),
+            Span::styled(label.to_string(), style),
+        ])
+    };
+    let loading = || {
+        Line::from(
+            [
+                prefix.to_vec(),
+                vec![Span::styled("loading…", theme::faint())],
+            ]
+            .concat(),
+        )
+    };
+    out.push(header(
+        &format!("input · {}", call.function_id),
+        theme::accent(),
+    ));
+    if call.elided {
+        out.push(loading());
+    } else {
+        let pretty = serde_json::to_string_pretty(&call.arguments).unwrap_or_default();
+        push_limited(
+            out,
+            wrap_hard(&pretty, width, Style::new(), &prefix),
+            MAX_DETAIL_LINES,
+        );
+    }
+    let Some(result) = &call.result else {
+        return;
+    };
+    out.push(header(
+        if result.is_error { "error" } else { "output" },
+        if result.is_error {
+            Style::new().fg(theme::ERROR)
+        } else {
+            theme::accent()
+        },
+    ));
+    if result.elided {
+        out.push(loading());
+        return;
+    }
+    push_limited(
+        out,
+        result_lines(&result.text, &result.details, width, &prefix),
+        MAX_DETAIL_LINES,
+    );
+}
+
+/// A result as text: shell output split into its streams, JSON pretty.
+fn result_lines(
+    text: &str,
+    details: &Value,
+    width: usize,
+    prefix: &[Span<'static>],
+) -> Vec<Line<'static>> {
+    let parsed: Option<Value> = serde_json::from_str(text)
+        .ok()
+        .or_else(|| (text.trim().is_empty() && !details.is_null()).then(|| details.clone()));
+    if let Some(value) = &parsed {
+        if value.get("stdout").is_some() || value.get("stderr").is_some() {
+            let mut lines = Vec::new();
+            for (stream, style) in [
+                ("stdout", Style::new()),
+                ("stderr", Style::new().fg(theme::ERROR)),
+            ] {
+                let body = value.get(stream).and_then(Value::as_str).unwrap_or("");
+                if !body.trim().is_empty() {
+                    lines.extend(wrap_hard(&strip_ansi(body), width, style, prefix));
+                }
+            }
+            return lines;
+        }
+        let pretty = serde_json::to_string_pretty(value).unwrap_or_default();
+        return wrap_hard(&pretty, width, Style::new(), prefix);
+    }
+    if text.trim().is_empty() {
+        return vec![Line::from(
+            [
+                prefix.to_vec(),
+                vec![Span::styled("(empty)", theme::faint())],
+            ]
+            .concat(),
+        )];
+    }
+    wrap_hard(&strip_ansi(text), width, Style::new(), prefix)
+}
+
+fn welcome(app: &App, width: usize) -> Vec<Line<'static>> {
+    let agent = app
+        .agents
+        .iter()
+        .find(|a| a.id == app.agent)
+        .map_or_else(|| app.agent.clone(), |a| a.label().to_string());
+    let row = |label: &str, value: String| {
+        Line::from(vec![
+            gutter(),
+            Span::styled(format!("{label:<8}"), theme::muted()),
+            Span::raw(value),
+        ])
+    };
+    let mut lines = vec![
+        Line::default(),
+        Line::from(vec![
+            gutter(),
+            Span::styled(
+                "New conversation",
+                theme::accent().add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::default(),
+        row("agent", agent),
+        row("model", app.model_label()),
+        row("folder", app.cwd.clone()),
+        Line::default(),
+    ];
+    lines.extend(wrap_plain(
+        "Describe a task. @ mentions a file and / lists commands and skills. Ctrl-S opens an earlier conversation; F1 lists every shortcut.",
+        width,
+        theme::muted(),
+        &[gutter()],
+    ));
+    lines
+}
+
+fn draw_transcript(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
+    let width = area.width.saturating_sub(2) as usize;
+    if app.current.is_none() && app.pending_user.is_none() {
+        frame.render_widget(Paragraph::new(welcome(app, width)), area);
+        app.cache.at_top = false;
+        return;
+    }
+    if !app.transcript.loaded {
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                gutter(),
+                Span::styled(
+                    format!("{} loading the conversation…", spinner(app)),
+                    theme::muted(),
+                ),
+            ])),
+            area,
+        );
+        return;
+    }
+
+    let key = (app.transcript.version, app.view_version, area.width);
+    if app.cache.key != Some(key) {
+        let (lines, ranges) = build_lines(app, width);
+        app.cache.lines = lines;
+        app.cache.ranges = ranges;
+        app.cache.key = Some(key);
+    }
+
+    let mut extra: Vec<Line<'static>> = Vec::new();
+    if let Some((_, text)) = &app.pending_user {
+        extra.push(Line::default());
+        extra.extend(user_lines(text, &[], width, true));
+    }
+    if app.is_working() {
+        let reason = app.working_reason().unwrap_or("working").to_string();
+        extra.push(Line::default());
+        extra.push(Line::from(vec![
+            gutter(),
+            Span::styled(
+                format!("{} {reason}…", spinner(app)),
+                Style::new().fg(theme::WARN),
+            ),
+            Span::styled("  ctrl-c stops", theme::faint()),
+        ]));
+    }
+
+    let cached = app.cache.lines.len();
+    let total = cached + extra.len();
+    let height = area.height as usize;
+    app.cache.page = height.saturating_sub(2).max(1);
+    let max_scroll = total.saturating_sub(height);
+    if app.reveal_selection {
+        if let Some(&(start, end)) = app.sel_item.and_then(|i| app.cache.ranges.get(i)) {
+            let top = max_scroll.saturating_sub(app.scroll.min(max_scroll));
+            if start < top {
+                app.scroll = max_scroll.saturating_sub(start);
+            } else if end > top + height {
+                let new_top = end.saturating_sub(height).min(start);
+                app.scroll = max_scroll.saturating_sub(new_top);
+            }
+        }
+        app.reveal_selection = false;
+    }
+    app.scroll = app.scroll.min(max_scroll);
+    let top = max_scroll - app.scroll;
+    app.cache.at_top = top == 0;
+
+    let visible: Vec<Line<'static>> = (top..(top + height).min(total))
+        .map(|i| {
+            if i < cached {
+                app.cache.lines[i].clone()
+            } else {
+                extra[i - cached].clone()
+            }
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(visible), area);
+    if total > height {
+        let mut state = ScrollbarState::new(max_scroll).position(top);
+        frame.render_stateful_widget(
+            Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .begin_symbol(None)
+                .end_symbol(None)
+                .track_symbol(Some(" "))
+                .thumb_style(theme::faint()),
+            area,
+            &mut state,
+        );
+    }
+}
+
+// ------------------------------------------------------------ approval
+
+fn draw_approval(frame: &mut Frame<'_>, area: Rect, app: &App, lines: Vec<Line<'static>>) {
+    let pending = app.current_approvals();
+    let Some(approval) = pending.first() else {
+        return;
+    };
+    let warn = Style::new().fg(theme::WARN);
+    let mut block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(warn)
+        .title(Span::styled(
+            format!(" Allow {}? ", approval.function_id),
+            warn.add_modifier(Modifier::BOLD),
+        ));
+    if pending.len() > 1 {
+        block = block.title(
+            Line::from(Span::styled(
+                format!(" 1 of {} ", pending.len()),
+                theme::muted(),
+            ))
+            .right_aligned(),
+        );
+    }
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// The approval card's lines at `width`: a one-line summary, the exact
+/// arguments (the summary can hide what the call would really do), and
+/// the three choices.
+fn approval_lines(app: &App, approval: &Approval, width: usize) -> Vec<Line<'static>> {
+    let call = CallView {
+        key: approval.function_call_id.clone(),
+        entry_id: String::new(),
+        function_id: approval.function_id.clone(),
+        description: None,
+        arguments: approval.arguments.clone(),
+        elided: false,
+        result: None,
+    };
+    let (verb, target) = present::title(&call, &app.cwd);
+    let preview = if call.function_id == "shell::exec" {
+        format!("$ {target}")
+    } else if target.is_empty() {
+        verb
+    } else {
+        format!("{verb}({target})")
+    };
+    let origin = if app.current.as_deref() == Some(approval.session_id.as_str()) {
+        String::new()
+    } else {
+        format!("from {} ", app.session_title(&approval.session_id))
+    };
+    let mut lines = vec![headline(
+        vec![Span::raw(" "), Span::styled(preview, theme::bold())],
+        vec![Span::styled(origin, theme::faint())],
+        width,
+    )];
+    if !approval.arguments.is_null() {
+        let compact = serde_json::to_string(&approval.arguments).unwrap_or_default();
+        let arguments = wrap_hard(&compact, width, theme::muted(), &[Span::raw("   ")]);
+        let total = arguments.len();
+        lines.extend(arguments.into_iter().take(APPROVAL_ARGUMENT_LINES));
+        if total > APPROVAL_ARGUMENT_LINES {
+            lines.push(Line::from(vec![
+                Span::raw("   "),
+                Span::styled(
+                    format!(
+                        "… {} more lines (:approvals shows all)",
+                        total - APPROVAL_ARGUMENT_LINES
+                    ),
+                    theme::faint(),
+                ),
+            ]));
+        }
+    }
+    lines.push(Line::default());
+    let options = [
+        ("Yes".to_string(), "y"),
+        (
+            format!(
+                "Yes, and don't ask again for {} in this session",
+                approval.function_id
+            ),
+            "a",
+        ),
+        ("No, and tell the agent what to do instead".to_string(), "n"),
+    ];
+    for (i, (label, key)) in options.iter().enumerate() {
+        let selected = i == app.approval_sel;
+        let style = if selected {
+            theme::accent().add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
+        lines.push(Line::from(vec![
+            Span::styled(if selected { " › " } else { "   " }, theme::accent()),
+            Span::styled(format!("{}. {label}", i + 1), style),
+            Span::styled(format!("   {key}"), theme::faint()),
+        ]));
+    }
+    lines
+}
+
+fn draw_queue(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let width = area.width as usize;
+    let row = |label: &'static str, id: &str, text: &str, editable: bool| {
+        let editing = app.editing_queued() == Some(id);
+        let hint = if editing {
+            Span::styled("editing", theme::accent())
+        } else if editable {
+            Span::styled("↑ edits it", theme::faint())
+        } else {
+            Span::raw("")
+        };
+        headline(
+            vec![
+                Span::styled(label, Style::new().fg(theme::INFO)),
+                Span::styled(one_line(text), theme::muted()),
+            ],
+            vec![hint, Span::raw(" ")],
+            width,
+        )
+    };
+    // The engine's queue first, then what this TUI holds back until the
+    // chosen permission mode is set: the order they will be sent in.
+    let lines: Vec<Line<'_>> = app
+        .queued
+        .iter()
+        .map(|q| row("  ↳ queued  ", &q.entry_id, &q.text(), q.is_direct()))
+        .chain(
+            app.held_messages()
+                .iter()
+                .map(|h| row("  ↳ held  ", &h.id, &h.text, true)),
+        )
+        .take(3)
+        .collect();
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn draw_composer(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let focused = app.focus == Focus::Composer
+        && app.popup.is_none()
+        && app.command_line.is_none()
+        && app.current_approvals().is_empty()
+        && app.view == View::Chat;
+    let border = match (focused, app.vim && app.mode == Mode::Normal) {
+        (true, true) => theme::accent(),
+        (true, false) => theme::muted(),
+        (false, _) => theme::faint(),
+    };
+    let mut block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(border);
+    // The title is the top owner's: an answer typed during a queued edit
+    // shows as an answer, the edit waits under it.
+    let title = match app.field_owner() {
+        ComposerOwner::QueuedEdit { .. } => {
+            Some(" Editing the queued message · Enter saves · Ctrl-C cancels ".to_string())
+        }
+        ComposerOwner::Answer => app.ask.as_ref().map(|ask| {
+            format!(
+                " Answer to “{}” · Enter answers · Esc back to the options ",
+                ask.question().map_or("", |q| q.header.as_str())
+            )
+        }),
+        ComposerOwner::Draft => None,
+    };
+    if let Some(title) = title {
+        block = block.title(Span::styled(title, theme::accent()));
+    }
+    let inner = block.inner(area);
+    let (lines, (row, column)) = app.composer.layout(inner.width.saturating_sub(2) as usize);
+    let height = inner.height.max(1) as usize;
+    let first = row.saturating_sub(height - 1);
+    let prompt = |i: usize| Span::styled(if i == 0 { "> " } else { "  " }, theme::accent());
+    let text: Vec<Line<'_>> = if app.composer.is_empty() {
+        let hint = if app.vim && app.mode == Mode::Normal {
+            "NORMAL — i to type, : for commands"
+        } else {
+            "Type a message — @ file, / command"
+        };
+        vec![Line::from(vec![
+            prompt(0),
+            Span::styled(hint, theme::faint()),
+        ])]
+    } else {
+        lines
+            .into_iter()
+            .enumerate()
+            .skip(first)
+            .take(height)
+            .map(|(i, line)| Line::from(vec![prompt(i), Span::raw(line)]))
+            .collect()
+    };
+    frame.render_widget(Paragraph::new(text).block(block), area);
+    if focused {
+        frame.set_cursor_position((inner.x + 2 + column as u16, inner.y + (row - first) as u16));
+    }
+}
+
+fn ask_height(ask: &AskState, width: usize) -> u16 {
+    let Some(question) = ask.question() else {
+        return 3;
+    };
+    let question_lines = wrap_plain(&question.question, width, Style::new(), &[]).len();
+    // question, blank, options, "Other", blank, hint, two borders
+    (question_lines + question.options.len() + 1 + 3 + 2) as u16
+}
+
+fn draw_ask(frame: &mut Frame<'_>, area: Rect, ask: &AskState) {
+    let Some(question) = ask.question() else {
+        return;
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(theme::border(true))
+        .title(Span::styled(
+            format!(
+                " Question {}/{} · {} ",
+                ask.index + 1,
+                ask.questions.len(),
+                question.header
+            ),
+            theme::accent().add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(area);
+    let width = inner.width as usize;
+    let mut lines = wrap_plain(&question.question, width, theme::bold(), &[]);
+    lines.push(Line::default());
+    for (i, option) in question.options.iter().enumerate() {
+        let cursor = if i == ask.sel { "› " } else { "  " };
+        let mark = if question.multi_select {
+            if ask.checked.get(i).copied().unwrap_or(false) {
+                "[x] ".to_string()
+            } else {
+                "[ ] ".to_string()
+            }
+        } else {
+            format!("{}. ", i + 1)
+        };
+        let style = if i == ask.sel {
+            theme::accent().add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
+        let mut spans = vec![
+            Span::styled(cursor, theme::accent()),
+            Span::styled(format!("{mark}{}", option.label), style),
+        ];
+        if let Some(description) = &option.description {
+            let used = spans_width(&spans);
+            spans.push(Span::styled(
+                truncate(&format!(" — {description}"), width.saturating_sub(used)),
+                theme::muted(),
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
+    let other = question.options.len();
+    lines.push(Line::from(vec![
+        Span::styled(if ask.sel == other { "› " } else { "  " }, theme::accent()),
+        Span::styled(
+            "Other — type the answer",
+            if ask.sel == other {
+                theme::accent().add_modifier(Modifier::BOLD)
+            } else {
+                theme::muted()
+            },
+        ),
+    ]));
+    lines.push(Line::default());
+    lines.push(Line::from(Span::styled(
+        if question.multi_select {
+            "j/k chooses · Space marks · Enter confirms · Esc dismisses"
+        } else {
+            "j/k or 1-9 chooses · Enter confirms · type to answer freely · Esc dismisses"
+        },
+        theme::faint(),
+    )));
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+fn draw_suggest(frame: &mut Frame<'_>, anchor: Rect, suggest: &Suggest) {
+    let rows = suggest.items.len().clamp(1, 8) as u16;
+    let width = anchor.width.min(80);
+    let height = rows + 2;
+    let area = Rect {
+        x: anchor.x,
+        y: anchor.y.saturating_sub(height),
+        width,
+        height,
+    };
+    frame.render_widget(Clear, area);
+    let title = match suggest.kind {
+        SuggestKind::Slash => " commands · Tab accepts · Ctrl-N/P ",
+        SuggestKind::File => " files · Tab accepts · Ctrl-N/P ",
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(theme::border(true))
+        .title(title);
+    if suggest.items.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Span::styled("searching…", theme::faint())).block(block),
+            area,
+        );
+        return;
+    }
+    let inner_width = width.saturating_sub(2) as usize;
+    let items: Vec<ListItem<'_>> = suggest
+        .items
+        .iter()
+        .map(|item| {
+            ListItem::new(headline(
+                vec![Span::raw(item.label.clone())],
+                vec![Span::styled(item.detail.clone(), theme::muted())],
+                inner_width,
+            ))
+        })
+        .collect();
+    let mut state = ListState::default().with_selected(Some(suggest.sel));
+    frame.render_stateful_widget(
+        List::new(items)
+            .block(block)
+            .highlight_style(theme::selected().add_modifier(Modifier::BOLD)),
+        area,
+        &mut state,
+    );
+}
+
+// ---------------------------------------------------------------- popups
+
+fn centered(area: Rect, width: u16, height: u16) -> Rect {
+    let width = width.min(area.width.saturating_sub(2));
+    let height = height.min(area.height.saturating_sub(2));
+    Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 3,
+        width,
+        height,
+    }
+}
+
+fn popup_block(title: &str) -> Block<'_> {
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(theme::border(true))
+        .title(Span::styled(
+            format!(" {title} "),
+            theme::accent().add_modifier(Modifier::BOLD),
+        ))
+}
+
+type HelpSection = (&'static str, &'static [(&'static str, &'static str)]);
+
+const HELP_LEFT: &[HelpSection] = &[
+    (
+        "Everywhere",
+        &[
+            ("Ctrl-S", "sessions"),
+            ("Ctrl-N  Ctrl-P", "new conversation · switch model"),
+            ("Ctrl-G  Ctrl-T", "sub-agents · traces"),
+            ("Ctrl-O", "expand every call and thought"),
+            ("Shift-Tab", "permissions: ask · auto · full"),
+            (":", "command line (:q :new :model :sessions :compact)"),
+            ("Ctrl-K", "command palette"),
+            ("Ctrl-W h j k l", "move between panes (Ctrl-W o: list)"),
+            ("Ctrl-C", "clear the field · stop the turn · twice: quit"),
+            ("PgUp PgDn", "scroll the transcript"),
+        ],
+    ),
+    (
+        "Message · INSERT",
+        &[
+            ("Enter", "send (queued while a turn runs)"),
+            ("Alt-Enter Ctrl-J", "new line"),
+            ("↑", "edit the queued message, then sent history"),
+            ("@  /", "mention a file · commands and skills"),
+            ("Esc", "NORMAL mode"),
+        ],
+    ),
+    (
+        "Message · NORMAL",
+        &[
+            ("i a I A o O", "insert"),
+            (
+                "h l w b e 0 ^ $ gg G",
+                "move (j/k past the edge: sent history)",
+            ),
+            ("x X D C s S", "delete · change"),
+            ("d c y + motion", "dd cc yy dw cw y$ … with counts"),
+            ("p P  u Ctrl-R", "paste · undo · redo"),
+        ],
+    ),
+];
+
+const HELP_RIGHT: &[HelpSection] = &[
+    (
+        "Approval card",
+        &[
+            ("1 y", "allow once"),
+            ("2 a", "allow the function for this session"),
+            ("3 n", "deny, then tell the agent what to do"),
+            ("j k Enter", "choose"),
+        ],
+    ),
+    (
+        "Transcript (Tab or Ctrl-W k)",
+        &[
+            ("j k  { }", "blocks · previous/next message"),
+            ("gg G", "first · last"),
+            ("Ctrl-D Ctrl-U", "half page (Ctrl-F Ctrl-B page)"),
+            ("Enter za l h", "toggle · open · close a call or thought"),
+            ("zR zM", "expand · collapse everything"),
+            ("o gd", "open the sub-agent of a harness::spawn"),
+            ("t", "traces of this conversation"),
+        ],
+    ),
+    (
+        "Traces",
+        &[
+            ("j k gg G", "move"),
+            ("/ e", "filter by name · errors only"),
+            ("Enter", "open the trace · span details"),
+            ("h l Tab", "list · span tree"),
+        ],
+    ),
+];
+
+fn help_lines(sections: &[HelpSection]) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for (section, keys) in sections {
+        lines.push(Line::from(Span::styled(
+            *section,
+            theme::accent().add_modifier(Modifier::BOLD),
+        )));
+        for (key, what) in *keys {
+            lines.push(Line::from(vec![
+                Span::styled(format!("  {key:<21}"), theme::bold()),
+                Span::raw(*what),
+            ]));
+        }
+        lines.push(Line::default());
+    }
+    lines
+}
+
+/// Every pending approval; the selected one with all its arguments. The
+/// lines are wrapped here, so the selected block's rows are known and the
+/// list scrolls to keep it on screen.
+fn draw_approvals(frame: &mut Frame<'_>, screen: Rect, app: &mut App, key: Option<&ApprovalKey>) {
+    let width = 90.min(screen.width.saturating_sub(2));
+    let inner_width = width.saturating_sub(2) as usize;
+    let selected = key.and_then(|k| app.approval_index(k));
+    let mut lines = Vec::new();
+    let mut range = None;
+    for (i, approval) in app.approvals.iter().enumerate() {
+        let is_selected = selected == Some(i);
+        let start = lines.len();
+        let style = if is_selected {
+            theme::accent().add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
+        lines.push(headline(
+            vec![
+                Span::styled(if is_selected { "› " } else { "  " }, theme::accent()),
+                Span::styled(approval.function_id.clone(), style),
+            ],
+            vec![Span::styled(
+                truncate(&app.session_title(&approval.session_id), 40),
+                theme::muted(),
+            )],
+            inner_width,
+        ));
+        if is_selected {
+            let pretty = serde_json::to_string_pretty(&approval.arguments).unwrap_or_default();
+            lines.extend(wrap_hard(
+                &pretty,
+                inner_width,
+                theme::muted(),
+                &[Span::raw("    ")],
+            ));
+            range = Some((start, lines.len()));
+        }
+    }
+    // Borders and the hint line around the list.
+    let height = u16::try_from(lines.len() + 3).unwrap_or(u16::MAX);
+    let area = centered(screen, width, height);
+    frame.render_widget(Clear, area);
+    let block = popup_block("Pending approvals");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [list, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+    let view = list.height as usize;
+    let (scroll, detail) = approvals_scroll(range, view, app.approval_detail_scroll);
+    app.approval_detail_scroll = detail;
+    let scrollable = range.is_some_and(|(start, end)| end - start > view);
+    let hint = if key.is_some() && selected.is_none() {
+        "the selected request was answered · j/k chooses · Esc closes"
+    } else if scrollable {
+        "y/Enter approves · n denies · j/k chooses · PgDn/PgUp scroll · Esc closes"
+    } else {
+        "y/Enter approves · n denies · j/k chooses · Esc closes"
+    };
+    frame.render_widget(
+        Paragraph::new(lines).scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0)),
+        list,
+    );
+    frame.render_widget(
+        Paragraph::new(Span::styled(format!(" {hint}"), theme::faint())),
+        footer,
+    );
+}
+
+/// The list scroll that keeps the selected block (`range` of lines) on
+/// screen, and the argument scroll actually applied. A block that fits is
+/// shown whole, with no argument scroll; a taller one starts at its first
+/// line and its arguments scroll, at most to the block's last screenful.
+fn approvals_scroll(range: Option<(usize, usize)>, view: usize, detail: usize) -> (usize, usize) {
+    let Some((start, end)) = range else {
+        return (0, 0);
+    };
+    let height = end - start;
+    if height <= view {
+        return (end.saturating_sub(view), 0);
+    }
+    let detail = detail.min(height - view);
+    (start + detail, detail)
+}
+
+fn draw_popup(frame: &mut Frame<'_>, app: &mut App) {
+    let screen = frame.area();
+    // The approvals popup clamps its argument scroll as it draws.
+    if let Some(Popup::Approvals { key }) = &app.popup {
+        let key = key.clone();
+        draw_approvals(frame, screen, app, key.as_ref());
+        return;
+    }
+    let app = &*app;
+    let Some(popup) = &app.popup else {
+        return;
+    };
+    match popup {
+        Popup::Help => {
+            let left = help_lines(HELP_LEFT);
+            let right = help_lines(HELP_RIGHT);
+            let height = left.len().max(right.len()) as u16 + 2;
+            let area = centered(screen, 140, height);
+            frame.render_widget(Clear, area);
+            let block = popup_block("Shortcuts · any key closes");
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            let [l, r] =
+                Layout::horizontal([Constraint::Percentage(52), Constraint::Percentage(48)])
+                    .areas(inner);
+            frame.render_widget(Paragraph::new(left), l);
+            frame.render_widget(Paragraph::new(right), r);
+        }
+        Popup::Picker(picker) => {
+            let filtered = picker.filtered();
+            let height = (filtered.len() as u16 + 4).clamp(6, 24);
+            let area = centered(screen, 90, height);
+            frame.render_widget(Clear, area);
+            let block = popup_block(&picker.title);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            let [query, list] =
+                Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(inner);
+            frame.render_widget(
+                Paragraph::new(vec![
+                    Line::from(vec![
+                        Span::styled("› ", theme::accent()),
+                        Span::raw(picker.query.clone()),
+                        Span::styled("█", theme::faint()),
+                    ]),
+                    Line::from(Span::styled(
+                        "type to filter · ↑↓ or Ctrl-J/K · Enter chooses · Esc closes",
+                        theme::faint(),
+                    )),
+                ]),
+                query,
+            );
+            let width = list.width as usize;
+            let items: Vec<ListItem<'_>> = filtered
+                .iter()
+                .filter_map(|&i| picker.items.get(i))
+                .map(|item| {
+                    ListItem::new(headline(
+                        vec![Span::raw(item.label.clone())],
+                        vec![Span::styled(format!("{} ", item.detail), theme::muted())],
+                        width,
+                    ))
+                })
+                .collect();
+            let mut state = ListState::default().with_selected(Some(picker.sel));
+            frame.render_stateful_widget(
+                List::new(items).highlight_style(theme::selected().add_modifier(Modifier::BOLD)),
+                list,
+                &mut state,
+            );
+        }
+        // Drawn above.
+        Popup::Approvals { .. } => {}
+        Popup::Confirm { message, .. } => {
+            let area = centered(screen, 70, 6);
+            frame.render_widget(Clear, area);
+            frame.render_widget(
+                Paragraph::new(vec![
+                    Line::from(message.clone()),
+                    Line::default(),
+                    Line::from(vec![
+                        Span::styled("[y] ", theme::accent()),
+                        Span::raw("yes   "),
+                        Span::styled("[n] ", theme::accent()),
+                        Span::raw("no"),
+                    ]),
+                ])
+                .wrap(Wrap { trim: false })
+                .block(popup_block("Confirm")),
+                area,
+            );
+        }
+        Popup::Rename { input, .. } => {
+            let area = centered(screen, 64, 5);
+            frame.render_widget(Clear, area);
+            let block = popup_block("Rename conversation · Enter saves · Esc cancels");
+            let inner = block.inner(area);
+            let (lines, (row, column)) = input.layout(inner.width as usize);
+            let text: Vec<Line<'_>> = lines.into_iter().take(1).map(Line::from).collect();
+            frame.render_widget(Paragraph::new(text).block(block), area);
+            if row == 0 {
+                frame.set_cursor_position((inner.x + column as u16, inner.y));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::approvals_scroll;
+
+    #[test]
+    fn a_request_that_fits_is_shown_whole_without_argument_scroll() {
+        // Lines 4..8 in a 10-line view, with a stale argument scroll.
+        assert_eq!(approvals_scroll(Some((4, 8)), 10, 5), (0, 0));
+    }
+
+    #[test]
+    fn a_tall_request_scrolls_its_arguments_up_to_its_last_screenful() {
+        // Lines 2..22 in a 5-line view: at most 15 lines of argument scroll.
+        assert_eq!(
+            (
+                approvals_scroll(Some((2, 22)), 5, 3),
+                approvals_scroll(Some((2, 22)), 5, 99)
+            ),
+            ((5, 3), (17, 15))
+        );
+    }
+}

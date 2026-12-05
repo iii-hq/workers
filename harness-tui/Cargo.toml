@@ -1,0 +1,31 @@
+[workspace]
+
+[package]
+name = "harness-tui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "Terminal UI for the iii agent harness: chat, sessions, sub-agents and traces"
+
+[[bin]]
+name = "harness-tui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.28"
+iii-sdk = "=0.27.0"
+pulldown-cmark = { version = "0.12", default-features = false }
+ratatui = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+unicode-width = "0.2"
+uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
