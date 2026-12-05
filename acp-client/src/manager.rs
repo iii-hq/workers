@@ -314,6 +314,10 @@ impl Manager {
                 .flat_map(|e| agent_functions(self, e))
                 .collect()
         };
+        // The cache reads above are engine calls: shutdown may have started meanwhile.
+        if self.is_closing() {
+            return vec![];
+        }
         self.registry.apply(self.host.as_ref(), wanted).await;
         for (key, why) in gone {
             self.stop_agent(&key, why).await;

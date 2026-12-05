@@ -84,7 +84,7 @@ describe('rowSummary', () => {
     register({ rowSummary: () => ({ title: 'ls -la', subtitle: 'exit 0' }) })
     const html = collapsedHtml()
     expect(titleOf(html)).toBe('ls -la')
-    // The row cuts a long title with an ellipsis: hovering shows it whole.
+    // The row cuts a long title with an ellipsis: hovering shows the text the row cut.
     expect(html).toContain('title="ls -la">ls -la</span>')
     expect(html).toContain(
       '<span data-mono="true" title="exit 0">exit 0</span>',
