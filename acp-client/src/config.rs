@@ -46,6 +46,8 @@ pub struct AgentEntry {
     pub mode: Option<String>,
     pub cwd: Option<PathBuf>,
     pub disabled: bool,
+    /// Made from a row of the table of known agent CLIs, not written by the person.
+    pub builtin: bool,
 }
 
 impl AgentEntry {
@@ -80,6 +82,8 @@ pub struct Settings {
     pub auto_allow: bool,
     /// The agent PATH gets the folders the person's login shell adds.
     pub login_shell_path: bool,
+    /// Installed agent CLIs of the built-in table become agents.
+    pub auto_detect: bool,
     pub issues: Vec<Issue>,
 }
 
@@ -157,6 +161,18 @@ pub fn parse(raw: &RawConfig) -> Settings {
             false
         }
     };
+    // Off when mistyped: it starts the agent CLIs it finds.
+    let auto_detect = match present(&raw.0, "auto_detect") {
+        None => true,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => {
+            issues.push(issue(
+                "auto_detect",
+                "Find installed agent CLIs must be true or false.",
+            ));
+            false
+        }
+    };
     Settings {
         agents,
         idle_timeout,
@@ -164,6 +180,7 @@ pub fn parse(raw: &RawConfig) -> Settings {
         iii_cli,
         auto_allow,
         login_shell_path,
+        auto_detect,
         issues,
     }
 }
@@ -240,8 +257,20 @@ pub fn check_agent(key: &str, raw: &Value) -> Result<AgentEntry, Vec<Issue>> {
         }
     };
 
-    let command = match present(o, "command").and_then(Value::as_str) {
-        Some(c) if is_command(c) => c.to_string(),
+    let disabled = match present(o, "disabled") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            issues.push(issue(at("disabled"), "Disabled must be true or false."));
+            false
+        }
+    };
+
+    // `{"disabled": true}` alone turns a built-in off.
+    let command = match present(o, "command") {
+        Some(Value::String(c)) if is_command(c) => c.clone(),
+        None if disabled => String::new(),
+        Some(Value::String(c)) if disabled && c.trim().is_empty() => String::new(),
         _ => {
             issues.push(issue(
                 at("command"),
@@ -307,15 +336,6 @@ pub fn check_agent(key: &str, raw: &Value) -> Result<AgentEntry, Vec<Issue>> {
         }
     };
 
-    let disabled = match present(o, "disabled") {
-        None => false,
-        Some(Value::Bool(b)) => *b,
-        Some(_) => {
-            issues.push(issue(at("disabled"), "Disabled must be true or false."));
-            false
-        }
-    };
-
     if !issues.is_empty() {
         return Err(issues);
     }
@@ -328,6 +348,7 @@ pub fn check_agent(key: &str, raw: &Value) -> Result<AgentEntry, Vec<Issue>> {
         mode,
         cwd,
         disabled,
+        builtin: false,
     })
 }
 
@@ -584,6 +605,7 @@ mod tests {
         assert_eq!(changed(|e| e.mode = Some("auto".into())), fp);
         assert_eq!(changed(|e| e.cwd = Some("/w".into())), fp);
         assert_eq!(changed(|e| e.disabled = true), fp);
+        assert_eq!(changed(|e| e.builtin = true), fp);
         assert_eq!(changed(|e| e.key = "other".into()), fp);
     }
 
@@ -693,6 +715,88 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn auto_detect_is_on_by_default() {
+        let s = settings(json!({}));
+        assert_eq!((s.auto_detect, s.issues), (true, vec![]));
+        assert!(settings(json!({"auto_detect": null})).auto_detect);
+    }
+
+    #[test]
+    fn auto_detect_reads_true_and_false() {
+        let s = settings(json!({"auto_detect": true}));
+        assert_eq!((s.auto_detect, s.issues), (true, vec![]));
+        let s = settings(json!({"auto_detect": false}));
+        assert_eq!((s.auto_detect, s.issues), (false, vec![]));
+    }
+
+    #[test]
+    fn a_wrong_auto_detect_is_an_issue_and_reads_as_off() {
+        for bad in [json!("true"), json!(1), json!({})] {
+            let s = settings(json!({ "auto_detect": bad }));
+            assert!(!s.auto_detect, "{bad}");
+            assert_eq!(
+                s.issues,
+                vec![issue(
+                    "auto_detect",
+                    "Find installed agent CLIs must be true or false."
+                )],
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_disabled_entry_may_omit_name_and_command() {
+        for raw in [
+            json!({"disabled": true}),
+            json!({"disabled": true, "command": ""}),
+            json!({"disabled": true, "command": "  "}),
+            json!({"disabled": true, "command": null}),
+        ] {
+            let e = check_agent("gemini", &raw).unwrap_or_else(|i| panic!("{raw}: {i:?}"));
+            assert_eq!(e.command, "", "{raw}");
+            assert_eq!(e.name, "gemini", "{raw}");
+            assert!(e.disabled, "{raw}");
+            assert!(!e.builtin, "{raw}");
+        }
+        let s = settings(json!({"agents": {"gemini": {"disabled": true}}}));
+        assert_eq!(s.issues, vec![]);
+        assert!(s.agents["gemini"].disabled);
+    }
+
+    #[test]
+    fn a_disabled_entry_with_a_bad_command_is_still_an_issue() {
+        for bad in [json!("./rel"), json!(5)] {
+            let issues = entry_issues("k", json!({"disabled": true, "command": bad}));
+            assert_eq!(issue_paths(&issues), vec!["agents.k.command"], "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_enabled_entry_still_needs_a_command() {
+        for raw in [
+            json!({}),
+            json!({"disabled": false}),
+            json!({"command": ""}),
+            json!({"disabled": false, "command": null}),
+        ] {
+            let issues = entry_issues("k", raw.clone());
+            assert_eq!(issue_paths(&issues), vec!["agents.k.command"], "{raw}");
+            assert_eq!(
+                issues[0].message,
+                "The command must be a program on the worker's PATH, such as `opencode`, or an absolute path.",
+                "{raw}"
+            );
+        }
+        // A wrong `disabled` does not let the command go.
+        let issues = entry_issues("k", json!({"disabled": "yes"}));
+        assert_eq!(
+            issue_paths(&issues),
+            vec!["agents.k.disabled", "agents.k.command"]
+        );
     }
 
     #[test]

@@ -87,6 +87,43 @@ An agent's command is looked up on the agent PATH, and the agent gets it as its 
 
 Changing `command`, `args` or `env` starts the agent again to learn what it offers; a new `name`, `mode` or `cwd` does not.
 
+## Built-in agents
+
+The agent CLIs the worker knows:
+
+| Key | Name | Command | Source |
+|---|---|---|---|
+| `antigravity` | Antigravity | `agy acp` | Verified live |
+| `opencode` | OpenCode | `opencode acp` | Verified live |
+| `claude` | Claude Code | `claude-agent-acp` | Verified live |
+| `auggie` | Auggie CLI | `auggie --acp` | ACP registry |
+| `autohand` | Autohand Code | `autohand --acp` | ACP registry |
+| `cline` | Cline | `cline --acp` | ACP registry |
+| `codebuddy` | Codebuddy Code | `codebuddy --acp` | ACP registry |
+| `copilot` | GitHub Copilot | `copilot --acp` | ACP registry |
+| `corust` | Corust Agent | `corust-agent-acp` | ACP registry |
+| `crow` | crow-cli | `crow-cli acp` | ACP registry |
+| `cursor` | Cursor | `cursor-agent acp` | ACP registry |
+| `devin` | Devin | `devin acp` | ACP registry |
+| `dimcode` | DimCode | `dimcode acp` | ACP registry |
+| `dirac` | Dirac | `dirac --acp` | ACP registry |
+| `droid` | Factory Droid | `droid exec --output-format acp-daemon` | ACP registry |
+| `gemini` | Gemini CLI | `gemini --acp` | ACP registry |
+| `glm-acp` | GLM ACP Agent | `glm-acp-agent` | ACP registry |
+| `goose` | goose | `goose acp` | ACP registry |
+| `grok` | Grok Build | `grok agent stdio` | ACP registry |
+| `harn` | Harn | `harn serve acp` | ACP registry |
+| `junie` | Junie | `junie --acp=true` | ACP registry |
+| `kilo` | Kilo | `kilo acp` | ACP registry |
+| `kimchi` | Kimchi | `kimchi --mode acp` | ACP registry |
+| `kimi` | Kimi Code | `kimi acp` | ACP registry |
+| `kiro` | Kiro CLI | `kiro-cli acp` | ACP registry |
+| `minimax` | MiniMax Code | `code-acp acp` | ACP registry |
+| `qoder` | Qoder CLI | `qodercli --acp` | ACP registry |
+| `qwen` | Qwen Code | `qwen --acp --experimental-skills` | ACP registry |
+| `stakpak` | Stakpak | `stakpak acp` | ACP registry |
+| `vibe` | Mistral Vibe | `vibe-acp` | ACP registry |
+
 ## Conversations
 
 A Chat conversation in the harness `acp-<agent>` runs in that agent's CLI. The harness starts each turn with `acp-<agent>::harness::turn`, stops it with `acp-<agent>::harness::cancel` and hands it a question's answer with `acp-<agent>::harness::answer`. These three are internal: only the harness calls them.

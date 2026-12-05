@@ -1,4 +1,5 @@
 pub mod agent_path;
+pub mod builtin;
 pub mod cache;
 pub mod config;
 pub mod configuration;

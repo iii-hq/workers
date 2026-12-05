@@ -1,0 +1,628 @@
+//! The agent CLIs the worker knows, and the entries it makes for the ones
+//! installed on the agent PATH. A person's own entry always wins: a built-in
+//! is skipped when an entry has its key or runs the same command or file.
+
+use crate::config::{AgentEntry, RawConfig, Settings};
+use crate::process::is_executable;
+use serde_json::Value;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// One known agent CLI: its entry's key and name, and how it speaks ACP.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Builtin {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub command: &'static str,
+    pub args: &'static [&'static str],
+}
+
+/// The agent CLIs the worker knows, in the README's order: three verified
+/// live, the others from the ACP registry.
+pub const BUILTINS: &[Builtin] = &[
+    row("antigravity", "Antigravity", "agy", &["acp"]),
+    row("opencode", "OpenCode", "opencode", &["acp"]),
+    row("claude", "Claude Code", "claude-agent-acp", &[]),
+    row("auggie", "Auggie CLI", "auggie", &["--acp"]),
+    row("autohand", "Autohand Code", "autohand", &["--acp"]),
+    row("cline", "Cline", "cline", &["--acp"]),
+    row("codebuddy", "Codebuddy Code", "codebuddy", &["--acp"]),
+    row("copilot", "GitHub Copilot", "copilot", &["--acp"]),
+    row("corust", "Corust Agent", "corust-agent-acp", &[]),
+    row("crow", "crow-cli", "crow-cli", &["acp"]),
+    row("cursor", "Cursor", "cursor-agent", &["acp"]),
+    row("devin", "Devin", "devin", &["acp"]),
+    row("dimcode", "DimCode", "dimcode", &["acp"]),
+    row("dirac", "Dirac", "dirac", &["--acp"]),
+    row(
+        "droid",
+        "Factory Droid",
+        "droid",
+        &["exec", "--output-format", "acp-daemon"],
+    ),
+    row("gemini", "Gemini CLI", "gemini", &["--acp"]),
+    row("glm-acp", "GLM ACP Agent", "glm-acp-agent", &[]),
+    row("goose", "goose", "goose", &["acp"]),
+    row("grok", "Grok Build", "grok", &["agent", "stdio"]),
+    row("harn", "Harn", "harn", &["serve", "acp"]),
+    row("junie", "Junie", "junie", &["--acp=true"]),
+    row("kilo", "Kilo", "kilo", &["acp"]),
+    row("kimchi", "Kimchi", "kimchi", &["--mode", "acp"]),
+    row("kimi", "Kimi Code", "kimi", &["acp"]),
+    row("kiro", "Kiro CLI", "kiro-cli", &["acp"]),
+    row("minimax", "MiniMax Code", "code-acp", &["acp"]),
+    row("qoder", "Qoder CLI", "qodercli", &["--acp"]),
+    row(
+        "qwen",
+        "Qwen Code",
+        "qwen",
+        &["--acp", "--experimental-skills"],
+    ),
+    row("stakpak", "Stakpak", "stakpak", &["acp"]),
+    row("vibe", "Mistral Vibe", "vibe-acp", &[]),
+];
+
+const fn row(
+    key: &'static str,
+    name: &'static str,
+    command: &'static str,
+    args: &'static [&'static str],
+) -> Builtin {
+    Builtin {
+        key,
+        name,
+        command,
+        args,
+    }
+}
+
+/// A row's executable found on the agent PATH.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub key: &'static str,
+    pub path: PathBuf,
+    pub canonical: Option<PathBuf>,
+    /// Length and modified time of the file, through its symlinks.
+    pub stamp: Option<(u64, SystemTime)>,
+}
+
+/// For each row, in table order, the first absolute agent PATH entry holding
+/// an executable file of that name. Relative and empty entries would resolve
+/// in a conversation's folder, so they are not searched.
+pub fn detect(table: &[Builtin], agent_path: Option<&str>) -> Vec<Found> {
+    let dirs = absolute_dirs(agent_path);
+    table
+        .iter()
+        .filter_map(|row| {
+            let path = find(&dirs, row.command)?;
+            let canonical = std::fs::canonicalize(&path).ok();
+            let stamp = std::fs::metadata(&path)
+                .ok()
+                .and_then(|m| Some((m.len(), m.modified().ok()?)));
+            Some(Found {
+                key: row.key,
+                path,
+                canonical,
+                stamp,
+            })
+        })
+        .collect()
+}
+
+/// The files the raw `agents` commands run, canonicalized: a bare name looked
+/// up as [`detect`] does, an absolute path as it is. Others are skipped.
+pub fn declared_files(raw: &RawConfig, agent_path: Option<&str>) -> Vec<PathBuf> {
+    let dirs = absolute_dirs(agent_path);
+    raw_commands(raw)
+        .filter_map(|c| {
+            let file = if Path::new(c).is_absolute() {
+                PathBuf::from(c)
+            } else if !c.contains('/') {
+                find(&dirs, c)?
+            } else {
+                return None;
+            };
+            std::fs::canonicalize(file).ok()
+        })
+        .collect()
+}
+
+/// Adds the built-in entries to `settings`, which `parse` made from `raw`.
+/// A row is skipped when a raw entry (enabled, disabled or invalid) has its
+/// key, or runs its command by name, found path, canonical path or file
+/// name, or when `declared` (from [`declared_files`]) holds its file. A
+/// built-in of `old` that was not found again stays when `keep` says so and
+/// the configuration does not skip it.
+pub fn merge(
+    settings: &mut Settings,
+    raw: &RawConfig,
+    table: &[Builtin],
+    found: &[Found],
+    declared: &[PathBuf],
+    old: &Settings,
+    keep: &dyn Fn(&AgentEntry) -> bool,
+) {
+    if !settings.auto_detect {
+        return;
+    }
+    let raw_agents = raw.0.get("agents").and_then(Value::as_object);
+    let has_key = |key: &str| raw_agents.is_some_and(|a| a.contains_key(key));
+    let commands: Vec<&str> = raw_commands(raw).collect();
+    let mut added: Vec<&Path> = Vec::new();
+    for found in found {
+        let Some(row) = table.iter().find(|r| r.key == found.key) else {
+            continue;
+        };
+        let canonical = found.canonical.as_deref();
+        let same_command = commands.iter().any(|c| {
+            Some(*c) == found.path.to_str()
+                || Some(*c) == canonical.and_then(Path::to_str)
+                || Path::new(c).file_name() == Some(OsStr::new(row.command))
+        });
+        let same_file =
+            canonical.is_some_and(|f| declared.iter().any(|d| d == f) || added.contains(&f));
+        let Some(path) = found.path.to_str() else {
+            continue;
+        };
+        if has_key(row.key) || same_command || same_file {
+            continue;
+        }
+        added.extend(canonical);
+        settings.agents.insert(
+            row.key.to_string(),
+            AgentEntry {
+                key: row.key.to_string(),
+                name: row.name.to_string(),
+                command: path.to_string(),
+                args: row.args.iter().map(|a| a.to_string()).collect(),
+                env: Default::default(),
+                mode: None,
+                cwd: None,
+                disabled: false,
+                builtin: true,
+            },
+        );
+    }
+    for (key, entry) in &old.agents {
+        if !entry.builtin || settings.agents.contains_key(key) || has_key(key) || !keep(entry) {
+            continue;
+        }
+        let file_name = Path::new(&entry.command).file_name();
+        let declared = commands
+            .iter()
+            .any(|c| *c == entry.command || Path::new(c).file_name() == file_name);
+        if !declared {
+            settings.agents.insert(key.clone(), entry.clone());
+        }
+    }
+}
+
+fn absolute_dirs(agent_path: Option<&str>) -> Vec<PathBuf> {
+    agent_path
+        .map(|p| {
+            std::env::split_paths(p)
+                .filter(|d| d.is_absolute())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn find(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
+    dirs.iter().map(|d| d.join(name)).find(|f| is_executable(f))
+}
+
+/// The `command` strings of the raw `agents` entries, valid or not.
+fn raw_commands(raw: &RawConfig) -> impl Iterator<Item = &str> {
+    raw.0
+        .get("agents")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|a| a.values())
+        .filter_map(|v| v.get("command")?.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{RESERVED_KEYS, check_agent, parse};
+    use serde_json::json;
+    use std::collections::BTreeSet;
+
+    const TABLE: &[Builtin] = &[
+        Builtin {
+            key: "k",
+            name: "K Agent",
+            command: "cli-a",
+            args: &["acp", "--x"],
+        },
+        Builtin {
+            key: "k2",
+            name: "K2",
+            command: "cli-b",
+            args: &[],
+        },
+    ];
+
+    fn raw(value: Value) -> RawConfig {
+        RawConfig::from_value(&value)
+    }
+
+    fn found(key: &'static str, path: &str, canonical: &str) -> Found {
+        Found {
+            key,
+            path: PathBuf::from(path),
+            canonical: Some(PathBuf::from(canonical)),
+            stamp: None,
+        }
+    }
+
+    /// The settings `value` gives once merged with `found`, `declared` and `old`.
+    fn merged(
+        value: Value,
+        found: &[Found],
+        declared: &[PathBuf],
+        old: &Settings,
+        keep: bool,
+    ) -> Settings {
+        let raw = raw(value);
+        let mut settings = parse(&raw);
+        merge(&mut settings, &raw, TABLE, found, declared, old, &|_| keep);
+        settings
+    }
+
+    fn empty() -> Settings {
+        parse(&raw(json!({})))
+    }
+
+    fn builtins(settings: &Settings) -> Vec<&str> {
+        settings
+            .agents
+            .values()
+            .filter(|e| e.builtin)
+            .map(|e| e.key.as_str())
+            .collect()
+    }
+
+    fn write_exe(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn path_of(dirs: &[&Path]) -> String {
+        std::env::join_paths(dirs).unwrap().into_string().unwrap()
+    }
+
+    #[test]
+    fn every_row_is_a_valid_entry() {
+        let mut keys = BTreeSet::new();
+        let mut commands = BTreeSet::new();
+        for row in BUILTINS {
+            let entry = check_agent(
+                row.key,
+                &json!({"name": row.name, "command": row.command, "args": row.args}),
+            )
+            .unwrap_or_else(|i| panic!("{}: {i:?}", row.key));
+            assert!(!entry.disabled, "{}", row.key);
+            assert_eq!(entry.harness_id(), format!("acp-{}", row.key));
+            assert!(!RESERVED_KEYS.contains(&row.key), "{}", row.key);
+            assert!(keys.insert(row.key), "duplicate key {}", row.key);
+            assert!(
+                commands.insert(row.command),
+                "duplicate command {}",
+                row.command
+            );
+        }
+    }
+
+    #[test]
+    fn the_table_is_the_designs() {
+        assert_eq!(BUILTINS.len(), 30);
+        let spot = [
+            ("antigravity", "Antigravity", "agy", &["acp"][..]),
+            ("claude", "Claude Code", "claude-agent-acp", &[][..]),
+            (
+                "droid",
+                "Factory Droid",
+                "droid",
+                &["exec", "--output-format", "acp-daemon"][..],
+            ),
+            ("glm-acp", "GLM ACP Agent", "glm-acp-agent", &[][..]),
+            (
+                "qwen",
+                "Qwen Code",
+                "qwen",
+                &["--acp", "--experimental-skills"][..],
+            ),
+        ];
+        for (key, name, command, args) in spot {
+            let row = BUILTINS.iter().find(|r| r.key == key).unwrap();
+            assert_eq!(
+                *row,
+                Builtin {
+                    key,
+                    name,
+                    command,
+                    args
+                }
+            );
+        }
+        assert_eq!(BUILTINS[0].key, "antigravity");
+        assert_eq!(BUILTINS[29].key, "vibe");
+    }
+
+    #[test]
+    fn the_readme_lists_every_row_and_nothing_else() {
+        let readme = include_str!("../README.md");
+        let section = readme
+            .split("\n## Built-in agents\n")
+            .nth(1)
+            .expect("a Built-in agents section");
+        let mut lines = section
+            .lines()
+            .skip_while(|l| *l != "| Key | Name | Command | Source |")
+            .skip(2);
+        let rows: Vec<&str> = lines.by_ref().take_while(|l| l.starts_with('|')).collect();
+        let want: Vec<String> = BUILTINS
+            .iter()
+            .map(|r| {
+                let command = std::iter::once(r.command)
+                    .chain(r.args.iter().copied())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let source = if ["antigravity", "opencode", "claude"].contains(&r.key) {
+                    "Verified live"
+                } else {
+                    "ACP registry"
+                };
+                format!("| `{}` | {} | `{command}` | {source} |", r.key, r.name)
+            })
+            .collect();
+        assert_eq!(rows, want);
+    }
+
+    #[test]
+    fn detect_finds_an_executable_in_an_absolute_folder_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        write_exe(&d.join("cli-a"));
+        std::fs::write(d.join("cli-b"), "not executable").unwrap();
+        std::fs::create_dir(d.join("cli-c")).unwrap();
+        std::os::unix::fs::symlink(d.join("cli-a"), d.join("cli-e")).unwrap();
+        let rows = |commands: &[&'static str]| -> Vec<Builtin> {
+            commands
+                .iter()
+                .map(|c| Builtin {
+                    key: c,
+                    name: c,
+                    command: c,
+                    args: &[],
+                })
+                .collect()
+        };
+        let table = rows(&["cli-a", "cli-b", "cli-c", "cli-d"]);
+        let agent_path = path_of(&[d]);
+
+        let hits = detect(&table, Some(&agent_path));
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        let a = &hits[0];
+        assert_eq!(a.key, "cli-a");
+        assert_eq!(a.path, d.join("cli-a"));
+        let canonical_a = std::fs::canonicalize(d.join("cli-a")).unwrap();
+        assert_eq!(a.canonical.as_ref(), Some(&canonical_a));
+        let len = std::fs::metadata(d.join("cli-a")).unwrap().len();
+        assert_eq!(a.stamp.map(|(l, _)| l), Some(len));
+
+        let e = detect(&rows(&["cli-e"]), Some(&agent_path));
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].path, d.join("cli-e"));
+        assert_eq!(e[0].canonical.as_ref(), Some(&canonical_a));
+        assert_eq!(e[0].stamp.map(|(l, _)| l), Some(len));
+
+        // The same folder as a relative entry is not searched.
+        let cwd = std::env::current_dir().unwrap();
+        let relative = pathdiff(d, &cwd);
+        assert!(relative.is_relative());
+        let relative = format!("{}:", relative.display());
+        assert_eq!(detect(&table, Some(&relative)), vec![]);
+        assert_eq!(detect(&table, None), vec![]);
+    }
+
+    /// `to` written relative to `from` (both absolute), with `..` steps.
+    fn pathdiff(to: &Path, from: &Path) -> PathBuf {
+        let to: Vec<_> = to.components().collect();
+        let from: Vec<_> = from.components().collect();
+        let common = to.iter().zip(&from).take_while(|(a, b)| a == b).count();
+        let mut out = PathBuf::new();
+        for _ in common..from.len() {
+            out.push("..");
+        }
+        for c in &to[common..] {
+            out.push(c);
+        }
+        out
+    }
+
+    #[test]
+    fn declared_files_resolves_names_and_absolute_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        write_exe(&d.join("cli-a"));
+        let links = tempfile::tempdir().unwrap();
+        let link = links.path().join("link");
+        std::os::unix::fs::symlink(d.join("cli-a"), &link).unwrap();
+        let agent_path = format!("rel:{}", path_of(&[d]));
+        let value = json!({"agents": {
+            "a": {"command": "cli-a"},
+            "b": {"command": link.to_str().unwrap()},
+            "c": {"command": "./cli-a"},
+            "d": {"command": "missing"},
+            "e": {"args": 5},
+            "f": "cli-a"
+        }});
+        let canonical = std::fs::canonicalize(d.join("cli-a")).unwrap();
+        assert_eq!(
+            declared_files(&raw(value), Some(&agent_path)),
+            vec![canonical.clone(), canonical]
+        );
+        assert_eq!(
+            declared_files(&raw(json!({"agents": ["x"]})), Some(&agent_path)),
+            Vec::<PathBuf>::new()
+        );
+    }
+
+    #[test]
+    fn merge_adds_a_found_row_as_a_builtin_entry() {
+        let f = found("k", "/opt/bin/cli-a", "/real/cli-a");
+        let s = merged(json!({}), &[f], &[], &empty(), true);
+        assert_eq!(s.agents.len(), 1);
+        assert_eq!(
+            s.agents["k"],
+            AgentEntry {
+                key: "k".into(),
+                name: "K Agent".into(),
+                command: "/opt/bin/cli-a".into(),
+                args: vec!["acp".into(), "--x".into()],
+                env: Default::default(),
+                mode: None,
+                cwd: None,
+                disabled: false,
+                builtin: true,
+            }
+        );
+        // A declared entry under another key stays as the person wrote it.
+        let s = merged(
+            json!({"agents": {"mine": {"command": "other"}}}),
+            &[found("k", "/opt/bin/cli-a", "/real/cli-a")],
+            &[],
+            &empty(),
+            true,
+        );
+        assert_eq!(builtins(&s), vec!["k"]);
+        assert!(!s.agents["mine"].builtin);
+    }
+
+    #[test]
+    fn auto_detect_off_adds_nothing() {
+        let f = found("k", "/opt/bin/cli-a", "/real/cli-a");
+        let s = merged(json!({"auto_detect": false}), &[f], &[], &empty(), true);
+        assert!(s.agents.is_empty());
+    }
+
+    #[test]
+    fn an_entry_with_the_same_key_wins() {
+        for entry in [
+            json!({"command": "x"}),
+            json!({"disabled": true}),
+            json!({"args": 5}),
+        ] {
+            let f = found("k", "/opt/bin/cli-a", "/real/cli-a");
+            let s = merged(json!({"agents": {"k": entry}}), &[f], &[], &empty(), true);
+            assert_eq!(builtins(&s), Vec::<&str>::new(), "{entry}");
+        }
+    }
+
+    #[test]
+    fn an_entry_with_the_same_command_wins() {
+        let f = found("k", "/opt/bin/cli-a", "/real/cli-a");
+        for command in [
+            TABLE[0].command,
+            "/opt/bin/cli-a",
+            "/real/cli-a",
+            "/other/folder/cli-a",
+        ] {
+            for mine in [
+                json!({"command": command}),
+                json!({"command": command, "disabled": true}),
+                json!({"command": command, "args": 5}),
+            ] {
+                let s = merged(
+                    json!({"agents": {"mine": mine}}),
+                    std::slice::from_ref(&f),
+                    &[],
+                    &empty(),
+                    true,
+                );
+                assert_eq!(builtins(&s), Vec::<&str>::new(), "{mine}");
+            }
+        }
+    }
+
+    #[test]
+    fn another_name_or_symlink_for_the_same_file_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        write_exe(&d.join("real"));
+        write_exe(&d.join("other"));
+        std::os::unix::fs::symlink(d.join("real"), d.join("cli-a")).unwrap();
+        std::os::unix::fs::symlink(d.join("real"), d.join("alias")).unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let cli_a2 = second.path().join("cli-a2");
+        std::os::unix::fs::symlink(d.join("real"), &cli_a2).unwrap();
+        let agent_path = path_of(&[d]);
+        let hits = detect(&TABLE[..1], Some(&agent_path));
+        assert_eq!(hits.len(), 1);
+
+        for command in ["alias", cli_a2.to_str().unwrap()] {
+            let value = json!({"agents": {"mine": {"command": command}}});
+            let declared = declared_files(&raw(value.clone()), Some(&agent_path));
+            assert_eq!(declared.len(), 1, "{command}");
+            let s = merged(value, &hits, &declared, &empty(), true);
+            assert_eq!(builtins(&s), Vec::<&str>::new(), "{command}");
+        }
+        let value = json!({"agents": {"mine": {"command": "other"}}});
+        let declared = declared_files(&raw(value.clone()), Some(&agent_path));
+        assert_eq!(declared.len(), 1);
+        let s = merged(value, &hits, &declared, &empty(), true);
+        assert_eq!(builtins(&s), vec!["k"]);
+    }
+
+    #[test]
+    fn two_rows_on_one_file_keep_the_first() {
+        let hits = [
+            found("k", "/opt/bin/cli-a", "/real/file"),
+            found("k2", "/opt/bin/cli-b", "/real/file"),
+        ];
+        let s = merged(json!({}), &hits, &[], &empty(), true);
+        assert_eq!(builtins(&s), vec!["k"]);
+        // With no canonical path the two are not known to be one file.
+        let hits = hits.map(|f| Found {
+            canonical: None,
+            ..f
+        });
+        let s = merged(json!({}), &hits, &[], &empty(), true);
+        assert_eq!(builtins(&s), vec!["k", "k2"]);
+    }
+
+    #[test]
+    fn a_builtin_not_found_is_kept_only_when_keep_says_so() {
+        let old = merged(
+            json!({}),
+            &[found("k", "/opt/bin/cli-a", "/real/cli-a")],
+            &[],
+            &empty(),
+            true,
+        );
+        assert_eq!(builtins(&old), vec!["k"]);
+
+        let s = merged(json!({}), &[], &[], &old, true);
+        assert_eq!(s.agents.get("k"), old.agents.get("k"));
+        let s = merged(json!({}), &[], &[], &old, false);
+        assert!(s.agents.is_empty());
+
+        for value in [
+            json!({"agents": {"k": {"disabled": true}}}),
+            json!({"agents": {"mine": {"command": "/elsewhere/cli-a"}}}),
+            json!({"agents": {"mine": {"command": "cli-a", "args": 5}}}),
+            json!({"auto_detect": false}),
+        ] {
+            let s = merged(value.clone(), &[], &[], &old, true);
+            assert_eq!(builtins(&s), Vec::<&str>::new(), "{value}");
+        }
+        // A declared entry is never kept from `old`.
+        let declared = parse(&raw(json!({"agents": {"k2": {"command": "x"}}})));
+        let s = merged(json!({}), &[], &[], &declared, true);
+        assert!(s.agents.is_empty());
+    }
+}

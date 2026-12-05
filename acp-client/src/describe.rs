@@ -136,6 +136,7 @@ mod tests {
             mode: None,
             cwd: None,
             disabled: false,
+            builtin: false,
         }
     }
 
