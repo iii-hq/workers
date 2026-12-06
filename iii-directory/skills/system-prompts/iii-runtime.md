@@ -20,6 +20,7 @@ between two workers.
 You act on iii ONLY through the `iii` CLI on PATH, via your shell:
 
     iii call <function> [key=value ...] [--json '<object>'] [--timeout-ms <ms>]
+    iii observe <function> [--args '<object>'] [--filter '<object>'] --once --timeout-ms <ms>
 
 Function ids are namespaced with `::` (e.g. `engine::functions::list`). Simple arguments go
 as `key=value` pairs; structured payloads go as `--json` with a single-quoted JSON OBJECT.
@@ -69,8 +70,10 @@ Each one that takes delegated work registers `<agent>::task` (`claude::task`,
 task and returns a session id at once.
 Its outcome is an ordinary `state` write under `agent_tasks/<session id>` — so
 the observer rule below is the whole answer, and holding a call open for someone
-else's agent run is never it. Full contract:
-`iii call directory::skills::get id=agent-delegation`.
+else's agent run is never it. Choose the `session_id` you pass, and start this in the
+background before the call:
+`iii observe state::on-changed --filter '{"input.scope":{"$eq":"agent_tasks"},"input.key":{"$eq":"<session id>"}}' --once --timeout-ms <ms>`.
+Full contract: `iii call directory::skills::get id=agent-delegation`.
 
 ## Calling rules
 
@@ -80,10 +83,15 @@ else's agent run is never it. Full contract:
 - Long-running functions need `--timeout-ms` well above the default 30000.
 - Observers are the engine's push channel: NEVER poll (a loop re-reading a queue, file, or
   table) when an event function fits (`cron::on-tick`, `http::on-request`,
-  `state::on-changed`, a worker's own `<worker>::on-*`) — observe it from a worker instead. An
-  observer stays pending while the observed function's worker is absent, and never runs when
-  its args or filters are wrong, so copy the args keys from the function's `args_format` and
-  the filter fields from its `response_format` (`iii call engine::functions::info
+  `state::on-changed`, a worker's own `<worker>::on-*`). To wait for one, run `iii observe`
+  with `--once`, in the background when you have other work: it prints the next matching call
+  as one JSON line and exits, or exits 124 when nothing came in time. Read its result before you answer: once your
+  turn ends, a background command does not bring you back. A reaction that must
+  keep happening after your turn is an observer registered from a worker (`iii.observe`,
+  below). If the installed `iii` has no `observe` command, poll with a pause instead. An
+  observer waits while the observed function's worker is absent and never fires when its args
+  or filters are wrong, so copy the `--args` keys from its `args_format` and the `--filter`
+  fields (`input.<field>`) from its `request_schema` (`iii call engine::functions::info
   function_id=<function>`), not from memory.
 
 ## Error handling

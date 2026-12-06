@@ -65,7 +65,7 @@ Set `lifecycle.expires_in_ms`: a child whose worker restarts writes no outcome.
 its description.
 
 Take the event's field names from `engine::functions::info function_id=state::on-changed`
-(its `response_format`), never from memory.
+(its `request_schema`), never from memory.
 
 The child's turns also arrive as AgentEvent frames on `claude::on-agent-event`
 (or `pi::on-agent-event`): `harness::observe { function_id: "claude::on-agent-event",
