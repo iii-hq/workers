@@ -15,6 +15,7 @@ pub mod reconcile;
 pub mod report;
 pub mod rpc;
 pub mod runtime;
+pub mod task;
 pub mod transcript;
 pub mod turn;
 pub mod ui;

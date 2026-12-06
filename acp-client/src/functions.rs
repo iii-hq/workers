@@ -1,5 +1,6 @@
 //! The functions the worker registers: each agent's own in its namespace
-//! `acp-<key>`, and the worker's `acp-client::agents::*`.
+//! `acp-<key>` (the harness's `harness::*` and the agents' `task`), and the
+//! worker's `acp-client::agents::*`.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use crate::manager::{AgentRow, AgentsList, Manager};
 use crate::permission::AnswerRequest;
 use crate::reconcile::{Wanted, WantedSet};
 use crate::runtime::{CancelRequest, TurnRequest};
+use crate::task::{TaskRequest, TaskResponse};
 
 pub const AGENTS_LIST: &str = "acp-client::agents::list";
 pub const AGENTS_PROBE: &str = "acp-client::agents::probe";
@@ -133,7 +135,29 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
                 Ok(json!(m.answer(&key, request).await))
             }),
         ),
+        task(manager, entry),
     ])
+}
+
+/// `<ns>::task`, for agents to list and call: not internal.
+fn task(manager: &Arc<Manager>, entry: &AgentEntry) -> (String, Wanted) {
+    let id = format!("{}::task", entry.harness_id());
+    let def = FunctionDef {
+        id: id.clone(),
+        // Names the agent, so a rename registers it again.
+        description: crate::task::description(entry),
+        request_format: serde_json::to_value(schemars::schema_for!(TaskRequest))
+            .expect("a schema serializes"),
+        response_format: serde_json::to_value(schemars::schema_for!(TaskResponse))
+            .expect("a schema serializes"),
+        metadata: json!({}),
+    };
+    let handler = handler(manager, &entry.key, |m, key, input| async move {
+        let request: TaskRequest =
+            serde_json::from_value(input).map_err(|e| format!("Not a task request: {e}"))?;
+        Ok(json!(m.task(&key, request).await?))
+    });
+    (id, Wanted { def, handler })
 }
 
 pub fn register_static(iii: &IIIClient, manager: &Arc<Manager>) {

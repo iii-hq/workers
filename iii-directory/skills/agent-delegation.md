@@ -20,11 +20,15 @@ worker — by calling a function.
 
 ## The one call
 
-| Function        | What it is                              |
-| --------------- | --------------------------------------- |
-| `claude::task`  | Delegate one task to Claude Code        |
-| `pi::task`      | Delegate one task to pi                 |
-| `<agent>::task` | Any agent worker that adopts this shape |
+| Function            | What it is                                                      |
+| ------------------- | --------------------------------------------------------------- |
+| `claude::task`      | Delegate one task to Claude Code                                |
+| `pi::task`          | Delegate one task to pi                                         |
+| `acp-<agent>::task` | An agent CLI run by acp-client: Claude Code, OpenCode, Codex... |
+| `<agent>::task`     | Any agent worker that adopts this shape                         |
+
+`acp-<agent>::task` runs the task as a turn of the agent's own harness,
+`acp-<agent>`, and writes the same `agent_tasks` outcome.
 
 ```bash
 iii call claude::task --json '{

@@ -97,6 +97,8 @@ pub struct Mapper {
     calls: Vec<Call>,
     /// This turn's plan call id and the plan text last given to the writer.
     plan: Option<(String, String)>,
+    /// The text of the last message the agent wrote text in, by its `n`.
+    reply: (u64, String),
 }
 
 impl Mapper {
@@ -107,7 +109,14 @@ impl Mapper {
             open: None,
             calls: Vec::new(),
             plan: None,
+            reply: (0, String::new()),
         }
+    }
+
+    /// The agent's reply: the text of the last message it wrote text in,
+    /// never an error the worker added to it.
+    pub fn reply(&self) -> &str {
+        &self.reply.1
     }
 
     /// One `session/update`'s `update`. Kinds that are not transcript write nothing.
@@ -177,6 +186,12 @@ impl Mapper {
             }
             _ => m.blocks.push(json!({"type": kind, "text": chunk})),
         }));
+        if kind == "text" {
+            if self.reply.0 != self.n {
+                self.reply = (self.n, String::new());
+            }
+            self.reply.1.push_str(chunk);
+        }
         out
     }
 

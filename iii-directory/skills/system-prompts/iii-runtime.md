@@ -61,8 +61,12 @@ contract with `--help` as usual.
 
 ## Handing work to another agent
 
-Another coding agent on this engine is a WORKER, not a model and not a provider:
-`claude::task` and `pi::task` delegate one task and return a session id at once.
+Another coding agent on this engine is a WORKER, not a model and not a provider.
+Each one that takes delegated work registers `<agent>::task` (`claude::task`,
+`pi::task`, `acp-<agent>::task` for an agent CLI run by acp-client, such as
+`acp-codex::task`): list the ones here with
+`iii call engine::functions::list --json '{"search":"task"}'`. It delegates one
+task and returns a session id at once.
 Its outcome is an ordinary `state` write under `agent_tasks/<session id>` — so
 the observer rule below is the whole answer, and holding a call open for someone
 else's agent run is never it. Full contract:

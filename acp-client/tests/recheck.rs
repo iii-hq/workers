@@ -28,6 +28,7 @@ const TABLE: &[Builtin] = &[Builtin {
     command: "fake-cli",
     args: &[],
     fallback: None,
+    iii_cli_env: &[],
 }];
 
 const DESCRIBE: &str = "acp-found::harness::describe";

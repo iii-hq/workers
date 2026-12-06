@@ -169,6 +169,9 @@ pub(crate) async fn run(
         turn.note(&event);
     }
     let report = turn.end(result).await;
+    // Written before the report: once the harness has it, the next turn may
+    // abort this one.
+    turn.manager.settle_task(&report, turn.mapper.reply()).await;
     // Back before the report goes out, so the next turn finds it.
     if let Some(mut live) = live {
         live.idle = Some(idle_stop(&turn.manager, conv.clone()).await);
@@ -307,6 +310,7 @@ impl Turn {
             args: &entry.args,
             env: &entry.env,
             engine_url: engine_url.as_deref(),
+            iii_env: crate::builtin::iii_cli_env(self.manager.options.builtins, entry),
             path: agent_path.as_deref(),
             cwd: Path::new(cwd),
         };

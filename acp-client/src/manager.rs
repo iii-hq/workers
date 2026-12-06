@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 use tokio::task::JoinHandle;
 
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
-use crate::builtin::{Builtin, Found, declared_files, detect, merge, missing_adapter};
+use crate::builtin::{Builtin, Found, declared_files, detect, iii_cli_env, merge, missing_adapter};
 use crate::cache::{AgentCache, ProbeStatus, SCOPE};
 use crate::config::{AgentEntry, Issue, RawConfig, Settings, parse};
 use crate::describe;
@@ -511,6 +511,7 @@ impl Manager {
                 probe(
                     &entry,
                     engine_url.as_deref(),
+                    iii_cli_env(self.options.builtins, &entry),
                     agent_path.as_deref(),
                     &self.options.probe,
                 )
