@@ -81,7 +81,8 @@ Full contract: `iii call directory::skills::get id=agent-delegation`.
   table) when an event function fits (`cron::on-tick`, `http::on-request`,
   `state::on-changed`, a worker's own `<worker>::on-*`). To wait for one, run `iii observe`
   with `--once`, in the background when you have other work: it prints the next matching call
-  as one JSON line and exits, or exits 124 when nothing came in time. A reaction that must
+  as one JSON line and exits, or exits 124 when nothing came in time. Read its result before you answer: once your
+  turn ends, a background command does not bring you back. A reaction that must
   keep happening after your turn is an observer registered from a worker (`iii.observe`,
   below). If the installed `iii` has no `observe` command, poll with a pause instead. An
   observer waits while the observed function's worker is absent and never fires when its args
