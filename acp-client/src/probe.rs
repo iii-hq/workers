@@ -62,11 +62,12 @@ enum Failure {
     Other(String),
 }
 
-/// `engine_url` is set as the agent's `III_URL` and `agent_path` as its
-/// `PATH` (under the entry's own `env`), as for a turn.
+/// `engine_url` is set as the agent's `III_URL` with `iii_env`, and
+/// `agent_path` as its `PATH` (under the entry's own `env`), as for a turn.
 pub async fn probe(
     entry: &AgentEntry,
     engine_url: Option<&str>,
+    iii_env: &[(&str, &str)],
     agent_path: Option<&str>,
     timings: &ProbeTimings,
 ) -> AgentCache {
@@ -76,6 +77,7 @@ pub async fn probe(
             run(
                 entry,
                 engine_url,
+                iii_env,
                 agent_path,
                 timings,
                 tmp.path(),
@@ -102,6 +104,7 @@ pub async fn probe(
 async fn run(
     entry: &AgentEntry,
     engine_url: Option<&str>,
+    iii_env: &[(&str, &str)],
     agent_path: Option<&str>,
     timings: &ProbeTimings,
     cwd: &Path,
@@ -112,6 +115,7 @@ async fn run(
         args: &entry.args,
         env: &entry.env,
         engine_url,
+        iii_env,
         path: agent_path,
         cwd,
     };

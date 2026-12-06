@@ -19,6 +19,9 @@ pub struct Builtin {
     pub args: &'static [&'static str],
     /// How to run the agent when `command` is not found.
     pub fallback: Option<Fallback>,
+    /// Set with `III_URL` when the agent is told about the `iii` command line
+    /// tool (`iii_cli`), under the entry's own `env`.
+    pub iii_cli_env: &'static [(&'static str, &'static str)],
 }
 
 /// The agent's npm package, run through `npx`, when the row's command is not
@@ -48,6 +51,23 @@ pub const CLAUDE_ACP: &str = "@agentclientprotocol/claude-agent-acp@0.114.0";
 pub const CLAUDE_ACP_MISSING: &str = "Claude Code needs its ACP adapter. Download the `claude-agent-acp` archive for this computer from \
      https://github.com/agentclientprotocol/claude-agent-acp/releases, unpack it into its own folder, and put a symlink to \
      its `claude-agent-acp` in a folder on the PATH.";
+
+/// The Codex ACP adapter, pinned to its latest version; not run live yet.
+pub const CODEX_ACP: &str = "@agentclientprotocol/codex-acp@2.13.0";
+
+/// The detail of Codex found with `codex` alone.
+pub const CODEX_ACP_MISSING: &str = "Codex needs its ACP adapter. Install it with `npm install -g @agentclientprotocol/codex-acp`, \
+     which puts `codex-acp` on the PATH, or install Node.js so that `npx` can run it.";
+
+/// Codex runs commands in a sandbox with no network by default, where
+/// `iii call` cannot reach the engine, and a `shell_environment_policy` that
+/// does not inherit everything (`inherit = "core"`) drops `III_URL` from the
+/// shell, so `iii` would address the default engine. `"{III_URL}"` is
+/// replaced with the engine address (`process::child_env`).
+pub const CODEX_III_CLI_ENV: &[(&str, &str)] = &[(
+    "CODEX_CONFIG",
+    r#"{"sandbox_workspace_write":{"network_access":true},"shell_environment_policy":{"set":{"III_URL":"{III_URL}"}}}"#,
+)];
 
 pub const NPX: &str = "npx";
 
@@ -94,6 +114,15 @@ pub fn missing_adapter(table: &[Builtin], entry: &AgentEntry) -> Option<&'static
     (entry.builtin && entry.command == row.command).then_some(row.fallback?.missing)
 }
 
+/// The `iii_cli_env` of `entry`'s row in `table`, when `entry` is that built-in.
+pub fn iii_cli_env(
+    table: &[Builtin],
+    entry: &AgentEntry,
+) -> &'static [(&'static str, &'static str)] {
+    let row = table.iter().find(|r| entry.builtin && r.key == entry.key);
+    row.map_or(&[], |r| r.iii_cli_env)
+}
+
 /// The command line a built-in runs, with its arguments; for an entry of the
 /// person's the command alone, as its arguments may hold a secret.
 pub fn command_line(entry: &AgentEntry) -> String {
@@ -125,6 +154,17 @@ pub const BUILTINS: &[Builtin] = &[
     row("autohand", "Autohand Code", "autohand", &["--acp"]),
     row("cline", "Cline", "cline", &["--acp"]),
     row("codebuddy", "Codebuddy Code", "codebuddy", &["--acp"]),
+    Builtin {
+        fallback: Some(Fallback {
+            needs: "codex",
+            package: CODEX_ACP,
+            earlier: &["@zed-industries/codex-acp"],
+            env: "CODEX_PATH",
+            missing: CODEX_ACP_MISSING,
+        }),
+        iii_cli_env: CODEX_III_CLI_ENV,
+        ..row("codex", "Codex", "codex-acp", &[])
+    },
     row("copilot", "GitHub Copilot", "copilot", &["--acp"]),
     row("corust", "Corust Agent", "corust-agent-acp", &[]),
     row("crow", "crow-cli", "crow-cli", &["acp"]),
@@ -172,6 +212,7 @@ const fn row(
         command,
         args,
         fallback: None,
+        iii_cli_env: &[],
     }
 }
 
@@ -450,6 +491,7 @@ mod tests {
             command: "cli-a",
             args: &["acp", "--x"],
             fallback: None,
+            iii_cli_env: &[],
         },
         Builtin {
             key: "k2",
@@ -457,6 +499,7 @@ mod tests {
             command: "cli-b",
             args: &[],
             fallback: None,
+            iii_cli_env: &[],
         },
     ];
 
@@ -543,10 +586,11 @@ mod tests {
 
     #[test]
     fn the_table_is_the_designs() {
-        assert_eq!(BUILTINS.len(), 30);
+        assert_eq!(BUILTINS.len(), 31);
         let spot = [
             ("antigravity", "Antigravity", "agy", &["acp"][..]),
             ("claude", "Claude Code", "claude-agent-acp", &[][..]),
+            ("codex", "Codex", "codex-acp", &[][..]),
             (
                 "droid",
                 "Factory Droid",
@@ -571,11 +615,12 @@ mod tests {
                     command,
                     args,
                     fallback: row.fallback,
+                    iii_cli_env: row.iii_cli_env,
                 }
             );
         }
         let with_fallback: Vec<_> = BUILTINS.iter().filter(|r| r.fallback.is_some()).collect();
-        assert_eq!(with_fallback.len(), 1);
+        assert_eq!(with_fallback.len(), 2);
         assert_eq!(with_fallback[0].key, "claude");
         assert_eq!(
             with_fallback[0].fallback,
@@ -587,8 +632,28 @@ mod tests {
                 missing: CLAUDE_ACP_MISSING,
             })
         );
+        assert_eq!(with_fallback[1].key, "codex");
+        assert_eq!(
+            with_fallback[1].fallback,
+            Some(Fallback {
+                needs: "codex",
+                package: "@agentclientprotocol/codex-acp@2.13.0",
+                earlier: &["@zed-industries/codex-acp"],
+                env: "CODEX_PATH",
+                missing: CODEX_ACP_MISSING,
+            })
+        );
+        assert!(CODEX_ACP_MISSING.chars().count() <= 300);
+        let with_env: Vec<_> = BUILTINS
+            .iter()
+            .filter(|r| !r.iii_cli_env.is_empty())
+            .collect();
+        assert_eq!(with_env.len(), 1);
+        assert_eq!(with_env[0].iii_cli_env, CODEX_III_CLI_ENV);
+        assert!(CODEX_III_CLI_ENV[0].1.contains(r#""III_URL":"{III_URL}""#));
+        assert_eq!(with_env[0].key, "codex");
         assert_eq!(BUILTINS[0].key, "antigravity");
-        assert_eq!(BUILTINS[29].key, "vibe");
+        assert_eq!(BUILTINS[30].key, "vibe");
     }
 
     #[test]
@@ -646,6 +711,7 @@ mod tests {
                     command: c,
                     args: &[],
                     fallback: None,
+                    iii_cli_env: &[],
                 })
                 .collect()
         };
@@ -1181,6 +1247,40 @@ mod tests {
             json!({"agents": {"mine": {"command": link.to_str().unwrap()}}}),
         );
         assert_eq!(builtins(&s), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn codex_follows_the_same_fallback_rules_as_claude_code() {
+        let npx = installed(&["codex", "npx"]);
+        let d = npx.path();
+        let s = claude_for(d, json!({}));
+        assert_eq!(builtins(&s), vec!["codex"]);
+        let entry = &s.agents["codex"];
+        assert_eq!(Path::new(&entry.command), d.join("npx"));
+        let prefix = format!("--prefix={}", d.parent().unwrap().display());
+        assert_eq!(entry.args, [prefix.as_str(), "-y", CODEX_ACP]);
+        assert_eq!(iii_cli_env(BUILTINS, entry), CODEX_III_CLI_ENV);
+        // The adapter found wins over `npx`; `codex` alone runs nothing.
+        let adapter = installed(&["codex", "npx", "codex-acp"]);
+        let entry = &claude_for(adapter.path(), json!({})).agents["codex"];
+        assert_eq!(Path::new(&entry.command), adapter.path().join("codex-acp"));
+        assert_eq!(iii_cli_env(BUILTINS, entry), CODEX_III_CLI_ENV);
+        let alone = installed(&["codex"]);
+        let entry = &claude_for(alone.path(), json!({})).agents["codex"];
+        assert_eq!(missing_adapter(BUILTINS, entry), Some(CODEX_ACP_MISSING));
+        // An entry that runs the adapter hides it, `CODEX_PATH` as `CLAUDE_CODE_EXECUTABLE` does.
+        for mine in [
+            json!({"command": "npx", "args": ["-y", "@agentclientprotocol/codex-acp"]}),
+            json!({"command": "npx", "args": ["-y", "@zed-industries/codex-acp"]}),
+            json!({"command": "/opt/bin/codex-acp", "disabled": true}),
+            json!({"command": "/home/u/bin/codex.sh", "env": {"CODEX_PATH": "/usr/bin/codex"}}),
+        ] {
+            let s = claude_for(d, json!({"agents": {"mine": mine}}));
+            assert_eq!(builtins(&s), Vec::<&str>::new(), "{mine}");
+        }
+        // An own `codex` entry is not the built-in: it gets no `CODEX_CONFIG`.
+        let own = claude_for(d, json!({"agents": {"codex": {"command": "codex-acp"}}}));
+        assert!(iii_cli_env(BUILTINS, &own.agents["codex"]).is_empty());
     }
 
     #[test]

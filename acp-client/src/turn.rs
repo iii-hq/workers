@@ -48,6 +48,7 @@ It connects to the engine over the local network: if your shell runs in a sandbo
 - Call a function: `iii call <function::id> key=value`, or `iii call <function::id> --json '{"key": "value"}'`. The result is printed as JSON.
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List the connected workers: `iii call engine::workers::list`.
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
+- Wait for something to happen: `iii observe <function::id> --once --timeout-ms <ms>` prints the next call of that function as one JSON line and exits (`--filter` picks which call: `iii observe --help`). Use it instead of calling a function again and again, and wait for it in the same turn: a command left in the background does not bring you back once you have answered.
 - When the `directory::` functions exist, the full guide to iii is `iii call directory::skills::get id=iii`.
 - Workers (the programs that provide these functions) are managed by Compose, when the `compose::` functions exist. See what runs: `iii call compose::status`. Add a worker: `iii call compose::add worker=<name>`. Remove one: `iii call compose::remove worker=<name>`. Each of these two answers at once with an `operation_id` and works in the background: read `iii call compose::operation operation_id=<id>` until its `status` is `succeeded`, `failed` or `cancelled`, then confirm with `iii call engine::functions::list worker=<name>`. Restart one worker: `iii call compose::restart container=<name>`.
 - Adding a worker runs new code and removing one takes its functions away: say what you are about to add, remove or restart before you do it. Always name one `container` when you restart, and never restart `acp-client`: a restart of the whole project, `compose::update`, `compose::down` and `compose::stop` can end this conversation, so leave those to the person.
@@ -169,6 +170,9 @@ pub(crate) async fn run(
         turn.note(&event);
     }
     let report = turn.end(result).await;
+    // Written before the report: once the harness has it, the next turn may
+    // abort this one.
+    turn.manager.settle_task(&report, turn.mapper.reply()).await;
     // Back before the report goes out, so the next turn finds it.
     if let Some(mut live) = live {
         live.idle = Some(idle_stop(&turn.manager, conv.clone()).await);
@@ -307,6 +311,7 @@ impl Turn {
             args: &entry.args,
             env: &entry.env,
             engine_url: engine_url.as_deref(),
+            iii_env: crate::builtin::iii_cli_env(self.manager.options.builtins, entry),
             path: agent_path.as_deref(),
             cwd: Path::new(cwd),
         };

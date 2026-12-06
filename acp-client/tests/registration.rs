@@ -22,6 +22,7 @@ const CANCEL: &str = "acp-fake::harness::cancel";
 const DESCRIBE: &str = "acp-fake::harness::describe";
 const MODELS: &str = "acp-fake::harness::models";
 const TURN: &str = "acp-fake::harness::turn";
+const TASK: &str = "acp-fake::task";
 
 fn timings() -> ProbeTimings {
     ProbeTimings {
@@ -96,14 +97,31 @@ async fn each_enabled_agent_registers_describe_and_models_in_its_namespace() {
     apply(&manager, json!({"fake": agent.entry(), "off": off})).await;
     assert_eq!(
         host.registered_ids(),
-        [ANSWER, CANCEL, DESCRIBE, MODELS, TURN]
+        [ANSWER, CANCEL, DESCRIBE, MODELS, TURN, TASK]
     );
-    for id in host.registered_ids() {
-        let def = host.def(&id).unwrap();
+    for id in [ANSWER, CANCEL, DESCRIBE, MODELS, TURN] {
+        let def = host.def(id).unwrap();
         assert_eq!(def.metadata, json!({"internal": true}), "{id}");
     }
     let description = host.def(DESCRIBE).unwrap().description;
     assert_eq!(description, "The ACP agent Fake as a Chat harness.");
+    // Agents list and call `task`: it is not internal.
+    let task = host.def(TASK).unwrap();
+    assert_eq!(task.metadata, json!({}));
+    assert!(
+        task.description
+            .starts_with("Delegate one task to Fake through ACP"),
+        "{}",
+        task.description
+    );
+    for needed in ["agent_tasks", "session_id", "BEFORE", "restarts"] {
+        assert!(task.description.contains(needed), "{needed}");
+    }
+    let fields = &task.request_format["properties"];
+    for field in ["task", "session_id", "parent_session_id", "cwd", "model"] {
+        assert!(fields.get(field).is_some(), "{field}");
+    }
+    assert_eq!(task.request_format["required"], json!(["task"]));
 }
 
 #[tokio::test]
@@ -117,7 +135,7 @@ async fn an_invalid_entry_is_skipped_and_listed_as_an_issue() {
     .await;
     assert_eq!(
         host.registered_ids(),
-        [ANSWER, CANCEL, DESCRIBE, MODELS, TURN]
+        [ANSWER, CANCEL, DESCRIBE, MODELS, TURN, TASK]
     );
     let list = manager.list().await;
     assert_eq!(list.issues[0].path, "agents.Bad");
@@ -133,14 +151,16 @@ async fn a_changed_entry_unregisters_before_it_registers() {
     let mut renamed = agent.entry();
     renamed["name"] = json!("Fake Two");
     apply(&manager, json!({"fake": renamed})).await;
-    // Only the describe and turn definitions name the agent.
+    // Only the describe, turn and task definitions name the agent.
     assert_eq!(
-        host.ops()[5..],
+        host.ops()[6..],
         [
             RegOp::Unregister(DESCRIBE.into()),
             RegOp::Register(DESCRIBE.into()),
             RegOp::Unregister(TURN.into()),
             RegOp::Register(TURN.into()),
+            RegOp::Unregister(TASK.into()),
+            RegOp::Register(TASK.into()),
         ]
     );
     let description = host.def(DESCRIBE).unwrap().description;
@@ -162,13 +182,14 @@ async fn removing_or_disabling_an_entry_unregisters_its_functions() {
         RegOp::Unregister(CANCEL.into()),
         RegOp::Unregister(DESCRIBE.into()),
         RegOp::Unregister(MODELS.into()),
-        RegOp::Unregister(TURN.into())
+        RegOp::Unregister(TURN.into()),
+        RegOp::Unregister(TASK.into())
     ]));
 
     apply(&manager, json!({"fake": agent.entry()})).await;
     assert_eq!(
         host.registered_ids(),
-        [ANSWER, CANCEL, DESCRIBE, MODELS, TURN]
+        [ANSWER, CANCEL, DESCRIBE, MODELS, TURN, TASK]
     );
     apply(&manager, json!({})).await;
     assert!(host.registered_ids().is_empty());

@@ -26,6 +26,7 @@ const TABLE: &[Builtin] = &[Builtin {
     command: "fake-cli",
     args: &[],
     fallback: None,
+    iii_cli_env: &[],
 }];
 
 const DESCRIBE: &str = "acp-found::harness::describe";
@@ -564,6 +565,37 @@ async fn an_own_bare_adapter_entry_and_claude_code_without_it_keep_no_state_of_t
         row["builtin"] == true && row["detail"] == CLAUDE_ACP_MISSING
     })
     .await;
+}
+
+#[tokio::test]
+async fn codex_gets_network_in_its_sandbox_while_it_is_told_about_iii() {
+    let at = BUILTINS.iter().position(|r| r.key == "codex").unwrap();
+    // The engine address is filled in, so Codex's shell gets `III_URL` under any environment policy.
+    let network = r#"{"sandbox_workspace_write":{"network_access":true},"shell_environment_policy":{"set":{"III_URL":"ws://127.0.0.1:1"}}}"#;
+    for (config, wanted) in [
+        (json!({"agents": {}}), Some(network)),
+        (json!({"agents": {}, "iii_cli": false}), None),
+        // An own entry is not the built-in: its `env` is all it gets.
+        (
+            json!({"agents": {"codex": {"command": "codex-acp", "env": {"CODEX_CONFIG": "{}"}}}}),
+            Some("{}"),
+        ),
+    ] {
+        let (agent, dir) = (Scripted::new(says_ok()), tempfile::tempdir().unwrap());
+        agent.wrapper(dir.path(), "codex-acp");
+        let options = ManagerOptions {
+            builtins: &BUILTINS[at..=at],
+            engine_url: Some("ws://127.0.0.1:1".into()),
+            ..options(path_of(&[dir.path()]))
+        };
+        let lab = Lab::new(options, config.clone()).await;
+        eventually("Codex's probe ended", || async {
+            lab.manager.cache("codex").await.is_some()
+        })
+        .await;
+        let env = agent.envs()[0].clone();
+        assert_eq!(env["CODEX_CONFIG"].as_str(), wanted, "{config}");
+    }
 }
 
 #[test]
