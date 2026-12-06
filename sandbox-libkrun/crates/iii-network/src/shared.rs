@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
+use crate::observe::Observer;
 use crate::wake_pipe::WakePipe;
 
 /// Default frame queue capacity. Matches libkrun's virtio queue size.
@@ -108,6 +109,9 @@ pub struct SharedState {
     /// Idle-reaper beacon; `None` when the spawner didn't ask for one
     /// (workers outside the sandbox daemon, tests).
     activity: Option<ActivityStamp>,
+
+    /// Record of the guest's flows; `None` when the spawner didn't ask for one.
+    observer: Option<Observer>,
 }
 
 struct NetworkMetrics {
@@ -123,6 +127,15 @@ impl SharedState {
 
     /// Create shared state carrying an [`ActivityStamp`] beacon.
     pub fn with_activity(queue_capacity: usize, activity: Option<ActivityStamp>) -> Self {
+        Self::with_observer(queue_capacity, activity, None)
+    }
+
+    /// Create shared state that also records the guest's flows.
+    pub fn with_observer(
+        queue_capacity: usize,
+        activity: Option<ActivityStamp>,
+        observer: Option<Observer>,
+    ) -> Self {
         Self {
             tx_ring: ArrayQueue::new(queue_capacity),
             rx_ring: ArrayQueue::new(queue_capacity),
@@ -131,7 +144,13 @@ impl SharedState {
             proxy_wake: WakePipe::new(),
             metrics: NetworkMetrics::default(),
             activity,
+            observer,
         }
+    }
+
+    /// The record of the guest's flows, when the spawner asked for one.
+    pub fn observer(&self) -> Option<&Observer> {
+        self.observer.as_ref()
     }
 
     /// Record "guest payload moved just now" on the beacon, if one exists.

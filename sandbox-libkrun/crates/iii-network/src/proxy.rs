@@ -63,7 +63,11 @@ async fn tcp_proxy_task(
     shared: Arc<SharedState>,
     gateway_ipv4: Ipv4Addr,
 ) -> io::Result<()> {
-    let host_dst = resolve_host_dst(dst, gateway_ipv4);
+    let host_dst = match shared.observer().and_then(|o| o.forward_of(dst)) {
+        // A `forward` line of the policy: the tester answers for this destination.
+        Some(port) => SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+        None => resolve_host_dst(dst, gateway_ipv4),
+    };
     let stream = TcpStream::connect(host_dst).await?;
     // The other half of the Nagle fix in `conn::create_tcp_socket`. This relay
     // has TWO delegate sockets — the smoltcp one facing the guest and this
