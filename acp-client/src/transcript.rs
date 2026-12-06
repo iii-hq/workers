@@ -2,7 +2,7 @@
 //! expects, in the order they must land: a call, then its result, then what
 //! the agent says next.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::permission::single_line;
@@ -18,7 +18,7 @@ pub const MAX_PLAN_ENTRIES: usize = 50;
 pub const MAX_PLAN_ENTRY_CHARS: usize = 200;
 
 /// session-manager's `StopReason`, as it goes on the wire.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StopReason {
     End,
@@ -70,6 +70,19 @@ pub enum Write {
     },
     /// A custom entry of type `notice`.
     Notice { entry_id: String, data: Value },
+    /// A closed message's full content again, its stop reason kept: a call
+    /// in it changed while it runs. The writer coalesces these with the
+    /// streams.
+    Rewrite {
+        entry_id: String,
+        content: Vec<Value>,
+        stop_reason: StopReason,
+    },
+    /// Append a user message: the task a sub-agent was given.
+    User {
+        entry_id: String,
+        content: Vec<Value>,
+    },
 }
 
 pub enum End {
@@ -88,6 +101,14 @@ struct Call {
     id: String,
     function_id: String,
     done: bool,
+    /// `finish` leaves it without a result: a sub-agent's card, whose child
+    /// may outlive the turn.
+    detached: bool,
+    /// The latest `content` and `rawOutput` the agent gave: a
+    /// `tool_call_update` replaces only the fields it carries, so the result
+    /// is built from these.
+    content: Option<Value>,
+    raw_output: Option<Value>,
 }
 
 pub struct Mapper {
@@ -97,6 +118,11 @@ pub struct Mapper {
     calls: Vec<Call>,
     /// This turn's plan call id and the plan text last given to the writer.
     plan: Option<(String, String)>,
+    /// Closed messages that hold a call with no result yet, kept so that
+    /// call's block can still change, with the stop reason they closed with.
+    held: Vec<(Message, StopReason)>,
+    /// The text of the last text block written so far.
+    last_text: String,
 }
 
 impl Mapper {
@@ -107,7 +133,71 @@ impl Mapper {
             open: None,
             calls: Vec::new(),
             plan: None,
+            held: Vec::new(),
+            last_text: String::new(),
         }
+    }
+
+    /// The text of the last text block written so far.
+    pub fn last_text(&self) -> &str {
+        &self.last_text
+    }
+
+    /// The turn id its entry ids carry.
+    pub fn id(&self) -> &str {
+        &self.turn_id
+    }
+
+    /// A message is open, so the next text goes on in it.
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Closes the open message, if any, and leaves its calls running.
+    pub fn close_open(&mut self) -> Vec<Write> {
+        let calls = self.open.as_ref().is_some_and(|m| !m.calls.is_empty());
+        let reason = if calls {
+            StopReason::FunctionCall
+        } else {
+            StopReason::End
+        };
+        self.close(reason).into_iter().collect()
+    }
+
+    /// A call `finish` leaves without a result, written in the open message
+    /// like any call: a sub-agent's card. Its result comes from `settle`.
+    pub fn attach(&mut self, id: &str, function_id: &str, arguments: Value) -> Vec<Write> {
+        let write = self.add_call(id, function_id.into(), arguments);
+        if let Some(call) = self.calls.last_mut() {
+            call.detached = true;
+        }
+        vec![write]
+    }
+
+    /// The result of `id`, when this mapper holds that call without one.
+    pub fn settle(&mut self, id: &str, content: Vec<Value>, is_error: bool) -> Option<Vec<Write>> {
+        let held = self.calls.iter().any(|c| c.id == id && !c.done);
+        held.then(|| self.result(id, content, Value::Null, is_error))
+    }
+
+    /// Replaces the arguments of the call `id`, while its message is open or
+    /// held; `None` when this mapper holds neither.
+    pub fn arguments(&mut self, id: &str, arguments: Value) -> Option<Vec<Write>> {
+        self.rewrite_call(id, |current| {
+            let changed = *current != arguments;
+            *current = arguments;
+            changed
+        })
+    }
+
+    /// The entry the result of the call `id` has, or will have.
+    pub fn result_entry(&self, id: &str) -> String {
+        result_id(&self.turn_id, id)
+    }
+
+    /// This mapper wrote the call `id`.
+    pub fn has_call(&self, id: &str) -> bool {
+        self.calls.iter().any(|c| c.id == id)
     }
 
     /// One `session/update`'s `update`. Kinds that are not transcript write nothing.
@@ -152,7 +242,7 @@ impl Mapper {
         let pending: Vec<String> = self
             .calls
             .iter()
-            .filter(|c| !c.done)
+            .filter(|c| !c.done && !c.detached)
             .map(|c| c.id.clone())
             .collect();
         for id in pending {
@@ -169,6 +259,13 @@ impl Mapper {
         if self.open.as_ref().is_some_and(|m| !m.calls.is_empty()) {
             out.extend(self.close(StopReason::FunctionCall));
         }
+        if kind == "text" {
+            let last = self.open.as_ref().and_then(|m| m.blocks.last());
+            if !last.is_some_and(|b| b["type"] == kind) {
+                self.last_text.clear();
+            }
+            self.last_text.push_str(chunk);
+        }
         out.push(self.edit(|m| match m.blocks.last_mut() {
             Some(last) if last["type"] == kind => {
                 if let Some(Value::String(s)) = last.get_mut("text") {
@@ -181,7 +278,9 @@ impl Mapper {
     }
 
     /// `tool_call` and `tool_call_update` alike: an id not seen yet is a new
-    /// call, a known one is merged, and a final status adds its result.
+    /// call, a known one is merged, and a final status adds its result. The
+    /// content of an update while the call runs goes in the call's
+    /// `progress` argument, so its card shows it before the result.
     fn tool_call(&mut self, update: &Value) -> Vec<Write> {
         let Some(id) = update.get("toolCallId").and_then(Value::as_str) else {
             return vec![];
@@ -215,13 +314,67 @@ impl Mapper {
             }
             out.push(self.stream());
         }
-        if let Some(status @ ("completed" | "failed")) =
-            update.get("status").and_then(Value::as_str)
-        {
-            let content = vec![text(&cap(result_text(update)))];
-            out.extend(self.result(id, content, Value::Null, status == "failed"));
+        let Some(call) = self.calls.iter_mut().find(|c| c.id == id) else {
+            return out;
+        };
+        if let Some(content) = present(update, "content") {
+            call.content = Some(content.clone());
+        }
+        if let Some(raw) = present(update, "rawOutput") {
+            call.raw_output = Some(raw.clone());
+        }
+        match update.get("status").and_then(Value::as_str) {
+            Some(status @ ("completed" | "failed")) => {
+                let merged = json!({"content": call.content, "rawOutput": call.raw_output});
+                let content = vec![text(&cap(result_text(&merged)))];
+                out.extend(self.result(id, content, Value::Null, status == "failed"));
+            }
+            _ if !call.done && update["sessionUpdate"] == "tool_call_update" => {
+                if let Some(content) = present(update, "content") {
+                    let progress = json!(cap(content_lines(content).join("\n")));
+                    let writes = self.rewrite_call(id, |arguments| {
+                        let changed = arguments["progress"] != progress;
+                        arguments["progress"] = progress;
+                        changed
+                    });
+                    out.extend(writes.into_iter().flatten());
+                }
+            }
+            _ => {}
         }
         out
+    }
+
+    /// Changes the arguments of the call `id` where its block is: in the
+    /// open message, streamed; in a held one, rewritten whole. `change` says
+    /// whether it changed anything. `None` when neither holds the call.
+    fn rewrite_call(
+        &mut self,
+        id: &str,
+        change: impl FnOnce(&mut Value) -> bool,
+    ) -> Option<Vec<Write>> {
+        let is_call = |b: &Value| b["type"] == "function_call" && b["id"] == id;
+        if let Some(m) = &mut self.open
+            && let Some(block) = m.blocks.iter_mut().find(|b| is_call(b))
+        {
+            return Some(match change(&mut block["arguments"]) {
+                true => vec![self.stream()],
+                false => vec![],
+            });
+        }
+        for (m, stop_reason) in &mut self.held {
+            if let Some(block) = m.blocks.iter_mut().find(|b| is_call(b)) {
+                if !change(&mut block["arguments"]) {
+                    return Some(vec![]);
+                }
+                return Some(vec![Write::Rewrite {
+                    entry_id: m.entry_id.clone(),
+                    content: m.blocks.clone(),
+                    stop_reason: *stop_reason,
+                }]);
+            }
+        }
+        None
     }
 
     /// One call per turn whose result is rewritten as the plan changes. Its id
@@ -267,6 +420,9 @@ impl Mapper {
             id: id.to_string(),
             function_id,
             done: false,
+            detached: false,
+            content: None,
+            raw_output: None,
         });
         self.edit(|m| {
             m.blocks.push(block);
@@ -287,6 +443,9 @@ impl Mapper {
         };
         call.done = true;
         let function_id = call.function_id.clone();
+        let calls = &self.calls;
+        self.held
+            .retain(|(m, _)| m.calls.iter().any(|id| running(calls, id)));
         let mut out = Vec::new();
         if self
             .open
@@ -337,13 +496,29 @@ impl Mapper {
         }
     }
 
+    /// A message that still holds a running call is kept, so the call's
+    /// block can change after the close.
     fn close(&mut self, stop_reason: StopReason) -> Option<Write> {
-        self.open.take().map(|m| Write::CloseAssistant {
-            entry_id: m.entry_id,
-            content: m.blocks,
+        let m = self.open.take()?;
+        if !m.calls.iter().any(|id| running(&self.calls, id)) {
+            return Some(Write::CloseAssistant {
+                entry_id: m.entry_id,
+                content: m.blocks,
+                stop_reason,
+            });
+        }
+        let write = Write::CloseAssistant {
+            entry_id: m.entry_id.clone(),
+            content: m.blocks.clone(),
             stop_reason,
-        })
+        };
+        self.held.push((m, stop_reason));
+        Some(write)
     }
+}
+
+fn running(calls: &[Call], id: &str) -> bool {
+    calls.iter().any(|c| c.id == id && !c.done)
 }
 
 /// The notice the worker writes when the person stops a turn.
@@ -392,17 +567,7 @@ fn present<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
 /// The text content of a finished call and one line per diff; without
 /// either, its raw output as JSON.
 fn result_text(update: &Value) -> String {
-    let lines: Vec<String> = update
-        .get("content")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|item| match item.get("type")?.as_str()? {
-            "content" => item.pointer("/content/text")?.as_str().map(str::to_string),
-            "diff" => Some(format!("Edited {}", item.get("path")?.as_str()?)),
-            _ => None,
-        })
-        .collect();
+    let lines = update.get("content").map(content_lines).unwrap_or_default();
     if !lines.is_empty() {
         return lines.join("\n");
     }
@@ -410,6 +575,20 @@ fn result_text(update: &Value) -> String {
         Some(raw) => raw.to_string(),
         None => "(no output)".to_string(),
     }
+}
+
+/// A tool call's `content`: its text, and one line per diff.
+fn content_lines(content: &Value) -> Vec<String> {
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| match item.get("type")?.as_str()? {
+            "content" => item.pointer("/content/text")?.as_str().map(str::to_string),
+            "diff" => Some(format!("Edited {}", item.get("path")?.as_str()?)),
+            _ => None,
+        })
+        .collect()
 }
 
 fn cap(mut text: String) -> String {
@@ -426,7 +605,7 @@ fn result_id(turn_id: &str, id: &str) -> String {
 }
 
 // Copied from harness/src/ids.rs: result entry ids must match the harness's.
-fn sanitize(s: &str) -> String {
+pub(crate) fn sanitize(s: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
 
     let mut encoded = String::with_capacity(s.len());
@@ -940,6 +1119,70 @@ mod tests {
                 is_error: false,
             }
         );
+    }
+
+    fn progress(id: &str, out: &str) -> Value {
+        let mut update = completed(id, out);
+        update["status"] = json!("in_progress");
+        update
+    }
+
+    #[test]
+    fn content_while_a_call_runs_is_its_progress_and_the_result_keeps_it() {
+        let mut m = Mapper::new("t1");
+        m.update(&ls_call());
+        let writes = m.update(&progress("c1", "a.txt"));
+        let [Write::Stream { content, .. }] = &writes[..] else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(content[0]["arguments"]["progress"], "a.txt");
+        assert!(m.update(&progress("c1", "a.txt")).is_empty());
+
+        // Text closes the message; the call's block is rewritten in place.
+        m.update(&message("waiting"));
+        let writes = m.update(&progress("c1", "a.txt\nb.txt"));
+        let [
+            Write::Rewrite {
+                entry_id,
+                content,
+                stop_reason,
+            },
+        ] = &writes[..]
+        else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(entry_id, "e_t1_1_assistant");
+        assert_eq!(*stop_reason, StopReason::FunctionCall);
+        assert_eq!(content[0]["arguments"]["progress"], "a.txt\nb.txt");
+
+        // The last update carries only its status.
+        let done =
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"});
+        let writes = m.update(&done);
+        let [Write::AppendResult { content, .. }] = &writes[..] else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(content, &vec![text("a.txt\nb.txt")]);
+        assert!(m.update(&progress("c1", "late")).is_empty());
+    }
+
+    #[test]
+    fn an_attached_call_outlives_finish_and_settles_once() {
+        let mut m = Mapper::new("t1");
+        m.attach("sub_1", "agent::subagent", json!({"title": "Explore"}));
+        let writes = m.finish(End::Stop(StopReason::End));
+        let [Write::CloseAssistant { stop_reason, .. }] = &writes[..] else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(*stop_reason, StopReason::End);
+        let writes = m.settle("sub_1", vec![text("done")], false).unwrap();
+        assert!(matches!(
+            &writes[..],
+            [Write::AppendResult { entry_id, function_id, .. }]
+                if entry_id == "e_t1_sub_1" && function_id == "agent::subagent"
+        ));
+        assert!(m.settle("sub_1", vec![text("again")], false).is_none());
+        assert!(m.settle("other", vec![text("x")], false).is_none());
     }
 
     #[test]

@@ -1,0 +1,261 @@
+//! Between turns. The process a turn leaves stays up for the next one, and
+//! the agent may go on talking: with the sub-agents capability declared, an
+//! agent ends its turn while its sub-agents still work, and their traffic
+//! and requests keep coming; Claude Code also starts a model cycle by itself
+//! when a background task ends. A task reads all of it while no turn holds
+//! the process, writes it as a turn would, answers what asks for a person
+//! nobody is shown, and stops the process once it has been idle for the
+//! idle timeout with no sub-agent working.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep, sleep_until, timeout};
+
+use crate::elicitation;
+use crate::manager::Manager;
+use crate::permission;
+use crate::process::ExitInfo;
+use crate::rpc::{Inbound, RpcClient};
+use crate::runtime::{CLOSE_TIMEOUT, Conversation, Live, lock};
+use crate::subagents::Subagents;
+use crate::transcript::{End, Mapper, StopReason};
+use crate::writer::TranscriptWriter;
+
+/// The process with no turn, read by its task, which hands it back.
+pub(crate) struct Parked {
+    wake: oneshot::Sender<()>,
+    task: JoinHandle<Option<Live>>,
+}
+
+impl Parked {
+    /// The process, or `None` when it stopped meanwhile.
+    pub(crate) async fn unpark(self) -> Option<Live> {
+        let _ = self.wake.send(());
+        self.task.await.ok().flatten()
+    }
+}
+
+/// What the agent says on the conversation's own session with no prompt
+/// open: an assistant message per agent message id, or per burst when it
+/// gives none, closed after a quiet spell or when a turn starts.
+pub(crate) struct Between {
+    mapper: Mapper,
+    writer: TranscriptWriter,
+    /// The agent's id of the open message, when it gave one.
+    message_id: Option<String>,
+    /// When the agent last said something here.
+    last: Instant,
+}
+
+impl Between {
+    /// Entry ids carry `id`, unique in the conversation: `<turn>_before`
+    /// for the time before a new process's first prompt, `<turn>_after`
+    /// for the time after a turn.
+    pub(crate) fn new(subagents: &Subagents, id: &str) -> Between {
+        Between {
+            mapper: Mapper::new(id),
+            writer: subagents.writer(id),
+            message_id: None,
+            last: Instant::now(),
+        }
+    }
+
+    async fn update(&mut self, update: &Value) {
+        let kind = update.get("sessionUpdate").and_then(Value::as_str);
+        if let Some("agent_message_chunk" | "agent_thought_chunk") = kind {
+            let id = update.get("messageId").and_then(Value::as_str);
+            if id.is_some() && id != self.message_id.as_deref() {
+                let writes = self.mapper.close_open();
+                self.writer.apply(writes).await;
+            }
+            if id.is_some() || !self.mapper.is_open() {
+                self.message_id = id.map(str::to_string);
+            }
+        }
+        let writes = self.mapper.update(update);
+        self.writer.apply(writes).await;
+        self.last = Instant::now();
+    }
+
+    /// After a quiet spell, or as a turn starts: the open message closes,
+    /// and its calls still running keep their cards for later updates.
+    pub(crate) async fn close(&mut self) {
+        let writes = self.mapper.close_open();
+        self.writer.apply(writes).await;
+        self.writer.flush().await;
+        self.message_id = None;
+    }
+
+    /// The update is about a call written here: a turn that started meanwhile
+    /// hands it back, so its card is not written twice.
+    pub(crate) fn has_call(&self, update: &Value) -> bool {
+        let id = update.get("toolCallId").and_then(Value::as_str);
+        id.is_some_and(|id| self.mapper.has_call(id))
+    }
+
+    pub(crate) async fn update_call(&mut self, update: &Value) {
+        let writes = self.mapper.update(update);
+        self.writer.apply(writes).await;
+    }
+
+    /// The next turn's process, or the process stops: the open message
+    /// closes, and a call still running gets the error result a turn's end
+    /// gives it.
+    pub(crate) async fn finish(&mut self) {
+        let writes = self.mapper.finish(End::Stop(StopReason::End));
+        self.writer.apply(writes).await;
+        self.writer.flush().await;
+        self.message_id = None;
+    }
+}
+
+impl Live {
+    /// The process stops: what the agent said between turns closes, and
+    /// every sub-agent still working ends as lost.
+    pub(crate) async fn stop(mut self, grace: Duration) -> ExitInfo {
+        let writes = self.subagents.lose(&mut self.between.mapper).await;
+        self.between.writer.apply(writes).await;
+        self.between.finish().await;
+        self.process.stop(grace).await
+    }
+
+    pub(crate) async fn tick(&mut self) {
+        self.between.writer.tick().await;
+        self.subagents.tick().await;
+    }
+
+    /// The conversation's model, which every message the process writes carries.
+    pub(crate) fn set_model(&mut self, model: &str) {
+        self.between.writer.set_model(model);
+        self.subagents.set_model(model);
+    }
+
+    fn is_pending(&self) -> bool {
+        self.between.writer.is_pending() || self.subagents.is_pending()
+    }
+}
+
+/// Hands the process to a task until a turn or a stop takes it back, in
+/// `conv.live`.
+pub(crate) async fn park(
+    manager: &Arc<Manager>,
+    conv: &Arc<Conversation>,
+    mut live: Live,
+    turn_id: &str,
+) {
+    live.between.finish().await;
+    live.between = Between::new(&live.subagents, &format!("{turn_id}_after"));
+    let idle = match manager.options.run.idle {
+        Some(idle) => idle,
+        None => manager.settings().await.0,
+    };
+    let (wake, woken) = oneshot::channel();
+    // Stored before the task runs: one that stops at once must find it.
+    let mut slot = lock(&conv.live);
+    let task = tokio::spawn(read(manager.clone(), conv.clone(), live, woken, idle));
+    *slot = Some(Parked { wake, task });
+}
+
+/// Reads the agent until woken; stops the process and gives `None` once it
+/// sat idle for `idle` with no sub-agent working, or closed its output.
+async fn read(
+    manager: Arc<Manager>,
+    conv: Arc<Conversation>,
+    mut live: Live,
+    mut woken: oneshot::Receiver<()>,
+    idle: Duration,
+) -> Option<Live> {
+    let timings = manager.options.run.clone();
+    let mut last = Instant::now();
+    loop {
+        let quiet = live.between.last + timings.quiet;
+        tokio::select! {
+            _ = &mut woken => return Some(live),
+            message = live.inbound.recv() => {
+                let Some(message) = message else { break };
+                // What the agent sends between turns is activity.
+                last = Instant::now();
+                handle(&manager, &conv.key, &mut live, message).await;
+                live.tick().await;
+            }
+            () = sleep_until(last + idle), if !live.subagents.working() => break,
+            () = sleep_until(quiet), if live.between.mapper.is_open() => live.between.close().await,
+            () = sleep(timings.stream_batch), if live.is_pending() => live.tick().await,
+        }
+    }
+    // A turn or a stop took the process meanwhile and waits for it.
+    if lock(&conv.live).take().is_none() {
+        let _ = woken.await;
+        return Some(live);
+    }
+    if live.values.caps.close && !live.process.rpc.is_closed() {
+        let params = json!({"sessionId": live.acp_session_id});
+        let close = live.process.rpc.request("session/close", params);
+        let _ = timeout(CLOSE_TIMEOUT, close).await;
+    }
+    live.stop(timings.stop_grace).await;
+    None
+}
+
+/// One message from the agent while no turn reads it: the task's, and what
+/// a turn reads before its prompt goes out.
+pub(crate) async fn handle(manager: &Manager, key: &str, live: &mut Live, message: Inbound) {
+    let (session, update) = match message {
+        Inbound::Request { id, method, params } => {
+            return answer(manager, &live.process.rpc, id, &method, &params);
+        }
+        Inbound::Notification { method, mut params } if method == "session/update" => (
+            params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            params
+                .get_mut("update")
+                .map(Value::take)
+                .unwrap_or_default(),
+        ),
+        // No card is open between turns, so a withdrawn request finds none.
+        Inbound::Notification { .. } | Inbound::Fence => return,
+    };
+    if session.as_deref() != Some(live.acp_session_id.as_str()) {
+        live.subagents
+            .child(session.as_deref(), &update, None)
+            .await;
+        return;
+    }
+    match update.get("sessionUpdate").and_then(Value::as_str) {
+        Some("usage_update") => live.values.absorb_update(&update),
+        Some("config_option_update" | "current_mode_update" | "available_commands_update") => {
+            live.values.absorb_update(&update);
+            manager
+                .update_cache(key, |c| c.absorb_update(&update))
+                .await;
+        }
+        Some("subagent_update" | "session_message" | "session_message_chunk") => {
+            let mapper = &mut live.between.mapper;
+            let writes = live.subagents.conversation(&update, None, mapper).await;
+            live.between.writer.apply(writes).await;
+        }
+        _ => live.between.update(&update).await,
+    }
+}
+
+/// A request while no turn runs, a background sub-agent's say: `auto_allow`
+/// allows a permission request as in a turn; anything that needs the person
+/// is answered as unseen, as during a replay, since no card can open.
+fn answer(manager: &Manager, rpc: &RpcClient, id: Value, method: &str, params: &Value) {
+    if method != elicitation::METHOD
+        && manager.auto_allow()
+        && let Some(allow) = permission::allow_option(params)
+    {
+        let _ = rpc.respond(id, Ok(permission::selected(&allow)));
+        return;
+    }
+    let session = params.get("sessionId").and_then(Value::as_str);
+    tracing::debug!(%method, ?session, "a request came while no turn runs, so nobody can answer it; it is answered as unseen");
+    let _ = rpc.respond(id, Ok(elicitation::unshown(method)));
+}
