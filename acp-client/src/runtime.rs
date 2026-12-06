@@ -18,6 +18,7 @@ use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
+use crate::between::{Between, Parked};
 use crate::cache::AgentCache;
 use crate::config::HARNESS_PREFIX;
 use crate::host::{Host, state_get, state_list, state_set};
@@ -26,6 +27,7 @@ use crate::permission::{ASK_WITHDRAW_FN, AnswerRequest, AnswerResponse};
 use crate::process::{self, AgentProcess};
 use crate::report::{self, ErrorKind, REPORT_BACKOFF, Report, TurnOutcome};
 use crate::rpc::Inbound;
+use crate::subagents::Subagents;
 use crate::transcript::{StopReason, Write};
 use crate::turn;
 use crate::writer::{STREAM_BATCH, TranscriptWriter, WRITE_TIMEOUT_MS};
@@ -41,6 +43,9 @@ pub const CANCEL_GRACE: Duration = Duration::from_secs(10);
 pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 /// `session/close` at the idle stop; the process is stopped either way.
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// What the agent says between turns closes as one message after this long
+/// without a word: a burst of output with no message id of its own.
+pub const QUIET: Duration = Duration::from_secs(2);
 /// What the boot sweep adds to the reply of a turn the worker was running.
 pub const RESTARTED: &str = "acp-client restarted during this turn, so the reply ends here.";
 
@@ -82,6 +87,8 @@ pub struct RunTimings {
     pub idle: Option<Duration>,
     /// `None`: the configuration's `turn_idle_timeout_s`.
     pub turn_idle: Option<Duration>,
+    /// Between turns, the open message closes after this much quiet.
+    pub quiet: Duration,
 }
 
 impl Default for RunTimings {
@@ -96,6 +103,7 @@ impl Default for RunTimings {
             report_backoff: REPORT_BACKOFF.to_vec(),
             idle: None,
             turn_idle: None,
+            quiet: QUIET,
         }
     }
 }
@@ -172,8 +180,9 @@ impl Runs {
 /// Neither lock is ever held across an await.
 pub(crate) struct Conversation {
     /// The agent's key: a session's harness never changes.
-    key: String,
-    pub(crate) live: Mutex<Option<Live>>,
+    pub(crate) key: String,
+    /// The process while no turn holds it.
+    pub(crate) live: Mutex<Option<Parked>>,
     pub(crate) turn: Mutex<Option<TurnHandle>>,
 }
 
@@ -187,11 +196,13 @@ pub(crate) struct Live {
     /// Of the entry the process was started with.
     pub(crate) fingerprint: String,
     pub(crate) cwd: String,
-    /// The idle stop, armed while no turn holds the process.
-    pub(crate) idle: Option<JoinHandle<()>>,
     /// The session was opened new with the iii note's conditions met, and no
     /// prompt has carried the note yet.
     pub(crate) note_owed: bool,
+    /// The agent's own sub-agents.
+    pub(crate) subagents: Subagents,
+    /// What the agent says with no prompt open.
+    pub(crate) between: Between,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -206,6 +217,8 @@ pub(crate) struct TurnHandle {
     pub(crate) phase: Phase,
     events: UnboundedSender<TurnEvent>,
     task: JoinHandle<()>,
+    /// The turn's process, which outlives the task when it is aborted.
+    live: Arc<tokio::sync::Mutex<Option<Live>>>,
 }
 
 pub(crate) enum TurnEvent {
@@ -273,19 +286,22 @@ impl Manager {
             let timings = &self.options.run;
             let wait = timings.cancel_grace + timings.stop_grace;
             let (manager, conv, sender) = (self.clone(), conv.clone(), events.clone());
+            let live = Arc::new(tokio::sync::Mutex::new(None));
+            let held = live.clone();
             let task = tokio::spawn(async move {
                 let Ok(row) = row_rx.await else { return };
                 // The last turn hands its process back as it ends.
                 if let Some(previous) = previous {
                     let _ = timeout(wait, previous).await;
                 }
-                turn::run(manager, conv, entry, req, row, (sender, events_rx)).await;
+                turn::run(manager, conv, entry, req, row, held, (sender, events_rx)).await;
             });
             *slot = Some(TurnHandle {
                 turn_id: turn_id.clone(),
                 phase: Phase::Running,
                 events,
                 task,
+                live,
             });
         }
         let host = self.host().as_ref();
@@ -372,19 +388,23 @@ impl Manager {
             .drain()
             .map(|(_, conv)| conv)
             .collect();
-        let tasks: Vec<JoinHandle<()>> = all
+        let turns: Vec<TurnHandle> = all
             .iter()
             .filter_map(|conv| lock(&conv.turn).take())
-            .map(|h| {
-                h.task.abort();
-                h.task
-            })
+            .inspect(|h| h.task.abort())
             .collect();
-        // A turn's process dies with its task: its guard kills the group.
-        for task in tasks {
-            let _ = task.await;
+        // An aborted turn leaves its process behind, stopped like an idle
+        // one so that its sub-agents end as lost.
+        let grace = self.options.run.stop_grace;
+        let mut stops = JoinSet::new();
+        for h in turns {
+            let _ = h.task.await;
+            if let Some(live) = h.live.lock().await.take() {
+                stops.spawn(live.stop(grace));
+            }
         }
-        stop_idle(&all, self.options.run.stop_grace).await;
+        stops.join_all().await;
+        stop_idle(&all, grace).await;
     }
 
     /// Settles every turn the rows say was in flight when the worker last
@@ -482,11 +502,12 @@ impl Manager {
 pub(crate) async fn stop_idle(convs: &[Arc<Conversation>], grace: Duration) {
     let mut stops = JoinSet::new();
     for conv in convs {
-        if let Some(mut live) = lock(&conv.live).take() {
-            if let Some(idle) = live.idle.take() {
-                idle.abort();
-            }
-            stops.spawn(live.process.stop(grace));
+        if let Some(parked) = lock(&conv.live).take() {
+            stops.spawn(async move {
+                if let Some(live) = parked.unpark().await {
+                    live.stop(grace).await;
+                }
+            });
         }
     }
     stops.join_all().await;

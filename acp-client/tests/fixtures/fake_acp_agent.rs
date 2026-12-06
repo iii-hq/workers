@@ -30,13 +30,16 @@
 //!   `{"stopReason":"cancelled"}` once `session/cancel` names its session,
 //!   after sending `permission_after_cancel` as a request and waiting for
 //!   its answer, when set) or
-//!   `exit` (exits with `exit_code`, default 1, without answering).
+//!   `exit` (exits with `exit_code`, default 1, without answering). After
+//!   the answer, `later`: updates sent with `later_delay_ms` before each,
+//!   as an agent whose sub-agents work on after its turn.
 //! - `ignore_cancel`: a stalled prompt never answers, and stdin EOF does not
 //!   end the agent: it is stuck in its turn until a signal ends it.
 //!
 //! An `<update>` is the `update` object; it is sent as
-//! `session/update {sessionId, update}`. One with a `jsonrpc` key is a whole
-//! frame, sent as it is.
+//! `session/update {sessionId, update}`, on the session its `session` key
+//! names (the key is not sent), else the request's. One with a `jsonrpc` key
+//! is a whole frame, sent as it is.
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -134,6 +137,11 @@ impl Agent {
                 self.send(update.clone());
                 continue;
             }
+            let mut update = update.clone();
+            let session = match update.as_object_mut().and_then(|u| u.remove("session")) {
+                Some(other) => other,
+                None => session.clone(),
+            };
             self.send(json!({
                 "jsonrpc": "2.0",
                 "method": "session/update",
@@ -286,6 +294,8 @@ impl Agent {
                 }
             },
         }
+        let later = Duration::from_millis(step["later_delay_ms"].as_u64().unwrap_or(0));
+        self.updates(session, &step["later"], later);
     }
 
     /// Sends `permission` (or its `method` and `params`) as request

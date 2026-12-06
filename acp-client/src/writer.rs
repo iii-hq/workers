@@ -1,6 +1,7 @@
-//! Writes one turn's transcript to session-manager. Streams and result
-//! rewrites are coalesced into at most one write per batch; every other write
-//! lands in order and is retried, because the next write builds on it.
+//! Writes one turn's transcript to session-manager. Streams, message
+//! rewrites and result rewrites are coalesced into at most one write per
+//! batch; every other write lands in order and is retried, because the next
+//! write builds on it.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -27,8 +28,9 @@ pub struct TranscriptWriter {
     harness: String,
     model: String,
     batch: Duration,
-    /// The latest full content of a streaming entry not written yet.
-    pending: Option<(String, Vec<Value>)>,
+    /// The latest full content of a streaming entry not written yet; with a
+    /// stop reason, of a closed one rewritten.
+    pending: Option<(String, Vec<Value>, Option<StopReason>)>,
     /// The latest content of a result entry not written yet.
     pending_result: Option<(String, Vec<Value>)>,
     last_stream: Option<Instant>,
@@ -67,12 +69,12 @@ impl TranscriptWriter {
                 return;
             }
             match write {
-                Write::Stream { entry_id, content } => {
-                    if self.pending.as_ref().is_some_and(|(id, _)| *id != entry_id) {
-                        self.flush().await;
-                    }
-                    self.pending = Some((entry_id, content));
-                }
+                Write::Stream { entry_id, content } => self.hold(entry_id, content, None).await,
+                Write::Rewrite {
+                    entry_id,
+                    content,
+                    stop_reason,
+                } => self.hold(entry_id, content, Some(stop_reason)).await,
                 Write::UpdateResult { entry_id, content } => {
                     if self
                         .pending_result
@@ -86,7 +88,7 @@ impl TranscriptWriter {
                 write => {
                     // The close carries the full content, so its stream is moot.
                     if let Write::CloseAssistant { entry_id, .. } = &write
-                        && self.pending.as_ref().is_some_and(|(id, _)| id == entry_id)
+                        && self.pending.as_ref().is_some_and(|(id, ..)| id == entry_id)
                     {
                         self.pending = None;
                     }
@@ -95,6 +97,22 @@ impl TranscriptWriter {
                 }
             }
         }
+    }
+
+    async fn hold(&mut self, entry_id: String, content: Vec<Value>, stop: Option<StopReason>) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(id, ..)| *id != entry_id)
+        {
+            self.flush().await;
+        }
+        self.pending = Some((entry_id, content, stop));
+    }
+
+    /// Something waits for the next `tick` or `flush`.
+    pub fn is_pending(&self) -> bool {
+        self.pending.is_some() || self.pending_result.is_some()
     }
 
     /// Writes what is pending once a batch has passed since the last write.
@@ -112,8 +130,8 @@ impl TranscriptWriter {
             return;
         }
         self.last_stream = Some(Instant::now());
-        if let Some((entry_id, content)) = stream {
-            self.write_stream(entry_id, content).await;
+        if let Some((entry_id, content, stop)) = stream {
+            self.write_stream(entry_id, content, stop).await;
         }
         // Retried: no later write carries this content again.
         if let Some((entry_id, content)) = result {
@@ -121,15 +139,21 @@ impl TranscriptWriter {
         }
     }
 
-    /// Not retried: the next stream or the close carries the full content again.
-    async fn write_stream(&self, entry_id: String, content: Vec<Value>) {
-        let payload = json!({
+    /// Not retried: the next stream or the close carries the full content
+    /// again. A rewrite keeps the message closed with its stop reason; the
+    /// next rewrite carries it again, and a lost last one costs only a
+    /// call's progress, which its result replaces.
+    async fn write_stream(&self, entry_id: String, content: Vec<Value>, stop: Option<StopReason>) {
+        let mut payload = json!({
             "session_id": self.session_id,
             "entry_id": entry_id,
             "content": content,
-            "streaming": true,
             "origin": self.origin(),
         });
+        match stop {
+            Some(stop) => payload["stop_reason"] = json!(stop),
+            None => payload["streaming"] = json!(true),
+        }
         if let Err(error) = self.host.call(UPDATE, payload, WRITE_TIMEOUT_MS).await {
             tracing::warn!(session_id = %self.session_id, turn_id = %self.turn_id, %entry_id, %error, "a streamed transcript write failed");
         }
@@ -202,7 +226,13 @@ impl TranscriptWriter {
                 entry_id,
                 json!({"custom": {"custom_type": "notice", "data": data}}),
             ),
-            Write::Stream { .. } => unreachable!("streams go through flush"),
+            Write::User { entry_id, content } => {
+                let message = json!({"role": "user", "content": content, "timestamp": now_ms()});
+                (APPEND, entry_id, json!({"message": message}))
+            }
+            Write::Stream { .. } | Write::Rewrite { .. } => {
+                unreachable!("streams and rewrites go through flush")
+            }
         };
         payload["session_id"] = json!(self.session_id);
         payload["entry_id"] = json!(entry_id);

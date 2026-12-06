@@ -1,0 +1,1161 @@
+#![cfg(feature = "test-fixtures")]
+//! The agent's own sub-agents (ACP's sub-agents capability), what it says
+//! with no prompt open, and the content of a tool call while it runs: each
+//! child is a read-only iii session nested under the conversation with its
+//! own transcript, the conversation gets one `agent::subagent` card per
+//! child, traffic after the prompt's answer is written without a turn, and
+//! the process is not stopped for being idle while a child works.
+
+mod support;
+
+use std::time::Duration;
+
+use acp_client::config::RawConfig;
+use acp_client::runtime::RunTimings;
+use acp_client::subagents::{LOST, child_session_id};
+use serde_json::{Value, json};
+use support::{
+    Started, ask_open_echo, boot, boot_with, eventually, fast_run, messages_echo, sessions_echo,
+};
+
+/// The conversation's ACP session.
+const CONV: &str = "fake-1";
+
+fn msg(text: &str) -> Value {
+    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+}
+
+/// `update`, sent on `session`.
+fn on(session: &str, mut update: Value) -> Value {
+    update["session"] = json!(session);
+    update
+}
+
+fn announce(child: &str, title: &str) -> Value {
+    json!({"sessionUpdate": "subagent_update", "sessionId": child, "title": title,
+           "description": "Explore the code", "capabilities": {"cancel": {}},
+           "state": {"state": "running"}})
+}
+
+fn state(child: &str, state: Value) -> Value {
+    json!({"sessionUpdate": "subagent_update", "sessionId": child, "state": state})
+}
+
+fn finished() -> Value {
+    json!({"state": "idle", "stopReason": "end_turn"})
+}
+
+/// The task `child` was given, on its own session.
+fn task(child: &str, text: &str) -> Value {
+    on(
+        child,
+        json!({"sessionUpdate": "session_message", "messageId": format!("{child}-task"),
+               "senderSessionId": CONV, "recipientSessionId": child,
+               "content": [{"type": "text", "text": text}]}),
+    )
+}
+
+/// `child`'s reply to the conversation, on the conversation's session.
+fn reply(child: &str, text: &str) -> Value {
+    reply_to(CONV, child, text)
+}
+
+/// `child`'s reply to its parent `parent`, sent on `parent`'s session.
+fn reply_to(parent: &str, child: &str, text: &str) -> Value {
+    let reply = json!({"sessionUpdate": "session_message", "messageId": format!("{child}:reply:{text}"),
+                       "senderSessionId": child, "recipientSessionId": parent,
+                       "content": [{"type": "text", "text": text}]});
+    match parent {
+        CONV => reply,
+        _ => on(parent, reply),
+    }
+}
+
+fn idle(ms: u64) -> RunTimings {
+    RunTimings {
+        idle: Some(Duration::from_millis(ms)),
+        ..fast_run()
+    }
+}
+
+async fn start(script: Value, run: RunTimings) -> Started {
+    let s = boot(script, json!({}), run).await;
+    sessions_echo(&s.host);
+    s
+}
+
+fn child(acp: &str) -> String {
+    child_session_id("s1", acp)
+}
+
+fn calls_to(s: &Started, function_id: &str) -> Vec<Value> {
+    let calls = s.host.calls().into_iter();
+    calls
+        .filter(|(id, _)| id == function_id)
+        .map(|(_, payload)| payload)
+        .collect()
+}
+
+/// The statuses written for `session`, with their reasons.
+fn statuses(s: &Started, session: &str) -> Vec<(String, Option<String>)> {
+    calls_to(s, "session::set-status")
+        .into_iter()
+        .filter(|p| p["session_id"] == session)
+        .map(|p| {
+            let reason = p["reason"].as_str().map(str::to_string);
+            (p["status"].as_str().unwrap().to_string(), reason)
+        })
+        .collect()
+}
+
+fn done() -> (String, Option<String>) {
+    ("done".into(), None)
+}
+
+fn working() -> (String, Option<String>) {
+    ("working".into(), None)
+}
+
+/// The `agent::subagent` calls in `session`'s transcript.
+fn cards(s: &Started, session: &str) -> Vec<Value> {
+    let entries = s.host.transcript(session);
+    let blocks = entries
+        .iter()
+        .filter_map(|e| e["message"]["content"].as_array())
+        .flatten();
+    blocks
+        .filter(|b| b["function_id"] == "agent::subagent")
+        .cloned()
+        .collect()
+}
+
+/// The result entry of the call `id` in `session`.
+fn result(s: &Started, session: &str, id: &str) -> Option<Value> {
+    let entries = s.host.transcript(session);
+    let found = entries.into_iter().find(|e| {
+        e["message"]["role"] == "function_result" && e["message"]["function_call_id"] == id
+    });
+    found.map(|e| e["message"].clone())
+}
+
+fn result_text(s: &Started, session: &str, id: &str) -> Option<String> {
+    let message = result(s, session, id)?;
+    message["content"][0]["text"].as_str().map(str::to_string)
+}
+
+/// Every text block of `session`'s assistant messages, in order.
+fn said(s: &Started, session: &str) -> String {
+    let entries = s.host.transcript(session);
+    let assistant = entries
+        .iter()
+        .filter(|e| e["message"]["role"] == "assistant");
+    let blocks = assistant
+        .filter_map(|e| e["message"]["content"].as_array())
+        .flatten();
+    blocks.filter_map(|b| b["text"].as_str()).collect()
+}
+
+fn card_id(acp: &str) -> String {
+    format!("subagent_{}", child(acp))
+}
+
+async fn ended(s: &Started, session: &str) {
+    eventually("the child ended", || async {
+        statuses(s, session)
+            .last()
+            .is_some_and(|(status, _)| status != "working")
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn initialize_declares_subagents() {
+    let s = start(json!({}), fast_run()).await;
+    let first = s.agent.log().into_iter().next().unwrap();
+    assert_eq!(first["method"], "initialize");
+    assert_eq!(
+        first["params"]["clientCapabilities"]["subagents"],
+        json!({})
+    );
+}
+
+#[tokio::test]
+async fn a_child_is_a_nested_read_only_session_with_its_own_transcript_and_a_card() {
+    let read = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Read a.rs",
+                      "kind": "read", "status": "pending"});
+    let read_done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed",
+                           "content": [{"type": "content", "content": {"type": "text", "text": "fn a() {}"}}]});
+    let script = json!({"prompts": [{"updates": [
+        msg("Delegating."),
+        announce("child-1", "Explore"),
+        task("child-1", "Find the bug"),
+        on("child-1", msg("Looking.")),
+        on("child-1", read),
+        on("child-1", read_done),
+        on("child-1", msg("Found it.")),
+        reply("child-1", "The bug is in a.rs"),
+        state("child-1", finished()),
+        msg("Done."),
+    ]}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let id = child("child-1");
+    ended(&s, &id).await;
+
+    let ensured = calls_to(&s, "session::ensure");
+    assert_eq!(ensured.len(), 1, "{ensured:?}");
+    assert_eq!(
+        ensured[0],
+        json!({"session_id": id, "title": "Explore", "description": "Explore the code",
+               "metadata": {"agent": "acp-fake", "parent_session_id": "s1", "parent_turn_id": "t1",
+                            "depth": 1, "spawned_by": "agent",
+                            "subagent_display": {"name": "Explore", "icon": "agent"},
+                            "read_only": true}})
+    );
+    assert_eq!(statuses(&s, &id), [working(), done()]);
+
+    let entries = s.host.transcript(&id);
+    assert_eq!(entries[0]["message"]["role"], "user");
+    assert_eq!(
+        entries[0]["message"]["content"],
+        json!([{"type": "text", "text": "Find the bug"}])
+    );
+    assert_eq!(said(&s, &id), "Looking.Found it.The bug is in a.rs");
+    assert_eq!(result_text(&s, &id, "c1").as_deref(), Some("fn a() {}"));
+    let models: Vec<&Value> = entries
+        .iter()
+        .filter(|e| e["message"]["role"] == "assistant")
+        .map(|e| &e["message"]["agent"])
+        .collect();
+    assert!(models.iter().all(|a| **a == "acp-fake"), "{models:?}");
+
+    assert_eq!(said(&s, "s1"), "Delegating.Done.");
+    assert!(result(&s, "s1", "c1").is_none());
+    let cards = cards(&s, "s1");
+    assert_eq!(
+        cards,
+        [
+            json!({"type": "function_call", "id": card_id("child-1"), "function_id": "agent::subagent",
+                "arguments": {"title": "Explore", "description": "Explore the code", "session_id": id}})
+        ]
+    );
+    let card = result(&s, "s1", &card_id("child-1")).unwrap();
+    assert_eq!(
+        card["content"],
+        json!([{"type": "text", "text": "The bug is in a.rs"}])
+    );
+    assert_eq!(card["is_error"], false);
+    let reports: Vec<Value> = calls_to(&s, "harness::turn::report");
+    assert!(
+        reports
+            .iter()
+            .all(|r| r["session_id"] == "s1" && r["turn_id"] == "t1"),
+        "{reports:?}"
+    );
+}
+
+/// The child ends with `end`; returns its statuses and its card's result.
+async fn ends_with(end: Value) -> (Vec<(String, Option<String>)>, Value, String) {
+    let script = json!({"prompts": [{"updates": [
+        announce("child-1", "Explore"),
+        on("child-1", msg("Trying.")),
+        state("child-1", end),
+    ]}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let id = child("child-1");
+    ended(&s, &id).await;
+    let card = result(&s, "s1", &card_id("child-1")).unwrap();
+    (statuses(&s, &id), card, said(&s, &id))
+}
+
+#[tokio::test]
+async fn a_failed_child_is_an_error_and_its_card_failed() {
+    let error = json!({"state": "idle", "stopReason": "error", "error": {"code": -32603, "message": "boom"}});
+    let (statuses, card, said) = ends_with(error).await;
+    assert_eq!(statuses, [working(), ("error".into(), Some("boom".into()))]);
+    assert_eq!(card["is_error"], true);
+    assert_eq!(card["content"][0]["text"], "The sub-agent failed: boom");
+    assert_eq!(said, "Trying.boom");
+}
+
+#[tokio::test]
+async fn a_cancelled_child_is_stopped() {
+    let cancelled = json!({"state": "idle", "stopReason": "cancelled"});
+    let (statuses, card, _) = ends_with(cancelled).await;
+    assert_eq!(
+        statuses,
+        [working(), ("done".into(), Some("stopped".into()))]
+    );
+    assert_eq!(card["is_error"], false);
+    assert_eq!(card["content"][0]["text"], "The sub-agent was stopped.");
+}
+
+#[tokio::test]
+async fn a_child_the_agent_never_ends_is_lost_when_its_process_exits() {
+    let script =
+        json!({"prompts": [{"updates": [announce("child-1", "Explore")], "then": "exit"}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "failed");
+    let id = child("child-1");
+    assert_eq!(
+        statuses(&s, &id),
+        [working(), ("error".into(), Some(LOST.into()))]
+    );
+    let card = result(&s, "s1", &card_id("child-1")).unwrap();
+    assert_eq!(card["content"][0]["text"], LOST);
+    assert_eq!(card["is_error"], false);
+}
+
+#[tokio::test]
+async fn a_working_child_keeps_the_process_until_it_stops_then_is_lost() {
+    let script = json!({"prompts": [{"updates": [announce("child-1", "Explore")]}]});
+    let s = start(script, idle(200)).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let id = child("child-1");
+    assert_eq!(statuses(&s, &id), [working()]);
+    assert!(!s.methods().iter().any(|m| m == "session/close"));
+    assert_eq!(s.manager.list().await.agents[0].live_sessions, 1);
+
+    // The entry goes away: its process stops.
+    let none = RawConfig::from_value(&json!({"agents": {}}));
+    s.manager.apply_config(none).await;
+    ended(&s, &id).await;
+    assert_eq!(
+        statuses(&s, &id),
+        [working(), ("error".into(), Some(LOST.into()))]
+    );
+    let card = result(&s, "s1", &card_id("child-1")).unwrap();
+    assert_eq!(card["content"][0]["text"], LOST);
+}
+
+#[tokio::test]
+async fn a_nested_child_nests_under_its_parent_and_has_its_card_there() {
+    let script = json!({"prompts": [{"updates": [
+        announce("child-1", "Explore"),
+        on("child-1", announce("child-2", "Deeper")),
+        on("child-2", msg("deep")),
+        reply_to("child-1", "child-2", "Found it deep down"),
+        on("child-1", state("child-2", finished())),
+        state("child-1", finished()),
+    ]}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let (one, two) = (child("child-1"), child("child-2"));
+    ended(&s, &one).await;
+
+    let ensured = calls_to(&s, "session::ensure");
+    let nested = ensured.iter().find(|p| p["session_id"] == two).unwrap();
+    assert_eq!(nested["metadata"]["parent_session_id"], one);
+    assert_eq!(nested["metadata"]["depth"], 2);
+    assert_eq!(statuses(&s, &two), [working(), done()]);
+    assert_eq!(said(&s, &two), "deepFound it deep down");
+    assert_eq!(cards(&s, "s1").len(), 1);
+    assert_eq!(cards(&s, &one)[0]["arguments"]["session_id"], two);
+    // The nested child's reply is its card's result, not a task for its parent.
+    assert_eq!(
+        result_text(&s, &one, &card_id("child-2")).as_deref(),
+        Some("Found it deep down")
+    );
+    let users = s.host.transcript(&one).into_iter();
+    let users: Vec<Value> = users.filter(|e| e["message"]["role"] == "user").collect();
+    assert!(users.is_empty(), "{users:?}");
+}
+
+#[tokio::test]
+async fn a_resumed_child_works_again_under_the_same_session_and_card() {
+    let script = json!({"prompts": [{"updates": [
+        announce("child-1", "Explore"),
+        state("child-1", finished()),
+        reply("child-1", "First answer"),
+        state("child-1", json!({"state": "running"})),
+        on("child-1", msg("again")),
+        state("child-1", json!({"state": "requires_action"})),
+        reply("child-1", "Second answer"),
+        state("child-1", finished()),
+    ]}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let id = child("child-1");
+    eventually("the child ended twice", || async {
+        statuses(&s, &id).len() == 4
+    })
+    .await;
+    assert_eq!(statuses(&s, &id), [working(), done(), working(), done()]);
+    assert_eq!(calls_to(&s, "session::ensure").len(), 1);
+    assert_eq!(cards(&s, "s1").len(), 1);
+    let card = card_id("child-1");
+    let appended = calls_to(&s, "session::append");
+    let results = appended
+        .iter()
+        .filter(|p| p["message"]["function_call_id"] == card);
+    assert_eq!(results.count(), 1);
+    // Each reply ends the run that sent it in the child's own transcript.
+    assert_eq!(said(&s, &id), "First answeragainSecond answer");
+    // The reply that came after the end replaced the line; the resumed run's
+    // reply leaves the card as the first run ended.
+    assert_eq!(
+        result_text(&s, "s1", &card).as_deref(),
+        Some("First answer")
+    );
+}
+
+#[tokio::test]
+async fn an_update_for_an_unknown_session_is_dropped() {
+    let script = json!({"prompts": [{"updates": [on("stranger", msg("lost words")), msg("ok")]}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    assert_eq!(said(&s, "s1"), "ok");
+    let calls = s.host.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|(_, p)| p.to_string().contains("lost words"))
+    );
+}
+
+fn child_permission() -> Value {
+    json!({"method": "session/request_permission", "params": {
+        "sessionId": "child-1",
+        "toolCall": {"toolCallId": "c9", "title": "Run ls"},
+        "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]}})
+}
+
+/// The worker's answer to the agent's request `id`, once it is logged.
+async fn answer_to(s: &Started, id: &str) -> Value {
+    let find = || s.log().into_iter().find(|f| f["id"] == id);
+    eventually(&format!("the agent got an answer to {id}"), || async {
+        find().is_some()
+    })
+    .await;
+    find().unwrap()["result"].clone()
+}
+
+#[tokio::test]
+async fn with_auto_allow_on_a_childs_permission_request_is_allowed() {
+    let script = json!({"prompts": [{"updates": [announce("child-1", "Explore")],
+                                     "permission": child_permission()}]});
+    let s = boot_with(
+        script,
+        json!({}),
+        json!({"auto_allow": true}),
+        fast_run(),
+        None,
+    )
+    .await;
+    sessions_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    let allowed = json!({"outcome": {"outcome": "selected", "optionId": "allow"}});
+    assert_eq!(answer_to(&s, "perm-1").await, allowed);
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert!(calls_to(&s, "harness::ask::open").is_empty());
+}
+
+#[tokio::test]
+async fn without_auto_allow_a_childs_permission_request_is_a_card_in_the_turn() {
+    let script = json!({"prompts": [{"updates": [announce("child-1", "Explore")],
+                                     "permission": child_permission()}]});
+    let s = start(script, fast_run()).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the card opens", || async {
+        !calls_to(&s, "harness::ask::open").is_empty()
+    })
+    .await;
+    let opened = &calls_to(&s, "harness::ask::open")[0];
+    assert_eq!(opened["session_id"], "s1");
+    assert_eq!(opened["turn_id"], "t1");
+    let answer = json!({"session_id": "s1", "turn_id": "t1", "question_id": "q_t1_1",
+                        "answers": [{"header": "Permission", "choice": "Allow"}],
+                        "answer_text": "Permission: Allow", "dismissed": false});
+    s.host
+        .invoke("acp-fake::harness::answer", answer)
+        .await
+        .unwrap();
+    let allowed = json!({"outcome": {"outcome": "selected", "optionId": "allow"}});
+    assert_eq!(answer_to(&s, "perm-1").await, allowed);
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+}
+
+/// The agent's request `id` for `child-1`, as a whole frame.
+fn raw_permission(id: &str) -> Value {
+    let ask = child_permission();
+    json!({"jsonrpc": "2.0", "id": id, "method": ask["method"], "params": ask["params"]})
+}
+
+#[tokio::test]
+async fn a_child_works_on_after_the_prompt_answer_and_holds_off_the_idle_stop() {
+    let script = json!({"prompts": [{
+        "updates": [announce("child-1", "Explore"), task("child-1", "Look around")],
+        "later_delay_ms": 400,
+        "later": [on("child-1", msg("still working")), raw_permission("bg-1"),
+                  reply("child-1", "All clear"), state("child-1", finished())],
+    }]});
+    let s = start(script, idle(300)).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let id = child("child-1");
+
+    // Each later update comes after more than the idle timeout.
+    ended(&s, &id).await;
+    assert_eq!(statuses(&s, &id), [working(), done()]);
+    assert_eq!(said(&s, &id), "still workingAll clear");
+    // Nobody can see a card between turns.
+    assert_eq!(
+        answer_to(&s, "bg-1").await,
+        json!({"outcome": {"outcome": "cancelled"}})
+    );
+    assert!(calls_to(&s, "harness::ask::open").is_empty());
+    assert_eq!(
+        result_text(&s, "s1", &card_id("child-1")).as_deref(),
+        Some("All clear")
+    );
+    let reports = calls_to(&s, "harness::turn::report");
+    assert_eq!(reports.len(), 1, "{reports:?}");
+
+    // Once it ended, the process stops for being idle.
+    eventually("the idle stop", || async {
+        s.methods().iter().any(|m| m == "session/close")
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn with_auto_allow_on_a_request_between_turns_is_allowed() {
+    let script = json!({"prompts": [{
+        "updates": [announce("child-1", "Explore")],
+        "later_delay_ms": 100,
+        "later": [raw_permission("bg-1")],
+    }]});
+    let s = boot_with(
+        script,
+        json!({}),
+        json!({"auto_allow": true}),
+        fast_run(),
+        None,
+    )
+    .await;
+    sessions_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let allowed = json!({"outcome": {"outcome": "selected", "optionId": "allow"}});
+    assert_eq!(answer_to(&s, "bg-1").await, allowed);
+}
+
+#[tokio::test]
+async fn output_with_no_prompt_open_is_its_own_assistant_message() {
+    let script = json!({"prompts": [{
+        "updates": [msg("Started a task.")],
+        "later_delay_ms": 100,
+        "later": [msg("The task "), msg("finished.")],
+    }]});
+    // The quiet spell far longer than the gap between the two chunks.
+    let quiet = RunTimings {
+        quiet: Duration::from_secs(1),
+        ..fast_run()
+    };
+    let s = start(script, quiet).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let entry = || {
+        let entries = s.host.transcript("s1");
+        entries
+            .into_iter()
+            .find(|e| e["id"] == "e_t1_after_1_assistant")
+    };
+    // Closed after the quiet spell.
+    eventually("the message between turns closes", || async {
+        entry().is_some_and(|e| e["message"].get("streaming").is_none())
+    })
+    .await;
+    let message = entry().unwrap()["message"].clone();
+    assert_eq!(message["role"], "assistant");
+    assert_eq!(message["stop_reason"], "end");
+    assert_eq!(
+        message["content"],
+        json!([{"type": "text", "text": "The task finished."}])
+    );
+    assert_eq!(said(&s, "s1"), "Started a task.The task finished.");
+    assert_eq!(calls_to(&s, "harness::turn::report").len(), 1);
+}
+
+#[tokio::test]
+async fn a_turn_right_after_output_between_turns_loses_and_repeats_nothing() {
+    const CHUNKS: usize = 30;
+    let chunks: Vec<Value> = (0..CHUNKS)
+        .map(|n| {
+            let mut chunk = msg(&format!("{n} "));
+            chunk["messageId"] = json!("m1");
+            chunk
+        })
+        .collect();
+    let script = json!({"prompts": [
+        {"updates": [msg("first ")], "later_delay_ms": 20, "later": chunks},
+        {"updates": [msg("second ")]},
+    ]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    eventually("some output between turns", || async {
+        s.host
+            .transcript("s1")
+            .iter()
+            .any(|e| e["id"] == "e_t1_after_1_assistant")
+    })
+    .await;
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    s.completed("s1", "t2").await;
+    eventually("every chunk is written", || async {
+        said(&s, "s1").contains(&format!("{} ", CHUNKS - 1))
+    })
+    .await;
+    // Let the writers flush what they hold.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let all = said(&s, "s1");
+    let words: Vec<&str> = all.split_whitespace().collect();
+    for n in 0..CHUNKS {
+        let seen = words.iter().filter(|w| **w == n.to_string()).count();
+        assert_eq!(seen, 1, "chunk {n} in {all}");
+    }
+    let after = s.host.transcript("s1");
+    let after = after
+        .iter()
+        .find(|e| e["id"] == "e_t1_after_1_assistant")
+        .unwrap();
+    assert!(after["message"].get("streaming").is_none(), "{after}");
+}
+
+#[tokio::test]
+async fn a_tool_calls_content_shows_while_it_runs_and_its_result_keeps_it() {
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Fetch",
+                      "kind": "fetch", "status": "pending"});
+    let content = |t: &str| json!([{"type": "content", "content": {"type": "text", "text": t}}]);
+    let step = |t: &str| {
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+                                "status": "in_progress", "content": content(t)})
+    };
+    let script = json!({"prompts": [{"delay_ms": 400, "updates": [
+        call, step("half"), msg("Waiting."), step("all"),
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"},
+    ]}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    let call = || {
+        let entries = s.host.transcript("s1");
+        let message = entries.into_iter().find(|e| e["id"] == "e_t1_1_assistant");
+        message.map(|m| m["message"].clone()).unwrap_or_default()
+    };
+    eventually("the progress shows before the result", || async {
+        call()["content"][0]["arguments"]["progress"] == "half" && result(&s, "s1", "c1").is_none()
+    })
+    .await;
+    // Text closed the call's message, and its progress still changes there.
+    eventually("the closed message shows the new progress", || async {
+        call()["content"][0]["arguments"]["progress"] == "all" && result(&s, "s1", "c1").is_none()
+    })
+    .await;
+    let closed = call();
+    assert_eq!(closed["stop_reason"], "function_call");
+    assert!(closed.get("streaming").is_none(), "{closed}");
+    s.completed("s1", "t1").await;
+    assert_eq!(result_text(&s, "s1", "c1").as_deref(), Some("all"));
+    assert_eq!(result(&s, "s1", "c1").unwrap()["is_error"], false);
+}
+
+#[tokio::test]
+async fn children_reported_again_after_a_resume_keep_their_cards_and_statuses() {
+    let error = json!({"state": "idle", "stopReason": "error", "error": {"message": "boom"}});
+    let script = json!({"prompts": [{"updates": [
+        announce("child-1", "Explore"),
+        state("child-1", finished()),
+        announce("child-2", "Check"),
+        state("child-2", error),
+    ]}]});
+    let s = start(script, idle(200)).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    eventually("the idle stop", || async {
+        s.manager.list().await.agents[0].live_sessions == 0
+    })
+    .await;
+
+    // The next process reports its earlier children once the session is back.
+    s.agent.rewrite(json!({
+        "after": {"session/resume": [state("child-1", finished()), state("child-2", json!({"state": "unknown"}))]},
+        "prompts": [{"updates": [msg("ok")]}],
+    }));
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    s.completed("s1", "t2").await;
+    assert!(s.methods().iter().any(|m| m == "session/resume"));
+    let (one, two) = (child("child-1"), child("child-2"));
+    assert_eq!(statuses(&s, &one), [working(), done(), done()]);
+    assert_eq!(
+        statuses(&s, &two),
+        [working(), ("error".into(), Some("boom".into()))]
+    );
+    assert_eq!(calls_to(&s, "session::ensure").len(), 4);
+    assert_eq!(cards(&s, "s1").len(), 2);
+    let results = calls_to(&s, "session::append");
+    let results = results.iter().filter(|p| {
+        p["message"]["function_id"] == "agent::subagent"
+            && p["message"]["role"] == "function_result"
+    });
+    assert_eq!(results.count(), 2);
+}
+
+#[tokio::test]
+async fn a_task_and_a_reply_in_chunks_are_built_whole() {
+    let chunk = |id: &str, text: &str| {
+        json!({"sessionUpdate": "session_message_chunk", "messageId": id,
+               "content": {"type": "text", "text": text}})
+    };
+    // Participants alone first, then the text in chunks.
+    let task = json!({"sessionUpdate": "session_message", "messageId": "task-1",
+                      "senderSessionId": CONV, "recipientSessionId": "child-1"});
+    let answer = json!({"sessionUpdate": "session_message", "messageId": "reply-1",
+                        "senderSessionId": "child-1", "recipientSessionId": CONV});
+    let script = json!({"prompts": [{"updates": [
+        announce("child-1", "Explore"),
+        on("child-1", task),
+        on("child-1", chunk("task-1", "Find ")),
+        on("child-1", chunk("task-1", "the bug")),
+        // A chunk can come before the upsert that names who sends it.
+        chunk("reply-1", "In "),
+        answer,
+        chunk("reply-1", "a.rs"),
+        state("child-1", finished()),
+    ]}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let id = child("child-1");
+    ended(&s, &id).await;
+    let entries = s.host.transcript(&id);
+    let users: Vec<&Value> = entries
+        .iter()
+        .filter(|e| e["message"]["role"] == "user")
+        .collect();
+    assert_eq!(users.len(), 1, "{users:?}");
+    assert_eq!(
+        users[0]["message"]["content"],
+        json!([{"type": "text", "text": "Find the bug"}])
+    );
+    assert_eq!(
+        result_text(&s, "s1", &card_id("child-1")).as_deref(),
+        Some("In a.rs")
+    );
+}
+
+/// The text of every user message appended to `session`, each append counted.
+fn user_appends(s: &Started, session: &str) -> Vec<String> {
+    let appended = calls_to(s, "session::append").into_iter();
+    let users = appended.filter(|p| p["session_id"] == session && p["message"]["role"] == "user");
+    users
+        .map(|p| {
+            p["message"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect()
+}
+
+/// `session`'s transcript starts with the user message `task`, its only one.
+fn starts_with_task(s: &Started, session: &str, task: &str) {
+    assert_eq!(user_appends(s, session), [task], "{session}");
+    let first = s.host.transcript(session).into_iter().next().unwrap();
+    assert_eq!(first["message"]["role"], "user", "{session}: {first}");
+}
+
+/// Codex's view of the task `id` to `child` from its sender, on the
+/// conversation's session; `linked` is the recipient's view, when it came first.
+fn codex_sent(id: &str, child: &str, text: &str, linked: Option<&str>) -> Value {
+    let mut sent = json!({"sessionUpdate": "session_message", "messageId": id,
+                          "senderSessionId": CONV, "recipientSessionId": child,
+                          "content": [{"type": "text", "text": text}]});
+    if let Some(linked) = linked {
+        sent["recipientMessageId"] = json!(linked);
+    }
+    sent
+}
+
+/// Codex's view of the task `id` from `child`'s side, on its session;
+/// `linked` is the sender's view, when it came first.
+fn codex_received(id: &str, child: &str, text: &str, linked: Option<&str>) -> Value {
+    let mut received = json!({"sessionUpdate": "session_message", "messageId": id,
+                              "recipientSessionId": child,
+                              "content": [{"type": "text", "text": text}]});
+    if let Some(linked) = linked {
+        received["senderSessionId"] = json!(CONV);
+        received["senderMessageId"] = json!(linked);
+    }
+    on(child, received)
+}
+
+#[tokio::test]
+async fn a_codex_task_is_written_once_first_whichever_view_comes_first() {
+    let script = json!({"prompts": [{"updates": [
+        // The recipient's view first, then the sender's, then the link.
+        announce("child-1", "Count"),
+        codex_received("amsg-1", "child-1", "Count the workers", None),
+        on("child-1", msg("Counting.")),
+        codex_sent("spawn-1:to:t1", "child-1", "Count the workers", Some("amsg-1")),
+        on("child-1", json!({"sessionUpdate": "session_message", "messageId": "amsg-1",
+                             "senderSessionId": CONV, "senderMessageId": "spawn-1:to:t1"})),
+        // The sender's view first, the child's own text, then the recipient's.
+        announce("child-2", "Check"),
+        codex_sent("spawn-2:to:t2", "child-2", "Check the state", None),
+        on("child-2", msg("Checking.")),
+        codex_received("amsg-2", "child-2", "Check the state", Some("spawn-2:to:t2")),
+        json!({"sessionUpdate": "session_message", "messageId": "spawn-2:to:t2",
+               "recipientMessageId": "amsg-2"}),
+        // The sender's view alone.
+        announce("child-3", "Wait"),
+        codex_sent("spawn-3:to:t3", "child-3", "Wait for it", None),
+        on("child-3", msg("Waiting.")),
+        state("child-1", finished()),
+        state("child-2", finished()),
+        state("child-3", finished()),
+    ]}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    for (acp, task) in [
+        ("child-1", "Count the workers"),
+        ("child-2", "Check the state"),
+        ("child-3", "Wait for it"),
+    ] {
+        ended(&s, &child(acp)).await;
+        starts_with_task(&s, &child(acp), task);
+    }
+    // The sender's view is not a message of the conversation.
+    let entries = s.host.transcript("s1");
+    assert!(!entries.iter().any(|e| e["message"]["role"] == "user"));
+}
+
+#[tokio::test]
+async fn claude_and_codex_tasks_side_by_side_are_each_written_once() {
+    // Claude Code: one id for both views, the sender's first.
+    let claude = json!({"sessionUpdate": "session_message", "messageId": "toolu-1",
+                        "senderSessionId": CONV, "recipientSessionId": "child-1",
+                        "content": [{"type": "text", "text": "Find the bug"}]});
+    let mut sent = claude.clone();
+    sent["recipientMessageId"] = json!("toolu-1");
+    let mut received = claude;
+    received["senderMessageId"] = json!("toolu-1");
+    let script = json!({"prompts": [{"updates": [
+        announce("child-1", "Explore"),
+        announce("child-2", "Count"),
+        sent,
+        on("child-1", received),
+        codex_sent("spawn-2:to:t2", "child-2", "Count the workers", None),
+        on("child-1", msg("Looking.")),
+        on("child-2", msg("Counting.")),
+        codex_received("amsg-2", "child-2", "Count the workers", Some("spawn-2:to:t2")),
+        state("child-1", finished()),
+        state("child-2", finished()),
+    ]}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    ended(&s, &child("child-1")).await;
+    ended(&s, &child("child-2")).await;
+    starts_with_task(&s, &child("child-1"), "Find the bug");
+    starts_with_task(&s, &child("child-2"), "Count the workers");
+}
+
+#[tokio::test]
+async fn a_childs_reply_ends_its_own_transcript() {
+    // Claude Code: the child's answer comes only as its reply to the parent.
+    let read = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Count",
+                      "kind": "execute", "status": "pending"});
+    let read_done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed",
+                           "content": [{"type": "content", "content": {"type": "text", "text": "11 lines"}}]});
+    let answer = json!({"sessionUpdate": "session_message", "messageId": "toolu-1:reply",
+                        "senderSessionId": "child-1", "recipientSessionId": CONV,
+                        "content": [{"type": "text", "text": "11 workers"}]});
+    let script = json!({"prompts": [{"updates": [
+        announce("child-1", "Count"),
+        task("child-1", "Count the workers"),
+        on("child-1", read),
+        on("child-1", read_done),
+        answer,
+        state("child-1", finished()),
+    ]}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let id = child("child-1");
+    ended(&s, &id).await;
+    let last = s.host.transcript(&id).pop().unwrap()["message"].clone();
+    assert_eq!(last["role"], "assistant", "{last}");
+    assert_eq!(
+        last["content"],
+        json!([{"type": "text", "text": "11 workers"}])
+    );
+    assert_eq!(last["stop_reason"], "end");
+    assert!(last.get("streaming").is_none(), "{last}");
+    assert_eq!(
+        result_text(&s, "s1", &card_id("child-1")).as_deref(),
+        Some("11 workers")
+    );
+}
+
+#[tokio::test]
+async fn a_reply_the_child_already_said_is_not_written_again() {
+    // Codex: the child's answer is its own text, then its reply.
+    let script = json!({"prompts": [{"updates": [
+        announce("child-1", "Count"),
+        on("child-1", msg("11")),
+        state("child-1", finished()),
+        reply("child-1", "11\n"),
+    ]}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let id = child("child-1");
+    ended(&s, &id).await;
+    let card = card_id("child-1");
+    eventually("the reply reaches the card", || async {
+        result_text(&s, "s1", &card).as_deref() == Some("11\n")
+    })
+    .await;
+    assert_eq!(said(&s, &id), "11");
+}
+
+#[tokio::test]
+async fn a_childs_new_title_and_description_reach_its_session_and_its_card() {
+    let retitle = json!({"sessionUpdate": "subagent_update", "sessionId": "child-1", "title": "Explore auth"});
+    let redescribe = json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+                            "description": "Reads the auth code"});
+    let script = json!({"prompts": [{
+        "updates": [announce("child-1", "Explore"), retitle],
+        // After the turn, its mapper is gone: the card is read back.
+        "later_delay_ms": 100,
+        "later": [redescribe],
+    }]});
+    let s = start(script, fast_run()).await;
+    messages_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let id = child("child-1");
+    let card = || cards(&s, "s1").into_iter().next().unwrap_or_default();
+    eventually("the card shows the new description", || async {
+        card()["arguments"]["description"] == "Reads the auth code"
+    })
+    .await;
+    assert_eq!(
+        card()["arguments"],
+        json!({"title": "Explore auth", "description": "Reads the auth code", "session_id": id})
+    );
+    assert_eq!(cards(&s, "s1").len(), 1);
+    let patched: Vec<Value> = calls_to(&s, "session::patch-meta");
+    let display = json!({"subagent_display": {"name": "Explore auth", "icon": "agent"}});
+    assert_eq!(
+        patched,
+        [
+            json!({"session_id": id, "title": "Explore auth", "description": "Explore the code", "set": display}),
+            json!({"session_id": id, "title": "Explore auth", "description": "Reads the auth code", "set": display}),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_child_whose_session_could_not_be_made_is_tried_again() {
+    let script = json!({"prompts": [{"updates": [
+        announce("child-1", "Explore"),
+        state("child-1", json!({"state": "running"})),
+        on("child-1", msg("Looking.")),
+        state("child-1", finished()),
+    ]}]});
+    let s = start(script, fast_run()).await;
+    // The first read of the parent fails; later ones find it.
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    s.host.answer_with("session::get", move |payload| {
+        match failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            false => Err("session-manager is restarting".into()),
+            true => Ok(json!({"meta": {"session_id": payload["session_id"]}})),
+        }
+    });
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let id = child("child-1");
+    ended(&s, &id).await;
+    assert_eq!(calls_to(&s, "session::ensure").len(), 1);
+    assert_eq!(statuses(&s, &id), [working(), done()]);
+    assert_eq!(said(&s, &id), "Looking.");
+    assert_eq!(cards(&s, "s1").len(), 1);
+}
+
+#[tokio::test]
+async fn no_child_is_made_under_a_conversation_that_is_gone() {
+    let script = json!({"prompts": [{"updates": [
+        announce("child-1", "Explore"),
+        on("child-1", msg("lost words")),
+        msg("ok"),
+    ]}]});
+    let s = start(script, fast_run()).await;
+    s.host.answer("session::get", Value::Null);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    assert!(calls_to(&s, "session::ensure").is_empty());
+    assert!(statuses(&s, &child("child-1")).is_empty());
+    assert!(cards(&s, "s1").is_empty());
+    assert!(s.host.transcript(&child("child-1")).is_empty());
+}
+
+#[tokio::test]
+async fn a_shutdown_during_a_turn_ends_its_working_children_as_lost() {
+    let script =
+        json!({"prompts": [{"updates": [announce("child-1", "Explore")], "then": "stall"}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    let id = child("child-1");
+    eventually("the child works", || async {
+        statuses(&s, &id) == [working()]
+    })
+    .await;
+    s.manager.shutdown().await;
+    assert_eq!(
+        statuses(&s, &id),
+        [working(), ("error".into(), Some(LOST.into()))]
+    );
+    assert_eq!(
+        result_text(&s, "s1", &card_id("child-1")).as_deref(),
+        Some(LOST)
+    );
+    // The turn itself is left to the next boot's sweep, as before.
+    let reports = s.host.reports("s1");
+    assert!(
+        reports.iter().all(|r| r["kind"] != "completed"),
+        "{reports:?}"
+    );
+}
+
+#[tokio::test]
+async fn output_between_turns_holds_off_the_idle_stop() {
+    let chunks: Vec<Value> = (0..5).map(|n| msg(&format!("{n} "))).collect();
+    // Five chunks 200 ms apart: longer in all than the idle timeout, each
+    // well within it of the last.
+    let script =
+        json!({"prompts": [{"updates": [msg("ok ")], "later_delay_ms": 200, "later": chunks}]});
+    let s = start(script, idle(600)).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    eventually("every chunk between turns", || async {
+        said(&s, "s1").contains("4 ")
+    })
+    .await;
+    assert!(!s.methods().iter().any(|m| m == "session/close"));
+    eventually("the idle stop", || async {
+        s.methods().iter().any(|m| m == "session/close")
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_call_begun_between_turns_is_finished_once_by_the_next_turn() {
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "c9", "title": "Run tests",
+                      "kind": "execute", "status": "in_progress"});
+    let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c9", "status": "completed",
+                      "content": [{"type": "content", "content": {"type": "text", "text": "all green"}}]});
+    let script = json!({"prompts": [
+        {"updates": [msg("first")], "later_delay_ms": 20, "later": [call]},
+        {"updates": [done, msg("second")]},
+    ]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    eventually("the call between turns", || async {
+        s.host
+            .transcript("s1")
+            .iter()
+            .any(|e| e["id"] == "e_t1_after_1_assistant")
+    })
+    .await;
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    s.completed("s1", "t2").await;
+    let entries = s.host.transcript("s1");
+    let blocks = entries
+        .iter()
+        .filter_map(|e| e["message"]["content"].as_array())
+        .flatten();
+    let calls = blocks.filter(|b| b["type"] == "function_call" && b["id"] == "c9");
+    assert_eq!(calls.count(), 1);
+    let results: Vec<&Value> = entries
+        .iter()
+        .map(|e| &e["message"])
+        .filter(|m| m["role"] == "function_result" && m["function_call_id"] == "c9")
+        .collect();
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(results[0]["content"][0]["text"], "all green");
+    assert_eq!(results[0]["is_error"], false);
+}
+
+#[tokio::test]
+async fn a_child_writes_with_the_conversations_current_model() {
+    let script = json!({"prompts": [
+        {"updates": [announce("child-1", "Explore")]},
+        {"updates": [on("child-1", msg("later")), state("child-1", finished())]},
+    ]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    s.turn("s1", "t2", json!({"model": "fake-fast"}))
+        .await
+        .unwrap();
+    s.completed("s1", "t2").await;
+    let id = child("child-1");
+    ended(&s, &id).await;
+    let entries = s.host.transcript(&id);
+    let message = entries
+        .iter()
+        .find(|e| e["message"]["role"] == "assistant")
+        .unwrap();
+    assert_eq!(message["message"]["model"], "fake-fast");
+}
+
+#[tokio::test]
+async fn a_load_drops_the_childrens_replay_and_takes_their_states_after_it() {
+    let script = json!({"prompts": [{"updates": [
+        announce("child-1", "Explore"),
+        on("child-1", msg("first words")),
+        state("child-1", finished()),
+    ]}]});
+    let s = start(script, idle(200)).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    eventually("the idle stop", || async {
+        s.manager.list().await.agents[0].live_sessions == 0
+    })
+    .await;
+
+    // The next process can only load: it replays the child, then reports it.
+    let caps = json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}});
+    s.agent.rewrite(json!({
+        "answers": {"initialize": {"result": caps}},
+        "before": {"session/load": [
+            announce("child-1", "Explore"),
+            on("child-1", msg("replayed words")),
+            state("child-1", finished()),
+        ]},
+        "after": {"session/load": [state("child-1", finished())]},
+        "prompts": [{"updates": [msg("ok")]}],
+    }));
+    s.turn("s1", "t2", json!({})).await.unwrap();
+    s.completed("s1", "t2").await;
+    assert!(s.methods().iter().any(|m| m == "session/load"));
+    let id = child("child-1");
+    assert_eq!(said(&s, &id), "first words");
+    assert_eq!(statuses(&s, &id), [working(), done(), done()]);
+    assert_eq!(cards(&s, "s1").len(), 1);
+}

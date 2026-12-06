@@ -6,6 +6,7 @@
 
 import {
   Badge,
+  Button,
   EmptyState,
   Eyebrow,
   FileDiff,
@@ -37,6 +38,7 @@ import {
   type PlanStatus,
   parseExecute,
   SHORT_FIELD_CHARS,
+  type Subagent,
 } from './parse'
 
 interface CardProps {
@@ -47,13 +49,17 @@ interface CardProps {
   footer?: ReactNode
 }
 
-/** Head, metadata strip, body, footer; `calling…` in place of the body while running. */
+/** Head, metadata strip, body, footer; `calling…` in place of a running call's empty body. */
 function Card({ head, running, items, children, footer }: CardProps) {
   return (
     <div className="acp-ui-card">
       {head ? <div className={running ? `acp-ui-card-head ${uiClasses.pulse}` : 'acp-ui-card-head'}>{head}</div> : null}
       {items?.length ? <MetaRow items={items} /> : null}
-      {running ? <div className="acp-ui-running">calling…</div> : <div className="acp-ui-card-body">{children}</div>}
+      {running && !children ? (
+        <div className="acp-ui-running">calling…</div>
+      ) : (
+        <div className="acp-ui-card-body">{children}</div>
+      )}
       {footer ? <div className="acp-ui-card-foot">{footer}</div> : null}
     </div>
   )
@@ -63,6 +69,12 @@ const IMAGE_NOTE = <p className="acp-ui-note">The result is an image; see the ra
 
 function TruncatedBadge() {
   return <Badge variant="warn">truncated</Badge>
+}
+
+/** What a running call has shown so far, or nothing. */
+function progressOf(args: CallArgs): ReactNode {
+  if (args.progress === undefined) return null
+  return <TerminalStream label="progress" text={cleanText(args.progress).text} ansi />
 }
 
 export function ExecuteCard({ args, result }: { args: CallArgs; result?: CallResult }) {
@@ -77,7 +89,13 @@ export function ExecuteCard({ args, result }: { args: CallArgs; result?: CallRes
   // Neutral like ide's `on host`: a permanent warn tone reads as a perpetual alarm.
   if (input.dangerouslyDisableSandbox === true) items.push({ label: 'sandbox', value: 'off' })
   const head = <TerminalCommandLine command={shown.text} copy={!shown.cut && !running} />
-  if (running) return <Card head={head} running items={items} />
+  if (running) {
+    return (
+      <Card head={head} running items={items}>
+        {progressOf(args)}
+      </Card>
+    )
+  }
 
   const description = descriptionOf(args)
   const parsed = parseExecute(result.text, result.failed)
@@ -212,7 +230,13 @@ export function ToolCard({ kind, args, result }: { kind: string; args: CallArgs;
   }
   const hidden = keys.length - MAX_FIELDS
 
-  if (result === undefined) return <Card head={head} running items={items} />
+  if (result === undefined) {
+    return (
+      <Card head={head} running items={items}>
+        {progressOf(args)}
+      </Card>
+    )
+  }
 
   const image = isImageResult(result.text)
   const clean = cleanText(result.text)
@@ -241,6 +265,61 @@ export function ToolCard({ kind, args, result }: { kind: string; args: CallArgs;
       ) : null}
       {fields}
       {hidden > 0 ? <p className="acp-ui-note">{`${hidden} more fields in the raw request`}</p> : null}
+      {body}
+    </Card>
+  )
+}
+
+/** The agent's own sub-agent: its task, how it ended, its reply, and a link
+    to its session when the console can open one. */
+export function SubagentCard({
+  subagent,
+  result,
+  open,
+}: {
+  subagent: Subagent
+  result?: CallResult
+  open?: (sessionId: string) => void
+}) {
+  const { title, description, sessionId } = subagent
+  const head = (
+    <div className="acp-ui-title" dir="auto" title={title}>
+      {title}
+    </div>
+  )
+  let state: ReactNode
+  if (result === undefined) state = <Badge variant="accent">working</Badge>
+  else if (result.failed) state = <Badge variant="alert">failed</Badge>
+  else state = <Badge>finished</Badge>
+  const reply = result === undefined ? undefined : cleanText(result.text)
+  const footer = (
+    <>
+      {state}
+      {reply?.truncated ? <TruncatedBadge /> : null}
+      {open && sessionId ? (
+        <Button className="acp-ui-open" variant="secondary" size="sm" onClick={() => open(sessionId)}>
+          Open
+        </Button>
+      ) : null}
+    </>
+  )
+  const body =
+    description || reply ? (
+      <>
+        {description ? (
+          <p className="acp-ui-desc" dir="auto">
+            {description}
+          </p>
+        ) : null}
+        {reply ? (
+          <p className="acp-ui-reply" dir="auto">
+            {reply.text}
+          </p>
+        ) : null}
+      </>
+    ) : null
+  return (
+    <Card head={head} running={result === undefined} footer={footer}>
       {body}
     </Card>
   )

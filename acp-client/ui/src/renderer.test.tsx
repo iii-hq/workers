@@ -37,7 +37,14 @@ interface MetaItem {
   tone?: string
 }
 
+/** The `onClick` of each Button rendered, in order. */
+const { clicks } = vi.hoisted(() => ({ clicks: [] as Array<(() => void) | undefined> }))
+
 vi.mock('@iii-dev/console-ui', () => ({
+  Button: ({ children, onClick }: { children?: ReactNode; onClick?: () => void }) => {
+    clicks.push(onClick)
+    return <button data-stub="button">{children}</button>
+  },
   Badge: ({ children, variant }: { children?: ReactNode; variant?: string }) => (
     <span data-stub="badge" data-variant={variant}>
       {children}
@@ -413,5 +420,70 @@ describe('renderer', () => {
     expect(renderer.rowSummary?.({ ...CLAUDE_OK, functionId: 'agent::call' })).toBeNull()
     expect(renderer.rowSummary?.({ ...CLAUDE_OK, pendingApproval: true })).toBeNull()
     expect(renderer.rowSummary?.({ ...CLAUDE_OK, input: 'x' })).toBeNull()
+  })
+
+  it('a_running_call_shows_its_progress_in_place_of_calling', () => {
+    const fetch = (input: Record<string, unknown>) =>
+      call('agent::fetch', { kind: 'fetch', title: 'Fetch', ...input }, undefined, { running: true })
+    const markup = html(fetch({ progress: 'half of it' }))
+    expect(stream(markup, 'progress')).toBe('half of it')
+    expect(markup).not.toContain('calling…')
+    expect(html(fetch({ progress: '  ' }))).toContain('calling…')
+    const execute = call(
+      'agent::execute',
+      { kind: 'execute', title: 'make', input: { command: 'make' }, progress: 'building' },
+      undefined,
+      { running: true },
+    )
+    expect(stream(html(execute), 'progress')).toBe('building')
+  })
+})
+
+describe('a sub-agent card', () => {
+  const input = { title: 'Explore', description: 'Find the bug', session_id: 's_child' }
+  const subagent = (output: unknown, extra: Record<string, unknown> = {}) =>
+    call('agent::subagent', { ...input, ...extra }, output)
+
+  it('runs_until_its_result_comes_whatever_the_turn_says', () => {
+    for (const message of [subagent(undefined), { ...subagent(undefined), running: true }]) {
+      const markup = html(message)
+      expect(markup).toContain('Explore')
+      expect(markup).toContain('Find the bug')
+      expect(markup).toContain('<span data-stub="badge" data-variant="accent">working</span>')
+      expect(markup).toContain('iii-ui-pulse')
+    }
+    expect(renderer.rowSummary?.(subagent(undefined))).toEqual({ title: 'Explore', subtitle: 'sub-agent · working' })
+  })
+
+  it('shows_the_reply_or_how_it_ended', () => {
+    const done = html(subagent(okOutput('The bug is in a.rs')))
+    expect(done).toContain('<p class="acp-ui-reply" dir="auto">The bug is in a.rs</p>')
+    expect(done).toContain('<span data-stub="badge">finished</span>')
+    expect(done).not.toContain('iii-ui-pulse')
+    const failed = html(subagent(errOutput('The sub-agent failed: boom')))
+    expect(failed).toContain('The sub-agent failed: boom')
+    expect(failed).toContain('<span data-stub="badge" data-variant="alert">failed</span>')
+    expect(renderer.rowSummary?.(subagent(errOutput('x')))?.subtitle).toBe('sub-agent · failed')
+    expect(renderer.tryRender(subagent({ ok: true }))).toBeNull()
+  })
+
+  it('hides_a_description_equal_to_its_title', () => {
+    const markup = html(subagent(undefined, { description: ' Explore ' }))
+    expect(markup).not.toContain('acp-ui-desc')
+    expect(markup).toContain('calling…')
+  })
+
+  it('opens_its_session_when_the_console_can', () => {
+    expect(html(subagent(undefined))).not.toContain('data-stub="button"')
+    const opened: string[] = []
+    const linked = createAgentCallRenderer((id) => opened.push(id))
+    clicks.length = 0
+    const node = linked.tryRender(subagent(okOutput('ok')))
+    expect(renderToStaticMarkup(<>{node}</>)).toContain('<button data-stub="button">Open</button>')
+    clicks[0]?.()
+    expect(opened).toEqual(['s_child'])
+    // A card without a session has nothing to open.
+    const bare = linked.tryRender(subagent(undefined, { session_id: undefined }))
+    expect(renderToStaticMarkup(<>{bare}</>)).not.toContain('data-stub="button"')
   })
 })

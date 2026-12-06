@@ -279,7 +279,39 @@ pub fn fast_run() -> RunTimings {
         report_backoff: vec![Duration::from_millis(50)],
         idle: Some(Duration::from_secs(30)),
         turn_idle: Some(Duration::from_secs(10)),
+        quiet: Duration::from_millis(300),
     }
+}
+
+/// Answers `session::ensure` as session-manager does: the first call for
+/// an id creates it with the payload's metadata, a later one returns what
+/// is stored.
+pub fn sessions_echo(host: &FakeHost) {
+    let stored: Mutex<HashMap<String, Value>> = Mutex::default();
+    host.answer_with("session::ensure", move |payload| {
+        let id = payload["session_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let mut stored = stored.lock().unwrap();
+        let created = !stored.contains_key(&id);
+        let meta = stored
+            .entry(id.clone())
+            .or_insert_with(|| json!({"session_id": id, "metadata": payload["metadata"]}));
+        Ok(json!({"session_id": id, "meta": meta, "created": created}))
+    });
+}
+
+/// Answers `session::get-message` from the transcript the writes built so far.
+pub fn messages_echo(host: &Arc<FakeHost>) {
+    let host_ref = Arc::downgrade(host);
+    host.answer_with("session::get-message", move |payload| {
+        let host = host_ref.upgrade().ok_or("the host is gone")?;
+        let session = payload["session_id"].as_str().unwrap_or_default();
+        let mut entries = host.transcript(session).into_iter();
+        let entry = entries.find(|e| e["id"] == payload["entry_id"]);
+        Ok(entry.map_or(Value::Null, |e| json!({"entry": {"message": e["message"]}})))
+    });
 }
 
 /// The fake agent configured as `fake` on a fake host, its first probe ended.
