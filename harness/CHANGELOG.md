@@ -33,7 +33,9 @@
   metadata (`fs_scope.root`, and `model` as `provider::model`), as a console chat and a
   spawned child do. The Chat read "Choose folder" and "Choose model" on such a chat,
   since both lived on the turn record only; keys the session already names are kept,
-  and a side chat names no model of its own.
+  and a side chat names no model of its own. A child `harness::spawn` creates records
+  its model the same way (its folder already was): the Chat read "Choose model" on a
+  child through its whole first turn, until a reply named one.
 
 ## 1.13.0
 

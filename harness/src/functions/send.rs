@@ -1898,17 +1898,29 @@ fn session_route_mirror(
         );
     }
     if !is_side_chat && !options.model.is_empty() {
-        let model = match options.provider.as_deref() {
-            Some(provider) => format!("{provider}::{}", options.model),
-            None => options.model.clone(),
-        };
-        mirror.insert("model".into(), Value::String(model));
+        mirror.insert(
+            "model".into(),
+            Value::String(session_model_key(
+                &options.model,
+                options.provider.as_deref(),
+            )),
+        );
     }
     mirror
 }
 
+/// A model as the console's catalog key, the value its `model` metadata
+/// holds: `provider::model`, or the router id alone when routing is
+/// automatic.
+pub(crate) fn session_model_key(model: &str, provider: Option<&str>) -> String {
+    match provider {
+        Some(provider) => format!("{provider}::{model}"),
+        None => model.to_string(),
+    }
+}
+
 /// Merge `mirror` into session metadata under the keys it does not name yet.
-fn session_metadata_with_mirror(
+pub(crate) fn session_metadata_with_mirror(
     metadata: Option<Value>,
     mirror: &serde_json::Map<String, Value>,
 ) -> Option<Value> {
