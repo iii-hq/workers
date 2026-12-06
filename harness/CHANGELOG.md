@@ -26,6 +26,15 @@
   `harness: "iii"` through `session::create` / `session::ensure` (session-manager 1.4.0;
   an older one ignores it).
 
+### Fixed
+
+- A session `harness::send` starts for another client (a workflow node, a kit, the
+  CLI) now records the folder its first turn runs in and its model in the session's
+  metadata (`fs_scope.root`, and `model` as `provider::model`), as a console chat and a
+  spawned child do. The Chat read "Choose folder" and "Choose model" on such a chat,
+  since both lived on the turn record only; keys the session already names are kept,
+  and a side chat names no model of its own.
+
 ## 1.13.0
 
 ### Added
