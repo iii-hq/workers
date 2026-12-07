@@ -94,6 +94,10 @@ pub struct Entry {
     pub outcome: Option<Outcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_at: Option<i64>,
+    /// The namespace of the harness worker that opened the card: its
+    /// `<namespace>::harness::answer` takes the answer, never a send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliver_to: Option<String>,
 }
 
 impl Entry {
@@ -225,6 +229,19 @@ pub async fn accept(
     question_id: &str,
     req: &AskRequest,
 ) -> Result<(), HarnessError> {
+    accept_with(deps, session_id, turn_id, question_id, req, None).await
+}
+
+/// [`accept`] for a card whose answer goes to `deliver_to`'s
+/// `harness::answer` instead of a send.
+pub async fn accept_with(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    question_id: &str,
+    req: &AskRequest,
+    deliver_to: Option<String>,
+) -> Result<(), HarnessError> {
     let metadata = deps.session().await.metadata_of(session_id).await?;
     let asked_by = metadata
         .as_ref()
@@ -268,6 +285,7 @@ pub async fn accept(
         by: None,
         outcome: None,
         settled_at: None,
+        deliver_to,
     };
     if cas(deps, None, &entry).await? {
         arm(deps, &entry);
@@ -408,6 +426,39 @@ async fn deliver(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
 
 async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
     let block = entry.outcome.is_none();
+    let delivered = match entry.deliver_to.as_deref() {
+        Some(namespace) => answer_worker(deps, &entry, namespace).await,
+        None => send_answer(deps, &entry, block).await?,
+    };
+    let mut closed = entry.clone();
+    closed.state = if block {
+        AskState::Expired
+    } else if entry.outcome == Some(Outcome::Dismissed) {
+        AskState::Dismissed
+    } else {
+        AskState::Answered
+    };
+    if !delivered {
+        closed.outcome = Some(Outcome::NotDelivered);
+    }
+    if !block {
+        closed.settled_at = Some(AgentMessage::now_ms());
+    }
+    if cas(deps, Some(&entry), &closed).await? {
+        if !block {
+            deps.events
+                .emit_ask(crate::events::ON_ASK_SETTLED_FN, &closed)
+                .await;
+        }
+        Ok(closed)
+    } else {
+        get(deps, &entry.session_id, &entry.question_id).await
+    }
+}
+
+/// Deliver an iii card's answer as the session's next message. `false` when
+/// the session is gone; an error is retried.
+async fn send_answer(deps: &Deps, entry: &Entry, block: bool) -> Result<bool, HarnessError> {
     let mut exists = deps.session().await.exists(&entry.session_id).await?;
     if exists {
         let request = serde_json::from_value(json!({ "session_id": entry.session_id, "message": entry.answer_text,
@@ -424,29 +475,41 @@ async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> 
             }
         }
     }
-    let mut closed = entry.clone();
-    closed.state = if block {
-        AskState::Expired
-    } else if entry.outcome == Some(Outcome::Dismissed) {
-        AskState::Dismissed
-    } else {
-        AskState::Answered
-    };
-    if !exists {
-        closed.outcome = Some(Outcome::NotDelivered);
-    }
-    if !block {
-        closed.settled_at = Some(AgentMessage::now_ms());
-    }
-    if cas(deps, Some(&entry), &closed).await? {
-        if !block {
-            deps.events
-                .emit_ask(crate::events::ON_ASK_SETTLED_FN, &closed)
-                .await;
+    Ok(exists)
+}
+
+/// How long `<namespace>::harness::answer` may take.
+pub const WORKER_ANSWER_TIMEOUT_MS: u64 = 10_000;
+
+/// Hand a worker's card answer to `<namespace>::harness::answer`. Any answer
+/// but `delivered: true` is final: the agent request it answers ends with
+/// the agent's prompt, so it is never retried and never becomes a send.
+async fn answer_worker(deps: &Deps, entry: &Entry, namespace: &str) -> bool {
+    let function_id = format!("{namespace}{}", crate::functions::harnesses::ANSWER_SUFFIX);
+    let call = deps.iii.call(iii_sdk::protocol::CallRequest {
+        function_id: function_id.clone(),
+        payload: json!({
+            "session_id": entry.session_id,
+            "turn_id": entry.turn_id,
+            "question_id": entry.question_id,
+            "answers": entry.answers.clone().unwrap_or_default(),
+            "answer_text": entry.answer_text,
+            "dismissed": entry.outcome == Some(Outcome::Dismissed),
+        }),
+        action: None,
+        timeout_ms: Some(WORKER_ANSWER_TIMEOUT_MS),
+    });
+    let timeout = std::time::Duration::from_millis(WORKER_ANSWER_TIMEOUT_MS);
+    match tokio::time::timeout(timeout, call).await {
+        Ok(Ok(answer)) => answer.get("delivered") == Some(&Value::Bool(true)),
+        Ok(Err(error)) => {
+            tracing::warn!(%function_id, %error, "a worker's question answer failed");
+            false
         }
-        Ok(closed)
-    } else {
-        get(deps, &entry.session_id, &entry.question_id).await
+        Err(_) => {
+            tracing::warn!(%function_id, "a worker's question answer timed out");
+            false
+        }
     }
 }
 

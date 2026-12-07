@@ -12,9 +12,6 @@ import {
   ShadcnButton,
   ShadcnKbd,
   ShadcnSkeleton,
-  ShadcnTooltip,
-  ShadcnTooltipContent,
-  ShadcnTooltipTrigger,
 } from '@iii-dev/console-ui'
 import { ChevronRight, Plus, Search, SearchX, X } from 'lucide-react'
 import type { KeyboardEvent, ReactNode, Ref } from 'react'
@@ -285,20 +282,16 @@ export function Library({
             <ShadcnKbd className="dir-lib-search-kbd">/</ShadcnKbd>
           )}
         </label>
-        {onCreate ? (
-          <ShadcnTooltip>
-            <ShadcnTooltipTrigger
-              render={
-                <ShadcnButton variant="ghost" size="icon-sm" aria-label={newLabel} onClick={onCreate}>
-                  <Plus aria-hidden />
-                </ShadcnButton>
-              }
-            />
-            <ShadcnTooltipContent>{newLabel}</ShadcnTooltipContent>
-          </ShadcnTooltip>
-        ) : null}
         {menu}
       </div>
+      {onCreate ? (
+        <div className="dir-lib-new">
+          <ShadcnButton variant="secondary" size="sm" className="dir-lib-new-button" onClick={onCreate}>
+            <Plus aria-hidden />
+            {newLabel}
+          </ShadcnButton>
+        </div>
+      ) : null}
       {/* Rendered empty first so the count is announced when a query lands;
           the tab already says how many there are in total. */}
       <div className="dir-lib-meta" role="status">
@@ -322,7 +315,7 @@ function LibraryRow({ row, current, onOpen }: { row: BrowserRow; current: boolea
       onClick={() => onOpen(row.key)}
     >
       {row.icon ? (
-        <span className="dir-lib-row-glyph" data-color={row.iconTone} aria-hidden>
+        <span className="dir-lib-row-glyph" aria-hidden>
           {row.icon}
         </span>
       ) : null}

@@ -574,7 +574,8 @@ fn redact_inline(tok: &str) -> Option<String> {
     }
 }
 
-/// `owner/name` from a gh argv (`-R` / `--repo`), if present.
+/// `owner/name` from a gh argv (`-R` / `--repo`, or a `gh api` endpoint
+/// `repos/<owner>/<name>/…`), if present.
 pub fn repo_from_args(argv: &[String]) -> Option<String> {
     let mut iter = argv.iter();
     while let Some(tok) = iter.next() {
@@ -585,7 +586,26 @@ pub fn repo_from_args(argv: &[String]) -> Option<String> {
             return Some(repo.to_string());
         }
     }
+    if argv.first().is_some_and(|t| t == "api") {
+        return argv.iter().find_map(|t| api_path_repo(t));
+    }
     None
+}
+
+/// `owner/name` of a `gh api` endpoint `repos/<owner>/<name>[/…]`. A
+/// `{owner}` placeholder or a query string is not a name, so it yields None.
+fn api_path_repo(tok: &str) -> Option<String> {
+    let mut parts = tok
+        .trim_start_matches('/')
+        .strip_prefix("repos/")?
+        .split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    let named = |p: &str| {
+        !p.is_empty()
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    (named(owner) && named(name)).then(|| format!("{owner}/{name}"))
 }
 
 fn first_line(s: &str) -> String {
@@ -944,6 +964,26 @@ mod tests {
             Some("octo/cat".to_string())
         );
         assert_eq!(repo_from_args(&["api".into(), "rate_limit".into()]), None);
+    }
+
+    #[test]
+    fn repo_extracted_from_an_api_endpoint() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let reply = v(&["api", "-X", "POST", "repos/o/r/pulls/7/comments/42/replies"]);
+        assert_eq!(repo_from_args(&reply), Some("o/r".to_string()));
+        assert_eq!(
+            repo_from_args(&v(&["api", "/repos/o/my-repo.rs"])),
+            Some("o/my-repo.rs".to_string())
+        );
+        for unnamed in [
+            v(&["api", "repos/{owner}/{repo}/pulls"]),
+            v(&["api", "repos/o/r?per_page=1"]),
+            v(&["api", "repos/o"]),
+            // Only `gh api` takes an endpoint.
+            v(&["pr", "view", "repos/o/r"]),
+        ] {
+            assert_eq!(repo_from_args(&unnamed), None, "{unnamed:?}");
+        }
     }
 
     #[test]

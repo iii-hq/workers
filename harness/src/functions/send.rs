@@ -174,10 +174,13 @@ pub struct SendRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<SendOptions>,
     /// The harness that runs the conversation (`harness::harnesses::list`).
-    /// Only `iii`, this worker's own loop, runs here: another id is refused
-    /// with `unsupported_harness`, and `iii` for a session another harness
-    /// runs with `harness_mismatch`. Omit for `iii`. Every session this
-    /// worker creates records `harness: "iii"`.
+    /// Omit it to run in the session's own harness, else in `iii`, this
+    /// worker's own loop; a conversation keeps the harness it started in.
+    /// Another described harness runs in its worker, which writes the
+    /// replies. Refused with `unsupported_harness` when nobody describes the
+    /// id, `harness_unavailable` when its worker is not running,
+    /// `harness_mismatch` when the session runs in another harness, and
+    /// `unsupported_by_harness` for `/compact` outside `iii`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
 }
@@ -228,20 +231,47 @@ fn lowest_reasoning(model: &Model) -> ResolvedReasoning {
     }
 }
 
+/// Provider-option keys that carry reasoning. Every other key (`speed`,
+/// `prompt_cache_key`, ...) is an independent knob that rides alongside.
+const REASONING_OPTION_KEYS: &[&str] = &["reasoning_effort", "thinking"];
+
+/// True when some provider's options name a native reasoning setting.
+fn names_native_reasoning(provider_options: Option<&BTreeMap<String, Value>>) -> bool {
+    provider_options.into_iter().flatten().any(|(_, options)| {
+        REASONING_OPTION_KEYS
+            .iter()
+            .any(|key| options.get(key).is_some())
+    })
+}
+
 /// Apply a resolved preset to the turn's reasoning fields: the native effort
 /// rides under the model's provider, exactly as an explicit send would.
+/// Merged into the provider's options so independent knobs sent with the
+/// preset (`speed`) survive; an effort-less preset clears only the reasoning
+/// keys.
 fn apply_resolved_reasoning(
     options: &mut TurnOptions,
     provider: &str,
     resolved: &ResolvedReasoning,
 ) {
     options.thinking_level = resolved.thinking_level;
-    options.provider_options = resolved.reasoning_effort.as_ref().map(|effort| {
-        BTreeMap::from([(
-            provider.to_string(),
-            serde_json::json!({ "reasoning_effort": effort }),
-        )])
-    });
+    let mut map = options.provider_options.take().unwrap_or_default();
+    for value in map.values_mut().filter_map(Value::as_object_mut) {
+        for key in REASONING_OPTION_KEYS {
+            value.remove(*key);
+        }
+    }
+    if let Some(effort) = &resolved.reasoning_effort {
+        let entry = map
+            .entry(provider.to_string())
+            .or_insert_with(|| serde_json::json!({}));
+        if !entry.is_object() {
+            *entry = serde_json::json!({});
+        }
+        entry["reasoning_effort"] = Value::String(effort.clone());
+    }
+    map.retain(|_, value| value.as_object().is_none_or(|object| !object.is_empty()));
+    options.provider_options = (!map.is_empty()).then_some(map);
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -352,7 +382,19 @@ async fn handle_with_delivery_lock(
             "ask: and ask-expiry: idempotency keys are reserved for harness ask delivery".into(),
         ));
     }
-    super::harnesses::check_send_harness(req.harness.as_deref())?;
+    let (route, stored) =
+        super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
+            .await?;
+    if let super::harnesses::Route::Foreign(target) = route {
+        if compact_command(&req.message).is_some() {
+            return Err(HarnessError::rejected(
+                "unsupported_by_harness",
+                format!("{} does not support /compact.", target.name),
+                serde_json::json!({ "harness": target.harness, "what": "compact" }),
+            ));
+        }
+        return super::ext_turn::send(deps, req, target, stored).await;
+    }
     if let Some(command) = compact_command(&req.message) {
         return start_compaction(deps, req, command).await;
     }
@@ -670,7 +712,10 @@ async fn start_with_delivery_lock(
     // A new session that names neither reasoning field starts on the
     // provider's declared default level (`None` keeps today's "provider
     // decides"). An existing session inherits its prior turn's instead.
-    if prev.is_none() && options.thinking_level.is_none() && options.provider_options.is_none() {
+    if prev.is_none()
+        && options.thinking_level.is_none()
+        && !names_native_reasoning(options.provider_options.as_ref())
+    {
         options.thinking_level = provider_default_thinking(deps, &options, provider_defaults).await;
     }
     options.functions = functions;
@@ -685,10 +730,15 @@ async fn start_with_delivery_lock(
     }
     let resolved_reasoning = match req.options.as_ref().and_then(|o| o.reasoning) {
         Some(ReasoningPreset::Lowest) => {
-            if !reasoning_fields_omitted(req.options.as_ref()) {
+            // Independent provider knobs (`speed`) may ride with the preset;
+            // a second effort may not.
+            let explicit_effort = req.options.as_ref().is_some_and(|o| {
+                o.thinking_level.is_some() || names_native_reasoning(o.provider_options.as_ref())
+            });
+            if explicit_effort {
                 return Err(HarnessError::InvalidRequest(
                     "options.reasoning names the effort itself; send it without \
-                     thinking_level or provider_options"
+                     thinking_level or a provider_options reasoning_effort"
                         .into(),
                 ));
             }
@@ -705,6 +755,15 @@ async fn start_with_delivery_lock(
                 })?;
             let resolved = lowest_reasoning(&model);
             let provider = options.provider.clone().unwrap_or(model.provider);
+            // Only knobs this send names ride with the preset: options the
+            // prior turn left (a `speed` it chose) are not carried forward.
+            if req
+                .options
+                .as_ref()
+                .is_none_or(|o| o.provider_options.is_none())
+            {
+                options.provider_options = None;
+            }
             apply_resolved_reasoning(&mut options, &provider, &resolved);
             Some(resolved)
         }
@@ -765,7 +824,13 @@ async fn start_with_delivery_lock(
         Some(id) if require_existing => id.clone(),
         Some(id) => {
             let ensured = session
-                .ensure(id, title.as_deref(), metadata.as_ref(), kind.as_deref())
+                .ensure(
+                    id,
+                    super::harnesses::III,
+                    title.as_deref(),
+                    metadata.as_ref(),
+                    kind.as_deref(),
+                )
                 .await?;
             super::harnesses::check_session_harness(req.harness.as_deref(), id, &ensured.harness)?;
             // Console materialises its draft before calling harness::send, so
@@ -806,7 +871,12 @@ async fn start_with_delivery_lock(
         }
         None => {
             session
-                .create(title.as_deref(), metadata.as_ref(), kind.as_deref())
+                .create(
+                    super::harnesses::III,
+                    title.as_deref(),
+                    metadata.as_ref(),
+                    kind.as_deref(),
+                )
                 .await?
         }
     };
@@ -889,6 +959,7 @@ async fn start_with_delivery_lock(
                     .options
                     .as_ref()
                     .is_some_and(|options| options.skills.is_some()),
+                inherits_prompt,
                 budget_ledger: req
                     .options
                     .as_ref()
@@ -975,8 +1046,10 @@ pub async fn inject(
     entry_id: Option<&str>,
     origin: Option<&Value>,
 ) -> Result<StartOutcome, HarnessError> {
-    let session = deps.session().await;
-    writable_session_metadata(&session, session_id).await?;
+    if let Some(stored) = deps.session().await.stored(session_id).await? {
+        ensure_writable(&stored.metadata, session_id)?;
+        super::harnesses::refuse_iii_turn(session_id, stored.harness.as_deref())?;
+    }
     let cfg = deps.cfg().await;
 
     let options = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
@@ -1003,6 +1076,7 @@ pub async fn inject(
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
+            inherits_prompt: true,
             budget_ledger: None,
         },
     )
@@ -1215,6 +1289,7 @@ async fn try_enqueue(
         entry_id: entry_id.clone(),
         origin: d.origin.cloned(),
         channel: Some(d.channel),
+        turn_opts: None,
         queued_at: AgentMessage::now_ms(),
     };
     let topology = deps.topology.lock().await;
@@ -1380,6 +1455,9 @@ pub(crate) struct Delivery<'a> {
     pub lineage: &'a TurnLineage,
     pub caller_holds_session_lock: bool,
     pub skills_explicit: bool,
+    /// The options carry the prior turn's prompt identity (the send named no
+    /// prompt field): a seed re-takes it from the record it seeds over.
+    pub inherits_prompt: bool,
     /// The run ledger id the send named (`options.budget_ledger`): checked
     /// against the session's turn before the message lands.
     pub budget_ledger: Option<&'a str>,
@@ -1509,7 +1587,7 @@ pub(crate) async fn deliver(
         .await?;
     drop(topology);
     // Every whole-record seed/merge writer uses the turn loop's session lock.
-    // An in-turn spawn targeting its own session already holds that
+    // An in-turn send targeting its own session already holds that
     // non-reentrant lock; every other target acquires it here.
     let outcome = with_delivery_guard(&deps.locks, session_id, d.caller_holds_session_lock, || {
         seed_or_merge(deps, cfg, session_id, options, &d)
@@ -1694,6 +1772,7 @@ fn build_options(
         max_transient_resumes: cfg.max_transient_resumes,
         preloaded_contracts: agent.map(|a| a.contract_digests.clone()),
         seeded_contracts: None,
+        agent_extensions: Vec::new(),
         // Resolved in `start` once the message is normalised.
         response_language: None,
         composer_args: None,
@@ -1905,7 +1984,7 @@ fn resolve_send_gate(
     Ok(None)
 }
 
-fn validate_idempotency_session(
+pub(crate) fn validate_idempotency_session(
     existing: &IdemRecord,
     requested_session_id: Option<&str>,
 ) -> Result<(), HarnessError> {
@@ -1975,11 +2054,18 @@ fn prompt_fields_omitted(opts: Option<&SendOptions>) -> bool {
 /// with the prompt: inherited together, shed together (an explicit prompt
 /// field also drops the identity).
 fn inherit_prior_system_prompt(options: &mut TurnOptions, prev: &TurnOptions) {
-    options.system_prompt = prev.system_prompt.clone();
+    inherit_prior_identity(options, prev);
     options.skills_prompt = prev.skills_prompt.clone();
+}
+
+/// [`inherit_prior_system_prompt`] without `skills_prompt`, which a seed over
+/// a finished turn leaves to its skill rebase.
+fn inherit_prior_identity(options: &mut TurnOptions, prev: &TurnOptions) {
+    options.system_prompt = prev.system_prompt.clone();
     options.agent = prev.agent.clone();
     options.preloaded_contracts = prev.preloaded_contracts.clone();
     options.seeded_contracts = prev.seeded_contracts.clone();
+    options.agent_extensions = prev.agent_extensions.clone();
 }
 
 /// True when a send names neither `thinking_level` nor `provider_options` —
@@ -2158,9 +2244,7 @@ async fn seed_or_merge(
                 }
                 recheck => {
                     let previous = latest_seed_record(&rec, recheck.as_ref());
-                    if !skills_explicit {
-                        rebase_terminal_skill_options(&mut options, Some(previous), false)?;
-                    }
+                    rebase_seed_options(&mut options, Some(previous), d)?;
                     seed_new(
                         deps,
                         cfg,
@@ -2175,9 +2259,7 @@ async fn seed_or_merge(
             }
         }
         previous => {
-            if !skills_explicit {
-                rebase_terminal_skill_options(&mut options, previous.as_ref(), false)?;
-            }
+            rebase_seed_options(&mut options, previous.as_ref(), d)?;
             seed_new(
                 deps,
                 cfg,
@@ -2190,6 +2272,28 @@ async fn seed_or_merge(
             .await
         }
     }
+}
+
+/// A seed takes what the record it seeds over holds now, not what the send
+/// read at its start: the skill state and, for a send that inherited it, the
+/// prompt identity, which that turn may have extended in between.
+fn rebase_seed_options(
+    options: &mut TurnOptions,
+    previous: Option<&TurnRecord>,
+    d: &Delivery<'_>,
+) -> Result<(), HarnessError> {
+    // Only while that record runs as the agent the send inherited: the
+    // send's function ceiling was clamped to that agent at its start.
+    if d.inherits_prompt
+        && let Some(previous) = previous
+        && previous.options.agent == options.agent
+    {
+        inherit_prior_identity(options, &previous.options);
+    }
+    if !d.skills_explicit {
+        rebase_terminal_skill_options(options, previous, false)?;
+    }
+    Ok(())
 }
 
 fn rebase_terminal_skill_options(
@@ -2460,6 +2564,57 @@ mod tests {
         apply_resolved_reasoning(&mut options, "openai-codex", &ResolvedReasoning::default());
         assert_eq!(options.thinking_level, None);
         assert_eq!(options.provider_options, None);
+    }
+
+    #[test]
+    fn a_resolved_effort_keeps_the_speed_sent_with_it() {
+        let mut options = bare_options();
+        options.provider_options = Some(BTreeMap::from([(
+            "anthropic".to_string(),
+            serde_json::json!({ "speed": "fast", "reasoning_effort": "high" }),
+        )]));
+        let resolved = ResolvedReasoning {
+            thinking_level: Some(ThinkingLevel::Low),
+            reasoning_effort: Some("low".into()),
+        };
+        apply_resolved_reasoning(&mut options, "anthropic", &resolved);
+        assert_eq!(
+            options.provider_options,
+            Some(BTreeMap::from([(
+                "anthropic".to_string(),
+                serde_json::json!({ "speed": "fast", "reasoning_effort": "low" })
+            )]))
+        );
+        // An effort-less preset clears only the reasoning keys.
+        apply_resolved_reasoning(&mut options, "anthropic", &ResolvedReasoning::default());
+        assert_eq!(
+            options.provider_options,
+            Some(BTreeMap::from([(
+                "anthropic".to_string(),
+                serde_json::json!({ "speed": "fast" })
+            )]))
+        );
+    }
+
+    #[test]
+    fn only_reasoning_keys_count_as_a_native_effort() {
+        let speed_only = BTreeMap::from([(
+            "anthropic".to_string(),
+            serde_json::json!({ "speed": "fast", "prompt_cache_key": "k" }),
+        )]);
+        assert!(!names_native_reasoning(Some(&speed_only)));
+        assert!(!names_native_reasoning(None));
+        assert!(!names_native_reasoning(Some(&BTreeMap::new())));
+        let effort = BTreeMap::from([(
+            "openai".to_string(),
+            serde_json::json!({ "reasoning_effort": "high", "speed": "fast" }),
+        )]);
+        assert!(names_native_reasoning(Some(&effort)));
+        let thinking = BTreeMap::from([(
+            "custom".to_string(),
+            serde_json::json!({ "thinking": "enabled" }),
+        )]);
+        assert!(names_native_reasoning(Some(&thinking)));
     }
 
     #[test]
@@ -2983,6 +3138,7 @@ mod tests {
                 entry_id: entry.into(),
                 origin: None,
                 channel: None,
+                turn_opts: None,
                 queued_at: 0,
             }
         }
@@ -3004,6 +3160,7 @@ mod tests {
             entry_id: "e_idem_msg-1".into(),
             origin: Some(serde_json::json!({ "reaction": true })),
             channel: Some(DeliveryChannel::Direct),
+            turn_opts: None,
             queued_at: 4242,
         };
         let before = (
@@ -3097,6 +3254,7 @@ mod tests {
             max_transient_resumes: 1,
             preloaded_contracts: None,
             seeded_contracts: None,
+            agent_extensions: Vec::new(),
             system_prompt_ref: None,
             response_language: None,
             composer_args: None,
@@ -3515,6 +3673,7 @@ mod tests {
             Some("sha256:frozen".to_string()),
         )]));
         prev.seeded_contracts = Some("<preloaded_functions>…</preloaded_functions>".into());
+        prev.agent_extensions = vec!["workflow-run".into()];
         inherit_prior_system_prompt(&mut options, &prev);
         assert_eq!(
             options.system_prompt.as_deref(),
@@ -3528,6 +3687,7 @@ mod tests {
         // spawned child's seeded contract block.
         assert_eq!(options.preloaded_contracts, prev.preloaded_contracts);
         assert_eq!(options.seeded_contracts, prev.seeded_contracts);
+        assert_eq!(options.agent_extensions, ["workflow-run"]);
 
         // A prior `disabled` turn's None inherits too — disabled stays disabled.
         let mut options = bare_options();
@@ -3992,6 +4152,7 @@ mod tests {
             functions: Vec::new(),
             model: model.map(str::to_string),
             contract_digests: Default::default(),
+            contracts_unread: Vec::new(),
             reasoning_effort: None,
             skills_index: true,
             name: "Tech Leader".into(),
@@ -4424,6 +4585,63 @@ mod tests {
         );
         assert_eq!(explicit.agent, None);
     }
+
+    /// A profile added with `harness::agent::extend` is part of the frozen
+    /// identity: a bare later send inherits the extended prompt, its digests
+    /// and the list; a send naming a prompt field sheds all of them.
+    #[test]
+    fn an_extension_inherits_with_the_identity_and_sheds_with_it() {
+        let cfg = WorkerConfig::default();
+        let req = agent_send_request(SendOptions {
+            agent: Some("tech-leader".into()),
+            ..Default::default()
+        });
+        let mut prev = build_options(
+            &cfg,
+            &req,
+            "m".into(),
+            None,
+            Some(&resolved_agent(None)),
+            crate::prompt::DEFAULT,
+        );
+        assert!(prev.agent_extensions.is_empty());
+        let mut run = resolved_agent(None);
+        run.identity.id = "workflow-run".into();
+        run.prompt = "# Workflow run protocol".into();
+        run.contract_digests =
+            BTreeMap::from([("workflow::start".into(), Some("sha256:w".into()))]);
+        crate::agent_extend::apply(&mut prev, &run);
+
+        let mut next = bare_options();
+        inherit_prior_system_prompt(&mut next, &prev);
+        assert_eq!(
+            next.system_prompt.as_deref(),
+            Some("You are Tech Leader.\n\nDelegate everything.\n\n# Workflow run protocol")
+        );
+        assert_eq!(next.agent_extensions, ["workflow-run"]);
+        assert_eq!(next.preloaded_contracts, prev.preloaded_contracts);
+
+        let explicit = build_options(
+            &cfg,
+            &agent_send_request(SendOptions {
+                system_prompt: Some("be terse".into()),
+                ..Default::default()
+            }),
+            "m".into(),
+            None,
+            None,
+            crate::prompt::DEFAULT,
+        );
+        assert!(explicit.agent_extensions.is_empty());
+        assert_eq!(explicit.preloaded_contracts, None);
+        assert!(
+            !explicit
+                .system_prompt
+                .unwrap_or_default()
+                .contains("Workflow run protocol")
+        );
+    }
+
     #[test]
     fn a_later_send_stays_inside_the_frozen_profile_policy() {
         let mut prev = terminal_record_with_skill_state(1, true);

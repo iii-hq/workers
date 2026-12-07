@@ -6,6 +6,7 @@
  */
 
 import { formatDuration } from '@iii-dev/console-ui/format'
+import type { FunctionCallRowSummary } from '@/types/injectable-ui'
 
 /**
  * `87ms`, `1.2s`, `2m 05s` — the console's shared duration scale, plus the
@@ -145,4 +146,20 @@ export function errorSubtitle(output: unknown): string | null {
     if (typeof v === 'string' && v.trim()) return clip(v)
   }
   return 'Failed'
+}
+
+/**
+ * A renderer's `rowSummary` as the row may show it: a title that is text and
+ * not blank, and a subtitle only when it is text and not blank, each made
+ * one line and clipped. Null for anything else, so the host's row stays.
+ */
+export function normalizeRowSummary(
+  value: unknown,
+): FunctionCallRowSummary | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const { title, subtitle } = value as Record<string, unknown>
+  if (typeof title !== 'string' || !title.trim()) return null
+  return typeof subtitle === 'string' && subtitle.trim()
+    ? { title: clip(title), subtitle: clip(subtitle) }
+    : { title: clip(title) }
 }

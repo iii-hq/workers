@@ -8,6 +8,7 @@
 //! so a crash resumes mid-turn.
 
 pub mod accounts;
+pub mod agent_extend;
 pub mod agents;
 pub mod ask;
 pub mod ask_settlement;
@@ -16,6 +17,7 @@ pub mod autocompact;
 pub mod bindings;
 pub mod budget;
 pub mod call;
+pub mod child_report;
 pub mod clients;
 pub mod compaction;
 pub mod composer_args;

@@ -55,6 +55,8 @@ rules:
   # mutation power under a new name); deny it too so an agent cannot bypass the
   # register deny above.
   - '!configuration::ensure'
+  # configuration::migrate replaces one entry with another's: same write power.
+  - '!configuration::migrate'
   # secrets: credential values live in the secrets worker, referenced from
   # configuration as secret://NAME. Agents never resolve a value, store,
   # import or delete one, or change which workers may resolve it; the console
@@ -81,6 +83,11 @@ rules:
   - mcp::linear::whoami
   - mcp::linear::extract_images
   - mcp::linear::instructions
+  # acp-client. Its probe starts agent processes, and an agent must not drive
+  # another agent's turns: that agent runs with its own permissions. The
+  # harness, fp and code-runner refuse these whatever a policy says.
+  - '!acp-client::*'
+  - '!acp-*::harness::*'
   # queue's engine event handler (functions/workers available): wakes waits
   # for a target function and the engine-restart check; engine dispatch only.
   - '!queue::on-engine-change'
@@ -673,15 +680,16 @@ rules:
   - fp::max
   - fp::groupBy
   - fp::countBy
-  # github: read-only GitHub queries (list/view/diff/checks/search) are safe
-  # reads. Mutations (create/edit/merge/comment/review/close/rerun/cancel/
-  # workflow run/release create) and the escape hatches (github::exec —
-  # arbitrary gh commands; github::api — any REST endpoint including writes)
-  # stay at the needs_approval default.
+  # github: read-only GitHub queries (list/view/diff/checks/attention/search)
+  # are safe reads. Mutations (create/edit/merge/comment/reply/review/close/
+  # rerun/cancel/workflow run/release create) and the escape hatches
+  # (github::exec — arbitrary gh commands; github::api — any REST endpoint
+  # including writes) stay at the needs_approval default.
   - github::pr::list
   - github::pr::view
   - github::pr::diff
   - github::pr::checks
+  - github::pr::attention
   - github::pr::watch-status
   # Read-only webhook prerequisite checklist; enable-http-listener and
   # enable-webhooks change configuration and keep needs_approval.

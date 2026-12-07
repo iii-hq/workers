@@ -142,8 +142,9 @@ const cssMediaAllowlist: Record<string, { max: number; reason: string }> = {
 }
 
 // A Tailwind variant prefix (`sm:px-3`, `max-sm:hidden`), not an object key
-// (`sm: '...'`) and not a container variant (`@sm:`).
-const VIEWPORT_UTILITY = /(?<![@\w])(?:max-)?(?:2xl|sm|md|lg|xl):(?=\S)/g
+// (`sm: '...'`) and not a container variant (`@sm:`, `@max-md:`).
+const VIEWPORT_UTILITY =
+  /(?<![@\w])(?:(?<!@)max-)?(?<!@max-)(?:2xl|sm|md|lg|xl):(?=\S)/g
 const WIDTH_MEDIA = /@media[^{]*\((?:min|max)-width/g
 
 // The Traces screen, built from this workspace package.

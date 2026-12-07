@@ -145,3 +145,8 @@ it('groups profiles by where they came from', () => {
   expect(agentGroup({ ...row, source: { kind: 'worker', worker: 'kanban' } }).group).toBe('worker')
   expect(agentGroup({ ...row, builtin: true }).group).toBe('builtin')
 })
+
+it('lets the agent form own the Create action while a new agent is written', () => {
+  expect(agentsAdapter.customFormOwnsCreateBar).toBe(true)
+  expect(agentsAdapter.customFormOwnsWorkspaceHeader).toBe(true)
+})

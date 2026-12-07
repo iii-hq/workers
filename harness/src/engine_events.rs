@@ -54,6 +54,9 @@ pub struct RecoveryKicks {
     pub turns: Arc<Notify>,
     /// Function-registry (with schemas) and skill catalog refresh.
     pub catalog: Arc<Notify>,
+    /// The liveness check of turns other harnesses run; a started foreign
+    /// turn rings it too.
+    pub ext_turns: Arc<Notify>,
 }
 
 /// Process-wide engine change generation, bumped on every
@@ -99,10 +102,13 @@ impl EngineChange {
 /// Every worker change can strand something the passes recover: a binding
 /// whose record or provider moved, a turn whose step lived on the departed
 /// worker (or never reached a queue that just came back). Only an announce
-/// carries new registrations, so only it refreshes the catalogs.
+/// carries new registrations, so only it refreshes the catalogs. A
+/// disconnect can take a foreign turn's worker with it, so every change runs
+/// the liveness check too.
 pub fn kick(kicks: &RecoveryKicks, change: EngineChange) {
     kicks.bindings.notify_one();
     kicks.turns.notify_one();
+    kicks.ext_turns.notify_one();
     if change == EngineChange::WorkerAnnounced {
         kicks.catalog.notify_one();
     }
@@ -231,7 +237,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_change_kicks_both_passes_and_only_an_announce_the_catalog() {
+    async fn every_change_kicks_the_passes_and_only_an_announce_the_catalog() {
         for change in [
             EngineChange::WorkerConnected,
             EngineChange::WorkerDisconnected,
@@ -241,12 +247,14 @@ mod tests {
             kick(&kicks, change);
             assert!(kicked(&kicks.bindings).await, "{change:?}");
             assert!(kicked(&kicks.turns).await, "{change:?}");
+            assert!(kicked(&kicks.ext_turns).await, "{change:?}");
             assert!(!kicked(&kicks.catalog).await, "{change:?}");
         }
         let kicks = RecoveryKicks::default();
         kick(&kicks, EngineChange::WorkerAnnounced);
         assert!(kicked(&kicks.bindings).await);
         assert!(kicked(&kicks.turns).await);
+        assert!(kicked(&kicks.ext_turns).await);
         assert!(kicked(&kicks.catalog).await);
     }
 

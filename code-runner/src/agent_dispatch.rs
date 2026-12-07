@@ -3,6 +3,9 @@
 //! and observers. This is a host-bridge restriction, not an engine-wide
 //! sandbox or ACL.
 
+use iii_sdk::{CallRequest, IIIClient};
+use serde_json::{Value, json};
+
 /// The secrets worker's metadata reads (masked hints, fingerprints, never a
 /// value). The rest grant access, resolve a value or change a credential.
 const SECRETS_READS: &[&str] = &[
@@ -24,12 +27,24 @@ fn validate_function(function_id: &str) -> Result<(), String> {
     if function_id == "state::claim-namespace"
         || function_id == "engine::observers::dispose"
         || (function_id.starts_with("secrets::") && !SECRETS_READS.contains(&function_id))
+        // Another harness's turn controls and the calls its worker makes back:
+        // a guest must not drive an agent that runs with its own permissions.
+        || ["::harness::turn", "::harness::cancel", "::harness::answer"]
+            .iter()
+            .any(|suffix| function_id.ends_with(suffix))
+        || function_id == "harness::turn::report"
+        || function_id == "harness::ask::open"
+        // A card answer reaches `<ns>::harness::answer` one hop later.
+        || function_id == "harness::ask::answer"
+        || function_id == "kanban::question::answer"
         || [
             "harness::state::",
             "provider::openai-codex::login::",
             "provider::openai-codex::auth::",
             "provider-openai-codex::state::",
             "mcp-client::",
+            // `acp-client::agents::probe` starts processes.
+            "acp-client::",
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
@@ -46,9 +61,159 @@ fn validate_function(function_id: &str) -> Result<(), String> {
 /// it with every call the guest's source makes.
 pub(crate) fn validate_observe(source: &str, target: &str) -> Result<(), String> {
     validate_function(source)?;
-    validate_function(target)
+    validate_observer_call(target)
+}
+
+/// Vet a guest's call through an observer, by the target its creator chose.
+/// A `harness::send` target is refused with no send check: the engine runs it
+/// in the namespace the observer's creator chose and does not disclose, so a
+/// `session::get` from here could read the wrong store.
+pub fn validate_observer_call(target: &str) -> Result<(), String> {
+    validate_function(target)?;
+    // A target receives what its source captured, which a guest that owns the
+    // source chooses and this worker never sees: no send check could run.
+    if target == SEND_ID {
+        return Err(format!(
+            "`{SEND_ID}` is not available through code-runner as an observer target: the \
+             conversation it would send to could run in another harness, and an agent cannot \
+             send to one"
+        ));
+    }
+    if CONFIG_WRITES.contains(&target) {
+        return Err(format!(
+            "`{target}` is not available through code-runner as an observer target: the entry \
+             it would write could be `{ACP_CLIENT_ENTRY}`, which chooses the commands acp-client \
+             starts on the host"
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_call(function_id: &str) -> Result<(), String> {
     validate_function(function_id)
+}
+
+const SEND_ID: &str = "harness::send";
+
+/// The configuration worker's writes; it has no delete.
+const CONFIG_WRITES: [&str; 4] = [
+    "configuration::set",
+    "configuration::register",
+    "configuration::ensure",
+    "configuration::migrate",
+];
+
+/// The entries a configuration write changes: `migrate` replaces `to_id` with
+/// `from_id`'s entry and archives `from_id`.
+fn written_entries(function_id: &str) -> &'static [&'static str] {
+    if function_id == "configuration::migrate" {
+        &["from_id", "to_id"]
+    } else {
+        &["id"]
+    }
+}
+
+/// Its value names the commands acp-client starts on the host, outside any
+/// sandbox, so writing it is the operator's alone. Under Compose the entry is
+/// `<namespace>-acp-client` (acp-client reads `III_CONFIG_NAME`).
+const ACP_CLIENT_ENTRY: &str = "acp-client";
+
+fn is_acp_client_entry(id: &str) -> bool {
+    id.strip_suffix(ACP_CLIENT_ENTRY)
+        .is_some_and(|namespace| namespace.is_empty() || namespace.ends_with('-'))
+}
+
+/// [`validate_call`] for a call whose payload is in hand: a guest's
+/// `harness::send` also passes [`guest_send_check`], whose one read is
+/// bounded by the guest's own timeout.
+pub(crate) async fn validate_guest_call(
+    iii: &IIIClient,
+    function_id: &str,
+    payload: &Value,
+    timeout_ms: u64,
+) -> Result<(), String> {
+    validate_call(function_id)?;
+    if CONFIG_WRITES.contains(&function_id)
+        && written_entries(function_id).iter().any(|key| {
+            payload
+                .get(key)
+                .and_then(Value::as_str)
+                .is_some_and(is_acp_client_entry)
+        })
+    {
+        return Err(format!(
+            "`{function_id}` of the `{ACP_CLIENT_ENTRY}` entry is not available through \
+             code-runner: that entry chooses the commands acp-client starts on the host, so only \
+             the operator writes it"
+        ));
+    }
+    if function_id != SEND_ID {
+        return Ok(());
+    }
+    guest_send_check(payload, |session_id| async move {
+        iii.call(CallRequest {
+            function_id: "session::get".into(),
+            payload: json!({ "session_id": session_id }),
+            action: None,
+            timeout_ms: Some(timeout_ms),
+        })
+        .await
+        .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// The harness's rule for an agent's `harness::send` (`agent_send_refusal` in
+/// `harness/src/functions/observe.rs`), for a guest's: the request's
+/// `harness`, else the stored harness of its `session_id`, must be iii. The
+/// harness creates a session that does not exist as an iii one; a read that
+/// fails refuses. `read_session` answers `session::get` for one session id.
+pub async fn guest_send_check<F, Fut>(payload: &Value, read_session: F) -> Result<(), String>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: Future<Output = Result<Value, String>>,
+{
+    if let Some(harness) = foreign(payload.get("harness").and_then(Value::as_str)) {
+        return Err(send_refusal(harness));
+    }
+    let Some(target) = payload
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    else {
+        return Ok(());
+    };
+    let unchecked = |reason: String| {
+        format!(
+            "`{SEND_ID}` to session {target} is not available through code-runner: the \
+             session's harness could not be checked ({reason})"
+        )
+    };
+    let response = read_session(target.to_string()).await.map_err(unchecked)?;
+    if response.is_null() {
+        return Ok(());
+    }
+    let stored = match response
+        .get("meta")
+        .filter(|meta| meta.is_object())
+        .map(|meta| meta.get("harness"))
+    {
+        Some(None | Some(Value::Null)) => None,
+        Some(Some(Value::String(harness))) => Some(harness.as_str()),
+        _ => return Err(unchecked("session::get returned malformed metadata".into())),
+    };
+    foreign(stored).map_or(Ok(()), |harness| Err(send_refusal(harness)))
+}
+
+/// A harness that is set, not empty and not iii. Copied from
+/// `agent_send_refusal_for` in `harness/src/functions/observe.rs`.
+fn foreign(harness: Option<&str>) -> Option<&str> {
+    harness.filter(|h| !h.is_empty() && *h != "iii")
+}
+
+fn send_refusal(harness: &str) -> String {
+    format!(
+        "`{SEND_ID}` is not available through code-runner for this conversation: an agent \
+         cannot send to a conversation that runs in another harness ({harness})"
+    )
 }

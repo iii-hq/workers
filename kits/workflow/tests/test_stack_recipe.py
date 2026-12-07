@@ -166,7 +166,7 @@ class StackRecipeTests(unittest.TestCase):
         self.assertEqual((Path(self.p) / "port").read_text().strip(), str(self.port))
 
     def end_sweep(self):
-        text = (KIT / "agents/workflow.md").read_text()
+        text = (KIT / "agents/workflow-run.md").read_text()
         at = text.index("first the end sweep: `shell::exec ") + len("first the end sweep: `shell::exec ")
         return json.JSONDecoder().raw_decode(text[at:])[0]["args"][1]
 

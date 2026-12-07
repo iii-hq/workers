@@ -704,9 +704,55 @@
     0 5px 24px -8px rgb(0 0 0 / 16%);
 }
 
+/* The pickers' row is one 32px control tall whatever a worker injects: a
+   36px chip (the Directory's run settings) grew the composer by 2px the
+   moment an agent that has one was picked. */
+.composer-shell .composer-desktop-toolbar > :first-child {
+  height: 2rem;
+}
+
 .composer-shell .composer-desktop-toolbar {
   position: relative;
   padding: 0 10px 10px;
+  /* The row is its own container: its pickers fold against the composer's
+     width, not the pane's (the composer is capped in a wide pane). */
+  container-type: inline-size;
+}
+
+/* Every picker stays in the row and folds to its icon as the row narrows,
+   least important first, so the model's name is the last to give way. The
+   choice stays in each trigger's accessible name. Order: memory and
+   permissions first, then the judge (the judge worker folds its own picker
+   at the same width, judge/ui/styles.css), then the agent. */
+@container (max-width: 40rem) {
+  .composer-fold:is([data-fold="memory"], [data-fold="permissions"])
+    :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+    display: none;
+  }
+}
+
+@container (max-width: 36rem) {
+  .composer-fold[data-fold="controls"] .composer-fold-label {
+    display: none;
+  }
+}
+
+@container (max-width: 30rem) {
+  /* The effort gives way before the model's name: a squeezed row read
+     "S.. H", and picking an agent with its own effort shifted the row. */
+  .composer-desktop-toolbar .composer-model-effort {
+    display: none;
+  }
+
+  .composer-fold[data-fold="agent"]
+    :is(.composer-agent-label, .composer-agent-trigger > .lucide-chevron-down) {
+    display: none;
+  }
+
+  .composer-fold[data-fold="agent"] .composer-agent-trigger {
+    justify-content: center;
+    min-width: 32px;
+  }
 }
 
 /* The voice worker's recording bar takes over the toolbar row while you

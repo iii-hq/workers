@@ -225,6 +225,13 @@ pub struct TurnOptions {
     /// prefix; its digests are merged into `preloaded_contracts`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seeded_contracts: Option<String>,
+    /// The directory profiles this session added to its frozen prompt with
+    /// `harness::agent::extend`, in call order (at most four): their text is
+    /// already in `system_prompt` and their contract digests in
+    /// `preloaded_contracts`. Travels with `agent`: inherited and shed with
+    /// it, and resolved again for a spawned child that inherits the profile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_extensions: Vec<String>,
     /// The session's pinned response language. Set once from the first user
     /// message whose prose detects reliably (mirrored in session metadata
     /// `response_language`), inherited by every later turn and copied to
@@ -762,6 +769,7 @@ pub(crate) mod tests {
                 max_transient_resumes: 1,
                 preloaded_contracts: None,
                 seeded_contracts: None,
+                agent_extensions: Vec::new(),
                 system_prompt_ref: None,
                 response_language: None,
                 composer_args: None,
@@ -1106,6 +1114,7 @@ pub(crate) mod tests {
         assert_eq!(r.options.agent, None);
         assert_eq!(r.options.preloaded_contracts, None);
         assert_eq!(r.options.seeded_contracts, None);
+        assert!(r.options.agent_extensions.is_empty());
         assert_eq!(r.options.response_language, None);
         assert_eq!(r.options.composer_args, None);
     }

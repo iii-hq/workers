@@ -26,9 +26,10 @@ pub const ON_SESSION_DELETED_DESC: &str =
 /// Functions the agent may NOT observe, in any shape: the harness's own
 /// functions (turn events, hook points, internal handlers) — all but
 /// `harness::on-timer`, the deadline agents arm for themselves. A session
-/// notified of its own turn ending would wake itself forever, and child
-/// outcomes belong in the medium the children write — never in an observer
-/// on their turns. The agent's post-turn validator is observed through its
+/// notified of its own turn ending would wake itself forever, and a child's
+/// end reaches its parent through the harness-owned child report
+/// (`harness::child-report`, which this rule also keeps agents from
+/// observing) — never through an observer on its turns. The agent's post-turn validator is observed through its
 /// own path before this rule applies.
 pub fn is_forbidden_source(function_id: &str) -> bool {
     function_id.starts_with("harness::") && function_id != crate::timer::ON_TIMER_FN
@@ -43,6 +44,7 @@ mod tests {
         assert!(is_forbidden_source("harness::on-turn-completed"));
         assert!(is_forbidden_source("harness::hook::on-pre-generate"));
         assert!(is_forbidden_source("harness::notify_agent"));
+        assert!(is_forbidden_source("harness::child-report"));
         assert!(!is_forbidden_source("harness::on-timer"));
         assert!(!is_forbidden_source("cron::on-tick"));
         assert!(!is_forbidden_source("publish"));

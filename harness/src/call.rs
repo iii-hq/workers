@@ -1211,6 +1211,27 @@ pub(crate) fn old_gate_refusal(
     })
 }
 
+/// The `is_error` result for a call to an id the engine does not know in
+/// `namespace` right now, naming the permitted id the model most likely meant
+/// (see [`closest_permitted`]). A worker still starting registers its
+/// functions later, so it never says a retry must fail.
+pub(crate) fn unregistered_result(
+    function_id: &str,
+    namespace: &str,
+    did_you_mean: Option<&str>,
+) -> ResultData {
+    let hint = did_you_mean
+        .map(|id| format!(" Did you mean {id}?"))
+        .unwrap_or_default();
+    invocation_error_result(
+        Some("function_not_found".into()),
+        format!(
+            "{function_id}: no function with this id is registered in namespace {namespace} \
+             right now, so it was not called.{hint}"
+        ),
+    )
+}
+
 /// The id permitted in `namespace` and registered there closest to
 /// `function_id` when `function_id` itself is not registered at all (in any
 /// namespace) — a model retyping a long id (a hashed worker name) corrupts it.
@@ -1231,13 +1252,19 @@ pub fn closest_permitted(
         return None;
     }
     let limit = (function_id.chars().count() / 8).max(2);
+    // A native tool's wire name spells `::` as `__`; written in `agent_call`
+    // it still means the `::` id.
+    let unwired = function_id.replace("__", "::");
     snapshot
         .functions
         .iter()
         .filter(|f| f.namespace == namespace)
         .map(|f| f.function_id.as_str())
         .filter(|id| policy.allows_in(namespace, id))
-        .map(|id| (edit_distance(function_id, id), id))
+        .map(|id| {
+            let distance = edit_distance(function_id, id).min(edit_distance(&unwired, id));
+            (distance, id)
+        })
         .filter(|(distance, _)| *distance <= limit)
         .min()
         .map(|(_, id)| id.to_string())
@@ -3358,6 +3385,29 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("did you mean")
+        );
+    }
+
+    /// A native tool's wire name (`::` spelled `__`) written in `agent_call`
+    /// is hinted toward the id it spells, which is past the edit limit.
+    #[test]
+    fn a_wire_name_is_hinted_toward_the_id_it_spells() {
+        let policy = CompiledPolicy::from(Some(&FunctionPolicy {
+            allow: vec!["*".into()],
+            ..Default::default()
+        }));
+        let snapshot = crate::discovery::snapshot_of(vec![d("default", "harness::agent::extend")]);
+        let hint = closest_permitted("default", "harness__agent__extend", &policy, &snapshot);
+        assert_eq!(hint.as_deref(), Some("harness::agent::extend"));
+        let refusal = unregistered_result("harness__agent__extend", "default", hint.as_deref());
+        assert!(refusal.is_error);
+        assert_eq!(refusal.details["error"]["code"], "function_not_found");
+        // "Right now", never "will fail again": a worker still starting
+        // registers the id later.
+        assert_eq!(
+            refusal.details["error"]["message"],
+            "harness__agent__extend: no function with this id is registered in namespace \
+             default right now, so it was not called. Did you mean harness::agent::extend?"
         );
     }
 

@@ -18,7 +18,12 @@ const harness = vi.hoisted(() => {
       this.providerId = providerId
     }
   }
-  return { SignInRequiredError, outcomes: [] as Array<'rejected' | 'ok'> }
+  return {
+    SignInRequiredError,
+    outcomes: [] as Array<'rejected' | 'ok'>,
+    /** A fixed outcome per provider, for plans that wait on several. */
+    byProvider: {} as Record<string, 'rejected' | 'ok'>,
+  }
 })
 
 // Each wait-models step takes the next outcome: Codex turning the sign-in
@@ -34,7 +39,9 @@ vi.mock('@/lib/onboarding/api', () => ({
   SignInRequiredError: harness.SignInRequiredError,
   runStep: async (step: PlanStep) => {
     if (step.kind !== 'wait-models') return { note: 'done' }
-    if (harness.outcomes.shift() === 'rejected') {
+    const outcome =
+      harness.byProvider[step.providerId] ?? harness.outcomes.shift()
+    if (outcome === 'rejected') {
       throw new harness.SignInRequiredError(
         step.providerId,
         'Codex rejected the current session. Sign in with ChatGPT again.',
@@ -62,6 +69,7 @@ function Probe() {
 afterEach(() => {
   for (const unmount of unmounts.splice(0)) unmount()
   harness.outcomes = []
+  harness.byProvider = {}
 })
 
 const WAIT_CODEX: PlanStep[] = [
@@ -106,5 +114,51 @@ describe('useOnboarding sign-in needed', () => {
       await hook().refresh()
     })
     expect(hook().signInNeeded.size).toBe(0)
+  })
+
+  it('goes on with the provider that connected when Codex is not signed in', async () => {
+    harness.byProvider = { 'openai-codex': 'rejected', 'claude-code': 'ok' }
+    const hook = await mount()
+    const plan: PlanStep[] = [
+      { kind: 'wait-models', providerId: 'openai-codex', title: 'Codex' },
+      { kind: 'wait-models', providerId: 'claude-code', title: 'Claude Code' },
+    ]
+
+    await act(async () => {
+      expect(await hook().run('models', plan)).toBe(true)
+    })
+    // No error: Codex is a quiet "not connected" line, and its row offers
+    // the sign-in; Claude Code connected.
+    const statuses = hook().activity.map((entry) => entry.status)
+    expect(statuses).not.toContain('failed')
+    expect(statuses).toContain('done')
+    expect(
+      hook().activity.find((entry) => entry.title.includes('Codex'))?.note,
+    ).toMatch(/^not connected: Codex rejected/)
+    expect(hook().signInNeeded.has('openai-codex')).toBe(true)
+  })
+
+  it('is an error only when no provider connects', async () => {
+    harness.byProvider = {
+      'openai-codex': 'rejected',
+      'claude-code': 'rejected',
+    }
+    const hook = await mount()
+    await act(async () => {
+      expect(
+        await hook().run('models', [
+          { kind: 'wait-models', providerId: 'openai-codex', title: 'Codex' },
+          {
+            kind: 'wait-models',
+            providerId: 'claude-code',
+            title: 'Claude Code',
+          },
+        ]),
+      ).toBe(false)
+    })
+    expect(hook().activity.map((entry) => entry.status)).toEqual([
+      'failed',
+      'failed',
+    ])
   })
 })

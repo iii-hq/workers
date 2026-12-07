@@ -4,7 +4,11 @@
 //! with the guidance as the observer's `inject_prompt` arg, and the engine
 //! disposes the observer once the worker stays disconnected, so the guidance is
 //! presence-gated: a deployment without the workflow worker never pays for it,
-//! and every static prompt variant shares this one copy.
+//! and every static prompt variant shares this one copy. The observer's filter
+//! leaves out node sessions (`wf_*`) and sessions whose hook input names the
+//! kit's own orchestrator profile, `agent_id: "workflow"`, whose prompt carries
+//! its own run protocol; a harness that sends no `agent_id` gives the guidance
+//! to every other session.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

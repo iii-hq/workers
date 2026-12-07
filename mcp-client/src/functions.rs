@@ -182,34 +182,95 @@ pub fn callback_url_from(query: &HashMap<String, String>, redirect_uri: &str) ->
     format!("{redirect_uri}?{}", pairs.finish())
 }
 
-/// The static HTML of the callback page, styled as one console `Cell`.
+/// The layout of the callback pages, styled as one console `Cell`, with a
+/// heading slot (title and heading) and a next-step slot.
 const CALLBACK_PAGE: &str = include_str!("callback_page.html");
+const HEADING_SLOT: &str = "{{heading}}";
+const NEXT_STEP_SLOT: &str = "{{next_step}}";
 
-/// The one page of the callback route, whatever the request held: it
-/// reflects nothing.
-pub fn callback_page() -> HttpReply {
+/// What the callback route tells the person after a browser sign-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallbackOutcome {
+    /// The code was exchanged and the server is ready.
+    Connected,
+    /// The code was exchanged; the server was not ready within the wait.
+    NotConfirmed,
+    /// The provider answered a live sign-in with `access_denied`.
+    Denied,
+    /// Anything else: a wrong, missing, expired or reused `state`, a refused
+    /// code, a wrong issuer or a removed server.
+    Failed,
+}
+
+impl CallbackOutcome {
+    /// The fixed heading and next step of the outcome's page.
+    pub fn texts(self) -> (&'static str, &'static str) {
+        match self {
+            CallbackOutcome::Connected => (
+                "Connected",
+                "The server is ready to use. You can close this tab and return to MCP Client.",
+            ),
+            CallbackOutcome::NotConfirmed => (
+                "Authorization received",
+                "The connection is not confirmed yet. Return to MCP Client and check the server. If it is not connected, start the sign-in again.",
+            ),
+            CallbackOutcome::Denied => (
+                "Access denied",
+                "The provider did not grant access, so nothing was connected. Return to MCP Client and start the sign-in again.",
+            ),
+            CallbackOutcome::Failed => (
+                "Sign-in could not be completed",
+                "This sign-in may be invalid, expired or already used. Return to MCP Client and check the server. If it is not connected, start the sign-in again.",
+            ),
+        }
+    }
+}
+
+/// The page of one outcome. Only the outcome's constant texts fill the
+/// layout: nothing from the request reaches the body.
+pub fn callback_page(outcome: CallbackOutcome) -> HttpReply {
+    let (heading, next_step) = outcome.texts();
+    let body = CALLBACK_PAGE
+        .replace(HEADING_SLOT, heading)
+        .replace(NEXT_STEP_SLOT, next_step);
     HttpReply {
         status_code: 200,
         headers: BTreeMap::from([
             ("cache-control".into(), "no-store".into()),
             ("content-type".into(), "text/html; charset=utf-8".into()),
         ]),
-        body: CALLBACK_PAGE.into(),
+        body,
     }
 }
 
-/// The callback route. Success and failure answer the same page: the outcome
-/// reaches the operator through the `login` and `state` events, and nothing
-/// about the request is logged.
+/// The callback route: finishes the sign-in the request's `state` started
+/// and answers the page of its outcome. The wait for the connection ends
+/// `Timings::callback_wait` after the request arrived. Of `error` only the
+/// comparison with `access_denied` is read, `error_description` never, and
+/// nothing about the request is logged.
 pub async fn handle_callback(
     manager: &Manager,
     host: &dyn Host,
     request: CallbackRequest,
 ) -> HttpReply {
+    let arrived = tokio::time::Instant::now();
+    let query = &request.query_params;
+    let denied = query.get("error").is_some_and(|e| e == "access_denied");
+    // A denial that also carries a code is refused before any exchange.
+    let conflicting = denied && query.contains_key("code");
     let redirect_uri = auth::redirect_uri(host.http_port().await);
-    let url = callback_url_from(&request.query_params, &redirect_uri);
-    let _ = manager.login_complete(&url).await;
-    callback_page()
+    let url = callback_url_from(query, &redirect_uri);
+    let wait_until = arrived + manager.callback_wait();
+    let outcome = match manager
+        .login_finish(&url, Some(wait_until), conflicting)
+        .await
+    {
+        Ok((_, State::Ready)) => CallbackOutcome::Connected,
+        Ok(_) => CallbackOutcome::NotConfirmed,
+        Err(failure) if denied && failure.answered_without_code => CallbackOutcome::Denied,
+        Err(_) => CallbackOutcome::Failed,
+    };
+    callback_page(outcome)
 }
 
 /// Serves `OAUTH_CALLBACK` on the http worker's `GET` callback path. The
@@ -565,7 +626,7 @@ pub fn register_all(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
     register(
         iii,
         OAUTH_CALLBACK,
-        "Internal: the sign-in callback route on the http worker; finishes the sign-in the address's state started and answers one static page.",
+        "Internal: the sign-in callback route on the http worker; finishes the sign-in the address's state started and answers one of four fixed pages: connected, not confirmed, access denied or could not complete.",
         RegisterFunction::new_async(move |request: CallbackRequest| {
             let m = m.clone();
             async move {
@@ -676,48 +737,87 @@ mod tests {
     }
 
     #[test]
-    fn the_callback_page_is_static_and_not_cached() {
-        let page = callback_page();
-        assert_eq!(page.status_code, 200);
-        assert_eq!(
-            page.headers,
-            BTreeMap::from([
-                ("cache-control".to_string(), "no-store".to_string()),
-                (
-                    "content-type".to_string(),
-                    "text/html; charset=utf-8".to_string()
-                ),
-            ])
-        );
-        let body = &page.body;
-        assert!(body.starts_with("<!doctype html>"), "{body}");
-        let heading = "<h1>Return to MCP Client</h1>";
-        let instruction = "<p>You can close this tab and check your connection in MCP Client.</p>";
-        assert_eq!(body.matches(heading).count(), 1, "{body}");
-        assert_eq!(body.matches(instruction).count(), 1, "{body}");
-        assert!(body.find(heading) < body.find(instruction), "{body}");
-        assert_eq!(
-            body.matches("@media (prefers-color-scheme: dark)").count(),
-            1,
-            "{body}"
-        );
-        let lower = body.to_lowercase();
-        for banned in [
-            "<script",
-            "<link",
-            "<img",
-            "<iframe",
-            "<form",
-            "@import",
-            "url(",
-            "http:",
-            "https:",
-            "//",
-            "javascript:",
-            "src=",
-            "href=",
-        ] {
-            assert!(!lower.contains(banned), "the page holds {banned:?}");
+    fn the_callback_pages_are_fixed_and_not_cached() {
+        let outcomes = [
+            CallbackOutcome::Connected,
+            CallbackOutcome::NotConfirmed,
+            CallbackOutcome::Denied,
+            CallbackOutcome::Failed,
+        ];
+        let expected = [
+            (
+                "Connected",
+                "The server is ready to use. You can close this tab and return to MCP Client.",
+            ),
+            (
+                "Authorization received",
+                "The connection is not confirmed yet. Return to MCP Client and check the server. If it is not connected, start the sign-in again.",
+            ),
+            (
+                "Access denied",
+                "The provider did not grant access, so nothing was connected. Return to MCP Client and start the sign-in again.",
+            ),
+            (
+                "Sign-in could not be completed",
+                "This sign-in may be invalid, expired or already used. Return to MCP Client and check the server. If it is not connected, start the sign-in again.",
+            ),
+        ];
+        let mut bodies = Vec::new();
+        for (outcome, (heading, next_step)) in outcomes.into_iter().zip(expected) {
+            let page = callback_page(outcome);
+            assert_eq!(page.status_code, 200, "{outcome:?}");
+            assert_eq!(
+                page.headers,
+                BTreeMap::from([
+                    ("cache-control".to_string(), "no-store".to_string()),
+                    (
+                        "content-type".to_string(),
+                        "text/html; charset=utf-8".to_string()
+                    ),
+                ]),
+                "{outcome:?}"
+            );
+            let body = &page.body;
+            assert!(body.starts_with("<!doctype html>"), "{body}");
+            let title = format!("<title>{heading}</title>");
+            let h1 = format!("<h1>{heading}</h1>");
+            let p = format!("<p>{next_step}</p>");
+            assert_eq!(body.matches(&title).count(), 1, "{body}");
+            assert_eq!(body.matches(&h1).count(), 1, "{body}");
+            assert_eq!(body.matches(heading).count(), 2, "{body}");
+            assert_eq!(body.matches(&p).count(), 1, "{body}");
+            assert_eq!(body.matches(next_step).count(), 1, "{body}");
+            assert!(body.find(&h1) < body.find(&p), "{body}");
+            assert!(!body.contains("{{") && !body.contains("}}"), "{body}");
+            assert_eq!(
+                body.matches("@media (prefers-color-scheme: dark)").count(),
+                1,
+                "{body}"
+            );
+            let lower = body.to_lowercase();
+            for banned in [
+                "<script",
+                "<link",
+                "<img",
+                "<iframe",
+                "<form",
+                "@import",
+                "url(",
+                "http:",
+                "https:",
+                "//",
+                "javascript:",
+                "src=",
+                "href=",
+            ] {
+                assert!(!lower.contains(banned), "{outcome:?} holds {banned:?}");
+            }
+            bodies.push(page.body);
+        }
+        for (i, a) in bodies.iter().enumerate() {
+            for b in &bodies[i + 1..] {
+                assert_ne!(a, b, "two outcomes share a page");
+            }
         }
     }
 

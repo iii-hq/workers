@@ -6,7 +6,6 @@ import {
   ClipboardCheck,
   Loader2,
   Plus,
-  SlidersVertical,
   Square,
 } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
@@ -60,6 +59,7 @@ import type {
   Attachment,
   ModelId,
   ModelOption,
+  SpeedLevel,
   ThinkingLevel,
 } from '@/types/chat'
 import type {
@@ -72,12 +72,6 @@ import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
 import './conversation-design.css'
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from '@/components/shadcn/popover'
-import { ComposerPill } from '@/components/ui/ComposerPill'
 import { composerCardClass, toolbarIconButtonClass } from './composer-chrome'
 import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
 import { LexicalShell } from './LexicalShell'
@@ -91,6 +85,7 @@ import { $fillComposerMarkdown } from './lexical/composer-markdown'
 import { effortOptionsFor, ModelPicker } from './ModelPicker'
 import { CYCLE_EFFORT_BINDING } from './PinnedModelMenu'
 import { nextHistoryTarget } from './queue-history'
+import { TOGGLE_FAST_BINDING, toggledSpeed } from './SpeedControl'
 import { useFileDrop } from './use-file-drop'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -294,6 +289,10 @@ interface ComposerProps {
    */
   showPermissionMode?: boolean
   thinkingLevel: ThinkingLevel
+  /** This chat's inference speed; shown for models that advertise a tier. */
+  speed?: SpeedLevel
+  /** Absent hides the Speed switch. */
+  onSpeedChange?: (next: SpeedLevel) => void
   /** Show the per-session working-directory picker (real backend only). */
   showWorkingDir?: boolean
   workingDir?: string | null
@@ -525,6 +524,8 @@ export function Composer({
   permissionModeLoading,
   showPermissionMode = true,
   thinkingLevel,
+  speed,
+  onSpeedChange,
   showWorkingDir,
   workingDir,
   showMemoryBank,
@@ -1054,56 +1055,43 @@ export function Composer({
   // any picker inside the card alike.
   const cycleEffortRef = useRef(cycleEffort)
   cycleEffortRef.current = cycleEffort
+  // ⌘⇧E flips Fast on a model that offers it (the Fast row names the chord).
+  // True when it did: only then does the chord claim the key.
+  const toggleFast = (): boolean => {
+    if (optionsDisabled || modelLocked || lockedModel || !onSpeedChange)
+      return false
+    const next = toggledSpeed(selectedOption, speed)
+    if (!next) return false
+    onSpeedChange(next)
+    return true
+  }
+  const toggleFastRef = useRef(toggleFast)
+  toggleFastRef.current = toggleFast
+  // Both chords reach the whole chat pane, not just the editor: pressed with
+  // the transcript focused (a click in the message area focuses the pane) they
+  // still apply. In a split each pane answers only for itself; a composer
+  // outside a workspace pane (an aside) keeps to its own card. The model menu
+  // renders outside the pane and answers ⌘⇧E itself (ModelPicker).
   useEffect(() => {
     const node = shell.current
     if (!node) return
+    const scope = node.closest<HTMLElement>('[data-workspace-pane-id]') ?? node
     const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.target instanceof Node) || !scope.contains(event.target))
+        return
+      if (bindingMatchesEvent(TOGGLE_FAST_BINDING, event)) {
+        if (toggleFastRef.current()) event.preventDefault()
+        return
+      }
       if (!bindingMatchesEvent(CYCLE_EFFORT_BINDING, event)) return
       event.preventDefault()
       cycleEffortRef.current()
     }
-    node.addEventListener('keydown', onKeyDown)
-    return () => node.removeEventListener('keydown', onKeyDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
   }, [])
 
   const reduceMotion = useReducedMotion()
-  /* The pickers after the model: a worker's controls (the judge), the
-   * agent, the memory bank and the permission mode, each on a named row of
-   * the Options popover. */
-  const extraPickers =
-    !!composerControls ||
-    !!agentPicker ||
-    (showMemoryBank && !!onMemoryBankChange) ||
-    showPermissionMode
-  const renderExtraPickers = () => (
-    <>
-      {composerControls}
-      {agentPicker ? (
-        <ComposerPickerRow label="Agent">
-          <ComposerActionsSlot layout="wide">{agentPicker}</ComposerActionsSlot>
-        </ComposerPickerRow>
-      ) : null}
-      {showMemoryBank && onMemoryBankChange ? (
-        <ComposerPickerRow label="Memory">
-          <BankPicker
-            value={memoryBank ?? null}
-            onChange={onMemoryBankChange}
-            disabled={optionsDisabled}
-          />
-        </ComposerPickerRow>
-      ) : null}
-      {showPermissionMode ? (
-        <ComposerPickerRow label="Permissions">
-          <PermissionModePicker
-            value={permissionMode}
-            onChange={onPermissionModeChange}
-            disabled={optionsDisabled || !!permissionModeLoading}
-          />
-        </ComposerPickerRow>
-      ) : null}
-    </>
-  )
-
   const renderActionButton = () =>
     isStreaming &&
     !(queueWhileStreaming && (hasText || attachments.length > 0)) ? (
@@ -1345,6 +1333,8 @@ export function Composer({
                     thinkingLevel={thinkingLevel}
                     onChange={onModelChange}
                     onThinkingLevelChange={onThinkingLevelChange}
+                    speed={speed}
+                    onSpeedChange={onSpeedChange}
                     disabled={optionsDisabled || modelLocked}
                     loading={catalogLoading}
                     showRefresh={false}
@@ -1408,6 +1398,8 @@ export function Composer({
                   thinkingLevel={thinkingLevel}
                   onChange={onModelChange}
                   onThinkingLevelChange={onThinkingLevelChange}
+                  speed={speed}
+                  onSpeedChange={onSpeedChange}
                   disabled={optionsDisabled || modelLocked}
                   loading={catalogLoading}
                   showRefresh={false}
@@ -1418,30 +1410,51 @@ export function Composer({
                   className="min-w-0 max-w-[24rem]"
                 />
               )}
-              {extraPickers ? (
-                <Popover>
-                  {/* The same pill language as the model picker beside it:
- icon, label, chevron. */}
-                  <PopoverTrigger render={<ComposerPill />}>
-                    <SlidersVertical aria-hidden className="size-4 shrink-0" />
-                    <span>Options</span>
-                    <ChevronDown aria-hidden className="size-4 shrink-0" />
-                  </PopoverTrigger>
-                  {/* Kept mounted: a worker's control keeps its state
- between opens, like the agent picker's list. */}
-                  <PopoverContent
-                    keepMounted
-                    align="start"
-                    side="top"
-                    sideOffset={8}
-                  >
-                    <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-0.5 px-0.5">
-                      <ComposerPickerListContext.Provider value>
-                        {renderExtraPickers()}
-                      </ComposerPickerListContext.Provider>
-                    </div>
-                  </PopoverContent>
-                </Popover>
+              {/* What the message goes out with, in the order it is
+ decided: a worker's controls (the judge), the agent, memory and
+ permissions. Each folds to its icon as the row narrows, least
+ important first (see `.composer-fold`); none hides behind a menu. */}
+              {composerControls ? (
+                <span
+                  className="composer-fold flex min-w-0 shrink-0 items-center gap-1"
+                  data-fold="controls"
+                >
+                  {composerControls}
+                </span>
+              ) : null}
+              {agentPicker ? (
+                <span
+                  className="composer-fold flex shrink-0 items-center"
+                  data-fold="agent"
+                >
+                  <ComposerActionsSlot layout="wide">
+                    {agentPicker}
+                  </ComposerActionsSlot>
+                </span>
+              ) : null}
+              {showMemoryBank && onMemoryBankChange ? (
+                <span
+                  className="composer-fold flex shrink-0 items-center"
+                  data-fold="memory"
+                >
+                  <BankPicker
+                    value={memoryBank ?? null}
+                    onChange={onMemoryBankChange}
+                    disabled={optionsDisabled}
+                  />
+                </span>
+              ) : null}
+              {showPermissionMode ? (
+                <span
+                  className="composer-fold flex shrink-0 items-center"
+                  data-fold="permissions"
+                >
+                  <PermissionModePicker
+                    value={permissionMode}
+                    onChange={onPermissionModeChange}
+                    disabled={optionsDisabled || !!permissionModeLoading}
+                  />
+                </span>
               ) : null}
             </div>
 
@@ -1523,6 +1536,8 @@ export function Composer({
         permissionModeLoading={permissionModeLoading}
         showPermissionMode={showPermissionMode}
         thinkingLevel={thinkingLevel}
+        speed={speed}
+        onSpeedChange={onSpeedChange}
         showWorkingDir={showWorkingDir}
         workingDir={workingDir}
         showMemoryBank={showMemoryBank}

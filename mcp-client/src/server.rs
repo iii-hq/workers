@@ -144,6 +144,9 @@ pub struct Timings {
     pub stable_after: Duration,
     pub stop_grace: Duration,
     pub relist_min_interval: Duration,
+    /// How long the callback route waits for the connection after a sign-in,
+    /// counted from the request's arrival.
+    pub callback_wait: Duration,
 }
 
 impl Default for Timings {
@@ -162,6 +165,7 @@ impl Default for Timings {
             stable_after: s(60),
             stop_grace: s(5),
             relist_min_interval: s(60),
+            callback_wait: s(20),
         }
     }
 }
@@ -276,11 +280,31 @@ impl std::fmt::Debug for LoginStart {
 }
 
 /// A sign-in waiting for its callback: the rmcp session, the store it saves
-/// to, and the resolved URL that store is bound to.
+/// to, the resolved URL that store is bound to, and the issuer rule of the
+/// provider's metadata.
 struct Login {
     session: AuthorizationSession,
     store: VaultCredentialStore,
     url: String,
+    issuer: auth::IssuerRule,
+}
+
+/// Why finishing a sign-in failed: the text `login_complete` returns, and
+/// whether a live sign-in was answered without a `code` by an issuer that
+/// passes the rule the code path applies.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoginFailure {
+    pub message: String,
+    pub answered_without_code: bool,
+}
+
+impl LoginFailure {
+    fn new(message: impl Into<String>) -> LoginFailure {
+        LoginFailure {
+            message: message.into(),
+            answered_without_code: false,
+        }
+    }
 }
 
 /// The text of every failure to read or refresh a sign-in session; rmcp's
@@ -318,14 +342,16 @@ async fn oauth_manager(
     Ok(manager)
 }
 
-/// Sets the metadata `challenge` points at, else the discovered one.
+/// Sets the metadata `challenge` points at, else the discovered one; the
+/// issuer rule it sets for a callback.
 async fn discover(
     manager: &mut AuthorizationManager,
     challenge: Option<&str>,
-) -> Result<(), AuthError> {
+) -> Result<auth::IssuerRule, AuthError> {
     let resolution = manager.resolve_metadata_from_challenge(challenge).await?;
+    let rule = auth::IssuerRule::of(&resolution.metadata);
     manager.set_metadata(resolution.metadata);
-    Ok(())
+    Ok(rule)
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -2554,6 +2580,11 @@ impl Manager {
         self.opts.stdio_enabled
     }
 
+    /// How long the callback route waits for a connection.
+    pub fn callback_wait(&self) -> Duration {
+        self.opts.timings.callback_wait
+    }
+
     /// The host this manager was built with.
     pub fn host(&self) -> Arc<dyn Host> {
         self.host.clone()
@@ -2807,13 +2838,14 @@ impl Manager {
         let store = s.store(&url);
         let started: Result<_, AuthError> = async {
             let mut manager = oauth_manager(&url, store.clone()).await?;
-            discover(&mut manager, challenge.as_deref()).await?;
+            let issuer = discover(&mut manager, challenge.as_deref()).await?;
             AuthorizationSession::new(manager, request)
                 .await
+                .map(|session| (session, issuer))
                 .map_err(|(_, e)| e)
         }
         .await;
-        let session = started.map_err(|e| auth::login_error_text(&e))?;
+        let (session, issuer) = started.map_err(|e| auth::login_error_text(&e))?;
         let authorize_url = session.get_authorization_url().to_string();
         let state = auth::state_of(&authorize_url).ok_or("sign-in failed")?;
         let now = std::time::Instant::now();
@@ -2821,6 +2853,7 @@ impl Manager {
             session,
             store,
             url,
+            issuer,
         };
         self.logins.insert(state, server, login, now);
         let expires_at = self.logins.pending(server, now).unwrap_or_default();
@@ -2835,19 +2868,53 @@ impl Manager {
     /// Finishes the sign-in the callback's `state` started, whichever server
     /// that is, and connects it. The pending login is spent whatever the outcome.
     pub async fn login_complete(&self, callback_url: &str) -> Result<(String, State), String> {
-        let state = auth::state_of(callback_url).ok_or(
-            "this address holds no sign-in state; paste the whole address the browser ended on",
-        )?;
+        let finished = self.login_finish(callback_url, None, false).await;
+        finished.map_err(|failure| failure.message)
+    }
+
+    /// `login_complete` with its failure typed. The wait for the connection
+    /// ends by `wait_until` when one is given; `refuse_code` ends the live
+    /// sign-in without sending its code.
+    pub async fn login_finish(
+        &self,
+        callback_url: &str,
+        wait_until: Option<Instant>,
+        refuse_code: bool,
+    ) -> Result<(String, State), LoginFailure> {
+        let state = auth::state_of(callback_url).ok_or_else(|| {
+            LoginFailure::new(
+                "this address holds no sign-in state; paste the whole address the browser ended on",
+            )
+        })?;
         let now = std::time::Instant::now();
-        let (name, login) = self.logins.take(&state, now).ok_or(NONE_WAITING)?;
+        if refuse_code {
+            // Spent only when its issuer passes, as rmcp spends a code's state.
+            let issuer = auth::issuer_of(callback_url);
+            let pass = |login: &Login| login.issuer.accepts(issuer.as_deref());
+            let (name, _) = self
+                .logins
+                .take_if(&state, now, pass)
+                .ok_or_else(|| LoginFailure::new(NONE_WAITING))?;
+            self.emit_login(&name);
+            let refused = AuthError::AuthorizationFailed(String::new());
+            return Err(LoginFailure::new(auth::login_error_text(&refused)));
+        }
+        let (name, login) = self
+            .logins
+            .take(&state, now)
+            .ok_or_else(|| LoginFailure::new(NONE_WAITING))?;
         self.emit_login(&name);
+        let answered_without_code = auth::answered_without_code(callback_url, &login.issuer);
         let exchanged = {
             // rmcp saves the exchanged session without this guard: a refresh in
             // flight, which loaded the old session, saves first.
             let _refresh = login.store.acquire_refresh_guard().await;
             login.session.handle_callback_url(callback_url).await
         };
-        exchanged.map_err(|e| auth::login_error_text(&e))?;
+        exchanged.map_err(|e| LoginFailure {
+            message: auth::login_error_text(&e),
+            answered_without_code,
+        })?;
         let s = {
             let servers = self.servers.lock().await;
             let Some(s) = servers.get(&name).cloned() else {
@@ -2855,14 +2922,17 @@ impl Manager {
                 if let Err(e) = login.store.sign_out().await {
                     tracing::warn!("clearing the sign-in session of removed `{name}` failed: {e}");
                 }
-                return Err(format!("no server named `{name}`"));
+                return Err(LoginFailure::new(format!("no server named `{name}`")));
             };
             *s.handoff.lock().unwrap() = Some((login.url, login.session.auth_manager));
             s.restart(None).await;
             s
         };
         let mut status = s.status.subscribe();
-        let limit = self.opts.timings.http_handshake + self.opts.timings.list;
+        let mut limit = self.opts.timings.http_handshake + self.opts.timings.list;
+        if let Some(deadline) = wait_until {
+            limit = limit.min(deadline.saturating_duration_since(Instant::now()));
+        }
         let _ = timeout(limit, status.wait_for(|s| s.state != State::Connecting)).await;
         let state = s.status.borrow().state;
         Ok((name, state))
@@ -2947,6 +3017,11 @@ fn refused_url_target(url: &str) -> String {
 mod tests {
     use super::*;
     use crate::config::check_entry;
+
+    #[test]
+    fn the_callback_wait_defaults_to_20_seconds() {
+        assert_eq!(Timings::default().callback_wait, Duration::from_secs(20));
+    }
 
     #[test]
     fn a_server_error_message_is_cut_and_its_data_never_shown() {

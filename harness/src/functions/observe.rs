@@ -302,25 +302,21 @@ pub async fn invoke(
     // A control this harness answers itself, named in another namespace, would
     // reach that namespace's harness without this one's guards (a spawn there
     // seeds a parentless child): refuse it. The ones answered past here then
-    // all run in the implicit namespace.
+    // all run in the implicit namespace. A send is among them: the foreign
+    // harness check reads only this namespace's session store.
     let implicit = crate::clients::engine::resolve_namespace(function_id, None);
     if let Some(ns) = namespace.filter(|ns| *ns != implicit)
-        && (matches!(
-            function_id,
-            crate::functions::SPAWN_ID
-                | crate::functions::ASK_ID
-                | crate::description::SET_DESCRIPTION_ID
-        ) || is_locally_intercepted(
-            function_id,
-            arguments,
-            session_id,
-            caller_holds_session_lock,
-        ))
+        && is_harness_control(function_id)
     {
         return error_result(format!(
             "harness controls run only in this harness's namespace ({implicit}); \
              {function_id} was called in namespace {ns}"
         ));
+    }
+    if function_id == crate::functions::SEND_ID
+        && let Some(refusal) = agent_send_refusal(deps, arguments, session_id).await
+    {
+        return call::invocation_error_result(Some("agent_send_unsupported".into()), refusal);
     }
     if function_id == OBSERVE_ID {
         return intercept_observe(deps, arguments, session_id, caller, policy).await;
@@ -423,6 +419,21 @@ pub fn is_locally_intercepted(
         || matches!(function_id, OBSERVE_ID | UNOBSERVE_ID)
 }
 
+/// The controls this harness answers itself, in its own namespace, instead
+/// of dispatching them: the turn loop's own and every [`is_locally_intercepted`] id.
+pub fn is_harness_control(function_id: &str) -> bool {
+    matches!(
+        function_id,
+        crate::functions::SEND_ID
+            | crate::functions::SPAWN_ID
+            | crate::functions::ASK_ID
+            | crate::description::SET_DESCRIPTION_ID
+            | crate::agent_extend::EXTEND_ID
+            | OBSERVE_ID
+            | UNOBSERVE_ID
+    )
+}
+
 /// A harness-hosted event, hook or internal trigger target (`harness::on-timer`,
 /// `harness::on-session-deleted`, `harness::hook::on-pre-call`, ...). Its
 /// handler trusts its input, and an agent call carries the harness worker's
@@ -451,6 +462,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == "kanban::question::answer"
         || function_id == crate::state::CLAIM_NAMESPACE_ID
         || function_id == crate::bindings::OBSERVERS_DISPOSE_ID
+        // A forged child-report event would use up a sibling's report.
+        || function_id == crate::child_report::SOURCE_ID
         || function_id == crate::functions::EDIT_QUEUED_ID
         // Console controls that name any session: removing another session's
         // queued message, or disposing a whole session tree's observers.
@@ -463,15 +476,70 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // The target of every binding's observer: a direct call names its
         // binding in the payload, so it could deliver into another session.
         || function_id == crate::functions::observer_deliver::DELIVER_ID
+        // Another harness's turn controls, and the calls its worker makes
+        // back: an agent must not drive an agent that runs with its own
+        // permissions.
+        || is_foreign_harness_control(function_id)
+        || function_id == crate::functions::ext_turn::REPORT_ID
+        || function_id == crate::functions::ext_turn::ASK_OPEN_ID
         || [
             "harness::state::",
             "provider::openai-codex::login::",
             "provider::openai-codex::auth::",
             "provider-openai-codex::state::",
             "mcp-client::",
+            // `acp-client::agents::probe` starts processes.
+            "acp-client::",
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
+}
+
+/// `<ns>::harness::turn|cancel|answer`: what this harness calls in the worker
+/// that runs a foreign conversation. This harness's own `harness::turn` has no
+/// namespace before it, so it never matches.
+fn is_foreign_harness_control(function_id: &str) -> bool {
+    use crate::functions::harnesses::{ANSWER_SUFFIX, CANCEL_SUFFIX, TURN_SUFFIX};
+    [TURN_SUFFIX, CANCEL_SUFFIX, ANSWER_SUFFIX]
+        .iter()
+        .any(|suffix| function_id.ends_with(suffix))
+}
+
+/// An agent's send to a conversation another harness runs, refused: that
+/// harness's agent works with its own permissions. `requested` is the send's
+/// `harness`, `stored` the target session's stored one.
+pub(crate) fn agent_send_refusal_for(
+    requested: Option<&str>,
+    stored: Option<&str>,
+) -> Option<String> {
+    let foreign = |h: &&str| !h.is_empty() && *h != crate::functions::harnesses::III;
+    requested
+        .filter(foreign)
+        .or(stored.filter(foreign))
+        .map(|h| {
+            format!("An agent cannot send to a conversation that runs in another harness ({h}).")
+        })
+}
+
+/// [`agent_send_refusal_for`] for an agent's `harness::send` made in
+/// `caller`'s turn. The caller's own session runs in iii, so a send to it
+/// needs no read; a failed read refuses.
+async fn agent_send_refusal(deps: &Deps, arguments: &Value, caller: &str) -> Option<String> {
+    let requested = arguments.get("harness").and_then(Value::as_str);
+    if let Some(refusal) = agent_send_refusal_for(requested, None) {
+        return Some(refusal);
+    }
+    let target = arguments
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty() && *id != caller)?;
+    match deps.session().await.stored(target).await {
+        Ok(stored) => agent_send_refusal_for(None, stored.as_ref()?.harness.as_deref()),
+        Err(error) => Some(format!(
+            "An agent's send to {target} was refused: the harness it runs in could not be \
+             read ({error})."
+        )),
+    }
 }
 
 /// `workflow::start` trusts the `caller_fs_root` its pre-call hook stamps from
@@ -901,11 +969,10 @@ async fn handle(
     let cfg = deps.cfg().await;
     // Leafness is lineage, not a policy shape: a root under a narrow
     // allow-list cannot spawn either, and must keep both binding shapes.
-    let has_parent = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
-        .await?
-        .is_some_and(|record| {
-            record.parent.is_some() || record.display_parent_session_id.is_some()
-        });
+    let turn = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    let has_parent = turn
+        .as_ref()
+        .is_some_and(|r| r.parent.is_some() || r.display_parent_session_id.is_some());
     reject_leaf_control_plane(
         policy,
         has_parent,
@@ -1017,11 +1084,21 @@ async fn handle(
             crate::bindings::dispose_observer(deps, &binding.id).await;
             let _ = store.delete(&binding.id).await;
             return Err(HarnessError::InvalidRequest(format!(
-                "observing `{}` failed: {reason}",
-                req.function_id
+                "observing `{}` failed: {reason}{}",
+                req.function_id,
+                no_args_hint(&reason)
             )));
         }
     };
+
+    // A wake of its own on the work: this turn's children report only failures.
+    // shortcut: a child ending during the readiness wait still reports success, accepted as one extra report.
+    if crate::bindings::is_armed_wake(&binding, 0)
+        && crate::child_report::is_own_wake(&binding)
+        && let Some(turn) = &turn
+    {
+        crate::child_report::report_failures_only(deps, session_id, turn.created_at).await;
+    }
 
     let notes: Vec<String> = [
         pending
@@ -1052,6 +1129,16 @@ enum Readiness {
     Pending,
     /// Ended in `error` or `disposed`: the reason's code and message.
     Failed(String),
+}
+
+/// The engine's reason carries no closing period, so the hint brings its own.
+fn no_args_hint(reason: &str) -> &'static str {
+    if reason.starts_with("INVALID_ARGS") && reason.contains("takes no args") {
+        ". Drop `args` and choose calls with `filters` on its `input.<field>` instead, e.g. \
+         {\"input.scope\": {\"$eq\": \"<scope>\"}, \"input.key\": {\"$eq\": \"<key>\"}}."
+    } else {
+        ""
+    }
 }
 
 async fn readiness(handle: &ObserverHandle) -> Readiness {
@@ -1133,16 +1220,19 @@ fn compose_note(notes: Vec<String>, can_unobserve: bool) -> Option<String> {
 
 /// Turn events (and every other harness function but the timer; the post-turn
 /// validator is handled before this guard) are not agent-observable in ANY
-/// shape: child outcomes reach a parent through the medium the children
-/// write, never through an observer on their turns. Runs before target
+/// shape: a child's end reaches its parent through the harness-owned
+/// `harness::child-report` wake, never through an observer on its turns. Runs before target
 /// resolution, so wake, call, and would-be spawn shapes all hit it.
 fn reject_forbidden_source(function_id: &str) -> Result<(), HarnessError> {
     if subscriptions::is_forbidden_source(function_id) {
         return Err(HarnessError::InvalidRequest(format!(
             "cannot observe harness function `{function_id}`: turn events are not \
              agent-observable. Watch what the work WRITES instead — observe the state keys or \
-             database rows the tasks update (omit `target` for a wake). To wait on a child, \
-             arm this BEFORE `harness::spawn`: `harness::observe {{ \"function_id\": \
+             database rows the tasks update (omit `target` for a wake). A spawned child's end \
+             already wakes you, except a success when its spawn result said only a failed end \
+             wakes you, or at all when it said no report will come; to wait on \
+             what a child writes, arm this BEFORE \
+             `harness::spawn`: `harness::observe {{ \"function_id\": \
              \"state::on-changed\", \"filters\": {{ \"input.scope\": {{ \"$eq\": \"<scope>\" }}, \
              \"input.key\": {{ \"$eq\": \"<key the child writes>\" }} }} }}`. An agent observes only \
              `{}`, and `{}` with a validator `target` scoped to its own session or to \
@@ -2122,9 +2212,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// Turn events are not agent-observable in ANY shape — child outcomes
-    /// flow through the medium children write, never through an observer on
-    /// their turns. The guard runs before target resolution, so wake, call,
+    /// Turn events are not agent-observable in ANY shape — a child's end
+    /// reaches its parent through the harness-owned `harness::child-report`
+    /// wake, never through an observer on its turns. The guard runs before target resolution, so wake, call,
     /// and would-be spawn shapes all hit it. The timer is the one exception.
     #[test]
     fn turn_events_are_not_observable_in_any_shape() {
@@ -2133,9 +2223,15 @@ pub(crate) mod tests {
             crate::events::ON_TURN_COMPLETED_FN,
             crate::hooks::ON_PRE_GENERATE_FN,
             "harness::notify_agent",
+            "harness::child-report",
         ] {
             let err = reject_forbidden_source(id).unwrap_err().to_string();
             assert!(err.contains("not agent-observable"), "{id}: {err}");
+            assert!(
+                err.contains("except a success when its spawn result said only a failed end")
+                    && err.contains("no report will come"),
+                "{id}: {err}"
+            );
             assert!(
                 err.contains("observe the state keys"),
                 "{id} must point at the medium instead: {err}"
@@ -2898,6 +2994,7 @@ pub(crate) mod tests {
         "harness::state::compare-and-set",
         "state::claim-namespace",
         "engine::observers::dispose",
+        "harness::child-report",
         "provider::openai-codex::login::start",
         "provider::openai-codex::login::poll",
         "provider::openai-codex::login::cancel",
@@ -2921,6 +3018,15 @@ pub(crate) mod tests {
         // Console controls that take any session's id.
         crate::functions::UNQUEUE_ID,
         crate::functions::TEARDOWN_ID,
+        // Another harness's turn controls, and the calls its worker makes
+        // back: an agent must not drive an agent that runs with its own
+        // permissions. The probe starts processes.
+        "acp-x::harness::turn",
+        "claude::harness::cancel",
+        "a::harness::answer",
+        crate::functions::ext_turn::REPORT_ID,
+        crate::functions::ext_turn::ASK_OPEN_ID,
+        "acp-client::agents::probe",
     ];
 
     pub(crate) fn disconnected_deps() -> Deps {
@@ -3072,10 +3178,12 @@ pub(crate) mod tests {
             )
         };
         let self_send = json!({ "session_id": "owner", "message": "hi" });
+        let other_send = json!({ "session_id": "s2", "message": "hi" });
         for (id, args) in [
             (OBSERVE_ID, &observe),
             (UNOBSERVE_ID, &observe),
             (crate::functions::SEND_ID, &self_send),
+            (crate::functions::SEND_ID, &other_send),
             (crate::functions::SPAWN_ID, &observe),
             (crate::functions::ASK_ID, &observe),
         ] {
@@ -3098,13 +3206,8 @@ pub(crate) mod tests {
             .unwrap_or_else(|_| panic!("{id} in zz-a was dispatched"));
             assert_eq!(result.details["error"], refusal(id));
         }
-        // Any other harness function, and a send to another session, is an
-        // ordinary call there.
-        let other_send = json!({ "session_id": "other", "message": "hi" });
-        for (id, args) in [
-            ("harness::status", &observe),
-            (crate::functions::SEND_ID, &other_send),
-        ] {
+        // Any other harness function is an ordinary call there.
+        for (id, args) in [("harness::status", &observe)] {
             let result = tokio::time::timeout(
                 wait,
                 invoke(
@@ -3125,6 +3228,62 @@ pub(crate) mod tests {
                 "{id} was refused"
             );
         }
+    }
+
+    #[test]
+    fn agents_cannot_call_foreign_harness_controls() {
+        for id in [
+            "acp-x::harness::turn",
+            "claude::harness::cancel",
+            "a::harness::answer",
+            "harness::turn::report",
+            "harness::ask::open",
+            "acp-client::agents::probe",
+        ] {
+            assert!(agent_call_forbidden(id), "{id} must be forbidden");
+        }
+        // This harness's own turn step is not another harness's control.
+        assert!(!is_foreign_harness_control("harness::turn"));
+        assert!(!agent_call_forbidden("harness::turn"));
+    }
+
+    #[test]
+    fn an_agent_send_to_a_foreign_harness_is_refused() {
+        for (requested, stored) in [(Some("acp-x"), None), (None, Some("acp-x"))] {
+            let refusal = agent_send_refusal_for(requested, stored)
+                .unwrap_or_else(|| panic!("{requested:?}/{stored:?} must be refused"));
+            assert!(refusal.contains("acp-x"), "{refusal}");
+        }
+        for (requested, stored) in [(Some("iii"), Some("iii")), (None, None)] {
+            assert_eq!(agent_send_refusal_for(requested, stored), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn invoke_refuses_an_agent_send_naming_a_foreign_harness() {
+        let deps = disconnected_deps();
+        let engine = deps.engine().await;
+        let policy = policy_allowing(&["*"]);
+        let args = json!({ "session_id": "s2", "message": "hi", "harness": "acp-x" });
+        // No engine is connected: a refusal must not wait on a read or a dispatch.
+        let result = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            invoke(
+                &deps,
+                &engine,
+                &policy,
+                crate::functions::SEND_ID,
+                None,
+                &args,
+                "owner",
+                false,
+                None,
+            ),
+        )
+        .await
+        .expect("the send was dispatched");
+        assert!(result.is_error);
+        assert_eq!(result.details["error"]["code"], "agent_send_unsupported");
     }
 
     #[test]
@@ -3695,6 +3854,21 @@ pub(crate) mod tests {
                 assert!(msg.contains(field), "{msg}");
             }
         }
+    }
+
+    #[test]
+    fn a_no_args_refusal_points_at_filters_and_others_get_no_hint() {
+        let reason = "INVALID_ARGS: `state::on-changed` takes no args: it declares no args_format";
+        assert_eq!(
+            format!("{reason}{}", no_args_hint(reason)),
+            "INVALID_ARGS: `state::on-changed` takes no args: it declares no args_format. Drop \
+             `args` and choose calls with `filters` on its `input.<field>` instead, e.g. \
+             {\"input.scope\": {\"$eq\": \"<scope>\"}, \"input.key\": {\"$eq\": \"<key>\"}}."
+        );
+        assert_eq!(
+            no_args_hint("FORBIDDEN: `state::on-changed` takes no args"),
+            ""
+        );
     }
 
     /// The registered functions only answer calls that bypassed the turn

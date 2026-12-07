@@ -5,6 +5,7 @@ use crate::PROVIDER_ID;
 use crate::errors::classify;
 use crate::sse::{PartialState, build_final, build_partial, handle_chunk, synthetic_error_event};
 use futures::StreamExt;
+use llm_router::chat::speed::{FastRequest, StandardFallback, fallback_warning, refused_fast};
 use llm_router::provider_scaffold::sse_transport::{
     CloseFraming, StreamEnd, TailFlush, append_utf8_chunk, classify_stream_end, drain_sse_blocks,
     error_chain, flush_tail, truncated_stream_error,
@@ -20,6 +21,11 @@ pub struct UpstreamArgs {
     pub headers: Vec<(&'static str, String)>,
     /// Report-and-continue notices for the final message (spec § stream contract).
     pub warnings: Vec<String>,
+    /// Set when the body asks for priority processing.
+    pub fast: Option<FastRequest>,
+    /// The same body without `service_tier`, sent once if the upstream
+    /// rejects the tier itself. A 429 is not retried (one rate limit).
+    pub standard_fallback: Option<StandardFallback>,
 }
 
 pub fn spawn_upstream(
@@ -55,40 +61,75 @@ async fn run_upstream(
     args: UpstreamArgs,
     tx: mpsc::Sender<AssistantMessageEvent>,
 ) {
-    let mut req = client.post(&args.api_url);
-    for (name, value) in &args.headers {
-        req = req.header(*name, value);
-    }
-    let resp = match req.json(&args.body).send().await {
+    let mut args = args;
+    let post = |body: &Value| {
+        let mut req = client.post(&args.api_url);
+        for (name, value) in &args.headers {
+            req = req.header(*name, value);
+        }
+        req.json(body).send()
+    };
+    let fetch_failed = |e: reqwest::Error| {
+        synthetic_error_event(
+            &format!("xai fetch failed: {}", error_chain(&e)),
+            &args.model,
+            ErrorKind::Transient,
+        )
+    };
+    let resp = match post(&args.body).await {
         Ok(r) => r,
         Err(e) => {
+            let _ = tx.send(fetch_failed(e)).await;
+            return;
+        }
+    };
+
+    // A rejected priority tier runs once more at standard. Reading the body
+    // consumes the response, so a failure is held as (status, text).
+    let settled = if resp.status().is_success() {
+        Ok(resp)
+    } else {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        let reason = refused_fast(status.as_u16(), &text).filter(|_| status.as_u16() != 429);
+        match (args.standard_fallback.take(), reason) {
+            (Some(fallback), Some(reason)) => {
+                tracing::warn!(model = %args.model, %status, "xai refused the priority tier; retrying at standard");
+                args.warnings
+                    .push(fallback_warning(&fallback.speed, &args.model, reason));
+                args.fast = None;
+                match post(&fallback.body).await {
+                    Ok(r) if r.status().is_success() => Ok(r),
+                    Ok(r) => {
+                        let status = r.status();
+                        Err((status, r.text().await.unwrap_or_default()))
+                    }
+                    Err(e) => {
+                        let _ = tx.send(fetch_failed(e)).await;
+                        return;
+                    }
+                }
+            }
+            _ => Err((status, text)),
+        }
+    };
+    let resp = match settled {
+        Ok(resp) => resp,
+        Err((status, text)) => {
+            let kind = classify(Some(status.as_u16()), &text);
+            let msg = if text.is_empty() {
+                format!("xai http {status}")
+            } else {
+                text
+            };
             let _ = tx
-                .send(synthetic_error_event(
-                    &format!("xai fetch failed: {}", error_chain(&e)),
-                    &args.model,
-                    ErrorKind::Transient,
-                ))
+                .send(synthetic_error_event(&msg, &args.model, kind))
                 .await;
             return;
         }
     };
 
-    let status = resp.status();
-    if !status.is_success() {
-        let text = resp.text().await.unwrap_or_default();
-        let kind = classify(Some(status.as_u16()), &text);
-        let msg = if text.is_empty() {
-            format!("xai http {status}")
-        } else {
-            text
-        };
-        let _ = tx
-            .send(synthetic_error_event(&msg, &args.model, kind))
-            .await;
-        return;
-    }
-
-    let mut state = PartialState::new(args.warnings);
+    let mut state = PartialState::new(args.warnings).with_fast(args.fast);
     if tx
         .send(AssistantMessageEvent::Start {
             partial: build_partial(&state, &args.model),
@@ -199,6 +240,8 @@ mod tests {
             body: serde_json::json!({ "stream": true }),
             headers: vec![("authorization", "Bearer sk-test".into())],
             warnings: vec![],
+            fast: None,
+            standard_fallback: None,
         }
     }
 

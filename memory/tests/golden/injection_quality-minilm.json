@@ -10,7 +10,7 @@
       "all": {
         "negatives": {
           "negative_clean_rate": 0.6585,
-          "negative_injected": 24,
+          "negative_injected": 23,
           "negatives": 41,
           "unmeasured": 0
         },
@@ -18,11 +18,11 @@
           "duplicate_queries": 0,
           "expected_injected": 0.7857,
           "injection_loss": [],
-          "irrelevant_injected": 182,
+          "irrelevant_injected": 185,
           "needed": 70,
           "queries": 62,
           "stale_alone": 0,
-          "stale_with_current": 5
+          "stale_with_current": 1
         }
       },
       "category:dated-event": {
@@ -66,7 +66,7 @@
           "duplicate_queries": 0,
           "expected_injected": 1.0,
           "injection_loss": [],
-          "irrelevant_injected": 31,
+          "irrelevant_injected": 30,
           "needed": 14,
           "queries": 14,
           "stale_alone": 0,
@@ -90,11 +90,11 @@
           "duplicate_queries": 0,
           "expected_injected": 0.9091,
           "injection_loss": [],
-          "irrelevant_injected": 22,
+          "irrelevant_injected": 26,
           "needed": 11,
           "queries": 10,
           "stale_alone": 0,
-          "stale_with_current": 5
+          "stale_with_current": 1
         }
       },
       "kind:chatter": {
@@ -124,7 +124,7 @@
       "kind:incidental-word": {
         "negatives": {
           "negative_clean_rate": 0.2222,
-          "negative_injected": 15,
+          "negative_injected": 14,
           "negatives": 9,
           "unmeasured": 0
         }
@@ -140,7 +140,7 @@
       "lang:en": {
         "negatives": {
           "negative_clean_rate": 0.6585,
-          "negative_injected": 24,
+          "negative_injected": 23,
           "negatives": 41,
           "unmeasured": 0
         },
@@ -160,17 +160,17 @@
           "duplicate_queries": 0,
           "expected_injected": 0.6471,
           "injection_loss": [],
-          "irrelevant_injected": 137,
+          "irrelevant_injected": 140,
           "needed": 34,
           "queries": 31,
           "stale_alone": 0,
-          "stale_with_current": 5
+          "stale_with_current": 1
         }
       },
       "split:dev": {
         "negatives": {
           "negative_clean_rate": 0.6154,
-          "negative_injected": 17,
+          "negative_injected": 16,
           "negatives": 26,
           "unmeasured": 0
         },
@@ -178,11 +178,11 @@
           "duplicate_queries": 0,
           "expected_injected": 0.76,
           "injection_loss": [],
-          "irrelevant_injected": 116,
+          "irrelevant_injected": 119,
           "needed": 50,
           "queries": 43,
           "stale_alone": 0,
-          "stale_with_current": 4
+          "stale_with_current": 0
         }
       },
       "split:test": {
@@ -422,7 +422,7 @@
           "needed": 70,
           "queries": 62,
           "stale_alone": 0,
-          "stale_with_current": 4
+          "stale_with_current": 1
         }
       },
       "category:dated-event": {
@@ -468,7 +468,7 @@
           "duplicate_queries": 0,
           "expected_injected": 1.0,
           "injection_loss": [],
-          "irrelevant_injected": 26,
+          "irrelevant_injected": 25,
           "needed": 14,
           "queries": 14,
           "stale_alone": 0,
@@ -495,11 +495,11 @@
           "duplicate_queries": 0,
           "expected_injected": 0.8182,
           "injection_loss": [],
-          "irrelevant_injected": 12,
+          "irrelevant_injected": 13,
           "needed": 11,
           "queries": 10,
           "stale_alone": 0,
-          "stale_with_current": 4
+          "stale_with_current": 1
         }
       },
       "kind:chatter": {
@@ -573,7 +573,7 @@
           "needed": 34,
           "queries": 31,
           "stale_alone": 0,
-          "stale_with_current": 4
+          "stale_with_current": 1
         }
       },
       "split:dev": {
@@ -595,7 +595,7 @@
           "needed": 50,
           "queries": 43,
           "stale_alone": 0,
-          "stale_with_current": 3
+          "stale_with_current": 0
         }
       },
       "split:test": {

@@ -20,6 +20,9 @@ struct Store {
     withdrawn: Option<Value>,
     metadata: Option<Value>,
     statuses: Vec<Value>,
+    /// What `acp-fake::harness::answer` answers; null answers an error.
+    worker_answer: Value,
+    worker_answers: Vec<Value>,
 }
 
 async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
@@ -144,6 +147,11 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                     }
                     "session::set-meta" => json!({}),
                     "harness::turn" => json!({}),
+                    "acp-fake::harness::answer" => {
+                        db.worker_answers.push(data.clone());
+                        rejected = db.worker_answer.is_null();
+                        db.worker_answer.clone()
+                    }
                     crate::events::ON_ASK_SETTLED_FN => {
                         db.events.push(data.clone());
                         data.clone()
@@ -952,4 +960,110 @@ async fn an_answer_being_delivered_still_counts_as_open() {
     db.lock().unwrap().rows.get_mut("s/q").unwrap()["state"] = json!("answering");
     assert_eq!(open_count(&deps, "s").await.unwrap(), 1);
     server.abort();
+}
+
+fn permission_request() -> AskRequest {
+    serde_json::from_value(
+        json!({"questions":[{"header":"Permission","question":"Run ls",
+        "options":[{"label":"Allow once"},{"label":"Reject"}]}],"about":{"class":"security"}}),
+    )
+    .unwrap()
+}
+
+fn permission_answer(question: &str) -> AnswerRequest {
+    serde_json::from_value(json!({"session_id":"s","question_id":question,
+        "answers":[{"header":"Permission","choice":"Allow once"}],"by":{"channel":"chat"}}))
+    .unwrap()
+}
+
+// Prevents: the answer to a harness worker's card starting an iii turn on a
+// session another harness runs, instead of reaching the waiting agent.
+#[tokio::test]
+async fn an_answer_to_a_worker_card_goes_to_its_namespace() {
+    let (deps, db, server) = fixture().await;
+    db.lock().unwrap().worker_answer = json!({"delivered": true});
+    accept_with(
+        &deps,
+        "s",
+        "t",
+        "q",
+        &permission_request(),
+        Some("acp-fake".into()),
+    )
+    .await
+    .unwrap();
+
+    let entry = answer(&deps, permission_answer("q")).await.unwrap();
+
+    assert_eq!(entry.state, AskState::Answered);
+    assert_eq!(entry.outcome, Some(Outcome::Answered));
+    assert_eq!(get(&deps, "s", "q").await.unwrap(), entry);
+    let store = db.lock().unwrap();
+    assert_eq!(
+        store.worker_answers,
+        [json!({"session_id":"s","turn_id":"t","question_id":"q",
+            "answers":[{"header":"Permission","choice":"Allow once"}],
+            "answer_text":"Permission: Allow once","dismissed":false})]
+    );
+    assert!(store.idem_reads.is_empty() && store.sends.is_empty());
+    assert!(
+        !store
+            .calls
+            .iter()
+            .any(|id| id == "harness::send" || id == "session::append"),
+        "{:?}",
+        store.calls
+    );
+    assert_eq!(store.events.len(), 1);
+    assert_eq!(store.events[0]["outcome"], "answered");
+    server.abort();
+}
+
+// Prevents: an answer retried into an agent whose request is gone, or
+// replayed as a message the worker never asked for.
+#[tokio::test]
+async fn an_undelivered_answer_settles_not_delivered_without_retry() {
+    let (deps, db, server) = fixture().await;
+    for (question, reply) in [
+        ("refused", json!({"delivered": false})),
+        ("failed", Value::Null),
+    ] {
+        db.lock().unwrap().worker_answer = reply;
+        accept_with(
+            &deps,
+            "s",
+            "t",
+            question,
+            &permission_request(),
+            Some("acp-fake".into()),
+        )
+        .await
+        .unwrap();
+
+        let entry = answer(&deps, permission_answer(question)).await.unwrap();
+
+        assert_eq!(entry.state, AskState::Answered, "{question}");
+        assert_eq!(entry.outcome, Some(Outcome::NotDelivered), "{question}");
+        assert!(!deps.ask_timers.is_armed(&format!("ask-retry:s/{question}")));
+        // A read after the fire-and-forget settle event orders it before the checks.
+        assert_eq!(get(&deps, "s", question).await.unwrap(), entry);
+    }
+    let store = db.lock().unwrap();
+    assert_eq!(store.worker_answers.len(), 2);
+    assert!(store.idem_reads.is_empty() && store.sends.is_empty());
+    assert_eq!(store.events.len(), 2);
+    server.abort();
+}
+
+#[test]
+fn stored_entries_without_deliver_to_still_parse() {
+    let entry: Entry = serde_json::from_value(json!({"session_id":"s","question_id":"q","turn_id":"t",
+        "questions":request(json!({})).questions,"about":{},"asked_at":0,"on_expiry":"block","state":"open"})).unwrap();
+    assert_eq!(entry.deliver_to, None);
+    assert!(
+        serde_json::to_value(&entry)
+            .unwrap()
+            .get("deliver_to")
+            .is_none()
+    );
 }

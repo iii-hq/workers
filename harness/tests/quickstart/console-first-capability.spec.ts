@@ -76,10 +76,8 @@ test('completes and reloads the first real Harness capability', async ({ page })
   await expect(chat).toHaveAttribute('data-chat-session-hydrated', 'true')
 
   await page.reload()
-  await page
-    .getByRole('button', { name: /^open use shell::exec exactly once/i })
-    .first()
-    .click()
+  // The sidebar title is a heading the model writes, not the prompt.
+  await page.locator(`[data-conversation-id="${sessionId}"]`).first().click()
   const reloaded = page.locator(`[data-chat-session-id="${sessionId}"]`)
   await expect(reloaded).toHaveAttribute('data-chat-session-hydrated', 'true')
   const reloadedUserMessage = reloaded.locator('[data-message-role="user"]', { hasText: PROMPT })

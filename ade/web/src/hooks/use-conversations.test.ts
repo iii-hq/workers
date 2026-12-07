@@ -20,6 +20,7 @@ import {
   applyConversationMetadataPatch,
   applyConversationStatusEvent,
   bumpSessionWatchEpoch,
+  CONSOLE_METADATA_KEYS,
   cancelHydrationRunsForSessions,
   completeFailedHydration,
   completePreSendMetaUpdate,
@@ -28,6 +29,7 @@ import {
   emptyConversation,
   type HydrationRun,
   type HydrationUpsert,
+  harnessStartingModel,
   markBackgroundedStale,
   markDurableStarted,
   markUnwatchedStale,
@@ -837,6 +839,33 @@ describe('reconnect hydration', () => {
 })
 
 describe('metadataFor', () => {
+  it('persists a chosen speed and reads it back; standard stays off the wire', () => {
+    const fast = metadataFor(conversation({ speed: 'fast' }))
+    expect(fast.speed).toBe('fast')
+    const restored = mergeConversationMeta(
+      undefined,
+      sessionMeta({ metadata: fast, message_count: 2 }),
+    )
+    expect(restored.speed).toBe('fast')
+
+    const standard = metadataFor(conversation({ speed: 'standard' }))
+    expect(standard).not.toHaveProperty('speed')
+    // A session written before speeds existed reads as standard.
+    expect(
+      mergeConversationMeta(
+        undefined,
+        sessionMeta({ metadata: standard, message_count: 2 }),
+      ).speed,
+    ).toBe('standard')
+    // Switching back to standard removes the key on the next write.
+    expect(
+      metadataFor(
+        conversation({ speed: 'standard', sessionMetadata: { speed: 'fast' } }),
+      ),
+    ).not.toHaveProperty('speed')
+    expect(CONSOLE_METADATA_KEYS).toContain('speed')
+  })
+
   it('round-trips the frozen agent profile identity and configuration', () => {
     const agentProfile = {
       id: 'reviewer',
@@ -2533,5 +2562,31 @@ describe('startingModel', () => {
     expect(startingModel(gone, valid, opus, sonnet)).toBe(opus)
     expect(startingModel(gone, valid, null, sonnet)).toBe(sonnet)
     expect(startingModel(null, valid, null, sonnet)).toBe(sonnet)
+  })
+})
+
+describe('harnessStartingModel', () => {
+  const keys = ['acp-a/one', 'acp-a/two']
+
+  it('starts on the last pick when this harness lists it', () => {
+    expect(
+      harnessStartingModel('acp-a', 'acp-a', 'acp-a/two', keys, 'acp-a/one'),
+    ).toBe('acp-a/two')
+  })
+
+  it("falls back to the harness's default, then its first model", () => {
+    expect(
+      harnessStartingModel('acp-a', 'acp-a', 'iii/x', keys, 'acp-a/two'),
+    ).toBe('acp-a/two')
+    expect(harnessStartingModel('acp-a', 'acp-a', 'iii/x', keys, null)).toBe(
+      'acp-a/one',
+    )
+  })
+
+  it('never picks from a list read for another harness, or outside the list', () => {
+    expect(
+      harnessStartingModel('acp-a', 'acp-b', null, keys, 'acp-a/one'),
+    ).toBeNull()
+    expect(harnessStartingModel('acp-a', 'acp-a', 'iii/x', [], null)).toBeNull()
   })
 })

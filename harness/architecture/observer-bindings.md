@@ -282,6 +282,36 @@ retried in the background for about 15 seconds; past that the session stays as i
 was, logged. The event goes before the record is written, so a failure can repeat
 the completion but never lose it.
 
+### Child reports: harness-owned wakes
+
+Each spawn from a turn arms one once wake for the parent (none when the parent
+already holds `MAX_BINDINGS_PER_SESSION` bindings: `Armed::Capacity`, and the
+spawn result says no report will come), id
+`cr_<turn>_<call>`, source `harness::child-report` with args
+`{ session_id, name, report }` (`session_id` is the child). A harness-owned
+engine observer backs it, on the private, internal event `harness::child-report`
+and filtered on `input.session_id` (the child) and `input.parent_session_id`
+(the parent). The harness emits that event, stamped for the parent, when the
+child's turn ends for good. The event only points at the ending
+(`{ session_id, parent_session_id, turn_id, ended_at }`): the deliver hop's
+report gate rebuilds the report from the child's turn record and applies the
+rules below, so a forged call cannot change what the parent reads. The report
+carries the child's final reply, or `[notification] child ended: …` for a
+failed or `max_turns` end. After the claim it ends with what is still pending:
+the parent's other unfired reports (a failures-only one named as coming
+through the parent's wake), and, with none of them left,
+any once wake of its own (timers included) that is still armed. An observer added later (at arm, at boot or after an
+engine restart) catches up from the child's record, and a store error during
+delivery is retried the same way after 1, 2 and 4 s. A cancelled
+child or a stopped parent retires it silently. If a store error blocks that
+retirement, the report stays armed, and its 6 h deadline notice reaches a parent
+that is not stopped. `report: "failures"` (the parent
+armed its own wake in the same turn; a timer, a cron tick, a workflow run's end
+and a shell job's end do not count) does not park the parent and
+speaks only on `failed` or `max_turns`. A parking report's 6 h deadline has its
+own expiry notice; a failures-only one expires silently. It is listed and disposable like any wake, and agents cannot observe its
+source.
+
 ## Restarts, the binding pass, and stored records
 
 Observers belong to the harness connection; the record is the authority. At
@@ -337,5 +367,6 @@ still recovers its wake from Compose's persisted terminal event.
 | `bindings/migrate.rs` | stored records from before 0.26 |
 | `bindings/expiry.rs` | deadline timers, retirement, wake-lost notices |
 | `bindings/compose.rs` | Compose wake recovery and the standing terminal watch |
+| `child_report.rs` | child reports: arm, gate, catch-up and their texts |
 | `conditions.rs` | the condition contract |
 | `subscriptions/fired.rs` | `observer_fired` records |

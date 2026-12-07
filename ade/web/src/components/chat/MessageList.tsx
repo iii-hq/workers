@@ -172,6 +172,9 @@ interface MessageListProps {
   onManageFilesystemAccess?: () => void
   /** Open the model/provider picker from the empty provider state. */
   onConfigureProvider?: () => void
+  /** The chat's harness brings its own model list (not iii's): the empty
+   *  state then never asks for an iii provider. */
+  ownModelList?: boolean
   /** Current child-session identity shown by direct spawn seed messages. */
   spawnContext?: SpawnTaskContext
   /** Session agent profile name shown on assistant message headers. */
@@ -542,6 +545,7 @@ export function MessageList({
   onResolveFilesystemAccess,
   onManageFilesystemAccess,
   onConfigureProvider,
+  ownModelList,
   spawnContext,
   agentName,
   sessionId,
@@ -1563,13 +1567,19 @@ export function MessageList({
   ) {
     return (
       <EmptyState
-        {...resolveEmptyState(ctx, density, onConfigureProvider, {
-          workingDir,
-          onWorkingDirChange,
-          workingDirError,
-          defaultWorkingDir,
-          worktreePicker,
-        })}
+        {...resolveEmptyState(
+          ctx,
+          density,
+          onConfigureProvider,
+          {
+            workingDir,
+            onWorkingDirChange,
+            workingDirError,
+            defaultWorkingDir,
+            worktreePicker,
+          },
+          ownModelList,
+        )}
       />
     )
   }
@@ -2533,7 +2543,7 @@ type ChatCtx = ReturnType<typeof useConversationsCtxOptional>
  * `EmptyState` variant. Loading flags hold the `ready` hero so the first paint
  * never flashes an install/configure prompt before the probes resolve.
  */
-function resolveEmptyState(
+export function resolveEmptyState(
   ctx: ChatCtx,
   density: 'route' | 'dock',
   onConfigureProvider?: () => void,
@@ -2545,6 +2555,7 @@ function resolveEmptyState(
     | 'defaultWorkingDir'
     | 'worktreePicker'
   >,
+  ownModelList = false,
 ): EmptyStateProps {
   if (!ctx) return { variant: 'ready', density, ...directory }
 
@@ -2558,6 +2569,7 @@ function resolveEmptyState(
     onStartHarness: harnessStatus.start,
     onUpdateHarness: harnessStatus.updateAndStart,
     onRetryInstall: harnessStatus.retry,
+    installNote: harnessStatus.note,
     onConfigureProvider,
     ...directory,
   }
@@ -2569,7 +2581,8 @@ function resolveEmptyState(
   // start (or an update and start) instead.
   if (harnessStatus.stopped) return { ...base, variant: 'harness-stopped' }
   if (!harnessStatus.present) return { ...base, variant: 'no-harness' }
-  if (catalogLoading) return base
+  // iii's catalog says nothing about a chat that runs on another harness.
+  if (ownModelList || catalogLoading) return base
   if (modelOptions.length === 0) return { ...base, variant: 'no-provider' }
   return base
 }

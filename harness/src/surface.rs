@@ -12,7 +12,7 @@ use crate::functions::{
     ASK_ID, COMPACT_ID, CONTEXT_POLICY_ID, FUNCTION_CALL_ID, FUNCTION_RESOLVE_ID, METRICS_ID,
     SEND_ID, SESSION_TREE_ID, SPAWN_ID, STATUS_ID, STOP_ID, SYSTEM_PROMPT_ID, TURN_ID,
 };
-use crate::functions::{budget, chat_settings, folders, harnesses, projects};
+use crate::functions::{budget, chat_settings, ext_turn, folders, harnesses, projects};
 use crate::functions::{
     compact::CompactRequest,
     context_policy::{ContextPolicyRequest, ContextPolicyResponse},
@@ -115,6 +115,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::description::SetDescriptionRequest, crate::description::SetDescriptionResponse>(
             crate::description::SET_DESCRIPTION_ID,
         ),
+        spec::<crate::agent_extend::ExtendRequest, crate::agent_extend::ExtendResponse>(
+            crate::agent_extend::EXTEND_ID,
+        ),
         spec::<folders::FoldersListRequest, folders::FoldersListResponse>(folders::LIST_ID),
         spec::<folders::FolderUpsertRequest, folders::FolderUpsertResponse>(folders::UPSERT_ID),
         spec::<folders::FolderDeleteRequest, folders::FolderDeleteResponse>(folders::DELETE_ID),
@@ -174,5 +177,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<harnesses::HarnessModelsRequest, harnesses::HarnessModelsResponse>(
             harnesses::MODELS_ID,
         ),
+        spec::<ext_turn::TurnReportRequest, ext_turn::TurnReportResponse>(ext_turn::REPORT_ID),
+        spec::<ext_turn::AskOpenRequest, AskResponse>(ext_turn::ASK_OPEN_ID),
     ]
 }

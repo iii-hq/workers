@@ -1,0 +1,555 @@
+#![allow(dead_code)]
+
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use acp_client::host::{FunctionDef, Handler, Host, Registration};
+use acp_client::runtime::RunTimings;
+use serde_json::{Value, json};
+
+/// Polls `check` every 10 ms for 5 s, then panics with `what`. Copied from
+/// `mcp-client/tests/support/mod.rs`.
+pub async fn eventually<F, Fut>(what: &str, check: F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !check().await {
+        assert!(Instant::now() < deadline, "timed out waiting: {what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RegOp {
+    Register(String),
+    Unregister(String),
+}
+
+#[derive(Default)]
+struct State {
+    defs: HashMap<String, FunctionDef>,
+    handlers: HashMap<String, Handler>,
+    ops: Vec<RegOp>,
+    /// `state::*`, keyed by (scope, key).
+    store: BTreeMap<(String, String), Value>,
+    answers: HashMap<String, Value>,
+    answer_fns: HashMap<String, AnswerFn>,
+    calls: Vec<(String, Value)>,
+}
+
+type AnswerFn = Arc<dyn Fn(&Value) -> Result<Value, String> + Send + Sync>;
+
+/// An in-memory `Host`, copied without the secrets from
+/// `mcp-client/tests/support/mod.rs`. Like the SDK, it panics when a live id
+/// is registered again.
+pub struct FakeHost {
+    state: Arc<Mutex<State>>,
+}
+
+struct FakeRegistration {
+    id: String,
+    state: Arc<Mutex<State>>,
+}
+
+impl Registration for FakeRegistration {
+    fn unregister(&self) {
+        let mut s = self.state.lock().unwrap();
+        s.ops.push(RegOp::Unregister(self.id.clone()));
+        s.handlers.remove(&self.id);
+        s.defs.remove(&self.id);
+    }
+}
+
+impl FakeHost {
+    pub fn new() -> Arc<FakeHost> {
+        Arc::new(FakeHost {
+            state: Arc::default(),
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+
+    pub fn registered_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.state().handlers.keys().cloned().collect();
+        ids.sort();
+        ids
+    }
+
+    pub fn def(&self, id: &str) -> Option<FunctionDef> {
+        self.state().defs.get(id).cloned()
+    }
+
+    pub fn ops(&self) -> Vec<RegOp> {
+        self.state().ops.clone()
+    }
+
+    /// Runs the registered handler of `id`. Not named `call`: an inherent
+    /// `call` would shadow `Host::call` on a `FakeHost`.
+    pub async fn invoke(&self, id: &str, payload: Value) -> Result<Value, String> {
+        let handler = self.state().handlers.get(id).cloned();
+        match handler {
+            Some(handler) => handler(payload).await,
+            None => Err(format!("function not found: {id}")),
+        }
+    }
+
+    /// What `Host::call` of `function_id` answers from now on.
+    pub fn answer(&self, function_id: &str, value: Value) {
+        self.state().answers.insert(function_id.into(), value);
+    }
+
+    /// What `Host::call` of `function_id` answers from now on, computed from
+    /// the payload; it wins over `answer`.
+    pub fn answer_with(
+        &self,
+        function_id: &str,
+        f: impl Fn(&Value) -> Result<Value, String> + Send + Sync + 'static,
+    ) {
+        self.state()
+            .answer_fns
+            .insert(function_id.into(), Arc::new(f));
+    }
+
+    /// The session's entries as `{id, message|custom}`, replayed from the
+    /// `session::append` and `session::update-message` calls so far.
+    pub fn transcript(&self, session_id: &str) -> Vec<Value> {
+        let mut entries: Vec<Value> = Vec::new();
+        for (function_id, payload) in self.calls() {
+            if payload["session_id"] != session_id {
+                continue;
+            }
+            let id = &payload["entry_id"];
+            match function_id.as_str() {
+                // Idempotent on `entry_id`, so a retried append lands once.
+                "session::append" if !entries.iter().any(|e| e["id"] == *id) => {
+                    let mut entry = json!({"id": id});
+                    for kind in ["message", "custom"] {
+                        if let Some(value) = payload.get(kind) {
+                            entry[kind] = value.clone();
+                        }
+                    }
+                    entries.push(entry);
+                }
+                "session::update-message" => {
+                    let Some(message) = entries
+                        .iter_mut()
+                        .find(|e| e["id"] == *id)
+                        .and_then(|e| e.get_mut("message"))
+                    else {
+                        continue;
+                    };
+                    message["content"] = payload["content"].clone();
+                    if let Some(reason) = payload.get("stop_reason") {
+                        message["stop_reason"] = reason.clone();
+                        message.as_object_mut().unwrap().remove("streaming");
+                    }
+                }
+                _ => {}
+            }
+        }
+        entries
+    }
+
+    /// The `harness::turn::report` payloads for `session_id`, in order.
+    pub fn reports(&self, session_id: &str) -> Vec<Value> {
+        self.calls()
+            .into_iter()
+            .filter(|(id, p)| id == "harness::turn::report" && p["session_id"] == session_id)
+            .map(|(_, payload)| payload)
+            .collect()
+    }
+
+    /// Every `Host::call` so far, in order.
+    pub fn calls(&self) -> Vec<(String, Value)> {
+        self.state().calls.clone()
+    }
+
+    pub fn state_value(&self, scope: &str, key: &str) -> Option<Value> {
+        self.state().store.get(&(scope.into(), key.into())).cloned()
+    }
+
+    pub fn set_state_value(&self, scope: &str, key: &str, value: Value) {
+        self.state().store.insert((scope.into(), key.into()), value);
+    }
+}
+
+#[async_trait::async_trait]
+impl Host for FakeHost {
+    fn register(&self, def: &FunctionDef, handler: Handler) -> Box<dyn Registration> {
+        let mut s = self.state();
+        if s.handlers.contains_key(&def.id) {
+            // Unlock first so the panic does not poison the state.
+            drop(s);
+            panic!("already registered: {}", def.id);
+        }
+        s.ops.push(RegOp::Register(def.id.clone()));
+        s.handlers.insert(def.id.clone(), handler);
+        s.defs.insert(def.id.clone(), def.clone());
+        Box::new(FakeRegistration {
+            id: def.id.clone(),
+            state: self.state.clone(),
+        })
+    }
+
+    async fn call(
+        &self,
+        function_id: &str,
+        payload: Value,
+        _timeout_ms: u64,
+    ) -> Result<Value, String> {
+        let mut s = self.state();
+        s.calls.push((function_id.into(), payload.clone()));
+        if let Some(f) = s.answer_fns.get(function_id).cloned() {
+            drop(s);
+            return f(&payload);
+        }
+        let scope = payload["scope"].as_str().unwrap_or_default().to_string();
+        let key = payload["key"].as_str().unwrap_or_default().to_string();
+        let at = (scope.clone(), key);
+        Ok(match function_id {
+            "state::get" => s.store.get(&at).cloned().unwrap_or(Value::Null),
+            "state::set" => {
+                let new_value = payload["value"].clone();
+                let old_value = s.store.insert(at, new_value.clone());
+                json!({"old_value": old_value, "new_value": new_value})
+            }
+            "state::delete" => s.store.remove(&at).unwrap_or(Value::Null),
+            "state::list" => s
+                .store
+                .iter()
+                .filter(|((row_scope, _), _)| *row_scope == scope)
+                .map(|(_, value)| value.clone())
+                .collect(),
+            other => s.answers.get(other).cloned().unwrap_or_else(|| json!({})),
+        })
+    }
+}
+
+/// Answers `harness::ask::open` as the harness does: the card, awaiting
+/// its answer.
+pub fn ask_open_echo(host: &FakeHost) {
+    host.answer_with("harness::ask::open", |payload| {
+        let request = &payload["request"];
+        Ok(json!({
+            "status": "awaiting_answer",
+            "question_id": payload["question_id"],
+            "session_id": payload["session_id"],
+            "turn_id": payload["turn_id"],
+            "questions": request["questions"],
+            "about": request["about"],
+        }))
+    });
+}
+
+/// The adapter's form for one question, as G3a's tests have it.
+pub fn db_form() -> Value {
+    let other = "Type your own answer, or add a note to the option you chose above (optional).";
+    json!({"mode": "form", "message": "Which database?",
+      "requestedSchema": {"type": "object", "properties": {
+        "question_0": {"type": "string", "title": "DB", "oneOf": [
+          {"const": "Postgres", "title": "Postgres", "description": "relational"},
+          {"const": "Redis", "title": "Redis"}]},
+        "question_0_custom": {"type": "string", "title": "Other", "description": other}}}})
+}
+
+/// `elicitation/create` with `db_form()` as request `id`, in `session` when given.
+pub fn raw_question(id: &str, session: Option<&str>) -> Value {
+    let mut params = db_form();
+    if let Some(session) = session {
+        params["sessionId"] = json!(session);
+    }
+    json!({"jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": params})
+}
+
+/// Turn timings short enough for a test.
+pub fn fast_run() -> RunTimings {
+    RunTimings {
+        rpc: Duration::from_secs(3),
+        resume: Duration::from_secs(3),
+        cancel_grace: Duration::from_millis(500),
+        stop_grace: Duration::from_millis(300),
+        stream_batch: Duration::from_millis(100),
+        progress_every: Duration::from_millis(200),
+        report_backoff: vec![Duration::from_millis(50)],
+        idle: Some(Duration::from_secs(30)),
+        turn_idle: Some(Duration::from_secs(10)),
+    }
+}
+
+/// The fake agent configured as `fake` on a fake host, its first probe ended.
+#[cfg(feature = "test-fixtures")]
+pub struct Started {
+    pub host: Arc<FakeHost>,
+    pub manager: Arc<acp_client::manager::Manager>,
+    pub agent: fake_agent::Scripted,
+    /// The conversation's working folder.
+    pub folder: tempfile::TempDir,
+    /// The configuration entry boot applied.
+    pub config: Value,
+    /// The agent's log length when the probe ended.
+    mark: usize,
+}
+
+/// Applies `{"agents": {"fake": agent.entry() ∪ entry_extra}, "auto_allow": false}` and waits for
+/// the first probe to end, whatever state it leaves. The `env` of
+/// `entry_extra` adds to the agent's own instead of replacing it.
+#[cfg(feature = "test-fixtures")]
+pub async fn boot(script: Value, entry_extra: Value, run: RunTimings) -> Started {
+    boot_with(script, entry_extra, json!({}), run, None).await
+}
+
+/// `boot`, with `top` merged into the configuration entry and the worker
+/// told it connected to `engine_url`.
+#[cfg(feature = "test-fixtures")]
+pub async fn boot_with(
+    script: Value,
+    entry_extra: Value,
+    top: Value,
+    run: RunTimings,
+    engine_url: Option<&str>,
+) -> Started {
+    boot_with_options(script, entry_extra, top, options(run, engine_url)).await
+}
+
+/// Short probe timings, `run`, the worker told it connected to
+/// `engine_url`, and the agent PATH sources of `ManagerOptions::default()`.
+#[cfg(feature = "test-fixtures")]
+pub fn options(run: RunTimings, engine_url: Option<&str>) -> acp_client::manager::ManagerOptions {
+    use acp_client::manager::ManagerOptions;
+    use acp_client::probe::ProbeTimings;
+    let probe = ProbeTimings {
+        initialize: Duration::from_secs(2),
+        session_new: Duration::from_secs(2),
+        usage_wait: Duration::from_millis(200),
+        close: Duration::from_secs(1),
+        stop_grace: Duration::from_millis(300),
+        auth_status: Duration::from_secs(1),
+    };
+    ManagerOptions {
+        probe,
+        run,
+        engine_url: engine_url.map(str::to_string),
+        ..ManagerOptions::default()
+    }
+}
+
+/// `boot_with`, on a manager built with `options`.
+#[cfg(feature = "test-fixtures")]
+pub async fn boot_with_options(
+    script: Value,
+    entry_extra: Value,
+    top: Value,
+    options: acp_client::manager::ManagerOptions,
+) -> Started {
+    use acp_client::config::RawConfig;
+    use acp_client::manager::Manager;
+
+    let host = FakeHost::new();
+    let manager = Manager::new(host.clone(), options);
+    let agent = fake_agent::Scripted::new(script);
+    let mut entry = agent.entry();
+    let mut entry_extra = entry_extra;
+    if let Some(env) = entry_extra.as_object_mut().and_then(|o| o.remove("env")) {
+        merge(&mut entry["env"], env);
+    }
+    merge(&mut entry, entry_extra);
+    // Permission requests are allowed by default; tests boot with the cards
+    // on, and the tests of the switch set it in `top`.
+    let mut config = json!({"agents": {"fake": entry}, "auto_allow": false});
+    merge(&mut config, top);
+    let raw = RawConfig::from_value(&config);
+    manager.apply_config(raw).await;
+    eventually("the first probe ended", || async {
+        manager.cache("fake").await.is_some()
+    })
+    .await;
+    let mark = agent.log().len();
+    Started {
+        host,
+        manager,
+        agent,
+        folder: tempfile::tempdir().unwrap(),
+        config,
+        mark,
+    }
+}
+
+/// An executable `sh` script named `shell` in `dir` that runs `body`: a
+/// login shell for the agent PATH tests, so none runs the person's own.
+#[cfg(unix)]
+pub fn fake_shell(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let file = dir.join("shell");
+    std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    file
+}
+
+/// Sets each key of `extra` on `target`; a null value is kept as null.
+fn merge(target: &mut Value, extra: Value) {
+    for (key, value) in extra.as_object().cloned().unwrap_or_default() {
+        target[key] = value;
+    }
+}
+
+#[cfg(feature = "test-fixtures")]
+impl Started {
+    /// The frames the agent received since the probe ended.
+    pub fn log(&self) -> Vec<Value> {
+        self.agent.log().split_off(self.mark)
+    }
+
+    /// The methods of `log()`, in order.
+    pub fn methods(&self) -> Vec<String> {
+        self.log()
+            .iter()
+            .filter_map(|f| f["method"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    /// Calls `acp-fake::harness::turn` with the message "hi" in `folder`;
+    /// each key of `extra` replaces the default one.
+    pub async fn turn(&self, session: &str, turn: &str, extra: Value) -> Result<Value, String> {
+        let mut payload = json!({
+            "session_id": session,
+            "turn_id": turn,
+            "harness": "acp-fake",
+            "message": {"role": "user", "content": [{"type": "text", "text": "hi"}], "timestamp": 0},
+            "user_entry_id": format!("e_{turn}_user"),
+            "cwd": self.folder.path(),
+        });
+        merge(&mut payload, extra);
+        self.host.invoke("acp-fake::harness::turn", payload).await
+    }
+
+    /// Waits for the `completed` report of `turn`.
+    pub async fn completed(&self, session: &str, turn: &str) -> Value {
+        let find = || {
+            self.host
+                .reports(session)
+                .into_iter()
+                .find(|r| r["turn_id"] == turn && r["kind"] == "completed")
+        };
+        eventually(&format!("turn {turn} reported completed"), || async {
+            find().is_some()
+        })
+        .await;
+        find().unwrap()
+    }
+}
+
+/// The one module that names the fake ACP agent.
+#[cfg(feature = "test-fixtures")]
+pub mod fake_agent {
+    use std::path::PathBuf;
+
+    use serde_json::{Value, json};
+
+    pub const BIN: &str = env!("CARGO_BIN_EXE_fake-acp-agent");
+
+    /// A folder with the agent's script and the log of every frame it received.
+    pub struct Scripted {
+        pub dir: tempfile::TempDir,
+    }
+
+    impl Scripted {
+        pub fn new(script: Value) -> Scripted {
+            let scripted = Scripted {
+                dir: tempfile::tempdir().unwrap(),
+            };
+            scripted.rewrite(script);
+            scripted
+        }
+
+        /// Read by the next process the agent starts, never by a running one.
+        pub fn rewrite(&self, script: Value) {
+            std::fs::write(self.script_path(), script.to_string()).unwrap();
+        }
+
+        pub fn script_path(&self) -> PathBuf {
+            self.dir.path().join("script.json")
+        }
+
+        pub fn log_path(&self) -> PathBuf {
+            self.dir.path().join("log.jsonl")
+        }
+
+        pub fn env_path(&self) -> PathBuf {
+            self.dir.path().join("env.jsonl")
+        }
+
+        /// An `agents` configuration entry that runs this script.
+        pub fn entry(&self) -> Value {
+            json!({
+                "name": "Fake",
+                "command": BIN,
+                "args": [],
+                "env": {
+                    "FAKE_ACP_SCRIPT": self.script_path().to_str().unwrap(),
+                    "FAKE_ACP_LOG": self.log_path().to_str().unwrap(),
+                    "FAKE_ACP_ENV": self.env_path().to_str().unwrap(),
+                },
+            })
+        }
+
+        /// An executable `#!/bin/sh` script `dir/name` that runs this agent
+        /// with its paths exported: a stand-in for an installed agent CLI.
+        #[cfg(unix)]
+        pub fn wrapper(&self, dir: &std::path::Path, name: &str) -> PathBuf {
+            use std::os::unix::fs::PermissionsExt;
+            let file = dir.join(name);
+            let export = |var: &str, path: PathBuf| format!("export {var}='{}'\n", path.display());
+            let body = [
+                export("FAKE_ACP_SCRIPT", self.script_path()),
+                export("FAKE_ACP_LOG", self.log_path()),
+                export("FAKE_ACP_ENV", self.env_path()),
+                format!("exec '{BIN}' \"$@\"\n"),
+            ];
+            std::fs::write(&file, format!("#!/bin/sh\n{}", body.concat())).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            file
+        }
+
+        /// The environment of each process the agent started, in order.
+        pub fn envs(&self) -> Vec<Value> {
+            let text = std::fs::read_to_string(self.env_path()).unwrap_or_default();
+            let done = &text[..text.rfind('\n').map_or(0, |end| end + 1)];
+            done.lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+
+        /// Every frame the agent received so far, in order, across its processes.
+        pub fn log(&self) -> Vec<Value> {
+            let text = std::fs::read_to_string(self.log_path()).unwrap_or_default();
+            // A line still being written has no newline yet; the next poll reads it whole.
+            let done = &text[..text.rfind('\n').map_or(0, |end| end + 1)];
+            done.lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+    }
+}
+
+/// A folder to put on an agent's PATH, holding an executable `iii` when
+/// `with_iii`, so no test depends on the iii of the machine it runs on.
+pub fn path_folder(with_iii: bool) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    if with_iii {
+        let name = if cfg!(windows) { "iii.exe" } else { "iii" };
+        let iii = dir.path().join(name);
+        std::fs::write(&iii, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&iii, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    dir
+}

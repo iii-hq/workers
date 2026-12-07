@@ -473,6 +473,25 @@ provider has no switch; absent means the provider does not know. Consoles
 offer, hide or disable the Off choice accordingly. A provider that cannot
 switch reasoning off sends its lowest effort instead and reports a warning.
 
+### Speed (fast mode)
+
+A model's descriptor may list `speeds`: faster inference routes beyond the
+standard one, e.g. `[{"speed": "fast", "description": "...", "pricing": {...}}]`
+(`pricing` is the per-MTok card billed at that speed, when known). A caller
+asks for one with a neutral `speed` in the provider's options slice,
+`provider_options: {"<provider>": {"speed": "fast"}}` — the same channel as
+`reasoning_effort` — and the provider maps it onto its own wire field
+(Anthropic and Claude Code `speed: "fast"`; OpenAI, Codex, Gemini, xAI and
+OpenRouter `service_tier: "priority"`).
+Absent, blank or `standard` sends the request unchanged. A provider sends a
+tier only for a model whose descriptor lists it; otherwise it runs at
+standard speed and reports a warning. A fast request the upstream refuses
+(fast mode not enabled, its own rate limit) is retried once at standard
+speed with a warning, and a provider that reports the tier it served (and
+downgrades priority to standard under load) warns on a downgrade and bills
+the standard rate (`llm_router::chat::speed`). Models without `speeds`
+run at standard speed only; consoles hide the choice for them.
+
 ### Speech providers
 
 A speech provider is the same kind of worker with no chat stream: it

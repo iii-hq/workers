@@ -164,6 +164,21 @@ provider id `anthropic`.
   headers the Claude Code CLI reads; Anthropic's public API docs do not list
   the `unified` family.
 
+## Fast mode
+
+`provider_options.claude-code.speed: "fast"` sends `speed: "fast"` on Opus
+5.5, Fable 5.2 and Mythos 5.2, and on Opus 5 (research preview, with the
+`fast-mode-2026-02-01` beta added to the OAuth one), which the catalog marks with a `speeds` tier
+(no pricing: a Pro/Max plan bills fast mode as extra usage). An account
+without it gets a 400 ("Fast mode is not enabled for your organization"); the
+request then runs once more at standard speed with a warning, and the worker
+log names the reason. A fast request Anthropic serves at standard
+(`usage.speed: "standard"`) adds a warning. With
+`RUST_LOG=provider_claude_code=debug`, every stream logs one
+`claude-code stream timing` line (requested and served speed, time to first
+output and to visible text, total time, output tokens, tokens/s), which is
+the quickest way to compare Standard and Fast.
+
 ## Running
 
 Standard worker CLI: `--url` (engine WebSocket, default `ws://127.0.0.1:49134`,

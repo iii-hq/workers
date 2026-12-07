@@ -1,0 +1,200 @@
+# acp-client
+
+Launches the Agent Client Protocol (ACP) agent CLIs you configure, such as OpenCode (`opencode acp`) or Antigravity (`agy acp`), and the known ones it finds installed on this computer, and makes each one a Chat harness named `acp-<agent>`. A conversation started in that harness runs in the agent CLI, with the agent's own models, sign-in and tools, while the Chat keeps the transcript. The worker starts each agent once to learn its models and whether it is signed in, so the harness selector shows them without starting a process. It runs on the host, next to the CLIs and their sign-ins, and needs the [`harness`](https://github.com/iii-hq/workers/tree/main/harness) worker.
+
+## Install
+
+```bash
+iii call compose::add worker=acp-client
+```
+
+It needs the `configuration`, `state`, `session-manager` (1.4.0 or newer) and `harness` workers. The agent CLIs are not installed by the worker: install them and sign in to them on the same computer. The one exception is the Claude Code adapter: when `claude` and `npx` are installed and the adapter is not, the worker runs it through `npx`, which downloads it and its own Claude CLI from npm (see [Built-in agents](#built-in-agents)).
+
+## Quickstart
+
+OpenCode, installed and signed in (`opencode auth login`).
+
+```bash
+# 1. Add the agent.
+iii call configuration::set --json '{"id":"default-acp-client","value":{"agents":{"opencode":{"name":"OpenCode","command":"opencode","args":["acp"]}}}}'
+```
+
+Under Compose the configuration id is `<namespace>-acp-client`, the name Compose puts in `III_CONFIG_NAME` (`default-acp-client` in the default namespace); `iii call configuration::list` shows it.
+
+```bash
+# 2. The agent is now a harness.
+iii call harness::harnesses::list
+```
+
+```json
+{"harnesses": [{"id": "iii", …}, {"id": "acp-opencode", "name": "OpenCode", "worker": "acp-client", "state": "ready", …}]}
+```
+
+`state` is `ready`, `sign_in` (with a `detail` that says how to sign in), `install` (the command is not found) or `soon` (the first start has not ended, or it failed; `detail` says why).
+
+An agent that can report whether it is signed in is asked when it is probed, so a signed-out agent shows `sign_in` before a turn fails. When the agent lists a terminal sign-in method, the `detail` names the command to run in a terminal, with the method's own hint after it in parentheses. The worker tells every agent that it can show such commands, so an agent that gave only a hint before may now name a command. A `sign_in` agent cannot be picked for a new chat until it is probed again, or a turn in an existing chat opens a session with it. Every 5 minutes the worker probes again each agent that is not `ready` and has no running process or turn (a built-in that failed its probe only once its file changed; for Claude Code through `npx`, the file of `claude`), so after you sign in it usually becomes `ready` at the next recheck with no call; to do it at once, run `acp-client::agents::probe` (step 3).
+
+```bash
+# 3. After you sign in or update the CLI, start the agent again to refresh what it offers.
+iii call acp-client::agents::probe --json '{"agent":"opencode"}'
+```
+
+```json
+{"agent": "opencode", "harness": "acp-opencode", "name": "OpenCode", "state": "ready", "agent_name": "OpenCode", "agent_version": "…", …}
+```
+
+`acp-client::agents::list` shows every agent the same way, and the entries that were skipped and why. Its rows carry `builtin: true` for the agents the worker found on the agent PATH (see [Built-in agents](#built-in-agents)), and `command`: the command the agent starts with, for a built-in with its arguments.
+
+## Configuration
+
+The worker reads one configuration entry: the name in `III_CONFIG_NAME` (under Compose `<namespace>-acp-client`), or `acp-client` when the worker runs alone.
+
+```json
+{
+  "agents": {
+    "antigravity": { "name": "Antigravity", "command": "agy", "args": ["acp"], "env": {} },
+    "opencode":    { "name": "OpenCode",    "command": "opencode", "args": ["acp"] }
+  },
+  "idle_timeout_s": 600,
+  "turn_idle_timeout_s": 900,
+  "iii_cli": true,
+  "auto_allow": true,
+  "auto_detect": true,
+  "login_shell_path": true
+}
+```
+
+The key of an agent is its id: it matches `[a-z][a-z0-9-]*`, `acp-<key>` is at most 64 characters, and `client` is reserved. Each entry is checked on its own: a bad entry is skipped and the others load.
+
+| Field | Meaning |
+|---|---|
+| `name` | The name the Chat shows, at most 48 characters. |
+| `command` | The agent CLI: a name found on the worker's `PATH`, or an absolute path. |
+| `args` | Its arguments, usually `["acp"]`. |
+| `env` | Extra environment variables for the CLI, stored in plain text in the configuration. See below for what the CLI gets from the worker's own environment. |
+| `mode` | One of the agent's own modes, such as Antigravity's `default`, `accept-edits`, `auto` or `plan`. Unset means the agent's default. A mode the agent does not offer fails the turn with the modes it does offer. |
+| `cwd` | The working folder of a conversation that has none. The harness gives such a conversation its `default_filesystem_root`, so this applies only when that is `off`. |
+| `disabled` | `true` keeps the entry but registers nothing. |
+| `idle_timeout_s` | Seconds an agent process stays up after a turn before it is stopped. Default 600. |
+| `turn_idle_timeout_s` | Seconds a turn may go without a word from the agent before it fails. Default 900. |
+| `iii_cli` | `true` tells each agent how to call iii functions with the `iii` command line tool and points its shell at this engine; see [iii functions for the agent](#iii-functions-for-the-agent). Default `true`. |
+| `auto_allow` | `true` answers the permission requests agents make during a turn Allow, with no card; `false` shows each one on a card. See [Allow everything](#allow-everything). Default `true`. A value that is not `true` or `false` reads as `false`. |
+| `auto_detect` | `true` makes each known agent CLI found on the agent PATH an agent; see [Built-in agents](#built-in-agents). `false` adds none. Default `true`. A value that is not `true` or `false` reads as `false`. |
+| `login_shell_path` | `true` adds the folders your login shell puts on `PATH` to the agent PATH (below); `false` runs no shell. Default `true`. A value that is not `true` or `false` reads as `false`. |
+
+Of the worker's own environment the agent CLI gets only `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (on Windows: `APPDATA`, `HOMEDRIVE`, `HOMEPATH`, `LOCALAPPDATA`, `PATH`, `PROCESSOR_ARCHITECTURE`, `SYSTEMDRIVE`, `SYSTEMROOT`, `TEMP`, `USERNAME`, `USERPROFILE`), plus `III_URL` while `iii_cli` is on. Anything else the agent needs goes in the entry's `env`, API keys included: a key exported in the shell that started the worker does not reach the agent. The agent's own sign-in keeps a key out of the configuration.
+
+An agent's command is looked up on the agent PATH, and the agent gets it as its `PATH` unless its entry's `env` sets one. The agent PATH is the worker's own `PATH`, its entries first, unchanged and in order; then the folders your login shell adds; then the usual install folders that exist, belong to you or to root, and that no group or other account can write to (`/home/linuxbrew/.linuxbrew/bin` on Linux or `/opt/homebrew/bin` on macOS, `/usr/local/bin`, `~/.local/bin`, `~/.opencode/bin`; a group-writable `~/.local/bin`, as umask 002 makes it, is skipped). Where this README says "the worker's PATH", it means the agent PATH. To learn the login shell's folders, the worker runs your login shell (`$SHELL -ilc`, with its startup files; when `SHELL` is unset or not an absolute path to a program, `/bin/bash`, or `/bin/zsh` on macOS) once, in the background, when it starts: at most 5 s, and once more with 20 s if that timed out. It runs it again only when `login_shell_path` is turned off and on. Only `PATH` is read from it, and only its absolute entries are used. Lines in your startup files that start programs (such as `eval $(ssh-agent)`) run then too. When a read fails, the last PATH read is kept; when no read has succeeded yet, the agent PATH is the worker's `PATH` and the usual folders. A folder added to your startup files later is used after the worker restarts.
+
+**Warning:** an agent in `auto` mode runs commands on this computer as the worker's user, with no iii approval. The agent's own permission rules are the only check.
+
+Changing `command`, `args` or `env` starts the agent again to learn what it offers; a new `name`, `mode` or `cwd` does not.
+
+## Built-in agents
+
+**Warning:** on a new install the worker looks for each known agent CLI below on the agent PATH, starts each one it finds and can run once to probe it (not Claude Code without its adapter and without `npx`, below), and makes each a Chat harness `acp-<key>`. With `auto_allow` on (the default), those agents run commands and change files on this computer with no approval from iii. With `claude` and `npx` installed and no adapter, the worker downloads `@agentclientprotocol/claude-agent-acp@0.114.0` from npm at its first start and runs it, with no question asked; to avoid it, install the adapter, set `"agents": {"claude": {"disabled": true}}`, or set `"auto_detect": false`. `"auto_detect": false` in the entry turns detection off.
+
+Nothing is downloaded, with one exception: Claude Code through `npx` (below). Only a command already on the agent PATH is used, and the worker runs the file it found there by its absolute path, with that file's folder first on the agent's `PATH`. The usual install folders count only when they belong to you or to root and no group or other account can write to them. Detection never writes the configuration entry.
+
+**Claude Code through `npx`.** Claude Code speaks ACP through its adapter, `claude-agent-acp`. When the adapter is on the agent PATH, the worker runs it. When it is not, but `claude` and `npx` both are, the worker runs `npx --prefix=<prefix> -y @agentclientprotocol/claude-agent-acp@0.114.0`, by `npx`'s absolute path and with `npx`'s folder first on the agent's `PATH`, so the `node` beside it is found. `<prefix>` is the folder above `npx`'s folder (`/usr` for `/usr/bin/npx`). npm takes it as the project, so it reads no `.npmrc` or `node_modules` from the conversation's folder, from the probe's temporary folder, or from the folders above them, which other accounts may write. The version is pinned. The adapter does not run your `claude`: npm downloads the adapter and its own Claude CLI (about 190 MB compressed), and the adapter runs that CLI. Your `claude` only shows that Claude Code is installed, and a recheck watches its file. To run your own `claude`, write a `claude` entry with `CLAUDE_CODE_EXECUTABLE` in its `env` (see [Claude Code](#claude-code)).
+
+The first download can take longer than the 30 s the worker waits for `initialize`. The worker then stops `npx`, and npm does not resume a partial download, so a new start on a slow link fails the same way. Offline or behind a proxy, the download fails, and the `detail` shows npm's last error line; the agent gets no proxy settings from the worker, so proxy settings need your own `claude` entry with `env`. In both cases Claude Code shows `soon`, with a `detail` that names the download, and the 5-minute recheck does not start it again until `claude` changes. On a slow link, install the adapter with `npm install -g @agentclientprotocol/claude-agent-acp`: the next recheck runs it. After the network is back, run `acp-client::agents::probe` with `{"agent":"claude"}`.
+
+To avoid the download, install the adapter, turn the `claude` built-in off with `"agents": {"claude": {"disabled": true}}`, or set `"auto_detect": false`. When you install the adapter later, the entry runs it from the next recheck on. As for any entry whose command changes, the agent is probed again, a running turn finishes on the old process, and the next turn in an existing conversation starts a new agent session that does not remember the earlier messages; the transcript says that Claude Code now starts with another command. While Claude Code has a running process, an adapter that is missing (as during `npm install -g`) does not move the entry to `npx`: it moves at the first recheck after that process has stopped. When `claude` is removed, the built-in goes away at the next recheck; when only `npx` is removed, Claude Code shows as below.
+
+**Claude Code without its adapter and without `npx`.** With `claude` on the agent PATH and neither `claude-agent-acp` nor `npx`, Claude Code still shows, as `soon`, with a `detail` that says to download the `claude-agent-acp` archive for this computer from the adapter's [releases](https://github.com/agentclientprotocol/claude-agent-acp/releases), unpack it into its own folder, and put a symlink to its `claude-agent-acp` in a folder on the PATH; those standalone executables for Linux and macOS need no Node.js. The archive's other file is the adapter's own Claude CLI, named `claude`, which must stay beside it; the symlink keeps that `claude` off the PATH. Nothing is downloaded or started, not even by the recheck, and a turn sent to it ends with the same `detail`. Once the symlink is on the agent PATH, the next recheck runs it and probes it (when `npx` appears instead, it runs the adapter through `npx`); the same entries and settings that hide the other forms hide this one.
+
+- **Turn one off** with `"agents": {"<key>": {"disabled": true}}` (a disabled entry needs no `command`); all of them with `"auto_detect": false`. A turn that is running on a built-in you turn off this way, or hide with your own entry, ends at once with a reason.
+- **Your own entry wins.** An entry with a built-in's key replaces it and keeps its harness id and its conversations. If that entry fails a check (such as `"args": "acp"`), it is skipped and still hides the built-in, so `acp-<key>` goes away; `acp-client::agents::list` says why. An entry under another key that runs the same command (by name, by path, or another name for the same file) hides the built-in, enabled or not; the built-in's conversations then say it is not available when sent to, until it comes back. An entry that runs the Claude Code adapter another way hides the `claude` built-in in the same way: its `args` name the adapter's package, `@agentclientprotocol/claude-agent-acp` or the earlier `@zed-industries/claude-code-acp` (with or without a version, after an `=` such as `--package=`, as an `npm:` alias, or as a folder in a path), whatever its command (`npx`, `bunx`, `node`, …); its command is `claude-code-acp`, the adapter's earlier name; its file lies in the adapter's package folder; or its `env` sets `CLAUDE_CODE_EXECUTABLE`. For Claude Code through `npx`, the command that counts is `claude-agent-acp`, not `npx`: another `npx` entry does not hide it. Any other wrapper script that runs the adapter is not recognized: give it the key `claude`, or Claude Code gets a second harness, which downloads the adapter at its first start when only `claude` and `npx` are installed.
+- **A CLI installed or removed later** is seen within 5 minutes. One removed while it runs goes once its process has stopped (no running turn and no running process); its conversations say it is not available until it is installed again.
+- **A program that only shares a command's name** (another `goose`, `copilot` or `kilo`) is started for its probe, fails it, and shows as `soon` with a `detail` that says how to turn it off. The 5-minute recheck does not start a built-in that failed its probe again until its file changes (an update or a reinstall; for Claude Code through `npx`, the file of `claude`); a worker restart, or the built-in coming back after it was turned off or hidden, probes it again.
+
+The agent CLIs the worker knows:
+
+| Key | Name | Command | Source |
+|---|---|---|---|
+| `antigravity` | Antigravity | `agy acp` | Verified live |
+| `opencode` | OpenCode | `opencode acp` | Verified live |
+| `claude` | Claude Code | `claude-agent-acp`, else `npx --prefix=<prefix> -y @agentclientprotocol/claude-agent-acp@0.114.0` when `claude` and `npx` are found | Verified live |
+| `auggie` | Auggie CLI | `auggie --acp` | ACP registry |
+| `autohand` | Autohand Code | `autohand --acp` | ACP registry |
+| `cline` | Cline | `cline --acp` | ACP registry |
+| `codebuddy` | Codebuddy Code | `codebuddy --acp` | ACP registry |
+| `copilot` | GitHub Copilot | `copilot --acp` | ACP registry |
+| `corust` | Corust Agent | `corust-agent-acp` | ACP registry |
+| `crow` | crow-cli | `crow-cli acp` | ACP registry |
+| `cursor` | Cursor | `cursor-agent acp` | ACP registry |
+| `devin` | Devin | `devin acp` | ACP registry |
+| `dimcode` | DimCode | `dimcode acp` | ACP registry |
+| `dirac` | Dirac | `dirac --acp` | ACP registry |
+| `droid` | Factory Droid | `droid exec --output-format acp-daemon` | ACP registry |
+| `gemini` | Gemini CLI | `gemini --acp` | ACP registry |
+| `glm-acp` | GLM ACP Agent | `glm-acp-agent` | ACP registry |
+| `goose` | goose | `goose acp` | ACP registry |
+| `grok` | Grok Build | `grok agent stdio` | ACP registry |
+| `harn` | Harn | `harn serve acp` | ACP registry |
+| `junie` | Junie | `junie --acp=true` | ACP registry |
+| `kilo` | Kilo | `kilo acp` | ACP registry |
+| `kimchi` | Kimchi | `kimchi --mode acp` | ACP registry |
+| `kimi` | Kimi Code | `kimi acp` | ACP registry |
+| `kiro` | Kiro CLI | `kiro-cli acp` | ACP registry |
+| `minimax` | MiniMax Code | `code-acp acp` | ACP registry |
+| `qoder` | Qoder CLI | `qodercli --acp` | ACP registry |
+| `qwen` | Qwen Code | `qwen --acp --experimental-skills` | ACP registry |
+| `stakpak` | Stakpak | `stakpak acp` | ACP registry |
+| `vibe` | Mistral Vibe | `vibe-acp` | ACP registry |
+
+## Conversations
+
+A Chat conversation in the harness `acp-<agent>` runs in that agent's CLI. The harness starts each turn with `acp-<agent>::harness::turn`, stops it with `acp-<agent>::harness::cancel` and hands it a question's answer with `acp-<agent>::harness::answer`. These three are internal: only the harness calls them.
+
+- **Process and session.** The first turn starts the agent in the conversation's folder and opens an ACP session. The process stays up for the next turn, and stops once it has sat idle for `idle_timeout_s`. The next turn starts it again and resumes the same ACP session when the agent can resume or load sessions; when it cannot, the transcript says the agent does not remember the earlier messages.
+- **Permission requests.** By default the worker allows every permission request an agent makes during a turn, with no card; see [Allow everything](#allow-everything). With `"auto_allow": false`, when the agent asks before it runs a tool, the Chat shows a question card with the agent's options, and the person's choice goes back to the agent. A request that cannot be a card (fewer than two options, or one that comes while another card is open) is declined, with a notice in the transcript. With `auto_allow` off, the worker never answers "allow" on the person's behalf. Stopping the turn declines the open request and withdraws its card, and so does the agent taking its request back.
+- **Questions from the agent.** An agent that asks the person a multiple-choice question (an ACP form elicitation) gets a question card, and the person's picks and "Other" text go back to the agent. `auto_allow` never answers a question. Dismissing the card declines the question. A question the card cannot show (other kinds of fields, more than four questions, fewer than two or more than four options, a second question while a card is open, or a card that failed to open) is answered `cancel`, so the agent is told the question was cancelled, and goes on. The transcript gets a notice for the first three such questions in a turn. A question while the worker probes the agent, while a loaded session's earlier messages are replayed, or outside any session is answered `cancel` with no notice. Stopping the turn cancels an open question and withdraws its card, and so does the agent taking its question back. The worker tells every agent it can show such questions, so an agent that asked in plain text before may now ask this way.
+- **The agent's plan.** An agent's plan (its checklist of steps) shows as one `agent::plan` item per turn whose result is the checklist, updated as the agent works (at most once every 100 ms). At most 50 steps are listed.
+- **Chat cards.** The worker ships Chat cards for its agents' tool calls. A command shows as a command line with its description, its output and its exit code; the plan shows as a checklist; other tools show their title, paths, input and result, with a diff for an edit. A call whose data a card cannot read keeps the console's generic card.
+- **Model, effort and mode.** A turn sets the model, then the effort, then the entry's `mode`, each only where it differs from the session's. When the agent answers a change with its updated options (a new model can bring other effort levels), those replace what the worker knew before the next one is set.
+- **Modes.** The agent's `mode` decides what it may do without asking. In `auto` it runs commands with no iii approval and no card.
+
+### Allow everything
+
+**Warning:** on a new install `auto_allow` is on: every agent's permission requests are allowed with no card, so an agent runs commands and changes files on this computer as the worker's user with no approval from iii. `"auto_allow": false` in the entry brings the cards back.
+
+With `auto_allow` on (the key absent, or `true`), every permission request an agent makes during a turn is answered at once with its first `allow_once` option, or its first `allow_always` option when it has no `allow_once`. No card opens, no notice is written, and the agent's own tool call shows in the Chat as usual. Nothing about the request is looked at: not the tool, not the command. A request with no allow option still gets a card, or is declined, as above. A request that comes after the turn was stopped, while the worker probes the agent, or while a loaded session's earlier messages are replayed is still answered `cancelled`.
+
+The setting is read when each request arrives, so a change reaches the next request, also in agents that are already running. If the worker cannot re-read the entry after a change, it turns the setting off until it reads a later change to the entry. A value that is not `true` or `false` also reads as off. A card that is already open stays open until the person answers it or the turn ends.
+
+The agent's own permission rules are then the only check: the same as an agent's `auto` mode, but for every agent, including one that has no such mode. `auto_allow` does not change an agent's mode: an agent that does not ask (already in its own automatic mode) is unaffected, and an agent may still sandbox what it runs.
+
+## iii functions for the agent
+
+An agent can call iii functions from its shell with the `iii` command line tool. The worker tells it how, once per agent session, and points its shell at this engine.
+
+- **What the agent is told.** The first message of a new agent session starts with a short note from iii: how to call a function with `iii call`, how to find functions and what they take, where the full guide is, and how to add, remove and restart a worker with the `compose::` functions (the agent is told to say what it will change first, to restart one worker at a time, and to leave to the person what can end the conversation: a restart of `acp-client` or of the whole project, `compose::update`, `compose::down` and `compose::stop`). A session the agent resumes or loads gets no note; it has one only if an earlier prompt carried it. A first message that starts with `/` (a slash command) is sent without the note, so the agent reads it as a command; the note goes in front of the next message instead, while the agent process runs. The note is not in iii's transcript; the person sees only their own message.
+- **The engine address.** The agent's environment has `III_URL`, the address of the engine this worker is connected to, so `iii call` reaches this engine and not another stack by default. An entry's own `env.III_URL` wins: set it to point the agent somewhere else. When the worker's own engine URL carries a credential (a user name or password before `@`, or a query string such as `?token=`), the feature stays off for every agent: the worker sets no `III_URL` and sends no note (an entry's own `env.III_URL` still reaches its agent), and logs one warning at startup that does not show the URL.
+- **`iii` must be on the agent's PATH.** That is the entry's `env.PATH`, else the agent PATH (see [Configuration](#configuration)); relative entries are read from the conversation's folder, where the agent runs. When `iii` is not found there, the agent gets no note, and the worker logs a warning that names the agent; the PATH it searched is in the debug log. `III_URL` is still set.
+- **Turning it off.** `"iii_cli": false` sends no note and sets no `III_URL`. A change reaches agent processes started after it: a process that is already running keeps its `III_URL` until it stops, and a session that was opened with the note keeps it. Off is not a policy: it only decides what the agent is told and which engine its shell addresses by default.
+
+Limits:
+
+- **No access policy.** `iii_cli` and `III_URL` decide only what the agent is told and which engine its shell addresses by default. The agent has a shell on this machine: it can pass `--engine` or unset `III_URL`, and without `III_URL` the `iii` tool uses the working directory's compose file, then the default local engine. So an agent can reach any engine this machine can connect to, and call any function there, including the ones that answer a Chat question card. Whether the agent asks before it runs a command is its own permission mode. An `rbac-proxy` address in `env.III_URL` is a policy only where the agent cannot reach the engine's own listener.
+- **The note costs tokens** once per agent session.
+- **A session opened without the note keeps going without it** when it is resumed or loaded: when `iii` was not on the agent's PATH then, `iii_cli` was off then, its first message never reached the agent, or its first message was a slash command and the agent process stopped before the next one.
+
+## Claude Code
+
+Claude Code runs through its ACP adapter, `@agentclientprotocol/claude-agent-acp`. Install it once with `npm install -g @agentclientprotocol/claude-agent-acp` and use `"command": "claude-agent-acp", "args": []`. Or download the standalone executable for your system from the adapter's GitHub releases: it needs no Node.js, and its two files (`claude-agent-acp` and the Claude CLI it runs) stay together in one folder. Use its absolute path as the `command`. `npx -y @agentclientprotocol/claude-agent-acp` also works, with two limits. Its first start downloads the adapter and its Claude CLI (about 190 MB compressed), which can take longer than the 30 s the worker waits for `initialize`; on a slow link, install the adapter instead. And npm reads the `.npmrc` and `node_modules` of the conversation's folder and of the folders above it; put `--prefix=<a folder of yours>` before `-y` to stop that.
+
+Its key `claude` is a [built-in](#built-in-agents) too: with `claude-agent-acp` on the agent PATH and no entry, the worker adds it by itself. With `claude` and `npx` installed and no adapter, the worker runs the adapter through `npx`, which downloads `@agentclientprotocol/claude-agent-acp@0.114.0` and its own Claude CLI from npm the first time; your `claude` only shows that Claude Code is installed. To avoid that download, install the adapter as above, turn the `claude` built-in off with `{"agents": {"claude": {"disabled": true}}}`, or set `"auto_detect": false`. With `claude` and neither the adapter nor `npx`, Claude Code shows as `soon`, and its `detail` says to download the adapter's archive from its GitHub releases and put a symlink to its `claude-agent-acp` on the PATH; nothing is downloaded or started, and the next recheck after you install it runs it. An existing `claude` entry keeps working and wins.
+
+```json
+{ "agents": { "claude": { "name": "Claude Code", "command": "claude-agent-acp", "args": [] } } }
+```
+
+- **`CLAUDE_CODE_EXECUTABLE`** in the entry's `env` makes the adapter run a Claude CLI you already have. It must be Claude Code 2.1.328 or newer.
+- **Sign-in.** A Claude login made on this computer with `claude` needs nothing in the entry. When the agent is not signed in, its state is `sign_in` and the `detail` names the command to run in a terminal, such as `claude-agent-acp --cli auth login --claudeai` (through `npx`: the `npx` path, then `--prefix=<prefix> -y @agentclientprotocol/claude-agent-acp@0.114.0 --cli auth login --claudeai`). When the entry's `env` sets `NO_BROWSER` (or an SSH variable such as `SSH_CONNECTION`), the command is only `claude-agent-acp --cli`: it opens Claude, where you type `/login` (the `detail` says so after the command). The worker does not pass its own SSH variables to the agent, so a worker started over SSH still shows the browser sign-in command unless the entry sets one. Until the agent is probed again after you sign in, it cannot be picked for a new chat. An entry that sets `CLAUDE_CONFIG_DIR` needs the same variable set in that terminal.
+- **Credentials in `env`.** API keys and other providers do not come from the shell that started the worker. Put `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`), `CLAUDE_CODE_USE_BEDROCK` or `CLAUDE_CODE_USE_VERTEX` with their cloud variables, `CLAUDE_CONFIG_DIR`, and proxy settings in the entry's `env`. They are stored in plain text, as the [configuration](#configuration) table says.
+- **What works.** Models, effort, and the modes the agent offers: `default`, `acceptEdits`, `plan`, and, where the adapter allows them, `auto` and `bypassPermissions`. `auto` needs a model that supports it and settings that do not turn it off; `bypassPermissions` is not offered to a root user outside a sandbox, or when settings disable it. Also images, reopening a conversation with `session/resume`, permission cards, multiple-choice questions as question cards, the plan as an `agent::plan` item, and slash commands at the start of a message.
+- **What is limited.** Cost and token totals are not shown. When no model is chosen, the model shown is `default`. With `auto_allow` on, approving a plan from plan mode picks "manually approve edits", so the next turns ask again for each edit (set `mode` to bring a mode back each turn). Refusing a plan ends the turn as stopped. A question with one option, more than four options or questions, or one that comes while a card is open (for example two subagents asking at once) is not shown: the worker answers it `cancel`, and Claude sees its question tool call fail, not an unanswered question. The worker gives the agent no MCP servers.
+
+The probe and turns were run live through `npx -y @agentclientprotocol/claude-agent-acp@0.114.0`; the rest of this section comes from the adapter's code (version 0.114.0) and the fake agent's tests.

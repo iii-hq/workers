@@ -18,7 +18,7 @@ import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript } from '@/lib/sessions/api'
-import { type ModelId, THINKING_LOWEST } from '@/types/chat'
+import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
 import type { PendingApprovalRecord } from '@/types/iii-agent-event'
 import {
   acceptPendingApprovalRevision,
@@ -130,19 +130,38 @@ export function toThinkingLevel(
  * Exact model-native effort, routed only to the selected provider. `default`
  * sends `{}`: the harness keeps a session's prior effort when a send names
  * none, so choosing Default must reset explicitly.
+ *
+ * `speed` rides in the same slice (`{ speed: 'fast' }`) and is the
+ * provider's to map onto its own priority route. It is passed only for a
+ * model that advertises speed tiers, and then the slice is always explicit
+ * (`{}` at Standard with no effort) so the harness never carries a previous
+ * turn's Fast forward.
  */
 export function toProviderOptions(
   provider: string,
   effort: ChatStreamOptions['thinkingLevel'],
+  speed?: ChatStreamOptions['speed'],
 ): Record<string, unknown> | undefined {
+  const native =
+    effort &&
+    effort !== 'default' &&
+    // `off` is a harness level, not a provider-native effort string: each
+    // provider maps it to its own switch (or warns), so nothing rides here.
+    effort !== 'off' &&
+    // The harness resolves `lowest` itself (see toReasoningPreset).
+    effort !== THINKING_LOWEST
+      ? effort
+      : undefined
+  if (speed !== undefined) {
+    const slice: Record<string, unknown> = {
+      ...(native ? { reasoning_effort: native } : {}),
+      ...(speed !== SPEED_STANDARD ? { speed } : {}),
+    }
+    return Object.keys(slice).length > 0 ? { [provider]: slice } : {}
+  }
   if (!effort) return undefined
   if (effort === 'default') return {}
-  // `off` is a harness level, not a provider-native effort string: each
-  // provider maps it to its own switch (or warns), so nothing rides here.
-  if (effort === 'off') return undefined
-  // The harness resolves `lowest` itself (see toReasoningPreset).
-  if (effort === THINKING_LOWEST) return undefined
-  return { [provider]: { reasoning_effort: effort } }
+  return native ? { [provider]: { reasoning_effort: native } } : undefined
 }
 
 /** `lowest` asks the harness to choose the model's lowest effort. */
@@ -220,7 +239,11 @@ async function buildSendRequest(
     return buildLockedSendRequest(prompt, sessionId, messageId, opts)
   const { provider, model: modelId } = resolveRunParams(model)
   const thinkingLevel = toThinkingLevel(opts?.thinkingLevel)
-  const providerOptions = toProviderOptions(provider, opts?.thinkingLevel)
+  const providerOptions = toProviderOptions(
+    provider,
+    opts?.thinkingLevel,
+    opts?.speed,
+  )
   const reasoning = toReasoningPreset(opts?.thinkingLevel)
 
   let functionPolicy = FALLBACK_FUNCTION_POLICY

@@ -120,6 +120,19 @@ budgets on it. Update the table against
 [platform.claude.com/docs/en/about-claude/pricing](https://platform.claude.com/docs/en/about-claude/pricing)
 when Anthropic ships or reprices a model.
 
+## Fast mode
+
+`provider_options.anthropic.speed: "fast"` sends `speed: "fast"` (GA, no
+beta header) on Opus 5.5, Fable 5.2 and Mythos 5.2, and on Opus 5 as a
+research preview with the `fast-mode-2026-02-01` beta header (an account
+without fast-mode access is refused and falls back to standard). The catalog
+advertises it as a `speeds` tier with its card (2x the standard price on
+every token class). A response that reports `usage.speed: "fast"` is
+priced on that card. A 429 (fast mode has its own rate limit) or a 400/403
+about the speed is retried once without `speed`, with a warning; the log line
+carries Anthropic's reason. Any other model runs at standard speed with a
+warning.
+
 ## Notes
 
 - **Token counting:** `provider::anthropic::count_tokens` (behind

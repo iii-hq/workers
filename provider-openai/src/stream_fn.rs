@@ -5,8 +5,8 @@ use crate::config::{ApiMode, config_from_resolve};
 use crate::errors::classify_bus_error;
 use crate::reasoning::{is_reasoning_model, reasoning_effort_for};
 use crate::request::{
-    BodyArgs, build_body, build_headers, cache_retention, supports_explicit_cache_breakpoints,
-    supports_extended_cache_retention,
+    BodyArgs, PRIORITY_TIER, build_body, build_headers, cache_retention, is_official_endpoint,
+    supports_explicit_cache_breakpoints, supports_extended_cache_retention,
 };
 use crate::sse::synthetic_error_event;
 use crate::upstream::{UpstreamArgs, spawn_upstream};
@@ -16,6 +16,7 @@ use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
+use llm_router::chat::speed::{FAST, FastRequest, SpeedDecision, StandardFallback, decide_speed};
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
 use llm_router::provider_scaffold::cache::derive_affinity_id;
@@ -163,6 +164,32 @@ async fn run_stream_call(
         None
     };
 
+    // Fast mode = priority processing, on api.openai.com only (a compatible
+    // gateway may reject `service_tier`), for models that price it.
+    let official = is_official_endpoint(&cfg.api_url);
+    let fast = match decide_speed(
+        input.provider_options.as_ref(),
+        &model,
+        model_meta.as_ref().filter(|_| official),
+        |speed| speed == FAST && official && crate::curated::supports_fast(&model),
+    ) {
+        SpeedDecision::Standard => None,
+        SpeedDecision::Route(speed) => {
+            // The fast card prices served-fast usage; the catalog row wins.
+            let card = match model_meta.as_ref() {
+                Some(meta) => meta.speed_tier(&speed).and_then(|t| t.pricing.clone()),
+                None => crate::curated::speed_tiers(&model)
+                    .and_then(|tiers| tiers.into_iter().next())
+                    .and_then(|tier| tier.pricing),
+            };
+            Some(FastRequest::new(card))
+        }
+        SpeedDecision::Unsupported { warning } => {
+            warnings.push(warning);
+            None
+        }
+    };
+
     let tools = input.tools.unwrap_or_default();
     let (compatible_effort, effort_was_disabled) =
         compatible_reasoning_effort(cfg.api_mode, &model, !tools.is_empty(), reasoning_effort);
@@ -192,10 +219,14 @@ async fn run_stream_call(
                 && supports_explicit_cache_breakpoints(&cfg.model, &cfg.api_url),
             cache_retention: cache_retention()
                 .filter(|_| supports_extended_cache_retention(&cfg.model, &cfg.api_url)),
+            service_tier: fast.as_ref().map(|_| PRIORITY_TIER),
         },
         cfg.api_mode,
     );
     let headers = build_headers(&cfg);
+    let standard_fallback = fast
+        .as_ref()
+        .and_then(|_| StandardFallback::without(&body, "service_tier", FAST));
 
     // Aborted while we were setting up — never start the upstream request.
     if abort_reg.is_some_and(|g| g.is_fired()) {
@@ -209,6 +240,8 @@ async fn run_stream_call(
             body,
             headers,
             warnings,
+            fast,
+            standard_fallback,
         },
     );
     let kind = match abort_reg {

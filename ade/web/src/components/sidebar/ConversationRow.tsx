@@ -2,16 +2,16 @@ import uiClasses from '@iii-dev/console-ui/ui-classes'
 import {
   ArrowDown,
   ArrowUp,
-  Bot,
   ChevronRight,
   Ellipsis,
   FolderInput,
+  type LucideProps,
   Pencil,
   Pin,
   PinOff,
   Trash2,
 } from 'lucide-react'
-import type { CSSProperties, DragEvent } from 'react'
+import type { ComponentType, CSSProperties, DragEvent } from 'react'
 import { useRef, useState } from 'react'
 import { SUBAGENT_ICON_COMPONENTS } from '@/components/chat/ActiveSubagentChips'
 import { ConversationDetailsDialog } from '@/components/chat/ConversationDetailsDialog'
@@ -157,7 +157,7 @@ export function rowSecondLine(
 
 interface RowGlyph {
   /** The mark; absent, the row has no leading slot and the title sits flush. */
-  Icon?: typeof Bot
+  Icon?: ComponentType<LucideProps>
   /** Glyph tone; `neutral`/absent keeps the ghost ink. */
   color?: SubagentColor
   /** Native tooltip naming the session's origin or profile. */
@@ -192,7 +192,7 @@ function resolveGlyph(conversation: Conversation, depth: number): RowGlyph {
       return { title: profile.name }
     }
     return {
-      Icon: chosen || Bot,
+      Icon: chosen || SUBAGENT_ICON_COMPONENTS.agent,
       color: profile.color,
       title: profile.name,
     }
@@ -203,7 +203,8 @@ function resolveGlyph(conversation: Conversation, depth: number): RowGlyph {
   if (depth > 0 && conversation.spawnedBy === 'agent') {
     return {
       Icon:
-        (appearance?.icon && SUBAGENT_ICON_COMPONENTS[appearance.icon]) || Bot,
+        (appearance?.icon && SUBAGENT_ICON_COMPONENTS[appearance.icon]) ||
+        SUBAGENT_ICON_COMPONENTS.agent,
       color: appearance?.color,
       title: appearance?.name ?? 'spawned by an agent',
     }
@@ -300,6 +301,9 @@ export function ConversationRow({
       tabIndex={0}
       aria-current={active ? 'page' : undefined}
       aria-label={`open ${conversation.title}`}
+      // The title is a heading the model writes after the first ask, so
+      // tests (the published quickstart) find a chat by its session id.
+      data-conversation-id={conversation.id}
       className={uiClasses.treeItem}
       style={{ '--iii-ui-tree-depth': depth } as CSSProperties}
       // A second line stands the row taller (conversation-tree.css).

@@ -120,11 +120,13 @@ import {
   loadActiveId,
   loadDraftText,
   loadLastModel,
+  loadLastSpeed,
   loadLastThinkingLevel,
   loadNewChatDraft,
   saveActiveId,
   saveDraftText,
   saveLastModel,
+  saveLastSpeed,
   saveLastThinkingLevel,
   saveNewChatDraft,
 } from '@/lib/storage'
@@ -136,11 +138,13 @@ import {
   type Attachment,
   type Conversation,
   type ConversationMetadataEdits,
+  DEFAULT_SPEED,
   DEFAULT_THINKING_LEVEL,
   isConversationKind,
   type Message,
   type MessagePatch,
   type ModelId,
+  type SpeedLevel,
   type SubagentAppearance,
   type SubagentColor,
   type SubagentIcon,
@@ -300,6 +304,7 @@ export function emptyConversation(
   defaultModel: ModelId | null,
   defaultThinkingLevel: ThinkingLevel,
   draft?: { text: string; title?: string },
+  defaultSpeed: SpeedLevel = DEFAULT_SPEED,
 ): Conversation {
   const now = Date.now()
   return {
@@ -312,6 +317,7 @@ export function emptyConversation(
     kind: 'user',
     model: defaultModel,
     thinkingLevel: defaultThinkingLevel,
+    speed: defaultSpeed,
     // Drafts start with no working dir; ChatView pre-fills the last-used
     // harness project (data/harness-projects.json), or the stack's default
     // folder (harness::filesystem::info) when none was ever picked — both
@@ -649,12 +655,22 @@ export function patchSessionMetadata(
   return next
 }
 
+/** A session's speed from its metadata (`speed`); absent = standard. */
+export function speedFromMetadata(
+  md: Readonly<Record<string, unknown>>,
+): SpeedLevel {
+  return typeof md.speed === 'string' && md.speed.trim().length > 0
+    ? md.speed.trim()
+    : DEFAULT_SPEED
+}
+
 /** The console's session metadata convention (replaces wholesale on writes). */
 export function metadataFor(
   c: Pick<
     Conversation,
     | 'model'
     | 'thinkingLevel'
+    | 'speed'
     | 'titleManual'
     | 'workingDir'
     | 'memoryBank'
@@ -688,6 +704,7 @@ export function metadataFor(
     surface: _surface,
     model: _model,
     thinking_level: _thinkingLevel,
+    speed: _speed,
     // `mode` (ask | agent) is gone; drop it from sessions written before.
     mode: _legacyMode,
     title_manual: _titleManual,
@@ -705,6 +722,7 @@ export function metadataFor(
     ...(c.thinkingLevel && c.thinkingLevel !== DEFAULT_THINKING_LEVEL
       ? { thinking_level: c.thinkingLevel }
       : {}),
+    ...(c.speed && c.speed !== DEFAULT_SPEED ? { speed: c.speed } : {}),
     ...(c.titleManual ? { title_manual: true } : {}),
     ...(c.workingDir ? { fs_scope: { root: c.workingDir } } : {}),
     ...(c.memoryBank ? { memory_bank: c.memoryBank } : {}),
@@ -718,6 +736,7 @@ export const CONSOLE_METADATA_KEYS = [
   'surface',
   'model',
   'thinking_level',
+  'speed',
   'title_manual',
   'fs_scope',
   'memory_bank',
@@ -866,6 +885,7 @@ function conversationFromMeta(
       typeof md.thinking_level === 'string' && md.thinking_level.length > 0
         ? md.thinking_level
         : (agentProfile?.reasoningEffort ?? DEFAULT_THINKING_LEVEL),
+    speed: speedFromMetadata(md),
     workingDir:
       typeof md.fs_scope === 'object' &&
       md.fs_scope !== null &&
@@ -970,6 +990,7 @@ export function applyConversationMetadataEvent(
       typeof md.thinking_level === 'string' && md.thinking_level.length > 0
         ? md.thinking_level
         : (agentProfile?.reasoningEffort ?? DEFAULT_THINKING_LEVEL),
+    speed: speedFromMetadata(md),
     memoryBank:
       typeof md.memory_bank === 'string' && md.memory_bank.length > 0
         ? md.memory_bank
@@ -1231,6 +1252,7 @@ export function mergeConversationMeta(
       titleBy: existing.titleBy,
       model: existing.model,
       thinkingLevel: existing.thinkingLevel,
+      speed: existing.speed,
       workingDir: existing.workingDir,
       memoryBank: existing.memoryBank,
       systemPrompt: existing.systemPrompt,
@@ -1404,6 +1426,8 @@ export interface ConversationsApi {
   setModel: (id: string, model: ModelId) => void
   /** Persist this session's reasoning effort and remember it for new chats. */
   setThinkingLevel: (id: string, level: ThinkingLevel) => void
+  /** Persist this session's inference speed and remember it for new chats. */
+  setSpeed: (id: string, speed: SpeedLevel) => void
   /** Point this chat at a named memory bank (null = worker default). */
   setMemoryBank: (id: string, memoryBank: string | null) => void
   /**
@@ -1799,6 +1823,28 @@ export function startingModel(
 }
 
 /**
+ * The model a draft on another harness starts on, from that harness's own
+ * list: `startingModel`'s order, and never a model the list does not hold.
+ * `null` while the list on hand was read for a different harness.
+ */
+export function harnessStartingModel(
+  listHarness: string | null,
+  harness: string,
+  lastModel: ModelId | null,
+  catalogKeys: readonly string[],
+  preferredModel: ModelId | null,
+): ModelId | null {
+  if (listHarness !== harness) return null
+  const pick = startingModel(
+    lastModel,
+    new Set(catalogKeys),
+    preferredModel,
+    catalogKeys[0] ?? null,
+  )
+  return pick && catalogKeys.includes(pick) ? pick : null
+}
+
+/**
  * The page a chat opens on: the newest `TRANSCRIPT_TAIL_PAGE_LIMIT` blocks.
  * A session-manager that predates `session::messages-tail` answers
  * `function_not_found`; the console then reads the whole transcript as it
@@ -1859,6 +1905,8 @@ export function useConversations(
     const draft = emptyConversation(
       loadLastModel(),
       loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL,
+      undefined,
+      loadLastSpeed() ?? DEFAULT_SPEED,
     )
     return [typed ? { ...draft, draftText: typed } : draft]
   })
@@ -2964,6 +3012,7 @@ export function useConversations(
         ),
         loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL,
         draft,
+        loadLastSpeed() ?? DEFAULT_SPEED,
       )
       setConversations((list) => [next, ...list])
       setActiveId(next.id)
@@ -2986,6 +3035,7 @@ export function useConversations(
           loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL,
           // What this browser typed in it since beats the text it was opened with.
           { ...draft, text: loadDraftText(id) ?? draft.text },
+          loadLastSpeed() ?? DEFAULT_SPEED,
         ),
         id,
       }
@@ -3372,6 +3422,14 @@ export function useConversations(
     [editMeta],
   )
 
+  const setSpeed = useCallback(
+    (id: string, speed: SpeedLevel) => {
+      editMeta(id, (c) => applyConversationMetadataPatch(c, { speed }))
+      saveLastSpeed(speed)
+    },
+    [editMeta],
+  )
+
   const setMemoryBank = useCallback(
     (id: string, memoryBank: string | null) =>
       editMeta(id, (c) => applyConversationMetadataPatch(c, { memoryBank })),
@@ -3438,7 +3496,11 @@ export function useConversations(
   const setHarness = useCallback(
     (id: string, harness: string, model: ModelId | null) => {
       patchConversation(id, (c) =>
-        c.draft && c.harness !== harness ? { ...c, harness, model } : c,
+        // Same harness, other model: a draft moving onto the harness's own
+        // starting model, which is not the person's pick and is not saved as one.
+        c.draft && (c.harness !== harness || c.model !== model)
+          ? { ...c, harness, model }
+          : c,
       )
     },
     [patchConversation],
@@ -3757,6 +3819,7 @@ export function useConversations(
         // so a provider they chose sticks instead of falling back to a default.
         if (conv.model) saveLastModel(conv.model)
         if (conv.thinkingLevel) saveLastThinkingLevel(conv.thinkingLevel)
+        if (conv.speed) saveLastSpeed(conv.speed)
         // Sent: the session holds its draft now, not the new chat's slot (nor the layout's seed).
         forgetNewChatDraft(id)
         retireChatDraftSeed(id)
@@ -4034,6 +4097,7 @@ export function useConversations(
     remove,
     setModel,
     setThinkingLevel,
+    setSpeed,
     setMemoryBank,
     setSessionMetadata,
     setSystemPrompt,

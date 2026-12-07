@@ -1,6 +1,6 @@
 import { Select as SelectPrimitive } from '@base-ui/react/select'
-import { Bot, Check } from 'lucide-react'
-import { useCallback, useState } from 'react'
+import { Check, type LucideProps } from 'lucide-react'
+import { type ComponentType, useCallback, useState } from 'react'
 import {
   SelectContent,
   SelectTrigger,
@@ -30,12 +30,11 @@ import {
 
 export { AGENT_CHOICE_PREFIX }
 
-function agentIcon(icon: string | null): React.ComponentType<{
-  size?: number
-  className?: string
-  'aria-hidden'?: boolean
-}> {
-  return (icon && SUBAGENT_ICON_COMPONENTS[icon as SubagentIcon]) || Bot
+function agentIcon(icon: string | null): ComponentType<LucideProps> {
+  return (
+    (icon && SUBAGENT_ICON_COMPONENTS[icon as SubagentIcon]) ||
+    SUBAGENT_ICON_COMPONENTS.agent
+  )
 }
 
 function AgentItem({

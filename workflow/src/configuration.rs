@@ -274,10 +274,20 @@ pub fn pre_generate_hook_args() -> Value {
     })
 }
 
+/// The profile id of the kit's orchestrator (`kits/workflow/agents/workflow.md`):
+/// its prompt carries the full run protocol, which the generic guidance
+/// contradicts, so the guidance observer leaves its sessions out by this id.
+const ORCHESTRATOR_PROFILE_ID: &str = "workflow";
+
 /// Node sessions are left out: they run inside a workflow, `workflow::*` is
-/// denied to them, and the guidance only tempts them to start one.
+/// denied to them, and the guidance only tempts them to start one. Sessions
+/// running as [`ORCHESTRATOR_PROFILE_ID`] are left out too.
 pub fn pre_generate_hook_filters() -> Value {
-    json!({ "$not": { "input.session_id": { "$prefix": crate::functions::wake::SESSION_PREFIX } } })
+    json!({ "$and": [
+        { "$not": { "input.session_id": { "$prefix": crate::functions::wake::SESSION_PREFIX } } },
+        // `$nin` matches an absent path: a harness that sends no `agent_id` keeps the guidance.
+        { "input.agent_id": { "$nin": [ORCHESTRATOR_PROFILE_ID] } },
+    ] })
 }
 
 /// Observe `harness::hook::on-pre-generate` so the workflow orchestration
@@ -389,11 +399,28 @@ mod tests {
     use tokio::sync::RwLock;
 
     #[test]
-    fn guidance_skips_node_sessions() {
+    fn guidance_skips_node_sessions_and_the_orchestrator_profile() {
+        let filters = pre_generate_hook_filters();
         assert_eq!(
-            pre_generate_hook_filters(),
-            json!({ "$not": { "input.session_id": { "$prefix": "wf_" } } })
+            filters,
+            json!({ "$and": [
+                { "$not": { "input.session_id": { "$prefix": "wf_" } } },
+                { "input.agent_id": { "$nin": ["workflow"] } },
+            ] })
         );
+        let filter = iii_sdk::Filter::parse(&filters).expect("the engine accepts the filter");
+        let delivered = |input: Value| filter.matches_value(&json!({ "input": input }));
+        assert!(
+            delivered(json!({ "session_id": "s_1" })),
+            "a harness without agent_id"
+        );
+        assert!(delivered(
+            json!({ "session_id": "s_1", "agent_id": "default" })
+        ));
+        assert!(!delivered(
+            json!({ "session_id": "s_1", "agent_id": "workflow" })
+        ));
+        assert!(!delivered(json!({ "session_id": "wf_r_ab_n@r0" })));
     }
 
     #[test]

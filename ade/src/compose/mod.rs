@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
-use iii_sdk::{CallRequest, IIIClient, RegisterFunction};
+use iii_sdk::{CallRequest, CallRequestWithMetadata, IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +30,35 @@ use watch::{ChangedEvent, StateWatcher, compose_status};
 
 /// Called when the daemon writes state.json or the compose file changes.
 pub const ON_CHANGED_FN: &str = "ade::compose::on-changed";
+
+/// The Compose daemon's namespace, which Compose hands every worker it
+/// starts as `III_COMPOSE_NAMESPACE`. It registers `compose::*` there only,
+/// and it differs from this worker's namespace when the project joined a
+/// daemon another project started.
+pub fn daemon_namespace() -> Option<String> {
+    std::env::var("III_COMPOSE_NAMESPACE")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// This worker's compose file (`III_COMPOSE_FILE`, absolute), the project
+/// an install from this ADE belongs to. Without it a daemon running several
+/// projects adds to the one in its own working directory.
+pub fn project_file() -> Option<String> {
+    std::env::var("III_COMPOSE_FILE")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// A `compose::*` request routed to the daemon's namespace when known.
+pub fn compose_request(request: CallRequest) -> CallRequestWithMetadata {
+    match daemon_namespace() {
+        Some(namespace) => request.namespace(namespace),
+        None => request.into(),
+    }
+}
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct ProjectInput {
@@ -98,7 +127,13 @@ fn coded_error(fallback: &str, error: String) -> Error {
     }
 }
 
+/// The compose file a request means: the one it names, else this ADE's own
+/// project (`III_COMPOSE_FILE`), else whatever the daemon calls its default.
+/// A daemon running several projects would otherwise edit the one in its
+/// working directory, not the project this ADE belongs to.
 async fn compose_file(iii: &IIIClient, file: Option<&str>) -> Result<String, Error> {
+    let own = project_file();
+    let file = file.or(own.as_deref());
     compose_status(iii, file).await?.file.ok_or_else(|| {
         Error::Handler(
             "COMPOSE_UNAVAILABLE: compose::status answered without a compose file".to_string(),
@@ -278,12 +313,12 @@ async fn edit(iii: &IIIClient, input: EditInput) -> Result<EditAccepted, Error> 
         payload["operation_id"] = serde_json::json!(operation_id);
     }
     let accepted = iii
-        .call(CallRequest {
+        .call(compose_request(CallRequest {
             function_id: "compose::add".to_string(),
             payload,
             action: None,
             timeout_ms: Some(60_000),
-        })
+        }))
         .await?;
     serde_json::from_value(accepted)
         .map_err(|error| handler_error("INVALID_COMPOSE_RESPONSE", error))

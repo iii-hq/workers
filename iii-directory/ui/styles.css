@@ -458,6 +458,15 @@
   gap: 4px;
   padding: 12px 8px 4px;
 }
+/* The collection's one creation action: a labelled button the width of
+   the column, under the search, there whether or not an entry is open. */
+[data-iii-ui="iii-directory"] .dir-lib-new {
+  padding: 4px 8px 0;
+}
+[data-iii-ui="iii-directory"] .dir-lib-new-button {
+  width: 100%;
+  justify-content: center;
+}
 /* Search (and every input here): a control-edge stroke you can find, a
    2px focus ring, no fill. */
 [data-iii-ui="iii-directory"] .dir-lib-search {
@@ -659,10 +668,6 @@
   border-radius: var(--radius-lg);
   background: var(--color-surface-hover);
   color: var(--color-ink-faint);
-}
-[data-iii-ui="iii-directory"] .dir-lib-row-glyph[data-color] {
-  background: color-mix(in oklab, var(--agent-avatar-tone) 16%, var(--color-panel));
-  color: var(--agent-avatar-tone);
 }
 [data-iii-ui="iii-directory"] .dir-lib-row-glyph svg {
   width: 16px;
@@ -1341,17 +1346,79 @@
   gap: 16px;
   padding: 20px var(--dir-gutter) 16px;
 }
-[data-iii-ui="iii-directory"] .dir-agent-head .dir-ui-af-avatar-trigger {
-  width: 48px;
-  height: 48px;
-  border-radius: var(--radius-xl);
-}
 [data-iii-ui="iii-directory"] .dir-agent-identity {
   display: flex;
   flex: 1;
   min-width: 0;
   flex-direction: column;
   gap: 4px;
+}
+/* The identity: the name as a title with its pencil beside it, the line
+   under, the file name in mono. Editing happens in a dialog. */
+[data-iii-ui="iii-directory"] .dir-agent-title-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+}
+[data-iii-ui="iii-directory"] .dir-agent-title {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 28px;
+  letter-spacing: -0.01em;
+}
+[data-iii-ui="iii-directory"] .dir-agent-title-row > button {
+  flex-shrink: 0;
+  color: var(--color-ink-faint);
+}
+@media (hover: hover) {
+  [data-iii-ui="iii-directory"] .dir-agent-title-row > button:hover {
+    color: var(--color-ink);
+  }
+}
+[data-iii-ui="iii-directory"] .dir-agent-lead {
+  margin: 0;
+  max-width: 64ch;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--color-ink-faint);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="iii-directory"] .dir-agent-lead.is-empty {
+  appearance: none;
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--color-ink-ghost);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  [data-iii-ui="iii-directory"] .dir-agent-lead.is-empty:hover {
+    color: var(--color-ink);
+  }
+}
+[data-iii-ui="iii-directory"] .dir-agent-lead.is-empty:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+[data-iii-ui="iii-directory"] .dir-identity-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 4px 0 8px;
+}
+[data-iii-ui="iii-directory"] .dir-identity-description {
+  resize: none;
+  line-height: 1.5;
 }
 [data-iii-ui="iii-directory"] .dir-agent-file {
   margin: 2px 0 0;
@@ -2002,7 +2069,8 @@
   min-height: 100%;
 }
 
-/* identity tint: one of the six glyph tones, faint ink when unset */
+/* identity tint tokens: kept for the session chip and kit swatches, which
+   still map a profile colour; the agent avatar and rows render in ink */
 [data-iii-ui="iii-directory"] [data-color]{ --agent-avatar-tone: var(--color-ink-faint); }
 [data-iii-ui="iii-directory"] [data-color="blue"]{ --agent-avatar-tone: var(--color-glyph-blue); }
 [data-iii-ui="iii-directory"] [data-color="purple"]{ --agent-avatar-tone: var(--color-glyph-purple); }
@@ -2010,34 +2078,71 @@
 [data-iii-ui="iii-directory"] [data-color="green"]{ --agent-avatar-tone: var(--color-glyph-green); }
 [data-iii-ui="iii-directory"] [data-color="amber"]{ --agent-avatar-tone: var(--color-glyph-amber); }
 [data-iii-ui="iii-directory"] [data-color="rose"]{ --agent-avatar-tone: var(--color-glyph-rose); }
+
+/* ── the avatar: the mark in ink on an outlined square ──────────────────
+   48px in the editor header, 56px on the creation form. A 20px pencil
+   badge on the trailing corner says it can change. */
 [data-iii-ui="iii-directory"] .dir-ui-af-avatar-wrap {
   position: relative;
   display: block;
+  flex-shrink: 0;
 }
 [data-iii-ui="iii-directory"] .dir-ui-af-avatar-trigger {
   appearance: none;
+  position: relative;
   display: inline-flex;
-  width: 56px;
-  height: 56px;
+  width: 48px;
+  height: 48px;
   align-items: center;
   justify-content: center;
   padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: color-mix(in oklab, var(--agent-avatar-tone) 16%, var(--color-panel));
-  color: var(--agent-avatar-tone);
+  border: 1px solid var(--color-control-edge);
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: var(--color-ink);
   cursor: pointer;
 }
-[data-iii-ui="iii-directory"] .dir-ui-af-avatar-trigger:hover {
-  background: color-mix(in oklab, var(--agent-avatar-tone) 24%, var(--color-panel));
+[data-iii-ui="iii-directory"] .dir-ui-af-avatar-trigger > svg {
+  width: 22px;
+  height: 22px;
 }
-[data-iii-ui="iii-directory"] .dir-ui-af-avatar-trigger svg {
-  width: 24px;
-  height: 24px;
+[data-iii-ui="iii-directory"] .dir-ui-af-avatar-wrap[data-size="lg"] .dir-ui-af-avatar-trigger {
+  width: 56px;
+  height: 56px;
+}
+[data-iii-ui="iii-directory"] .dir-ui-af-avatar-wrap[data-size="lg"] .dir-ui-af-avatar-trigger > svg {
+  width: 26px;
+  height: 26px;
+}
+@media (hover: hover) {
+  [data-iii-ui="iii-directory"] .dir-ui-af-avatar-trigger:hover:not(:disabled) {
+    background: var(--color-surface-hover);
+  }
+}
+[data-iii-ui="iii-directory"] .dir-ui-af-avatar-trigger[aria-expanded="true"] {
+  background: var(--color-surface-selected);
+}
+[data-iii-ui="iii-directory"] .dir-ui-af-avatar-badge {
+  position: absolute;
+  inset-inline-end: -6px;
+  inset-block-end: -6px;
+  display: inline-flex;
+  width: 20px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--color-control-edge);
+  border-radius: var(--radius-full);
+  background: var(--color-panel);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="iii-directory"] .dir-ui-af-avatar-badge svg {
+  width: 11px;
+  height: 11px;
 }
 [data-iii-ui="iii-directory"] .dir-ui-af-avatar-trigger:focus-visible,
 [data-iii-ui="iii-directory"] .dir-ui-af-avatar-option:focus-visible,
-[data-iii-ui="iii-directory"] .dir-ui-af-avatar-color input:focus-visible {
+[data-iii-ui="iii-directory"] .dir-ui-af-avatar-none:focus-visible {
   outline: 2px solid var(--color-rule-focus);
   outline-offset: 2px;
 }
@@ -2045,81 +2150,100 @@
   cursor: default;
   opacity: 0.65;
 }
+/* The popover: nine marks with their names, three to a row, and No icon. */
 [data-iii-ui="iii-directory"] .dir-ui-af-avatar-pop {
   position: absolute;
-  top: 64px;
-  left: 0;
+  top: calc(100% + 8px);
+  inset-inline-start: 0;
   z-index: 50;
   box-sizing: border-box;
-  width: 232px;
-  padding: 12px;
-  border-radius: 6px;
-  background: var(--color-panel-raised);
+  width: 264px;
+  padding: 8px;
+  border: 1px solid var(--color-popover-edge);
+  border-radius: var(--radius-xl);
+  background: var(--color-popover-surface);
   box-shadow: var(--shadow-floating);
   transform-origin: top left;
 }
+[data-iii-ui="iii-directory"] .dir-ui-af-avatar-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 28px;
+  padding-inline: 8px 0;
+  margin-block-end: 4px;
+}
 [data-iii-ui="iii-directory"] .dir-ui-af-avatar-pop-title {
-  margin: 0 0 10px;
-  font-size: 13px;
+  margin: 0;
+  font-size: 12px;
   font-weight: 500;
+  line-height: 16px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="iii-directory"] .dir-ui-af-avatar-none {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-ink-faint);
+  font: 500 12px/16px var(--font-sans);
+  cursor: pointer;
+}
+@media (hover: hover) {
+  [data-iii-ui="iii-directory"] .dir-ui-af-avatar-none:hover {
+    background: var(--color-surface-hover);
+    color: var(--color-ink);
+  }
+}
+[data-iii-ui="iii-directory"] .dir-ui-af-avatar-none[aria-pressed="true"] {
   color: var(--color-ink);
 }
 [data-iii-ui="iii-directory"] .dir-ui-af-avatar-grid {
   display: grid;
-  grid-template-columns: repeat(5, 36px);
-  gap: 6px;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
 }
 [data-iii-ui="iii-directory"] .dir-ui-af-avatar-option {
   appearance: none;
-  display: inline-flex;
-  width: 36px;
-  height: 36px;
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: 0;
+  gap: 6px;
+  padding: 10px 4px 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-lg);
   background: transparent;
-  color: var(--agent-avatar-tone);
+  color: var(--color-ink);
+  font: 400 12px/16px var(--font-sans);
   cursor: pointer;
 }
-[data-iii-ui="iii-directory"] .dir-ui-af-avatar-option:hover {
-  background: color-mix(in oklab, var(--agent-avatar-tone) 12%, var(--color-panel));
+[data-iii-ui="iii-directory"] .dir-ui-af-avatar-option > svg {
+  width: 20px;
+  height: 20px;
+}
+[data-iii-ui="iii-directory"] .dir-ui-af-avatar-option-label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-ink-faint);
+}
+@media (hover: hover) {
+  [data-iii-ui="iii-directory"] .dir-ui-af-avatar-option:hover {
+    background: var(--color-surface-hover);
+  }
 }
 [data-iii-ui="iii-directory"] .dir-ui-af-avatar-option[aria-pressed="true"] {
-  background: color-mix(in oklab, var(--agent-avatar-tone) 20%, var(--color-panel));
+  background: var(--color-surface-selected);
+  box-shadow: inset 0 0 0 1px var(--color-ink);
 }
-[data-iii-ui="iii-directory"] .dir-ui-af-avatar-option svg {
-  width: 20px;
-  height: 20px;
-}
-[data-iii-ui="iii-directory"] .dir-ui-af-avatar-colors {
-  display: grid;
-  grid-template-columns: repeat(7, 24px);
-  gap: 6px;
-  margin-top: 12px;
-}
-[data-iii-ui="iii-directory"] .dir-ui-af-avatar-color {
-  display: inline-grid;
-  width: 24px;
-  height: 24px;
-  place-items: center;
-  cursor: pointer;
-}
-[data-iii-ui="iii-directory"] .dir-ui-af-avatar-color input {
-  appearance: none;
-  box-sizing: border-box;
-  width: 20px;
-  height: 20px;
-  margin: 0;
-  border: 2px solid transparent;
-  border-radius: 9999px;
-  background: var(--agent-avatar-tone);
-  cursor: pointer;
-}
-[data-iii-ui="iii-directory"] .dir-ui-af-avatar-color input:checked {
-  border-color: var(--color-panel-raised);
-  box-shadow: 0 0 0 2px var(--color-ink);
+[data-iii-ui="iii-directory"] .dir-ui-af-avatar-option[aria-pressed="true"] .dir-ui-af-avatar-option-label {
+  color: var(--color-ink);
 }
 
 /* Plain multi-line text field (the composer example): same surface and
@@ -3367,7 +3491,6 @@
 }
 
 /* ── text edited in place: no box; a pencil says it can be changed ── */
-[data-iii-ui="iii-directory"] .dir-inplace,
 [data-iii-ui="iii-directory"] .dir-inplace-title,
 [data-iii-ui="iii-directory"] .dir-inplace-lead {
   box-sizing: border-box;
@@ -3385,119 +3508,21 @@
   overflow: hidden;
   field-sizing: content;
 }
-[data-iii-ui="iii-directory"] .dir-inplace:focus,
 [data-iii-ui="iii-directory"] .dir-inplace-title:focus,
 [data-iii-ui="iii-directory"] .dir-inplace-lead:focus {
   outline: 0;
   box-shadow: none;
 }
-[data-iii-ui="iii-directory"] .dir-inplace::placeholder,
 [data-iii-ui="iii-directory"] .dir-inplace-title::placeholder,
 [data-iii-ui="iii-directory"] .dir-inplace-lead::placeholder {
   color: var(--color-ink-faint);
 }
-[data-iii-ui="iii-directory"] .dir-inplace-name,
 [data-iii-ui="iii-directory"] .dir-inplace-title {
   height: 28px;
   font-size: 20px;
   font-weight: 600;
   line-height: 28px;
   letter-spacing: -0.01em;
-}
-[data-iii-ui="iii-directory"] .dir-inplace-description {
-  font-size: 14px;
-  line-height: 1.55;
-  color: var(--color-ink-faint);
-}
-[data-iii-ui="iii-directory"] .dir-inplace-description:focus {
-  color: var(--color-ink);
-}
-/* The agent's name and description: the text plus a quiet pencil. Hover
-   lays a soft fill under both (bleeding 6px so the text stays on the column
-   edge); while you type the fill stays and the pencil steps back, so the
-   caret and the fill say "editing" without a box. */
-[data-iii-ui="iii-directory"] .dir-inplace-field {
-  display: flex;
-  min-width: 0;
-  align-items: flex-start;
-  gap: 4px;
-  margin-inline: -6px;
-  padding: 2px 2px 2px 6px;
-  border-radius: 6px;
-  cursor: text;
-}
-[data-iii-ui="iii-directory"] .dir-inplace-field .dir-inplace {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-/* Where the field can size to its text, the fill hugs it and the pencil
-   sits right after it; elsewhere the field spans the column. */
-@supports (field-sizing: content) {
-  [data-iii-ui="iii-directory"] .dir-inplace-field {
-    align-self: flex-start;
-    max-width: calc(100% + 12px);
-  }
-  [data-iii-ui="iii-directory"] .dir-inplace-field .dir-inplace {
-    flex: 0 1 auto;
-    width: auto;
-    min-width: 4ch;
-    max-width: 100%;
-  }
-}
-[data-iii-ui="iii-directory"] .dir-inplace-field:focus-within {
-  background: var(--color-surface-hover);
-}
-[data-iii-ui="iii-directory"] .dir-inplace-pencil {
-  display: flex;
-  flex-shrink: 0;
-  width: 24px;
-  height: 24px;
-  align-items: center;
-  justify-content: center;
-  margin: 2px 0 0;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--color-ink-faint);
-  opacity: 0.6;
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-}
-[data-iii-ui="iii-directory"] .dir-inplace-field.description .dir-inplace-pencil {
-  margin-top: -1px;
-}
-[data-iii-ui="iii-directory"] .dir-inplace-pencil svg {
-  width: 16px;
-  height: 16px;
-}
-[data-iii-ui="iii-directory"] .dir-inplace-field:focus-within .dir-inplace-pencil {
-  opacity: 0;
-  pointer-events: none;
-}
-@media (hover: hover) {
-  [data-iii-ui="iii-directory"] .dir-inplace-field:hover {
-    background: var(--color-surface-hover);
-  }
-  [data-iii-ui="iii-directory"] .dir-inplace-field:hover:not(:focus-within) .dir-inplace-pencil {
-    opacity: 1;
-  }
-  [data-iii-ui="iii-directory"] .dir-inplace-pencil:hover {
-    color: var(--color-ink);
-  }
-}
-@media (prefers-reduced-motion: no-preference) {
-  [data-iii-ui="iii-directory"] .dir-inplace-field {
-    transition: background-color var(--motion-duration-fast) ease-out;
-  }
-  [data-iii-ui="iii-directory"] .dir-inplace-pencil {
-    transition-property: opacity, color, scale;
-    transition-duration: var(--motion-duration-fast);
-    transition-timing-function: ease-out;
-  }
-  [data-iii-ui="iii-directory"] .dir-inplace-pencil:not(:disabled):active {
-    scale: 0.96;
-  }
 }
 [data-iii-ui="iii-directory"] .dir-inplace-lead {
   min-height: 24px;
@@ -3539,45 +3564,646 @@
   margin-block-start: 16px;
 }
 
-/* File references in the preview (`chat-inline-file`): icon and path on
-   one line, inside the chip — as in chat. */
-[data-iii-ui="iii-directory"] .dir-ui-preview .chat-inline-file {
-  display: inline-flex;
+/* ── new agent: the creation form ────────────────────────────────────────
+   One 600px column for everything, the foot included, so every label,
+   field and button shares two edges. Sections are separated by air (32px)
+   and nothing else; inside a section, 12px between a title and its
+   content, 16px between fields. */
+[data-iii-ui="iii-directory"] .dir-create {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  background: var(--color-panel);
+  font-family: var(--font-sans);
+}
+[data-iii-ui="iii-directory"] .dir-create-scroll {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-block: 24px 32px;
+}
+[data-iii-ui="iii-directory"] .dir-create-scroll > .dir-create-column {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+[data-iii-ui="iii-directory"] .dir-create-column {
+  box-sizing: border-box;
+  width: calc(100% - 2 * var(--dir-gutter));
+  max-inline-size: 720px;
+  margin-inline: auto;
+}
+/* The top: the title and the stepper on one line, a hairline under. */
+[data-iii-ui="iii-directory"] .dir-create-top {
+  flex-shrink: 0;
+  padding-block: 16px 12px;
+  border-block-end: 1px solid var(--color-edge);
+}
+[data-iii-ui="iii-directory"] .dir-create-top-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 24px;
+}
+[data-iii-ui="iii-directory"] .dir-create-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 28px;
+  letter-spacing: -0.01em;
+}
+[data-iii-ui="iii-directory"] .dir-create-steps {
+  display: flex;
   align-items: center;
   gap: 4px;
-  max-width: 100%;
-  vertical-align: -3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui="iii-directory"] .dir-create-step {
+  display: flex;
+  align-items: center;
+}
+/* The line between steps. */
+[data-iii-ui="iii-directory"] .dir-create-step + .dir-create-step::before {
+  content: "";
+  width: 16px;
+  height: 1px;
+  margin-inline: 2px 6px;
+  background: var(--color-edge);
+}
+[data-iii-ui="iii-directory"] .dir-create-step-button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px 0 4px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-ink-faint);
+  font: 500 13px/20px var(--font-sans);
+  cursor: pointer;
+}
+[data-iii-ui="iii-directory"] .dir-create-step-button:disabled {
+  cursor: default;
+}
+@media (hover: hover) {
+  [data-iii-ui="iii-directory"] .dir-create-step-button:hover:not(:disabled) {
+    background: var(--color-surface-hover);
+    color: var(--color-ink);
+  }
+}
+[data-iii-ui="iii-directory"] .dir-create-step-button:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 1px;
+}
+[data-iii-ui="iii-directory"] .dir-create-step-index {
+  display: inline-flex;
+  width: 20px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--color-control-edge);
+  border-radius: var(--radius-full);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+[data-iii-ui="iii-directory"] .dir-create-step-label {
+  white-space: nowrap;
+}
+[data-iii-ui="iii-directory"] .dir-create-step-index svg {
+  width: 12px;
+  height: 12px;
+}
+[data-iii-ui="iii-directory"] .dir-create-step[data-state="current"] .dir-create-step-button {
+  color: var(--color-ink);
+}
+[data-iii-ui="iii-directory"] .dir-create-step[data-state="current"] .dir-create-step-index {
+  border-color: var(--color-ink);
+  background: var(--color-ink);
+  color: var(--color-panel);
+}
+[data-iii-ui="iii-directory"] .dir-create-step[data-state="done"] .dir-create-step-index {
+  border-color: var(--color-ink);
+  color: var(--color-ink);
+}
+/* One step on screen at a time: a column that can hand the instructions
+   the room left over. */
+[data-iii-ui="iii-directory"] .dir-create-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+[data-iii-ui="iii-directory"] .dir-create-panel.is-fill {
+  flex: 1;
+  min-height: 0;
+  gap: 6px;
+}
+[data-iii-ui="iii-directory"] .dir-create-panel.is-fill .dir-field-help {
+  margin-block-end: 6px;
+}
+[data-iii-ui="iii-directory"] .dir-create-panel .dir-create-section-head {
+  margin-block-start: 4px;
+}
+[data-iii-ui="iii-directory"] .dir-create-section-lead {
+  margin: 0;
+  max-width: 60ch;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--color-ink-faint);
+  text-wrap: pretty;
+}
+[data-iii-ui="iii-directory"] .dir-create-section-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+[data-iii-ui="iii-directory"] .dir-create-section-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--color-ink);
+}
+[data-iii-ui="iii-directory"] .dir-create-section-head .dir-create-section-lead {
+  font-size: 13px;
+  line-height: 1.45;
+}
+[data-iii-ui="iii-directory"] .dir-create-optional {
+  margin-inline-start: 6px;
+  font-weight: 400;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="iii-directory"] .dir-create-label-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+[data-iii-ui="iii-directory"] .dir-create-label-aside {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--color-ink-faint);
+}
+
+/* Identity: the avatar on the leading edge, the fields beside it. */
+[data-iii-ui="iii-directory"] .dir-create-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+[data-iii-ui="iii-directory"] .dir-create-fields {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 16px;
+}
+[data-iii-ui="iii-directory"] .dir-create-name {
+  min-height: 36px;
+}
+[data-iii-ui="iii-directory"] .dir-create-file {
+  font-family: var(--font-mono);
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
-[data-iii-ui="iii-directory"] .dir-ui-preview .chat-inline-file-mark {
-  display: inline-block;
-  flex: none;
+[data-iii-ui="iii-directory"] .dir-create-description {
+  min-height: 36px;
+  overflow: hidden;
+}
+[data-iii-ui="iii-directory"] .dir-create-instructions {
+  flex: 1;
+  min-height: 200px;
+  resize: none;
+  line-height: 1.6;
+}
+[data-iii-ui="iii-directory"] .dir-input[aria-invalid="true"],
+[data-iii-ui="iii-directory"] .dir-textarea[aria-invalid="true"] {
+  border-color: var(--color-alert);
+}
+/* iOS zooms into inputs under 16px; the phone-width pane steps them up. */
+@container (max-width: 640px) {
+  [data-iii-ui="iii-directory"] .dir-create .dir-input,
+  [data-iii-ui="iii-directory"] .dir-create .dir-textarea {
+    font-size: 16px;
+  }
+}
+@container (max-width: 480px) {
+  [data-iii-ui="iii-directory"] .dir-create-identity {
+    flex-direction: column;
+  }
+}
+
+/* Templates: six cards, two to a row. Mark, name, one line. The applied
+   one carries a ring and a tick, so a re-click is never a surprise. */
+[data-iii-ui="iii-directory"] .dir-create-starters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+@container (max-width: 480px) {
+  [data-iii-ui="iii-directory"] .dir-create-starters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+[data-iii-ui="iii-directory"] .dir-create-starter {
+  appearance: none;
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-height: 64px;
+  padding: 12px 36px 12px 12px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  text-align: start;
+  cursor: pointer;
+}
+[data-iii-ui="iii-directory"] .dir-create-starter-mark {
+  display: inline-flex;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--color-edge);
+  border-radius: 6px;
+  color: var(--color-ink);
+}
+[data-iii-ui="iii-directory"] .dir-create-starter-mark svg {
+  width: 18px;
+  height: 18px;
+}
+[data-iii-ui="iii-directory"] .dir-create-starter-text {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+[data-iii-ui="iii-directory"] .dir-create-starter-name {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+[data-iii-ui="iii-directory"] .dir-create-starter-desc {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--color-ink-faint);
+  text-wrap: pretty;
+}
+[data-iii-ui="iii-directory"] .dir-create-starter-check {
+  position: absolute;
+  inset-inline-end: 12px;
+  inset-block-start: 12px;
+  width: 16px;
+  height: 16px;
+  color: var(--color-ink);
+}
+@media (hover: hover) {
+  [data-iii-ui="iii-directory"] .dir-create-starter:hover:not(:disabled) {
+    background: var(--color-surface-hover);
+  }
+}
+[data-iii-ui="iii-directory"] .dir-create-starter[aria-pressed="true"] {
+  border-color: var(--color-ink);
+  background: var(--color-surface-selected);
+}
+[data-iii-ui="iii-directory"] .dir-create-starter:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
+}
+[data-iii-ui="iii-directory"] .dir-create-starter:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* Options: one outlined list of disclosures. Closed, a row reads
+   label … value ›; open, the control sits under it on the same edges. */
+[data-iii-ui="iii-directory"] .dir-create-options {
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+}
+[data-iii-ui="iii-directory"] .dir-create-option + .dir-create-option {
+  border-block-start: 1px solid var(--color-edge);
+}
+[data-iii-ui="iii-directory"] .dir-create-option-summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 0 12px 0 16px;
+  list-style: none;
+  cursor: pointer;
+  font-size: 14px;
+  -webkit-tap-highlight-color: transparent;
+}
+[data-iii-ui="iii-directory"] .dir-create-option-summary::-webkit-details-marker {
+  display: none;
+}
+[data-iii-ui="iii-directory"] .dir-create-option:first-child .dir-create-option-summary {
+  border-start-start-radius: var(--radius-lg);
+  border-start-end-radius: var(--radius-lg);
+}
+[data-iii-ui="iii-directory"] .dir-create-option:last-child:not([open]) .dir-create-option-summary {
+  border-end-start-radius: var(--radius-lg);
+  border-end-end-radius: var(--radius-lg);
+}
+@media (hover: hover) {
+  [data-iii-ui="iii-directory"] .dir-create-option-summary:hover {
+    background: var(--color-surface-hover);
+  }
+}
+[data-iii-ui="iii-directory"] .dir-create-option-summary:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: -2px;
+}
+[data-iii-ui="iii-directory"] .dir-create-option-label {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+  color: var(--color-ink);
+}
+[data-iii-ui="iii-directory"] .dir-create-option-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 50%;
+  font-size: 13px;
+  color: var(--color-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+[data-iii-ui="iii-directory"] .dir-create-option-chevron {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="iii-directory"] .dir-create-option[open] .dir-create-option-chevron {
+  rotate: 90deg;
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-iii-ui="iii-directory"] .dir-create-option-chevron {
+    transition: rotate var(--motion-duration-fast) ease-out;
+  }
+}
+[data-iii-ui="iii-directory"] .dir-create-option-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0 16px 16px;
+}
+[data-iii-ui="iii-directory"] .dir-create-option-body > .dir-field-help {
+  margin: 0;
+}
+/* The pickers fill their disclosure instead of the page. */
+[data-iii-ui="iii-directory"] .dir-create-option-body .dir-picker {
+  width: 100%;
+  max-inline-size: none;
+  margin: 0;
+}
+[data-iii-ui="iii-directory"] .dir-create-option-body .dir-picker-list {
+  max-height: 360px;
+}
+[data-iii-ui="iii-directory"] .dir-create-option-body .dir-agent-setting-control > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+[data-iii-ui="iii-directory"] .dir-create-option-body .dir-agent-setting-control button[aria-haspopup],
+[data-iii-ui="iii-directory"] .dir-create-option-body .dir-agent-setting-control [role="combobox"] {
+  min-height: 36px;
+  border: 1px solid var(--color-control-edge);
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: var(--color-ink);
+  font-size: 14px;
+}
+[data-iii-ui="iii-directory"] .dir-create-option-body .dir-ui-af-text-input {
+  border: 1px solid var(--color-control-edge);
+  border-radius: var(--radius-lg);
+  background: transparent;
+  font-size: 14px;
+}
+[data-iii-ui="iii-directory"] .dir-create-chat {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+[data-iii-ui="iii-directory"] .dir-create-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+/* ── Based on: the agent picker's row anatomy in a 360px popover ──────── */
+[data-iii-ui="iii-directory"] .dir-base-trigger {
+  appearance: none;
+  display: flex;
+  width: 100%;
+  min-height: 36px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px 0 6px;
+  border: 1px solid var(--color-control-edge);
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: var(--color-ink);
+  font: 400 14px/20px var(--font-sans);
+  text-align: start;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  [data-iii-ui="iii-directory"] .dir-base-trigger:hover:not(:disabled) {
+    background: var(--color-surface-hover);
+  }
+}
+[data-iii-ui="iii-directory"] .dir-base-trigger:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 1px;
+}
+[data-iii-ui="iii-directory"] .dir-base-trigger:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+[data-iii-ui="iii-directory"] .dir-base-trigger-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui="iii-directory"] .dir-base-trigger-text.is-empty {
+  padding-inline-start: 4px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="iii-directory"] .dir-base-chevron {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="iii-directory"] .dir-base-mark {
+  display: inline-flex;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--color-edge);
+  border-radius: 6px;
+  color: var(--color-ink);
+}
+[data-iii-ui="iii-directory"] .dir-base-mark svg {
+  width: 14px;
+  height: 14px;
+}
+[data-iii-ui="iii-directory"] .dir-base-mark.is-none {
+  border-style: dashed;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="iii-directory"] .dir-base-pop {
+  display: flex;
+  flex-direction: column;
+  width: 360px;
+  max-width: calc(100vw - 24px);
+  padding: 8px;
+  font-family: var(--font-sans);
+}
+[data-iii-ui="iii-directory"] .dir-base-search {
+  margin-block-end: 6px;
+}
+[data-iii-ui="iii-directory"] .dir-base-list {
+  display: flex;
+  max-height: 320px;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+[data-iii-ui="iii-directory"] .dir-base-row {
+  appearance: none;
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  text-align: start;
+  cursor: pointer;
+}
+[data-iii-ui="iii-directory"] .dir-base-row .dir-base-mark {
+  width: 28px;
+  height: 28px;
+}
+[data-iii-ui="iii-directory"] .dir-base-row .dir-base-mark svg {
   width: 16px;
   height: 16px;
 }
-
-/* Menus: room around and between the items. */
-[data-iii-ui="iii-directory"] .dir-menu {
-  min-width: 200px;
-  padding: 6px;
+@media (hover: hover) {
+  [data-iii-ui="iii-directory"] .dir-base-row:hover {
+    background: var(--color-surface-hover);
+  }
 }
-[data-iii-ui="iii-directory"] .dir-menu [data-slot="dropdown-menu-item"] {
-  gap: 10px;
-  min-height: 34px;
-  padding: 0 10px;
+[data-iii-ui="iii-directory"] .dir-base-row:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: -2px;
+}
+[data-iii-ui="iii-directory"] .dir-base-row[aria-selected="true"] {
+  background: var(--color-surface-selected);
+}
+[data-iii-ui="iii-directory"] .dir-base-row-text {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+[data-iii-ui="iii-directory"] .dir-base-row-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+[data-iii-ui="iii-directory"] .dir-base-row-desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="iii-directory"] .dir-base-row-check {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  color: var(--color-ink);
+}
+[data-iii-ui="iii-directory"] .dir-base-empty {
+  margin: 0;
+  padding: 12px 8px;
+  font-size: 13px;
+  color: var(--color-ink-faint);
 }
 
-/* Checkboxes keep a stroke you can see on the canvas (the hairline control
-   edge disappears on black); checked fills with ink. */
-[data-iii-ui="iii-directory"] .dir-check [data-slot="checkbox"]:not([data-checked]),
-[data-iii-ui="iii-directory"] .dir-picker-check:not([data-checked]) {
-  border-color: color-mix(in srgb, var(--color-ink) 40%, transparent);
-  background: transparent;
+/* The foot: on the same column as the form. Status leading, Cancel and
+   Create trailing. A hairline separates it from the scrolling form. */
+[data-iii-ui="iii-directory"] .dir-create-foot {
+  flex-shrink: 0;
+  padding-block: 12px;
+  border-block-start: 1px solid var(--color-edge);
+  background: var(--color-panel);
+}
+[data-iii-ui="iii-directory"] .dir-create-foot-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+[data-iii-ui="iii-directory"] .dir-create-status {
+  flex: 1 1 200px;
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--color-ink-faint);
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="iii-directory"] .dir-create-status[data-tone="alert"] {
+  color: var(--color-alert);
+}
+[data-iii-ui="iii-directory"] .dir-create-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
 }
 
-/* Monaco insets its text 12px; pull the editor out by that much so the
-   text starts on the column's edge like every line above it. */
-[data-iii-ui="iii-directory"] .dir-code,
 [data-iii-ui="iii-directory"] .dir-agent-prompt-editor {
   position: relative;
   inset-inline-start: -12px;

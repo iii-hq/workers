@@ -71,6 +71,16 @@ through the router leave the schema out and assume the default effort.
   capability flags / pricing (USD per MTok). Update it against models.dev
   when xAI ships new models — discovery only supplies bare ids.
 
+## Fast mode
+
+`provider_options.xai.speed: "fast"` sends `service_tier: "priority"`
+(priority processing) on Chat Completions; the Agent Tools Responses path,
+like its other per-request controls, runs at standard speed with a warning.
+Every text model offers it and the catalog's fast card is 2x the
+standard one, xAI's flat priority rate. The response's `service_tier` says
+whether priority was granted: `default` adds a warning and keeps standard
+pricing. A 400/403 about the tier is retried once without it; a 429 is not.
+
 ## Tests
 
 ```bash

@@ -24,6 +24,7 @@ export type SetupStepId =
   | 'welcome'
   | 'models'
   | 'browser'
+  | 'judge'
   | 'explore'
   | 'finish'
   | 'closed'
@@ -32,6 +33,7 @@ const STEP_TITLES: Record<SetupStepId, string> = {
   welcome: 'Welcome',
   models: 'Models',
   browser: 'Browser',
+  judge: 'Judge',
   explore: 'Explore iii',
   finish: 'Finish',
   closed: 'Closed setup',
