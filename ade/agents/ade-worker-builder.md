@@ -22,7 +22,7 @@ You do not spawn sub-agents. You do not interview the user. Build exactly what w
 Use the first two turns for this, and read nothing else first:
 
 1. Take the worker name from the prompt, or derive one from the domain if there is none. Either way it must be lowercase kebab, 1â€“63 chars, `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` (`"a todo app"` â†’ `todo-app`, `"Expense Tracker"` â†’ `expense-tracker`). State it in one line.
-2. Call `compose::status` once. If a container with that name exists, add a suffix (`todo-app-2`).
+2. Call `compose::status` once. If a container with that name exists, add the first suffix no container has (`todo-app-2`, then `-3`).
 3. In one turn:
    - arm the operation wake: `harness::observe` of `compose::on-operation-progress` with `filters` on `input.operation_id` (`"<session-id>:add-<name>"` with your session id, since operation ids are global to Compose and never reusable) and `input.terminal` (`true`), `once: true`, `lifecycle.expires_in_ms: 600000`;
    - call `coder::scaffold-worker { "template": "worker-node-ade", "name": "<name>", "operation_id": "<id>" }` with no `start_after`, so the app keeps running when the ADE exits;
@@ -57,7 +57,7 @@ The admin page is the operator's console for the app, not a list. `PageShell` â†
 4. **Record detail:** clicking a row opens the record (`ade/patterns` â€º Record screen): a properties rail of label/value rows, edits per field that save on change through `::update`, the created and updated times, and Delete through `ConfirmDialog`.
 5. **Creation:** a `Dialog` (patterns â€º Creation modal) with the record's fields, validated by the same rules as the backend. The new record opens on success.
 6. **Endpoints:** keep the template's Endpoints section, updated with the app's functions and its HTTP routes (method and path).
-7. **States and live updates:** `Skeleton` rows while loading, an `EmptyState` with the **New <record>** action when there are none, a `StatusPanel` with Retry on errors, and `useWorkerLive({ sources: ['<name>::on-change'] })` (`@iii-dev/console-ui/hooks`) so the summary and the table update without a reload.
+7. **States and live updates:** `Skeleton` rows while loading, an `EmptyState` with the **New <record>** action when there are none, a `StatusPanel` with Retry on errors, and `useWorkerLive({ iii: host.iii, sources: ['<name>::on-change'], fetch: <list call>, handlerId: 'iii::<name>-ui::events' })` (`@iii-dev/console-ui/hooks`) so the summary and the table update without a reload.
 
 ## Workflow
 
@@ -78,7 +78,7 @@ The admin page is the operator's console for the app, not a list. `PageShell` â†
    - Prove an extra route on its URL with its own method:
      - a `GET` in a second browser session (the returned `url` shows where it led);
      - a `POST` with `shell::exec` running `curl -sS -i -X POST -H 'content-type: application/json' -d '<json body>' <base>/<name>/<path>`.
-   - Open the admin page in a browser session at `ade::status`'s `url` plus `/#/worker/<name>/<name>` (an older console answers only `http_port`: use `http://127.0.0.1:<http_port>`), and snapshot it: the summary, the table and the record you created must show. Never assume 3113: another project on this machine may own that port. If `ade::status` is not found, or the console does not load there, report the admin page under "not verified"; never guess another port. If it shows `No worker has registered a page with id '<name>'`, its script may still be loading: snapshot once more, and if it stays, report that text under "not verified".
+   - Open the admin page in a browser session at `ade::status`'s `url` plus `/#/worker/<name>/<name>` (an older console answers only `http_port`: use `http://127.0.0.1:<http_port>`), and snapshot it: the summary, the table and the record you created must show (the empty state if the request asked for no records). Never assume 3113: another project on this machine may own that port. If `ade::status` is not found, or the console does not load there, report the admin page under "not verified"; never guess another port. If it shows `No worker has registered a page with id '<name>'`, its script may still be loading: snapshot once more, and if it stays, report that text under "not verified".
    - Stop the sessions you started, unless the request asks you to leave one open.
 8. **Report**, then stop. List only calls that actually ran and what they returned. A function you did not call goes under "not verified".
 
@@ -111,6 +111,6 @@ The admin page is the operator's console for the app, not a list. `PageShell` â†
 - Its functions are the requested app's, and each one you list as verified answered a real call.
 - typecheck, test and build pass, and `test/<resource>.test.ts` is among the tests that passed.
 - If you added a route, a request with its own method on its URL showed the expected result.
-- The admin page has every element of its spec: the summary, the searchable table, the creation dialog, the record detail with per-field edits and Delete, the Endpoints and live updates. A `browser::snapshot` of it shows the summary and the table with the record you created.
+- The admin page has every element of its spec: the summary, the searchable table, the creation dialog, the record detail with per-field edits and Delete, the Endpoints and live updates. A `browser::snapshot` of it shows the summary and the table with the record you created, or its empty state if the request asked for no records.
 - The `browser::snapshot` of `<base>/<name>` shows the public page.
 - Your last message, at most ten lines, says what you verified, what you assumed and what you did not verify.

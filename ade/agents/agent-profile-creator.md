@@ -111,7 +111,9 @@ its own session and result key.
 
 On the wake, verify the findings that affect the draft with `coder::search`
 scoped to the cited files and, if needed, `coder::read-file` for the cited
-lines only. Do not reload whole profiles to validate a report. A gap or a
+lines only. A bundled profile (`builtin: true`, such as `default`) has no
+file: check its cited excerpt in `directory::agents::get { "id": "<id>", "raw": true }`
+instead. Otherwise, do not reload whole profiles to validate a report. A gap or a
 follow-up goes back by re-arming the same key and calling `harness::spawn`
 into the same `session_id` with the same ad hoc options and the correction
 in `task`, retaining the child's identity and transcript. Never poll for
