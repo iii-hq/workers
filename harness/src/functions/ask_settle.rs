@@ -24,6 +24,12 @@ pub struct SettleRequest {
     /// The ask's function-call id (`harness::ask` result `question_id`).
     pub question_id: String,
     pub outcome: AskOutcome,
+    /// The turn that asked (the card's `turn_id`). Given with a `dismissed`
+    /// outcome by the console's notice, which clears a stale card without
+    /// telling the agent: when that turn ended on the question and nothing
+    /// else is open, the session stops reading "awaiting answer".
+    #[serde(default)]
+    pub turn_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -54,6 +60,13 @@ pub async fn settle(deps: &Deps, req: SettleRequest) -> Result<SettlementsRespon
         },
     )
     .await?;
+    if req.outcome == AskOutcome::Dismissed
+        && let Some(turn_id) = req.turn_id.as_deref()
+        && let Err(error) =
+            crate::ask_store::release_awaiting(deps, &req.session_id, Some(turn_id)).await
+    {
+        tracing::warn!(session_id = %req.session_id, %error, "ask settled; awaiting-answer status not cleared");
+    }
     Ok(SettlementsResponse { settlements })
 }
 

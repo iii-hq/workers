@@ -3,6 +3,7 @@ import {
   ArrowUp,
   ChevronDown,
   MessageCircleQuestionMark,
+  X,
 } from 'lucide-react'
 import { useId, useState } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
@@ -34,6 +35,11 @@ export interface QuestionNoticeState {
  * wrapping after the last. With more than one, the chevron opens the list of
  * what each card asks, so any of them is one click away.
  *
+ * An X clears one question the person knows has gone stale: its card
+ * closes as dismissed and the agent is told nothing. With one question it
+ * sits on the row; with several, each row of the list has its own, so an X
+ * never takes more than the question it sits beside.
+ *
  * Always mounted: the status line stays in the accessibility tree, so a
  * screen reader hears the notice appear and its count change while focus
  * stays in the composer. Only the words are announced, not the controls.
@@ -41,9 +47,15 @@ export interface QuestionNoticeState {
 export function QuestionNotice({
   questions,
   notice,
+  onDismiss,
+  error,
 }: {
   questions: readonly AwaitingQuestion[]
   notice: QuestionNoticeState | null
+  /** Dismiss this question without answering it or telling the agent. */
+  onDismiss?: (question: AwaitingQuestion) => void
+  /** Why the last dismissal failed, shown under the row. */
+  error?: string | null
 }) {
   const [listOpen, setListOpen] = useState(false)
   const listId = useId()
@@ -58,7 +70,18 @@ export function QuestionNotice({
         {text}
       </p>
       {notice && count > 0 ? (
-        <Tray className="mb-1" data-question-notice="">
+        <Tray
+          className="mb-1"
+          data-question-notice=""
+          // Keep focus where it is: in a phone layout the composer folds its
+          // toolbar when it blurs, the tray shifts down under the pointer
+          // mid-press and the click lands on the transcript instead. The
+          // composer's own buttons do the same.
+          onPointerDown={(event) => {
+            if ((event.target as Element).closest('button'))
+              event.preventDefault()
+          }}
+        >
           <div className="flex min-w-0 items-center pr-1">
             <TrayButton
               data-question-jump=""
@@ -76,6 +99,7 @@ export function QuestionNotice({
             </TrayButton>
             {several ? (
               <IconButton
+                className={TOUCH_TARGET}
                 label={showList ? 'Hide the questions' : 'List the questions'}
                 aria-expanded={showList}
                 aria-controls={showList ? listId : undefined}
@@ -87,6 +111,12 @@ export function QuestionNotice({
                   data-open={showList ? '' : undefined}
                 />
               </IconButton>
+            ) : null}
+            {onDismiss && !several ? (
+              <DismissButton
+                id={questions[0].messageId}
+                onClick={() => onDismiss(questions[0])}
+              />
             ) : null}
           </div>
           {showList ? (
@@ -101,9 +131,13 @@ export function QuestionNotice({
               }}
             >
               {questions.map((question, index) => (
-                <li key={question.messageId}>
+                <li
+                  key={question.messageId}
+                  className="flex min-w-0 items-center pr-1"
+                >
                   <TrayButton
                     data-question-jump-to={question.messageId}
+                    className="flex-1"
                     onClick={() => notice.jumps.jumpTo(question.messageId)}
                     icon={
                       <span className="w-4 text-center tabular-nums">
@@ -125,12 +159,44 @@ export function QuestionNotice({
                       {question.title}
                     </span>
                   </TrayButton>
+                  {onDismiss ? (
+                    <DismissButton
+                      id={question.messageId}
+                      onClick={() => onDismiss(question)}
+                    />
+                  ) : null}
                 </li>
               ))}
             </ul>
           ) : null}
+          {error ? (
+            <p
+              role="alert"
+              className="border-t border-border px-3 py-2 text-sm text-destructive"
+            >
+              {error}
+            </p>
+          ) : null}
         </Tray>
       ) : null}
     </>
+  )
+}
+
+/** The tray's icon controls match its rows: 44px in a narrow pane. */
+const TOUCH_TARGET = 'size-11 @2xl:size-[30px]'
+
+/** One question's X: dismiss it without telling the agent. */
+function DismissButton({ id, onClick }: { id: string; onClick: () => void }) {
+  return (
+    <IconButton
+      className={TOUCH_TARGET}
+      data-question-dismiss={id}
+      label="Dismiss question"
+      tooltip="Dismiss without telling the agent"
+      onClick={onClick}
+    >
+      <X aria-hidden="true" className="size-4" />
+    </IconButton>
   )
 }
