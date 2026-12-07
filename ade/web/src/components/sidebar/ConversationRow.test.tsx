@@ -190,6 +190,11 @@ describe('ConversationRow row actions', () => {
     expect(row({})).not.toContain('iii-ui-tree-item__caret')
   })
 
+  it('names its session, since the model may rename the title', () => {
+    const html = renderRow('Run printf with shell::exec', { id: 'session-42' })
+    expect(html).toContain('data-conversation-id="session-42"')
+  })
+
   it('escapes conversation titles in action labels', () => {
     expect(renderRow('Chat "one"')).toContain(
       'aria-label="more actions for Chat &quot;one&quot;"',
