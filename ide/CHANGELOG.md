@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- Reject unsafe enabled retention directories before reserving file/code paths.
+  Corrupt record cleanup no longer blocks subsequent saves. Failed replacements
+  restore staged live records; interrupted evictions are recovered on the next
+  save or recall. Committed-record capacity excludes temporary staging overhead.
+
 - Retained-output deadlines now start after store-lock/capacity waits, are
   checked before returning a reference, and drive expiry cleanup independently
   of live TTL changes. Capacity eviction preserves subsecond ordering.

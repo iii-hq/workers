@@ -254,10 +254,20 @@ returns the real command result plus `output_retention_error`, without
 - Bounded buffers are persisted after execution, so a worker crash during
   execution does not guarantee recovery. Saved completed records survive a
   restart. JSON/base64 includes encoding overhead in the disk budget; a
-  record exceeding that entire budget cannot be retained.
+  record exceeding that entire budget cannot be retained. Capacity replacement
+  temporarily needs disk headroom for one incoming record in addition to the
+  existing store. Live victims are staged by rename and restored if publication
+  fails; committed `.json` records stay within `max_total_bytes`. Staging files
+  whose cleanup fails can consume additional disk space until a later save or
+  recall retries cleanup. Interrupted staging is recovered from the replacement's
+  publication marker on the next save or recall. This is process-interruption
+  recovery, not a power-loss durability guarantee; directory entries are not
+  fsynced.
 - Page reads currently load/decode a record under a process-wide lock.
   Capacity cleanup scans the directory and reads bounded records for their
-  saved expiry deadlines. This implementation is not intended
+  saved expiry deadlines. Malformed/oversized canonical regular records are
+  removed with a warning so one corrupt record cannot block later saves; store
+  I/O failures still surface as retention errors. This implementation is not intended
   for high-concurrency bulk log paging; binary range files/streaming capture
   are future improvements, not changes claimed by this PR.
 - Expiry cleanup is lazy and uses each record's saved `expires_at`; changing

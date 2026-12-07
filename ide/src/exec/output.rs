@@ -44,7 +44,8 @@ pub struct OutputRetentionConfig {
     pub preview_bytes: usize,
     /// Per-stream capture cap, independent of the inline preview cap.
     pub max_stream_bytes: usize,
-    /// Total on-disk budget, including JSON/base64 overhead (minimum 1024).
+    /// Committed record budget including JSON/base64 (minimum 1024).
+    /// Temporary replacement staging needs additional disk headroom.
     pub max_total_bytes: u64,
     /// Maximum lifetime; capacity eviction may happen earlier.
     pub retention_secs: u64,
@@ -212,26 +213,15 @@ fn valid_id(id: &str) -> bool {
 /// Reject invalid configuration/permissions before any command is spawned.
 pub async fn prepare(cfg: &OutputRetentionConfig) -> Result<(), ExecError> {
     cfg.validate()?;
-    crate::path::retained::protect(&cfg.directory()).map_err(io_error)?;
     let dir = cfg.directory();
+    crate::path::retained::validate_directory(&dir).map_err(io_error)?;
+    crate::path::retained::protect(&dir).map_err(io_error)?;
     let mut builder = tokio::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     builder.mode(0o700);
     builder.create(&dir).await.map_err(io_error)?;
-    let metadata = tokio::fs::symlink_metadata(&dir).await.map_err(io_error)?;
-    if !metadata.is_dir() || metadata.is_symlink() {
-        return Err(io_error(
-            "data_dir must be a private directory, not a symlink",
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o7777 != 0o700 {
-            return Err(io_error("data_dir must have mode 0700"));
-        }
-    }
+    crate::path::retained::validate_directory(&dir).map_err(io_error)?;
     Ok(())
 }
 
@@ -282,15 +272,18 @@ async fn persist_with_clock(
     }
     let _guard = STORE_LOCK.lock().await;
     let dir = cfg.directory();
-    evict(&dir, cfg, reserved).await?;
+    recover_evictions(&dir).await?;
+    let victims = eviction_plan(&dir, cfg, reserved).await?;
     stored.reference.expires_at = clock().saturating_add(cfg.retention_secs);
     let payload = serde_json::to_vec(&stored).map_err(io_error)?;
     let pending = dir.join(format!("{}.tmp", stored.reference.id));
     let published = dir.join(format!("{}.json", stored.reference.id));
+    let rollback = dir.join(format!("{}.evict", stored.reference.id));
     let mut options = tokio::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     options.mode(0o600);
+    let mut did_publish = false;
     let result = async {
         let mut file = options.open(&pending).await.map_err(io_error)?;
         file.write_all(&payload).await.map_err(io_error)?;
@@ -301,9 +294,23 @@ async fn persist_with_clock(
                 "output expired before publication; command already completed",
             ));
         }
+        // Stage live victims only after the replacement has been written and
+        // synced. Renames preserve their bytes until publication succeeds.
+        if !victims.is_empty() {
+            let mut builder = tokio::fs::DirBuilder::new();
+            #[cfg(unix)]
+            builder.mode(0o700);
+            builder.create(&rollback).await.map_err(io_error)?;
+            for path in &victims {
+                tokio::fs::rename(path, rollback.join(path.file_name().unwrap()))
+                    .await
+                    .map_err(io_error)?;
+            }
+        }
         tokio::fs::rename(&pending, &published)
             .await
             .map_err(io_error)?;
+        did_publish = true;
         if clock() >= stored.reference.expires_at {
             return Err(io_error(
                 "output expired before publication; command already completed",
@@ -312,11 +319,30 @@ async fn persist_with_clock(
         Ok(())
     }
     .await;
-    if result.is_err() {
+    if let Err(error) = result {
         let _ = tokio::fs::remove_file(&pending).await;
-        let _ = tokio::fs::remove_file(&published).await;
+        // Remove the publication marker before restoring staged records. If
+        // rollback itself fails, leave its directory for the next save to retry.
+        if did_publish {
+            match tokio::fs::remove_file(&published).await {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(io_error(format!(
+                        "{}; removing publication: {e}",
+                        error.message
+                    )));
+                }
+            }
+        }
+        recover_eviction(&rollback, false).await?;
+        return Err(error);
     }
-    result?;
+    // The published record is the commit marker. Cleanup failure must not turn
+    // a committed replacement into a failed save with no returned reference.
+    if let Err(error) = recover_eviction(&rollback, true).await {
+        tracing::warn!(%error.message, "retained output eviction cleanup deferred");
+    }
     Ok(stored.reference)
 }
 
@@ -347,7 +373,82 @@ fn record_options() -> tokio::fs::OpenOptions {
     options
 }
 
-async fn evict(dir: &Path, cfg: &OutputRetentionConfig, incoming: u64) -> Result<(), ExecError> {
+// Under STORE_LOCK, recover interrupted renames before choosing any victims.
+// A published replacement commits the eviction; otherwise restore old records.
+async fn recover_evictions(dir: &Path) -> Result<(), ExecError> {
+    let mut entries = tokio::fs::read_dir(dir).await.map_err(io_error)?;
+    while let Some(entry) = entries.next_entry().await.map_err(io_error)? {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".evict")) else {
+            continue;
+        };
+        if !valid_id(id) {
+            continue;
+        }
+        let metadata = tokio::fs::symlink_metadata(entry.path())
+            .await
+            .map_err(io_error)?;
+        if !metadata.is_dir() || metadata.is_symlink() {
+            return Err(io_error("invalid retained output eviction directory"));
+        }
+        let committed = match tokio::fs::symlink_metadata(dir.join(format!("{id}.json"))).await {
+            Ok(metadata) if metadata.is_file() && !metadata.is_symlink() => true,
+            Ok(_) => return Err(io_error("invalid retained output publication marker")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(io_error(error)),
+        };
+        recover_eviction(&entry.path(), committed).await?;
+    }
+    Ok(())
+}
+
+async fn recover_eviction(rollback: &Path, committed: bool) -> Result<(), ExecError> {
+    let mut entries = match tokio::fs::read_dir(rollback).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(io_error(error)),
+    };
+    while let Some(entry) = entries.next_entry().await.map_err(io_error)? {
+        let name = entry.file_name();
+        if !name
+            .to_str()
+            .and_then(|name| name.strip_suffix(".json"))
+            .is_some_and(valid_id)
+        {
+            return Err(io_error("invalid staged retained output name"));
+        }
+        let metadata = tokio::fs::symlink_metadata(entry.path())
+            .await
+            .map_err(io_error)?;
+        if !metadata.is_file() || metadata.is_symlink() {
+            return Err(io_error("invalid staged retained output record"));
+        }
+        if committed {
+            tokio::fs::remove_file(entry.path())
+                .await
+                .map_err(io_error)?;
+        } else {
+            let destination = rollback.parent().unwrap().join(name);
+            // A conflicting live entry is unexpected for a single-owner store.
+            // Fail closed rather than overwrite a previously published record.
+            match tokio::fs::symlink_metadata(&destination).await {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(_) => return Err(io_error("retained output rollback destination exists")),
+                Err(error) => return Err(io_error(error)),
+            }
+            tokio::fs::rename(entry.path(), destination)
+                .await
+                .map_err(io_error)?;
+        }
+    }
+    tokio::fs::remove_dir(rollback).await.map_err(io_error)
+}
+
+async fn eviction_plan(
+    dir: &Path,
+    cfg: &OutputRetentionConfig,
+    incoming: u64,
+) -> Result<Vec<PathBuf>, ExecError> {
     let mut entries = tokio::fs::read_dir(dir).await.map_err(io_error)?;
     let mut retained = Vec::new();
     let mut total = 0u64;
@@ -373,6 +474,13 @@ async fn evict(dir: &Path, cfg: &OutputRetentionConfig, incoming: u64) -> Result
                 .map_err(io_error)?;
             continue;
         }
+        if metadata.len() > MAX_RECORD_BYTES {
+            tokio::fs::remove_file(entry.path())
+                .await
+                .map_err(io_error)?;
+            tracing::warn!(record = %name, "removed oversized retained output record");
+            continue;
+        }
         #[derive(Deserialize)]
         struct Deadline {
             reference: DeadlineRef,
@@ -388,7 +496,18 @@ async fn evict(dir: &Path, cfg: &OutputRetentionConfig, incoming: u64) -> Result
                 .map_err(io_error)?,
         )
         .await?;
-        let deadline: Deadline = serde_json::from_slice(&payload).map_err(io_error)?;
+        let deadline: Deadline = match serde_json::from_slice(&payload) {
+            Ok(deadline) => deadline,
+            Err(error) => {
+                // A corrupt record is local damage, not a store-wide outage.
+                // Only canonical regular records in this private store reach here.
+                tokio::fs::remove_file(entry.path())
+                    .await
+                    .map_err(io_error)?;
+                tracing::warn!(record = %name, %error, "removed malformed retained output record");
+                continue;
+            }
+        };
         if now() >= deadline.reference.expires_at {
             tokio::fs::remove_file(entry.path())
                 .await
@@ -403,14 +522,15 @@ async fn evict(dir: &Path, cfg: &OutputRetentionConfig, incoming: u64) -> Result
         }
     }
     retained.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    let mut victims = Vec::new();
     for (_, path, bytes) in retained {
         if total.saturating_add(incoming) <= cfg.max_total_bytes {
             break;
         }
-        tokio::fs::remove_file(path).await.map_err(io_error)?;
+        victims.push(path);
         total = total.saturating_sub(bytes);
     }
-    Ok(())
+    Ok(victims)
 }
 
 pub async fn recall(
@@ -429,7 +549,15 @@ pub async fn recall(
         ));
     }
     let _guard = STORE_LOCK.lock().await;
-    let path = cfg.directory().join(format!("{}.json", req.id));
+    let dir = cfg.directory();
+    match recover_evictions(&dir).await {
+        Ok(()) => {}
+        Err(_) if !dir.exists() => {
+            return Err(ExecError::new("S223", "unknown or evicted retained output"));
+        }
+        Err(error) => return Err(error),
+    }
+    let path = dir.join(format!("{}.json", req.id));
     let file = record_options().open(&path).await.map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             ExecError::new("S223", "unknown or evicted retained output")
@@ -646,6 +774,125 @@ mod tests {
             .unwrap_err();
             assert!(error.message.contains("command already completed"));
             assert_eq!(std::fs::read_dir(cfg.directory()).unwrap().count(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_replacement_restores_live_records_before_and_after_publication() {
+        for expire_on_call in [1, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = OutputRetentionConfig {
+                enabled: true,
+                data_dir: dir.path().join("output").display().to_string(),
+                ..Default::default()
+            };
+            prepare(&cfg).await.unwrap();
+            let old = persist(&cfg, "s", captured(400)).await.unwrap();
+            let path = cfg.directory().join(format!("{}.json", old.id));
+            let original = std::fs::read(&path).unwrap();
+            cfg.max_total_bytes = original.len() as u64 + 32;
+            let calls = AtomicUsize::new(0);
+            let time = now();
+            let error = persist_with_clock(&cfg, "s", captured(400), || {
+                if calls.fetch_add(1, Ordering::SeqCst) >= expire_on_call {
+                    time + cfg.retention_secs
+                } else {
+                    time
+                }
+            })
+            .await
+            .unwrap_err();
+            assert!(error.message.contains("command already completed"));
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            assert_eq!(std::fs::read_dir(cfg.directory()).unwrap().count(), 1);
+            // A later successful replacement still enforces capacity.
+            let new = persist(&cfg, "s", captured(400)).await.unwrap();
+            assert!(!path.exists());
+            let entries = std::fs::read_dir(cfg.directory())
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].file_name(), format!("{}.json", new.id).as_str());
+            assert!(entries[0].metadata().unwrap().len() <= cfg.max_total_bytes);
+        }
+    }
+
+    #[tokio::test]
+    async fn publication_io_failure_restores_staged_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = OutputRetentionConfig {
+            enabled: true,
+            data_dir: dir.path().join("output").display().to_string(),
+            ..Default::default()
+        };
+        prepare(&cfg).await.unwrap();
+        let old = persist(&cfg, "s", captured(400)).await.unwrap();
+        let path = cfg.directory().join(format!("{}.json", old.id));
+        let original = std::fs::read(&path).unwrap();
+        cfg.max_total_bytes = original.len() as u64 + 32;
+        let calls = AtomicUsize::new(0);
+        let error = persist_with_clock(&cfg, "s", captured(400), || {
+            if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                // A directory at the destination forces rename to fail after
+                // the old record has been moved into rollback storage.
+                let pending = std::fs::read_dir(cfg.directory())
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .find(|e| e.path().extension().is_some_and(|x| x == "tmp"))
+                    .unwrap();
+                std::fs::create_dir(pending.path().with_extension("json")).unwrap();
+            }
+            now()
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "S216");
+        assert_eq!(std::fs::read(path).unwrap(), original);
+        assert!(
+            !std::fs::read_dir(cfg.directory())
+                .unwrap()
+                .map(Result::unwrap)
+                .any(|e| matches!(
+                    e.path().extension().and_then(|x| x.to_str()),
+                    Some("evict" | "tmp")
+                ))
+        );
+    }
+
+    #[tokio::test]
+    async fn interrupted_eviction_is_restored_or_finished_from_publication_marker() {
+        for committed in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = OutputRetentionConfig {
+                enabled: true,
+                data_dir: dir.path().join("output").display().to_string(),
+                ..Default::default()
+            };
+            prepare(&cfg).await.unwrap();
+            let old = persist(&cfg, "s", captured(3)).await.unwrap();
+            let path = cfg.directory().join(format!("{}.json", old.id));
+            let original = std::fs::read(&path).unwrap();
+            let replacement = format!("out_{}", uuid::Uuid::new_v4());
+            let rollback = cfg.directory().join(format!("{replacement}.evict"));
+            std::fs::create_dir(&rollback).unwrap();
+            std::fs::rename(&path, rollback.join(path.file_name().unwrap())).unwrap();
+            if committed {
+                std::fs::write(
+                    cfg.directory().join(format!("{replacement}.json")),
+                    &original,
+                )
+                .unwrap();
+            }
+            let _guard = STORE_LOCK.lock().await;
+            recover_evictions(&cfg.directory()).await.unwrap();
+            assert!(!rollback.exists());
+            assert_eq!(path.exists(), !committed);
+            if !committed {
+                assert_eq!(std::fs::read(&path).unwrap(), original);
+            }
+            // Recovery is idempotent.
+            recover_evictions(&cfg.directory()).await.unwrap();
         }
     }
 

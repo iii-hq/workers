@@ -709,7 +709,7 @@ async fn cleanup_uses_stored_deadlines_across_ttl_changes() {
         .unwrap()
         .set_times(std::fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(100)))
         .unwrap();
-    cfg.output_retention.retention_secs = 1;
+    cfg.output_retention.retention_secs = 600;
     execute(&cfg, "s", "printf trigger")
         .await
         .output_ref
@@ -1075,4 +1075,93 @@ async fn disabled_existing_custom_store_is_protected_on_runtime_construction() {
             .code,
         "S211"
     );
+}
+
+#[tokio::test]
+async fn malformed_record_does_not_block_new_output_or_valid_recall() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(&dir);
+    let valid = execute(&cfg, "s", "printf valid").await.output_ref.unwrap();
+    let broken = dir
+        .path()
+        .join("output")
+        .join(format!("out_{}.json", uuid::Uuid::new_v4()));
+    for malformed in ["{", "{}", r#"{"reference":{"expires_at":"invalid"}}"#] {
+        std::fs::write(&broken, malformed).unwrap();
+        let response = execute(&cfg, "s", "printf next; exit 7").await;
+        assert_eq!(response.exit_code, Some(7));
+        assert_eq!(response.stdout, "next");
+        assert!(response.output_retention_error.is_none());
+        let next = response.output_ref.unwrap();
+        assert!(!broken.exists());
+        assert_eq!(
+            recall(&cfg, "s", json!({"id":next.id,"stream":"stdout"}))
+                .await
+                .unwrap()
+                .content,
+            "next"
+        );
+        assert_eq!(
+            recall(&cfg, "s", json!({"id":valid.id,"stream":"stdout"}))
+                .await
+                .unwrap()
+                .content,
+            "valid"
+        );
+    }
+}
+
+#[tokio::test]
+async fn invalid_store_is_rejected_without_reserving_the_workspace() {
+    use ide::code::path::PathResolver;
+    use ide::configuration::{build_code_cells, build_runtime};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::set_permissions(&workspace, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let ordinary = workspace.join("ordinary.txt");
+    std::fs::write(&ordinary, "ordinary").unwrap();
+    let mut cfg = ShellConfig::seed_default();
+    cfg.output_retention = config(&dir).output_retention;
+    cfg.output_retention.data_dir = workspace.display().to_string();
+    let iii = IIIClient::new("ws://unused:0");
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&workspace, &alias).unwrap();
+    for invalid in [&workspace, &ordinary, &alias] {
+        cfg.output_retention.data_dir = invalid.display().to_string();
+        let error = build_runtime(&cfg, &iii)
+            .err()
+            .expect("invalid store must fail configuration");
+        assert!(error.contains("data_dir"));
+        assert!(build_code_cells(&cfg).is_err());
+        assert!(
+            output::prepare(&cfg.output_retention)
+                .await
+                .unwrap_err()
+                .message
+                .contains("data_dir")
+        );
+    }
+    // Correcting config must leave the rejected workspace usable, while the
+    // new not-yet-created store is protected before its first execution.
+    cfg.output_retention.data_dir = dir.path().join("private").display().to_string();
+    let runtime = build_runtime(&cfg, &iii).unwrap();
+    let resolver = PathResolver::new(&cfg.code_resolver_config()).unwrap();
+    let response = runtime
+        .host_backend
+        .stat(serde_json::from_value(json!({"path":ordinary})).unwrap())
+        .await
+        .unwrap();
+    assert!(
+        serde_json::to_string(&response)
+            .unwrap()
+            .contains("ordinary")
+    );
+    assert!(resolver.resolve(&ordinary.display().to_string()).is_ok());
+    assert!(resolver.resolve(&cfg.output_retention.data_dir).is_err());
+    // A valid store must remain protected when later disabled.
+    cfg.output_retention.enabled = false;
+    build_runtime(&cfg, &iii).unwrap();
+    assert!(resolver.resolve(&cfg.output_retention.data_dir).is_err());
 }

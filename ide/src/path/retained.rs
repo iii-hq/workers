@@ -29,12 +29,38 @@ pub(crate) fn configure(cfg: &crate::exec::output::OutputRetentionConfig) -> std
             .map_err(|e| std::io::Error::other(e.message))?;
     }
     let dir = cfg.directory();
+    if cfg.enabled {
+        validate_directory(&dir)?;
+    }
     if cfg.enabled || dir.exists() {
         protect(&dir)?;
     }
     let default = crate::exec::output::OutputRetentionConfig::default().directory();
     if default.exists() {
         protect(&default)?;
+    }
+    Ok(())
+}
+
+/// Validate an existing store before it becomes a lifetime reservation. Missing
+/// stores are allowed so configuration protects them before their first write.
+pub(crate) fn validate_directory(path: &Path) -> std::io::Result<()> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(std::io::Error::other(format!("data_dir: {error}"))),
+    };
+    if !metadata.is_dir() || metadata.is_symlink() {
+        return Err(std::io::Error::other(
+            "data_dir must be a private directory, not a symlink",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o7777 != 0o700 {
+            return Err(std::io::Error::other("data_dir must have mode 0700"));
+        }
     }
     Ok(())
 }
