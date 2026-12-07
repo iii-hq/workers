@@ -3715,6 +3715,66 @@
 [data-iii-ui="iii-directory"] .dir-create-panel .dir-create-section-head {
   margin-block-start: 4px;
 }
+/* "Builds on <agent>": one quiet line over the identity, a glyph in the
+   16px column and the words beside it. */
+[data-iii-ui="iii-directory"] .dir-create-base {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--color-ink-faint);
+  text-wrap: pretty;
+}
+[data-iii-ui="iii-directory"] .dir-create-base svg {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin-block-start: 2px;
+}
+[data-iii-ui="iii-directory"] .dir-create-base strong {
+  font-weight: 500;
+  color: var(--color-ink);
+}
+/* The base agent's instructions on the Instructions step: one closed row
+   that opens to the whole prompt, read only, scrolling inside its own box so
+   the field to type in stays on screen. */
+[data-iii-ui="iii-directory"] .dir-create-baseprompt {
+  flex: 0 0 auto;
+  margin-block-end: 10px;
+  overflow: hidden;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+}
+[data-iii-ui="iii-directory"] .dir-create-baseprompt .dir-create-option-summary {
+  min-height: 44px;
+}
+[data-iii-ui="iii-directory"] .dir-create-baseprompt-text {
+  max-height: 240px;
+  margin: 0;
+  padding: 12px 16px;
+  overflow: auto;
+  border-block-start: 1px solid var(--color-edge);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--color-ink-faint);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="iii-directory"] .dir-create-baseprompt-text:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: -2px;
+}
+/* The agent header's one labelled action keeps its width; the title beside
+   it gives way. */
+[data-iii-ui="iii-directory"] .dir-agent-base {
+  flex: 0 0 auto;
+}
 [data-iii-ui="iii-directory"] .dir-create-section-lead {
   margin: 0;
   max-width: 60ch;

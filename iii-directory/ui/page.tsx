@@ -23,6 +23,7 @@ import { DirectoryConfigForm } from './src/configuration'
 import { createDirectoryCallRenderer } from './src/function-call'
 import { DirectoryPage } from './src/page'
 import { registerDirectoryPalette } from './src/page/palette'
+import { PAGE_TITLE } from './src/page/title'
 import { createSearchCallRenderer } from './src/search/search-card'
 
 /**
@@ -39,7 +40,7 @@ function DirectoryPassLine() {
 export default function setup(host: Host) {
   host.pages.register({
     id: 'directory',
-    title: 'Directory',
+    title: PAGE_TITLE,
     configurationId: 'iii-directory',
     render: (props) => <DirectoryPage host={host} {...props} />,
   })

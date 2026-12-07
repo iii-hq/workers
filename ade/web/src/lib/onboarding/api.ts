@@ -334,7 +334,13 @@ export async function runStep(
     case 'wait-models':
       return waitForModels(step.providerId, step.title, context)
     case 'check-judge':
-      return checkJudge(step.title, step.hosted, step.provider, context)
+      return checkJudge(
+        step.title,
+        step.hosted,
+        step.provider,
+        context,
+        step.via,
+      )
   }
 }
 
@@ -979,8 +985,9 @@ async function checkJudge(
   hosted: boolean,
   provider: string,
   context: RunContext,
+  via?: string,
 ): Promise<StepResult> {
-  const answered = await askJudge(title, hosted, provider, context)
+  const answered = await askJudge(title, hosted, provider, context, via)
   await confirmJudgeDefault(title, provider, answered, context)
   return { note: 'answering' }
 }
@@ -1024,7 +1031,7 @@ async function confirmJudgeDefault(
     } catch (error) {
       if (!isJudgeAnswer(error)) {
         throw new Error(
-          `${title} answers, but Judge did not: ${readableError(error)}`,
+          `${title} answers, but the decision worker did not: ${readableError(error)}`,
         )
       }
       answer = error
@@ -1042,7 +1049,7 @@ async function confirmJudgeDefault(
     await new Promise((resolve) => setTimeout(resolve, JUDGE_DEFAULT_PAUSE_MS))
   }
   throw new Error(
-    `${title} answers, but Judge still uses its previous default. Restart the judge worker from the Workers page.`,
+    `${title} answers, but the decision worker still uses its previous default. Restart the decision worker from the Workers page.`,
   )
 }
 
@@ -1063,6 +1070,7 @@ async function askJudge(
   hosted: boolean,
   provider: string,
   { report, signal }: RunContext,
+  via?: string,
 ): Promise<string> {
   const client = await getIiiClient()
   const deadlineAt = Date.now() + JUDGE_TIMEOUT_MS
@@ -1113,7 +1121,7 @@ async function askJudge(
         answer = await ask()
       }
       // An auth failure is final: say so now instead of waiting it out.
-      const failure = judgeFailure(answer, title, hosted)
+      const failure = judgeFailure(answer, title, hosted, via)
       if (failure) throw new Error(failure)
       if (!last && answer?.status !== 'error') {
         return { value: judgeModelNames(answer) }
@@ -1137,10 +1145,15 @@ export function judgeFailure(
   value: unknown,
   title: string,
   hosted: boolean,
+  /** The sign-in it answers with instead of a key (`Codex`). */
+  via?: string,
 ): string | null {
   if (!value || typeof value !== 'object') return null
   const { code, http_status, provider_error } = value as JudgeFailure
   const message = provider_error?.detail?.message?.trim().replace(/\.+$/, '')
+  if (via && (http_status === 401 || http_status === 403)) {
+    return `${title} refused your ${via} sign-in${message ? ` — ${message}` : ''}. Sign in to ${via} again, or give ${title} its own key in Decision model settings.`
+  }
   if (hosted && (http_status === 401 || http_status === 403)) {
     return `${title} rejected this key${message ? ` — ${message}` : ''}. Paste a different key and set up again.`
   }

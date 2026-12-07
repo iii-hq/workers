@@ -25,6 +25,8 @@ import { AddJudgePanel, type AddState } from './add'
 import {
   ADD_GIVE_UP_MS,
   addWorker,
+  answerThroughCodex,
+  codexConnected,
   type Engine,
   type JudgeProvider,
   type JudgeSettings,
@@ -32,8 +34,10 @@ import {
   message,
   readJudgeSettings,
   removeWorker,
+  setDefaultJudge,
 } from './engine'
 import {
+  anyJudgeAnswers,
   type ConfigureTarget,
   JUDGE_OFF,
   JudgeMark,
@@ -90,10 +94,10 @@ type Page = 'judges' | 'add' | 'configure'
 function JudgeHelp() {
   return (
     <span className="judge-ui-session-help">
-      <strong className="judge-ui-session-help-title">Judge</strong>
+      <strong className="judge-ui-session-help-title">Decision model</strong>
       <span>
-        A small, fast model that answers the agent’s typed questions (yes or no, pick one, a score) instead of the
-        chat model. In this chat it:
+        A small, fast model that answers the agent’s typed questions (yes or no, pick one, a score) instead of the chat
+        model. In this chat it:
       </span>
       <ul className="judge-ui-session-help-list">
         <li className="judge-ui-session-help-item">
@@ -118,7 +122,9 @@ function JudgeHelp() {
           </span>
         </li>
       </ul>
-      <span className="judge-ui-session-help-foot">A change applies from the next turn. Off, the agent decides on its own.</span>
+      <span className="judge-ui-session-help-foot">
+        A change applies from the next turn. Off, the agent decides on its own.
+      </span>
     </span>
   )
 }
@@ -151,7 +157,7 @@ function SubpageHeader({
 }) {
   return (
     <div className="judge-ui-session-subheader">
-      <IconButton ref={backRef} label="Back to judges" tooltip={false} variant="ghost" onClick={onBack}>
+      <IconButton ref={backRef} label="Back to decision models" tooltip={false} variant="ghost" onClick={onBack}>
         <ArrowLeft size={16} aria-hidden />
       </IconButton>
       <div className="judge-ui-session-subheader-copy">
@@ -211,6 +217,12 @@ export function JudgeSessionPicker({
   const [settings, setSettings] = useState<JudgeSettings | null>(null)
   // Kept across pages and reopenings: a compose::add outlives the menu.
   const [adds, setAdds] = useState<ReadonlyMap<string, AddState>>(new Map())
+  // Codex is signed in here: the OpenAI judge can answer with it, no key.
+  const [codex, setCodex] = useState(false)
+  // Judge workers asked to answer through Codex, until their setting is written.
+  const viaCodex = useRef(new Set<string>())
+  // Judges this picker already made the default, so it happens once each.
+  const promoted = useRef(new Set<string>())
   const addBackRef = useRef<HTMLButtonElement>(null)
   const configureBackRef = useRef<HTMLButtonElement>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
@@ -222,6 +234,7 @@ export function JudgeSessionPicker({
     readJudgeSettings(iii)
       .then(setSettings)
       .catch(() => {})
+    codexConnected(iii).then(setCodex)
     listJudges(iii)
       .then((list) => {
         setProviders(list)
@@ -335,6 +348,45 @@ export function JudgeSessionPicker({
     },
     [],
   )
+
+  // A judge asked to answer through Codex gets that one setting as soon as
+  // its worker has registered its configuration entry.
+  useEffect(() => {
+    for (const worker of viaCodex.current) {
+      const entry = providers?.find(
+        (candidate) => candidate.worker === worker || `judge-${candidate.provider}` === worker,
+      )
+      if (!entry?.configurationId) continue
+      viaCodex.current.delete(worker)
+      answerThroughCodex(iii, entry.configurationId)
+        .then(() => {
+          setAdds((current) => new Map(current).set(worker, { kind: 'done' }))
+          refresh()
+        })
+        .catch((error: unknown) =>
+          setAdds((current) => new Map(current).set(worker, { kind: 'failed', error: message(error), at: Date.now() })),
+        )
+    }
+  }, [iii, providers, refresh])
+
+  // Adding a judge because none answers is asking for it to answer: once a
+  // judge added from here can, and the default still cannot, it becomes the
+  // default, so the chat follows it without a second trip to the settings.
+  useEffect(() => {
+    if (!providers || !settings) return
+    const current = providers.find((entry) => entry.provider === settings.provider)
+    if (current && !current.problem) return
+    for (const [worker, add] of adds) {
+      if (add.kind !== 'done' || promoted.current.has(worker)) continue
+      const entry = providers.find((candidate) => `judge-${candidate.provider}` === worker)
+      if (!entry || entry.problem) continue
+      promoted.current.add(worker)
+      setDefaultJudge(iii, settings, entry.provider)
+        .then(refresh)
+        .catch(() => promoted.current.delete(worker))
+      break
+    }
+  }, [iii, providers, settings, adds, refresh])
 
   // A page that left keeps its content until it has slid out.
   useEffect(() => {
@@ -473,6 +525,18 @@ export function JudgeSessionPicker({
     )
   }
 
+  /** Answer with the Codex sign-in: the setting alone when the judge runs, the add first when it does not. */
+  const answerWithCodex = (worker: string) => {
+    viaCodex.current.add(worker)
+    const running = providers?.some((entry) => `judge-${entry.provider}` === worker)
+    if (running) {
+      // Re-run the effect that writes the setting: the list is already here.
+      setProviders((current) => (current ? [...current] : current))
+      return
+    }
+    addJudge(worker)
+  }
+
   // What this session's judge resolves to, and why it would not be used.
   // While the menu is open the trigger keeps the words it opened with: a
   // switch or pick inside it changes the choice, and a trigger that grew or
@@ -485,18 +549,22 @@ export function JudgeSessionPicker({
   // what the toolbar is for; the list carries the Default designation.
   const effective = off ? undefined : (shown.current ?? settings?.provider)
   const effectiveEntry = providers?.find((entry) => entry.provider === effective)
-  // The name of a judge that is not running (removed, or never started)
-  // would promise what nothing answers: the trigger asks for one instead.
-  const notRunning = providers !== null && !listError && effective !== undefined && !effectiveEntry
+  // The name of a judge that is not running (removed, or never started), or
+  // of one that cannot answer while no other can either (the hosted default
+  // that came without its key), would promise what nothing answers: the
+  // trigger asks for one instead, and opens on the page that adds it.
+  const noneAnswers = anyJudgeAnswers(providers, listError) === false
+  const notRunning =
+    providers !== null && !listError && effective !== undefined && (!effectiveEntry || (noneAnswers && !off))
   const choiceLabel = off
-    ? 'No judge'
+    ? 'No decision model'
     : notRunning
-      ? 'Add a judge'
+      ? 'Add a decision model'
       : shown.current
         ? judgeName(shown.current)
         : settings?.provider
           ? judgeName(settings.provider)
-          : 'Default judge'
+          : 'Default decision model'
   const accessibleChoice = off
     ? 'off'
     : notRunning
@@ -507,13 +575,18 @@ export function JudgeSessionPicker({
   const warning =
     !effective || !providers || listError
       ? null
-      : !effectiveEntry
-        ? `judge-${effective} is not running`
-        : effectiveEntry.problem
-          ? `${judgeName(effective)} is not configured: ${effectiveEntry.problem}`
-          : null
+      : noneAnswers
+        ? 'No decision model can answer yet. Add one'
+        : !effectiveEntry
+          ? `judge-${effective} is not running`
+          : effectiveEntry.problem
+            ? `${judgeName(effective)} is not configured: ${effectiveEntry.problem}`
+            : null
 
   const registered = new Set((providers ?? []).map((entry) => entry.provider))
+  const problems = new Map(
+    (providers ?? []).flatMap((entry) => (entry.problem ? [[entry.provider, entry.problem] as const] : [])),
+  )
   const targets = new Map(
     (providers ?? []).flatMap((entry) => {
       const target = providerTarget(entry)
@@ -547,13 +620,16 @@ export function JudgeSessionPicker({
         <DropdownMenuTrigger
           className="judge-ui-session-trigger"
           data-warning={warning ? true : undefined}
-          aria-label={`Judge for this session: ${accessibleChoice}${warning ? `. ${warning}` : ''}`}
-          title={warning ?? `Judge for this session: ${choiceLabel}`}
+          aria-label={`Decision model for this session: ${accessibleChoice}${warning ? `. ${warning}` : ''}`}
+          title={warning ?? `Decision model for this session: ${choiceLabel}`}
         >
           {off ? (
             <span className="judge-ui-session-glyph" aria-hidden="true">
               <CircleOff size={16} aria-hidden />
             </span>
+          ) : notRunning ? (
+            // Asking for a judge, it wears no judge's logo: none was chosen.
+            <JudgeMark />
           ) : (
             <JudgeMark provider={effective} />
           )}
@@ -566,7 +642,7 @@ export function JudgeSessionPicker({
           align="start"
           className="judge-ui-session-menu"
           data-page={page}
-          aria-label="Judge for this session"
+          aria-label="Decision model for this session"
         >
           {/* biome-ignore lint/a11y/noStaticElementInteractions: only keeps keys from the menu's own navigation */}
           <div className="judge-ui-session-pages" onKeyDown={keepKeys}>
@@ -581,12 +657,13 @@ export function JudgeSessionPicker({
                 onConfigure={configure}
                 onRemove={askRemove}
                 onAdd={openAdd}
+                empty={noneAnswers}
               />
             </PickerPage>
             <PickerPage page="add" active={page === 'add'}>
               <SubpageHeader
-                title="Add a judge"
-                description="Judge workers from the workers registry."
+                title="Add a decision model"
+                description="Decision workers from the workers registry."
                 backRef={addBackRef}
                 onBack={() => setPage('judges')}
               />
@@ -595,8 +672,11 @@ export function JudgeSessionPicker({
                   registered={registered}
                   adds={adds}
                   targets={targets}
+                  problems={problems}
+                  codex={codex}
                   onAdd={addJudge}
                   onConfigure={configure}
+                  onUseCodex={answerWithCodex}
                 />
               ) : null}
             </PickerPage>
@@ -638,7 +718,7 @@ export function JudgeSessionPicker({
         </DropdownMenuContent>
       </DropdownMenu>
       <IconButton
-        label="What is the judge?"
+        label="What is the decision model?"
         tooltip={<JudgeHelp />}
         tooltipSide="top"
         className="judge-ui-session-help-button"
@@ -651,11 +731,11 @@ export function JudgeSessionPicker({
         onOpenChange={(next) => {
           if (!next) setRemoving(null)
         }}
-        title={removing ? `Remove ${removing.label}?` : 'Remove judge?'}
+        title={removing ? `Remove ${removing.label}?` : 'Remove decision model?'}
         description={
           removing?.isDefault
-            ? 'This judge is the default: chats that follow it will have no judge until another is chosen in Judge settings. Its worker stops and leaves this project; you can add it again from Add a judge.'
-            : 'Its worker stops and leaves this project. You can add it again from Add a judge.'
+            ? 'This decision model is the default: chats that follow it will have no decision model until another is chosen in Decision model settings. Its worker stops and leaves this project; you can add it again from Add a decision model.'
+            : 'Its worker stops and leaves this project. You can add it again from Add a decision model.'
         }
         confirmLabel="Remove"
         busyLabel="Removing"

@@ -243,9 +243,11 @@ export function effortOptionsFor(
     return [
       DEFAULT_EFFORT,
       ...offOptionFor(model),
-      ...model.reasoningEfforts.filter(
-        (option) =>
-          option.effort !== 'default' && option.effort !== THINKING_OFF,
+      ...inEffortOrder(
+        model.reasoningEfforts.filter(
+          (option) =>
+            option.effort !== 'default' && option.effort !== THINKING_OFF,
+        ),
       ),
     ]
   }
@@ -257,6 +259,38 @@ export function effortOptionsFor(
       (effort) => ({ effort }),
     ),
   ]
+}
+
+/** Effort levels from least to most, whatever order a provider lists them in. */
+const EFFORT_RANK: readonly string[] = [
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]
+
+/**
+ * A scale reads left to right, least to most. Providers list their levels in
+ * their own order (OpenRouter sends `max, high, low`), so the slider sorts
+ * them; a level it does not know keeps its place after the known ones.
+ */
+export function inEffortOrder(
+  options: readonly ReasoningEffortOption[],
+): ReasoningEffortOption[] {
+  const rank = (effort: string) => {
+    const at = EFFORT_RANK.indexOf(effort)
+    return at < 0 ? EFFORT_RANK.length : at
+  }
+  return options
+    .map((option, index) => ({ option, index }))
+    .sort(
+      (a, b) =>
+        rank(a.option.effort) - rank(b.option.effort) || a.index - b.index,
+    )
+    .map(({ option }) => option)
 }
 
 function effortSupported(

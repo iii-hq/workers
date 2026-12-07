@@ -11,7 +11,7 @@ kit install and update. Every public function sits under a single
 | **System prompts** (`directory::system-prompts::*`) | Identity prompts listed by `list`, read by `get`, authored by `create`, edited by `update`, and removed by `delete`. The list response keeps its `prompts` field name. Stored under any `system-prompts/` path segment; `create` writes `<skills_folder>/system-prompts/<name>.md`. | What the chat's system-prompt picker offers as an identity prompt (enrich or replace) |
 | **Agent Profiles** (`directory::agents::*`) | Reusable session identities whose file body is the system prompt, with display `name`, emoji `logo`, preloaded `skills` and `functions` (bodies and contracts the harness freezes into every session's prompt), and optional `model` + `reasoning_effort` in required frontmatter. `list` rows carry the display/configuration metadata and `get` adds `system_prompt` and `unknown_skills`. Stored as direct `<agents_folder>/<id>.md` files. See [Agent profile storage](../docs/architecture/agent-profile-storage.md). | A named identity selected with `harness::send { options: { agent } }` |
 | **Search** (`directory::search_functions`) | One to six external capabilities → compact function-id candidates (installed, plus registry workers under `installable`), with a conditional pre-generate hint pointing agents at it. The response also carries `skills` (installed how-to documents) and `observers` (existing observers that already run a function on an event, schedule, or hook, minus ephemeral console listeners), ranked in the same mode as the functions; `search_mode` reports the mode that actually ranked. | "Which functions do I call for this task?" |
-| **Kits** (`directory::download-kit`, `directory::kits::*`) | Install, update and remove kits — agent profiles, skills and registry workers published together as `<author>/<kit>` — through plans a human reviews (ADE → Directory → Kits) before anything is written. `kits.lock` records what is installed. See [Kits](#kits). | "Install the kanban team kit", "what does 1.1.0 change?" |
+| **Kits** (`directory::download-kit`, `directory::kits::*`) | Install, update and remove kits — agent profiles, skills and registry workers published together as `<author>/<kit>` — through plans a human reviews (ADE → Agents & Skills → Kits) before anything is written. `kits.lock` records what is installed. See [Kits](#kits). | "Install the kanban team kit", "what does 1.1.0 change?" |
 | **Registry** (`directory::registry::*`) | HTTP proxy over `api.workers.iii.dev` with `workers::{list,info}`. Rows share the core `name` / `description` / `version` fields with the engine's `engine::workers::list` and add publication metadata (`type`, `config`, `supported_targets`, `total_downloads`, `dependencies`, optional `image`). `workers::list` is cursor-paginated with a server-authored page size. | "What's published in the public registry?" |
 
 Engine introspection (functions / observers / workers) is served by the
@@ -482,7 +482,7 @@ iii call directory::download-kit kit=acme/kanban-team@1.3.0    # or a tag, or a 
 ```
 
 Nothing is written by that call: it builds a **plan** and answers with it.
-Review the plan in the ADE (**Directory → Kits**) or apply it from a script
+Review the plan in the ADE (**Agents & Skills → Kits**) or apply it from a script
 with `iii call directory::kits::apply plan_id=kp_…`. `apply=true` on
 `download-kit` applies at once only when the plan has no warnings, nothing
 blocking it and no file that needs a decision.
@@ -656,13 +656,13 @@ it); `ignore: false` takes it back.
 
 ### In the ADE
 
-The Directory page has a **Kits** segment next to Skills and Agent Profiles;
+The Agents & Skills page has a **Kits** section next to Agents and Skills;
 its badge counts plans waiting for review plus available updates.
 
 - **Kits** — pending reviews, an install box, and installed kits with their
   update state; "Check for updates".
 - **An installed kit** — Overview (README), Profiles and Skills (the files on
-  disk, read-only, with "Edit in Directory"), Workers (as Compose has them),
+  disk, read-only, with "Edit in Agents" or "Edit in Skills"), Workers (as Compose has them),
   Files (intact / edited / missing / kept, with "View my changes" for edited
   ones), Remove, and a registry link.
 - **Install review** — the collisions on top (never collapsible) with

@@ -30,13 +30,13 @@ Every profile except `deepwork` is hidden.
 iii call directory::download-kit kit=iii/deepwork apply=true --timeout-ms 1200000
 ```
 
-Sometimes the reply is a plan instead of an install. That happens when there are warnings or decisions, for example a profile with the same id already exists. Review the plan and apply it in the ADE under Directory → Kits, or run:
+Sometimes the reply is a plan instead of an install. That happens when there are warnings or decisions, for example a profile with the same id already exists. Review the plan and apply it in the ADE under Agents & Skills → Kits, or run:
 
 ```
 iii call directory::kits::apply plan_id=<plan_id> --timeout-ms 1200000
 ```
 
-Applying can take minutes. If the command times out, the apply keeps running, so check Directory → Kits instead of running it again.
+Applying can take minutes. If the command times out, the apply keeps running, so check Agents & Skills → Kits instead of running it again.
 
 ### Pin the models
 

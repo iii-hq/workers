@@ -1,6 +1,6 @@
 /**
  * Screen B — one installed kit: Overview (README), Profiles and Skills
- * (read-only previews of the files on disk, with "Edit in Directory"),
+ * (read-only previews of the files on disk, with "Edit in Agents" or "Edit in Skills"),
  * Workers (as Compose has them) and Files (intact / edited / missing, with
  * "View my changes" for edited ones). Remove and the registry link sit in
  * the footer.
@@ -277,7 +277,7 @@ function FileBrowser({
                   size="sm"
                   onClick={() => onOpenEntry(file.kind === 'agent' ? 'agents' : 'skills', file.id)}
                 >
-                  Edit in Directory
+                  {file.kind === 'agent' ? 'Edit in Agents' : 'Edit in Skills'}
                 </Button>
               ) : null}
             </div>

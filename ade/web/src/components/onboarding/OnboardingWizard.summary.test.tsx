@@ -80,6 +80,7 @@ function controller(
       toolsError: null,
       providers: [],
       providersError: null,
+      judgeProvider: null,
       judgeKeyless: new Set<string>(),
       detections: null,
       envFile: '.env',
@@ -87,7 +88,11 @@ function controller(
       consoleConfig: null,
       browser: null,
       browserError: null,
+      waitingFor: [],
       ...snapshot,
+    },
+    latest() {
+      return this.snapshot
     },
     scanning: false,
     refresh: async () => undefined,
@@ -105,7 +110,7 @@ function controller(
 /** Judge follows Models and Browser; its Skip finishes setup. */
 function skipJudge() {
   const next = harness.judgeNext.at(-1)
-  if (!next) throw new Error('Judge did not render')
+  if (!next) throw new Error('Decision model did not render')
   act(() => next([]))
 }
 
@@ -138,7 +143,7 @@ const completed = () =>
   harness.saved.filter((entry) => entry.status === 'completed')
 
 describe('setup summary after a run', () => {
-  it('saves the providers and workers a Connect added, not the state before it', () => {
+  it('saves the providers and workers a Connect added, not the state before it', async () => {
     act(() => requestOnboardingWizard('models'))
     const stale = harness.modelsNext.at(-1)
     if (!stale) throw new Error('Models did not render')
@@ -169,14 +174,27 @@ describe('setup summary after a run', () => {
         ),
       ),
     )
-    act(() => stale())
-    expect(completed()).toHaveLength(0)
-    skipJudge()
+    // A connected provider ends setup: no Judge step, straight to the chat.
+    await act(async () => stale())
+    await act(async () => {})
+    expect(harness.judgeNext).toHaveLength(0)
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(completed()).toHaveLength(1)
     expect(completed()[0].summary).toMatchObject({
       providers: [{ id: 'claude-code', models: 13 }],
       workers_added: ['provider-claude-code'],
     })
+  })
+
+  it('closes setup without finishing it when Skip leaves nothing connected', async () => {
+    act(() => requestOnboardingWizard('models'))
+    const skip = harness.modelsNext.at(-1)
+    if (!skip) throw new Error('Models did not render')
+    await act(async () => skip())
+    expect(harness.judgeNext).toHaveLength(0)
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(completed()).toHaveLength(0)
+    expect(harness.saved.at(-1)?.status).toBe('dismissed')
   })
 
   it('saves Chromium as installed after a download that finished', () => {
@@ -203,10 +221,10 @@ describe('setup summary after a run', () => {
     })
   })
 
-  it('saves the judges the Judge step set up', () => {
+  it('saves the decision models the Decision model step set up', () => {
     act(() => requestOnboardingWizard('judge'))
     const next = harness.judgeNext.at(-1)
-    if (!next) throw new Error('Judge did not render')
+    if (!next) throw new Error('Decision model did not render')
     act(() => next([{ id: 'decider' }, { id: 'typesafe' }]))
     expect(completed()).toHaveLength(1)
     expect(completed()[0].summary).toMatchObject({

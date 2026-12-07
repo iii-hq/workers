@@ -485,6 +485,7 @@ export function CommandPalette({
               text,
               prefix: parsed.prefix,
               kinds: parsed.kinds,
+              bare: parsed.bare,
               workingDir,
               conversationId,
               signal: controller.signal,

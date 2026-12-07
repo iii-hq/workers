@@ -100,7 +100,7 @@ describe('AgentProfilePicker kit updates', () => {
     expect(view.textContent).not.toContain('Review update')
   })
 
-  it('opens the kit in Directory → Kits', () => {
+  it('opens the kit in Agents & Skills → Kits', () => {
     const view = render('lead')
 
     act(() => updateActions(view)[1]?.click())

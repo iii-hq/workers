@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
 import type { WorkerConfigurationPanelProps } from '@iii-dev/console-ui'
-import { act, type ReactNode, useEffect, useState } from 'react'
 import type React from 'react'
+import { act, type ReactNode, useEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type Engine, REMOVE_GIVE_UP_MS, removeWorker } from './engine'
@@ -17,6 +17,7 @@ vi.mock('@iii-dev/console-ui', () => ({
     return (
       <div>
         <button type="button" data-close-menu onClick={() => onOpenChange?.(false)} />
+        <button type="button" data-open-menu onClick={() => onOpenChange?.(true)} />
         {children}
       </div>
     )
@@ -31,7 +32,14 @@ vi.mock('@iii-dev/console-ui', () => ({
   Switch: ({ onChange, ...props }: React.InputHTMLAttributes<HTMLInputElement>) => (
     <input type="checkbox" {...props} onChange={onChange} />
   ),
-  IconButton: ({ children, label, tooltip, tooltipSide: _s, variant: _v, ...props }: {
+  IconButton: ({
+    children,
+    label,
+    tooltip,
+    tooltipSide: _s,
+    variant: _v,
+    ...props
+  }: {
     children: ReactNode
     label: string
     tooltip?: ReactNode | false
@@ -48,7 +56,14 @@ vi.mock('@iii-dev/console-ui', () => ({
   Skeleton: () => <span data-skeleton />,
   // The console's alert dialog: Remove awaits onConfirm, then closes; a
   // rejection stays open with its message.
-  ConfirmDialog: ({ open, title, description, confirmLabel, onConfirm, onOpenChange }: {
+  ConfirmDialog: ({
+    open,
+    title,
+    description,
+    confirmLabel,
+    onConfirm,
+    onOpenChange,
+  }: {
     open: boolean
     title: string
     description?: ReactNode
@@ -116,6 +131,8 @@ function engine(registered = ['typesafe', 'semif']) {
     operation: { status: 'running' } as unknown,
     /** A worker's configuration entry when it is not named after the worker (`III_CONFIG_NAME`). */
     configurationIds: {} as Record<string, string>,
+    /** Whether Codex serves models through the router (it is signed in). */
+    codex: false,
   }
   const entryOf = (worker: string) => state.configurationIds[worker] ?? worker
   const call = vi.fn(async (id: string, payload?: Record<string, unknown>) => {
@@ -161,6 +178,7 @@ function engine(registered = ['typesafe', 'semif']) {
       return { status: 'accepted', operation_id: payload?.operation_id }
     }
     if (id === 'compose::operation') return state.operation
+    if (id === 'router::models::list') return { models: state.codex ? [{ id: 'gpt-codex' }] : [] }
     return {}
   })
   // The bus: handlers the page registers and the observers that route to them.
@@ -260,8 +278,8 @@ function registry(ok = true) {
     workers: [
       { name: 'judge-typesafe', version: '0.2.1', description: 'TypeSafe evaluation' },
       { name: 'judge', version: '0.2.1', description: 'Provider-neutral evaluation hub' },
-      { name: 'judge-decider', version: '0.1.0', description: 'decider provider for the judge hub' },
-      { name: 'judge-semif', version: '0.1.0', description: 'SemIf provider for the judge hub' },
+      { name: 'judge-decider', version: '0.1.0', description: 'decider provider for the decision worker' },
+      { name: 'judge-semif', version: '0.1.0', description: 'SemIf provider for the decision worker' },
       { name: 'eval', version: '0.2.14', description: 'benchmarks' },
     ],
     pagination: { has_more: false },
@@ -292,7 +310,11 @@ async function mount(
     iii = engine(),
     setMetadata = vi.fn<(patch: Record<string, unknown>) => void>(),
     panel = FakePanel as typeof FakePanel | null,
-  }: { iii?: ReturnType<typeof engine>; setMetadata?: ReturnType<typeof vi.fn<(patch: Record<string, unknown>) => void>>; panel?: typeof FakePanel | null } = {},
+  }: {
+    iii?: ReturnType<typeof engine>
+    setMetadata?: ReturnType<typeof vi.fn<(patch: Record<string, unknown>) => void>>
+    panel?: typeof FakePanel | null
+  } = {},
 ) {
   host = document.createElement('div')
   document.body.append(host)
@@ -315,7 +337,8 @@ async function mount(
   })
   const view = host
   const option = (id: string) => view.querySelector<HTMLButtonElement>(`[data-judge-option="${id}"]`)
-  const options = () => [...view.querySelectorAll<HTMLElement>('[data-judge-option]')].map((row) => row.dataset.judgeOption)
+  const options = () =>
+    [...view.querySelectorAll<HTMLElement>('[data-judge-option]')].map((row) => row.dataset.judgeOption)
   const labels = () =>
     [...view.querySelectorAll('[data-judge-option] .judge-ui-session-option-label')].map((label) => label.textContent)
   // On the page on screen first: every page stays mounted, the others inert.
@@ -345,8 +368,8 @@ async function press(input: HTMLInputElement, key: string) {
   })
 }
 
-describe('per-session judge provider', () => {
-  it("lists the default judge first with its designation, then Off and each other running judge with its model, and writes only this session's metadata key", async () => {
+describe('per-session decision model provider', () => {
+  it("lists the default decision model first with its designation, then Off and each other running decision model with its model, and writes only this session's metadata key", async () => {
     const { view, iii, setMetadata, option, options, labels } = await mount({
       [SESSION_PROVIDER_KEY]: 'typesafe',
       model: 'm',
@@ -383,10 +406,10 @@ describe('per-session judge provider', () => {
 
   // Default resolves to the judge settings' provider, so it is not "no
   // judge"; Off is, and the hub answers it without forwarding.
-  it('turns the judge off for this session with the switch, and back to Default', async () => {
+  it('turns the decision model off for this session with the switch, and back to Default', async () => {
     const { view, iii, setMetadata } = await mount({})
     expect(view.querySelector('.judge-ui-session-trigger')?.textContent).toBe('Jev')
-    const toggle = view.querySelector<HTMLInputElement>('input[aria-label="Judge for this chat"]')!
+    const toggle = view.querySelector<HTMLInputElement>('input[aria-label="Decision model for this chat"]')!
     expect(toggle.checked).toBe(true)
     const calls = iii.call.mock.calls.length
     await act(async () => toggle.click())
@@ -395,12 +418,12 @@ describe('per-session judge provider', () => {
     expect(iii.call.mock.calls.length).toBe(calls)
   })
 
-  it('shows an off session as having no judge, without a warning', async () => {
+  it('shows an off session as having no decision model, without a warning', async () => {
     const { view, options } = await mount({ [SESSION_PROVIDER_KEY]: 'off' })
     const menuButton = view.querySelector('.judge-ui-session-trigger')
-    expect(menuButton?.textContent).toBe('No judge')
+    expect(menuButton?.textContent).toBe('No decision model')
     expect(menuButton?.hasAttribute('data-warning')).toBe(false)
-    const toggle = view.querySelector<HTMLInputElement>('input[aria-label="Judge for this chat"]')!
+    const toggle = view.querySelector<HTMLInputElement>('input[aria-label="Decision model for this chat"]')!
     expect(toggle.checked).toBe(false)
     expect(view.textContent).toContain('Off: the agent decides on its own')
     // `off` is not a provider: it never shows up as a row, and the rows dim.
@@ -420,13 +443,13 @@ describe('per-session judge provider', () => {
     expect(view.querySelector('button[aria-label="Configure laya"]')).toBeNull()
   })
 
-  it('filters the judges, moves with the arrows and picks on Enter', async () => {
+  it('filters the decision models, moves with the arrows and picks on Enter', async () => {
     // The filter only shows once there are enough judges to need one.
     const { view, setMetadata, options } = await mount(
       {},
       { iii: engine(['typesafe', 'semif', 'laya', 'decider', 'clef', 'openai']) },
     )
-    const filter = view.querySelector<HTMLInputElement>('input[aria-label="Filter judges"]')!
+    const filter = view.querySelector<HTMLInputElement>('input[aria-label="Filter decision models"]')!
     // The highlight starts on the session's choice (the default judge) and
     // walks down, past Off.
     expect(view.querySelector('[data-highlighted]')?.getAttribute('data-judge-option')).toBe('typesafe')
@@ -450,7 +473,7 @@ describe('per-session judge provider', () => {
     expect(setMetadata).toHaveBeenLastCalledWith({ [SESSION_PROVIDER_KEY]: undefined })
     await type(filter, 'nothing')
     expect(options()).toEqual([])
-    expect(view.textContent).toContain('No judge matches “nothing”.')
+    expect(view.textContent).toContain('No decision model matches “nothing”.')
     // The list keeps the height it had when filtering began (here the floor:
     // jsdom lays nothing out), so the menu does not shrink around the matches.
     const list = view.querySelector<HTMLElement>('.judge-ui-session-list')!
@@ -459,24 +482,24 @@ describe('per-session judge provider', () => {
     expect(list.style.height).toBe('')
   })
 
-  it('a judge named "default" gets its own row, apart from the default judge', async () => {
+  it('a decision model named "default" gets its own row, apart from the default decision model', async () => {
     const { view, options } = await mount({}, { iii: engine(['default', 'typesafe']) })
     const ids = [...view.querySelectorAll('[data-judge-option]')].map((row) => row.id)
     expect(new Set(ids).size).toBe(ids.length)
     expect(options()).toEqual(['typesafe', 'default'])
   })
 
-  it("configures a judge inside the picker and comes back to the list", async () => {
+  it('configures a decision model inside the picker and comes back to the list', async () => {
     const { view, button, activePage } = await mount({})
     expect(activePage()).toBe('judges')
     await act(async () => button('Configure Jev').click())
     expect(activePage()).toBe('configure')
     expect(view.querySelector('[data-page="configure"] h2')?.textContent).toBe('Jev')
     expect(view.querySelector('[data-panel]')?.getAttribute('data-panel')).toBe('judge-typesafe')
-    await act(async () => button('Back to judges').click())
+    await act(async () => button('Back to decision models').click())
     expect(activePage()).toBe('judges')
-    await act(async () => button('Judge settings').click())
-    expect(view.querySelector('[data-page="configure"] h2')?.textContent).toBe('Judge settings')
+    await act(async () => button('Decision model settings').click())
+    expect(view.querySelector('[data-page="configure"] h2')?.textContent).toBe('Decision model settings')
     expect(view.querySelector('[data-panel]')?.getAttribute('data-panel')).toBe('judge')
   })
 
@@ -484,7 +507,7 @@ describe('per-session judge provider', () => {
     const { view, button, activePage } = await mount({})
     await act(async () => button('Configure Jev').click())
     await act(async () => button('edit').click())
-    await act(async () => button('Back to judges').click())
+    await act(async () => button('Back to decision models').click())
     expect(activePage()).toBe('configure')
     expect(view.querySelector('[role="alert"]')?.textContent).toContain('Discard the changes you have not saved?')
     await act(async () => button('Keep editing').click())
@@ -496,7 +519,7 @@ describe('per-session judge provider', () => {
     expect(activePage()).toBe('judges')
   })
 
-  it('reads the judges again after a save, so a new model shows', async () => {
+  it('reads the decision models again after a save, so a new model shows', async () => {
     const iii = engine()
     const { button, option } = await mount({}, { iii })
     await act(async () => button('Configure SemIf').click())
@@ -510,22 +533,23 @@ describe('per-session judge provider', () => {
 
   it('opens the settings in Settings on a Console without the inline editor', async () => {
     const { view, button, activePage } = await mount({}, { panel: null })
-    await act(async () => button('Judge settings').click())
+    await act(async () => button('Decision model settings').click())
     expect(activePage()).toBe('judges')
     expect(view.querySelector('[data-settings-dialog]')?.getAttribute('data-settings-dialog')).toBe('judge')
   })
 
-  it('adds a registry judge that is not installed, follows it until it registers, then offers its settings', async () => {
+  it('adds a registry decision model that is not installed, follows it until it registers, then offers its settings', async () => {
     vi.stubGlobal('fetch', registry())
     const iii = engine()
     // Accepted, then still running when the judge registers.
     iii.state.addReply = { status: 'accepted', operation_id: 'op-2', requested: 1 }
     const { view, button, options, activePage } = await mount({}, { iii })
-    await act(async () => button('Add a judge').click())
+    await act(async () => button('Add a decision model').click())
     await act(async () => {})
     expect(activePage()).toBe('add')
     // Installed judges and the hub itself stay off the page.
-    const rows = () => [...view.querySelectorAll('.judge-ui-session-add-title [data-label]')].map((row) => row.textContent)
+    const rows = () =>
+      [...view.querySelectorAll('.judge-ui-session-add-title [data-label]')].map((row) => row.textContent)
     expect(rows()).toEqual(['Decider'])
     await act(async () => button('Add Decider').click())
     const operationId = observedOperation(iii)
@@ -554,7 +578,7 @@ describe('per-session judge provider', () => {
     await act(async () => button('Configure').click())
     expect(activePage()).toBe('configure')
     expect(view.querySelector('[data-panel]')?.getAttribute('data-panel')).toBe('judge-decider')
-    await act(async () => button('Back to judges').click())
+    await act(async () => button('Back to decision models').click())
     expect(options()).toEqual(['typesafe', 'decider', 'semif'])
   }, 10_000)
 
@@ -566,7 +590,11 @@ describe('per-session judge provider', () => {
     const original = iii.call.getMockImplementation()!
     let composeListed = false
     iii.call.mockImplementation(async (id: string, payload?: Record<string, unknown>) => {
-      if (id === 'engine::functions::list' && typeof payload?.prefix === 'string' && payload.prefix.startsWith('compose::')) {
+      if (
+        id === 'engine::functions::list' &&
+        typeof payload?.prefix === 'string' &&
+        payload.prefix.startsWith('compose::')
+      ) {
         return { functions: composeListed ? [{ function_id: payload.prefix, worker_name: 'compose' }] : [] }
       }
       return original(id, payload)
@@ -596,7 +624,7 @@ describe('per-session judge provider', () => {
     const iii = engine()
     iii.state.addReply = { status: 'failed', error: { message: 'worker judge-decider not found' } }
     const { view, button } = await mount({}, { iii })
-    await act(async () => button('Add a judge').click())
+    await act(async () => button('Add a decision model').click())
     await act(async () => {})
     await act(async () => button('Add Decider').click())
     await act(async () => {})
@@ -613,7 +641,7 @@ describe('per-session judge provider', () => {
     const detail = `container 'judge-decider': no version of 'judge-decider' satisfies '*'. ${reason} Publish a 'judge-decider' binary for 'x86_64-unknown-linux-musl' or install on a supported platform. (available: x86_64-unknown-linux-gnu)`
     iii.state.addReply = { status: 'accepted', requested: 1 }
     const { view, button } = await mount({}, { iii })
-    await act(async () => button('Add a judge').click())
+    await act(async () => button('Add a decision model').click())
     await act(async () => {})
     await act(async () => button('Add Decider').click())
     await act(async () => {})
@@ -640,7 +668,7 @@ describe('per-session judge provider', () => {
     iii.state.addReply = { status: 'accepted', requested: 1 }
     iii.state.operation = { status: 'cancelled', last_event: { terminal: true, detail: 'operation cancelled' } }
     const { view, button } = await mount({}, { iii })
-    await act(async () => button('Add a judge').click())
+    await act(async () => button('Add a decision model').click())
     await act(async () => {})
     await act(async () => button('Add Decider').click())
     await act(async () => {})
@@ -648,7 +676,7 @@ describe('per-session judge provider', () => {
     expect(iii.observers.some((entry) => entry.function_id === 'compose::on-operation-progress')).toBe(false)
   })
 
-  it('reports an add that compose calls done but whose judge never starts', async () => {
+  it('reports an add that compose calls done but whose decision model never starts', async () => {
     vi.stubGlobal('fetch', registry())
     const iii = engine()
     // A worker that is not required and failed to start, or one declared and
@@ -656,7 +684,7 @@ describe('per-session judge provider', () => {
     iii.state.addReply = { status: 'accepted', requested: 1 }
     const { view, button } = await mount({}, { iii })
     vi.useFakeTimers()
-    await act(async () => button('Add a judge').click())
+    await act(async () => button('Add a decision model').click())
     await act(async () => {})
     await act(async () => button('Add Decider').click())
     await act(async () => {
@@ -687,7 +715,7 @@ describe('per-session judge provider', () => {
     expect(view.querySelector('[data-page="add"] .judge-ui-session-add-row button')?.textContent).toBe('Configure')
   })
 
-  it('never reads the judges on a timer, only on engine changes while the picker is mounted', async () => {
+  it('never reads the decision models on a timer, only on engine changes while the picker is mounted', async () => {
     const iii = engine()
     const { view, option } = await mount({}, { iii })
     vi.useFakeTimers()
@@ -746,7 +774,7 @@ describe('per-session judge provider', () => {
     expect(iii.observers).toEqual([])
   })
 
-  it('observes the configuration entries of judges listed under other names, the new observer before the old is gone', async () => {
+  it('observes the configuration entries of decision models listed under other names, the new observer before the old is gone', async () => {
     const iii = engine()
     iii.state.configurationIds = { judge: 'judge-hub-prod', 'judge-semif': 'semif-prod' }
     iii.state.models['semif-prod'] = 'qwen3.5-4b'
@@ -794,16 +822,17 @@ describe('per-session judge provider', () => {
     expect(iii.observers).toEqual([])
   })
 
-  it('warns on the menu button and in the list when the chosen judge has no usable key, until it has one', async () => {
+  it('warns on the menu button and in the list when the chosen decision model has no usable key, until it has one', async () => {
     const iii = engine()
-    const reason = 'no API key: save one in the judge-typesafe settings, or export TYPESAFE_API_KEY in its process and restart it'
+    const reason =
+      'no API key: save one in the judge-typesafe settings, or export TYPESAFE_API_KEY in its process and restart it'
     iii.state.status.typesafe = { configured: false, reason }
     const { view, option } = await mount({ [SESSION_PROVIDER_KEY]: 'typesafe' }, { iii })
     const menuButton = () => view.querySelector('.judge-ui-session-trigger')
     expect(menuButton()?.textContent).toBe('Jev')
     expect(menuButton()?.hasAttribute('data-warning')).toBe(true)
     expect(menuButton()?.getAttribute('aria-label')).toBe(
-      `Judge for this session: Jev. Jev is not configured: ${reason}`,
+      `Decision model for this session: Jev. Jev is not configured: ${reason}`,
     )
     expect(option('typesafe')?.textContent).toContain('Needs an API key')
     expect(option('typesafe')?.getAttribute('title')).toBe(`Not configured: ${reason}`)
@@ -822,10 +851,10 @@ describe('per-session judge provider', () => {
     await act(async () => iii.emit('secrets::on-changed', { name: 'TYPESAFE_API_KEY' }))
     await settle()
     expect(menuButton()?.hasAttribute('data-warning')).toBe(false)
-    expect(menuButton()?.getAttribute('title')).toBe('Judge for this session: Jev')
+    expect(menuButton()?.getAttribute('title')).toBe('Decision model for this session: Jev')
   })
 
-  it('warns when the default judge has no usable key', async () => {
+  it('warns when the default decision model has no usable key', async () => {
     const iii = engine()
     iii.state.status.typesafe = { configured: false }
     const { view, option } = await mount({}, { iii })
@@ -839,20 +868,20 @@ describe('per-session judge provider', () => {
   it('says so when the registry is unreachable', async () => {
     vi.stubGlobal('fetch', registry(false))
     const { view, button } = await mount({})
-    await act(async () => button('Add a judge').click())
+    await act(async () => button('Add a decision model').click())
     await act(async () => {})
     expect(view.textContent).toContain('The workers registry is unreachable right now.')
   })
 
-  it('explains the judge and where this session uses it beside the picker', async () => {
+  it('explains the decision model and where this session uses it beside the picker', async () => {
     const { view } = await mount({})
-    expect(view.querySelector('button[aria-label="What is the judge?"]')).not.toBeNull()
+    expect(view.querySelector('button[aria-label="What is the decision model?"]')).not.toBeNull()
     const help = [...view.querySelectorAll('[role="tooltip"]')].map((tip) => tip.textContent).join(' ')
     expect(help).toContain('Picks the right function for a call')
     expect(help).toContain('Fixes a broken function call before it fails')
     expect(help).toContain('Chooses what to click on a page')
   })
-  it('removes a judge from the picker: it leaves the list, the chat follows the default, and Add a judge offers it again', async () => {
+  it('removes a decision model from the picker: it leaves the list, the chat follows the default, and Add a decision model offers it again', async () => {
     vi.stubGlobal('fetch', registry())
     const iii = engine(['typesafe', 'semif', 'decider'])
     iii.state.operation = { status: 'completed', last_event: { terminal: true, detail: 'removed' } }
@@ -879,22 +908,116 @@ describe('per-session judge provider', () => {
     expect(view.querySelector('button[aria-label="Remove SemIf"]')).toBeNull()
     expect(options()).toEqual(['typesafe', 'decider', 'semif'])
     // The registry page offers it again.
-    await act(async () => button('Add a judge').click())
+    await act(async () => button('Add a decision model').click())
     await settle()
     expect(button('Add SemIf')).toBeTruthy()
   })
 
-  it('warns that removing the default judge leaves following chats without one, and keeps a failed removal open', async () => {
+  it('warns that removing the default decision model leaves following chats without one, and keeps a failed removal open', async () => {
     const iii = engine(['typesafe', 'semif'])
     iii.state.operation = { status: 'failed', last_event: { terminal: true, detail: 'compose file is read-only' } }
     const { view, setMetadata, options, button } = await mount({}, { iii })
     await act(async () => button('Remove Jev').click())
     const dialog = () => view.ownerDocument.querySelector('[role="alertdialog"]')
-    expect(dialog()?.textContent).toContain('This judge is the default')
+    expect(dialog()?.textContent).toContain('This decision model is the default')
     await act(async () => view.querySelector<HTMLButtonElement>('[data-confirm]')!.click())
     await settle()
     expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe('compose file is read-only')
     expect(setMetadata).not.toHaveBeenCalled()
     expect(options()).toContain('typesafe')
   })
+  it('says to add a decision model, and opens on an empty state whose button adds one, when none can answer', async () => {
+    vi.stubGlobal('fetch', registry())
+    // What a new project starts with: the hub's hosted default, without its key.
+    const iii = engine(['typesafe'])
+    iii.state.status.typesafe = { configured: false, reason: 'no API key: save one in the judge-typesafe settings' }
+    const { view, button, activePage } = await mount({}, { iii })
+    const trigger = () => view.querySelector('.judge-ui-session-trigger')
+    expect(trigger()?.textContent).toBe('Add a decision model')
+    expect(trigger()?.getAttribute('title')).toBe('No decision model can answer yet. Add one')
+    await act(async () => view.querySelector<HTMLElement>('[data-close-menu]')!.click())
+    await act(async () => view.querySelector<HTMLElement>('[data-open-menu]')!.click())
+    await act(async () => {})
+    // The list's place is the empty state, its one button the way in.
+    expect(activePage()).toBe('judges')
+    expect(view.querySelector('.judge-ui-session-emptystate')?.textContent).toContain('No decision model yet')
+    expect(view.querySelector<HTMLElement>('.judge-ui-session-list')?.hidden).toBe(true)
+    await act(async () => view.querySelector<HTMLButtonElement>('.judge-ui-session-emptystate button')!.click())
+    await act(async () => {})
+    expect(activePage()).toBe('add')
+    // The judge that runs without its key is on the same page, with the way to give it one.
+    const rows = () =>
+      [...view.querySelectorAll('.judge-ui-session-add-title [data-label]')].map((row) => row.textContent)
+    expect(rows()).toEqual(['Jev', 'Decider', 'SemIf'])
+    await act(async () => button('Add key').click())
+    expect(activePage()).toBe('configure')
+    expect(view.querySelector('[data-panel]')?.getAttribute('data-panel')).toBe('judge-typesafe')
+  })
+
+  it('keeps the list when the chat turned its decision model off, even with none answering', async () => {
+    const iii = engine(['typesafe'])
+    iii.state.status.typesafe = { configured: false }
+    const { view, activePage } = await mount({ [SESSION_PROVIDER_KEY]: 'off' }, { iii })
+    expect(view.querySelector('.judge-ui-session-trigger')?.textContent).toBe('No decision model')
+    await act(async () => view.querySelector<HTMLElement>('[data-close-menu]')!.click())
+    await act(async () => view.querySelector<HTMLElement>('[data-open-menu]')!.click())
+    expect(activePage()).toBe('judges')
+  })
+
+  it('adds Decisions through the Codex sign-in in one tap and makes it the default', async () => {
+    const page = {
+      workers: [
+        { name: 'judge-typesafe', version: '0.2.1', description: 'TypeSafe evaluation' },
+        { name: 'judge-openai', version: '0.1.0', description: 'OpenAI Decisions' },
+        { name: 'judge-semif', version: '0.1.0', description: 'SemIf provider for the decision worker' },
+      ],
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify(page), { status: 200 })),
+    )
+    const iii = engine(['typesafe'])
+    iii.state.status.typesafe = { configured: false }
+    iii.state.codex = true
+    iii.state.addReply = { status: 'accepted', operation_id: 'op-3', requested: 1 }
+    const { view, button, activePage } = await mount({}, { iii })
+    await act(async () => view.querySelector<HTMLElement>('[data-close-menu]')!.click())
+    await act(async () => view.querySelector<HTMLElement>('[data-open-menu]')!.click())
+    await act(async () => {})
+    await act(async () => view.querySelector<HTMLButtonElement>('.judge-ui-session-emptystate button')!.click())
+    await act(async () => {})
+    expect(activePage()).toBe('add')
+    // The one that needs nothing typed leads, and says what it uses.
+    const rows = () =>
+      [...view.querySelectorAll('.judge-ui-session-add-title [data-label]')].map((row) => row.textContent)
+    expect(rows()[0]).toBe('Decisions')
+    expect(view.querySelector('.judge-ui-session-add-runs')?.textContent).toBe(
+      'Uses your ChatGPT plan, through your Codex sign-in',
+    )
+    await act(async () => button('Use Decisions with your ChatGPT plan').click())
+    expect(iii.call).toHaveBeenCalledWith(
+      'compose::add',
+      { workers: ['judge-openai'], operation_id: observedOperation(iii) },
+      { timeoutMs: 600_000 },
+    )
+    // It registers without a key of its own: it is pointed at Codex, not left asking for one.
+    iii.state.registered.push('openai')
+    iii.state.status.openai = { configured: false, reason: 'no API key' }
+    await act(async () => iii.emit('engine::on-functions-changed', { event: 'functions_changed', functions: [] }))
+    await settle()
+    expect(iii.call).toHaveBeenCalledWith(
+      'configuration::set',
+      { id: 'judge-openai', value: { model: undefined, auth: 'codex' } },
+      { timeoutMs: 10_000 },
+    )
+    // Answering now, while the default still cannot: the chat follows the new judge.
+    iii.state.status.openai = { configured: true }
+    await act(async () => iii.emit('configuration::on-updated', { id: 'judge-openai' }))
+    await settle()
+    expect(iii.call).toHaveBeenCalledWith(
+      'configuration::set',
+      { id: 'judge', value: { provider: 'openai' } },
+      { timeoutMs: 10_000 },
+    )
+  }, 10_000)
 })

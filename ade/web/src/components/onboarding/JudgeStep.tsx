@@ -21,6 +21,7 @@ import { ownersOf } from '@/lib/onboarding/functions'
 import {
   type JudgeSelection,
   judgePlan,
+  judgeViaReady,
   type KeyInput,
 } from '@/lib/onboarding/plan'
 import { cn } from '@/lib/utils'
@@ -114,25 +115,39 @@ export function JudgeStep({
       detection !== null && (detection.stored || detection.sources.length > 0)
     )
   }
-  // Running strategies start checked; on a fresh setup, the recommended
-  // one — when its key is here. Ticked without a key, it only blocked Apply
-  // until the person found the box to untick.
-  const checked = (option: JudgeOption) =>
-    drafts.get(option.id) ??
-    (anyInstalled
-      ? installed(option)
-      : option.recommended === true &&
-        (option.envVar === undefined || keyFound(option)))
   // Running without a key (Jev comes in with the hub): a key makes it
   // answer, but setup never waits on one the person does not have.
   const keyless = (option: JudgeOption) =>
     installed(option) && snapshot.judgeKeyless.has(option.id)
+  // A judge that can answer with a sign-in this machine already has (Codex
+  // connected in the models step): no key to find, nothing to paste.
+  const throughSignIn = (option: JudgeOption) =>
+    judgeViaReady(option, snapshot.providers) &&
+    (!installed(option) || keyless(option))
+  const anyAnswering = JUDGE_OPTIONS.some(
+    (option) => installed(option) && !keyless(option),
+  )
+  // Running strategies start checked; on a fresh setup, the recommended
+  // one — when its key is here. Ticked without a key, it only blocked Apply
+  // until the person found the box to untick. One that needs no key starts
+  // checked whenever nothing answers yet.
+  const checked = (option: JudgeOption) =>
+    drafts.get(option.id) ??
+    ((throughSignIn(option) && !anyAnswering) ||
+      (anyInstalled
+        ? installed(option)
+        : option.recommended === true &&
+          (option.envVar === undefined || keyFound(option))))
   /** A hosted judge being added needs its key before it can run. */
   const needsKey = (option: JudgeOption) =>
-    option.envVar !== undefined && !installed(option)
+    option.envVar !== undefined && !installed(option) && !throughSignIn(option)
   /** The key field's draft, for every hosted judge that may take one. */
   const draftKey = (option: JudgeOption) => {
-    if (!option.envVar || (!needsKey(option) && !keyless(option))) {
+    if (
+      !option.envVar ||
+      throughSignIn(option) ||
+      (!needsKey(option) && !keyless(option))
+    ) {
       return undefined
     }
     const detection =
@@ -153,7 +168,7 @@ export function JudgeStep({
   // key (Jev from the template) never stays the default over one that
   // answers: the check that follows would ask it and fail.
   const answers = (option: JudgeOption) => {
-    if (!keyless(option)) return true
+    if (!keyless(option) || throughSignIn(option)) return true
     const draft = draftKey(option)
     return draft !== undefined && keyInputReady(draft)
   }
@@ -172,6 +187,7 @@ export function JudgeStep({
   const selections: JudgeSelection[] = ordered.map((option) => ({
     option,
     key: keyFor(option),
+    ...(throughSignIn(option) ? { via: true } : {}),
   }))
   const removals = JUDGE_OPTIONS.filter(
     (option) => installed(option) && !checked(option),
@@ -259,7 +275,7 @@ export function JudgeStep({
                     ? 'Setting up'
                     : anyInstalled
                       ? 'Apply changes'
-                      : 'Set up Judge'}
+                      : 'Set up a decision model'}
                 </Button>
               </>
             )}
@@ -270,7 +286,7 @@ export function JudgeStep({
       <StepHeader
         eyebrow={stepEyebrow(position)}
         badge="Optional"
-        title="Add a judge"
+        title="Add a decision model"
         lead="A small, fast model that takes the harness's little decisions off your main model's plate."
       />
 
@@ -292,7 +308,7 @@ export function JudgeStep({
       ) : null}
 
       <ul
-        aria-label="What Judge does"
+        aria-label="What a decision model does"
         className="-mt-2 flex flex-wrap gap-x-5 gap-y-2"
       >
         {JUDGE_USES.map((use) => {
@@ -331,7 +347,11 @@ export function JudgeStep({
                   strokeWidth={1.75}
                   aria-hidden
                 />
-                {group.label}
+                {/* A hosted judge that borrows a sign-in needs no key: the
+                    group's heading must not say it does. */}
+                {group.id === 'hosted' && JUDGE_OPTIONS.some(throughSignIn)
+                  ? 'Hosted · an API key, or a sign-in you already have'
+                  : group.label}
               </p>
               {JUDGE_OPTIONS.filter(group.includes).map((option) => (
                 <JudgeRow
@@ -339,7 +359,8 @@ export function JudgeStep({
                   option={option}
                   checked={checked(option)}
                   running={installed(option)}
-                  keyless={keyless(option)}
+                  keyless={keyless(option) && !throughSignIn(option)}
+                  throughSignIn={throughSignIn(option)}
                   isDefault={
                     !defaultUnknown && primary === option && chosen.length > 1
                   }
@@ -353,6 +374,7 @@ export function JudgeStep({
                   keyField={
                     checked(option) &&
                     option.envVar &&
+                    !throughSignIn(option) &&
                     (needsKey(option) || keyless(option)) ? (
                       <KeyField
                         envVar={option.envVar}
@@ -378,8 +400,8 @@ export function JudgeStep({
           ))}
         </div>
         <p className="text-pretty text-body leading-5 text-muted-foreground">
-          Without Judge, function search falls back to keyword matching and a
-          broken function call goes back to the main model.
+          Without a decision model, function search falls back to keyword
+          matching and a broken function call goes back to the main model.
         </p>
       </Section>
 
@@ -403,6 +425,7 @@ function JudgeRow({
   checked,
   running,
   keyless,
+  throughSignIn,
   isDefault,
   showRecommended,
   disabled,
@@ -414,6 +437,8 @@ function JudgeRow({
   running: boolean
   /** Running, but it has no key to answer with. */
   keyless: boolean
+  /** Answers with a sign-in this machine has (Codex): no key of its own. */
+  throughSignIn: boolean
   isDefault: boolean
   showRecommended: boolean
   disabled: boolean
@@ -460,8 +485,10 @@ function JudgeRow({
               <StatusChip tone="warn">Will be removed</StatusChip>
             ) : running && keyless ? (
               <StatusChip tone="warn">No key yet</StatusChip>
-            ) : running ? (
+            ) : running && !throughSignIn ? (
               <StatusChip tone="ok">Running</StatusChip>
+            ) : throughSignIn ? (
+              <StatusChip tone="neutral">No key needed</StatusChip>
             ) : showRecommended && option.recommended ? (
               <StatusChip tone="neutral">Recommended</StatusChip>
             ) : null}
@@ -473,7 +500,9 @@ function JudgeRow({
             {option.summary}
           </span>
           <span className="text-xs leading-4 text-ink-faint">
-            {option.runs}
+            {throughSignIn && option.via
+              ? `Uses ${option.via.plan}, through your ${option.via.title} sign-in`
+              : option.runs}
           </span>
         </label>
       </div>

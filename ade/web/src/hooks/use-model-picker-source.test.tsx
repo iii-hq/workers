@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import { useModelPickerSource } from './use-model-picker-source'
 
@@ -28,6 +28,11 @@ vi.mock(
       subscribeHarnessModelChanges: mocks.harnessChanges,
     }) satisfies typeof import('@/lib/models-catalog'),
 )
+// The engine registry the picker reads beside the lists: it answers nothing,
+// so no provider is hidden on its account.
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: async () => ({ call: async () => ({ functions: [] }) }),
+}))
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -146,4 +151,35 @@ it('reads the harness’s model list, not the router, once the engine has it (ch
     act(() => root.unmount())
     container.remove()
   }
+})
+
+describe('withoutUnavailableProviders', () => {
+  it('drops the catalog the router keeps for a provider whose worker is gone', async () => {
+    const { withoutUnavailableProviders } = await import(
+      './use-model-picker-source'
+    )
+    const rows = [
+      { id: 'claude-haiku-5-5', provider: 'claude-code' },
+      { id: 'anthropic/claude-haiku-5.5', provider: 'openrouter' },
+    ]
+    expect(
+      withoutUnavailableProviders(rows, [
+        { id: 'claude-code', available: false },
+        { id: 'openrouter', available: true },
+      ]).map((row) => row.provider),
+    ).toEqual(['openrouter'])
+    // A provider the list does not mention, or one with no flag, stays.
+    expect(withoutUnavailableProviders(rows, [])).toHaveLength(2)
+    // Still "available" to the router, but its worker no longer registers.
+    expect(
+      withoutUnavailableProviders(
+        rows,
+        [
+          { id: 'claude-code', available: true },
+          { id: 'openrouter', available: true },
+        ],
+        new Set(['openrouter']),
+      ).map((row) => row.provider),
+    ).toEqual(['openrouter'])
+  })
 })

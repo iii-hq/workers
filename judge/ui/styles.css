@@ -118,14 +118,46 @@
   text-wrap: pretty;
 }
 
-/* Under the rows: a quiet way to ask the engine again. */
+/* A section whose action is the Refresh: the action shares the title's row
+   and the description runs the full width under both, instead of wrapping
+   in the column the button leaves. */
+[data-iii-ui='judge'] .judge-ui-form .iii-ui-settings-section__header:has(.judge-ui-form-refresh) {
+  column-gap: 12px;
+  row-gap: 0;
+  align-items: center;
+}
+
+[data-iii-ui='judge'] .judge-ui-form .iii-ui-settings-section__header:has(.judge-ui-form-refresh) .iii-ui-settings-section__copy {
+  display: contents;
+}
+
+[data-iii-ui='judge'] .judge-ui-form .iii-ui-settings-section__header:has(.judge-ui-form-refresh) .iii-ui-settings-section__title {
+  grid-row: 1;
+  grid-column: 1;
+}
+
+[data-iii-ui='judge'] .judge-ui-form .iii-ui-settings-section__header:has(.judge-ui-form-refresh) .iii-ui-settings-section__action {
+  grid-row: 1;
+  grid-column: 2;
+  align-self: center;
+}
+
+[data-iii-ui='judge'] .judge-ui-form .iii-ui-settings-section__header:has(.judge-ui-form-refresh) .iii-ui-settings-section__description {
+  grid-row: 2;
+  grid-column: 1 / -1;
+}
+
+/* Beside the section's title: a quiet way to ask the engine again. Its
+   32px hit area hangs outside the title's 20px line, and its label ends on
+   the card's edge below. */
 [data-iii-ui='judge'] .judge-ui-form-refresh {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
-  gap: 8px;
-  align-self: flex-start;
+  gap: 6px;
   height: 32px;
-  margin-top: 2px;
+  margin-block: -6px;
+  margin-inline-end: -10px;
   padding: 0 10px;
   border: 0;
   border-radius: var(--radius-md);
@@ -287,15 +319,17 @@
   inset: 0;
 }
 
-/* The detail pages need room of their own: a settings form, the registry. */
-[data-iii-ui='judge'] .judge-ui-session-page[data-page='add'][data-active='true'],
-[data-iii-ui='judge'] .judge-ui-session-page[data-page='configure'][data-active='true'] {
+/* The registry needs room of its own, and holds it while its rows load. */
+[data-iii-ui='judge'] .judge-ui-session-page[data-page='add'][data-active='true'] {
   height: min(70vh, 34rem, var(--available-height, 100vh));
 }
 
-/* A settings form needs more room than a list: the panel widens for it. */
-[data-iii-ui='judge'] .judge-ui-session-menu[data-page='configure'] {
-  width: min(28rem, calc(100vw - 2rem));
+/* A settings form is as tall as its fields and no taller: two settings never
+   sit over half a panel of empty surface. It keeps the list's width, so the
+   panel does not jump sideways on the way in, and scrolls inside the panel's
+   own cap when a judge has many. */
+[data-iii-ui='judge'] .judge-ui-session-page[data-page='configure'][data-active='true'] {
+  max-height: min(70vh, 34rem, var(--available-height, 100vh));
 }
 
 /* The root page leaves to the left; the detail pages leave to the right. */
@@ -598,6 +632,46 @@
   color: var(--color-ink-faint);
 }
 
+/* No judge can answer: the list's place holds one centred empty state, an
+   icon tile, a title, what a judge does, and the button that adds one. */
+[data-iii-ui='judge'] .judge-ui-session-emptystate {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 24px 20px 20px;
+  text-align: center;
+  font-family: var(--font-sans);
+}
+
+[data-iii-ui='judge'] .judge-ui-session-emptystate-media {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin-bottom: 4px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-hover);
+  color: var(--color-ink);
+}
+
+[data-iii-ui='judge'] .judge-ui-session-emptystate-title {
+  color: var(--color-ink);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 20px;
+}
+
+[data-iii-ui='judge'] .judge-ui-session-emptystate-description {
+  max-width: 34ch;
+  margin-bottom: 8px;
+  color: var(--color-ink-faint);
+  font-size: var(--text-sm);
+  line-height: 20px;
+  text-wrap: pretty;
+}
+
 [data-iii-ui='judge'] .judge-ui-session-empty,
 [data-iii-ui='judge'] .judge-ui-session-notice {
   display: flex;
@@ -751,6 +825,8 @@
 [data-iii-ui='judge'] .judge-ui-session-settings {
   flex: 1 1 auto;
   min-height: 0;
+  /* Room under the page's header line and above its bottom edge. */
+  padding-block: 8px;
 }
 
 /* A worker's settings form inside the panel: the sections keep their

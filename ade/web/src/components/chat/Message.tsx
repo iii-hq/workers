@@ -66,6 +66,7 @@ import { useSmoothText } from './use-smooth-text'
 import './streaming-message.css'
 import './conversation-design.css'
 import { Eyebrow, eyebrowClassName } from '@/components/ui/Eyebrow'
+import { bundledProviderMark } from '@/lib/provider-marks'
 import { cn } from '@/lib/utils'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -695,6 +696,10 @@ function AssistantMessage({
                 <ModelMark
                   modelId={message.model ?? null}
                   modelLabel={message.model ?? null}
+                  providerId={replyProvider(message.model)}
+                  providerIconSvg={bundledProviderMark(
+                    replyProvider(message.model),
+                  )}
                   providerLabel={message.model ?? 'model'}
                   className="size-4"
                 />
@@ -1190,4 +1195,14 @@ function StreamingMarkdown({
       </Markdown>
     </div>
   )
+}
+
+/**
+ * The provider that served a reply, from its model id's first segment
+ * (`openrouter/aion-labs/aion-3.5` → `openrouter`), so the reply wears that
+ * provider's logo rather than a letter tile. `null` for a bare model id.
+ */
+export function replyProvider(model: string | null | undefined): string | null {
+  const slash = model?.indexOf('/') ?? -1
+  return model && slash > 0 ? model.slice(0, slash) : null
 }

@@ -98,7 +98,7 @@ type CatalogRead = { ok: true; agents: AgentEntry[] } | { ok: false }
 
 /**
  * The Directory's agent profiles, read on mount and again whenever its
- * profiles change (a kit apply, a download, an edit in Directory) and
+ * profiles change (a kit apply, a download, an edit in Agents & Skills) and
  * whenever the picker opens. The composer can mount while the setup wizard
  * is still installing the template's kits (Deep Work's profiles land minutes
  * later, after Compose adds the kit's workers); a single read on mount kept
@@ -646,7 +646,7 @@ export function AgentProfilePicker({
                       <button
                         type="button"
                         aria-label={`Update the ${update.kit} kit to ${update.available}`}
-                        title={`${update.kit} ${update.current} → ${update.available} · opens in Directory`}
+                        title={`${update.kit} ${update.current} → ${update.available} · opens in Agents & Skills`}
                         // The install icon's column; the chosen row's check moves left of it.
                         className="absolute top-1.5 right-2.5 flex size-6 items-center justify-center rounded-md transition-colors duration-100 hover:bg-surface-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
                         onClick={() => {

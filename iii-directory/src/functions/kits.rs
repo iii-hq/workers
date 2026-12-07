@@ -448,7 +448,7 @@ pub fn register(
              as <author>/<kit>[@version|tag|range] — without writing anything; an installed \
              kit gets an update plan. The plan lists every file, collisions with existing \
              profiles (kit profiles win, with a warning), worker changes and the functions the \
-             profiles preload. Review it in the ADE (Directory → Kits) or apply it with \
+             profiles preload. Review it in the ADE (Agents & Skills → Kits) or apply it with \
              directory::kits::apply plan_id=…. apply=true applies at once only when the plan has \
              no warnings, blocks or pending decisions.",
         )

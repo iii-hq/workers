@@ -339,3 +339,22 @@ describe('Speed', () => {
     )
   })
 })
+
+describe('inEffortOrder', () => {
+  it('puts a provider’s levels least to most, whatever order it listed them in', async () => {
+    const { inEffortOrder } = await import('./ModelPicker')
+    expect(
+      inEffortOrder([
+        { effort: 'max' },
+        { effort: 'high' },
+        { effort: 'low' },
+      ]).map((option) => option.effort),
+    ).toEqual(['low', 'high', 'max'])
+    // A level it does not know keeps its place after the known ones.
+    expect(
+      inEffortOrder([{ effort: 'turbo' }, { effort: 'medium' }]).map(
+        (option) => option.effort,
+      ),
+    ).toEqual(['medium', 'turbo'])
+  })
+})

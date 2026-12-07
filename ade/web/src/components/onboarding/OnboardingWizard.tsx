@@ -31,8 +31,13 @@ import {
   readableError,
   saveOnboardingState,
 } from '@/lib/onboarding/api'
+import {
+  type AutoSetup,
+  autoConnectPlan,
+  autoJudgePlan,
+  readAutoSetup,
+} from '@/lib/onboarding/auto'
 import type { JudgeOption } from '@/lib/onboarding/catalog'
-import { chromiumMissing } from '@/lib/onboarding/chromium'
 import {
   type KitInstall,
   onboardingKitsSnapshot,
@@ -67,8 +72,17 @@ import { startExamplePrompt } from './example-prompt'
 import { JudgeStep } from './JudgeStep'
 import { ModelsStep } from './ModelsStep'
 import type { StepPosition } from './parts'
+import {
+  type AutoSetupPhase,
+  type JudgeOutcome,
+  SetupNotice,
+} from './SetupNotice'
 import { Stepper, type StepperStep } from './Stepper'
-import { connectedModelCount, useOnboarding } from './use-onboarding'
+import {
+  connectedModelCount,
+  type MachineSnapshot,
+  useOnboarding,
+} from './use-onboarding'
 import { WelcomeStep } from './WelcomeStep'
 
 const STEPS: readonly StepperStep[] = [
@@ -83,7 +97,7 @@ const STEPS: readonly StepperStep[] = [
   },
   {
     id: 'judge',
-    title: 'Judge',
+    title: 'Decision model',
     description: 'Small decision models',
     optional: true,
   },
@@ -103,13 +117,19 @@ export function stepPosition(
 }
 
 /**
- * The first-run setup wizard. Mounted once in `App`: it opens by itself the
- * first time a person loads this machine's ADE (`ade::onboarding::get`
- * reports `new` and does not turn auto-open off; never in a browser under
- * automation; never once a model is connected — see
+ * First-run setup. Mounted once in `App`. It opens by itself the first time
+ * a person loads this machine's ADE (`ade::onboarding::get` reports `new`
+ * and does not turn auto-open off; never in a browser under automation — see
  * `shouldAutoOpenOnboarding`), and whenever something calls
  * `requestOnboardingWizard` — the chat's "configure a provider" call to
  * action, or the command palette.
+ *
+ * Two steps: Welcome, then Models, where what this machine already has
+ * (a signed-in coding agent, a key) starts ticked. Next connects it and
+ * lands the person in the chat; nothing else is asked. With Codex signed
+ * in, the judge answers through it (Decisions, `auth: codex`), set up
+ * behind the corner notice (`landOnChat`, `SetupNotice`); without, the
+ * composer's Judge control says to add one.
  *
  * Finishing records `completed` and skipping records `dismissed`, beside the
  * workspace layout in the ADE's data directory, so it never reopens on its
@@ -155,7 +175,16 @@ export function OnboardingWizardHost() {
   )
   const status = useRef<OnboardingStatus | null>(null)
   const refreshModels = ctx?.refreshModels
-  const onboarding = useOnboarding(open, () => {
+  // Setup that asks nothing: `null` until a first run starts it, and again
+  // once its notice is dismissed or the wizard takes over.
+  const [auto, setAuto] = useState<{
+    phase: AutoSetupPhase
+    setup: AutoSetup | null
+    judge: JudgeOutcome
+  } | null>(null)
+  const autoStarted = useRef(false)
+  // Kept reading while the setup notice still follows a run.
+  const onboarding = useOnboarding(open || auto !== null, () => {
     // The composer's picker follows router events, but a provider that
     // registers between two of them would otherwise wait for the next one.
     void refreshModels?.()
@@ -164,13 +193,18 @@ export function OnboardingWizardHost() {
   // The Browser step joins the list when the project runs the browser worker
   // and the machine has no Chromium for it (or someone asks for it), and
   // stays listed once shown.
-  const needsBrowser = chromiumMissing(onboarding.snapshot.browser)
+  // Connecting a model is the whole of setup: it ends in the chat. Browser,
+  // Judge and Explore are listed only when something opened them (the
+  // Chromium notice, a settings link), and then stay listed.
   const [browserListed, setBrowserListed] = useState(false)
-  useEffect(() => {
-    if (needsBrowser) setBrowserListed(true)
-  }, [needsBrowser])
-  const showBrowser = browserListed || needsBrowser || step === 'browser'
-  const steps = STEPS.filter((entry) => entry.id !== 'browser' || showBrowser)
+  const [judgeListed, setJudgeListed] = useState(false)
+  const showBrowser = browserListed || step === 'browser'
+  const showJudge = judgeListed || step === 'judge' || step === 'explore'
+  const steps = STEPS.filter(
+    (entry) =>
+      (entry.id !== 'browser' || showBrowser) &&
+      ((entry.id !== 'judge' && entry.id !== 'explore') || showJudge),
+  )
 
   useEffect(() => {
     if (!live) return
@@ -212,6 +246,109 @@ export function OnboardingWizardHost() {
     }
   }, [live])
 
+  // The first scan decides: something to connect with nothing typed runs
+  // now, in the background; nothing found (or a scan that failed) is what
+  // the wizard is for.
+  const record = useCallback((next: OnboardingStatus, summary?: unknown) => {
+    // Never demote a finished setup to dismissed by closing it again.
+    if (next === 'dismissed' && status.current === 'completed') return
+    status.current = next
+    void saveOnboardingState(next, summary).catch(() => undefined)
+  }, [])
+  const onboardingRef = useRef(onboarding)
+  onboardingRef.current = onboarding
+  /**
+   * Setup that asks nothing, behind the corner notice: connect what
+   * `setup` found, wire the judge that follows from what serves models
+   * then (Decisions through a Codex sign-in, with no judge step), record
+   * setup as finished, and leave the person in the chat.
+   */
+  const runAuto = useCallback(
+    async (setup: AutoSetup, snapshot: MachineSnapshot) => {
+      setAuto({ phase: 'running', setup, judge: { kind: 'none' } })
+      const controller = onboardingRef.current
+      void startOnboardingKits()
+      const connect = autoConnectPlan(setup, snapshot)
+      if (connect.length > 0 && !(await controller.run('models', connect))) {
+        setAuto({ phase: 'failed', setup, judge: { kind: 'none' } })
+        return
+      }
+      // The judge follows from what serves models now, not from the scan
+      // taken before anything was added.
+      let judge: JudgeOutcome = setup.judgeAnswering
+        ? { kind: 'answering', title: setup.judgeAnswering.title }
+        : { kind: 'none' }
+      const judgeSteps = autoJudgePlan(setup, onboardingRef.current.latest())
+      if (setup.judge && judgeSteps.length > 0) {
+        const { option, via } = setup.judge
+        const answered = await onboardingRef.current.run('judge', judgeSteps)
+        judge = answered
+          ? {
+              kind: 'answering',
+              title: option.title,
+              via: via ? option.via?.title : undefined,
+            }
+          : {
+              kind: 'failed',
+              title: option.title,
+              error:
+                'it did not answer. Add a decision model from the composer.',
+            }
+      }
+      const after = onboardingRef.current.latest()
+      const providers = (after.providers ?? [])
+        .filter(servesUsableModels)
+        .map((provider) => ({
+          id: provider.id,
+          models: provider.modelCount,
+          credential_ref: provider.credentialRef,
+        }))
+      setupCompleted()
+      record('completed', {
+        auto: true,
+        providers,
+        judge:
+          judge.kind === 'answering'
+            ? (setup.judge?.option.id ?? setup.judgeAnswering?.id ?? null)
+            : null,
+        judges:
+          judge.kind === 'answering'
+            ? [setup.judge?.option.id ?? setup.judgeAnswering?.id].filter(
+                (id): id is string => typeof id === 'string',
+              )
+            : [],
+        // Everything setup added: here, and in the Models step before it.
+        workers_added: [
+          ...new Set([
+            ...onboardingRef.current.activity
+              .filter((entry) => entry.status === 'done')
+              .flatMap((entry) => entry.workers ?? []),
+            ...[...connect, ...judgeSteps].flatMap((planStep) =>
+              planStep.kind === 'add-workers' ? planStep.workers : [],
+            ),
+          ]),
+        ],
+        chromium_installed: false,
+      })
+      setVisited(new Set(STEPS.map((entry) => entry.id)))
+      if (live) {
+        reportSetupStep('finish', 1, {
+          outcome: 'auto',
+          substep_id: 'auto',
+          step_title: 'Set up without questions',
+          providers: providers.map((provider) => provider.id),
+          provider_count: providers.length,
+          judges:
+            judge.kind === 'answering' && setup.judge
+              ? [setup.judge.option.id]
+              : [],
+        })
+      }
+      setAuto({ phase: 'done', setup, judge })
+    },
+    [record, live],
+  )
+
   useEffect(
     () =>
       onOnboardingWizardRequest((target) => {
@@ -220,6 +357,7 @@ export function OnboardingWizardHost() {
         const next =
           target ?? (status.current === 'completed' ? 'models' : 'welcome')
         if (next === 'browser') setBrowserListed(true)
+        if (next === 'judge' || next === 'explore') setJudgeListed(true)
         setStep(next)
         setVisited((current) => new Set([...current, next]))
         setOpen(true)
@@ -311,15 +449,9 @@ export function OnboardingWizardHost() {
 
   const go = useCallback((next: WizardStepId) => {
     if (next === 'browser') setBrowserListed(true)
+    if (next === 'judge' || next === 'explore') setJudgeListed(true)
     setStep(next)
     setVisited((current) => new Set([...current, next]))
-  }, [])
-
-  const record = useCallback((next: OnboardingStatus, summary?: unknown) => {
-    // Never demote a finished setup to dismissed by closing it again.
-    if (next === 'dismissed' && status.current === 'completed') return
-    status.current = next
-    void saveOnboardingState(next, summary).catch(() => undefined)
   }, [])
 
   // Closable at any point, a running step included: the run carries on
@@ -390,6 +522,29 @@ export function OnboardingWizardHost() {
     if (!open) setVisit((current) => current + 1)
   }, [open])
 
+  /**
+   * A provider serves models: setup is over and the person lands in the
+   * chat. Nothing more is asked. With Codex signed in, the judge answers
+   * through it (judge-openai, `auth: codex`), set up behind the notice,
+   * never a Judge step; anything else they add later from the composer.
+   * With nothing connected ("Skip for now") the wizard just closes.
+   */
+  const landOnChat = useCallback(() => {
+    const snapshot = onboardingRef.current.latest()
+    const serving = (snapshot.providers ?? []).some(servesUsableModels)
+    report('models', outcomeRef.current('models'))
+    setOpen(false)
+    window.requestAnimationFrame(requestComposerFocus)
+    if (!serving) {
+      record('dismissed')
+      return
+    }
+    autoStarted.current = true
+    // What the person chose in the Models step stands: nothing they left
+    // unticked is connected behind their back.
+    void runAuto({ ...readAutoSetup(snapshot), connect: [] }, snapshot)
+  }, [record, report, runAuto])
+
   // Models and Browser ask to move on when their run returns, from a
   // callback made before the run started. The move happens here instead,
   // after that run's results have rendered, so the next step and the saved
@@ -406,10 +561,10 @@ export function OnboardingWizardHost() {
     if (!advance) return
     setAdvance(null)
     if (!open || advance.visit !== visit || step !== advance.from) return
-    if (advance.from === 'models') go(showBrowser ? 'browser' : 'judge')
+    if (advance.from === 'models') landOnChat()
     else if (advance.from === 'browser') go('judge')
     else finishSetup()
-  }, [advance, open, visit, step, showBrowser, go, finishSetup])
+  }, [advance, open, visit, step, go, finishSetup, landOnChat])
 
   const start = useCallback(
     (choice: FinishChoice) => {
@@ -481,13 +636,24 @@ export function OnboardingWizardHost() {
       )
     } catch (error) {
       setTour({ kind: 'failed', error: readableError(error) })
-      return
+      return false
     }
     setTour({ kind: 'idle' })
     reportRef.current('finish', finishStep({ kind: 'tour' }))
     setOpen(false)
     openTour()
+    return true
   }, [])
+
+  /** From the setup notice into the wizard, at `target`. */
+  const openFromNotice = useCallback(
+    (target: WizardStepId) => {
+      setAuto(null)
+      go(target)
+      setOpen(true)
+    },
+    [go],
+  )
 
   const content = useRef<HTMLDivElement>(null)
   // A new step moves the caret to its primary action, so the keyboard path
@@ -673,16 +839,38 @@ export function OnboardingWizardHost() {
         </Dialog>
       </MotionConfig>
       {!open ? (
-        <FailedKitsNotice
-          kits={kits.filter(
-            (install) =>
-              install.state === 'failed' && !hiddenKits.has(install.kit),
-          )}
-          onRetry={(kit) => retryKit(kit)}
-          onDismiss={(kit) =>
-            setHiddenKits((current) => new Set([...current, kit]))
-          }
-        />
+        // One corner for everything setup says once the dialog is away.
+        <div className="pointer-events-none fixed right-4 bottom-4 z-50 flex w-[min(400px,calc(100vw-32px))] flex-col gap-2 *:pointer-events-auto">
+          {auto ? (
+            <SetupNotice
+              phase={auto.phase}
+              setup={auto.setup}
+              snapshot={onboarding.snapshot}
+              activity={onboarding.activity}
+              judge={auto.judge}
+              tour={tour}
+              onTour={() =>
+                void startTour().then((opened) => {
+                  if (opened) setAuto(null)
+                })
+              }
+              onAddProvider={() => openFromNotice('models')}
+              onOpenSetup={() => openFromNotice('models')}
+              onDismiss={() => setAuto(null)}
+              onSkipStep={onboarding.skipStep}
+            />
+          ) : null}
+          <FailedKitsNotice
+            kits={kits.filter(
+              (install) =>
+                install.state === 'failed' && !hiddenKits.has(install.kit),
+            )}
+            onRetry={(kit) => retryKit(kit)}
+            onDismiss={(kit) =>
+              setHiddenKits((current) => new Set([...current, kit]))
+            }
+          />
+        </div>
       ) : null}
     </LazyMotion>
   )
@@ -690,7 +878,7 @@ export function OnboardingWizardHost() {
 
 /**
  * Template kits whose install failed before the Directory saved a plan have
- * no row in Directory → Kits, so once setup is closed they would fail
+ * no row in Agents & Skills → Kits, so once setup is closed they would fail
  * silently. This stays in the corner until each is retried or dismissed;
  * a reload retries them anyway (see the host's kit effects).
  */
@@ -708,7 +896,7 @@ function FailedKitsNotice({
     <div
       role="status"
       aria-live="polite"
-      className="fixed right-4 bottom-4 z-50 flex w-[min(380px,calc(100vw-32px))] flex-col gap-2 rounded-xl border border-alert/30 bg-alert-muted px-3.5 py-3 font-sans text-sm leading-5 text-ink shadow-floating"
+      className="flex w-full flex-col gap-2 rounded-xl border border-alert/30 bg-alert-muted px-3.5 py-3 font-sans text-sm leading-5 text-ink shadow-floating"
     >
       {kits.map((install) => (
         <div key={install.kit} className="flex items-start gap-3">
