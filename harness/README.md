@@ -978,9 +978,20 @@ the composer. Answer text is one line per question:
 - a skipped question sends `Approach: (skipped)`: the model decides that
   one itself.
 
-Dismiss delivers a notice instead of answers (`I dismissed your questions
-without answering them. Go on with your best judgement; …`). The ask result
-tells the model both may happen.
+Dismiss ("Let the agent decide") delivers a notice instead of answers. It
+names the card's questions, so an agent with several cards open knows which
+one was left to it:
+
+```text
+I dismissed your question card without answering it:
+- Colour: "Which colour do you prefer?"
+- Days: "Pick days"
+Go on with your best judgement on these; ask again later only if you really must.
+```
+
+Each line is the header and the question up to its first `?` (whitespace
+collapsed, at most 120 characters). The chat card builds the same text for a
+card without an ask entry. The ask result tells the model both may happen.
 
 `harness::ask::dismiss { session_id, question_id, by }` clears a question
 the person knows has gone stale, for any class. It closes the entry as

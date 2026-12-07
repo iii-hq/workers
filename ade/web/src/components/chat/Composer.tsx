@@ -445,8 +445,6 @@ interface ComposerProps {
    * no provider setup (which configures iii's model layer).
    */
   modelProviders?: ProviderListEntry[]
-  /** The line under a new chat's composer: who runs it. */
-  harnessNote?: ReactNode
   /** Starter prompts fill this composer without sending. */
   showSuggestions?: boolean
   /**
@@ -568,7 +566,6 @@ export function Composer({
   harnessPicker,
   harnessControls = ALL_HARNESS_CAPABILITIES,
   modelProviders,
-  harnessNote,
   showSuggestions = false,
   composerControls,
   projectControls,
@@ -1478,14 +1475,6 @@ export function Composer({
           </div>
         </div>
       </div>
-      {showSuggestions && harnessNote && !cardHidden ? (
-        <p
-          data-harness-note
-          className="mt-3 px-4 text-center text-xs leading-5 text-pretty text-ink-faint"
-        >
-          {harnessNote}
-        </p>
-      ) : null}
       {/* The prompts stay mounted while a draft exists — faded and inert —
  because the welcome stack is centred: unmounting them on the first
  keystroke would shrink the stack and drop the composer mid-type. */}

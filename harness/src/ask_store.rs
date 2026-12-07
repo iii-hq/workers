@@ -364,7 +364,45 @@ fn answer_text(entry: &Entry, answers: &[Answer]) -> Result<String, HarnessError
         .map(|lines| lines.join("\n"))
 }
 
-const DISMISS_TEXT: &str = "I dismissed your questions without answering them. Go on with your best judgement; ask again later only if you really must.";
+/// Longest question lead a dismissal names, in characters.
+const DISMISS_LEAD_MAX: usize = 120;
+
+/// What the agent reads when a card is dismissed ("Let the agent decide").
+/// It names the card's questions, so an agent with several cards open knows
+/// which one the person let it decide. The chat card's `dismissText`
+/// (harness/ui `lib/ask.ts`) builds the same text for a card without an ask
+/// entry; keep the two in step.
+pub(crate) fn dismiss_text(questions: &[AskQuestion]) -> String {
+    let lines: String = questions
+        .iter()
+        .map(|q| {
+            format!(
+                "- {}: \"{}\"\n",
+                q.header.trim(),
+                question_lead(&q.question)
+            )
+        })
+        .collect();
+    format!(
+        "I dismissed your question card without answering it:\n{lines}Go on with your best judgement on these; ask again later only if you really must."
+    )
+}
+
+/// The question itself, without the context an agent puts after it: up to
+/// the first `?` that more text follows, whitespace collapsed, at most
+/// [`DISMISS_LEAD_MAX`] characters.
+fn question_lead(question: &str) -> String {
+    let flat = question.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lead = match flat.find("? ") {
+        Some(at) => &flat[..=at],
+        None => flat.as_str(),
+    };
+    if lead.chars().count() <= DISMISS_LEAD_MAX {
+        return lead.to_owned();
+    }
+    let cut: String = lead.chars().take(DISMISS_LEAD_MAX - 1).collect();
+    format!("{}…", cut.trim_end())
+}
 
 fn reserve(entry: &Entry, req: AnswerRequest) -> Result<Entry, HarnessError> {
     if !entry.is_open() {
@@ -384,7 +422,7 @@ fn reserve(entry: &Entry, req: AnswerRequest) -> Result<Entry, HarnessError> {
         ));
     }
     let text = if req.dismissed {
-        DISMISS_TEXT.into()
+        dismiss_text(&entry.questions)
     } else {
         answer_text(entry, req.answers.as_deref().unwrap_or_default())?
     };

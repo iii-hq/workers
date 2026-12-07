@@ -99,6 +99,9 @@ interface MessageProps {
   copyText?: string | (() => string)
   /** Render function-call cards already expanded (showcase surfaces). */
   defaultOpenCalls?: boolean
+  /** A question card still waiting on the person: its row says so instead
+   *  of showing the call as done. */
+  waitingOnPerson?: boolean
   /** Hydrate an unloaded function-call card when it opens; other roles
  ignore it. May resolve to whether the read succeeded. */
   onLoadDetails?: () => Promise<boolean> | undefined
@@ -160,6 +163,7 @@ function MessageBody({
   workingDir,
   copyText,
   defaultOpenCalls,
+  waitingOnPerson,
   onLoadDetails,
   registration,
   observerNotification,
@@ -249,6 +253,7 @@ function MessageBody({
         <FunctionCallCard
           message={message}
           defaultOpen={defaultOpenCalls}
+          waitingOnPerson={waitingOnPerson}
           onLoadDetails={onLoadDetails}
           onApprove={onApprove}
           onDeny={onDeny}

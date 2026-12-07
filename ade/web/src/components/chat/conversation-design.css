@@ -614,6 +614,12 @@
   color: var(--color-ink-faint);
 }
 
+/* While the tail is paused the "latest" pill floats over the bottom edge;
+   room under the last row keeps a question card's Send out from under it. */
+.conversation-transcript[data-tail-scroll="paused"] {
+  padding-bottom: 4rem;
+}
+
 .conversation-transcript [data-history-edge] {
   gap: 12px;
   font-family: var(--font-inter);

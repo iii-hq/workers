@@ -19,7 +19,7 @@ use crate::types::content::ContentBlock;
 pub const MIN_QUESTIONS: usize = 1;
 /// Most questions one `harness::ask` call may carry.
 pub const MAX_QUESTIONS: usize = 4;
-/// Fewest options a question may offer (the UI adds a free-text "Other").
+/// Fewest options a question may offer (the UI adds a free-text "Something else").
 pub const MIN_OPTIONS: usize = 2;
 /// Most options a question may offer.
 pub const MAX_OPTIONS: usize = 4;
@@ -122,16 +122,18 @@ pub struct AskQuestion {
     /// a long one with an ellipsis and the whole text on hover.
     #[schemars(length(min = 1))]
     pub header: String,
-    /// The question, shown as a heading above the options. Lead with the
-    /// question itself in one short sentence; any context after it is shown
-    /// smaller and folds when long.
+    /// The question, shown as a heading above the options. Lead with one
+    /// complete question the user can answer without reading anything else:
+    /// name what is decided (`Build the release notes now?`, `Which runner
+    /// should builds use?`), never a bare fragment (`Build this?`, `OK?`). Any
+    /// context after it is shown smaller and folds when long.
     #[schemars(length(min = 1))]
     pub question: String,
     /// Let the user pick several options (checkboxes) instead of one.
     #[serde(default)]
     pub multi_select: bool,
-    /// 2-4 discrete choices; do not add an "Other" option, the UI adds a
-    /// free-text one.
+    /// 2-4 discrete choices; do not add an "Other" or "Something else" option,
+    /// the UI adds a free-text one.
     #[schemars(length(min = 2, max = 4))]
     pub options: Vec<AskOption>,
 }
@@ -358,8 +360,8 @@ pub fn awaiting_result(
 const AWAITING_TEXT: &str = "The questions are now shown to the user as a card of options. \
      Their answer arrives as their next message, one `Header: answer` line per question. \
      A question the user skipped reads `Header: (skipped)`: decide that one yourself. \
-     The user may also dismiss the whole card; a notice then arrives instead of answers, \
-     and you go on with your best judgement. \
+     The user may also dismiss the whole card; a notice naming its questions then arrives \
+     instead of answers, and you go on with your best judgement on those. \
      Do not repeat the questions in text. Keep working if you can; withdraw the question \
      if it no longer needs an answer.";
 

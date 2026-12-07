@@ -74,6 +74,9 @@ import {
 interface FunctionCallCardProps {
   message: FunctionCallMessageType
   defaultOpen?: boolean
+  /** The call settled but its card waits on the person (an open question):
+   *  the row shows the waiting dot and says so, not a done check. */
+  waitingOnPerson?: boolean
   /**
    * Hydrate historical arguments/results when an unloaded card opens. May
    * resolve to whether the read succeeded; `false` swaps the skeleton for a
@@ -368,14 +371,18 @@ function FunctionRendererPresence({
  */
 export function FunctionCallStatusIcon({
   status,
+  waiting = false,
 }: {
   status: FunctionCallStatus
+  /** A settled call whose card still waits on the person wears the
+   *  waiting dot, not the check. */
+  waiting?: boolean
 }) {
   return (
     <span
       aria-hidden="true"
       className="activity-status-icon chat-tool-row__status"
-      data-status={status}
+      data-status={waiting && status === 'done' ? 'pending' : status}
     >
       <span data-activity-status-layer="pending">
         <StatusDot tone="warn" />
@@ -495,20 +502,27 @@ function FunctionCallRowText({
   )
 }
 
-/** `4 results · 1.2s` once a call has settled; nothing while it runs. */
+/** `4 results · 1.2s` once a call has settled; nothing while it runs. A
+ *  question still open says `1 question · waiting for you` instead. */
 function FunctionCallRowMeta({
   durationMs,
   output,
   status,
+  waiting = false,
 }: {
   durationMs?: number
   output: unknown
   status: FunctionCallStatus
+  waiting?: boolean
 }) {
   if (status !== 'done' && status !== 'error') return null
   const parts = [
     status === 'done' ? resultSummary(output) : null,
-    typeof durationMs === 'number' ? formatRowDuration(durationMs) : null,
+    waiting && status === 'done'
+      ? 'waiting for you'
+      : typeof durationMs === 'number'
+        ? formatRowDuration(durationMs)
+        : null,
   ].filter((part): part is string => part !== null)
   if (parts.length === 0) return null
   return <span className="chat-tool-row__meta">{parts.join(' · ')}</span>
@@ -599,6 +613,7 @@ function argsPreview(input: unknown): string | null {
 export function FunctionCallCard({
   message,
   defaultOpen,
+  waitingOnPerson = false,
   onLoadDetails,
   onApprove,
   onDeny,
@@ -821,7 +836,11 @@ export function FunctionCallCard({
       durationMs={message.durationMs}
       output={rawOutput}
       status={status}
+      waiting={waitingOnPerson}
     />
+  )
+  const statusIcon = (
+    <FunctionCallStatusIcon status={status} waiting={waitingOnPerson} />
   )
 
   if (expandableCustomDisplay) {
@@ -854,7 +873,7 @@ export function FunctionCallCard({
                   <TimelineActivityTrail kind="function" />
                   {rowText}
                   {rowMeta}
-                  <FunctionCallStatusIcon status={status} />
+                  {statusIcon}
                 </div>
               )}
             </FunctionRendererPresence>
@@ -906,7 +925,7 @@ export function FunctionCallCard({
           <TimelineActivityTrail kind={collapsedActivityKind} />
           {rowText}
           {rowMeta}
-          <FunctionCallStatusIcon status={status} />
+          {statusIcon}
         </button>
         <button
           type="button"
