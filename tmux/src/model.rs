@@ -24,6 +24,10 @@ pub struct TmuxInfo {
     /// processor has an official build or this computer a package manager.
     #[serde(default)]
     pub installable: bool,
+    /// Where Claude Code's `claude` is (on PATH or in ~/.local/bin); null
+    /// when it is not installed, and a window that runs `claude` is refused.
+    #[serde(default)]
+    pub claude_path: Option<String>,
 }
 
 /// Every session with its windows and panes.

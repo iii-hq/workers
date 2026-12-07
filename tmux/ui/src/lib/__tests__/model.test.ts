@@ -14,6 +14,10 @@ import {
   terminalGone,
   transcriptItemLabel,
   transcriptPollMs,
+  CLAUDE_MISSING,
+  claudeMissing,
+  runsClaude,
+  validateClaudeCommand,
   validateCommand,
   validateDirectory,
   validateName,
@@ -352,6 +356,22 @@ describe('validation', () => {
   it('refuses a command that looks like a flag', () => {
     expect(validateCommand('claude --resume')).toBeNull()
     expect(validateCommand('-c foo')).toMatch(/start/)
+  })
+
+  it('refuses a claude command only when the worker says Claude Code is missing', () => {
+    expect(runsClaude('claude --resume')).toBe(true)
+    expect(runsClaude('env -u CLAUDE_CONFIG_DIR claude')).toBe(true)
+    expect(runsClaude('FOO=1 claude')).toBe(true)
+    expect(runsClaude('claude-code')).toBe(false)
+    expect(runsClaude('vim claude')).toBe(false)
+    expect(runsClaude('')).toBe(false)
+    expect(claudeMissing(null)).toBe(false)
+    expect(claudeMissing({ ...tmux, claude_path: null })).toBe(true)
+    expect(claudeMissing({ ...tmux, claude_path: '/usr/bin/claude' })).toBe(false)
+    expect(claudeMissing({ ...tmux })).toBe(false)
+    expect(validateClaudeCommand('claude', true)).toBe(CLAUDE_MISSING)
+    expect(validateClaudeCommand('claude', false)).toBeNull()
+    expect(validateClaudeCommand('htop', true)).toBeNull()
   })
 
   it('drops empty optionals so the worker applies its defaults', () => {

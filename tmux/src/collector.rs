@@ -266,6 +266,7 @@ impl Collector {
                 return TmuxInfo {
                     error: Some(error),
                     installable: installable(&config.tmux_binary),
+                    claude_path: claude_path(),
                     ..TmuxInfo::default()
                 };
             }
@@ -280,6 +281,7 @@ impl Collector {
             available: true,
             path: Some(resolved.path.to_string_lossy().into_owned()),
             version: Some(resolved.version),
+            claude_path: claude_path(),
             ..TmuxInfo::default()
         };
         match tmux.run(["display-message", "-p", "#{socket_path}"]).await {
@@ -363,7 +365,10 @@ impl Collector {
         let config = self.config();
         let generated_at_ms = now_ms();
 
-        let mut info = TmuxInfo::default();
+        let mut info = TmuxInfo {
+            claude_path: claude_path(),
+            ..TmuxInfo::default()
+        };
         let mut raw = RawSnapshot::default();
         let mut listed = true;
         let tmux = match self.tmux().await {
@@ -846,6 +851,11 @@ fn build_sessions(
         .collect();
     sessions.sort_by(|a, b| a.name.cmp(&b.name));
     sessions
+}
+
+/// Where `claude` is, for [`TmuxInfo::claude_path`].
+fn claude_path() -> Option<String> {
+    crate::binary::claude_path().map(|path| path.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]

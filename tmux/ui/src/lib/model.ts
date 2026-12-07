@@ -14,6 +14,7 @@ import type {
   SessionsSnapshot,
   SubagentStatus,
   SubagentTranscript,
+  TmuxInfo,
   TranscriptItem,
   Window,
 } from './types'
@@ -316,6 +317,38 @@ export function validateCommand(command: string): string | null {
   if (trimmed.length === 0) return null
   if (trimmed.startsWith('-')) return 'A command cannot start with "-".'
   return null
+}
+
+/** What the dialogs say when Claude Code is not on the worker's computer. */
+export const CLAUDE_MISSING =
+  'Claude Code is not installed on this computer. Install it with `curl -fsSL https://claude.ai/install.sh | bash` (or `npm install -g @anthropic-ai/claude-code`), then try again.'
+
+/** Whether a shell command starts Claude Code by its bare name, after any `env` and `NAME=value` words. */
+export function runsClaude(command: string): boolean {
+  const words = command.trim().split(/\s+/)
+  let afterEnv = false
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]
+    if (word === 'env' && !afterEnv) afterEnv = true
+    else if (afterEnv && (word === '-u' || word === '--unset')) i++
+    else if (afterEnv && word.startsWith('-')) continue
+    else if (word.includes('=') && !word.startsWith('=')) continue
+    else return word === 'claude'
+  }
+  return false
+}
+
+/**
+ * Whether the worker says Claude Code is missing: `claude_path` is null.
+ * An older worker leaves it out, and then nothing is known.
+ */
+export function claudeMissing(tmux: TmuxInfo | null): boolean {
+  return tmux !== null && tmux.claude_path === null
+}
+
+/** The command's error when it starts `claude` on a computer without it. */
+export function validateClaudeCommand(command: string, missing: boolean): string | null {
+  return missing && runsClaude(command) ? CLAUDE_MISSING : null
 }
 
 /** Request fields with empty optionals left out, so the worker applies its defaults. */

@@ -264,6 +264,7 @@ pub async fn create(ctx: &Ctx, input: CreateWindowInput) -> Result<CreatedWindow
         args.extend(["--".into(), HOLD.to_string()]);
     } else if let Some(command) = input.command.as_deref() {
         validate_command(command)?;
+        crate::binary::check_claude_command(command, crate::binary::claude_path().as_deref())?;
         let first = if input.remain_on_exit { HOLD } else { command };
         args.extend(["--".into(), first.to_string()]);
     }

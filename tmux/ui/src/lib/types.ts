@@ -14,6 +14,8 @@ export interface TmuxInfo {
   server_running: boolean
   /** Why tmux is unavailable, or the last list failure. */
   error: string | null
+  /** Where Claude Code's `claude` is; null when it is not installed. Absent from older workers. */
+  claude_path?: string | null
 }
 
 export type AgentState = 'working' | 'waiting' | 'idle'

@@ -84,6 +84,46 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
         .find(|candidate| is_executable_file(candidate))
 }
 
+/// What a start of Claude Code says on a computer without it: a pane
+/// running `claude` there would only die at once.
+pub const CLAUDE_MISSING: &str = "Claude Code is not installed on this computer: no `claude` program on PATH or in ~/.local/bin. Install it with `curl -fsSL https://claude.ai/install.sh | bash` (or `npm install -g @anthropic-ai/claude-code`), then try again.";
+
+/// Where `claude` is, as [`find_program`] finds it; `None` when Claude
+/// Code is not installed.
+pub fn claude_path() -> Option<PathBuf> {
+    find_program("claude")
+}
+
+/// Whether shell `command` starts Claude Code by its bare name: its first
+/// word, after any `env` and `NAME=value` words, is `claude`.
+pub fn runs_claude(command: &str) -> bool {
+    let mut words = command.split_whitespace();
+    let mut after_env = false;
+    while let Some(word) = words.next() {
+        if word == "env" && !after_env {
+            after_env = true;
+        } else if after_env && (word == "-u" || word == "--unset") {
+            words.next();
+        } else {
+            let flag = after_env && word.starts_with('-');
+            let assignment = word.contains('=') && !word.starts_with('=');
+            if !flag && !assignment {
+                return word == "claude";
+            }
+        }
+    }
+    false
+}
+
+/// Refuse a shell `command` that starts `claude` when Claude Code is not
+/// installed, with [`CLAUDE_MISSING`]; `found` is [`claude_path`]'s answer.
+pub fn check_claude_command(command: &str, found: Option<&Path>) -> Result<(), String> {
+    if runs_claude(command) && found.is_none() {
+        return Err(CLAUDE_MISSING.to_string());
+    }
+    Ok(())
+}
+
 fn expand_home(raw: &str, home: Option<&std::ffi::OsStr>) -> PathBuf {
     let home = home.map(Path::new).filter(|home| home.is_absolute());
     match (raw.strip_prefix("~/"), home) {
@@ -246,6 +286,30 @@ impl BinaryCache {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn runs_claude_reads_the_program_word() {
+        assert!(runs_claude("claude"));
+        assert!(runs_claude("  claude --dangerously-skip-permissions"));
+        assert!(runs_claude("env -u CLAUDE_CONFIG_DIR claude"));
+        assert!(runs_claude("env CLAUDE_CONFIG_DIR=/x claude --resume a"));
+        assert!(runs_claude("FOO=1 claude"));
+        assert!(!runs_claude("claude-code"));
+        assert!(!runs_claude("vim claude"));
+        assert!(!runs_claude("/opt/claude"));
+        assert!(!runs_claude(""));
+    }
+
+    #[test]
+    fn a_claude_command_is_refused_without_claude() {
+        let found = Path::new("/usr/local/bin/claude");
+        assert_eq!(
+            check_claude_command("claude", None),
+            Err(CLAUDE_MISSING.to_string())
+        );
+        assert_eq!(check_claude_command("claude", Some(found)), Ok(()));
+        assert_eq!(check_claude_command("htop", None), Ok(()));
+    }
+
     use super::*;
 
     #[test]

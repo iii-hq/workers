@@ -54,6 +54,13 @@
 
 ### Fixed
 
+- **Claude Code missing is said, not a dead window.** On a computer without `claude` (on
+  PATH or in `~/.local/bin`), `tmux::windows::create`, `tmux::sessions::create`,
+  `tmux::panes::split` and `tmux::panes::respawn` refuse `claude` (and a `command` that starts
+  `claude`) with how to install it, instead of opening a window that closes at once.
+  `tmux::status` and the live feed carry `claude_path` (null when missing), and the console's
+  New session / New window dialogs say Claude Code is not installed and block a `claude` command.
+
 - **A switch right after another is not `busy` for nothing.** A program the worker started
   at that moment held a copy of `swap.lock` until it began running, so a switch, or the
   settling of one left half-way, could find the lock taken; it is now tried again for up to
