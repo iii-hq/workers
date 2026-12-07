@@ -1,0 +1,181 @@
+/* The chat list's 5×5 status glyph (DotMatrix.tsx): 2px dots on a 3.5px
+   pitch in a 16px box. The grid is always drawn dim in the state's tone; lit
+   dots run the state's pattern. Only opacity and a dot's fill change, on 25
+   tiny elements, so many rows can animate at once. */
+
+.dot-matrix {
+  --dm-base: 0.2;
+  --dm-lit: 0.95;
+  display: inline-grid;
+  flex: none;
+  grid-template-columns: repeat(5, 2px);
+  grid-auto-rows: 2px;
+  gap: 1.5px;
+  place-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--dm-tone);
+}
+
+.dot-matrix > i {
+  border-radius: 9999px;
+  background: currentColor;
+  opacity: var(--dm-base);
+}
+
+.dot-matrix > i[data-lit] {
+  opacity: var(--dm-lit);
+}
+
+/* ── tones ───────────────────────────────────────────────────────────── */
+
+.dot-matrix[data-tone="blue"] {
+  --dm-tone: oklch(0.56 0.2 258);
+}
+.dot-matrix[data-tone="amber"] {
+  --dm-tone: var(--warning);
+}
+.dot-matrix[data-tone="red"] {
+  --dm-tone: var(--destructive);
+}
+.dot-matrix[data-tone="green"] {
+  --dm-tone: var(--success);
+}
+.dot-matrix[data-tone="violet"] {
+  --dm-tone: oklch(0.53 0.21 293);
+}
+.dot-matrix[data-tone="grey"] {
+  --dm-tone: var(--color-ink-faint);
+  --dm-base: 0.32;
+  --dm-lit: 0.8;
+}
+
+/* Light ground: a white-hot head would vanish, so the head deepens instead. */
+.dot-matrix {
+  --dm-hot: color-mix(in oklab, currentColor 80%, black);
+}
+
+:where(.dark, [data-theme="dark"]) .dot-matrix {
+  --dm-hot: color-mix(in oklab, currentColor 40%, white);
+}
+:where(.dark, [data-theme="dark"]) .dot-matrix[data-tone="blue"] {
+  --dm-tone: oklch(0.72 0.15 248);
+}
+:where(.dark, [data-theme="dark"]) .dot-matrix[data-tone="violet"] {
+  --dm-tone: oklch(0.72 0.16 295);
+}
+:where(.dark, [data-theme="dark"]) .dot-matrix[data-tone="grey"] {
+  --dm-base: 0.26;
+}
+/* LEDs glow on black; on paper they would only blur. */
+:where(.dark, [data-theme="dark"]) .dot-matrix > i:is([data-on], [data-lit]) {
+  box-shadow: 0 0 2.5px 0.25px currentColor;
+}
+
+/* ── motion ──────────────────────────────────────────────────────────── */
+
+.dot-matrix > i[data-on] {
+  animation-duration: var(--dm-dot-duration, var(--dm-duration));
+  animation-delay: var(--dm-delay, 0ms);
+  animation-iteration-count: infinite;
+}
+
+.dot-matrix[data-mode="comet"] > i[data-on] {
+  animation-name: dm-comet;
+  animation-timing-function: linear;
+}
+.dot-matrix[data-mode="breathe"] > i[data-on] {
+  animation-name: dm-breathe;
+  animation-timing-function: ease-in-out;
+}
+.dot-matrix[data-mode="flicker"] > i[data-on] {
+  animation-name: dm-flicker;
+  animation-timing-function: steps(1, end);
+}
+.dot-matrix[data-mode="draw"] > i[data-on] {
+  animation-name: dm-draw;
+  animation-duration: 260ms;
+  animation-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+
+/* The head arrives hot, the tail cools over the next stretch of the path. */
+@keyframes dm-comet {
+  0% {
+    opacity: 1;
+    background: var(--dm-hot);
+  }
+  8% {
+    opacity: 1;
+    background: currentColor;
+  }
+  30% {
+    opacity: 0.55;
+  }
+  55%,
+  100% {
+    opacity: var(--dm-base);
+  }
+}
+
+@keyframes dm-breathe {
+  0%,
+  100% {
+    opacity: var(--dm-base);
+  }
+  45% {
+    opacity: 1;
+    background: var(--dm-hot);
+  }
+  60% {
+    opacity: 0.85;
+    background: currentColor;
+  }
+}
+
+@keyframes dm-flicker {
+  0%,
+  100% {
+    opacity: var(--dm-base);
+  }
+  7% {
+    opacity: 0.95;
+  }
+  13% {
+    opacity: var(--dm-base);
+  }
+  52% {
+    opacity: 0.6;
+  }
+  57% {
+    opacity: var(--dm-base);
+  }
+}
+
+@keyframes dm-draw {
+  from {
+    opacity: var(--dm-base);
+    transform: scale(0.4);
+  }
+  to {
+    opacity: var(--dm-lit);
+    transform: scale(1);
+  }
+}
+
+/* Reduced motion: every pattern holds a still frame that reads alone — the
+   lit shape, and the animated dots at a mid glow. */
+@media (prefers-reduced-motion: reduce) {
+  .dot-matrix > i[data-on] {
+    animation: none;
+    opacity: 0.6;
+  }
+  .dot-matrix[data-mode="draw"] > i[data-on],
+  .dot-matrix[data-mode="flicker"] > i[data-on] {
+    opacity: var(--dm-base);
+  }
+  .dot-matrix[data-mode="draw"] > i[data-lit] {
+    opacity: var(--dm-lit);
+  }
+}

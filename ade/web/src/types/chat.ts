@@ -306,6 +306,14 @@ export interface FunctionCallMessage extends BaseMessage {
  * it is disposed. Records written before 0.26 (`trigger_fired`) are read
  * into this shape by the transcript mapper.
  */
+/** The live observers that will wake a session, as the chat list shows them. */
+export interface ObserverWaiting {
+  /** How many live observers will wake it. */
+  observers: number
+  /** Their event text or label, oldest first; unnamed ones are only counted. */
+  labels: string[]
+}
+
 export interface ObserverFiredData {
   /** The harness observer id (also the engine observer's). */
   observer_id: string
@@ -753,6 +761,12 @@ export interface Conversation {
   /** Driver-owned session status (spinner + sidebar indicator). */
   status?: ConversationStatus
   statusReason?: string
+  /**
+   * Live observers that will wake this session (`harness::observers::waiting`):
+   * a finished chat that has them is waiting on an observation, not idle.
+   * Joined onto the list by the chat panel; absent when none.
+   */
+  waitingOn?: ObserverWaiting
   /** Local-only until the first send creates the session server-side. */
   draft?: boolean
   /**

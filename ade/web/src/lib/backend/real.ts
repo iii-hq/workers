@@ -46,6 +46,7 @@ import {
 import {
   disposeSessionObserver,
   listSessionObservers,
+  listWaitingSessions,
   type SessionObserverInfo,
 } from './observers'
 import { parseProjectError } from './projects'
@@ -55,6 +56,7 @@ import {
   translateTurnSource,
 } from './translate'
 import {
+  startAnyObserversChangedSubscription,
   startAskEventsSubscription,
   startObserversChangedSubscription,
   startQueuedEventsSubscription,
@@ -698,6 +700,32 @@ function realOnObserversChanged(
   }
 }
 
+/** `harness::on-observers-changed` for every session, with the same
+ *  reconnect catch-up as `realOnObserversChanged`. */
+function realOnAnyObserversChanged(onEvent: () => void): () => void {
+  let disposed = false
+  let off: (() => void) | null = null
+  let offConn: (() => void) | null = null
+  getIiiClient()
+    .then((client) => {
+      if (disposed) return
+      off = startAnyObserversChangedSubscription(client, onEvent)
+      offConn = client.addConnectionStateListener((state) => {
+        if (state === 'connected') onEvent()
+      })
+    })
+    .catch(() => {})
+  return () => {
+    disposed = true
+    off?.()
+    offConn?.()
+  }
+}
+
+async function realListWaitingSessions() {
+  return listWaitingSessions(await getIiiClient())
+}
+
 /** States of a `harness::ask` entry that still wait on the person. */
 const AWAITING_ASK_STATES = new Set(['open', 'expired'])
 
@@ -1099,6 +1127,8 @@ export const realBackend: ChatBackend = {
   onTurnAutocompact,
   listObservers: realListObservers,
   onObserversChanged: realOnObserversChanged,
+  listWaitingSessions: realListWaitingSessions,
+  onAnyObserversChanged: realOnAnyObserversChanged,
   askStates: realAskStates,
   onAskChanged: realOnAskChanged,
   dismissAsk: realDismissAsk,

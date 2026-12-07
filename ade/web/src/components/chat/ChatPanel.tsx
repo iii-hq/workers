@@ -1,5 +1,5 @@
 import { PanelLeft, PanelRight, SquarePen } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   NewChatDialog,
   type NewChatDraft,
@@ -17,6 +17,10 @@ import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import {
+  useConversationsWithWaiting,
+  useObserverWaiting,
+} from '@/hooks/use-observer-waiting'
 import { closeSideChat } from '@/lib/backend/side-chats'
 import {
   endSideChat,
@@ -42,6 +46,7 @@ import { onChatDialogRequest, onChatShownRequest } from '@/lib/chat-requests'
 import { sendDraftWhenReady } from '@/lib/composer-insert'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
+import { useFinishedUnseen } from '@/lib/finished-unseen'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { useNewChatMode } from '@/lib/new-chat-mode'
 import {
@@ -609,6 +614,19 @@ export function ChatPanel({
   // With no active conversation the list is the only meaningful page.
   const showList =
     !pinned && (!narrow || narrowView === 'list' || !displayedConversation)
+  // A finished chat a live observer will wake reads as waiting, not idle.
+  const observerWaiting = useObserverWaiting(backend, showList)
+  const listedConversations = useConversationsWithWaiting(
+    conversations,
+    observerWaiting,
+  )
+  // A reply that landed while the reader was elsewhere stays marked until
+  // they open the chat (the list's green check).
+  const onScreen = useMemo(
+    () => new Set(displayedId ? [displayedId] : []),
+    [displayedId],
+  )
+  const finishedUnseen = useFinishedUnseen(conversations, onScreen)
   const showChat =
     pinned ||
     !narrow ||
@@ -707,7 +725,8 @@ export function ChatPanel({
             }
           >
             <ConversationSidebar
-              conversations={conversations}
+              conversations={listedConversations}
+              finishedUnseen={finishedUnseen}
               activeId={displayedId ?? null}
               narrow={narrow}
               onCreate={openNewChat}

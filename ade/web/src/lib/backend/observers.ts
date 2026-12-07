@@ -10,7 +10,7 @@
  */
 
 import type { IiiClient } from '@/lib/iii-client'
-import type { ObserverFiredData } from '@/types/chat'
+import type { ObserverFiredData, ObserverWaiting } from '@/types/chat'
 
 export type ObserverDelivery =
   | { kind: 'notify' }
@@ -123,6 +123,39 @@ export async function listSessionObservers(
       createdAt: row.created_at,
     }
   })
+}
+
+/** One row of `harness::observers::waiting` (`observers_list.rs`). */
+interface WaitingRow {
+  session_id?: unknown
+  observers?: unknown
+  labels?: unknown
+}
+
+/**
+ * Every session a live observer will wake, keyed by session id — one call for
+ * the whole chat list. A session without live wakes is absent.
+ */
+export async function listWaitingSessions(
+  client: Pick<IiiClient, 'call'>,
+): Promise<Map<string, ObserverWaiting>> {
+  const response = await client.call<{ sessions?: WaitingRow[] } | null>(
+    'harness::observers::waiting',
+    {},
+  )
+  const waiting = new Map<string, ObserverWaiting>()
+  for (const row of response?.sessions ?? []) {
+    if (typeof row.session_id !== 'string') continue
+    const observers = typeof row.observers === 'number' ? row.observers : 0
+    if (observers < 1) continue
+    const labels = Array.isArray(row.labels)
+      ? row.labels.filter(
+          (label): label is string => typeof label === 'string' && !!label,
+        )
+      : []
+    waiting.set(row.session_id, { observers, labels })
+  }
+  return waiting
 }
 
 /**

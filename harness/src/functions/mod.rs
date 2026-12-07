@@ -470,6 +470,14 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         observers_list::OBSERVERS_DISPOSE_DESC,
         |d, r| async move { observers_list::dispose(&d, r).await },
     );
+    // The chat list's "waiting on an observer" mark — console control plane.
+    register_internal(
+        iii,
+        deps,
+        observers_list::OBSERVERS_WAITING_ID,
+        observers_list::OBSERVERS_WAITING_DESC,
+        |d, r| async move { observers_list::waiting(&d, r).await },
+    );
 
     // Trusted control-plane (console) — registered, kept off the agent catalog.
     register_internal(iii, deps, UNQUEUE_ID, UNQUEUE_DESC, |d, r| async move {

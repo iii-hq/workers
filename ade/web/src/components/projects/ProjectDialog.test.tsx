@@ -123,16 +123,14 @@ describe('New project / Edit project (§1.3.2)', () => {
     render()
     const text = dialog().textContent ?? ''
     expect(text).toContain('New project')
-    expect(text).toContain(
-      'A project groups folders and the conversations started in them.',
-    )
+    expect(text).toContain('Group folders and the chats started in them.')
     expect(text).toContain('Name')
     expect(text).toContain('Colour')
     expect(text).toContain('Folders')
     expect(text).toContain('~/work/acme/web')
     // Roots only: the subagent is not counted.
     expect(text).toContain('3 conversations')
-    expect(text).toContain('Add folder…')
+    expect(text).toContain('Add folder')
     expect(button('Create project')).toBeInstanceOf(HTMLButtonElement)
     const swatches = [...dialog().querySelectorAll('[role="radio"]')].map((s) =>
       s.getAttribute('aria-label'),
@@ -171,7 +169,7 @@ describe('New project / Edit project (§1.3.2)', () => {
       'A project named “billing-api” already exists',
     )
     pickNext.path = '/home/u/work/billing'
-    act(() => button('Add folder…')?.click())
+    act(() => button('Add folder')?.click())
     expect(dialog().textContent).toContain(
       '~/work/billing is already in “billing-api”',
     )
@@ -181,7 +179,7 @@ describe('New project / Edit project (§1.3.2)', () => {
   it('creates with the folders and bring_existing, and removes a folder', async () => {
     const { save, onSaved } = render()
     typeName(' acme-web ')
-    act(() => button('Add folder…')?.click())
+    act(() => button('Add folder')?.click())
     expect(dialog().textContent).toContain('~/work/acme/api')
     expect(dialog().textContent).toContain('1 conversation')
     await act(async () => {
@@ -261,7 +259,7 @@ describe('New project / Edit project (§1.3.2)', () => {
         changed: { name: true, color: false, folders: false },
       }),
     )
-    act(() => button('Remove folder')?.click())
+    act(() => button('Remove ~/work/billing')?.click())
     expect(dialog().textContent).not.toContain('~/work/billing')
   })
 })
@@ -391,20 +389,22 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     render()
     const text = section()?.textContent ?? ''
     expect(text).toContain('Auto-compact')
-    expect(text).toContain('Use the global setting')
-    expect(text).toContain('at 400k')
-    expect(text).toContain('Compact at')
-    expect(text).toContain("Only at the model's limit")
-    expect(text).toContain(
-      "Whichever comes first: this size or the model's own limit. A 200k Claude model's limit is about 116k, so above that it still compacts at its own limit, as it does today.",
+    expect(text).toContain('Global setting')
+    expect(text).toContain('Custom size')
+    expect(text).toContain("Model's limit")
+    expect(text).toContain('Follows the global setting, now at 400k.')
+    // The size and its presets show once a custom size is picked.
+    expect(dialog().querySelector('[data-autocompact-preset]')).toBeNull()
+    act(() => label('Custom size')?.click())
+    expect(section()?.textContent).toContain(
+      'Compacts at this size, or at the model’s own limit if that comes first.',
     )
     expect(
       [...dialog().querySelectorAll('[data-autocompact-preset]')].map(
         (b) => b.textContent,
       ),
     ).toEqual(['100k', '160k', '200k', '400k', '800k'])
-    // A new project follows the global.
-    expect(checked()).toBe(0)
+    expect(checked()).toBe(1)
   })
 
   it('is one clean group of three radios, the field and the sizes beside it', () => {
@@ -415,11 +415,16 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     expect(section()?.querySelector('legend')?.textContent).toBe('Auto-compact')
     expect(radios().map((r) => r.value)).toEqual(['inherit', 'tokens', 'off'])
     expect(new Set(radios().map((r) => r.name)).size).toBe(1)
+    // A new project follows the global.
+    expect(checked()).toBe(0)
+    // Three segments: no radio circle is drawn, the native radio is hidden.
     expect(radios().map((r) => r.labels?.[0]?.textContent)).toEqual([
-      'Use the global setting',
-      'Compact at',
-      "Only at the model's limit",
+      'Global setting',
+      'Custom size',
+      "Model's limit",
     ])
+    expect(radios().every((r) => r.classList.contains('sr-only'))).toBe(true)
+    act(() => label('Custom size')?.click())
     // No radio group owns anything but radios: the field and the presets
     // sit beside the radios, not inside a group of them.
     expect(section()?.querySelector('[role="radiogroup"]')).toBeNull()
@@ -432,6 +437,7 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     withPhase3()
     const { save } = render()
     typeName('acme-web')
+    act(() => label('Custom size')?.click())
     act(() => preset(160_000).click())
     expect(preset(160_000).getAttribute('aria-pressed')).toBe('true')
     expect(field().value).toBe('160k')
@@ -446,7 +452,7 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     )
   })
 
-  it('typing a size picks "Compact at" and refuses one out of range', async () => {
+  it('a custom size refuses one out of range', async () => {
     withPhase3()
     const { save } = render()
     // The dialog focuses its name once it is open; the refusal's focus
@@ -457,6 +463,7 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     })
     expect(document.activeElement).toBe(nameInput())
     typeName('acme-web')
+    act(() => label('Custom size')?.click())
     typeTokens('3M')
     expect(checked()).toBe(1)
     await act(async () => {
@@ -486,7 +493,7 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     })
     expect(field().value).toBe('160k')
     expect(checked()).toBe(1)
-    act(() => label("Only at the model's limit")?.click())
+    act(() => label("Model's limit")?.click())
     await act(async () => {
       button('Save')?.click()
     })
@@ -569,10 +576,9 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     setChatCapabilitiesForTests({ autocompact: true, chatSettings: true })
     seedChatSettingsForTests(null)
     render({ project: billing, initialFolders: undefined })
-    // The first choice's row: the label, and no "at …" until it is known.
-    expect(section()?.querySelector('div')?.textContent).toBe(
-      'Use the global setting',
-    )
+    // The hint names no "now at" until the global setting is read.
+    expect(section()?.textContent).toContain('Follows the global setting.')
+    expect(section()?.textContent).not.toContain('now at')
   })
 
   it("shows the harness's typed rejection under the section (D167)", async () => {
@@ -588,6 +594,7 @@ describe("the project's Auto-compact (§3.3.2)", () => {
     )
     render({ save: failing as never })
     typeName('acme-web')
+    act(() => label('Custom size')?.click())
     act(() => preset(800_000).click())
     await act(async () => {
       button('Create project')?.click()

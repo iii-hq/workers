@@ -9,11 +9,14 @@
    whichever stylesheet loads first. */
 .iii-ui-tree.conversation-tree {
   --iii-ui-tree-inset: 12px;
-  --iii-ui-tree-trailing: 12px;
+  --iii-ui-tree-trailing: 6px;
+  /* A sub-agent's glyph sits under its parent's title: glyph + gap. */
+  --iii-ui-tree-indent: 26px;
 }
 
+/* 32px rows: the list is for scanning many chats, not for a few big ones. */
 .iii-ui-tree.conversation-tree:not([data-narrow]) {
-  --iii-ui-tree-row: 2.25rem;
+  --iii-ui-tree-row: 2rem;
 }
 
 .conversation-tree .iii-ui-tree-item {
@@ -53,14 +56,21 @@
   opacity: 1;
 }
 
-/* the working / error dot ahead of the title */
+/* The state glyph ahead of every title (DotMatrix): one 16px column, so
+   all titles start on the same line whatever the row is doing. */
 .conversation-tree .conversation-row__status {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 8px;
-  margin-right: 6px;
+  width: 16px;
+  margin-right: 10px;
+}
+
+/* A row that wants a look — working, waiting, failed, or finished unread —
+   lifts its title to full ink above the rows at rest. */
+.conversation-tree .iii-ui-tree-item[data-attention] .iii-ui-tree-item__label {
+  color: var(--color-ink);
 }
 
 /* An inactive sub-agent reads quieter than the live ones above it, until it
@@ -73,39 +83,78 @@
   color: var(--color-ink-ghost);
 }
 
-/* "Show N inactive": a quiet row at the sub-agents' indent. */
+/* Sub-agents hang off a guide line from their parent's glyph, so whose
+   they are — and whose "N inactive" fold is — reads at a glance. */
+.conversation-tree
+.iii-ui-tree-item:is(
+  [data-depth]:not([data-depth="0"]),
+  .conversation-inactive-toggle
+)::before {
+  content: "";
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  left: calc(
+    var(--iii-ui-tree-inset) +
+    (var(--iii-ui-tree-depth, 1) - 1) *
+    var(--iii-ui-tree-indent) +
+    7.5px
+  );
+  width: 1px;
+  background: var(--color-edge, var(--border));
+  pointer-events: none;
+}
+
+/* "N inactive": a short quiet line at the sub-agents' indent, its chevron
+   in their glyph column. */
 .conversation-tree .conversation-inactive-toggle {
   width: 100%;
+  min-height: 1.5rem;
+  font-size: 0.75rem;
   color: var(--color-ink-ghost);
 }
 
 .conversation-tree .conversation-inactive-toggle:hover {
-  color: var(--color-ink);
+  color: var(--color-ink-faint);
+  background: transparent;
 }
 
-/* The chevron follows the row's ink and turns down once expanded. */
-.conversation-tree .conversation-inactive-toggle .iii-ui-tree-item__icon {
-  color: inherit;
+.conversation-tree .conversation-inactive-toggle__chevron {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  margin-right: 10px;
 }
 
-.conversation-tree .conversation-inactive-toggle .iii-ui-tree-item__icon > svg {
+.conversation-tree .conversation-inactive-toggle__chevron > svg {
+  width: 14px;
+  height: 14px;
   transition: transform 150ms ease;
 }
 
 .conversation-tree
   .conversation-inactive-toggle[aria-expanded="true"]
-  .iii-ui-tree-item__icon
+  .conversation-inactive-toggle__chevron
   > svg {
   transform: rotate(90deg);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .conversation-tree
-    .conversation-inactive-toggle
-    .iii-ui-tree-item__icon
-    > svg {
+  .conversation-tree .conversation-inactive-toggle__chevron > svg {
     transition: none;
   }
+}
+
+/* An archived chat or project reads quieter than the live list above it. */
+.conversation-tree .iii-ui-tree-item[data-archived]:not(
+    :hover,
+    [aria-current="page"]
+  )
+  .iii-ui-tree-item__label,
+.conversation-project-header[data-archived] span {
+  color: var(--color-ink-ghost);
 }
 
 /* ── the trailing edge ────────────────────────────────────────────── */
@@ -117,7 +166,7 @@
   display: inline-flex;
   flex: 0 0 auto;
   margin-left: auto;
-  padding-left: 0.875rem;
+  padding-left: 0.5rem;
   align-items: center;
   gap: 0.375rem;
 }
@@ -173,23 +222,57 @@
   }
 }
 
-/* ── rearranging pinned chats ─────────────────────────────────────── */
+/* ── rearranging pins, projects and a project's chats ─────────────── */
 
-.conversation-tree .iii-ui-tree-item[draggable="true"] {
+.conversation-tree
+:is(.iii-ui-tree-item, .conversation-project-header)[draggable="true"] {
   cursor: grab;
 }
 
-.conversation-tree .iii-ui-tree-item[data-dragging] {
-  opacity: 0.5;
+.conversation-project-header {
+  position: relative;
 }
 
-/* Where the dragged chat would land: a 2px line on that edge of the row. */
-.conversation-tree .iii-ui-tree-item[data-drop="before"] {
-  box-shadow: inset 0 2px 0 var(--color-ink-faint);
+/* The grip: a 2×3 dot column in the row's left gutter, on the pointer's
+   row only. It says "this moves" without costing the title any width. */
+.conversation-tree .reorder-grip {
+  position: absolute;
+  top: 50%;
+  left: 2px;
+  width: 6px;
+  height: 10px;
+  translate: 0 -50%;
+  background-image: radial-gradient(
+    circle,
+    var(--color-ink-ghost) 1px,
+    transparent 1.25px
+  );
+  background-size: 3px 3.5px;
+  opacity: 0;
+  transition: opacity var(--motion-duration-control) var(--motion-ease-standard);
+  pointer-events: none;
 }
 
-.conversation-tree .iii-ui-tree-item[data-drop="after"] {
-  box-shadow: inset 0 -2px 0 var(--color-ink-faint);
+@media (hover: hover) and (pointer: fine) {
+  .conversation-tree
+    :is(.iii-ui-tree-item, .conversation-project-header):hover
+    > .reorder-grip {
+    opacity: 1;
+  }
+}
+
+/* The dragged item is the gap the list opens for it: it moves with the
+   preview, drawn as a soft slot so the eye finds where it will land. */
+.conversation-tree
+:is(.iii-ui-tree-item, .conversation-project-header)[data-dragging] {
+  background: var(--muted);
+  opacity: 0.6;
+}
+
+.conversation-tree
+  :is(.iii-ui-tree-item, .conversation-project-header)[data-dragging]
+  > * {
+  visibility: hidden;
 }
 
 /* The open menu's rows: 14px Inter with an icon column, on the popover
@@ -204,18 +287,18 @@
   color: inherit;
 }
 
-/* A row with a second line (the description or the status) stands taller. */
-.iii-ui-tree-item[data-two-line] {
-  --iii-ui-tree-row: 3.25rem;
-}
-
 /* ── project sections ─────────────────────────────────────────────── */
 
 /* A project's chats sit one tree step under its name: the header's 10px
    label inset plus the recipe's 14px indent, the same step a sub-agent
    takes under its chat. The wash still spans the full row. */
 .conversation-tree .conversation-project-rows {
-  --iii-ui-tree-inset: calc(10px + var(--iii-ui-tree-indent));
+  --iii-ui-tree-inset: 20px;
+}
+
+/* Projects stand off from each other by a half step, not a full row. */
+.conversation-tree .conversation-project-header {
+  margin-top: 0.5rem;
 }
 
 /* Each row is its own child of the list, so the window can drop it. Rows
@@ -261,63 +344,15 @@
   }
 }
 
-/* ── the second line (chat-projects §1.3.1) ──────────────────────────────── */
-
-/* The title and, under it, the status line, the description or the folder:
-   one column that takes the label's place and its truncation. */
-.conversation-tree .conversation-row__text {
-  display: flex;
-  flex: 1 1 auto;
-  min-width: 0;
-  flex-direction: column;
-  justify-content: center;
-  gap: 1px;
-}
-
-.conversation-tree .conversation-row__line2 {
-  display: flex;
-  min-width: 0;
-  align-items: baseline;
-  gap: 0.5rem;
+/* "N more", "Show less" and "No conversations yet" under a chat project:
+   short quiet lines at the chats' title column. */
+.conversation-tree
+:is(.conversation-project-more, .conversation-project-empty) {
+  min-height: 1.75rem;
+  padding-left: 46px;
   font-size: 0.75rem;
-  line-height: 1rem;
-  color: var(--color-ink-ghost);
 }
 
-.conversation-tree .conversation-row__line2-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* A chat that needs the reader says so in the readable tone. */
-.conversation-tree .conversation-row__line2[data-kind="status"] {
-  color: var(--color-ink-faint);
-}
-
-.conversation-tree .conversation-row__line2[data-kind="folder"],
-.conversation-tree .conversation-row__folder {
-  font-family: var(--font-mono);
-  font-size: 0.6875rem;
-}
-
-.conversation-tree .conversation-row__folder {
-  margin-left: auto;
-  flex: none;
-  max-width: 50%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  direction: rtl;
-  text-align: left;
-}
-
-.conversation-tree .conversation-row__line2-text + .conversation-row__folder {
-  margin-left: auto;
-}
-
-/* "N more", "Show less" and "No conversations yet" under a chat project. */
 .conversation-tree .conversation-project-more {
   width: 100%;
   color: var(--color-ink-ghost);
@@ -383,4 +418,17 @@
     animation: conversation-scroll-edges linear both;
     animation-timeline: scroll(self);
   }
+}
+
+/* The sub-agent caret takes a slim column at the far edge, so titles keep
+   the width; on touch it keeps the full control size. */
+.iii-ui-tree.conversation-tree:not([data-narrow]) .iii-ui-tree-item__caret {
+  width: 18px;
+  margin-left: 2px;
+}
+
+/* Rows without a caret keep the time where a caret row has its time. */
+.iii-ui-tree.conversation-tree:not([data-narrow])
+.iii-ui-tree-item__caret[data-slot] {
+  width: 18px;
 }

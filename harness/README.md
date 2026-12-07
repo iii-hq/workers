@@ -2023,7 +2023,9 @@ private event source (`state::on-changed`, `shell::on-job-finished`,
 offered as a tool. Bindings stored by harness versions before 0.26 are
 translated at boot, or retired with a notice to their owner. `harness::observers::list { session_id? }` and
 `harness::observers::dispose { observer_id, session_id }` are the console's
-read and teardown over a session's observers; new transcript records use the
+read and teardown over a session's observers, and `harness::observers::waiting {}`
+lists every session a live wake will notify (the chat list's "waiting on an
+observer" mark); new transcript records use the
 custom type `observer_fired`.
 
 A spawn from a turn also gives the parent a harness-owned once wake (none when the parent already holds 64 bindings; the spawn result then says no report will come). So does a direct `harness::spawn` that names `parent_session_id`, for that session, which takes no turn and grants no policy: the report always brings the final reply, and the response's `report` is `all`, `capacity`, or `off` (no parent, an iii session that never ran a turn or whose last turn

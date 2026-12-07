@@ -92,11 +92,13 @@ describe('the list grouped by project (§1.3.1)', () => {
     expect(order).toEqual([...order].sort((a, b) => a - b))
   })
 
-  it('heads a project with its dot, name and folder count', () => {
+  it('heads a project with its coloured folder and name; the folders are in its tooltip', () => {
     const html = render()
     expect(html).toContain('data-project-color="teal"')
-    expect(html).toContain('3 folders')
-    expect(html).toContain('1 folder<')
+    expect(html).toContain('fill:var(--color-glyph-teal)')
+    // The name gets the row's width: no "3 folders" beside it.
+    expect(html).not.toContain('3 folders')
+    expect(html).toContain('title="~/work/acme/web\n~/work/acme/api')
   })
 
   it('shows the 3 newest roots, then "1 more"', () => {
@@ -110,15 +112,14 @@ describe('the list grouped by project (§1.3.1)', () => {
     expect(render()).toContain('No conversations yet')
   })
 
-  it('draws line 2: the description in Faint, else the folder; No project rows end with the folder', () => {
+  it('keeps every chat row to one line: no description, folder or status', () => {
     const html = render()
-    expect(html).toContain(
+    expect(html).toContain('Webhook retries')
+    expect(html).not.toContain(
       'Backoff with jitter for failed deliveries, then a PR',
     )
-    expect(html).toContain('data-kind="description"')
-    expect(html).toContain('data-kind="folder"')
-    expect(html).toContain('~/work/acme/web')
-    expect(html).toContain('~/scratch')
+    expect(html).not.toContain('data-kind=')
+    expect(html).not.toContain('~/scratch')
   })
 
   it('puts New project next to New chat', () => {

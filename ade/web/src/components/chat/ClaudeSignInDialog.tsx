@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Dialog } from '@/components/shadcn/dialog'
 import { Input } from '@/components/shadcn/input'
+import { DialogButton } from '@/components/ui/DialogButton'
 import {
   FormDialogContent,
   FormDialogDescription,
@@ -313,17 +314,21 @@ export function ClaudeSignInDialog({
                   </p>
                 ) : null}
                 <div className="flex items-center justify-end gap-2 pt-1">
-                  <Button type="button" variant="secondary" onClick={close}>
+                  <DialogButton
+                    type="button"
+                    variant="secondary"
+                    onClick={close}
+                  >
                     {W.CANCEL}
-                  </Button>
-                  <Button
+                  </DialogButton>
+                  <DialogButton
                     type="submit"
                     disabled={
                       phase.kind === 'checking' || !code.replace(/\s+/g, '')
                     }
                   >
                     {phase.kind === 'checking' ? W.SIGNING_IN : W.SIGN_IN}
-                  </Button>
+                  </DialogButton>
                 </div>
               </form>
             </>
@@ -348,20 +353,20 @@ export function ClaudeSignInDialog({
               </p>
               <div className="flex items-center justify-end gap-2">
                 {isGlobal || !onMakeGlobal ? (
-                  <Button onClick={close}>{W.DONE}</Button>
+                  <DialogButton onClick={close}>{W.DONE}</DialogButton>
                 ) : (
                   <>
-                    <Button variant="secondary" onClick={close}>
+                    <DialogButton variant="secondary" onClick={close}>
                       {W.NOT_NOW}
-                    </Button>
-                    <Button
+                    </DialogButton>
+                    <DialogButton
                       onClick={() => {
                         close()
                         onMakeGlobal(target.id)
                       }}
                     >
                       {W.makeGlobal(name)}
-                    </Button>
+                    </DialogButton>
                   </>
                 )}
               </div>
@@ -372,10 +377,12 @@ export function ClaudeSignInDialog({
             <>
               <p className="text-sm text-ink-faint">{phase.body}</p>
               <div className="flex items-center justify-end gap-2">
-                <Button variant="secondary" onClick={close}>
+                <DialogButton variant="secondary" onClick={close}>
                   {W.CLOSE}
-                </Button>
-                <Button onClick={() => void begin(target)}>{W.NEW_LINK}</Button>
+                </DialogButton>
+                <DialogButton onClick={() => void begin(target)}>
+                  {W.NEW_LINK}
+                </DialogButton>
               </div>
             </>
           ) : null}

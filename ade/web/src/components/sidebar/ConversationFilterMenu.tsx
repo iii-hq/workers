@@ -43,6 +43,8 @@ interface ConversationFilterMenuProps {
    * projects, chat-projects §1.3.1).
    */
   defaults?: ConversationListView
+  /** The engine runs chats on harnesses: offer Group by Harness. */
+  harnesses?: boolean
 }
 
 interface SettingProps {
@@ -50,6 +52,7 @@ interface SettingProps {
   onViewChange: (next: ConversationListView) => void
   /** Classes for each choice row (touch height when narrow). */
   className: string
+  harnesses?: boolean
 }
 
 /** A parent row: the setting's name, then its current value on the trailing edge. */
@@ -79,7 +82,12 @@ function KindChoices({ view, onViewChange, className }: SettingProps) {
   ))
 }
 
-function GroupingChoices({ view, onViewChange, className }: SettingProps) {
+function GroupingChoices({
+  view,
+  onViewChange,
+  className,
+  harnesses = false,
+}: SettingProps) {
   return (
     <DropdownMenuRadioGroup
       value={view.grouping}
@@ -88,7 +96,9 @@ function GroupingChoices({ view, onViewChange, className }: SettingProps) {
           onViewChange({ ...view, grouping: value })
       }}
     >
-      {CONVERSATION_GROUPING_OPTIONS.map((option) => (
+      {CONVERSATION_GROUPING_OPTIONS.filter(
+        (option) => harnesses || option.value !== 'harness',
+      ).map((option) => (
         <DropdownMenuRadioItem
           key={option.value}
           value={option.value}
@@ -139,6 +149,7 @@ export function ConversationFilterMenu({
   onViewChange,
   narrow = false,
   defaults = DEFAULT_CONVERSATION_LIST_VIEW,
+  harnesses = false,
 }: ConversationFilterMenuProps) {
   const filtering = !isDefaultConversationListView(view, defaults)
   const grouping = CONVERSATION_GROUPING_OPTIONS.find(
@@ -151,7 +162,7 @@ export function ConversationFilterMenu({
  and the whole menu should read at a glance. Narrow rows stay 40px, tall
  enough for a thumb without stretching twelve rows past the viewport. */
   const rowClass = cn('py-1', narrow && 'min-h-10')
-  const choices = { view, onViewChange, className: rowClass }
+  const choices = { view, onViewChange, className: rowClass, harnesses }
 
   return (
     <DropdownMenu>

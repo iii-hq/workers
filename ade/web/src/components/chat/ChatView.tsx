@@ -17,7 +17,7 @@ import {
 } from 'react'
 import { FilesystemAccessDialog } from '@/components/permissions/FilesystemAccessDialog'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
-import { ProjectDot } from '@/components/projects/ProjectDot'
+import { FolderGlyph, ProjectDot } from '@/components/projects/ProjectDot'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import { Button } from '@/components/ui/Button'
 import { Hint } from '@/components/ui/Hint'
@@ -4415,7 +4415,7 @@ export function ChatView({
                   title={conversation.workingDir}
                   className="inline-flex h-6 max-w-56 items-center gap-1.5 rounded-md bg-surface px-2 font-mono text-meta text-ink-faint"
                 >
-                  <Folder aria-hidden className="size-4 shrink-0" />
+                  <FolderGlyph color={chatProject.color} />
                   <span className="truncate">
                     {tildePath(conversation.workingDir)}
                   </span>

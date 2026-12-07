@@ -1,26 +1,7 @@
+import { harnessLogo } from '@/lib/harness-marks'
 import { III_MARK_DOTS, III_MARK_STEMS, III_MARK_VIEWBOX } from '@/lib/iii-mark'
-import { bundledProviderMark } from '@/lib/provider-marks'
 import { cn } from '@/lib/utils'
 import { ProviderIcon } from './ProviderIcon'
-
-/**
- * The provider marks this console ships that also name a harness, by harness
- * id: acp-client's agents are `acp-<key>`. Claude Code's is its provider's,
- * Codex's OpenAI's, Grok's xAI's. A harness without one gets the
- * initial-letter tile.
- */
-const MARK_FOR_HARNESS: Record<string, string> = {
-  'acp-antigravity': 'antigravity',
-  'acp-claude': 'claude-code',
-  'acp-codex': 'openai-codex',
-  'acp-copilot': 'github-copilot',
-  'acp-cursor': 'cursor',
-  'acp-gemini': 'gemini',
-  'acp-grok': 'xai',
-  'acp-kimi': 'kimi',
-  'acp-opencode': 'opencode-go',
-  cursor: 'cursor',
-}
 
 /** iii's mark, in the text colour: the brand geometry (`lib/iii-mark`). */
 function IiiMark({ className }: { className?: string }) {
@@ -53,12 +34,25 @@ export function HarnessMark({
   className?: string
 }) {
   if (harnessId === 'iii') return <IiiMark className={className} />
-  const markId = MARK_FOR_HARNESS[harnessId] ?? harnessId
+  const logo = harnessLogo(harnessId)
+  // A colour logo is drawn as its maker drew it; a mask would flatten it
+  // to one colour (and a mark on its own tile to a square).
+  if (logo?.colour) {
+    return (
+      <img
+        alt=""
+        aria-hidden
+        data-harness-mark={harnessId}
+        src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(logo.svg)}`}
+        className={cn('size-4 shrink-0', className)}
+        draggable={false}
+      />
+    )
+  }
   return (
     <ProviderIcon
-      iconSvg={bundledProviderMark(markId)}
+      iconSvg={logo?.svg}
       label={name || harnessId}
-      providerId={markId}
       className={className}
     />
   )

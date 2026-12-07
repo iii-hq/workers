@@ -20,6 +20,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { Popover, PopoverContent } from '@/components/shadcn/popover'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { Hint } from '@/components/ui/Hint'
@@ -598,14 +599,10 @@ export function DirectoryPicker({
                   : 'text-ink-faint',
             )}
           >
-            {triggerAppearance !== 'inline' ? (
-              <FolderOpen
-                aria-hidden
-                className={cn(
-                  'size-4 shrink-0',
-                  triggerAppearance === 'chip' && 'text-muted-foreground',
-                )}
-              />
+            {triggerAppearance === 'chip' ? (
+              <FolderGlyph />
+            ) : triggerAppearance !== 'inline' ? (
+              <FolderOpen aria-hidden className="size-4 shrink-0" />
             ) : null}
             <span className="min-w-0 max-w-[18rem] truncate">{label}</span>
             {triggerAppearance === 'chip' ? (

@@ -9,7 +9,7 @@ import {
 import { useMemo, useState } from 'react'
 import { Hint } from '@/components/ui/Hint'
 import { KeyCombo } from '@/components/ui/KeyCombo'
-import { ThemeSwitch } from '@/components/ui/ThemeSwitch'
+import { ThemeMenu } from '@/components/ui/ThemeMenu'
 import { Wordmark } from '@/components/ui/Wordmark'
 import { EngineIndicator } from '@/components/workspace/EngineIndicator'
 import { MobileWorkspaceMenu } from '@/components/workspace/MobileWorkspaceMenu'
@@ -40,6 +40,12 @@ import {
  */
 const GHOST_CONTROL =
   'icon-host inline-flex shrink-0 items-center justify-center rounded-xl text-muted-foreground transition-colors duration-[var(--motion-duration-control)] ease-[var(--motion-ease-standard)] hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 active:bg-secondary/70'
+
+/* The menu bar's one control recipe: 28px tall, an 8px radius, quiet ink.
+ Nothing wears a fill at rest; a fill means the pointer or an open menu.
+ A press gives a little (scale 0.97) so the bar feels like it listens. */
+const BAR_CONTROL =
+  'icon-host inline-flex h-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-[background-color,color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 active:scale-[0.97] aria-expanded:bg-surface-hover aria-expanded:text-foreground'
 
 export interface WorkspaceHeaderProps {
   workspace: UseWorkspaceTabsReturn
@@ -215,7 +221,7 @@ export function WorkspaceHeader({
  hairline along its foot separates it from the page — an inset
  shadow, so the active tab paints over it and opens into the page.
  Dark: the bar is a step lighter than the canvas; no line. */}
-      <header className="learn-iii-menu-bar hidden h-12 shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 bg-muted px-3 font-inter text-foreground shadow-[inset_0_-1px_0_var(--border)] sm:grid">
+      <header className="learn-iii-menu-bar hidden h-12 shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 bg-muted px-3 dark:bg-card font-inter text-foreground shadow-[inset_0_-1px_0_var(--border)] sm:grid">
         <div className="flex h-full min-w-0 items-end gap-1">
           <span className="flex size-8 shrink-0 items-center justify-center self-center">
             {/* 20% under the 24px mark it replaced: 19.2px. */}
@@ -242,17 +248,29 @@ export function WorkspaceHeader({
  and carries its own chord (the caps teach ⌘K on sight); it sits
  right, not centre, so the tab strip gets every other pixel of
  the bar. */}
-        <div className="flex items-center gap-1.5">
-          {/* Which engine this ADE talks to, always in view: a status dot
- and the engine's host:port, with the full address a click away. */}
-          <EngineIndicator />
+        <div className="flex items-center gap-1">
+          {/* Which engine this ADE talks to, always in view but quiet: a
+ status dot and the engine's host:port as plain text, with the full
+ address a click away. It is status, not an action. */}
+          <EngineIndicator
+            className={cn(
+              BAR_CONTROL,
+              'gap-2 bg-transparent px-2 font-mono text-xs font-normal tabular-nums',
+            )}
+          />
+          {/* Search reads as a field: a hairline, no fill, the chord as a
+ quiet hint at its end. */}
           <button
             type="button"
             onClick={onOpenPalette}
             aria-label={paletteTitle}
             title={paletteTitle}
             /* learn-iii-palette: tour anchor (workers/learn-iii). Do not remove. */
-            className="learn-iii-palette icon-host inline-flex h-8 w-[16.2rem] max-w-full items-center gap-2 rounded-field bg-card pr-1.5 pl-3 text-body font-medium text-muted-foreground transition-[background-color,color,transform] duration-[var(--motion-duration-control)] ease-[var(--motion-ease-standard)] hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 active:scale-[0.98]"
+            className={cn(
+              'learn-iii-palette',
+              BAR_CONTROL,
+              'ml-1 w-56 justify-start gap-2 pr-2 pl-2.5 text-sm font-normal ring-1 ring-border ring-inset',
+            )}
           >
             <Search
               className="icon-motion icon-motion--search size-4 shrink-0"
@@ -261,11 +279,16 @@ export function WorkspaceHeader({
             <span className="min-w-0 flex-1 truncate text-left">Search</span>
             <KeyCombo
               binding={paletteBinding}
-              className="gap-2"
-              capClassName="min-w-5 rounded-md bg-muted px-1 py-px text-meta font-medium text-muted-foreground shadow-none ring-1 ring-border   "
+              className="gap-0.5"
+              capClassName="min-w-0 bg-transparent px-0 py-0 text-xs font-normal text-ink-ghost shadow-none ring-0"
             />
           </button>
-          <ThemeSwitch value={theme} onChange={onThemeChange} />
+          <span aria-hidden className="mx-1.5 h-4 w-px bg-border" />
+          <ThemeMenu
+            value={theme}
+            onChange={onThemeChange}
+            className={cn(BAR_CONTROL, 'w-7')}
+          />
           {/* Help opens the shortcuts reference outright, not a palette
  search. */}
           <Hint label="Keyboard shortcuts" shortcut="app.shortcuts">
@@ -273,7 +296,7 @@ export function WorkspaceHeader({
               type="button"
               onClick={() => requestShortcutsDialog()}
               aria-label="Help and keyboard shortcuts"
-              className={cn(GHOST_CONTROL, 'size-8')}
+              className={cn(BAR_CONTROL, 'w-7')}
             >
               <CircleQuestionMark className="size-4" aria-hidden />
             </button>
@@ -287,9 +310,9 @@ export function WorkspaceHeader({
               // learn-iii-settings: tour anchor (workers/learn-iii). Do not remove.
               className={cn(
                 'learn-iii-settings',
-                GHOST_CONTROL,
-                'size-8',
-                settingsOpen && 'bg-secondary text-foreground',
+                BAR_CONTROL,
+                'w-7',
+                settingsOpen && 'bg-surface-hover text-foreground',
               )}
             >
               <Settings className="size-4" aria-hidden />

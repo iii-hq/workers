@@ -1,9 +1,9 @@
-import { Folder, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { DirectoryPicker } from '@/components/chat/DirectoryPicker'
-import { Button } from '@/components/shadcn/button'
 import { Checkbox } from '@/components/shadcn/checkbox'
 import { Dialog } from '@/components/shadcn/dialog'
+import { DialogButton } from '@/components/ui/DialogButton'
 import {
   FormDialogContent,
   FormDialogDescription,
@@ -384,33 +384,42 @@ export function ProjectDialog({
               {editing ? 'Edit project' : 'New project'}
             </FormDialogTitle>
             <FormDialogDescription>
-              A project groups folders and the conversations started in them.
+              Group folders and the chats started in them.
             </FormDialogDescription>
           </div>
 
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-2">
             <label
               htmlFor={`${ids}-name`}
-              className="text-body font-medium text-foreground"
+              className="text-sm font-medium text-ink"
             >
               Name
             </label>
-            <input
-              ref={nameRef}
-              id={`${ids}-name`}
-              name="project-name"
-              value={name}
-              maxLength={PROJECT_NAME_MAX}
-              autoComplete="off"
-              spellCheck={false}
-              aria-invalid={errors.name ? true : undefined}
-              aria-describedby={errors.name ? `${ids}-name-error` : undefined}
-              onChange={(e) => {
-                setName(e.currentTarget.value)
-                if (errors.name) setErrors((c) => ({ ...c, name: undefined }))
-              }}
-              className="h-10 w-full rounded-lg bg-muted px-3 text-sm text-foreground ring-1 ring-transparent outline-none focus-visible:ring-ring/50 aria-invalid:ring-alert/60"
-            />
+            {/* The field leads with the project's mark, so the colour picked
+                below is seen where it will live: beside the name. */}
+            <div className="relative">
+              <ProjectDot
+                color={color}
+                className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
+              />
+              <input
+                ref={nameRef}
+                id={`${ids}-name`}
+                name="project-name"
+                value={name}
+                placeholder="Acme web"
+                maxLength={PROJECT_NAME_MAX}
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={errors.name ? true : undefined}
+                aria-describedby={errors.name ? `${ids}-name-error` : undefined}
+                onChange={(e) => {
+                  setName(e.currentTarget.value)
+                  if (errors.name) setErrors((c) => ({ ...c, name: undefined }))
+                }}
+                className="h-9 w-full rounded-lg border border-border bg-transparent pr-3 pl-9 text-sm text-ink outline-none transition-[border-color,box-shadow] duration-[var(--motion-duration-control)] placeholder:text-ink-ghost focus-visible:border-ink-faint focus-visible:ring-3 focus-visible:ring-ring/15 aria-invalid:border-alert/60 pointer-coarse:h-11 pointer-coarse:text-base"
+              />
+            </div>
             {errors.name ? (
               <p
                 id={`${ids}-name-error`}
@@ -423,13 +432,13 @@ export function ProjectDialog({
           </div>
 
           <div className="flex flex-col gap-2">
-            <span id={`${ids}-color`} className="text-body font-medium">
+            <span id={`${ids}-color`} className="text-sm font-medium text-ink">
               Colour
             </span>
             <div
               role="radiogroup"
               aria-labelledby={`${ids}-color`}
-              className="flex items-center gap-2"
+              className="flex items-center gap-1"
             >
               {PROJECT_COLORS.map((option) => {
                 const selected = option.value === color
@@ -443,12 +452,13 @@ export function ProjectDialog({
                     aria-label={
                       selected ? `${option.label}, selected` : option.label
                     }
+                    title={option.label}
                     onClick={() => setColor(option.value)}
                     className={cn(
-                      'flex size-8 items-center justify-center rounded-full focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50 pointer-coarse:size-11',
+                      'flex size-9 items-center justify-center rounded-lg transition-[background-color,box-shadow] duration-[var(--motion-duration-control)] focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50 pointer-coarse:size-11',
                       selected
-                        ? 'bg-surface-selected'
-                        : 'hover:bg-surface-hover',
+                        ? 'bg-muted ring-1 ring-ink-faint/40'
+                        : 'hover:bg-muted',
                     )}
                   >
                     <ProjectDot color={option.value} size="swatch" />
@@ -458,23 +468,23 @@ export function ProjectDialog({
             </div>
           </div>
 
-          <div className="flex flex-col gap-1.5">
-            <span id={`${ids}-folders`} className="text-body font-medium">
+          <div className="flex flex-col gap-2">
+            <span
+              id={`${ids}-folders`}
+              className="text-sm font-medium text-ink"
+            >
               Folders
             </span>
             <ul
               aria-labelledby={`${ids}-folders`}
-              className="flex flex-col rounded-lg bg-muted/60"
+              className="flex flex-col divide-y divide-border overflow-hidden rounded-lg border border-border"
             >
               {folders.map((folder) => (
                 <li
                   key={folder}
-                  className="flex min-h-10 items-center gap-2 pr-1 pl-3"
+                  className="flex min-h-10 items-center gap-2.5 pr-1 pl-3"
                 >
-                  <Folder
-                    aria-hidden
-                    className="size-4 shrink-0 text-ink-faint"
-                  />
+                  <ProjectDot color={color} />
                   <span
                     data-keep-mono=""
                     className="min-w-0 flex-1 truncate font-mono text-xs text-ink"
@@ -487,14 +497,14 @@ export function ProjectDialog({
                   </span>
                   <button
                     type="button"
-                    aria-label="Remove folder"
+                    aria-label={`Remove ${tildePath(folder)}`}
                     title="Remove folder"
                     onClick={() =>
                       setFolders((current) =>
                         current.filter((f) => f !== folder),
                       )
                     }
-                    className="flex size-8 shrink-0 items-center justify-center rounded-md text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50 pointer-coarse:size-11"
+                    className="flex size-8 shrink-0 items-center justify-center rounded-md text-ink-faint hover:bg-muted hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50 pointer-coarse:size-11"
                   >
                     <X aria-hidden className="size-4" />
                   </button>
@@ -505,7 +515,7 @@ export function ProjectDialog({
                   value={null}
                   onChange={addFolder}
                   triggerAppearance="chip"
-                  emptyLabel="Add folder…"
+                  emptyLabel="Add folder"
                   popoverAlign="start"
                 />
               </li>
@@ -581,18 +591,17 @@ export function ProjectDialog({
             </p>
           ) : null}
 
-          <div className="flex items-center justify-end gap-2">
-            <Button
+          <div className="sticky -bottom-5 -mx-5 -mb-5 mt-1 flex items-center justify-end gap-2 border-t border-border bg-dialog-surface px-5 py-4">
+            <DialogButton
               type="button"
               variant="secondary"
-              size="lg"
               onClick={() => onOpenChange(false)}
             >
               Cancel
-            </Button>
-            <Button type="submit" size="lg" disabled={saving}>
+            </DialogButton>
+            <DialogButton type="submit" disabled={saving}>
               {editing ? 'Save' : 'Create project'}
-            </Button>
+            </DialogButton>
           </div>
         </form>
       </FormDialogContent>

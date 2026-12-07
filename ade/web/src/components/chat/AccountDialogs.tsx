@@ -6,10 +6,10 @@ import {
   useRef,
   useState,
 } from 'react'
-import { Button } from '@/components/shadcn/button'
 import { Checkbox } from '@/components/shadcn/checkbox'
 import { Dialog } from '@/components/shadcn/dialog'
 import { Input } from '@/components/shadcn/input'
+import { DialogButton } from '@/components/ui/DialogButton'
 import {
   FormDialogContent,
   FormDialogDescription,
@@ -227,19 +227,19 @@ export function AddAccountDialog({
           </p>
         ) : null}
         <div className="flex items-center justify-end gap-2">
-          <Button
+          <DialogButton
             type="button"
             variant="secondary"
             onClick={() => onOpenChange(false)}
           >
             Cancel
-          </Button>
-          <Button
+          </DialogButton>
+          <DialogButton
             type="submit"
             disabled={busy || !name.trim() || Boolean(problem)}
           >
             {CONTINUE_TO_SIGN_IN}
-          </Button>
+          </DialogButton>
         </div>
       </form>
     </Shell>
@@ -327,15 +327,15 @@ export function RenameAccountDialog({
           ) : null}
         </div>
         <div className="flex items-center justify-end gap-2">
-          <Button type="button" variant="secondary" onClick={onClose}>
+          <DialogButton type="button" variant="secondary" onClick={onClose}>
             Cancel
-          </Button>
-          <Button
+          </DialogButton>
+          <DialogButton
             type="submit"
             disabled={busy || !name.trim() || Boolean(problem)}
           >
             {RENAME_BUTTON}
-          </Button>
+          </DialogButton>
         </div>
       </form>
     </Shell>
@@ -385,9 +385,9 @@ export function AccountColorDialog({
         </p>
       ) : null}
       <div className="flex justify-end">
-        <Button variant="secondary" onClick={onClose}>
+        <DialogButton variant="secondary" onClick={onClose}>
           Cancel
-        </Button>
+        </DialogButton>
       </div>
     </Shell>
   )
@@ -441,10 +441,10 @@ export function RemoveAccountDialog({
         </p>
       ) : null}
       <div className="flex items-center justify-end gap-2">
-        <Button variant="secondary" disabled={busy} onClick={onClose}>
+        <DialogButton variant="secondary" disabled={busy} onClick={onClose}>
           Cancel
-        </Button>
-        <Button
+        </DialogButton>
+        <DialogButton
           variant="destructive"
           disabled={busy}
           onClick={() => {
@@ -459,7 +459,7 @@ export function RemoveAccountDialog({
           }}
         >
           {removeButton(deleteFiles)}
-        </Button>
+        </DialogButton>
       </div>
     </Shell>
   )

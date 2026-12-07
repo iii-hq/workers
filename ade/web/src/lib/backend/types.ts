@@ -1,5 +1,5 @@
 import type { SnapshotAutocompact } from '@/lib/autocompact'
-import type { ModelId } from '@/types/chat'
+import type { ModelId, ObserverWaiting } from '@/types/chat'
 import type { HarnessFileBlock, HarnessImageBlock } from './harness-send'
 import type { SessionObserverInfo } from './observers'
 
@@ -479,6 +479,17 @@ export interface ChatBackend {
    * Returns an unsubscribe.
    */
   onObserversChanged?(sessionId: string, onEvent: () => void): () => void
+  /**
+   * Every session a live observer will wake (`harness::observers::waiting`),
+   * keyed by session id: the chat list marks a finished chat with one as
+   * waiting on an observation. Rejects when the snapshot is unavailable.
+   */
+  listWaitingSessions?(): Promise<Map<string, ObserverWaiting>>
+  /**
+   * `harness::on-observers-changed` for every session (plus one catch-up call
+   * per reconnect) — the signal to refetch `listWaitingSessions`.
+   */
+  onAnyObserversChanged?(onEvent: () => void): () => void
   /**
    * Remove one observer via `harness::observers::dispose` (the engine
    * observer AND the durable record; an engine-only dispose would orphan

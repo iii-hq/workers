@@ -2,7 +2,6 @@ import { formatRelative } from '@iii-dev/console-ui/format'
 import { Check, ChevronRight, Copy } from 'lucide-react'
 import { type CSSProperties, type ReactNode, useState } from 'react'
 import { observerDisplayName } from '@/components/observer-activity/model'
-import { Button } from '@/components/shadcn/button'
 import {
   Dialog,
   DialogClose,
@@ -11,6 +10,7 @@ import {
   DialogFooter,
   DialogTitle,
 } from '@/components/shadcn/dialog'
+import { DialogButton } from '@/components/ui/DialogButton'
 import { Hint } from '@/components/ui/Hint'
 import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { StatusDot } from '@/components/ui/StatusDot'
@@ -544,16 +544,16 @@ export function ObserverDetailDialog({
 
             <DialogFooter className="m-0 rounded-b-xl border-dialog-edge bg-transparent px-5 py-3">
               {ended ? null : (
-                <Button
+                <DialogButton
                   type="button"
                   variant="destructive"
                   disabled={busy}
                   onClick={() => onDispose(observer.id)}
                 >
                   {busy ? 'Removing…' : 'Remove observer'}
-                </Button>
+                </DialogButton>
               )}
-              <DialogClose render={<Button variant="secondary" />}>
+              <DialogClose render={<DialogButton variant="secondary" />}>
                 Close
               </DialogClose>
             </DialogFooter>

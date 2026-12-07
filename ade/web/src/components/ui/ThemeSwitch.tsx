@@ -4,7 +4,7 @@ import { Hint } from '@/components/ui/Hint'
 import type { ThemePreference } from '@/hooks/use-theme'
 import { cn } from '@/lib/utils'
 
-const OPTIONS: ReadonlyArray<{
+export const THEME_OPTIONS: ReadonlyArray<{
   value: ThemePreference
   label: string
   Icon: LucideIcon
@@ -49,7 +49,7 @@ interface ThemeSwitchProps {
 export function ThemeSwitch({ value, onChange, className }: ThemeSwitchProps) {
   const index = Math.max(
     0,
-    OPTIONS.findIndex((option) => option.value === value),
+    THEME_OPTIONS.findIndex((option) => option.value === value),
   )
   // The checked glyph pops once when the user changes the theme, not when
   // the switch mounts with a theme already chosen.
@@ -68,7 +68,10 @@ export function ThemeSwitch({ value, onChange, className }: ThemeSwitchProps) {
           : 0
     if (step === 0) return
     event.preventDefault()
-    const next = OPTIONS[(index + step + OPTIONS.length) % OPTIONS.length]
+    const next =
+      THEME_OPTIONS[
+        (index + step + THEME_OPTIONS.length) % THEME_OPTIONS.length
+      ]
     choose(next.value)
     event.currentTarget
       .querySelector<HTMLButtonElement>(`[data-value="${next.value}"]`)
@@ -92,7 +95,7 @@ export function ThemeSwitch({ value, onChange, className }: ThemeSwitchProps) {
         className="absolute top-0.75 left-1.5 size-6 translate-x-(--thumb-x) rounded-full bg-card shadow-sm transition-transform duration-(--motion-duration-control) ease-(--motion-ease-standard) dark:bg-surface-hover"
         style={{ '--thumb-x': `${index * SEGMENT}px` } as CSSProperties}
       />
-      {OPTIONS.map(({ value: option, label, Icon, motion }) => {
+      {THEME_OPTIONS.map(({ value: option, label, Icon, motion }) => {
         const checked = option === value
         return (
           <Hint key={option} label={label}>

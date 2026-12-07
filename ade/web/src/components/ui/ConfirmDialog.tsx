@@ -1,5 +1,4 @@
 import * as React from 'react'
-import { Button } from '@/components/shadcn/button'
 import {
   Dialog,
   DialogContent,
@@ -7,6 +6,7 @@ import {
   DialogFooter,
   DialogTitle,
 } from '@/components/shadcn/dialog'
+import { DialogButton } from '@/components/ui/DialogButton'
 
 // viewport: phone chrome — shared modal margins, stacked actions and touch targets.
 
@@ -140,23 +140,19 @@ export function ConfirmDialog({
         ) : null}
         {/* The actions sit on their own band, one surface step down. */}
         <DialogFooter className="m-0 shrink-0 px-6 py-4">
-          <Button
+          <DialogButton
             ref={cancelRef}
             type="button"
             variant="secondary"
-            size="lg"
             disabled={busy}
-            className="h-11 sm:h-9"
             onClick={cancel}
           >
             {error ? 'Close' : cancelLabel}
-          </Button>
-          <Button
+          </DialogButton>
+          <DialogButton
             type="button"
             variant={tone === 'danger' ? 'destructive' : 'default'}
-            size="lg"
             disabled={busy}
-            className="h-11 sm:h-9"
             onClick={confirm}
           >
             {busy && busyLabel
@@ -164,7 +160,7 @@ export function ConfirmDialog({
               : error
                 ? `Retry ${confirmLabel.charAt(0).toLowerCase()}${confirmLabel.slice(1)}`
                 : confirmLabel}
-          </Button>
+          </DialogButton>
         </DialogFooter>
       </DialogContent>
     </Dialog>

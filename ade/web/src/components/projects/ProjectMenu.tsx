@@ -1,5 +1,5 @@
 import { Ellipsis, Pencil, SquarePen, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import {
   DropdownMenu,
   DropdownMenuSeparator,
@@ -21,7 +21,7 @@ export function deleteProjectText(count: number): string {
 
 /**
  * The project's menu (chat-projects §1.3.2): "New conversation", "Edit
- * project…", "Delete project…". Deleting confirms first; the conversations
+ * project…", "Delete project". Deleting confirms first; the conversations
  * stay, under No project.
  */
 export function ProjectMenu({
@@ -32,6 +32,7 @@ export function ProjectMenu({
   narrow = false,
   onDeleted,
   remove = deleteProject,
+  arrange,
 }: {
   project: Pick<ChatProject, 'id' | 'name'>
   /** Conversations in the project, for the confirmation's text. */
@@ -42,6 +43,8 @@ export function ProjectMenu({
   onDeleted?: () => void
   /** The engine call; tests replace it. */
   remove?: (id: string) => Promise<unknown>
+  /** Move up / down and Archive, from the chat list. */
+  arrange?: ReactNode
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [confirming, setConfirming] = useState(false)
@@ -71,15 +74,16 @@ export function ProjectMenu({
           </ChatMenuItem>
           <ChatMenuItem onClick={onEdit}>
             <Pencil aria-hidden />
-            Edit project…
+            Edit project
           </ChatMenuItem>
+          {arrange}
           <DropdownMenuSeparator className="my-1.5" />
           <ChatMenuItem
             variant="destructive"
             onClick={() => setConfirming(true)}
           >
             <Trash2 aria-hidden />
-            Delete project…
+            Delete project
           </ChatMenuItem>
         </ChatMenuContent>
       </DropdownMenu>

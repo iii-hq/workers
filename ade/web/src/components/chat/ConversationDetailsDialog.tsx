@@ -1,6 +1,6 @@
 import type { RefObject } from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
-import { Button } from '@/components/shadcn/button'
+import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { Dialog } from '@/components/shadcn/dialog'
 import {
   Select,
@@ -9,6 +9,7 @@ import {
   SelectValue,
 } from '@/components/shadcn/select'
 import { Switch } from '@/components/shadcn/switch'
+import { DialogButton } from '@/components/ui/DialogButton'
 import {
   FormDialogContent,
   FormDialogTitle,
@@ -292,8 +293,9 @@ export function ConversationDetailsDialog({
         ...projects.map((project) => ({
           value: project.id,
           label: project.name,
+          color: project.color,
         })),
-        { value: NO_PROJECT, label: 'No project' },
+        { value: NO_PROJECT, label: 'No project', color: undefined },
       ]
     : []
   const projectValue = projectItems.some(
@@ -486,6 +488,7 @@ export function ConversationDetailsDialog({
                 <SelectContent align="end">
                   {projectItems.map((item) => (
                     <SelectItem key={item.value} value={item.value}>
+                      {item.color ? <FolderGlyph color={item.color} /> : null}
                       {item.label}
                     </SelectItem>
                   ))}
@@ -558,17 +561,16 @@ export function ConversationDetailsDialog({
           ) : null}
 
           <div className="flex items-center justify-end gap-2">
-            <Button
+            <DialogButton
               type="button"
               variant="secondary"
-              size="lg"
               onClick={() => onOpenChange(false)}
             >
               Cancel
-            </Button>
-            <Button type="submit" size="lg" disabled={!canSave}>
+            </DialogButton>
+            <DialogButton type="submit" disabled={!canSave}>
               Save
-            </Button>
+            </DialogButton>
           </div>
         </form>
       </FormDialogContent>
