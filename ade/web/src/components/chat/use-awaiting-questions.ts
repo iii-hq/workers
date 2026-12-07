@@ -6,7 +6,7 @@ import type { Message } from '@/types/chat'
 /** A question card still waiting on the person, as the notice lists it. */
 export type AwaitingQuestion = Pick<
   QuestionCardRef,
-  'messageId' | 'header' | 'title' | 'questionCount'
+  'messageId' | 'questionId' | 'header' | 'title' | 'questionCount' | 'turnId'
 >
 
 export interface AwaitingQuestionsOptions {
@@ -16,6 +16,9 @@ export interface AwaitingQuestionsOptions {
   /** The chat waits on the person's answer (`isWaitingOnAnswer`); a change
    *  is a turn boundary, which re-reads the harness. */
   waitingOnAnswer: boolean
+  /** `harness::ask` question ids being dismissed from the notice: they stop
+   *  counting as waiting at once, before the harness confirms it. */
+  dismissed?: ReadonlySet<string>
 }
 
 /**
@@ -27,13 +30,15 @@ export interface AwaitingQuestionsOptions {
  * knows nothing about (asked through an agent's own tool path, or the read
  * failed) waits until the person says something after it: a reply in the
  * composer answers it as well as the card would, and an old card the chat
- * has long moved past is not news.
+ * has long moved past is not news. A card being dismissed from the notice
+ * does not wait either.
  */
 export function useAwaitingQuestions({
   backend,
   sessionId,
   messages,
   waitingOnAnswer,
+  dismissed,
 }: AwaitingQuestionsOptions): readonly AwaitingQuestion[] {
   const cards = useMemo(() => questionCardsIn(messages), [messages])
   const lastUserIndex = useMemo(() => {
@@ -76,24 +81,33 @@ export function useAwaitingQuestions({
   const waiting = useMemo(
     () =>
       cards.filter(
-        (card) => known?.get(card.questionId) ?? card.index > lastUserIndex,
+        (card) =>
+          !dismissed?.has(card.questionId) &&
+          (known?.get(card.questionId) ?? card.index > lastUserIndex),
       ),
-    [cards, known, lastUserIndex],
+    [cards, known, lastUserIndex, dismissed],
   )
   // One array per distinct answer, so the list's effects only re-run when
   // the set of waiting cards (or what they say) changes.
   const key = waiting
-    .map((card) => `${card.messageId}\u0000${card.header}\u0000${card.title}`)
+    .map(
+      (card) =>
+        `${card.messageId}\u0000${card.questionId}\u0000${card.header}\u0000${card.title}`,
+    )
     .join('\n')
   // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by content.
   return useMemo(
     () =>
-      waiting.map(({ messageId, header, title, questionCount }) => ({
-        messageId,
-        header,
-        title,
-        questionCount,
-      })),
+      waiting.map(
+        ({ messageId, questionId, header, title, questionCount, turnId }) => ({
+          messageId,
+          questionId,
+          header,
+          title,
+          questionCount,
+          turnId,
+        }),
+      ),
     [key],
   )
 }

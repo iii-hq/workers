@@ -2,7 +2,7 @@
 
 [package]
 name = "memory"
-version = "0.3.29"
+version = "0.3.30"
 edition = "2024"
 publish = false
 

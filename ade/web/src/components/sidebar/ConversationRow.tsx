@@ -301,6 +301,9 @@ export function ConversationRow({
       tabIndex={0}
       aria-current={active ? 'page' : undefined}
       aria-label={`open ${conversation.title}`}
+      // The title is a heading the model writes after the first ask, so
+      // tests (the published quickstart) find a chat by its session id.
+      data-conversation-id={conversation.id}
       className={uiClasses.treeItem}
       style={{ '--iii-ui-tree-depth': depth } as CSSProperties}
       // A second line stands the row taller (conversation-tree.css).
