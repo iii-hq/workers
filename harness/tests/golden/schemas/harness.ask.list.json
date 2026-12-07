@@ -219,7 +219,7 @@
             "type": "boolean"
           },
           "options": {
-            "description": "2-4 discrete choices; do not add an \"Other\" option, the UI adds a free-text one.",
+            "description": "2-4 discrete choices; do not add an \"Other\" or \"Something else\" option, the UI adds a free-text one.",
             "items": {
               "$ref": "#/definitions/AskOption"
             },
@@ -228,7 +228,7 @@
             "type": "array"
           },
           "question": {
-            "description": "The question, shown as a heading above the options. Lead with the question itself in one short sentence; any context after it is shown smaller and folds when long.",
+            "description": "The question, shown as a heading above the options. Lead with one complete question the user can answer without reading anything else: name what is decided (`Build the release notes now?`, `Which runner should builds use?`), never a bare fragment (`Build this?`, `OK?`). Any context after it is shown smaller and folds when long.",
             "minLength": 1,
             "type": "string"
           }

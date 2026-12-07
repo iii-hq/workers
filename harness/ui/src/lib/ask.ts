@@ -137,6 +137,31 @@ export function splitQuestion(text: string): { lead: string; detail: string } {
   return { lead: trimmed, detail: '' }
 }
 
+/** Fewest `;`-separated parts before a one-paragraph detail reads as a list. */
+const LIST_MIN_PARTS = 3
+
+/**
+ * The detail as lines. Agents often pack an inventory into one paragraph
+ * ("You get: a.md; b.md x14; c.md, all in ~/x"), which clamps to a wall of
+ * paths. Three or more `;`-separated parts become one line each, a leading
+ * "Label:" its own line; text the agent already broke into lines, or prose
+ * with fewer parts, stays as it is.
+ */
+export function detailLines(detail: string): { label: string; items: string[] } | null {
+  if (detail.includes('\n')) return null
+  const parts = detail
+    .split(/;\s+/)
+    .map((part) => part.trim().replace(/;$/, ''))
+    .filter(Boolean)
+  if (parts.length < LIST_MIN_PARTS) return null
+  const labelled = /^([^:]{1,40}):\s+(\S.*)$/.exec(parts[0])
+  if (labelled) {
+    parts[0] = labelled[2]
+    return { label: `${labelled[1]}:`, items: parts }
+  }
+  return { label: '', items: parts }
+}
+
 /**
  * What the card holds for one question; `formatAnswer` takes one per
  * question, by position.

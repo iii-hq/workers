@@ -17,6 +17,7 @@ import {
   settlementsOf,
   SKIPPED_ANSWER,
   splitQuestion,
+  detailLines,
   type TurnPosition,
   turnPositionOf,
   watchAskSession,
@@ -694,5 +695,28 @@ describe('durable asks', () => {
     fire('harness::on-ask-settled', { ...entry, state: 'withdrawn' })
     fire('harness::on-ask-settled', { ...entry, session_id: 'other' })
     expect(onChange.mock.calls).toEqual([['ask']])
+  })
+})
+
+describe('detailLines', () => {
+  it('breaks a semicolon inventory into a label and one item a line', () => {
+    expect(
+      detailLines('You get: INDEX.md (kept by me); map/<area>.md x14; world.md; VISION.md, all in /Users/me/x'),
+    ).toEqual({
+      label: 'You get:',
+      items: ['INDEX.md (kept by me)', 'map/<area>.md x14', 'world.md', 'VISION.md, all in /Users/me/x'],
+    })
+  })
+
+  it('lists parts without a label as they are', () => {
+    expect(detailLines('a.md; b.md; c.md;')).toEqual({ label: '', items: ['a.md', 'b.md', 'c.md'] })
+  })
+
+  it('leaves prose with fewer than three parts alone', () => {
+    expect(detailLines('Both work; pick one.')).toBeNull()
+  })
+
+  it('leaves text the agent already broke into lines alone', () => {
+    expect(detailLines('a; b; c\nd; e')).toBeNull()
   })
 })

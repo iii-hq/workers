@@ -1705,6 +1705,7 @@ export function MessageList({
           spawnContext={spawnContext}
           agentName={agentName}
           showHeader={m.role === 'assistant' ? headerIds.has(m.id) : undefined}
+          waitingOnPerson={awaitingQuestionSet.has(m.id)}
           sessionId={sessionId}
           copyText={copyText}
           turnDurationMs={
@@ -2268,6 +2269,7 @@ function FunctionCallGroup({
             (notification ? registrations.get(notification.id) : undefined)
           }
           defaultOpenCalls={defaultOpenCalls}
+          waitingOnPerson={awaitingQuestionIds?.has(message.id) ?? false}
           onLoadDetails={
             item.kind === 'function-call'
               ? () => requestEntries([item.message], true)

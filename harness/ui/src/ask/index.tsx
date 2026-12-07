@@ -15,6 +15,7 @@ import { type FocusEvent, type FormEvent, Fragment, useCallback, useEffect, useI
 import {
   askCardState,
   DETAIL_FOLD_CHARS,
+  detailLines,
   type AskEntry,
   mayDismiss,
   readAskEntry,
@@ -143,40 +144,75 @@ function useTurnPosition(host: Host, sessionId: string) {
 }
 
 /**
- * Where a question starts: "Question 2 of 3 · Header" over the question as a
- * heading. Only the heading sits in the legend; the context after it is its
- * own paragraph, folded when long.
+ * Where a question starts: "Question 2 of 3 · Header · kind" over the
+ * question as a heading, one line of labels. Only the heading sits in the
+ * legend; the context after it is its own paragraph, folded when long.
  */
-function QuestionTitle({ question, index, total }: { question: AskQuestionView; index: number; total: number }) {
+function QuestionTitle({
+  question,
+  index,
+  total,
+  kind,
+}: {
+  question: AskQuestionView
+  index: number
+  total: number
+  /** The card's class (`scope`), shown on a single question's label line. */
+  kind?: string
+}) {
   const { lead } = splitQuestion(question.question)
+  // A lone question needs no label line: its header is the agent's answer
+  // key (`Start`), not something the person decides with. Only a class
+  // worth a warning (security, publish, cost, data) stays above it.
+  const labelled = total > 1 || Boolean(kind)
   return (
     <>
-      <span className="harness-ui-ask-eyebrow">
-        {total > 1 ? (
-          <span className="harness-ui-ask-count">
-            Question {index + 1} of {total}
-          </span>
-        ) : null}
-        <span className="harness-ui-ask-header" title={question.header}>
-          {question.header}
+      {labelled ? (
+        <span className="harness-ui-ask-eyebrow">
+          {total > 1 ? (
+            <span className="harness-ui-ask-count">
+              Question {index + 1} of {total}
+            </span>
+          ) : null}
+          {total > 1 ? (
+            <span className="harness-ui-ask-header" title={question.header}>
+              {question.header}
+            </span>
+          ) : null}
+          {kind ? <span className="harness-ui-ask-kind" data-alone={total > 1 ? undefined : ''}>{kind}</span> : null}
         </span>
-      </span>
+      ) : null}
       <span className="harness-ui-ask-question">{lead}</span>
     </>
   )
 }
+
+/** Lines a detail folds to before Show more. */
+const DETAIL_FOLD_LINES = 4
 
 function QuestionDetail({ question }: { question: AskQuestionView }) {
   const { detail } = splitQuestion(question.question)
   const [open, setOpen] = useState(false)
   const detailId = useId()
   if (!detail) return null
-  const folds = detail.length > DETAIL_FOLD_CHARS
+  const list = detailLines(detail)
+  const folds = detail.length > DETAIL_FOLD_CHARS || (list !== null && list.items.length > DETAIL_FOLD_LINES)
   return (
     <div className="harness-ui-ask-detail-wrap">
-      <p id={detailId} className="harness-ui-ask-detail" data-folded={(folds && !open) || undefined}>
-        {detail}
-      </p>
+      <div id={detailId} className="harness-ui-ask-detail" data-folded={(folds && !open) || undefined}>
+        {list ? (
+          <>
+            {list.label ? <p className="harness-ui-ask-detail-label">{list.label}</p> : null}
+            <ul className="harness-ui-ask-detail-list">
+              {list.items.map((item, i) => (
+                <li key={`${i}:${item}`}>{item}</li>
+              ))}
+            </ul>
+          </>
+        ) : (
+          <p className="harness-ui-ask-detail-text">{detail}</p>
+        )}
+      </div>
       {folds ? (
         <button
           type="button"
@@ -192,10 +228,22 @@ function QuestionDetail({ question }: { question: AskQuestionView }) {
   )
 }
 
+/** An option's label, with the agent's recommendation as a tag after it. */
+function OptionLabel({ label, recommended }: { label: string; recommended?: boolean }) {
+  return (
+    <>
+      {label}
+      {recommended ? <span className="harness-ui-ask-reco">Recommended</span> : null}
+    </>
+  )
+}
+
 function QuestionFields({
   question,
   index,
   total,
+  kind,
+  canSkip,
   selection,
   disabled,
   onChange,
@@ -203,6 +251,10 @@ function QuestionFields({
   question: AskQuestionView
   index: number
   total: number
+  kind?: string
+  /** Whether the question has its own Skip; a lone question that the card's
+   *  "Let the agent decide" already covers does not. */
+  canSkip: boolean
   selection: AskSelection
   disabled: boolean
   onChange: (next: AskSelection) => void
@@ -211,6 +263,10 @@ function QuestionFields({
   const otherId = `${baseId}-other`
   const skipped = selection.skipped === true
   const locked = disabled || skipped
+  // Other is a row like the options: ticked, it opens its field. It stays
+  // ticked while it holds text, and once ticked until an option is picked.
+  const [otherOpen, setOtherOpen] = useState(false)
+  const otherChecked = otherOpen || Boolean(selection.other)
 
   const toggle = (label: string, checked: boolean) => {
     const picked = checked ? [...selection.picked, label] : selection.picked.filter((picked) => picked !== label)
@@ -219,19 +275,31 @@ function QuestionFields({
   // Single-select ticks one box at a time: ticking an option clears the
   // others and Other, unticking it leaves nothing picked, and typing in
   // Other clears the pick.
-  const pickOnly = (label: string, checked: boolean) =>
+  const pickOnly = (label: string, checked: boolean) => {
+    if (checked) setOtherOpen(false)
     onChange(checked ? { picked: [label], other: '' } : { ...selection, picked: [] })
+  }
   const setOther = (other: string) =>
     onChange(
       question.multiSelect
         ? { ...selection, other }
         : { picked: other ? [] : recommendedSelection(question).picked, other },
     )
+  const toggleOther = (checked: boolean) => {
+    setOtherOpen(checked)
+    if (checked) {
+      if (!question.multiSelect) onChange({ picked: [], other: selection.other ?? '' })
+      return
+    }
+    onChange(
+      question.multiSelect ? { ...selection, other: '' } : { picked: recommendedSelection(question).picked, other: '' },
+    )
+  }
 
   return (
     <fieldset className="harness-ui-ask-q" data-skipped={skipped || undefined}>
       <legend className="harness-ui-ask-legend">
-        <QuestionTitle question={question} index={index} total={total} />
+        <QuestionTitle question={question} index={index} total={total} kind={kind} />
       </legend>
       <QuestionDetail question={question} />
       <div className="harness-ui-ask-row">
@@ -242,17 +310,19 @@ function QuestionFields({
               ? 'Choose any that apply.'
               : 'Choose one.'}
         </p>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="harness-ui-ask-skip"
-          aria-pressed={skipped}
-          disabled={disabled}
-          onClick={() => onChange({ ...selection, skipped: !skipped })}
-        >
-          {skipped ? 'Answer instead' : 'Skip'}
-        </Button>
+        {canSkip ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="harness-ui-ask-skip"
+            aria-pressed={skipped}
+            disabled={disabled}
+            onClick={() => onChange({ ...selection, skipped: !skipped })}
+          >
+            {skipped ? 'Answer instead' : 'Skip'}
+          </Button>
+        ) : null}
       </div>
       <div className="harness-ui-ask-options">
         {question.options.map((option, index) => {
@@ -262,7 +332,7 @@ function QuestionFields({
             <div key={option.label} className="harness-ui-ask-option">
               <Checkbox
                 className="harness-ui-ask-choice"
-                label={`${option.label}${option.recommended ? ' (Recommended)' : ''}`}
+                label={<OptionLabel label={option.label} recommended={option.recommended} />}
                 checked={checked}
                 disabled={locked}
                 aria-describedby={descriptionId}
@@ -280,20 +350,34 @@ function QuestionFields({
             </div>
           )
         })}
-      </div>
-      <div className="harness-ui-ask-other">
-        <label htmlFor={otherId} className="harness-ui-ask-other-label">
-          Other
-        </label>
-        <Input
-          id={otherId}
-          className="harness-ui-ask-other-input"
-          value={selection.other ?? ''}
-          disabled={locked}
-          onChange={setOther}
-          placeholder="Type your own answer"
-          autoComplete="off"
-        />
+        {/* Ticked, the field takes the label's place on the same row; the
+            words "Something else" stay for the screen reader. */}
+        <div className="harness-ui-ask-option" data-other={otherChecked || undefined}>
+          <Checkbox
+            className="harness-ui-ask-choice"
+            label={<span className={otherChecked ? 'harness-ui-ask-sr' : undefined}>Something else</span>}
+            checked={otherChecked}
+            disabled={locked}
+            aria-controls={otherChecked ? otherId : undefined}
+            onChange={(event) => toggleOther(event.currentTarget.checked)}
+          />
+          {otherChecked ? null : <span className="harness-ui-ask-desc">Write your own answer</span>}
+          {otherChecked ? (
+            <div className="harness-ui-ask-other">
+              <Input
+                id={otherId}
+                className="harness-ui-ask-other-input"
+                value={selection.other ?? ''}
+                disabled={locked}
+                onChange={setOther}
+                placeholder="Type your own answer"
+                aria-label="Your own answer"
+                autoComplete="off"
+                autoFocus={otherOpen}
+              />
+            </div>
+          ) : null}
+        </div>
       </div>
     </fieldset>
   )
@@ -332,7 +416,7 @@ function QuestionSummary({
               <span className="harness-ui-ask-summary-text">
                 <span>
                   {chosen ? <span className="harness-ui-ask-sr">Chosen: </span> : null}
-                  {option.label}
+                  <OptionLabel label={option.label} recommended={option.recommended} />
                 </span>
                 {option.description ? <span className="harness-ui-ask-desc">{option.description}</span> : null}
               </span>
@@ -347,7 +431,7 @@ function QuestionSummary({
             <span className="harness-ui-ask-summary-text">
               <span>
                 <span className="harness-ui-ask-sr">Chosen: </span>
-                Other: {other}
+                Something else: {other}
               </span>
             </span>
           </li>
@@ -394,6 +478,9 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   const loading = entry === undefined
   const about = entry?.about ?? view.about
   const allowDismiss = mayDismiss({ ...view, about })
+  // `scope` is the default class and says nothing to the person; the others
+  // (security, publish, external cost, data) are worth a word above the question.
+  const kind = about?.class && about.class !== 'scope' ? about.class.replaceAll('_', ' ') : undefined
   // This card's own send is what settled it, so the summary can show what
   // was chosen.
   const sentHere = settled && phase === 'sending'
@@ -518,7 +605,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
       onSubmit={submit}
       onFocus={onFocus}
     >
-      {about?.class ? <p className="harness-ui-ask-note">Question · {about.class.replaceAll('_', ' ')}</p> : null}
+      {kind && view.questions.length > 1 ? <p className="harness-ui-ask-note">Questions · {kind}</p> : null}
       {about?.why ? <p className="harness-ui-ask-note">{about.why}</p> : null}
       {about?.ticket || about?.blocks?.length ? (
         <p className="harness-ui-ask-note">
@@ -534,6 +621,8 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
               question={question}
               index={index}
               total={view.questions.length}
+              kind={view.questions.length > 1 ? undefined : kind}
+              canSkip={view.questions.length > 1 || !allowDismiss}
               selection={selections[index] ?? { picked: [] }}
               disabled={sending || loading}
               onChange={(next) => update(index, next)}
@@ -566,7 +655,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
             {allowDismiss ? (
               <Button
                 type="button"
-                variant="secondary"
+                variant="ghost"
                 size="sm"
                 disabled={sending || loading}
                 aria-describedby={hintId}
