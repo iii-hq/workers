@@ -28,7 +28,6 @@ import {
   type AskView,
   type CurrentTurn,
   formatAnswer,
-  movedOn,
   parseAsk,
   sendLanded,
   type SendPhase,
@@ -469,7 +468,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
     markSettled,
     acceptEntry,
   } = useSettlement(host, view.sessionId, view.questionId)
-  const [turn, knownTurn, rereadTurn] = useTurnPosition(host, view.sessionId)
+  const [, knownTurn, rereadTurn] = useTurnPosition(host, view.sessionId)
   const [selections, setSelections] = useState<AskSelection[]>(() => view.questions.map(recommendedSelection))
   const [phase, setPhase] = useState<SendPhase>('idle')
   const [intent, setIntent] = useState<AskOutcome>('answered')
@@ -601,10 +600,10 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
     void rereadTurn()
   }
 
+  const canSkip = view.questions.length > 1 || !allowDismiss
   let note: string
-  if (state === 'withdrawn') note = 'Withdrawn by the asker.'
-  else if (state === 'answered')
-    note = entry?.by ? `Answered by ${entry.by.user ?? entry.by.channel}.` : sentHere ? 'Sent as your reply.' : ''
+  if (state === 'withdrawn') note = 'Withdrawn by the agent.'
+  else if (state === 'answered') note = entry?.by ? answeredBy(entry.by) : sentHere ? 'Sent as your reply.' : ''
   else if (state === 'dismissed') note = 'Dismissed without answering.'
   else if (loading) note = readFailed ? 'Could not load this question. Retry to answer.' : 'Loading question…'
   else if (entry === null && !canCompose) note = 'Type your answer in the chat to reply.'
@@ -612,8 +611,8 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   else if (state === 'not-sent') note = 'Not sent yet. Check the chat composer.'
   else if (state === 'failed') note = sendError || 'Could not send. Try again.'
   else if (entry?.state === 'expired') note = 'The deadline passed. You can still answer.'
-  else if (movedOn(view, turn)) note = 'The chat moved on. Your answer still arrives as a message.'
-  else note = text === null ? 'Answer or skip each question to send.' : ''
+  else if (text === null) note = canSkip ? 'Answer or skip each question to send.' : 'Pick an answer to send.'
+  else note = ''
 
   return (
     <form
@@ -641,7 +640,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
               index={index}
               total={view.questions.length}
               kind={view.questions.length > 1 ? undefined : kind}
-              canSkip={view.questions.length > 1 || !allowDismiss}
+              canSkip={canSkip}
               selection={selections[index] ?? { picked: [] }}
               disabled={sending || loading}
               onChange={(next) => update(index, next)}
@@ -697,6 +696,23 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
       </div>
     </form>
   )
+}
+
+/** Where an answer came from, in the words the person knows. */
+function answeredBy(by: { channel: string; user?: string }): string {
+  if (by.user) return `Answered by ${by.user}.`
+  switch (by.channel) {
+    case 'chat':
+      return 'Answered in the chat.'
+    case 'control-plane':
+      return 'Answered from Needs you.'
+    case 'kanban':
+      return 'Answered from the board.'
+    case 'expiry':
+      return 'The deadline passed, so its default was used.'
+    default:
+      return 'Answered.'
+  }
 }
 
 export function createAskRenderer(host: Host): FunctionCallRenderer {

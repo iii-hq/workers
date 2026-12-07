@@ -144,7 +144,6 @@ import {
   ALL_HARNESS_CAPABILITIES,
   DEFAULT_HARNESS_ID,
   harnessEntry,
-  harnessRunsLine,
   refreshHarnessCatalog,
   useHarnessCatalog,
 } from '@/lib/harnesses'
@@ -4629,9 +4628,6 @@ export function ChatView({
                 harnessControls={harnessControls}
                 modelProviders={
                   ownModelList ? ownModels.presentProviders : undefined
-                }
-                harnessNote={
-                  harnessUi && welcome ? harnessRunsLine(harness) : undefined
                 }
                 showSuggestions={welcome}
                 composerControls={composerControls?.footer}
