@@ -3949,3 +3949,76 @@ async fn an_extend_whose_profile_does_not_resolve_is_refused_and_the_turn_goes_o
     let counts: Vec<u32> = record.failed_calls.values().map(|f| f.count).collect();
     assert_eq!(counts, [crate::call::REPEATED_FAILURE_LIMIT]);
 }
+
+/// The reported reply: a progress update that announces the next work, with
+/// no call for it, and optionally a description beside it.
+fn announcement_reply(work_remains: Option<bool>) -> Value {
+    let mut content = vec![json!({"type": "text", "text":
+        "I've read the CSV. Next I'll check a few edge cases in the data and how the \
+         project is set up before writing the brief."})];
+    let stop_reason = match work_remains {
+        Some(flag) => {
+            content.push(json!({"type": "function_call", "id": "call_describe",
+                "function_id": "agent_call",
+                "arguments": {"function": "harness::set-description", "description": "Describe",
+                    "payload": {"description": "Reading the food log", "work_remains": flag}}}));
+            "function_call"
+        }
+        None => "end",
+    };
+    json!({"role": "assistant", "stop_reason": stop_reason,
+        "model": "fake", "provider": "fake", "timestamp": 2,
+        "usage": {"input": 10, "output": 2, "cost_usd": 0.1},
+        "content": content})
+}
+
+fn go_on_note(calls: &[(String, Value)]) -> Option<&Value> {
+    calls
+        .iter()
+        .find(|(function, data)| {
+            function == "session::append" && data["entry_id"] == "e_t1_go_on_nudge_1"
+        })
+        .map(|(_, data)| data)
+}
+
+/// A turn that ends on "Next I'll …" with no call never ran that work: it is
+/// sent back to it with one machine-authored note instead of completing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_announcing_unstarted_work_goes_on() {
+    let (result, calls, turn) = generate(announcement_reply(None)).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(queues_a_step(&calls), "{calls:?}");
+    assert!(turn["result"].is_null(), "{turn}");
+    assert_eq!(turn["go_ons"], 1, "{turn}");
+    assert!(
+        turn["kept_reply"]
+            .as_str()
+            .is_some_and(|kept| kept.starts_with("I've read the CSV.")),
+        "an empty end still answers with the update: {turn}"
+    );
+    let note = go_on_note(&calls).expect("the note is appended");
+    assert_eq!(note["message"]["role"], "user");
+    assert_eq!(
+        note["origin"]["validation"], true,
+        "shown as machine-authored"
+    );
+}
+
+/// A description that says no work remains is wrong beside an announcement:
+/// the turn goes on all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_announcement_beside_a_finished_description_goes_on() {
+    let (result, calls, turn) = generate(announcement_reply(Some(false))).await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    assert!(go_on_note(&calls).is_some(), "{calls:?}");
+    assert_eq!(turn["go_ons"], 1, "{turn}");
+}
+
+/// A final reply ends the turn with no note and no further step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_final_reply_ends_the_turn_without_a_go_on_note() {
+    let (result, calls, turn) = generate(text_reply(0.1)["message"].clone()).await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed, "{turn}");
+    assert!(go_on_note(&calls).is_none(), "{calls:?}");
+    assert!(turn["go_ons"].is_null(), "{turn}");
+}

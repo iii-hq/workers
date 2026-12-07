@@ -410,10 +410,15 @@ function ReactionTaskMessage({ message }: { message: UserMessageType }) {
  * typed — the loop is visible AS a loop.
  */
 function ValidationNudgeMessage({ message }: { message: UserMessageType }) {
+  // The harness's go-on note (`e_<turn>_go_on_nudge_<n>`): the turn ended on
+  // an announcement of work it never started and was sent back to it.
+  const goOn = message.id.includes('_go_on_nudge_')
   return (
     <article className="flex flex-col items-start gap-2">
       <Eyebrow as="header" className="text-ink-ghost">
-        <Prompt symbol="⟳">Validator · corrective prompt</Prompt>
+        <Prompt symbol="⟳">
+          {goOn ? 'Harness · continue the work' : 'Validator · corrective prompt'}
+        </Prompt>
       </Eyebrow>
       <div className="max-w-[80%] border-l border-border pl-4 pr-1 py-1 break-words text-ink-faint">
         <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">

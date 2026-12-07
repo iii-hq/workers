@@ -3017,6 +3017,13 @@ async fn finish_step(
             && !(has_user_after_watermark(&session, &record).await?
                 || has_queued(deps, &record).await?)
         {
+            // A description that says no work remains beside an announcement
+            // of unstarted work is wrong about the work: the turn goes on.
+            if let Some(next) =
+                go_on_instead(deps, &session, &mut record, &strategy, &outcome.message).await?
+            {
+                return Ok(next);
+            }
             return Box::pin(finalize_with_contract(
                 deps,
                 &session,
@@ -3036,6 +3043,13 @@ async fn finish_step(
         return advance(deps, &mut record).await;
     }
 
+    // Reply text that announces work it never started is not the answer.
+    if let Some(next) =
+        go_on_instead(deps, &session, &mut record, &strategy, &outcome.message).await?
+    {
+        return Ok(next);
+    }
+
     Box::pin(finalize_with_contract(
         deps,
         &session,
@@ -3044,6 +3058,54 @@ async fn finish_step(
         &outcome.message,
     ))
     .await
+}
+
+/// A step about to end the turn on reply text that announces work it has not
+/// started (`crate::go_on`) goes on instead: one machine-authored note, then
+/// another step. `None` when the turn should end as it would have.
+async fn go_on_instead(
+    deps: &Deps,
+    session: &SessionClient,
+    record: &mut TurnRecord,
+    strategy: &crate::contract::OutputStrategy,
+    message: &AssistantMessage,
+) -> Result<Option<TurnStepResult>, HarnessError> {
+    use crate::types::event::StopReason;
+    // A cut-off or failed generation is not an announcement; under
+    // submit_result or a JSON contract the reply text is not the result.
+    if !matches!(strategy, crate::contract::OutputStrategy::Text)
+        || !matches!(
+            message.stop_reason,
+            StopReason::End | StopReason::FunctionCall
+        )
+    {
+        return Ok(None);
+    }
+    let text = ContentBlock::join_text(&message.content);
+    if !crate::go_on::should_go_on(record.go_ons, &text) {
+        return Ok(None);
+    }
+    let attempt = record.go_ons + 1;
+    tracing::info!(
+        session_id = %record.session_id,
+        turn_id = %record.turn_id,
+        attempt,
+        "turn ended on an announcement of unstarted work; sending it back to the work"
+    );
+    // Shown like a validation nudge: a machine loop, never a user message.
+    session
+        .append(
+            &record.session_id,
+            &AgentMessage::user_text(crate::go_on::NOTE),
+            Some(&ids::go_on_nudge_entry_id(&record.turn_id, attempt)),
+            None,
+            Some(&json!({ "turn_id": record.turn_id, "validation": true })),
+        )
+        .await?;
+    record.go_ons = attempt;
+    // If the next step ends with no text, the turn still answers with this.
+    record.kept_reply = Some(text);
+    advance(deps, record).await.map(Some)
 }
 
 /// Answer one in-turn `harness::set-description` for the turn's own session:

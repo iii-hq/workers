@@ -602,6 +602,11 @@ pub struct TurnRecord {
     /// recovery and nudge transcript entries, which the store dedupes by id.
     #[serde(default)]
     pub transient_resumes_total: u32,
+    /// Go-on notes sent this turn (`crate::go_on`): a step that ended on an
+    /// announcement of unstarted work was sent back to it. Numbers the note
+    /// entries and caps them at `go_on::MAX_GO_ONS`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub go_ons: u32,
     /// The step whose `harness::ask` was accepted (its card is shown). Read
     /// back to end the turn on the question, also when the step is
     /// redelivered after a crash.
@@ -797,6 +802,7 @@ pub(crate) mod tests {
             validation_retries: 0,
             transient_resumes: 0,
             transient_resumes_total: 0,
+            go_ons: 0,
             ask_step: None,
             ask_seen_step: None,
             kept_reply: None,

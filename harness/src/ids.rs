@@ -104,6 +104,13 @@ pub fn skill_update_entry_id(turn_id: &str, generation: u32) -> String {
     format!("e_{turn_id}_skills_{generation}")
 }
 
+/// The note that sends a turn back to work it announced and never started
+/// (`crate::go_on`). It ends in `_nudge_<n>`, so every client already shows
+/// it as machine-authored, never as something the user typed.
+pub fn go_on_nudge_entry_id(turn_id: &str, attempt: u32) -> String {
+    format!("e_{turn_id}_go_on_nudge_{attempt}")
+}
+
 /// A synthetic validation-nudge user entry for an output-contract retry.
 pub fn validation_nudge_entry_id(turn_id: &str, attempt: u32) -> String {
     format!("e_{turn_id}_nudge_{attempt}")
