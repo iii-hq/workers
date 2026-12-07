@@ -609,7 +609,10 @@ assert_secret_safe_artifacts() {
 # compose file, then waits for the daemon to finish reconciling the project.
 # Older Compose releases answer synchronously with status "ok". Newer releases
 # admit the mutation with status "accepted" and expose its terminal snapshot
-# through compose::operation.
+# through compose::operation. From iii 0.28 (iii#2613) `iii call` binds its
+# stderr as the operation's progress stream, waits for the operation, and
+# prints the answer (status "succeeded") only with --print-result; a CLI that
+# binds no stream prints the answer either way.
 run_compose_add() {
   local spec=$1 payload response status operation_id terminal_snapshot
   payload=$(jq -cn --arg file "$compose_file" --arg worker "$spec" \
@@ -618,13 +621,13 @@ run_compose_add() {
   # less than a cold registry install of the full graph on a CI runner —
   # the CLI must wait as long as the add itself is allowed to run; the
   # external `timeout` stays as the hard stop against a hung CLI.
-  log_command "iii call compose::add --port $engine_port --timeout-ms $((add_timeout_seconds * 1000)) --json '$payload'"
+  log_command "iii call compose::add --port $engine_port --print-result --timeout-ms $((add_timeout_seconds * 1000)) --json '$payload'"
   if command -v timeout >/dev/null 2>&1; then
     response=$(timeout --signal=TERM --kill-after=15s "$((add_timeout_seconds + 30))" \
-      "$iii_bin" call compose::add --port "$engine_port" \
+      "$iii_bin" call compose::add --port "$engine_port" --print-result \
       --timeout-ms "$((add_timeout_seconds * 1000))" --json "$payload")
   else
-    response=$("$iii_bin" call compose::add --port "$engine_port" \
+    response=$("$iii_bin" call compose::add --port "$engine_port" --print-result \
       --timeout-ms "$((add_timeout_seconds * 1000))" --json "$payload")
   fi
   printf '%s\n' "$response"
@@ -632,6 +635,11 @@ run_compose_add() {
   case "$status" in
     ok)
       # Legacy synchronous response: every declared worker is already ready.
+      return 0
+      ;;
+    succeeded)
+      # The CLI followed the operation's progress stream to its end; a failed
+      # required worker or a cancel exits non-zero instead.
       return 0
       ;;
     accepted)
@@ -660,13 +668,13 @@ run_compose_add() {
 run_compose_restart() {
   local payload response
   payload=$(jq -cn --arg file "$compose_file" '{file: $file}')
-  log_command "iii call compose::restart --port $engine_port --timeout-ms $((add_timeout_seconds * 1000)) --json '$payload'"
+  log_command "iii call compose::restart --port $engine_port --print-result --timeout-ms $((add_timeout_seconds * 1000)) --json '$payload'"
   if command -v timeout >/dev/null 2>&1; then
     response=$(timeout --signal=TERM --kill-after=15s "$((add_timeout_seconds + 30))" \
-      "$iii_bin" call compose::restart --port "$engine_port" \
+      "$iii_bin" call compose::restart --port "$engine_port" --print-result \
       --timeout-ms "$((add_timeout_seconds * 1000))" --json "$payload")
   else
-    response=$("$iii_bin" call compose::restart --port "$engine_port" \
+    response=$("$iii_bin" call compose::restart --port "$engine_port" --print-result \
       --timeout-ms "$((add_timeout_seconds * 1000))" --json "$payload")
   fi
   printf '%s\n' "$response"
