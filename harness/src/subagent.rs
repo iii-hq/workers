@@ -733,22 +733,27 @@ async fn seed_child(
         Some(parent_id) => crate::functions::projects::session_project(&session, parent_id).await,
         None => None,
     };
-    // The child's folder is mirrored into the session metadata too: the turn
-    // record alone runs the child in it, but clients (the ADE composer's
-    // project chip) read the session's `fs_scope.root`.
-    let linkage = session_metadata_with_scope(
-        send::session_metadata_with_agent(
-            child_session_metadata(
-                parent,
-                req.parent_session_id.as_deref(),
-                depth,
-                display.as_ref(),
-                crate::judge::current_provider().as_deref(),
-                parent_project.as_deref(),
+    // The child's folder and model are mirrored into the session metadata
+    // too: the turn record alone runs the child on them, but clients (the
+    // ADE composer's project and model chips) read the session's
+    // `fs_scope.root` and `model`. Without the model the chip read "Choose
+    // model" through the child's whole first turn, until a reply named one.
+    let linkage = send::session_metadata_with_mirror(
+        session_metadata_with_scope(
+            send::session_metadata_with_agent(
+                child_session_metadata(
+                    parent,
+                    req.parent_session_id.as_deref(),
+                    depth,
+                    display.as_ref(),
+                    crate::judge::current_provider().as_deref(),
+                    parent_project.as_deref(),
+                ),
+                agent.as_ref(),
             ),
-            agent.as_ref(),
+            child_scope.as_ref(),
         ),
-        child_scope.as_ref(),
+        &child_model_mirror(&options.model, options.provider.as_deref()),
     );
     let topology = deps.topology.lock().await;
     if let Some(parent_id) = parent
@@ -1044,6 +1049,19 @@ fn normalize_display(
         icon: display.icon,
         color: display.color,
     }))
+}
+
+/// The `model` key of a child's session metadata: the model the child runs
+/// on, as the console's catalog key (`provider::model`).
+fn child_model_mirror(model: &str, provider: Option<&str>) -> serde_json::Map<String, Value> {
+    let mut mirror = serde_json::Map::new();
+    if !model.is_empty() {
+        mirror.insert(
+            "model".into(),
+            Value::String(send::session_model_key(model, provider)),
+        );
+    }
+    mirror
 }
 
 /// Merge a `fs_scope` into session metadata: a child's (see the linkage in
@@ -1777,6 +1795,30 @@ mod tests {
             Some(json!({ "fs_scope": { "root": "/work/project" } }))
         );
         assert_eq!(session_metadata_with_scope(None, None), None);
+    }
+
+    #[test]
+    fn child_session_metadata_carries_the_child_model() {
+        // The ADE reads a session's model from its own metadata (else the
+        // last reply's): a child with no reply yet showed "Choose model".
+        let linkage = json!({ "parent_session_id": "s_parent", "depth": 1 });
+        let merged = send::session_metadata_with_mirror(
+            Some(linkage),
+            &child_model_mirror("claude-haiku-5-5", Some("anthropic")),
+        );
+        assert_eq!(
+            merged,
+            Some(json!({
+                "parent_session_id": "s_parent",
+                "depth": 1,
+                "model": "anthropic::claude-haiku-5-5",
+            }))
+        );
+        assert_eq!(
+            child_model_mirror("claude-haiku-5-5", None)["model"],
+            "claude-haiku-5-5"
+        );
+        assert!(child_model_mirror("", None).is_empty());
     }
 
     #[test]

@@ -809,6 +809,19 @@ async fn start_with_delivery_lock(
         .unwrap_or((None, None, None));
     let metadata = session_metadata_with_agent(metadata, agent.as_ref());
     let metadata = session_metadata_with_language(metadata, options.response_language.as_ref());
+    // A session another client starts (a workflow node, a kit, the CLI) has
+    // no console draft naming its folder and model, so the Chat read
+    // "Choose folder" and "Choose model" on it: both lived on the turn record
+    // only. Mirror them into the session's metadata, under the keys the
+    // console writes for its own chats, the way `harness::spawn` does for a
+    // child. Keys the session already names are kept.
+    let mirror = session_route_mirror(
+        &options,
+        prev.as_ref().map(|record| &record.options),
+        cfg.resolved_default_filesystem_root().as_deref(),
+        is_side_chat,
+    );
+    let metadata = session_metadata_with_mirror(metadata, &mirror);
     let topology = deps.topology.lock().await;
     if let Some(parent) = metadata
         .as_ref()
@@ -846,7 +859,14 @@ async fn start_with_delivery_lock(
                 .as_ref()
                 .map(crate::language::metadata_value)
                 .filter(|value| ensured.metadata.get(crate::language::METADATA_KEY) != Some(value));
-            if agent_snapshot.is_some() || language.is_some() {
+            // The folder and model mirror, for a session created by the
+            // caller's own `session::create` (a workflow node) before this
+            // send: `ensure` keeps its metadata as stored.
+            let missing_mirror: Vec<(&String, &Value)> = mirror
+                .iter()
+                .filter(|(key, _)| !ensured.metadata.contains_key(key.as_str()))
+                .collect();
+            if agent_snapshot.is_some() || language.is_some() || !missing_mirror.is_empty() {
                 let mut stored = ensured.metadata;
                 let agent_stale = agent_snapshot.is_some();
                 if let Some(snapshot) = agent_snapshot {
@@ -855,14 +875,18 @@ async fn start_with_delivery_lock(
                 if let Some(language) = language {
                     stored.insert(crate::language::METADATA_KEY.into(), language);
                 }
+                for (key, value) in missing_mirror {
+                    stored.insert(key.clone(), value.clone());
+                }
                 match session.set_metadata(id, stored).await {
                     Err(error) if agent_stale => return Err(error),
-                    // The turn record carries the language too; only its
-                    // durable mirror is missing, so the send goes on.
+                    // The turn record carries the language, folder and
+                    // model too; only their durable mirror is missing, so
+                    // the send goes on.
                     Err(error) => tracing::warn!(
                         session_id = %id,
                         error = %error,
-                        "could not store the response language in session metadata"
+                        "could not store the response language, folder or model in session metadata"
                     ),
                     Ok(()) => {}
                 }
@@ -1836,6 +1860,82 @@ pub(crate) fn session_metadata_with_agent(
     Some(Value::Object(object))
 }
 
+/// The keys a session's stored metadata should carry of the turn it starts
+/// on, for clients that read a chat's folder and model from the session and
+/// not from its turns (the console's `fs_scope.root` and `model`): the root
+/// the turn runs in (the send's own, else the prior turn's, else the stack's
+/// default for a brand-new session; a send that clears `fs_scope` on purpose
+/// mirrors no root), and the model as the console's catalog key
+/// (`provider::model`, or the router id alone when routing is automatic). A
+/// side chat is locked to its conversation's model and names none itself.
+fn session_route_mirror(
+    options: &TurnOptions,
+    prev: Option<&TurnOptions>,
+    default_root: Option<&str>,
+    is_side_chat: bool,
+) -> serde_json::Map<String, Value> {
+    let mut mirror = serde_json::Map::new();
+    let names_fs_scope = options
+        .metadata
+        .as_ref()
+        .and_then(Value::as_object)
+        .is_some_and(|m| m.contains_key(crate::types::turn::FS_SCOPE_KEY));
+    let root = options.filesystem_root().or_else(|| {
+        if names_fs_scope {
+            None
+        } else if let Some(prev) = prev {
+            prev.filesystem_root()
+        } else {
+            default_root
+        }
+    });
+    if let Some(root) = root {
+        mirror.extend(
+            crate::types::turn::fs_scope_metadata(root)
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        );
+    }
+    if !is_side_chat && !options.model.is_empty() {
+        mirror.insert(
+            "model".into(),
+            Value::String(session_model_key(
+                &options.model,
+                options.provider.as_deref(),
+            )),
+        );
+    }
+    mirror
+}
+
+/// A model as the console's catalog key, the value its `model` metadata
+/// holds: `provider::model`, or the router id alone when routing is
+/// automatic.
+pub(crate) fn session_model_key(model: &str, provider: Option<&str>) -> String {
+    match provider {
+        Some(provider) => format!("{provider}::{model}"),
+        None => model.to_string(),
+    }
+}
+
+/// Merge `mirror` into session metadata under the keys it does not name yet.
+pub(crate) fn session_metadata_with_mirror(
+    metadata: Option<Value>,
+    mirror: &serde_json::Map<String, Value>,
+) -> Option<Value> {
+    if mirror.is_empty() {
+        return metadata;
+    }
+    let mut object = metadata
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    for (key, value) in mirror {
+        object.entry(key.clone()).or_insert_with(|| value.clone());
+    }
+    Some(Value::Object(object))
+}
+
 /// Mirror the pinned response language into session metadata (applied when
 /// the session is created; `start` merges it into an existing one), so it
 /// outlives the turn record and clients can read it.
@@ -2688,6 +2788,58 @@ mod tests {
             crate::language::from_metadata(merged.as_object().unwrap()),
             Some(english)
         );
+    }
+
+    #[test]
+    fn a_new_session_mirrors_its_folder_and_model_into_its_metadata() {
+        // A workflow node: the folder on the send, a provider-routed model.
+        let mut options = options_with(None);
+        options.model = "claude-code/claude-haiku-5-5".into();
+        options.provider = Some("claude-code".into());
+        options.set_filesystem_root("/home/u/proj");
+        let mirror = session_route_mirror(&options, None, Some("/default"), false);
+        assert_eq!(
+            Value::Object(mirror.clone()),
+            serde_json::json!({
+                "fs_scope": { "root": "/home/u/proj" },
+                "model": "claude-code::claude-code/claude-haiku-5-5",
+            })
+        );
+        let merged = session_metadata_with_mirror(
+            Some(serde_json::json!({ "parent_session_id": "s_parent", "model": "kept" })),
+            &mirror,
+        )
+        .unwrap();
+        // A key the session already names (a console draft) is kept.
+        assert_eq!(merged["parent_session_id"], "s_parent");
+        assert_eq!(merged["model"], "kept");
+        assert_eq!(merged["fs_scope"]["root"], "/home/u/proj");
+        assert_eq!(
+            session_metadata_with_mirror(None, &serde_json::Map::new()),
+            None
+        );
+    }
+
+    #[test]
+    fn the_mirrored_folder_is_the_one_the_turn_runs_in() {
+        // No folder on the send: a brand-new session runs in the stack's
+        // default folder, a later send in the prior turn's.
+        let mut options = options_with(None);
+        options.provider = None;
+        let mirror = session_route_mirror(&options, None, Some("/default"), false);
+        assert_eq!(mirror["fs_scope"]["root"], "/default");
+        assert_eq!(mirror["model"], "m");
+        let mut prior = options_with(None);
+        prior.set_filesystem_root("/prior");
+        let mirror = session_route_mirror(&options, Some(&prior), Some("/default"), false);
+        assert_eq!(mirror["fs_scope"]["root"], "/prior");
+        // An explicit empty `fs_scope` clears the folder on purpose.
+        options.metadata = Some(serde_json::json!({ "fs_scope": {} }));
+        let mirror = session_route_mirror(&options, Some(&prior), Some("/default"), false);
+        assert!(!mirror.contains_key("fs_scope"));
+        // A side chat runs on its conversation's model and names none.
+        let mirror = session_route_mirror(&options, None, None, true);
+        assert!(mirror.is_empty());
     }
 
     #[test]
