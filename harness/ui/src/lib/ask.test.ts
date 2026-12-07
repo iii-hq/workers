@@ -9,7 +9,7 @@ import {
   structuredAnswers,
   type AskQuestionView,
   type AskView,
-  DISMISS_TEXT,
+  dismissText,
   formatAnswer,
   movedOn,
   parseAsk,
@@ -354,10 +354,26 @@ describe('splitQuestion', () => {
   })
 })
 
-describe('DISMISS_TEXT', () => {
-  it('is a notice, not an answer line: no header prefix', () => {
-    expect(DISMISS_TEXT.startsWith('I dismissed')).toBe(true)
-    expect(DISMISS_TEXT).not.toContain('Approach:')
+describe('dismissText', () => {
+  // The same cases as ask_store/tests.rs `a_dismissal_names_the_cards_questions`:
+  // the harness and the card must build the same text.
+  it('names each question of the card, by header and its lead', () => {
+    const q = (header: string, question: string) => ({ header, question, multiSelect: false, options: [] })
+    expect(
+      dismissText({
+        questions: [
+          q('Colour', 'Which colour?  It sets the theme.\nPick one.'),
+          q(' Days ', 'Pick days'),
+          q('Long', 'x'.repeat(130)),
+        ],
+      }),
+    ).toBe(
+      'I dismissed your question card without answering it:\n' +
+        '- Colour: "Which colour?"\n' +
+        '- Days: "Pick days"\n' +
+        `- Long: "${'x'.repeat(119)}…"\n` +
+        'Go on with your best judgement on these; ask again later only if you really must.',
+    )
   })
 })
 
@@ -718,5 +734,26 @@ describe('detailLines', () => {
 
   it('leaves text the agent already broke into lines alone', () => {
     expect(detailLines('a; b; c\nd; e')).toBeNull()
+  })
+
+  it('leaves code alone: semicolons in code are not a list', () => {
+    for (const code of [
+      'Change the loop to for (i = 0; i < n; i++) and rebuild.',
+      'Set a = 1; b = 2; c = 3 before the run.',
+      'It runs init(); load(); start() in order.',
+      'Guard it: if (ok) { a(); b(); c(); }',
+      'Run `npm ci; npm test; npm run build` first.',
+      'Use x && y; then a || b; then z++ last.',
+      'const f = (a) => a; f(1); f(2)',
+    ]) {
+      expect(detailLines(code), code).toBeNull()
+    }
+  })
+
+  it('still lists an inventory with parentheses and placeholders', () => {
+    expect(detailLines('Files: src/a.ts (new); src/<name>.ts x3; README.md (updated)')).toEqual({
+      label: 'Files:',
+      items: ['src/a.ts (new)', 'src/<name>.ts x3', 'README.md (updated)'],
+    })
   })
 })

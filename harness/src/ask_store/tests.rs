@@ -523,6 +523,29 @@ fn structured_answers_match_the_chat_formatter_and_reject_invalid_answers() {
     assert!(answer_text(&entry, &answers[..3]).is_err());
 }
 
+/// The same cases as harness/ui `lib/ask.test.ts` `dismissText`: the two
+/// must build the same text.
+#[test]
+fn a_dismissal_names_the_cards_questions() {
+    let questions: Vec<crate::ask::AskQuestion> = serde_json::from_value(json!([
+        {"header":"Colour","question":"Which colour?  It sets the theme.\nPick one.","options":[{"label":"Red"},{"label":"Blue"}]},
+        {"header":" Days ","question":"Pick days","options":[{"label":"Mon"},{"label":"Tue"}]},
+        {"header":"Long","question":"x".repeat(130),"options":[{"label":"A"},{"label":"B"}]},
+    ]))
+    .unwrap();
+    assert_eq!(
+        dismiss_text(&questions),
+        format!(
+            "I dismissed your question card without answering it:\n\
+             - Colour: \"Which colour?\"\n\
+             - Days: \"Pick days\"\n\
+             - Long: \"{}…\"\n\
+             Go on with your best judgement on these; ask again later only if you really must.",
+            "x".repeat(119)
+        )
+    );
+}
+
 #[test]
 fn dismissal_only_allows_the_three_approved_classes() {
     let req = response("s", "q");
@@ -537,7 +560,7 @@ fn dismissal_only_allows_the_three_approved_classes() {
         entry.about.class = class;
         assert_eq!(
             reserve(&entry, dismiss()).unwrap().answer_text.as_deref(),
-            Some(DISMISS_TEXT)
+            Some(dismiss_text(&entry.questions).as_str())
         );
     }
     for class in [
@@ -745,7 +768,10 @@ async fn purge_preserves_reserved_answers_and_dismissals_as_not_delivered() {
         );
         if event["question_id"] == "dismissed" {
             assert_eq!(event["state"], "dismissed");
-            assert_eq!(event["answer_text"], DISMISS_TEXT);
+            assert_eq!(
+                event["answer_text"],
+                dismiss_text(&request(json!({})).questions)
+            );
         } else {
             assert_eq!(event["state"], "answered");
             assert_eq!(event["answer_text"], "Builds: Isolate");

@@ -1297,6 +1297,11 @@
 [data-iii-ui="harness"] .harness-ui-ask-other-input::placeholder {
   color: var(--color-ink-ghost);
 }
+/* Unticked, the field keeps what was typed for switching back, faint so it
+   does not read as part of the answer. Typing ticks it again. */
+[data-iii-ui="harness"] .harness-ui-ask-option[data-other-off] .harness-ui-ask-other-input {
+  color: var(--color-ink-faint);
+}
 [data-iii-ui="harness"] .harness-ui-ask-option[data-other]:has(.harness-ui-ask-other-input:focus-visible) {
   border-color: var(--color-ink-faint);
 }

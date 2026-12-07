@@ -15,6 +15,7 @@ import { type FocusEvent, type FormEvent, Fragment, useCallback, useEffect, useI
 import {
   askCardState,
   DETAIL_FOLD_CHARS,
+  dismissText,
   detailLines,
   type AskEntry,
   mayDismiss,
@@ -26,7 +27,6 @@ import {
   type AskSelection,
   type AskView,
   type CurrentTurn,
-  DISMISS_TEXT,
   formatAnswer,
   movedOn,
   parseAsk,
@@ -263,10 +263,16 @@ function QuestionFields({
   const otherId = `${baseId}-other`
   const skipped = selection.skipped === true
   const locked = disabled || skipped
-  // Other is a row like the options: ticked, it opens its field. It stays
-  // ticked while it holds text, and once ticked until an option is picked.
-  const [otherOpen, setOtherOpen] = useState(false)
-  const otherChecked = otherOpen || Boolean(selection.other)
+  // Other is a row like the options: ticked, it opens its field. Once
+  // open the field stays, whatever is ticked later, and keeps what was
+  // typed (`draft`), so the person can switch back to it. Only a ticked
+  // Other counts: unticking it, or picking an option on a single-select,
+  // leaves the text out of the answer, not out of the field.
+  const [otherOn, setOtherOn] = useState(Boolean(selection.other))
+  const [otherShown, setOtherShown] = useState(Boolean(selection.other))
+  const [draft, setDraft] = useState(selection.other ?? '')
+  const [focusOther, setFocusOther] = useState(false)
+  const otherChecked = otherOn || Boolean(selection.other)
 
   const toggle = (label: string, checked: boolean) => {
     const picked = checked ? [...selection.picked, label] : selection.picked.filter((picked) => picked !== label)
@@ -276,19 +282,25 @@ function QuestionFields({
   // others and Other, unticking it leaves nothing picked, and typing in
   // Other clears the pick.
   const pickOnly = (label: string, checked: boolean) => {
-    if (checked) setOtherOpen(false)
+    if (checked) setOtherOn(false)
     onChange(checked ? { picked: [label], other: '' } : { ...selection, picked: [] })
   }
-  const setOther = (other: string) =>
+  // Typing in the field means Other: it ticks the row again.
+  const setOther = (other: string) => {
+    setDraft(other)
+    setOtherOn(true)
     onChange(
       question.multiSelect
         ? { ...selection, other }
         : { picked: other ? [] : recommendedSelection(question).picked, other },
     )
+  }
   const toggleOther = (checked: boolean) => {
-    setOtherOpen(checked)
+    setOtherOn(checked)
     if (checked) {
-      if (!question.multiSelect) onChange({ picked: [], other: selection.other ?? '' })
+      setFocusOther(true)
+      setOtherShown(true)
+      onChange(question.multiSelect ? { ...selection, other: draft } : { picked: [], other: draft })
       return
     }
     onChange(
@@ -350,30 +362,37 @@ function QuestionFields({
             </div>
           )
         })}
-        {/* Ticked, the field takes the label's place on the same row; the
-            words "Something else" stay for the screen reader. */}
-        <div className="harness-ui-ask-option" data-other={otherChecked || undefined}>
+        {/* Once opened, the field takes the label's place on the same row
+            and stays; the words "Something else" stay for the screen
+            reader. Unticked, it keeps its text but sits back. */}
+        <div
+          className="harness-ui-ask-option"
+          data-other={otherShown || otherChecked || undefined}
+          data-other-off={(otherShown || otherChecked) && !otherChecked ? '' : undefined}
+        >
           <Checkbox
             className="harness-ui-ask-choice"
-            label={<span className={otherChecked ? 'harness-ui-ask-sr' : undefined}>Something else</span>}
+            label={
+              <span className={otherShown || otherChecked ? 'harness-ui-ask-sr' : undefined}>Something else</span>
+            }
             checked={otherChecked}
             disabled={locked}
-            aria-controls={otherChecked ? otherId : undefined}
+            aria-controls={otherShown || otherChecked ? otherId : undefined}
             onChange={(event) => toggleOther(event.currentTarget.checked)}
           />
-          {otherChecked ? null : <span className="harness-ui-ask-desc">Write your own answer</span>}
-          {otherChecked ? (
+          {otherShown || otherChecked ? null : <span className="harness-ui-ask-desc">Write your own answer</span>}
+          {otherShown || otherChecked ? (
             <div className="harness-ui-ask-other">
               <Input
                 id={otherId}
                 className="harness-ui-ask-other-input"
-                value={selection.other ?? ''}
+                value={otherChecked ? (selection.other ?? draft) : draft}
                 disabled={locked}
                 onChange={setOther}
                 placeholder="Type your own answer"
                 aria-label="Your own answer"
                 autoComplete="off"
-                autoFocus={otherOpen}
+                autoFocus={focusOther}
               />
             </div>
           ) : null}
@@ -659,7 +678,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
                 size="sm"
                 disabled={sending || loading}
                 aria-describedby={hintId}
-                onClick={() => void send(DISMISS_TEXT, 'dismissed')}
+                onClick={() => void send(dismissText(view), 'dismissed')}
               >
                 Let the agent decide
               </Button>

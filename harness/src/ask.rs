@@ -360,8 +360,8 @@ pub fn awaiting_result(
 const AWAITING_TEXT: &str = "The questions are now shown to the user as a card of options. \
      Their answer arrives as their next message, one `Header: answer` line per question. \
      A question the user skipped reads `Header: (skipped)`: decide that one yourself. \
-     The user may also dismiss the whole card; a notice then arrives instead of answers, \
-     and you go on with your best judgement. \
+     The user may also dismiss the whole card; a notice naming its questions then arrives \
+     instead of answers, and you go on with your best judgement on those. \
      Do not repeat the questions in text. Keep working if you can; withdraw the question \
      if it no longer needs an answer.";
 
