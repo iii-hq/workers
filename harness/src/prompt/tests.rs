@@ -414,6 +414,10 @@ fn progress_updates_are_phase_scoped_and_keep_descriptions_and_final_text() {
         assert!(normalized.contains("materially new investigative or action phase"));
         assert!(normalized.contains("One update may cover any number of related function calls"));
         assert!(normalized.contains("Do not emit a new update for every call"));
+        // An update with no call beside it ends the turn on the announcement.
+        assert!(
+            normalized.contains("emit one brief update with its calls; no call ends your turn")
+        );
         assert!(normalized.contains("lead with its concrete result"));
         assert!(normalized.contains("do not merely list calls"));
         assert!(normalized.contains("summary of that whole batch"));

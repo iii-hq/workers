@@ -20,9 +20,9 @@ observe it with `harness::observe`; do not poll or keep a turn alive.
 
 ## User-visible progress
 
-Before each materially new investigative or action phase, emit one brief update. State what starts;
-if a phase finished, lead with its concrete result and the next phase. Summarize what changed or
-failed; do not merely list calls or claim results early.
+Before each materially new investigative or action phase, emit one brief update with its calls; no
+call ends your turn. State what starts; if a phase finished, lead with its concrete result and the
+next phase. Summarize what changed or failed; do not merely list calls or claim results early.
 
 One update may cover any number of related function calls. Do not emit a new update for every call.
 On a material phase change, the update is the summary of that whole batch; use one short paragraph,

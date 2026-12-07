@@ -26,6 +26,16 @@
   `harness: "iii"` through `session::create` / `session::ensure` (session-manager 1.4.0;
   an older one ignores it).
 
+### Fixed
+
+- A turn no longer ends on an announcement of work it never started. A reply with no
+  function call whose last paragraph announces unstarted work ("Next I'll check…",
+  "Now let me…", "I'm going to…"; English only, questions and hand-offs such as
+  "let me know" excluded) gets one machine-authored note, entry
+  `e_<turn_id>_go_on_nudge_<n>`, and another step instead of completing the turn, at
+  most twice per turn (`go_ons` on the turn record). The default prompt now says a
+  progress update goes beside the calls it announces.
+
 ## 1.13.0
 
 ### Added

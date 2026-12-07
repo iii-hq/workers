@@ -39,6 +39,7 @@ pub mod filesystem_grants;
 pub mod filesystem_scope;
 pub mod folders;
 pub mod functions;
+pub mod go_on;
 pub mod hooks;
 pub mod ids;
 pub mod inflight;
