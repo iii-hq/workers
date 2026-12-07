@@ -1560,10 +1560,22 @@ fn resolved_expires_at(lifecycle: Option<&LifecycleRequest>, now_ms: i64) -> Opt
 /// normalized to its effective value; `serde_json::Value` equality is
 /// key-order-insensitive, so semantically identical requests always match.
 fn registration_dedup_key(req: &ObserveRequest, once: bool) -> Value {
+    // A timer's deadline is compared as parsed: `600000.0` and `600000` are one request.
+    let mut args = req.args.clone();
+    if req.function_id == crate::timer::ON_TIMER_FN
+        && let Ok(timer) = serde_json::from_value::<crate::timer::TimerRequestArgs>(args.clone())
+        && let Some(fields) = args.as_object_mut()
+    {
+        for (key, ms) in [("at", timer.at), ("in_ms", timer.in_ms)] {
+            if let Some(ms) = ms {
+                fields.insert(key.into(), ms.into());
+            }
+        }
+    }
     json!({
         "function_id": req.function_id,
         "namespace": req.namespace,
-        "args": req.args,
+        "args": args,
         "filters": req.filters,
         "label": req.label,
         "action": req.action,
@@ -3798,6 +3810,14 @@ pub(crate) mod tests {
         assert!(err.contains("`expires_in_ms`"), "{err}");
         let err = parse(json!({ "max_fires": 2.5 })).unwrap_err().to_string();
         assert!(err.contains("`max_fires`"), "{err}");
+        // A float reads over the field's own range: 2^63 fits `max_fires`, 2^64 does not.
+        let l = parse(json!({ "max_fires": 9_223_372_036_854_775_808.0_f64 }))
+            .unwrap()
+            .lifecycle
+            .unwrap();
+        assert_eq!(l.max_fires, Some(1 << 63));
+        assert!(parse(json!({ "max_fires": 18_446_744_073_709_551_616.0_f64 })).is_err());
+        assert!(parse(json!({ "expires_in_ms": 9_223_372_036_854_775_808.0_f64 })).is_err());
         let err = parse(json!({ "max_fires": -1 })).unwrap_err().to_string();
         assert!(err.contains("`max_fires`"), "{err}");
     }
@@ -3813,6 +3833,27 @@ pub(crate) mod tests {
                 "action": 7
             }))
             .is_err()
+        );
+    }
+
+    #[test]
+    fn the_dedup_key_reads_a_timer_float_as_its_integer() {
+        let timer = |args: Value| {
+            let r = req(json!({ "function_id": crate::timer::ON_TIMER_FN, "args": args }));
+            registration_dedup_key(&r, true)
+        };
+        // A retry that writes the same deadline as an integer is the same request.
+        assert_eq!(
+            timer(json!({ "in_ms": 600_000.0 })),
+            timer(json!({ "in_ms": 600_000 }))
+        );
+        assert_eq!(
+            timer(json!({ "at": 1_700_000_000_000.0_f64 })),
+            timer(json!({ "at": 1_700_000_000_000_i64 }))
+        );
+        assert_ne!(
+            timer(json!({ "in_ms": 600_000 })),
+            timer(json!({ "in_ms": 600_001 }))
         );
     }
 

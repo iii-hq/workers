@@ -108,9 +108,12 @@ where
     } else if let Some(i) = n.as_i64() {
         T::try_from(i).ok()
     } else {
-        n.as_f64()
-            .filter(|f| f.fract() == 0.0 && (i64::MIN as f64..i64::MAX as f64).contains(f))
-            .and_then(|f| T::try_from(f as i64).ok())
+        // The cast is exact inside each range; the field's own type then bounds it.
+        match n.as_f64().filter(|f| f.fract() == 0.0) {
+            Some(f) if (0.0..u64::MAX as f64).contains(&f) => T::try_from(f as u64).ok(),
+            Some(f) if (i64::MIN as f64..0.0).contains(&f) => T::try_from(f as i64).ok(),
+            _ => None,
+        }
     };
     value
         .map(Some)
