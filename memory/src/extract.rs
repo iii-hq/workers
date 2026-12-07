@@ -98,14 +98,17 @@ names, and never put a listed handle on a memory that is not about that thing.\n
 - confidence: \"extracted\" when stated directly, \"inferred\" when derived.\n\
 - kind \"rule\" ONLY for standing instructions about how the assistant should behave going \
 forward — style directives, formatting conventions, workflow corrections (\"never use \
-em-dashes\", \"always write tests first\"). Write a rule as a direct instruction to the \
-assistant (\"Never use emoji.\"), not as a fact about the user, in the user's own words: add \
-no reason or detail they did not give. Facts about the user, \
-projects, or the world are kind \"memory\". When unsure, use \"memory\".\n\
+em-dashes\", \"always write tests first\"), and what never to remember or keep (\"don't keep \
+my travels\"), not a one-off (\"don't save that\"). Write a rule as a direct \
+instruction to the assistant (\"Never use emoji.\"), not as a fact about the user, in the \
+user's own words and in the language of their line, never translated: add no reason or \
+detail they did not give. Facts about the user, projects, or the world are kind \
+\"memory\". When unsure, use \"memory\".\n\
 - scope \"user\" for what holds for the user wherever they work: who they are, their life, \
-health, habits, tastes and plans, and how they want every reply written (language, tone, \
-length, formatting). scope \"project\" for the work at hand: its code, tools, commands, \
-conventions, decisions and people, and what the user does or wants only there (\"The user \
+health, habits, tastes and plans, how they want every reply written (language, tone, \
+length, formatting), and what they never want kept. scope \"project\" for the work at \
+hand: its code, tools, commands, conventions, decisions and people, and what the user does \
+or wants only there (\"The user \
 uses pnpm here.\", \"Never bump versions by hand in this repository.\"). A correction takes \
 the scope of what it now says: an exception that holds only here is \"project\". When \
 unsure, use \"project\".\n\
@@ -129,12 +132,12 @@ conventions stay \"project\". A one-off task for an agent is nothing to keep.";
 /// what they say not to keep is their exception to all of them. Only that
 /// direction wins: a hand rule (agents can write one) never lifts a ban
 /// above, such as on secrets the redactor does not know.
-// shortcut: only the model honours a do-not-keep rule; no term filter backs
-// it, since a rule names a category ("health") and a fact an instance (a
-// diagnosis); add a check on returned items if live runs show leaks.
-// shortcut: a do-not-keep rule said in chat lands in `learned`, listed only
-// as "never return one of them again", and binds nothing here; list learned
-// lines among the instructions if live runs show one ignored.
+// shortcut: only the model honours a do-not-keep rule, a hand rule here or a
+// learned line listed in the input; no term filter backs it, since a rule
+// names a category ("health") and a fact an instance (a diagnosis). Each
+// leaked in 0 of 200 runs on deepseek-flash and 0 of 80 on Sonnet 5 (eval
+// categories `dnk bank`, `dnk learned`, one rule per bank); add a check on
+// returned items if a live run shows a leak.
 const EXTRACT_INSTRUCTIONS: &str = "\n- The input first gives the user's own instructions \
 for this bank: their rules, then what it is for, if they said. One that says not to keep \
 something overrides every keep rule above: never return what it says not to keep, not even \
@@ -1147,16 +1150,20 @@ fn same_word(a: &str, b: &str) -> bool {
 }
 
 /// A rule the user's own lines back: at least half of its content words
-/// (one at least), negations aside, appear in them in some form
-/// ([`same_word`]). The extraction model reads assistant lines too, and an
-/// instruction the assistant restated from a tool result or a web page must
-/// not become a standing rule.
+/// (one at least), negations and the `user` handle aside, appear in them in
+/// some form ([`same_word`]). The extraction model reads assistant lines
+/// too, and an instruction the assistant restated from a tool result or a
+/// web page must not become a standing rule.
 // ponytail: lexical — a terse "no, stop that" or "do that for every branch"
 // backs no rule at all, a short form ("repo", "repository") is two words,
 // and a document pasted into the typed prompt backs its own rules; a review
 // step for learned rules would catch all three.
 fn stated_by_user(rule: &str, user_words: &BTreeSet<String>) -> bool {
-    backed(content_words(rule), user_words)
+    // The prompt has the model write "the user", which the user, who writes
+    // "me", never says.
+    let mut words = content_words(rule);
+    words.remove(crate::scope::LAYER_ENTITY);
+    backed(words, user_words)
 }
 
 /// [`stated_by_user`] over a text's content words.
@@ -4780,6 +4787,27 @@ mod tests {
     }
 
     #[test]
+    fn the_user_handle_is_no_word_the_user_must_have_said() {
+        let line = |role: &str, text: &str| -> Entry { ("e".into(), role.into(), text.into(), 1) };
+        let words = user_words(&[
+            line("user", "Please never save health stuff about me."),
+            line("assistant", "Noted."),
+        ]);
+        // The prompt's "the user" for the user's "me": save and health are
+        // two of the other four.
+        assert!(stated_by_user(
+            "Never save health-related information about the user.",
+            &words
+        ));
+        // Nor is the handle one of the user's words: save is one of the
+        // other three.
+        assert!(!stated_by_user(
+            "Never save the user's calendar passwords.",
+            &words
+        ));
+    }
+
+    #[test]
     fn one_word_in_two_forms_shares_a_stem() {
         for (a, b) in [
             ("versions", "version"),
@@ -5443,6 +5471,9 @@ mod tests {
             "already remembered",
             "\"replaces\"",
             "direct instruction to the assistant",
+            "in the user's own words and in the language of their line, never translated",
+            "and what never to remember or keep",
+            "and what they never want kept",
             "\"scope\"",
             "When unsure, use \"project\"",
         ] {

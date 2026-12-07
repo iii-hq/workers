@@ -202,6 +202,20 @@ def test_registry_projection_carries_the_skills_payload():
             assert "\nhidden: true\n" in frontmatter, key
     assert all(key.endswith(".md") and body.strip() for key, body in kanban.items())
 
+    # The onboarding profiles ship with ade, which every harness project runs.
+    ade = projection("ade")["skills"]
+    assert ade == build_skills_payload.collect_skills(ROOT / "ade")
+    assert "\nhidden: true\n" in ade["agents/ade-worker-builder.md"].split("\n---", 1)[0] + "\n"
+    for key in ("agents/ade-worker-builder.md", "agents/agent-profile-creator.md"):
+        frontmatter = ade[key].split("\n---", 1)[0]
+        line = next(l for l in frontmatter.splitlines() if l.startswith("skills:"))
+        for skill in line.split("[", 1)[1].rstrip("]").split(","):
+            # iii-directory: <worker>/skills/<rel>.md is id <worker>/<rel>; a bare id
+            # also answers with its <id>/index.md overview.
+            worker, rel = skill.strip().split("/", 1)
+            docs = (ROOT / worker / "skills" / f"{rel}.md", ROOT / worker / "skills" / rel / "index.md")
+            assert any(doc.is_file() for doc in docs), (key, skill)
+
     assert projection("acp")["skills"] == {}
 
 

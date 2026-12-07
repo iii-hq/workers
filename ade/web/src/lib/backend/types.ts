@@ -437,6 +437,28 @@ export interface ChatBackend {
    */
   onAskChanged?(sessionId: string, onEvent: () => void): () => void
   /**
+   * Clear a stale question card (`harness::ask::dismiss`): the harness
+   * closes the ask entry as dismissed and delivers nothing, so the agent is
+   * not told and no turn starts. Resolves `'no-entry'` when the ask store
+   * has no entry for it (asked through an agent's own tool path): the
+   * caller then records it with `settleAsk`.
+   */
+  dismissAsk?(
+    sessionId: string,
+    questionId: string,
+  ): Promise<'dismissed' | 'no-entry'>
+  /** Record what became of a card with no ask entry
+   *  (`harness::ask::settle`), so every client shows it settled. With
+   *  `turnId` (the turn that asked), a `dismissed` outcome also lets the
+   *  harness clear the session's "awaiting answer" when that turn ended on
+   *  the card and nothing else is open. */
+  settleAsk?(
+    sessionId: string,
+    questionId: string,
+    outcome: 'answered' | 'dismissed',
+    turnId?: string,
+  ): Promise<void>
+  /**
    * The observers the session created — the harness's durable rows
    * (`harness::observers::list`), source-generic: the observed function
    * with its raw args and filters, delivery = notify-this-chat or

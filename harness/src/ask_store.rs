@@ -13,6 +13,7 @@ use crate::types::message::AgentMessage;
 pub const SCOPE: &str = "harness_ask";
 pub const ANSWER_ID: &str = "harness::ask::answer";
 pub const WITHDRAW_ID: &str = "harness::ask::withdraw";
+pub const DISMISS_ID: &str = "harness::ask::dismiss";
 pub const LIST_ID: &str = "harness::ask::list";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -144,6 +145,13 @@ pub struct WithdrawRequest {
     #[serde(default)]
     pub session_id: String,
     pub question_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct DismissRequest {
+    pub session_id: String,
+    pub question_id: String,
+    pub by: AnswerBy,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -568,6 +576,75 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, Harnes
         .emit_ask(crate::events::ON_ASK_SETTLED_FN, &next)
         .await;
     Ok(next)
+}
+
+/// Close a question the person knows has gone stale, delivering nothing:
+/// the agent is not told, no turn starts. Unlike `answer` with
+/// `dismissed: true` (which tells the agent to go on with its best
+/// judgement, and so is kept to low-stakes classes), any class may be
+/// cleared this way, because the agent gets no decision to act on.
+///
+/// When that leaves the session with no open question and its last turn
+/// ended on one, the turn's ask marker is cleared and the status
+/// re-projected, so the chat stops reading "awaiting answer".
+pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessError> {
+    let before = get(deps, &req.session_id, &req.question_id).await?;
+    if !before.is_open() {
+        return Err(before.already_answered());
+    }
+    let next = Entry {
+        state: AskState::Dismissed,
+        answers: None,
+        answer_text: None,
+        by: Some(req.by),
+        outcome: Some(Outcome::Dismissed),
+        settled_at: Some(AgentMessage::now_ms()),
+        ..before.clone()
+    };
+    if !cas(deps, Some(&before), &next).await? {
+        return Err(get(deps, &req.session_id, &req.question_id)
+            .await?
+            .already_answered());
+    }
+    deps.ask_timers
+        .cancel(&format!("ask-expiry:{}", next.key()));
+    deps.events
+        .emit_ask(crate::events::ON_ASK_SETTLED_FN, &next)
+        .await;
+    if let Err(error) = release_awaiting(deps, &req.session_id, None).await {
+        tracing::warn!(session_id = %req.session_id, %error, "ask dismissed; awaiting-answer status not cleared");
+    }
+    Ok(next)
+}
+
+/// Clear the "ended on a question" marker of a terminal turn once no
+/// question in the session is open any more, and re-project its status.
+/// `turn_id`, when given, limits it to that turn (a card with no ask entry,
+/// whose dismissal only a settlement records). Under the session lock: a
+/// turn starting meanwhile owns the status.
+pub(crate) async fn release_awaiting(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: Option<&str>,
+) -> Result<(), HarnessError> {
+    let _guard = deps.locks.guard(session_id).await;
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let Some(mut record) =
+        crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?
+    else {
+        return Ok(());
+    };
+    if !record.status.is_terminal()
+        || turn_id.is_some_and(|turn| turn != record.turn_id)
+        || record.ask_step != Some(record.step)
+        || open_count(deps, session_id).await? > 0
+    {
+        return Ok(());
+    }
+    record.ask_step = None;
+    crate::state::put_turn(&deps.iii, &record, timeout).await?;
+    crate::session_status::project(&deps.session().await, &record).await;
+    Ok(())
 }
 
 pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, HarnessError> {

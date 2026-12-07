@@ -78,10 +78,46 @@ pub struct TimerEvent {
 /// to `at` before observing.
 #[derive(Debug, Deserialize)]
 pub struct TimerRequestArgs {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "at_ms")]
     pub at: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "in_ms")]
     pub in_ms: Option<i64>,
+}
+
+fn at_ms<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+    whole_number(d, "at", "a whole number of milliseconds")
+}
+
+fn in_ms<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+    whole_number(d, "in_ms", "a whole number of milliseconds")
+}
+
+/// An optional integer field an agent writes: models emit a computed value as
+/// a float (`2440000.0`), so a whole-number float in range reads as the
+/// integer; anything else is refused naming `field`.
+pub(crate) fn whole_number<'de, D, T>(d: D, field: &str, what: &str) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: TryFrom<i64> + TryFrom<u64>,
+{
+    let Some(n) = Option::<serde_json::Number>::deserialize(d)? else {
+        return Ok(None);
+    };
+    let value = if let Some(u) = n.as_u64() {
+        T::try_from(u).ok()
+    } else if let Some(i) = n.as_i64() {
+        T::try_from(i).ok()
+    } else {
+        // The cast is exact inside each range; the field's own type then bounds it.
+        match n.as_f64().filter(|f| f.fract() == 0.0) {
+            Some(f) if (0.0..u64::MAX as f64).contains(&f) => T::try_from(f as u64).ok(),
+            Some(f) if (i64::MIN as f64..0.0).contains(&f) => T::try_from(f as i64).ok(),
+            _ => None,
+        }
+    };
+    value
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom(format!("`{field}` must be {what}, got {n}")))
 }
 
 /// Keyed one-shot deadlines: each id holds at most one pending task that
@@ -436,6 +472,30 @@ mod tests {
             in_ms: Some(-5),
         };
         assert!(resolve_fire_at(&negative, 0).is_err());
+    }
+
+    /// Models emit a computed duration as a float (`2440000.0`); a whole one
+    /// reads as the integer, a fractional or out-of-range one names its field.
+    #[test]
+    fn request_args_accept_whole_number_floats() {
+        let parse = |v: Value| serde_json::from_value::<TimerRequestArgs>(v);
+        let args = parse(json!({ "in_ms": 2_440_000.0 })).unwrap();
+        assert_eq!(args.in_ms, Some(2_440_000));
+        assert_eq!(
+            parse(json!({ "at": 1_700_000_000_000.0 })).unwrap().at,
+            Some(1_700_000_000_000)
+        );
+        assert_eq!(parse(json!({ "in_ms": 5 })).unwrap().in_ms, Some(5));
+        let none = parse(json!({ "at": null })).unwrap();
+        assert_eq!((none.at, none.in_ms), (None, None));
+
+        let err = parse(json!({ "in_ms": 1500.5 })).unwrap_err().to_string();
+        assert!(
+            err.contains("`in_ms`") && err.contains("whole number of milliseconds"),
+            "{err}"
+        );
+        let err = parse(json!({ "at": 1e30 })).unwrap_err().to_string();
+        assert!(err.contains("`at`"), "{err}");
     }
 
     /// The observers of one instant share one armed one-shot; it is cancelled
