@@ -1,5 +1,4 @@
-import { Check, LoaderCircle, Scale, X } from 'lucide-react'
-import type * as React from 'react'
+import { Check, LoaderCircle, X } from 'lucide-react'
 import { type AutoSetup, joinTitles } from '@/lib/onboarding/auto'
 import { servesUsableModels } from '@/lib/onboarding/plan'
 import { cn } from '@/lib/utils'
@@ -14,7 +13,8 @@ import {
 
 /**
  * Where setup after the Models step has got to: `running` wires what
- * follows from it (the judge), `done` and `failed` are how that ended.
+ * follows from it (the decision model, set up quietly), `done` and
+ * `failed` are how that ended.
  */
 export type AutoSetupPhase = 'running' | 'done' | 'failed'
 
@@ -35,7 +35,6 @@ export function SetupNotice({
   setup,
   snapshot,
   activity,
-  judge,
   tour,
   onTour,
   onAddProvider,
@@ -48,7 +47,6 @@ export function SetupNotice({
   setup: AutoSetup | null
   snapshot: MachineSnapshot
   activity: readonly ActivityEntry[]
-  judge: JudgeOutcome
   tour: TourState
   onTour: () => void
   onAddProvider: () => void
@@ -117,14 +115,7 @@ export function SetupNotice({
             className="text-pretty text-ink-faint"
           >
             {phase === 'running' ? (
-              setup?.judge?.via ? (
-                <>
-                  Setting up {setup.judge.option.title} as your decision model,
-                  through your {setup.judge.option.via?.title} sign-in.
-                </>
-              ) : (
-                <>{foundTitles} is connected. Finishing setup.</>
-              )
+              <>{foundTitles} is connected. Finishing setup.</>
             ) : phase === 'done' ? (
               <>
                 {servingTitles || foundTitles}{' '}
@@ -189,26 +180,6 @@ export function SetupNotice({
         </div>
       ) : null}
 
-      {phase === 'done' ? (
-        <ul className="flex flex-col gap-2 border-t border-popover-edge pt-3">
-          <Fact icon={<Scale className="size-4" aria-hidden />}>
-            {judge.kind === 'answering' ? (
-              <>
-                {judge.title} is your decision model
-                {judge.via ? `, through your ${judge.via} sign-in` : ''}.
-              </>
-            ) : judge.kind === 'failed' ? (
-              <>
-                {judge.title} could not be set up as your decision model:{' '}
-                {judge.error}
-              </>
-            ) : (
-              'No decision model yet. Add one from the decision model control in the composer.'
-            )}
-          </Fact>
-        </ul>
-      ) : null}
-
       {tour.kind === 'failed' ? (
         <p role="alert" className="text-pretty text-ink-faint">
           The tour could not open: {tour.error}
@@ -231,7 +202,7 @@ export function SetupNotice({
             {tour.kind === 'preparing' ? 'Opening the tour' : 'Take the tour'}
           </Button>
           <Button variant="outline" size="sm" onClick={onAddProvider}>
-            Add provider
+            Add another provider
           </Button>
         </footer>
       ) : phase === 'failed' ? (
@@ -248,22 +219,4 @@ export function SetupNotice({
 /** A step past `SLOW_STEP_MS` offers "Skip for now", as the wizard does. */
 function slow(entry: ActivityEntry, now: number): boolean {
   return entry.startedAt !== undefined && now - entry.startedAt >= SLOW_STEP_MS
-}
-
-/** One quiet line about what setup left: a glyph in the 16px column, then the words. */
-function Fact({
-  icon,
-  children,
-}: {
-  icon: React.ReactNode
-  children: React.ReactNode
-}) {
-  return (
-    <li className="flex items-start gap-2.5 text-pretty text-ink-faint">
-      <span className="flex h-5 w-4 shrink-0 items-center justify-center text-ink-faint">
-        {icon}
-      </span>
-      <span className="min-w-0 flex-1">{children}</span>
-    </li>
-  )
 }

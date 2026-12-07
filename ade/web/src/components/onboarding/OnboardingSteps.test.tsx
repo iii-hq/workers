@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ToolScan } from '@/lib/onboarding/plan'
 import type { ExamplePrompt } from '@/lib/onboarding/prompts'
 import { ExampleList, ExploreStep } from './ExploreStep'
-import { ModelsStep } from './ModelsStep'
+// The full provider list; DetectedProviders.test covers a machine that has some.
+import { ProviderChooser as ModelsStep } from './ModelsStep'
 import {
   type ActivityEntry,
   type MachineSnapshot,
@@ -174,7 +175,7 @@ describe('ModelsStep', () => {
         onNext={noop}
       />,
     )
-    expect(html).toContain('Connect a model')
+    expect(html).toContain('Connect a provider')
     expect(html).toContain('Uses your Claude Pro or Max plan.')
     expect(html).toContain('Engine log')
     expect(html).toContain('2 queued')

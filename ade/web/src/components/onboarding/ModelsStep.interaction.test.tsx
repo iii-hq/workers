@@ -3,7 +3,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PlanStep, ProviderState, ToolScan } from '@/lib/onboarding/plan'
-import { ModelsStep } from './ModelsStep'
+// The full provider list; DetectedProviders.test covers a machine that has some.
+import { ProviderChooser as ModelsStep } from './ModelsStep'
 import type {
   ActivityEntry,
   MachineSnapshot,

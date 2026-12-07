@@ -192,13 +192,13 @@ describe('first run', () => {
     expect(harness.runs).toHaveLength(0)
   })
 
-  it('lists only Welcome and Models: connecting a model is the whole of setup', async () => {
+  it('lists only Welcome and Providers: connecting a provider is the whole of setup', async () => {
     await mount({ tools: [] })
     const steps = [...(wizard()?.querySelectorAll('aside li') ?? [])].map(
       (step) => step.textContent,
     )
     expect(steps.join(' ')).toContain('Welcome')
-    expect(steps.join(' ')).toContain('Models')
+    expect(steps.join(' ')).toContain('Providers')
     expect(steps.join(' ')).not.toContain('Decision model')
     expect(steps.join(' ')).not.toContain('Explore')
   })
@@ -248,9 +248,10 @@ describe('first run', () => {
       ]),
       judgeProvider: 'openai',
     })
-    expect(notice()?.textContent).toContain(
-      'Decisions by OpenAI is your decision model, through your Codex sign-in.',
-    )
+    // Wired quietly: the notice says what is connected, never the decision model.
+    expect(notice()?.textContent).toContain('Ready to chat')
+    expect(notice()?.textContent).not.toMatch(/decision model|judge/i)
+    expect(notice()?.textContent).toContain('Add another provider')
     expect(harness.saved.at(-1)).toMatchObject({
       status: 'completed',
       summary: { judge: 'openai' },

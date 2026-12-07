@@ -87,7 +87,8 @@ import { WelcomeStep } from './WelcomeStep'
 
 const STEPS: readonly StepperStep[] = [
   { id: 'welcome', title: 'Welcome', description: 'What the ADE does' },
-  { id: 'models', title: 'Models', description: 'Connect a provider' },
+  // The id stays `models`: it is the step id setup's usage events carry.
+  { id: 'models', title: 'Providers', description: 'Connect a provider' },
   // Listed only while it has something to do (see `showBrowser`).
   {
     id: 'browser',
@@ -265,7 +266,14 @@ export function OnboardingWizardHost() {
    */
   const runAuto = useCallback(
     async (setup: AutoSetup, snapshot: MachineSnapshot) => {
-      setAuto({ phase: 'running', setup, judge: { kind: 'none' } })
+      // Only a connect is worth watching; the decision model that follows
+      // (Codex) is wired quietly behind a notice that already says done.
+      const connecting = autoConnectPlan(setup, snapshot).length > 0
+      setAuto({
+        phase: connecting ? 'running' : 'done',
+        setup,
+        judge: { kind: 'none' },
+      })
       const controller = onboardingRef.current
       void startOnboardingKits()
       const connect = autoConnectPlan(setup, snapshot)
@@ -847,7 +855,6 @@ export function OnboardingWizardHost() {
               setup={auto.setup}
               snapshot={onboarding.snapshot}
               activity={onboarding.activity}
-              judge={auto.judge}
               tour={tour}
               onTour={() =>
                 void startTour().then((opened) => {
