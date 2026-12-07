@@ -232,6 +232,11 @@ fn lean_result(result: &Value) -> Result<Value, serde_json::Error> {
 
 /// `null` for unknown sessions.
 pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusReport>, HarnessError> {
+    // First: a foreign session has no `TurnRecord`, so the read below would
+    // answer null and start the repair.
+    if let Some(report) = super::ext_turn::status(deps, &req).await? {
+        return Ok(Some(report));
+    }
     let cfg = deps.cfg().await;
     // A read that observes a terminal or missing record re-derives the
     // session's coarse status in the background (see `session_status`).

@@ -17,6 +17,13 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "contracts_unread": {
+        "description": "The profile's function ids whose contracts could not be read (the lookup failed, which says nothing about the functions): fetch one with `engine::functions::info` before its first call.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "extended": {
         "description": "false only when the session had already added this profile: nothing changed.",
         "type": "boolean"

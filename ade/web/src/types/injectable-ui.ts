@@ -327,6 +327,14 @@ export interface PageRegistration {
   render: React.ComponentType<PageRenderProps>
 }
 
+/** The collapsed row's words, from `FunctionCallRenderer.rowSummary`. */
+export interface FunctionCallRowSummary {
+  /** Replaces the function id as the row's title. */
+  title: string
+  /** Replaces the line under the title, including a failed call's error digest. */
+  subtitle?: string
+}
+
 /**
  * A function-call renderer — the runtime version of the first-party
  * ToolView families. Dispatch order: injected renderers first (registration
@@ -375,6 +383,15 @@ export interface FunctionCallRenderer {
    * CLOSED to a placeholder, never back to the raw value.
    */
   redactRaw?(value: unknown): unknown
+  /**
+   * Words for the collapsed row of a call this renderer claims. `title`
+   * replaces the function id (an agent's own `description` still wins);
+   * `subtitle` replaces the line under it, a failed call's error digest
+   * included (a pending approval and a gate denial keep theirs). Plain text:
+   * the host makes both one line and clips them. Receives the message after
+   * `redactRaw`. Pure; a throw or `null` keeps the host's row.
+   */
+  rowSummary?(message: FunctionCallMessage): FunctionCallRowSummary | null
 }
 
 /**

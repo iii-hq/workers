@@ -25,10 +25,14 @@ import {
 import { RouterFunctionIdLabel, RouterToolView } from '@/components/chat/router'
 import { StateFunctionIdLabel, StateToolView } from '@/components/chat/state'
 import { WebFunctionIdLabel, WebToolView } from '@/components/chat/web'
+import { normalizeRowSummary } from '@/components/function-call/row-summary'
 import { ExtErrorChip, ScopedExtension } from '@/lib/ui-loader'
 import { type RegisteredRenderer, useExtRenderers } from '@/lib/ui-slots'
 import type { FunctionCallMessage } from '@/types/chat'
-import type { FunctionCallRenderer } from '@/types/injectable-ui'
+import type {
+  FunctionCallRenderer,
+  FunctionCallRowSummary,
+} from '@/types/injectable-ui'
 
 /**
  * The first-party families (directory, browser, shell, sandbox and
@@ -204,6 +208,18 @@ function fenceInjected(entry: RegisteredRenderer): FunctionCallRenderer {
           }
         }
       : undefined,
+    rowSummary: renderer.rowSummary
+      ? (message: FunctionCallMessage) => {
+          if (!matches(message.functionId)) return null
+          try {
+            // Read inside the fence: a throwing getter on the value keeps the host's row.
+            return normalizeRowSummary(renderer.rowSummary?.(message))
+          } catch (error) {
+            console.error(`[iii-ui] rowSummary of ${renderer.id} threw`, error)
+            return null
+          }
+        }
+      : undefined,
   }
 }
 
@@ -243,6 +259,24 @@ export function rawRedactor(
     }
   }
   return undefined
+}
+
+/**
+ * The collapsed row's words for one message: the first renderer that declares
+ * `rowSummary`, claims the function id and returns a usable summary. Null
+ * when none does (first-party families never declare it). Called with the
+ * message after `redactRaw`, like the args digest.
+ */
+export function rowSummaryOf(
+  renderers: readonly FunctionCallRenderer[],
+  message: FunctionCallMessage,
+): FunctionCallRowSummary | null {
+  for (const renderer of renderers) {
+    if (!renderer.rowSummary || !renderer.isMatch(message.functionId)) continue
+    const summary = normalizeRowSummary(renderer.rowSummary(message))
+    if (summary) return summary
+  }
+  return null
 }
 
 export function firstNonNull(

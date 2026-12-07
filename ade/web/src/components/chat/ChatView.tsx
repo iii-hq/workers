@@ -28,7 +28,7 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useApprovalSettings } from '@/hooks/use-approval-settings'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
-import { uid } from '@/hooks/use-conversations'
+import { harnessStartingModel, uid } from '@/hooks/use-conversations'
 import { useFilesystemGrants } from '@/hooks/use-filesystem-grants'
 import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
 import {
@@ -157,6 +157,7 @@ import {
   limitDismissed,
 } from '@/lib/limit-card'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
+import { preferredStartingModel } from '@/lib/models-catalog'
 import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
@@ -174,6 +175,7 @@ import {
   parseCompactCommand,
   slashChip,
 } from '@/lib/slash-commands'
+import { loadLastModel } from '@/lib/storage'
 import { onThinkingLevelChangeRequest } from '@/lib/thinking-level-request'
 import {
   CHAT_FOCUS_DROP_GRACE_MS,
@@ -576,6 +578,42 @@ export function ChatView({
   const catalogLoading = ownModelList
     ? ownModels.catalogLoading
     : contextCatalogLoading
+  // A draft on another harness starts on that harness's model: the last one
+  // picked when it is in this list, else the harness's default, else its first.
+  const ownStartingModel = useMemo(
+    () =>
+      ownModelList
+        ? harnessStartingModel(
+            ownModels.listHarness,
+            harnessId,
+            loadLastModel(),
+            ownModels.catalogKeys,
+            preferredStartingModel(
+              ownModels.presentProviders,
+              new Set(ownModels.catalogKeys),
+            ),
+          )
+        : null,
+    [
+      ownModelList,
+      ownModels.listHarness,
+      ownModels.catalogKeys,
+      ownModels.presentProviders,
+      harnessId,
+    ],
+  )
+  const draftNeedsModel =
+    conversation.draft === true && !conversation.model && !side
+  useEffect(() => {
+    if (!draftNeedsModel || !ownStartingModel) return
+    conversationsCtx?.setHarness(conversation.id, harnessId, ownStartingModel)
+  }, [
+    draftNeedsModel,
+    ownStartingModel,
+    conversationsCtx,
+    conversation.id,
+    harnessId,
+  ])
   // Each answer's footer reads "<harness> · <model>" (D7, D13).
   const replyHarness = useMemo<ReplyHarness | null>(
     () => (harnessUi ? { name: harness.name, modelOptions } : null),
@@ -4278,6 +4316,7 @@ export function ChatView({
                         onResolveFilesystemAccess={handleFilesystemResolve}
                         onManageFilesystemAccess={handleManageFilesystemAccess}
                         onConfigureProvider={handleConfigureProvider}
+                        ownModelList={ownModelList}
                         workingDir={conversation.workingDir ?? null}
                         onWorkingDirChange={
                           workingDirEnabled ? handleWorkingDirChange : undefined

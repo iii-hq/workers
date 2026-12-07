@@ -791,6 +791,17 @@
           },
           "session_id": {
             "type": "string"
+          },
+          "turn_opts": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TurnOpts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the send named for the turn this message starts, on a session another harness runs; absent on iii's rows, which run on the session's turn options."
           }
         },
         "required": [
@@ -1165,6 +1176,27 @@
         ],
         "type": "string"
       },
+      "ThinkingLevel": {
+        "oneOf": [
+          {
+            "enum": [
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "No reasoning at all; honoured only where the model advertises `supports_thinking_off` (elsewhere the provider falls back to its own lowest setting, or omits the parameter, and warns).",
+            "enum": [
+              "off"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "TurnFailure": {
         "description": "The failure a `failed` turn ended on.",
         "properties": {
@@ -1222,6 +1254,41 @@
             "type": [
               "string",
               "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "TurnOpts": {
+        "description": "What a send named for its turn, passed to the owning worker as is. A queued message keeps its own, so it runs with what its send named.",
+        "properties": {
+          "cwd": {
+            "description": "The session's working folder (`options.metadata.fs_scope.root`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thinking_level": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ThinkingLevel"
+              },
+              {
+                "type": "null"
+              }
             ]
           }
         },

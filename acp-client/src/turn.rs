@@ -1,0 +1,1205 @@
+//! One turn: start the agent in the conversation's folder, open its ACP
+//! session, apply the model, effort and mode, prompt, stream what the agent
+//! says into the transcript, and report the end to the harness.
+
+use std::path::Path;
+use std::pin::pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep, sleep_until, timeout};
+
+use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
+use crate::config::AgentEntry;
+use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
+use crate::manager::Manager;
+use crate::permission::{
+    self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card, single_line,
+};
+use crate::probe::initialize_params;
+use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
+use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
+use crate::rpc::{Inbound, RpcClient, RpcError};
+use crate::runtime::{
+    CLOSE_TIMEOUT, Conversation, Live, Phase, RunTimings, SessionRow, TurnEvent, TurnRequest,
+    clear_turn, lock, save_row, stop_idle,
+};
+use crate::transcript::{End, Mapper, StopReason, Write, stop_reason, stopped_notice};
+use crate::writer::{TranscriptWriter, WRITE_TIMEOUT_MS};
+
+/// Lines of stderr the reply shows when the agent exits, cut to the last
+/// `EXIT_TAIL_CHARS`; the report's reason keeps the last line only.
+const EXIT_TAIL_LINES: usize = 20;
+const EXIT_TAIL_CHARS: usize = 2000;
+const REASON_CHARS: usize = 200;
+/// Questions the card could not show get a notice up to this many times a
+/// turn; later ones are only logged.
+const MAX_UNSHOWN_QUESTION_NOTICES: u32 = 3;
+
+/// The first block of the first prompt of an agent session opened with
+/// `session/new`, when the agent's shell can reach this engine with `iii`:
+/// ACP has no system prompt.
+pub const III_CLI_NOTE: &str = r#"[Note from iii, the workspace this conversation runs in. The person did not write this note.]
+You can call iii functions from your shell with the `iii` command line tool. It is on your PATH and already points at this workspace's engine.
+It connects to the engine over the local network: if your shell runs in a sandbox, run `iii` with network access.
+- Call a function: `iii call <function::id> key=value`, or `iii call <function::id> --json '{"key": "value"}'`. The result is printed as JSON.
+- Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List the connected workers: `iii call engine::workers::list`.
+- See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
+- When the `directory::` functions exist, the full guide to iii is `iii call directory::skills::get id=iii`.
+- Workers (the programs that provide these functions) are managed by Compose, when the `compose::` functions exist. See what runs: `iii call compose::status`. Add a worker: `iii call compose::add worker=<name>`. Remove one: `iii call compose::remove worker=<name>`. Each of these two answers at once with an `operation_id` and works in the background: read `iii call compose::operation operation_id=<id>` until its `status` is `succeeded`, `failed` or `cancelled`, then confirm with `iii call engine::functions::list worker=<name>`. Restart one worker: `iii call compose::restart container=<name>`.
+- Adding a worker runs new code and removing one takes its functions away: say what you are about to add, remove or restart before you do it. Always name one `container` when you restart, and never restart `acp-client`: a restart of the whole project, `compose::update`, `compose::down` and `compose::stop` can end this conversation, so leave those to the person.
+Use these only when the person's request is about iii or needs one of its functions. The person's message follows."#;
+
+/// Why a turn ended before the agent answered its prompt.
+enum Failure {
+    SignIn,
+    /// Text a person reads.
+    Other(String),
+    /// The agent exited or stalled: the reply ends with `message`, the
+    /// report carries the shorter `reason`.
+    Agent {
+        message: String,
+        reason: String,
+        kind: ErrorKind,
+    },
+}
+
+/// How the prompt loop ended.
+enum Ended {
+    Answer(Result<Value, RpcError>),
+    /// The cancel grace ran out.
+    Killed,
+    /// The agent closed its output with no cancel pending.
+    Closed,
+    /// The agent sent nothing for the turn-idle timeout.
+    Quiet,
+    Removed(String),
+}
+
+impl From<RpcError> for Failure {
+    fn from(error: RpcError) -> Self {
+        if error.is_auth_required() {
+            Failure::SignIn
+        } else {
+            Failure::Other(error.to_string())
+        }
+    }
+}
+
+struct Turn {
+    manager: Arc<Manager>,
+    entry: AgentEntry,
+    req: TurnRequest,
+    row: SessionRow,
+    mapper: Mapper,
+    writer: TranscriptWriter,
+    context: Option<Context>,
+    last_progress: Option<Instant>,
+    /// For the progress reports, which learn first that the turn is stale.
+    events: UnboundedSender<TurnEvent>,
+    /// The harness ended this turn already: nothing more is written, saved
+    /// or reported.
+    stale: bool,
+    /// The agent's permission requests and questions so far, card or not.
+    requests: u32,
+    /// Questions answered `cancel` with a notice because no card showed them.
+    unshown_questions: u32,
+    /// The card waiting for the person; one at a time.
+    question: Option<OpenQuestion>,
+    /// The turn was stopped, or its agent exited: a permission request is
+    /// answered `cancelled` and a question `cancel`, never shown.
+    cancelling: bool,
+}
+
+/// A permission request or a question shown as a card, its answer still
+/// owed to the agent.
+struct OpenQuestion {
+    /// The agent's request id.
+    id: Value,
+    question_id: String,
+    asked: Asked,
+    rpc: RpcClient,
+}
+
+enum Asked {
+    Permission { card: Card, reject: Option<String> },
+    Form(Form),
+}
+
+pub(crate) async fn run(
+    manager: Arc<Manager>,
+    conv: Arc<Conversation>,
+    entry: AgentEntry,
+    req: TurnRequest,
+    row: SessionRow,
+    (sender, mut events): (UnboundedSender<TurnEvent>, UnboundedReceiver<TurnEvent>),
+) {
+    let writer = TranscriptWriter::new(
+        manager.host().clone(),
+        &req.session_id,
+        &req.turn_id,
+        &entry.harness_id(),
+        manager.options.run.stream_batch,
+    );
+    let mut turn = Turn {
+        mapper: Mapper::new(&req.turn_id),
+        writer,
+        context: None,
+        last_progress: None,
+        events: sender,
+        stale: false,
+        requests: 0,
+        unshown_questions: 0,
+        question: None,
+        cancelling: false,
+        manager,
+        entry,
+        req,
+        row,
+    };
+    let mut live = None;
+    let result = turn.drive(&conv, &mut live, &mut events).await;
+    // A request read after the prompt ended may have opened one.
+    turn.withdraw().await;
+    // A progress report may have learned it after the prompt answered.
+    while let Ok(event) = events.try_recv() {
+        turn.note(&event);
+    }
+    let report = turn.end(result).await;
+    // Back before the report goes out, so the next turn finds it.
+    if let Some(mut live) = live {
+        live.idle = Some(idle_stop(&turn.manager, conv.clone()).await);
+        *lock(&conv.live) = Some(live);
+        // Checked after the process is back: `stop_agent` runs once the
+        // entry is gone, and may have looked before.
+        if !turn.manager.is_enabled(&turn.entry.key) {
+            stop_idle(std::slice::from_ref(&conv), turn.timings().stop_grace).await;
+        }
+    }
+    let turn_id = turn.req.turn_id.clone();
+    if let Some(handle) = lock(&conv.turn).as_mut().filter(|h| h.turn_id == turn_id) {
+        handle.phase = Phase::Reporting;
+    }
+    let host = turn.manager.host().as_ref();
+    if !turn.stale {
+        turn.row.report = Some(report.clone());
+        turn.save().await;
+        // Delivered or stale, the turn is over for this worker either way.
+        report::send_until_delivered(host, &report, &turn.timings().report_backoff).await;
+    }
+    clear_turn(host, &turn.req.session_id, &turn_id).await;
+    let mut slot = lock(&conv.turn);
+    if slot.as_ref().is_some_and(|h| h.turn_id == turn_id) {
+        *slot = None;
+    }
+}
+
+impl Turn {
+    fn timings(&self) -> &RunTimings {
+        &self.manager.options.run
+    }
+
+    /// `slot` holds the process while the turn runs; it is left empty when
+    /// the process was stopped.
+    async fn drive(
+        &mut self,
+        conv: &Conversation,
+        slot: &mut Option<Live>,
+        events: &mut UnboundedReceiver<TurnEvent>,
+    ) -> Result<StopReason, Failure> {
+        let builtins = self.manager.options.builtins;
+        if let Some(missing) = crate::builtin::missing_adapter(builtins, &self.entry) {
+            return Err(Failure::Other(missing.to_string()));
+        }
+        let cwd = self.folder()?;
+        let left = lock(&conv.live).take();
+        let kept = match left {
+            Some(left) => self.reuse(left, &cwd).await,
+            None => None,
+        };
+        let live = match kept {
+            Some(kept) => slot.insert(kept),
+            None => match self.start(&cwd, events).await? {
+                Some(started) => slot.insert(started),
+                None => return Ok(StopReason::Aborted),
+            },
+        };
+        if let Err(failure) = self.apply(live).await {
+            if live.process.rpc.is_closed() {
+                let live = slot.take().expect("the turn's process is up");
+                return Err(self.exited(live.process).await);
+            }
+            return Err(failure);
+        }
+        let model = live.values.model().and_then(|m| m.current);
+        self.writer.set_model(model.as_deref().unwrap_or_default());
+        // A turn stopped before its prompt never prompts.
+        let pending = std::iter::from_fn(|| events.try_recv().ok()).find_map(stops);
+        if let Some(event) = pending {
+            self.note(&event);
+            if let TurnEvent::Remove(why) = event {
+                if let Some(live) = slot.take() {
+                    live.process.stop(self.timings().stop_grace).await;
+                }
+                return Err(Failure::Other(why));
+            }
+            return Ok(StopReason::Aborted);
+        }
+        self.prompt(slot, events).await
+    }
+
+    /// A stale turn writes and saves nothing more.
+    fn note(&mut self, event: &TurnEvent) {
+        if let TurnEvent::Stale = event {
+            self.stale = true;
+            self.writer.mute();
+        }
+    }
+
+    fn folder(&self) -> Result<String, Failure> {
+        let cwd = self.req.cwd.clone().filter(|c| !c.is_empty());
+        let cwd = cwd.or_else(|| self.entry.cwd.as_ref().map(|c| c.display().to_string()));
+        let Some(cwd) = cwd else {
+            return Err(Failure::Other(format!(
+                "This conversation has no folder: open the chat in a folder, or set a working folder for {} in the acp-client settings.",
+                self.entry.name
+            )));
+        };
+        // Checked before the spawn, which would fail with ENOENT, the error
+        // of a missing command.
+        if !Path::new(&cwd).is_dir() {
+            return Err(Failure::Other(format!(
+                "The folder {cwd} does not exist any more: open the chat in another folder."
+            )));
+        }
+        Ok(cwd)
+    }
+
+    /// The process the last turn left, when it can serve this one; else it
+    /// is stopped.
+    async fn reuse(&self, mut left: Live, cwd: &str) -> Option<Live> {
+        if let Some(idle) = left.idle.take() {
+            idle.abort();
+        }
+        let same = left.fingerprint == self.entry.fingerprint() && left.cwd == cwd;
+        if same && !left.process.rpc.is_closed() {
+            return Some(left);
+        }
+        left.process.stop(self.timings().stop_grace).await;
+        None
+    }
+
+    /// `None` when the turn was stopped before the agent was ready; its
+    /// process is stopped then.
+    async fn start(
+        &mut self,
+        cwd: &str,
+        events: &mut UnboundedReceiver<TurnEvent>,
+    ) -> Result<Option<Live>, Failure> {
+        let engine_url = self.manager.iii_url();
+        let agent_path = self.manager.agent_path_for(&self.entry);
+        let entry = &self.entry;
+        let spec = SpawnSpec {
+            command: &entry.command,
+            args: &entry.args,
+            env: &entry.env,
+            engine_url: engine_url.as_deref(),
+            path: agent_path.as_deref(),
+            cwd: Path::new(cwd),
+        };
+        let (process, mut inbound) = process::spawn(&spec).map_err(|error| match error {
+            SpawnError::NotFound(_) => Failure::Other(format!(
+                "`{}` was not found on the worker's PATH.",
+                entry.command
+            )),
+            SpawnError::Failed(error) => Failure::Other(error),
+        })?;
+        let opened = tokio::select! {
+            opened = self.open(&process, &mut inbound, cwd) => opened,
+            Some(event) = next_stop(events) => {
+                self.note(&event);
+                process.stop(self.timings().stop_grace).await;
+                return match event {
+                    TurnEvent::Remove(why) => Err(Failure::Other(why)),
+                    _ => Ok(None),
+                };
+            }
+        };
+        match opened {
+            Ok((acp_session_id, values, new)) => {
+                // A reopened session has the note only if an earlier prompt
+                // carried it: a first slash command leaves it to the next
+                // prompt, which never comes if the process stops first.
+                let note_owed =
+                    new && engine_url.is_some() && self.iii_on_path(agent_path.as_deref(), cwd);
+                Ok(Some(Live {
+                    process,
+                    inbound,
+                    acp_session_id,
+                    values,
+                    fingerprint: self.entry.fingerprint(),
+                    cwd: cwd.to_string(),
+                    idle: None,
+                    note_owed,
+                }))
+            }
+            Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
+            Err(failure) => {
+                process.stop(self.timings().stop_grace).await;
+                Err(failure)
+            }
+        }
+    }
+
+    /// Whether `iii` is on the PATH the agent was started with in `cwd`.
+    fn iii_on_path(&self, agent_path: Option<&str>, cwd: &str) -> bool {
+        let entry = &self.entry;
+        match process::find_on_agent_path("iii", &entry.env, agent_path, Path::new(cwd)) {
+            Ok(()) => true,
+            Err(path) => {
+                // The PATH only at debug: it can be long and name private folders.
+                tracing::warn!(agent = %entry.key, "iii is not on the agent's PATH, so the agent is not told how to call iii functions");
+                tracing::debug!(agent = %entry.key, %path, "the PATH iii was looked up on");
+                false
+            }
+        }
+    }
+
+    /// `initialize`, then the conversation's ACP session in `cwd`: the one
+    /// the row names when the agent can resume or load it, else a new one,
+    /// which the last value tells.
+    async fn open(
+        &mut self,
+        process: &AgentProcess,
+        inbound: &mut UnboundedReceiver<Inbound>,
+        cwd: &str,
+    ) -> Result<(String, AgentCache, bool), Failure> {
+        let key = self.entry.key.clone();
+        let fingerprint = self.entry.fingerprint();
+        let mut values = AgentCache::new(&fingerprint);
+        let init = self
+            .call(process, "initialize", initialize_params())
+            .await?;
+        values.absorb_initialize(&init);
+        self.manager
+            .record_outcome(&key, |c| c.absorb_initialize(&init))
+            .await;
+        let reopened = match self.row.acp_session_id.clone() {
+            None => None,
+            // Never offered to an agent started another way.
+            Some(_) if self.row.fingerprint != fingerprint => {
+                let name = &self.entry.name;
+                // A built-in's command changes only when what is installed does.
+                let why = if self.entry.builtin {
+                    format!("{name} now starts with another command")
+                } else {
+                    format!("{name}'s settings changed")
+                };
+                self.no_resume(format!(
+                    "{why}, so this conversation starts a new agent session that does not remember the earlier messages."
+                ))
+                .await;
+                None
+            }
+            Some(id) => self.reopen(process, inbound, &mut values, id, cwd).await?,
+        };
+        let (id, new) = match reopened {
+            Some(id) => (id, None),
+            None => {
+                let params = json!({"cwd": cwd, "mcpServers": []});
+                let session = self.call(process, "session/new", params).await?;
+                let Some(id) = session.get("sessionId").and_then(Value::as_str) else {
+                    return Err(Failure::Other(
+                        "The agent opened a session without an id.".into(),
+                    ));
+                };
+                values.absorb_session(&session);
+                (id.to_string(), Some(session))
+            }
+        };
+        self.manager
+            .record_outcome(&key, |c| {
+                if let Some(session) = &new {
+                    c.absorb_session(session);
+                }
+                // A session opened, so the agent works now, whatever the
+                // last probe found.
+                c.status = ProbeStatus::Ready;
+                c.detail = None;
+            })
+            .await;
+        if new.is_some() {
+            self.row.acp_session_id = Some(id.clone());
+            self.row.fingerprint = fingerprint;
+            self.row.cwd = cwd.to_string();
+            self.save().await;
+        }
+        Ok((id, values, new.is_some()))
+    }
+
+    /// Resumes, else loads, the ACP session `id`. `None` when the agent can
+    /// do neither or either failed: the transcript then says the agent does
+    /// not remember, and a new session follows.
+    async fn reopen(
+        &mut self,
+        process: &AgentProcess,
+        inbound: &mut UnboundedReceiver<Inbound>,
+        values: &mut AgentCache,
+        id: String,
+        cwd: &str,
+    ) -> Result<Option<String>, Failure> {
+        let method = match (values.caps.resume, values.caps.load_session) {
+            (true, _) => Some("session/resume"),
+            (false, true) => Some("session/load"),
+            (false, false) => None,
+        };
+        if let Some(method) = method {
+            let params = json!({"sessionId": id, "cwd": cwd, "mcpServers": []});
+            match self.replay(process, inbound, values, method, params).await {
+                Ok(result) => {
+                    values.absorb_session(&result);
+                    return Ok(Some(id));
+                }
+                // The agent exited: the session it may still remember is kept.
+                Err(failure) if process.rpc.is_closed() => return Err(failure),
+                Err(failure @ (Failure::SignIn | Failure::Agent { .. })) => return Err(failure),
+                Err(Failure::Other(error)) => {
+                    tracing::warn!(session_id = %self.req.session_id, %method, %error, "the agent could not reopen its session");
+                }
+            }
+        }
+        let name = &self.entry.name;
+        self.no_resume(format!(
+            "{name} could not resume this conversation and does not remember the earlier messages."
+        ))
+        .await;
+        Ok(None)
+    }
+
+    /// Sends `method` and, until it answers, drops what the agent replays of
+    /// the conversation: the transcript already holds it.
+    async fn replay(
+        &self,
+        process: &AgentProcess,
+        inbound: &mut UnboundedReceiver<Inbound>,
+        values: &mut AgentCache,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, Failure> {
+        let limit = self.timings().resume;
+        let mut answer = pin!(timeout(limit, process.rpc.request(method, params)));
+        let answer = loop {
+            tokio::select! {
+                Some(message) = inbound.recv() => replayed(&process.rpc, values, message),
+                answer = &mut answer => break answer,
+            }
+        };
+        while let Ok(message) = inbound.try_recv() {
+            replayed(&process.rpc, values, message);
+        }
+        Ok(answer.map_err(|_| too_late(method, limit))??)
+    }
+
+    async fn no_resume(&mut self, message: String) {
+        let data = json!({"reason": "no_resume", "message": message, "tone": "warn"});
+        let writes = self.mapper.notice("no_resume", data);
+        self.writer.apply(writes).await;
+    }
+
+    async fn call(
+        &self,
+        process: &AgentProcess,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, Failure> {
+        let limit = self.timings().rpc;
+        let answer = timeout(limit, process.rpc.request(method, params)).await;
+        Ok(answer.map_err(|_| too_late(method, limit))??)
+    }
+
+    /// Sets the model, effort and mode the turn asks for where they differ
+    /// from the session's.
+    async fn apply(&mut self, live: &mut Live) -> Result<(), Failure> {
+        let wanted = [
+            (OptionKind::Model, self.req.model.clone()),
+            (OptionKind::Effort, self.req.thinking_level.clone()),
+            (OptionKind::Mode, self.entry.mode.clone()),
+        ];
+        for (kind, value) in wanted {
+            let (Some(value), Some(option)) = (value, option(&live.values, kind)) else {
+                continue;
+            };
+            if !option.values.iter().any(|(v, _)| *v == value) {
+                let offers: Vec<&str> = option.values.iter().map(|(v, _)| v.as_str()).collect();
+                return Err(Failure::Other(format!(
+                    "{} has no {} \"{value}\". It offers: {}.",
+                    self.entry.name,
+                    label(kind),
+                    offers.join(", ")
+                )));
+            }
+            if option.current.as_deref() == Some(value.as_str()) {
+                continue;
+            }
+            let session_id = &live.acp_session_id;
+            let (method, params) = if live.values.is_config_option(&option.id) {
+                (
+                    "session/set_config_option",
+                    json!({"sessionId": session_id, "configId": option.id, "value": value}),
+                )
+            } else if kind == OptionKind::Mode {
+                (
+                    "session/set_mode",
+                    json!({"sessionId": session_id, "modeId": value}),
+                )
+            } else {
+                (
+                    "session/set_model",
+                    json!({"sessionId": session_id, "modelId": value}),
+                )
+            };
+            let answer = self.call(&live.process, method, params).await?;
+            // A new model can bring other effort levels: the next kind is
+            // checked against the agent's updated list.
+            if live.values.absorb_config_answer(&answer) {
+                self.manager
+                    .update_cache(&self.entry.key, |c| {
+                        c.absorb_config_answer(&answer);
+                    })
+                    .await;
+            } else {
+                live.values.set_current(kind, &value);
+            }
+        }
+        Ok(())
+    }
+
+    /// A stopped turn sends `session/cancel` once, and stops the process
+    /// when the prompt has not answered within the cancel grace. It ends
+    /// aborted whatever the prompt answers. An agent that exits, or sends
+    /// nothing for the turn-idle timeout, fails the turn, and so does the
+    /// removal of its entry.
+    async fn prompt(
+        &mut self,
+        slot: &mut Option<Live>,
+        events: &mut UnboundedReceiver<TurnEvent>,
+    ) -> Result<StopReason, Failure> {
+        let turn_idle = match self.timings().turn_idle {
+            Some(turn_idle) => turn_idle,
+            None => self.manager.settings().await.1,
+        };
+        let grace = self.timings().stop_grace;
+        let live = slot.as_mut().expect("the turn's process is up");
+        let mut prompt = prompt_blocks(&self.req.message, live.values.caps.prompt_image);
+        // The agent reads a first text block that starts with `/` as a slash
+        // command; a note in front would make it plain text.
+        if live.note_owed && !starts_with_slash(&prompt) {
+            prompt.insert(0, json!({"type": "text", "text": III_CLI_NOTE}));
+            live.note_owed = false;
+        }
+        let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
+        let rpc = live.process.rpc.clone();
+        let mut answer = pin!(rpc.request("session/prompt", params));
+        let batch = self.timings().stream_batch;
+        let mut kill_at: Option<Instant> = None;
+        let mut last_inbound = Instant::now();
+        let ended = loop {
+            // Never polled while `kill_at` is unset.
+            let kill = sleep_until(kill_at.unwrap_or_else(Instant::now));
+            let quiet = sleep_until(last_inbound + turn_idle);
+            tokio::select! {
+                Some(message) = live.inbound.recv() => {
+                    last_inbound = Instant::now();
+                    self.route(live, message).await;
+                    self.writer.tick().await;
+                }
+                answer = &mut answer => break Ended::Answer(answer),
+                Some(event) = events.recv() => match event {
+                    TurnEvent::Remove(why) => break Ended::Removed(why),
+                    TurnEvent::Answer(req, reply) => {
+                        let delivered = self.answer(&req).await;
+                        if delivered {
+                            // The wait for the person is not the agent's silence.
+                            last_inbound = Instant::now();
+                        }
+                        let _ = reply.send(delivered);
+                    }
+                    event => {
+                        self.note(&event);
+                        self.cancelling = true;
+                        if kill_at.is_none() {
+                            let params = json!({"sessionId": live.acp_session_id});
+                            let _ = rpc.notify("session/cancel", params);
+                            kill_at = Some(Instant::now() + self.timings().cancel_grace);
+                        }
+                        // ACP: the client answers a cancelled prompt's
+                        // pending permission request `cancelled`.
+                        self.withdraw().await;
+                    }
+                },
+                () = kill, if kill_at.is_some() => break Ended::Killed,
+                // A pending cancel has its own deadline; a card waits for
+                // the person, not the agent.
+                () = quiet, if kill_at.is_none() && self.question.is_none() => break Ended::Quiet,
+                () = rpc.closed(), if kill_at.is_none() => break Ended::Closed,
+                () = sleep(batch) => self.writer.tick().await,
+            }
+        };
+        // While the process lives.
+        self.withdraw().await;
+        let answer = match ended {
+            Ended::Answer(Err(RpcError::Closed)) | Ended::Closed if kill_at.is_none() => {
+                self.cancelling = true;
+                while let Ok(message) = live.inbound.try_recv() {
+                    self.route(live, message).await;
+                }
+                let live = slot.take().expect("the turn's process is up");
+                return Err(self.exited(live.process).await);
+            }
+            Ended::Answer(answer) => answer,
+            Ended::Closed | Ended::Killed => {
+                if let Some(live) = slot.take() {
+                    live.process.stop(grace).await;
+                }
+                return Ok(StopReason::Aborted);
+            }
+            Ended::Quiet => {
+                let params = json!({"sessionId": live.acp_session_id});
+                let _ = rpc.notify("session/cancel", params);
+                // The cancel gets a moment to reach the agent before the stop.
+                let _ = timeout(grace, &mut answer).await;
+                if let Some(live) = slot.take() {
+                    live.process.stop(grace).await;
+                }
+                let message = format!(
+                    "{} said nothing for {} s, so acp-client stopped it.",
+                    self.entry.name,
+                    turn_idle.as_secs_f32()
+                );
+                return Err(Failure::Agent {
+                    reason: message.clone(),
+                    message,
+                    kind: ErrorKind::AgentStalled,
+                });
+            }
+            Ended::Removed(why) => {
+                if let Some(live) = slot.take() {
+                    live.process.stop(grace).await;
+                }
+                return Err(Failure::Other(why));
+            }
+        };
+        // The reader hands over every update that came before the answer
+        // before it resolves the answer.
+        while let Ok(message) = live.inbound.try_recv() {
+            self.route(live, message).await;
+        }
+        if kill_at.is_some() {
+            return Ok(StopReason::Aborted);
+        }
+        Ok(stop_reason(
+            answer?.get("stopReason").and_then(Value::as_str),
+        ))
+    }
+
+    /// The agent closed its output: waits for it to exit, and tells why the
+    /// turn failed with the end of its stderr.
+    async fn exited(&self, mut process: AgentProcess) -> Failure {
+        let grace = self.timings().stop_grace;
+        let exit = timeout(grace, process.wait()).await;
+        let tail = process.stderr_tail(EXIT_TAIL_LINES);
+        // Its output closed but it runs on: stopped like any other.
+        let exit = match exit {
+            Ok(exit) => exit,
+            Err(_) => process.stop(grace).await,
+        };
+        let how = match (exit.code, exit.signal) {
+            (Some(code), _) => format!(" (code {code})"),
+            (None, Some(signal)) => format!(" (signal {signal})"),
+            (None, None) => String::new(),
+        };
+        let name = &self.entry.name;
+        let mut message = format!("{name} exited{how}.");
+        if !tail.is_empty() {
+            let start = tail.char_indices().rev().nth(EXIT_TAIL_CHARS - 1);
+            message = format!("{message}\n\n{}", &tail[start.map_or(0, |(at, _)| at)..]);
+        }
+        let mut reason = format!("{name} exited{how}");
+        if let Some(line) = tail.lines().last().filter(|l| !l.trim().is_empty()) {
+            reason = format!("{reason}: {line}");
+        }
+        Failure::Agent {
+            message,
+            reason: reason.chars().take(REASON_CHARS).collect(),
+            kind: ErrorKind::AgentExited,
+        }
+    }
+
+    async fn route(&mut self, live: &mut Live, message: Inbound) {
+        let update = match message {
+            // Not `params["update"]`: that panics on an array or a scalar.
+            Inbound::Notification { method, mut params } if method == "session/update" => params
+                .get_mut("update")
+                .map(Value::take)
+                .unwrap_or_default(),
+            Inbound::Request { id, method, params } => {
+                match method == elicitation::METHOD {
+                    true => self.question(&live.process.rpc, id, params).await,
+                    false => self.permission(&live.process.rpc, id, params).await,
+                }
+                return;
+            }
+            // The agent stopped waiting for the open card's request.
+            Inbound::Notification { method, params } if method == "$/cancel_request" => {
+                let id = params.get("requestId");
+                if self.question.as_ref().is_some_and(|q| Some(&q.id) == id) {
+                    self.withdraw().await;
+                    self.save().await;
+                }
+                return;
+            }
+            Inbound::Notification { .. } => return,
+        };
+        match update.get("sessionUpdate").and_then(Value::as_str) {
+            Some("usage_update") => {
+                live.values.absorb_update(&update);
+                self.usage(&update);
+            }
+            Some("config_option_update" | "current_mode_update" | "available_commands_update") => {
+                live.values.absorb_update(&update);
+                self.manager
+                    .update_cache(&self.entry.key, |c| c.absorb_update(&update))
+                    .await;
+            }
+            _ => {
+                let writes = self.mapper.update(&update);
+                self.write(writes).await;
+            }
+        }
+    }
+
+    /// Writes to the transcript, and keeps the reply the boot sweep closes.
+    async fn write(&mut self, writes: Vec<Write>) {
+        let opened = writes.iter().find_map(|w| match w {
+            Write::OpenAssistant { entry_id, .. } => Some(entry_id.clone()),
+            _ => None,
+        });
+        if let Some(entry_id) = opened {
+            self.row.assistant_entry_id = Some(entry_id);
+            self.save().await;
+        }
+        self.writer.apply(writes).await;
+    }
+
+    /// The agent asks before a tool call. With `auto_allow` on, a request
+    /// with an allow option is allowed at once, with no card. Otherwise the
+    /// person answers on a card; a request that cannot be one, or that comes
+    /// while a card is open, is declined, never allowed on the person's behalf.
+    async fn permission(&mut self, rpc: &RpcClient, mut id: Value, params: Value) {
+        // Counted even when allowed, so the turn's question ids stay unique.
+        self.requests += 1;
+        let n = self.requests;
+        // ACP: once the client cancelled, its answer is `cancelled`.
+        if self.cancelling {
+            let _ = rpc.respond(id, Ok(permission::cancelled()));
+            return;
+        }
+        if self.manager.auto_allow()
+            && let Some(allow) = permission::allow_option(&params)
+        {
+            let _ = rpc.respond(id, Ok(permission::selected(&allow)));
+            return;
+        }
+        let reject = permission::reject_option(&params);
+        if self.question.is_none()
+            && let Some(card) = permission::card(&params, &self.entry.name)
+        {
+            let asked = Asked::Permission {
+                card,
+                reject: reject.clone(),
+            };
+            match self.show(rpc, id, n, asked).await {
+                Ok(()) => return,
+                Err(back) => id = back,
+            }
+        }
+        let answer = match &reject {
+            Some(reject) => permission::selected(reject),
+            None => permission::cancelled(),
+        };
+        let _ = rpc.respond(id, Ok(answer));
+        let what = permission::title(&params)
+            .map(|title| format!(" to “{title}”"))
+            .unwrap_or_default();
+        let message = format!(
+            "{} asked for permission{what} and it could not be shown as a question, so it was declined. The agent's mode in the acp-client settings decides what it may do without asking.",
+            self.entry.name
+        );
+        let data = json!({"reason": "permission_declined", "message": message, "tone": "warn"});
+        let writes = self.mapper.notice(&format!("declined_{n}"), data);
+        self.writer.apply(writes).await;
+    }
+
+    /// The agent asks the person a question (a form); `auto_allow` never
+    /// answers it. A form the card can show opens one. Anything the person
+    /// does not see is answered `cancel`, never `decline`, which would say
+    /// the person refused.
+    async fn question(&mut self, rpc: &RpcClient, mut id: Value, params: Value) {
+        self.requests += 1;
+        let n = self.requests;
+        if self.cancelling {
+            let _ = rpc.respond(id, Ok(elicitation::cancel()));
+            return;
+        }
+        if self.question.is_none()
+            && let Some(form) = elicitation::form(&params)
+        {
+            match self.show(rpc, id, n, Asked::Form(form)).await {
+                Ok(()) => return,
+                Err(back) => id = back,
+            }
+        }
+        let _ = rpc.respond(id, Ok(elicitation::cancel()));
+        if self.unshown_questions >= MAX_UNSHOWN_QUESTION_NOTICES {
+            tracing::debug!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, n, "a question the card could not show was cancelled");
+            return;
+        }
+        self.unshown_questions += 1;
+        let name = &self.entry.name;
+        let message = params["message"].as_str().unwrap_or_default();
+        let message = single_line(message, MAX_NOTICE_MESSAGE_CHARS);
+        let message = match message.is_empty() {
+            true => format!(
+                "{name} asked a question that could not be shown as a question card, so the agent was told it went unanswered."
+            ),
+            false => format!(
+                "{name} asked “{message}” and it could not be shown as a question card, so the agent was told it went unanswered."
+            ),
+        };
+        let data = json!({"reason": "question_not_shown", "message": message, "tone": "warn"});
+        let writes = self.mapper.notice(&format!("unshown_{n}"), data);
+        self.writer.apply(writes).await;
+    }
+
+    /// Opens the card `q_<turn>_<n>` for the agent's request `id`, writes it
+    /// and names it in the row; gives `id` back when `harness::ask::open`
+    /// failed.
+    async fn show(
+        &mut self,
+        rpc: &RpcClient,
+        id: Value,
+        n: u32,
+        asked: Asked,
+    ) -> Result<(), Value> {
+        let request = match &asked {
+            Asked::Permission { card, .. } => &card.request,
+            Asked::Form(form) => &form.request,
+        };
+        let question_id = format!("q_{}_{n}", self.req.turn_id);
+        let Some(details) = self.open_card(&question_id, request).await else {
+            return Err(id);
+        };
+        let writes = self.mapper.card(&question_id, request.clone(), details);
+        self.write(writes).await;
+        self.row.question_id = Some(question_id.clone());
+        self.save().await;
+        self.question = Some(OpenQuestion {
+            id,
+            question_id,
+            asked,
+            rpc: rpc.clone(),
+        });
+        Ok(())
+    }
+
+    /// `harness::ask::open`'s `AskResponse` for the card `request`; `None`
+    /// when it failed, the card then withdrawn in case the harness opened
+    /// it after the wait ran out.
+    async fn open_card(&self, question_id: &str, request: &Value) -> Option<Value> {
+        let payload = json!({
+            "session_id": self.req.session_id,
+            "turn_id": self.req.turn_id,
+            "question_id": question_id,
+            "request": request,
+        });
+        let host = self.manager.host();
+        let call = host.call(ASK_OPEN_FN, payload, ASK_OPEN_TIMEOUT_MS);
+        let limit = Duration::from_millis(ASK_OPEN_TIMEOUT_MS);
+        let opened = match timeout(limit, call).await {
+            Ok(opened) => opened,
+            Err(_) => Err("no answer in time".to_string()),
+        };
+        match opened {
+            Ok(details) => Some(details),
+            Err(error) => {
+                tracing::warn!(session_id = %self.req.session_id, %question_id, %error, "could not open the question card");
+                // A timeout reads like any other error, so every failure withdraws.
+                let payload =
+                    json!({"session_id": self.req.session_id, "question_id": question_id});
+                if let Err(error) = host.call(ASK_WITHDRAW_FN, payload, WRITE_TIMEOUT_MS).await {
+                    tracing::debug!(session_id = %self.req.session_id, %question_id, %error, "no card to withdraw");
+                }
+                None
+            }
+        }
+    }
+
+    /// The person's answer: `true` when it is for the open card, whose
+    /// choice then goes to the agent.
+    async fn answer(&mut self, req: &AnswerRequest) -> bool {
+        let Some(q) = self.question.take_if(|q| q.question_id == req.question_id) else {
+            return false;
+        };
+        let outcome = match &q.asked {
+            Asked::Permission { card, reject } => {
+                permission::outcome_for(card, reject.as_deref(), req)
+            }
+            Asked::Form(form) => elicitation::outcome(form, req),
+        };
+        let delivered = q.rpc.respond(q.id, Ok(outcome)).is_ok();
+        self.row.question_id = None;
+        self.save().await;
+        delivered
+    }
+
+    /// The turn ends, or the agent takes its request back, with the card
+    /// open: the request is answered `cancelled` (a question `cancel`) and
+    /// the card is withdrawn.
+    async fn withdraw(&mut self) {
+        let Some(q) = self.question.take() else {
+            return;
+        };
+        let answer = match q.asked {
+            Asked::Permission { .. } => permission::cancelled(),
+            Asked::Form(_) => elicitation::cancel(),
+        };
+        // A process that is gone has nothing to answer.
+        let _ = q.rpc.respond(q.id, Ok(answer));
+        self.row.question_id = None;
+        let payload = json!({"session_id": self.req.session_id, "question_id": q.question_id});
+        let host = self.manager.host();
+        // Already answered, or settled by the harness as the turn ended.
+        if let Err(error) = host.call(ASK_WITHDRAW_FN, payload, WRITE_TIMEOUT_MS).await {
+            tracing::debug!(session_id = %self.req.session_id, question_id = %q.question_id, %error, "could not withdraw the card");
+        }
+    }
+
+    /// Keeps the context window and reports it, the first time and then at
+    /// most once per `progress_every`. Never retried: the next one, or the
+    /// completed report, carries a newer one.
+    fn usage(&mut self, update: &Value) {
+        let used = update.get("used").and_then(Value::as_u64);
+        let size = update.get("size").and_then(Value::as_u64);
+        let (Some(used), Some(size)) = (used, size) else {
+            return;
+        };
+        let context = Context { used, size };
+        self.context = Some(context);
+        let every = self.timings().progress_every;
+        if self.last_progress.is_some_and(|at| at.elapsed() < every) {
+            return;
+        }
+        self.last_progress = Some(Instant::now());
+        let host = self.manager.host().clone();
+        let report = Report::progress(&self.req.session_id, &self.req.turn_id, context);
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            match report::send_once(host.as_ref(), &report).await {
+                Ok(Delivery::Ok) => {}
+                Ok(Delivery::Stale { .. }) => {
+                    let _ = events.send(TurnEvent::Stale);
+                }
+                Err(error) => {
+                    tracing::warn!(session_id = %report.session_id, turn_id = %report.turn_id, %error, "a progress report failed");
+                }
+            }
+        });
+    }
+
+    /// Closes the transcript and answers the turn's completed report.
+    async fn end(&mut self, result: Result<StopReason, Failure>) -> Report {
+        use TurnOutcome::{Cancelled, Completed, Failed};
+        // An agent that refuses quietly (a free tier that turned the request
+        // down, say) ends its turn normally having said nothing.
+        let empty = matches!(result, Ok(StopReason::End)) && self.mapper.wrote_nothing();
+        let (end, status, reason, error_kind) = match result {
+            Ok(StopReason::Aborted) => (End::Stop(StopReason::Aborted), Cancelled, None, None),
+            Ok(stop) => (End::Stop(stop), Completed, None, None),
+            Err(Failure::SignIn) => {
+                let key = &self.entry.key;
+                let cache = self.manager.cache(key).await;
+                let text = cache
+                    .unwrap_or_else(|| AgentCache::new(""))
+                    .sign_in_detail(&self.entry.command, &self.entry.args);
+                let detail = text.clone();
+                self.manager
+                    .record_outcome(key, move |c| {
+                        c.status = ProbeStatus::SignIn;
+                        c.detail = Some(detail);
+                    })
+                    .await;
+                let kind = Some(ErrorKind::AuthRequired);
+                (End::Error(text.clone()), Failed, Some(text), kind)
+            }
+            Err(Failure::Other(text)) => (End::Error(text.clone()), Failed, Some(text), None),
+            Err(Failure::Agent {
+                message,
+                reason,
+                kind,
+            }) => (End::Error(message), Failed, Some(reason), Some(kind)),
+        };
+        let writes = self.mapper.finish(end);
+        self.writer.apply(writes).await;
+        if status == Cancelled {
+            let notice = self.mapper.notice("stopped", stopped_notice());
+            self.writer.apply(notice).await;
+        }
+        if empty {
+            let message =
+                "The agent ended the turn without writing anything. Its own log may say why.";
+            let data = json!({"reason": "empty_turn", "message": message, "tone": "warn"});
+            let notice = self.mapper.notice("empty", data);
+            self.writer.apply(notice).await;
+        }
+        self.writer.flush().await;
+        let (session_id, turn_id) = (&self.req.session_id, &self.req.turn_id);
+        Report::completed(
+            session_id,
+            turn_id,
+            status,
+            reason,
+            error_kind,
+            self.context,
+        )
+    }
+
+    /// A lost row write costs only the boot sweep's view of this turn. A
+    /// stale turn's row may name the next turn already.
+    async fn save(&self) {
+        if self.stale {
+            return;
+        }
+        if let Err(error) = save_row(self.manager.host().as_ref(), &self.row).await {
+            tracing::warn!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, %error, "could not save the session row");
+        }
+    }
+}
+
+/// Closes the agent's session and stops its process once it has sat idle
+/// for the idle timeout. A turn that takes the process aborts this first.
+async fn idle_stop(manager: &Manager, conv: Arc<Conversation>) -> JoinHandle<()> {
+    let timings = &manager.options.run;
+    let after = match timings.idle {
+        Some(idle) => idle,
+        None => manager.settings().await.0,
+    };
+    let grace = timings.stop_grace;
+    tokio::spawn(async move {
+        sleep(after).await;
+        let Some(live) = lock(&conv.live).take() else {
+            return;
+        };
+        if live.values.caps.close {
+            let params = json!({"sessionId": live.acp_session_id});
+            let close = live.process.rpc.request("session/close", params);
+            let _ = timeout(CLOSE_TIMEOUT, close).await;
+        }
+        live.process.stop(grace).await;
+    })
+}
+
+/// The next event that stops the turn.
+async fn next_stop(events: &mut UnboundedReceiver<TurnEvent>) -> Option<TurnEvent> {
+    loop {
+        if let Some(event) = stops(events.recv().await?) {
+            return Some(event);
+        }
+    }
+}
+
+/// No card is open before the prompt, so an answer there finds none: its
+/// reply, dropped, says not delivered.
+fn stops(event: TurnEvent) -> Option<TurnEvent> {
+    match event {
+        TurnEvent::Answer(..) => None,
+        event => Some(event),
+    }
+}
+
+/// Keeps what a replayed message says about the session's options and
+/// window; answers what it asks, a permission request or a question, as
+/// unseen.
+fn replayed(rpc: &RpcClient, values: &mut AgentCache, message: Inbound) {
+    match message {
+        Inbound::Request { id, method, .. } => {
+            let _ = rpc.respond(id, Ok(elicitation::unshown(&method)));
+        }
+        Inbound::Notification { method, params } if method == "session/update" => {
+            let update = &params["update"];
+            let kind = update.get("sessionUpdate").and_then(Value::as_str);
+            if let Some("config_option_update" | "current_mode_update" | "usage_update") = kind {
+                values.absorb_update(update);
+            }
+        }
+        Inbound::Notification { .. } => {}
+    }
+}
+
+fn too_late(method: &str, limit: Duration) -> Failure {
+    Failure::Other(format!(
+        "The agent did not answer {method} within {} s.",
+        limit.as_secs_f32()
+    ))
+}
+
+fn option(values: &AgentCache, kind: OptionKind) -> Option<SelectOption> {
+    match kind {
+        OptionKind::Model => values.model(),
+        OptionKind::Effort => values.effort(),
+        OptionKind::Mode => values.mode(),
+    }
+}
+
+fn label(kind: OptionKind) -> &'static str {
+    match kind {
+        OptionKind::Model => "model",
+        OptionKind::Effort => "effort level",
+        OptionKind::Mode => "mode",
+    }
+}
+
+/// The first text block starts with `/`, as written.
+fn starts_with_slash(prompt: &[Value]) -> bool {
+    prompt
+        .iter()
+        .find(|block| block["type"] == "text")
+        .and_then(|block| block["text"].as_str())
+        .is_some_and(|text| text.starts_with('/'))
+}
+
+/// A user message as an ACP prompt: its text, its images when the agent
+/// takes images, never its files.
+fn prompt_blocks(message: &Value, images: bool) -> Vec<Value> {
+    let content = message.get("content").and_then(Value::as_array);
+    let blocks: Vec<Value> = content
+        .into_iter()
+        .flatten()
+        .filter_map(|block| match block.get("type")?.as_str()? {
+            "text" => Some(json!({"type": "text", "text": block.get("text")?})),
+            "image" if images => Some(json!({
+                "type": "image",
+                "mimeType": block.get("mime")?,
+                "data": block.get("data")?,
+            })),
+            _ => None,
+        })
+        .collect();
+    if blocks.is_empty() {
+        vec![json!({"type": "text", "text": ""})]
+    } else {
+        blocks
+    }
+}

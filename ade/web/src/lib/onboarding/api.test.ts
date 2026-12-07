@@ -806,12 +806,12 @@ describe('runStep check-judge', () => {
         return null
       },
     )
-    // Listen before the timers run: the step rejects while they advance.
-    const done = expect(runStep(step, context)).rejects.toThrow(
+    // Attached before the timers run: the step rejects while they advance.
+    const failed = expect(runStep(step, context)).rejects.toThrow(
       /Laya answers, but Judge did not/,
     )
     await vi.advanceTimersByTimeAsync(5_000)
-    await done
+    await failed
     expect(sets).toEqual([])
   })
 

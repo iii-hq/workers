@@ -44,6 +44,11 @@ pub struct ExtendResponse {
     /// The profile's function ids named in the text as not available in this
     /// session (unknown to the engine, or denied by the session's policy).
     pub unavailable: Vec<String>,
+    /// The profile's function ids whose contracts could not be read (the
+    /// lookup failed, which says nothing about the functions): fetch one with
+    /// `engine::functions::info` before its first call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contracts_unread: Vec<String>,
     pub note: String,
 }
 
@@ -95,6 +100,7 @@ pub fn decide(options: &TurnOptions, args: &Value) -> Decision {
             profile: profile.to_string(),
             functions: 0,
             unavailable: Vec::new(),
+            contracts_unread: Vec::new(),
             note: format!("The `{profile}` profile's text is already in your system prompt."),
         });
     }
@@ -136,9 +142,13 @@ pub fn apply(options: &mut TurnOptions, extension: &ResolvedAgent) -> ExtendResp
         unavailable: extension
             .functions
             .iter()
-            .filter(|id| digests.get(*id).is_some_and(Option::is_none))
+            .filter(|id| {
+                digests.get(*id).is_some_and(Option::is_none)
+                    && !extension.contracts_unread.contains(id)
+            })
             .cloned()
             .collect(),
+        contracts_unread: extension.contracts_unread.clone(),
     }
 }
 
@@ -203,6 +213,7 @@ mod tests {
                 .iter()
                 .map(|(id, digest)| (id.to_string(), digest.map(str::to_string)))
                 .collect(),
+            contracts_unread: Vec::new(),
         }
     }
 
@@ -304,6 +315,7 @@ mod tests {
                 profile: "workflow-run".into(),
                 functions: 1,
                 unavailable: vec!["gone::fn".into()],
+                contracts_unread: Vec::new(),
                 note: "The `workflow-run` profile's text is in your system prompt from your next reply."
                     .into(),
             }
@@ -317,6 +329,21 @@ mod tests {
             &implicit,
             "workflow::start"
         ));
+    }
+
+    /// A failed contract lookup says nothing about the function: it is
+    /// reported apart, never as unavailable, and its digest stays unread.
+    #[test]
+    fn a_contract_whose_lookup_failed_is_not_reported_unavailable() {
+        let mut options = as_profile("workflow");
+        let mut run = extension("workflow-run", &[("gone::fn", None), ("slow::fn", None)]);
+        run.contracts_unread = vec!["slow::fn".into()];
+        let response = apply(&mut options, &run);
+        assert_eq!(response.unavailable, ["gone::fn"]);
+        assert_eq!(response.contracts_unread, ["slow::fn"]);
+        assert_eq!(options.preloaded_contracts.unwrap()["slow::fn"], None);
+        let details = result(&response).details;
+        assert_eq!(details["contracts_unread"], json!(["slow::fn"]));
     }
 
     #[test]

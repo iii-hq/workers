@@ -1823,6 +1823,28 @@ export function startingModel(
 }
 
 /**
+ * The model a draft on another harness starts on, from that harness's own
+ * list: `startingModel`'s order, and never a model the list does not hold.
+ * `null` while the list on hand was read for a different harness.
+ */
+export function harnessStartingModel(
+  listHarness: string | null,
+  harness: string,
+  lastModel: ModelId | null,
+  catalogKeys: readonly string[],
+  preferredModel: ModelId | null,
+): ModelId | null {
+  if (listHarness !== harness) return null
+  const pick = startingModel(
+    lastModel,
+    new Set(catalogKeys),
+    preferredModel,
+    catalogKeys[0] ?? null,
+  )
+  return pick && catalogKeys.includes(pick) ? pick : null
+}
+
+/**
  * The page a chat opens on: the newest `TRANSCRIPT_TAIL_PAGE_LIMIT` blocks.
  * A session-manager that predates `session::messages-tail` answers
  * `function_not_found`; the console then reads the whole transcript as it
@@ -3474,7 +3496,11 @@ export function useConversations(
   const setHarness = useCallback(
     (id: string, harness: string, model: ModelId | null) => {
       patchConversation(id, (c) =>
-        c.draft && c.harness !== harness ? { ...c, harness, model } : c,
+        // Same harness, other model: a draft moving onto the harness's own
+        // starting model, which is not the person's pick and is not saved as one.
+        c.draft && (c.harness !== harness || c.model !== model)
+          ? { ...c, harness, model }
+          : c,
       )
     },
     [patchConversation],

@@ -334,6 +334,28 @@ impl EngineClient {
         let items = resp.get("functions").and_then(Value::as_array)?;
         Some(items.iter().filter_map(descriptor_of).collect())
     }
+
+    /// Whether the engine answers `not_found` for `function_id` in
+    /// `namespace`. A failed call, an engine without batch support and any
+    /// other answer (`forbidden`, a detail) read as `false`. The read is
+    /// short: it runs inside a step, and a slow one only lets the call go on.
+    pub async fn function_not_found(&self, namespace: &str, function_id: &str) -> bool {
+        self.iii
+            .call(CallRequest {
+                function_id: "engine::functions::info".into(),
+                payload: json!({ "function_ids": [function_id], "namespace": namespace }),
+                action: None,
+                timeout_ms: Some(ENGINE_EPOCH_PROBE_TIMEOUT_MS),
+            })
+            .await
+            .is_ok_and(|resp| {
+                resp["functions"].as_array().is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item["function_id"] == function_id && item["error"] == "not_found"
+                    })
+                })
+            })
+    }
 }
 
 /// Compose starts project workers in the project namespace, while its control

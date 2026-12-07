@@ -1,0 +1,18 @@
+iii: v1
+name: acp-client
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: acp-client
+tags: [acp, agents, harness, cli]
+description: ACP client. Launches Agent Client Protocol agent CLIs (OpenCode, Antigravity and others) on the host and makes each one a Chat harness, acp-<agent>, with its own models, sign-in state and conversations, and shows its agents' tool calls as Chat cards in the console.
+# No runtime.base_image: the worker must run on the host to reach the agent
+# CLIs and their sign-ins.
+dependencies:
+  configuration: "latest"
+  state: "latest"
+  # 1.4.0 or newer: the `harness` field of a session.
+  session-manager: "latest"
+  harness: "latest"

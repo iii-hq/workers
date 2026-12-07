@@ -1,0 +1,874 @@
+//! The agents the worker runs: the configuration as loaded, each agent's
+//! cached probe, the probes themselves, and the per-agent functions.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime};
+
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde_json::{Map, Value};
+use tokio::task::JoinHandle;
+
+use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
+use crate::builtin::{Builtin, Found, declared_files, detect, merge, missing_adapter};
+use crate::cache::{AgentCache, ProbeStatus, SCOPE};
+use crate::config::{AgentEntry, Issue, RawConfig, Settings, parse};
+use crate::describe;
+use crate::functions::agent_functions;
+use crate::host::{Host, state_get, state_set};
+use crate::probe::{ProbeTimings, probe};
+use crate::reconcile::Registry;
+use crate::runtime::{RunTimings, Runs};
+
+/// How long an apply waits for the built-ins' detection, which stats files
+/// and can hang on a stale network mount.
+const DETECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How often the recheck runs, unless `ManagerOptions.recheck_every` says otherwise.
+pub const RECHECK_EVERY: Duration = Duration::from_secs(300);
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct AgentRow {
+    /// The key of the agent's entry.
+    pub agent: String,
+    /// `acp-<agent>`.
+    pub harness: String,
+    pub name: String,
+    /// The command the agent starts with; for a built-in, with its arguments.
+    pub command: String,
+    /// `ready`, `sign_in`, `install`, `soon` or `disabled`.
+    pub state: String,
+    pub detail: Option<String>,
+    /// The agent's own name and version, from its last probe.
+    pub agent_name: Option<String>,
+    pub agent_version: Option<String>,
+    pub live_sessions: usize,
+    /// Made from a row of the table of known agent CLIs, not written by the person.
+    pub builtin: bool,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct AgentsList {
+    pub agents: Vec<AgentRow>,
+    /// The entries that were skipped, and settings that fell back to a default.
+    pub issues: Vec<Issue>,
+}
+
+#[derive(Default)]
+pub struct ManagerOptions {
+    pub probe: ProbeTimings,
+    pub run: RunTimings,
+    /// The engine the worker connected to, given to agents as `III_URL`.
+    /// `None` keeps agents from being told about the iii command line tool.
+    pub engine_url: Option<String>,
+    /// Where the agent PATH comes from. The default runs no shell and adds
+    /// no folder, so a test never runs the person's shell.
+    pub paths: PathSources,
+    /// The known agent CLIs looked for on the agent PATH. The default looks
+    /// for none, so a test never starts a CLI installed on the machine.
+    pub builtins: &'static [Builtin],
+    /// How often the timer of `start_rechecks` runs a recheck; `None` is
+    /// [`RECHECK_EVERY`].
+    pub recheck_every: Option<Duration>,
+    /// How long an apply waits for the built-ins' detection; `None` is 5 s.
+    pub detect_timeout: Option<Duration>,
+    /// Run at the start of each detection, on its blocking thread, so a test
+    /// can hold a detection the way a dead mount would.
+    #[cfg(feature = "test-fixtures")]
+    pub detect_hook: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// A found file as a detection saw it: canonical path, length and modified time.
+type FileStamp = (Option<PathBuf>, Option<(u64, SystemTime)>);
+
+struct Inner {
+    settings: Settings,
+    /// Only for enabled entries, and always for the entry's fingerprint.
+    caches: HashMap<String, AgentCache>,
+    shell: ShellRead,
+    /// The file of each row the latest detection that returned found, by
+    /// key: the one a recheck watches (`claude` for Claude Code through `npx`).
+    found_files: HashMap<String, FileStamp>,
+    /// For a built-in whose last probe failed: its file as the detection
+    /// before that probe saw it. A recheck probes it again only once its
+    /// file changed, so a program that only shares a row's name is not
+    /// started on every recheck.
+    failed_files: HashMap<String, FileStamp>,
+    /// How many whole results each agent's cache took: a probe's, or what a
+    /// turn's `initialize` and `session/new` found. A probe started before
+    /// the latest one is older than it.
+    outcomes: HashMap<String, u64>,
+}
+
+/// The login shell's PATH and its one read at a time.
+#[derive(Default)]
+struct ShellRead {
+    /// The last PATH a read got; a failed read keeps it.
+    path: Option<String>,
+    running: bool,
+    /// A read was started since boot or since `login_shell_path` was last off.
+    started: bool,
+    /// The last read failed and that was logged at `warn`.
+    warned: bool,
+}
+
+/// What a detection of built-ins gives: the rows found and the files the
+/// raw entries' commands run.
+type Detection = (Vec<Found>, Vec<PathBuf>);
+
+/// Only touched while `applying` is held.
+#[derive(Default)]
+struct Applying {
+    /// The last entry read from the engine and applied: a re-apply applies it again.
+    stored: Option<RawConfig>,
+    /// The last detection, kept while it has not returned: `spawn_blocking`
+    /// cannot be cancelled, and one stuck on a dead mount must not pile up.
+    detection: Option<JoinHandle<Detection>>,
+    /// A detection was missed since the last that returned, and that was logged at `warn`.
+    missed: bool,
+}
+
+pub struct Manager {
+    host: Arc<dyn Host>,
+    pub(crate) options: ManagerOptions,
+    registry: Registry,
+    /// The conversations, by iii session id.
+    pub(crate) runs: Runs,
+    /// Never held across an await, so describe never waits on the engine.
+    inner: Mutex<Inner>,
+    applying: tokio::sync::Mutex<Applying>,
+    /// Held from a cache change to its `state::set`, so state ends with the last one.
+    writes: tokio::sync::Mutex<()>,
+    /// One probe at a time per agent.
+    probes: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// One recheck at a time.
+    rechecking: tokio::sync::Mutex<()>,
+    /// The task of `start_rechecks`.
+    rechecks: Mutex<Option<JoinHandle<()>>>,
+    /// Set first by `shutdown`: no apply, probe or timer runs after it.
+    closing: AtomicBool,
+}
+
+impl Manager {
+    pub fn new(host: Arc<dyn Host>, options: ManagerOptions) -> Arc<Manager> {
+        Arc::new(Manager {
+            host,
+            options,
+            registry: Registry::default(),
+            runs: Runs::default(),
+            inner: Mutex::new(Inner {
+                settings: parse(&RawConfig(Map::new())),
+                caches: HashMap::new(),
+                shell: ShellRead::default(),
+                found_files: HashMap::new(),
+                failed_files: HashMap::new(),
+                outcomes: HashMap::new(),
+            }),
+            applying: tokio::sync::Mutex::default(),
+            writes: tokio::sync::Mutex::new(()),
+            probes: Mutex::new(HashMap::new()),
+            rechecking: tokio::sync::Mutex::new(()),
+            rechecks: Mutex::new(None),
+            closing: AtomicBool::new(false),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Diffs the agents, loads and probes the added or changed ones, and
+    /// registers the functions of every enabled agent. A boot is the add of
+    /// every agent, so it probes them all.
+    pub async fn apply_config(self: &Arc<Self>, raw: RawConfig) {
+        let mut applying = self.applying.lock().await;
+        self.apply(&mut applying, raw, true).await;
+    }
+
+    /// Applies the stored entry again, so built-ins follow the agent PATH,
+    /// and gives the keys whose probe it started. Does nothing before an
+    /// entry was read.
+    ///
+    /// Boxed: an apply can start a shell read, which re-applies, and the
+    /// compiler cannot size a future that contains itself.
+    pub(crate) fn reapply(
+        self: &Arc<Self>,
+    ) -> Pin<Box<dyn Future<Output = Vec<String>> + Send + '_>> {
+        Box::pin(async move {
+            let mut applying = self.applying.lock().await;
+            let Some(raw) = applying.stored.clone() else {
+                return vec![];
+            };
+            self.apply(&mut applying, raw, false).await
+        })
+    }
+
+    /// `from_engine`: `raw` was just read from the engine. A re-apply keeps
+    /// `auto_allow` off when it is off now: a failed reload turned it off,
+    /// and the stored entry says nothing about that failure. Gives the keys
+    /// whose probe it started.
+    async fn apply(
+        self: &Arc<Self>,
+        applying: &mut Applying,
+        raw: RawConfig,
+        from_engine: bool,
+    ) -> Vec<String> {
+        // Else a shell read or recheck that ends after `shutdown` registers
+        // the agents again and starts their probes.
+        if self.is_closing() {
+            return vec![];
+        }
+        let mut new = parse(&raw);
+        let detection = self.detect_builtins(applying, &raw, &new).await;
+        // A detection can outlast the start of `shutdown`.
+        if self.is_closing() {
+            return vec![];
+        }
+        let old = self.lock().settings.clone();
+        let missed = detection.is_none();
+        let (found, declared) = detection.unwrap_or_default();
+        if !missed {
+            self.lock().found_files = found
+                .iter()
+                .map(|f| (f.key.to_string(), (f.canonical.clone(), f.stamp)))
+                .collect();
+        }
+        // A CLI missing for a moment (mid reinstall) must not end a turn.
+        let keep = |e: &AgentEntry| missed || self.runs.live_sessions(&e.key) > 0;
+        merge(
+            &mut new,
+            &raw,
+            self.options.builtins,
+            &found,
+            &declared,
+            &old,
+            &keep,
+        );
+        if from_engine {
+            applying.stored = Some(raw);
+        } else {
+            new.auto_allow &= old.auto_allow;
+        }
+        // Else an entry that fails a check just never shows in the Chat.
+        if logs_issues(from_engine, &new.issues, &old.issues) {
+            for i in &new.issues {
+                tracing::warn!(path = %i.path, "{}", i.message);
+            }
+        }
+        let enabled = |s: &Settings, key: &str| s.agents.get(key).filter(|e| !e.disabled).cloned();
+        let (fresh, gone, shell) = {
+            let mut inner = self.lock();
+            let old = &inner.settings;
+            // Removed, disabled or now invalid, with the text its running
+            // turns end with.
+            let gone: Vec<(String, String)> = old
+                .agents
+                .values()
+                .filter(|e| !e.disabled && enabled(&new, &e.key).is_none())
+                .map(|e| (e.key.clone(), gone_reason(e, &new)))
+                .collect();
+            let fresh: Vec<AgentEntry> = new
+                .agents
+                .values()
+                .filter(|e| !e.disabled)
+                // A built-in and an entry of the person's can run the same
+                // launch (the bare `claude-agent-acp`): neither keeps the other's state.
+                .filter(|e| {
+                    enabled(old, &e.key).is_none_or(|o| {
+                        o.fingerprint() != e.fingerprint() || o.builtin != e.builtin
+                    })
+                })
+                .cloned()
+                .collect();
+            for key in gone
+                .iter()
+                .map(|(k, _)| k)
+                .chain(fresh.iter().map(|e| &e.key))
+            {
+                inner.caches.remove(key);
+            }
+            inner.settings = new;
+            let Inner {
+                settings,
+                failed_files,
+                ..
+            } = &mut *inner;
+            failed_files.retain(|key, _| enabled(settings, key).is_some_and(|e| e.builtin));
+            let shell = self.claim_shell_read(&mut inner);
+            (fresh, gone, shell)
+        };
+        // In the background: a login shell runs the person's startup files.
+        if let Some(shell) = shell {
+            let manager = self.clone();
+            tokio::spawn(async move { manager.read_shell(shell).await });
+        }
+        let probed: Vec<String> = fresh.iter().map(|e| e.key.clone()).collect();
+        for entry in fresh {
+            self.load_cache(&entry).await;
+            let manager = self.clone();
+            tokio::spawn(async move { manager.run_probe(&entry.key, false).await });
+        }
+        let wanted = {
+            let inner = self.lock();
+            inner
+                .settings
+                .agents
+                .values()
+                .filter(|e| !e.disabled)
+                .flat_map(|e| agent_functions(self, e))
+                .collect()
+        };
+        // The cache reads above are engine calls: shutdown may have started meanwhile.
+        if self.is_closing() {
+            return vec![];
+        }
+        self.registry.apply(self.host.as_ref(), wanted).await;
+        for (key, why) in gone {
+            self.stop_agent(&key, why).await;
+        }
+        probed
+    }
+
+    /// The built-ins found on the agent PATH `new.login_shell_path` gives.
+    /// `None` when the detection timed out, failed, or could not start
+    /// because the last one has not returned: then no built-in is added and
+    /// none removed for being missing.
+    async fn detect_builtins(
+        &self,
+        applying: &mut Applying,
+        raw: &RawConfig,
+        new: &Settings,
+    ) -> Option<Detection> {
+        let table = self.options.builtins;
+        // With `auto_detect` off `merge` adds nothing: no folder is searched.
+        if table.is_empty() || !new.auto_detect {
+            return Some(Detection::default());
+        }
+        let missed = |applying: &mut Applying, why: &str| {
+            if std::mem::replace(&mut applying.missed, true) {
+                tracing::debug!(%why, "no detection of installed agent CLIs this time");
+            } else {
+                tracing::warn!(%why, "no detection of installed agent CLIs this time; the built-in agents stay as they were");
+            }
+            None
+        };
+        if applying
+            .detection
+            .as_ref()
+            .is_some_and(|d| !d.is_finished())
+        {
+            return missed(applying, "the last detection has not returned");
+        }
+        let path = self.agent_path_with(new.login_shell_path);
+        let raw = raw.clone();
+        #[cfg(feature = "test-fixtures")]
+        let hook = self.options.detect_hook.clone();
+        let detection = applying
+            .detection
+            .insert(tokio::task::spawn_blocking(move || {
+                #[cfg(feature = "test-fixtures")]
+                if let Some(hook) = hook {
+                    hook();
+                }
+                let path = path.as_deref();
+                (detect(table, path), declared_files(&raw, path))
+            }));
+        let timeout = self.options.detect_timeout.unwrap_or(DETECT_TIMEOUT);
+        match tokio::time::timeout(timeout, detection).await {
+            Err(_) => missed(applying, "it timed out"),
+            Ok(joined) => {
+                applying.detection = None;
+                match joined {
+                    Ok(detection) => {
+                        applying.missed = false;
+                        Some(detection)
+                    }
+                    Err(error) => missed(applying, &error.to_string()),
+                }
+            }
+        }
+    }
+
+    /// The shell to read now, if any: only when `login_shell_path` is on and
+    /// no read was started since boot or since it was last seen off, so rc
+    /// files that start a program (`eval $(ssh-agent)`) run once, not on
+    /// every apply.
+    fn claim_shell_read(&self, inner: &mut Inner) -> Option<PathBuf> {
+        let state = &mut inner.shell;
+        if !inner.settings.login_shell_path {
+            state.started = false;
+            return None;
+        }
+        if state.started || state.running {
+            return None;
+        }
+        state.started = true;
+        let Some(shell) = self.options.paths.shell.clone() else {
+            tracing::debug!("no login shell found, so the agent PATH has nothing from one");
+            return None;
+        };
+        state.running = true;
+        Some(shell)
+    }
+
+    /// One read, and one more with the longer bound when it timed out. A
+    /// failure keeps the last PATH read.
+    async fn read_shell(self: &Arc<Self>, shell: PathBuf) {
+        let paths = &self.options.paths;
+        let mut read = read_shell_path(&shell, paths.shell_timeout).await;
+        if read.as_ref().is_err_and(|why| why.starts_with("timed out")) {
+            read = read_shell_path(&shell, paths.shell_retry_timeout).await;
+        }
+        let mut inner = self.lock();
+        let state = &mut inner.shell;
+        state.running = false;
+        let shell = shell.display();
+        match read {
+            Ok(path) => {
+                tracing::debug!(%shell, %path, "read PATH from the login shell");
+                let changed = state.path.as_ref() != Some(&path);
+                state.path = Some(path);
+                state.warned = false;
+                drop(inner);
+                // A CLI only on the shell PATH shows now, not at the next recheck.
+                if changed {
+                    let manager = self.clone();
+                    tokio::spawn(async move { manager.reapply().await });
+                }
+            }
+            Err(reason) if !state.warned => {
+                state.warned = true;
+                tracing::warn!(%shell, %reason, "could not read PATH from the login shell; agents get the worker's PATH and the usual install folders");
+            }
+            Err(reason) => {
+                tracing::debug!(%shell, %reason, "could not read PATH from the login shell")
+            }
+        }
+    }
+
+    /// The stored probe of `entry`, kept when it was for the same launch.
+    async fn load_cache(&self, entry: &AgentEntry) {
+        let stored = match state_get(self.host.as_ref(), SCOPE, &entry.key).await {
+            Ok(stored) => stored,
+            Err(error) => {
+                tracing::warn!(agent = %entry.key, %error, "could not read the cached probe");
+                None
+            }
+        };
+        let Some(stored) = stored else { return };
+        match serde_json::from_value::<AgentCache>(stored) {
+            Ok(cache) if cache.fingerprint == entry.fingerprint() => {
+                // The runtime may have filled it meanwhile, and that is newer.
+                self.lock().caches.entry(entry.key.clone()).or_insert(cache);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(agent = %entry.key, %error, "ignoring an unreadable cached probe")
+            }
+        }
+    }
+
+    /// The lock that keeps the probes of `key` one at a time.
+    fn probe_lock(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut probes = self.probes.lock().unwrap_or_else(|e| e.into_inner());
+        probes.entry(key.to_string()).or_default().clone()
+    }
+
+    async fn run_probe(&self, key: &str, asked: bool) {
+        let one = self.probe_lock(key);
+        let _one = one.lock().await;
+        self.probe_held(key, asked).await;
+    }
+
+    /// The probe of `key`; the caller holds its probe lock. `asked`: a person
+    /// asked for it, so its result is stored even when a turn stored a newer one.
+    async fn probe_held(&self, key: &str, asked: bool) {
+        if self.is_closing() {
+            return;
+        }
+        let Some(entry) = self.entry(key).await else {
+            return;
+        };
+        let (file, before) = {
+            let inner = self.lock();
+            let file = inner.found_files.get(key).cloned();
+            (file, inner.outcomes.get(key).copied())
+        };
+        let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(&entry));
+        let cache = match missing_adapter(self.options.builtins, &entry) {
+            // Nothing to start: failed, so a recheck waits for its file to change.
+            Some(missing) => AgentCache {
+                status: ProbeStatus::Failed,
+                detail: Some(missing.to_string()),
+                ..AgentCache::new(&entry.fingerprint())
+            },
+            None => {
+                probe(
+                    &entry,
+                    engine_url.as_deref(),
+                    agent_path.as_deref(),
+                    &self.options.probe,
+                )
+                .await
+            }
+        };
+        let _write = self.writes.lock().await;
+        {
+            let mut inner = self.lock();
+            // The entry changed while it ran: its own probe follows this one.
+            let current = inner.settings.agents.get(key).filter(|e| !e.disabled);
+            if current.is_none_or(|e| e.fingerprint() != cache.fingerprint) {
+                return;
+            }
+            // A turn's `initialize` or `session/new` ended while it ran (a
+            // turn takes no probe lock): what that turn found is newer than
+            // this probe's start. A live session's option or mode update is not.
+            if !asked && inner.outcomes.get(key).copied() != before {
+                return;
+            }
+            *inner.outcomes.entry(key.to_string()).or_default() += 1;
+            inner.caches.insert(key.to_string(), cache.clone());
+            match file.filter(|_| entry.builtin && cache.status == ProbeStatus::Failed) {
+                Some(file) => inner.failed_files.insert(key.to_string(), file),
+                None => inner.failed_files.remove(key),
+            };
+        }
+        self.persist(key, &cache).await;
+    }
+
+    /// The timed pass: the built-ins follow the agent PATH (the stored entry
+    /// applied again; the shell is not read), then each agent that is not
+    /// ready is probed again, one after another. False at once when a
+    /// recheck is already running.
+    pub async fn recheck(self: &Arc<Self>) -> bool {
+        let Ok(_one) = self.rechecking.try_lock() else {
+            return false;
+        };
+        // The re-apply just started the probe of these: once is enough.
+        let probed = self.reapply().await;
+        let keys: Vec<String> = self.lock().settings.agents.keys().cloned().collect();
+        for key in keys.into_iter().filter(|k| !probed.contains(k)) {
+            let lock = self.probe_lock(&key);
+            // A probe already running for it tells what this one would.
+            let Ok(_probing) = lock.try_lock() else {
+                continue;
+            };
+            if !self.probes_again(&key) {
+                continue;
+            }
+            tracing::debug!(agent = %key, "the recheck probes the agent again");
+            self.probe_held(&key, false).await;
+        }
+        true
+    }
+
+    /// True for an enabled agent whose last probe did not end ready and that
+    /// has no live process or running turn. A `failed` built-in only once its
+    /// file changed. No cache: its first probe is still running.
+    fn probes_again(&self, key: &str) -> bool {
+        let inner = self.lock();
+        let Some(entry) = inner.settings.agents.get(key).filter(|e| !e.disabled) else {
+            return false;
+        };
+        let Some(cache) = inner.caches.get(key) else {
+            return false;
+        };
+        let unchanged = || {
+            let failed = inner.failed_files.get(key);
+            failed.is_some_and(|f| inner.found_files.get(key) == Some(f))
+        };
+        cache.status != ProbeStatus::Ready
+            && self.runs.live_sessions(key) == 0
+            && !(entry.builtin && cache.status == ProbeStatus::Failed && unchanged())
+    }
+
+    /// Runs a recheck every `recheck_every`, the first one interval from now,
+    /// until `shutdown`. A second call, or one after `shutdown`, starts nothing.
+    pub fn start_rechecks(self: &Arc<Self>) {
+        let mut task = self.rechecks.lock().unwrap_or_else(|e| e.into_inner());
+        // Read under the lock `shutdown` takes the task with, after it set
+        // `closing`: a timer started before is aborted there, none after.
+        if task.is_some() || self.is_closing() {
+            return;
+        }
+        let every = self.options.recheck_every.unwrap_or(RECHECK_EVERY);
+        let manager = Arc::downgrade(self);
+        *task = Some(tokio::spawn(async move {
+            let start = tokio::time::Instant::now() + every;
+            let mut ticks = tokio::time::interval_at(start, every);
+            // A recheck that outlasts the interval makes the next tick skip.
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                let Some(manager) = manager.upgrade() else {
+                    return;
+                };
+                manager.recheck().await;
+            }
+        }));
+    }
+
+    async fn persist(&self, key: &str, cache: &AgentCache) {
+        let value = serde_json::to_value(cache).expect("the cache serializes");
+        if let Err(error) = state_set(self.host.as_ref(), SCOPE, key, value).await {
+            tracing::warn!(agent = %key, %error, "could not store the cached probe");
+        }
+    }
+
+    fn unknown(key: &str) -> String {
+        format!("No agent `{key}` is configured, or it is disabled.")
+    }
+
+    fn snapshot(&self, key: &str) -> Result<(AgentEntry, Option<AgentCache>), String> {
+        let inner = self.lock();
+        let entry = inner.settings.agents.get(key).filter(|e| !e.disabled);
+        let entry = entry.cloned().ok_or_else(|| Self::unknown(key))?;
+        Ok((entry, inner.caches.get(key).cloned()))
+    }
+
+    /// From the cache alone: never starts a process.
+    pub async fn describe(&self, key: &str) -> Result<Value, String> {
+        let (entry, cache) = self.snapshot(key)?;
+        Ok(describe::describe(&entry, cache.as_ref()))
+    }
+
+    pub async fn models(&self, key: &str) -> Result<Value, String> {
+        let (entry, cache) = self.snapshot(key)?;
+        Ok(describe::models(&entry, cache.as_ref()))
+    }
+
+    pub async fn list(&self) -> AgentsList {
+        let inner = self.lock();
+        let agents = inner
+            .settings
+            .agents
+            .values()
+            .map(|e| row(e, inner.caches.get(&e.key), self.runs.live_sessions(&e.key)))
+            .collect();
+        AgentsList {
+            agents,
+            issues: inner.settings.issues.clone(),
+        }
+    }
+
+    /// Probes the agent now, after any probe already running for it.
+    pub async fn probe(self: &Arc<Self>, key: &str) -> Result<AgentRow, String> {
+        self.snapshot(key)?;
+        self.run_probe(key, true).await;
+        let (entry, cache) = self.snapshot(key)?;
+        Ok(row(&entry, cache.as_ref(), self.runs.live_sessions(key)))
+    }
+
+    /// The enabled entry of `key`.
+    pub async fn entry(&self, key: &str) -> Option<AgentEntry> {
+        self.snapshot(key).ok().map(|(entry, _)| entry)
+    }
+
+    pub async fn cache(&self, key: &str) -> Option<AgentCache> {
+        self.lock().caches.get(key).cloned()
+    }
+
+    /// Applies `f` to the agent's cache, a new one when none is cached, and
+    /// stores it. Does nothing for a key with no enabled entry. For a live
+    /// session's partial update: a probe running meanwhile still stores its result.
+    pub async fn update_cache(&self, key: &str, f: impl FnOnce(&mut AgentCache) + Send) {
+        self.write_cache(key, false, f).await;
+    }
+
+    /// `update_cache` with what a turn's `initialize` or `session/new` found:
+    /// newer than any probe already running, which then stores nothing.
+    pub(crate) async fn record_outcome(&self, key: &str, f: impl FnOnce(&mut AgentCache) + Send) {
+        self.write_cache(key, true, f).await;
+    }
+
+    async fn write_cache(&self, key: &str, outcome: bool, f: impl FnOnce(&mut AgentCache) + Send) {
+        let _write = self.writes.lock().await;
+        let cache = {
+            let mut inner = self.lock();
+            let Some(fingerprint) = inner
+                .settings
+                .agents
+                .get(key)
+                .filter(|e| !e.disabled)
+                .map(AgentEntry::fingerprint)
+            else {
+                return;
+            };
+            let cache = inner
+                .caches
+                .entry(key.to_string())
+                .or_insert_with(|| AgentCache::new(&fingerprint));
+            f(cache);
+            let cache = cache.clone();
+            if outcome {
+                *inner.outcomes.entry(key.to_string()).or_default() += 1;
+            }
+            cache
+        };
+        self.persist(key, &cache).await;
+    }
+
+    pub fn host(&self) -> &Arc<dyn Host> {
+        &self.host
+    }
+
+    /// `(idle_timeout, turn_idle_timeout)`.
+    pub async fn settings(&self) -> (Duration, Duration) {
+        let inner = self.lock();
+        (
+            inner.settings.idle_timeout,
+            inner.settings.turn_idle_timeout,
+        )
+    }
+
+    /// The `III_URL` agents get: the engine's, unless `iii_cli` is off.
+    pub(crate) fn iii_url(&self) -> Option<String> {
+        let on = self.lock().settings.iii_cli;
+        self.options.engine_url.clone().filter(|_| on)
+    }
+
+    /// What an agent's command is looked up on and its `PATH`, unless its
+    /// entry's `env` sets one. Built when used, so a CLI installed into a
+    /// usual folder since boot is found.
+    pub fn agent_path(&self) -> Option<String> {
+        let on = self.lock().settings.login_shell_path;
+        self.agent_path_with(on)
+    }
+
+    /// The agent PATH of `entry`. A built-in's starts with the folder of the
+    /// file it runs, so a CLI found through the shell PATH finds its own
+    /// `node` before an older one on the worker PATH.
+    pub(crate) fn agent_path_for(&self, entry: &AgentEntry) -> Option<String> {
+        let path = self.agent_path();
+        if !entry.builtin {
+            return path;
+        }
+        let folder = Path::new(&entry.command).parent().and_then(Path::to_str);
+        build(folder, path.as_deref(), &[])
+    }
+
+    /// The worker PATH, then the last shell PATH read when
+    /// `login_shell_path`, then the usual folders that are usable now.
+    fn agent_path_with(&self, login_shell_path: bool) -> Option<String> {
+        let paths = &self.options.paths;
+        let worker = paths.worker.clone().or_else(|| std::env::var("PATH").ok());
+        if cfg!(windows) {
+            return build(worker.as_deref(), None, &[]);
+        }
+        let shell = if login_shell_path {
+            self.lock().shell.path.clone()
+        } else {
+            None
+        };
+        let folders = usable_folders(&paths.well_known, paths.home.as_deref());
+        build(worker.as_deref(), shell.as_deref(), &folders)
+    }
+
+    /// Read per request, so a change reaches agents that are already running.
+    pub(crate) fn auto_allow(&self) -> bool {
+        self.lock().settings.auto_allow
+    }
+
+    /// Fails closed when the entry could not be re-read. Waits for an apply
+    /// in flight, so an older read cannot turn the switch back on after it.
+    pub(crate) async fn turn_auto_allow_off(&self) {
+        let _applying = self.applying.lock().await;
+        self.lock().settings.auto_allow = false;
+    }
+
+    /// True while `key` has an enabled entry.
+    pub(crate) fn is_enabled(&self, key: &str) -> bool {
+        self.snapshot(key).is_ok()
+    }
+
+    fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::SeqCst)
+    }
+
+    pub async fn shutdown(&self) {
+        // First: an apply, probe or recheck after the registry is cleared
+        // would register the agents again and start their CLIs.
+        self.closing.store(true, Ordering::SeqCst);
+        let task = self
+            .rechecks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(task) = task {
+            task.abort();
+            let _ = task.await;
+        }
+        self.stop_all().await;
+        self.registry.clear().await;
+    }
+}
+
+fn row(entry: &AgentEntry, cache: Option<&AgentCache>, live_sessions: usize) -> AgentRow {
+    let (state, detail) = if entry.disabled {
+        ("disabled".to_string(), None)
+    } else {
+        let described = describe::describe(entry, cache);
+        let text = |field: &str| described[field].as_str().map(str::to_string);
+        (text("state").unwrap_or_default(), text("detail"))
+    };
+    let info = cache.and_then(|c| c.agent_info.as_ref());
+    AgentRow {
+        agent: entry.key.clone(),
+        harness: entry.harness_id(),
+        name: entry.name.clone(),
+        command: crate::builtin::command_line(entry),
+        state,
+        detail,
+        agent_name: info.map(|i| i.title.clone().unwrap_or_else(|| i.name.clone())),
+        agent_version: info.and_then(|i| i.version.clone()),
+        live_sessions,
+        builtin: entry.builtin,
+    }
+}
+
+/// A re-apply of the stored entry would log the same issues again on every
+/// shell read and recheck.
+fn logs_issues(fresh: bool, new: &[Issue], current: &[Issue]) -> bool {
+    fresh || new != current
+}
+
+/// The text the running turns of `gone`, an entry `new` no longer enables, end with.
+fn gone_reason(gone: &AgentEntry, new: &Settings) -> String {
+    let name = &gone.name;
+    if new.agents.get(&gone.key).is_some_and(|n| n.disabled) {
+        format!("{name} was disabled in the acp-client settings.")
+    } else if gone.builtin && !new.auto_detect {
+        format!("{name} was turned off in the acp-client settings (`auto_detect`).")
+    } else if gone.builtin {
+        format!(
+            "{name} was removed: the acp-client settings run its command under another agent id, or it is no longer installed."
+        )
+    } else {
+        format!("{name} was removed from the acp-client settings.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn issue(message: &str) -> Issue {
+        Issue {
+            path: "agents.x".into(),
+            message: message.into(),
+        }
+    }
+
+    #[test]
+    fn a_reapply_logs_issues_only_when_they_changed() {
+        let same = [issue("a")];
+        assert!(logs_issues(true, &same, &same));
+        assert!(!logs_issues(false, &same, &same));
+        assert!(logs_issues(false, &[issue("b")], &same));
+    }
+}

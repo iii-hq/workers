@@ -30,6 +30,11 @@ pub struct StopResponse {
 }
 
 pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, HarnessError> {
+    // First: a foreign session has no `TurnRecord`, so the checks below
+    // would answer `stopping: false` and start the repair.
+    if let Some(answer) = super::ext_turn::stop(deps, &req).await? {
+        return Ok(answer);
+    }
     let cfg = deps.cfg().await;
     if let Some(want) = &req.turn_id
         && crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, cfg.session_timeout_ms)

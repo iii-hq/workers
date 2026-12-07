@@ -118,6 +118,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::budget::delete",
             "harness::harnesses::list",
             "harness::harnesses::models",
+            "harness::turn::report",
+            "harness::ask::open",
         ]
     );
 }

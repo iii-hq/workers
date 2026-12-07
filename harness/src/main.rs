@@ -221,10 +221,14 @@ async fn main() -> Result<()> {
     }
     // Sessions the store still reports `working` after a restart (a terminal
     // projection lost while the session-manager was down): re-derive their
-    // status from the turn record. Non-blocking.
+    // status from the turn record. Then the liveness check of turns other
+    // harnesses run, for the life of the worker. Non-blocking.
     {
         let deps = deps.clone();
-        tokio::spawn(async move { harness::session_status::sweep(&deps).await });
+        tokio::spawn(async move {
+            harness::session_status::sweep(&deps).await;
+            harness::functions::ext_turn::run_liveness(deps).await;
+        });
     }
     // Orphaned-turn recovery: a `Running` turn whose step never reached the
     // queue (enqueue failed during an outage) is re-enqueued so it resumes

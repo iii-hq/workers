@@ -165,6 +165,8 @@ export interface ObjectMapFieldSpec extends FieldBase {
   kind: 'object-map'
   itemLabel: string
   keyLabel?: string
+  /** Joins the words and number of a new item's default key; default `_`. */
+  keySeparator?: string
   addLabel?: string
   emptyLabel?: string
   createValue: Readonly<Record<string, JsonValue>>

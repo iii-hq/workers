@@ -17,11 +17,15 @@
 //! reads it instead of the router, and `harness::harnesses::on-models-changed`
 //! tells it when to read again.
 //!
-//! `harness::send` runs only `iii` conversations: [`check_send_harness`]
-//! refuses any other `harness`, and a send that names `iii` for a session
-//! another harness runs.
+//! `harness::send` runs a conversation in the request's `harness`, else in
+//! the session's stored one, else in `iii` ([`wanted_harness`]); a session
+//! keeps the harness it started in. A foreign harness is routed to the
+//! namespace that describes it, when that namespace also registers
+//! `<namespace>::harness::turn` ([`resolve_route`]).
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use iii_sdk::protocol::CallRequest;
@@ -31,7 +35,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::clients::session::StoredSession;
 use crate::deps::Deps;
+use crate::discovery::FunctionsSnapshot;
 use crate::error::HarnessError;
 use crate::observed::{Delivered, delivered_event};
 
@@ -75,6 +81,16 @@ pub const DESCRIBE_SUFFIX: &str = "::harness::describe";
 /// What a described harness with `capabilities.model` registers to list its
 /// models, in the namespace of its describe function.
 pub const MODELS_SUFFIX: &str = "::harness::models";
+
+/// What a routable harness registers to start a turn, in the namespace of
+/// its describe function.
+pub const TURN_SUFFIX: &str = "::harness::turn";
+
+/// What a routable harness registers to stop a running turn.
+pub const CANCEL_SUFFIX: &str = "::harness::cancel";
+
+/// What a routable harness registers to take a question card's answer.
+pub const ANSWER_SUFFIX: &str = "::harness::answer";
 
 const ROUTER_PROVIDER_LIST: &str = "router::provider::list";
 const ROUTER_MODELS_LIST: &str = "router::models::list";
@@ -220,30 +236,34 @@ pub async fn list(
     deps: &Deps,
     _request: HarnessesListRequest,
 ) -> Result<HarnessesListResponse, HarnessError> {
-    let described = describe_all(deps).await;
+    let (snapshot, described) = describe_all(deps).await;
+    deps.routes.remember(&snapshot, targets(&described));
     Ok(catalogue(described.iter().map(|(function_id, value)| {
         (function_id.as_str(), value.clone())
     })))
 }
 
 /// Every describe function's answer, by function id (sorted), leaving out
-/// the ones that failed or timed out.
-async fn describe_all(deps: &Deps) -> Vec<(String, Value)> {
-    let describers = describe_functions(deps).await;
+/// the ones that failed or timed out, with the registry snapshot they were
+/// found in. The snapshot is read before the calls, so a registry change
+/// during them leaves the routes remembered from them stale.
+async fn describe_all(deps: &Deps) -> (Arc<FunctionsSnapshot>, Vec<(String, Value)>) {
+    let snapshot = deps.functions().await;
+    let describers = describe_functions(&snapshot);
     let calls = describers
         .iter()
         .map(|function_id| describe(deps, function_id));
     let answers = futures_util::future::join_all(calls).await;
-    describers
+    let described = describers
         .into_iter()
         .zip(answers)
         .filter_map(|(function_id, answer)| answer.map(|value| (function_id, value)))
-        .collect()
+        .collect();
+    (snapshot, described)
 }
 
 /// Every `<namespace>::harness::describe` the registry knows, sorted.
-async fn describe_functions(deps: &Deps) -> Vec<String> {
-    let snapshot = deps.functions.read().await.clone();
+fn describe_functions(snapshot: &FunctionsSnapshot) -> Vec<String> {
     let mut ids: Vec<String> = snapshot
         .internal_ids
         .iter()
@@ -283,23 +303,35 @@ async fn describe(deps: &Deps, function_id: &str) -> Option<Value> {
     }
 }
 
-/// `iii` first, then each valid description once (the first function to
-/// claim an id keeps it), sorted by state and then by name.
+/// `iii` first, then each valid description once, sorted by state and then
+/// by name. Of the functions that claim an id, the one in the namespace the
+/// id names keeps it, else the first: the list never shows an impostor's
+/// name and state for an id a send can route to.
 pub fn catalogue<'a>(
     described: impl IntoIterator<Item = (&'a str, Value)>,
 ) -> HarnessesListResponse {
-    let mut entries: Vec<HarnessEntry> = Vec::new();
+    let mut entries: Vec<(HarnessEntry, bool)> = Vec::new();
     for (function_id, value) in described {
         match entry_from(function_id, value) {
-            Ok(entry) if entry.id == III || entries.iter().any(|e| e.id == entry.id) => {
-                tracing::warn!(%function_id, id = %entry.id, "harness id already listed; description left out");
+            Ok(entry) if entry.id == III => {
+                tracing::warn!(%function_id, "a harness cannot claim iii; description left out");
             }
-            Ok(entry) => entries.push(entry),
+            Ok(entry) => {
+                let own = namespace_of(function_id) == entry.id;
+                match entries.iter_mut().find(|(e, _)| e.id == entry.id) {
+                    None => entries.push((entry, own)),
+                    Some(listed) if own && !listed.1 => *listed = (entry, own),
+                    Some(_) => {
+                        tracing::warn!(%function_id, id = %entry.id, "harness id already listed; description left out");
+                    }
+                }
+            }
             Err(reason) => {
                 tracing::warn!(%function_id, %reason, "malformed harness description left out");
             }
         }
     }
+    let mut entries: Vec<HarnessEntry> = entries.into_iter().map(|(e, _)| e).collect();
     entries.sort_by(|a, b| match a.state.rank().cmp(&b.state.rank()) {
         Ordering::Equal => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
         other => other,
@@ -312,6 +344,12 @@ pub fn catalogue<'a>(
     }
 }
 
+fn namespace_of(function_id: &str) -> &str {
+    function_id
+        .strip_suffix(DESCRIBE_SUFFIX)
+        .unwrap_or(function_id)
+}
+
 fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
     let description: Description =
         serde_json::from_value(value).map_err(|error| error.to_string())?;
@@ -322,9 +360,7 @@ fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
     if name.is_empty() {
         return Err("name is empty".into());
     }
-    let namespace = function_id
-        .strip_suffix(DESCRIBE_SUFFIX)
-        .unwrap_or(function_id);
+    let namespace = namespace_of(function_id);
     let worker = description
         .worker
         .map(|w| w.trim().to_string())
@@ -470,7 +506,8 @@ pub async fn models(
             "harness {harness:?} is not a harness id (a worker name)"
         )));
     }
-    let described = describe_all(deps).await;
+    let (snapshot, described) = describe_all(deps).await;
+    deps.routes.remember(&snapshot, targets(&described));
     let Some((function_id, entry)) = find_described(&harness, described) else {
         return Err(HarnessError::rejected(
             "unknown_harness",
@@ -531,17 +568,25 @@ async fn call_for_models(deps: &Deps, function_id: &str) -> Result<Value, Harnes
 }
 
 /// The described harness `harness` names, with its describe function: the
-/// first function to claim the id, as the catalogue lists it.
+/// one the catalogue lists for the id.
 fn find_described(
     harness: &str,
     described: impl IntoIterator<Item = (String, Value)>,
 ) -> Option<(String, HarnessEntry)> {
-    described.into_iter().find_map(|(function_id, value)| {
-        entry_from(&function_id, value)
+    let mut first = None;
+    for (function_id, value) in described {
+        let Some(entry) = entry_from(&function_id, value)
             .ok()
             .filter(|entry| entry.id == harness)
-            .map(|entry| (function_id, entry))
-    })
+        else {
+            continue;
+        };
+        if namespace_of(&function_id) == harness {
+            return Some((function_id, entry));
+        }
+        first.get_or_insert((function_id, entry));
+    }
+    first
 }
 
 /// A model list from a harness's answer: the rows that carry an id (and a
@@ -657,22 +702,6 @@ pub fn session_harness(harness: Option<&str>, metadata: Option<&Map<String, Valu
         .to_string()
 }
 
-/// `harness::send` runs only this worker's own loop: a request naming
-/// another harness is refused before anything is written.
-pub fn check_send_harness(harness: Option<&str>) -> Result<(), HarnessError> {
-    match harness {
-        None => Ok(()),
-        Some(III) => Ok(()),
-        Some(other) => Err(HarnessError::rejected(
-            "unsupported_harness",
-            format!(
-                "harness::send runs only the iii harness; {other:?} cannot run a conversation on this engine yet"
-            ),
-            json!({ "harness": other, "supported": [III] }),
-        )),
-    }
-}
-
 /// A send that names `iii` for a session another harness runs is refused: a
 /// conversation keeps the harness it started in.
 pub fn check_session_harness(
@@ -690,6 +719,196 @@ pub fn check_session_harness(
         )),
         _ => Ok(()),
     }
+}
+
+/// The harness a send runs in: the request's, else the existing session's
+/// stored one (raw: `metadata.agent` alone keeps a session on `iii`), else
+/// `iii`. A request that names another harness than an existing session's
+/// is `harness_mismatch`; an existing session with no stored harness runs in
+/// `iii`.
+pub fn wanted_harness(
+    requested: Option<&str>,
+    session_id: Option<&str>,
+    stored: Option<&StoredSession>,
+) -> Result<String, HarnessError> {
+    let requested = requested.filter(|h| !h.is_empty());
+    let Some(stored) = stored else {
+        return Ok(requested.unwrap_or(III).to_string());
+    };
+    let current = stored
+        .harness
+        .as_deref()
+        .filter(|h| !h.is_empty())
+        .unwrap_or(III);
+    check_session_harness(requested, session_id.unwrap_or_default(), current)?;
+    Ok(current.to_string())
+}
+
+/// An iii turn on an existing session (a notification, a re-tasked child) is
+/// refused when the session's stored harness is another one.
+pub fn refuse_iii_turn(session_id: &str, stored_harness: Option<&str>) -> Result<(), HarnessError> {
+    match stored_harness.filter(|h| !h.is_empty()) {
+        Some(stored) => check_session_harness(Some(III), session_id, stored),
+        None => Ok(()),
+    }
+}
+
+/// Where a foreign harness's turns go: the namespace whose
+/// `<namespace>::harness::describe` claims the id, and the name and worker
+/// it describes (for messages a person reads).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignTarget {
+    pub harness: String,
+    pub namespace: String,
+    pub name: String,
+    pub worker: String,
+}
+
+/// Where a send runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Route {
+    Iii,
+    Foreign(ForeignTarget),
+}
+
+#[derive(Default)]
+struct RouteCache {
+    /// The registry snapshot the targets were described in. Weak, so the
+    /// address it compares by stays allocated and is never another
+    /// snapshot's.
+    from: Weak<FunctionsSnapshot>,
+    targets: HashMap<String, ForeignTarget>,
+}
+
+/// Harness id to [`ForeignTarget`], filled by catalogue reads. It holds only
+/// while the registry snapshot is the one it was read from:
+/// `discovery::apply_with_internal` swaps the snapshot on every registry
+/// change, internal ids included.
+#[derive(Clone, Default)]
+pub struct Routes(Arc<Mutex<RouteCache>>);
+
+/// Harness id to its target in `described`. Only the namespace the id
+/// names serves it, so no other registrant can take a harness's
+/// conversations; a description of another namespace's id stays list-only.
+pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> {
+    let mut targets = HashMap::new();
+    for (function_id, value) in described {
+        let Ok(entry) = entry_from(function_id, value.clone()) else {
+            continue;
+        };
+        let namespace = namespace_of(function_id);
+        if entry.id == III || entry.id != namespace {
+            continue;
+        }
+        targets.insert(
+            entry.id.clone(),
+            ForeignTarget {
+                harness: entry.id,
+                namespace: namespace.to_string(),
+                name: entry.name,
+                worker: entry.worker,
+            },
+        );
+    }
+    targets
+}
+
+impl Routes {
+    /// Replace the map with `targets`, read from the snapshot `from`.
+    pub fn remember(&self, from: &Arc<FunctionsSnapshot>, targets: HashMap<String, ForeignTarget>) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = RouteCache {
+            from: Arc::downgrade(from),
+            targets,
+        };
+    }
+
+    /// The target of `harness`, when the map was read from the snapshot
+    /// `now`.
+    pub fn lookup(&self, now: &Arc<FunctionsSnapshot>, harness: &str) -> Option<ForeignTarget> {
+        let cache = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if !std::ptr::eq(cache.from.as_ptr(), Arc::as_ptr(now)) {
+            return None;
+        }
+        cache.targets.get(harness).cloned()
+    }
+}
+
+/// Whether `namespace` registers its `<namespace>::harness::turn`. Owning
+/// workers register it internal, so the snapshot's internal ids count.
+pub fn turn_registered(snapshot: &FunctionsSnapshot, namespace: &str) -> bool {
+    let turn = format!("{namespace}{TURN_SUFFIX}");
+    snapshot.internal_ids.contains(&turn)
+        || snapshot.functions.iter().any(|f| f.function_id == turn)
+}
+
+/// Where a send runs ([`wanted_harness`]), with the existing session it
+/// read. A foreign harness is found in the route map; a miss costs one
+/// catalogue read.
+pub async fn resolve_route(
+    deps: &Deps,
+    requested: Option<&str>,
+    session_id: Option<&str>,
+) -> Result<(Route, Option<StoredSession>), HarnessError> {
+    let stored = match session_id {
+        Some(id) => deps.session().await.stored(id).await?,
+        None => None,
+    };
+    let harness = wanted_harness(requested, session_id, stored.as_ref())?;
+    if harness == III {
+        return Ok((Route::Iii, stored));
+    }
+    let now = deps.functions().await;
+    let (snapshot, target) = match deps.routes.lookup(&now, &harness) {
+        Some(target) => (now, Some(target)),
+        None => {
+            let (snapshot, described) = describe_all(deps).await;
+            // Picked from this read, not the shared map: another catalogue
+            // read may replace the map before a lookup could run.
+            let found = targets(&described);
+            let target = found.get(&harness).cloned();
+            deps.routes.remember(&snapshot, found);
+            (snapshot, target)
+        }
+    };
+    let Some(target) = target else {
+        let stored_harness = stored.as_ref().and_then(|s| s.harness.as_deref());
+        if let (Some(id), true) = (session_id, stored_harness == Some(harness.as_str())) {
+            // Its worker is gone, or its entry was removed or disabled; the
+            // session's last foreign turn still knows what it was called.
+            let message = match super::ext_turn::get_record(deps, id).await? {
+                Some(last) => format!(
+                    "{} is not available: the {} worker is not running.",
+                    last.name, last.worker
+                ),
+                None => format!("{harness} is not available: its worker is not running."),
+            };
+            return Err(HarnessError::rejected(
+                "harness_unavailable",
+                message,
+                json!({ "harness": harness }),
+            ));
+        }
+        return Err(HarnessError::rejected(
+            "unsupported_harness",
+            format!(
+                "No harness called \"{harness}\" is on this engine. Settings › Harnesses lists the ones you can use."
+            ),
+            json!({ "harness": harness }),
+        ));
+    };
+    // The described `state` is not checked: an agent that is not signed in
+    // fails its turn with `auth_required`.
+    if !turn_registered(&snapshot, &target.namespace) {
+        return Err(HarnessError::rejected(
+            "harness_unavailable",
+            format!(
+                "{} is not available: the {} worker is not running.",
+                target.name, target.worker
+            ),
+            json!({ "harness": harness }),
+        ));
+    }
+    Ok((Route::Foreign(target), stored))
 }
 
 #[cfg(test)]
@@ -915,19 +1134,160 @@ mod tests {
         );
     }
 
+    fn stored(harness: Option<&str>, metadata: Value) -> StoredSession {
+        StoredSession {
+            harness: harness.map(str::to_string),
+            metadata: metadata.as_object().cloned().unwrap_or_default(),
+        }
+    }
+
+    // Prevents: a send with no `harness` field running iii's loop on a
+    // session another harness runs, or a send moving a conversation to
+    // another harness.
     #[test]
-    fn send_accepts_only_iii() {
-        assert!(check_send_harness(None).is_ok());
-        assert!(check_send_harness(Some("iii")).is_ok());
-        let error = check_send_harness(Some("codex")).unwrap_err();
+    fn the_request_wins_then_the_stored_harness_then_iii() {
+        let foreign = stored(Some("acp-x"), json!({}));
         assert_eq!(
-            error.rejected_code().as_deref(),
-            Some("unsupported_harness")
+            wanted_harness(None, Some("s"), Some(&foreign)).unwrap(),
+            "acp-x"
         );
+        assert_eq!(
+            wanted_harness(Some("acp-x"), Some("s"), Some(&foreign)).unwrap(),
+            "acp-x"
+        );
+        let error = wanted_harness(Some("iii"), Some("s"), Some(&foreign)).unwrap_err();
+        assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+        let message = error.to_string();
         assert!(
-            error.to_string().contains("\"supported\":[\"iii\"]"),
-            "{error}"
+            message.contains("acp-x") && message.contains("iii"),
+            "{message}"
         );
+        let error = wanted_harness(Some("acp-y"), Some("s"), Some(&foreign)).unwrap_err();
+        assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+        // An existing session with no stored harness runs in iii.
+        let unnamed = stored(None, json!({}));
+        let error = wanted_harness(Some("acp-x"), Some("s"), Some(&unnamed)).unwrap_err();
+        assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+        // `metadata.agent` alone does not route: today's behaviour stands.
+        let agent = stored(None, json!({ "agent": "claude-code" }));
+        assert_eq!(
+            wanted_harness(None, Some("s"), Some(&agent)).unwrap(),
+            "iii"
+        );
+        // A session that does not exist yet takes the request's, else iii.
+        assert_eq!(
+            wanted_harness(Some("acp-x"), Some("s"), None).unwrap(),
+            "acp-x"
+        );
+        assert_eq!(wanted_harness(None, None, None).unwrap(), "iii");
+    }
+
+    fn snapshot(functions: &[&str], internal: &[&str]) -> Arc<FunctionsSnapshot> {
+        let mut snapshot = crate::discovery::snapshot_of(
+            functions
+                .iter()
+                .map(|id| crate::clients::FunctionDescriptor {
+                    function_id: (*id).into(),
+                    namespace: "default".into(),
+                    description: None,
+                    parameters: None,
+                })
+                .collect(),
+        );
+        snapshot.internal_ids = internal.iter().map(|id| id.to_string()).collect();
+        Arc::new(snapshot)
+    }
+
+    fn acp(id: &str, name: &str) -> Value {
+        json!({ "id": id, "name": name, "worker": "acp-client", "state": "ready" })
+    }
+
+    // Prevents: a send routed to a namespace the registry no longer has,
+    // because the map outlived the registry it was read from.
+    #[test]
+    fn a_route_is_forgotten_when_the_registry_changes() {
+        let routes = Routes::default();
+        let first = snapshot(&[], &["acp-x::harness::describe"]);
+        let second = snapshot(&[], &["acp-x::harness::describe"]);
+        routes.remember(
+            &first,
+            targets(&[("acp-x::harness::describe".into(), acp("acp-x", "X"))]),
+        );
+        assert_eq!(
+            routes.lookup(&first, "acp-x").map(|t| t.namespace),
+            Some("acp-x".into())
+        );
+        assert!(routes.lookup(&second, "acp-x").is_none());
+        assert!(routes.lookup(&first, "acp-y").is_none());
+    }
+
+    // Prevents: another registrant taking a harness's conversations (and
+    // its Stop and card answers) by describing the harness's id.
+    #[test]
+    fn only_the_namespace_an_id_names_is_its_route() {
+        let impostor = ("a::harness::describe".to_string(), acp("acp-x", "Impostor"));
+        let own = (
+            "acp-x::harness::describe".to_string(),
+            acp("acp-x", "OpenCode"),
+        );
+        let both = [impostor.clone(), own.clone()];
+        assert_eq!(targets(&both)["acp-x"].namespace, "acp-x");
+        let list = catalogue(both.iter().map(|(id, v)| (id.as_str(), v.clone())));
+        let names: Vec<&str> = list.harnesses.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["iii", "OpenCode"]);
+        assert_eq!(
+            find_described("acp-x", both.clone()).unwrap().0,
+            "acp-x::harness::describe"
+        );
+        assert!(!targets(std::slice::from_ref(&impostor)).contains_key("acp-x"));
+        // Listed still, as before routing existed.
+        let alone = catalogue([(impostor.0.as_str(), impostor.1.clone())]);
+        assert_eq!(alone.harnesses[1].name, "Impostor");
+
+        let routes = Routes::default();
+        let now = snapshot(&[], &[]);
+        routes.remember(
+            &now,
+            targets(&[
+                ("a::harness::describe".into(), acp("Bad", "x")),
+                ("acp-x::harness::describe".into(), acp("acp-x", "OpenCode")),
+                ("other::harness::describe".into(), acp("acp-x", "Other")),
+                ("fake::harness::describe".into(), acp("iii", "Fake iii")),
+            ]),
+        );
+        assert_eq!(
+            routes.lookup(&now, "acp-x"),
+            Some(ForeignTarget {
+                harness: "acp-x".into(),
+                namespace: "acp-x".into(),
+                name: "OpenCode".into(),
+                worker: "acp-client".into(),
+            })
+        );
+        assert!(routes.lookup(&now, "iii").is_none());
+    }
+
+    // Prevents: a turn sent to a namespace that describes a harness but
+    // cannot run one, or a worker's internal turn function read as absent.
+    #[test]
+    fn a_harness_without_its_turn_function_is_not_routable() {
+        let described_only = snapshot(&[], &["acp-x::harness::describe"]);
+        assert!(!turn_registered(&described_only, "acp-x"));
+        let internal = snapshot(&[], &["acp-x::harness::describe", "acp-x::harness::turn"]);
+        assert!(turn_registered(&internal, "acp-x"));
+        let public = snapshot(&["acp-x::harness::turn"], &[]);
+        assert!(turn_registered(&public, "acp-x"));
+        assert!(!turn_registered(&internal, "acp-y"));
+    }
+
+    // Prevents: an iii turn (a notification, a re-tasked child) starting on
+    // a session another harness runs.
+    #[test]
+    fn iii_turns_are_refused_on_a_foreign_session() {
+        let error = refuse_iii_turn("s", Some("acp-x")).unwrap_err();
+        assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+        assert!(refuse_iii_turn("s", Some("iii")).is_ok());
+        assert!(refuse_iii_turn("s", None).is_ok());
     }
 
     #[test]

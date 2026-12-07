@@ -1,0 +1,124 @@
+//! The seam between the worker and the engine: function registration and
+//! calls. Tests swap in a fake. Copied, without the secrets and events, from
+//! `mcp-client/src/host.rs`.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use iii_sdk::errors::Error;
+use iii_sdk::runtime::FunctionRef;
+use iii_sdk::{CallRequest, IIIClient, RegisterFunction};
+use serde_json::{Value, json};
+
+pub type CallFuture = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
+pub type Handler = Arc<dyn Fn(Value) -> CallFuture + Send + Sync>;
+
+const STATE_TIMEOUT_MS: u64 = 10_000;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FunctionDef {
+    pub id: String,
+    pub description: String,
+    pub request_format: Value,
+    pub response_format: Value,
+    pub metadata: Value,
+}
+
+/// A live registration. Dropping it does nothing; only `unregister` frees
+/// the id.
+pub trait Registration: Send + Sync {
+    fn unregister(&self);
+}
+
+#[async_trait::async_trait]
+pub trait Host: Send + Sync + 'static {
+    /// Panics when `def.id` is already registered, as the SDK does:
+    /// unregister the old one first.
+    fn register(&self, def: &FunctionDef, handler: Handler) -> Box<dyn Registration>;
+    async fn call(
+        &self,
+        function_id: &str,
+        payload: Value,
+        timeout_ms: u64,
+    ) -> Result<Value, String>;
+}
+
+/// The `Host` of a running worker.
+pub struct EngineHost {
+    iii: Arc<IIIClient>,
+}
+
+struct EngineRegistration(FunctionRef);
+
+impl Registration for EngineRegistration {
+    fn unregister(&self) {
+        self.0.unregister();
+    }
+}
+
+impl EngineHost {
+    pub fn new(iii: Arc<IIIClient>) -> Arc<EngineHost> {
+        Arc::new(EngineHost { iii })
+    }
+}
+
+#[async_trait::async_trait]
+impl Host for EngineHost {
+    fn register(&self, def: &FunctionDef, handler: Handler) -> Box<dyn Registration> {
+        let function = RegisterFunction::new_async(move |input: Value| {
+            let call = handler(input);
+            async move { call.await.map_err(Error::Handler) }
+        })
+        .description(def.description.clone())
+        .request_format(def.request_format.clone())
+        .response_format(def.response_format.clone())
+        .metadata(def.metadata.clone());
+        Box::new(EngineRegistration(
+            self.iii.register_function(def.id.clone(), function),
+        ))
+    }
+
+    async fn call(
+        &self,
+        function_id: &str,
+        payload: Value,
+        timeout_ms: u64,
+    ) -> Result<Value, String> {
+        self.iii
+            .call(CallRequest {
+                function_id: function_id.into(),
+                payload,
+                action: None,
+                timeout_ms: Some(timeout_ms),
+            })
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// `state::get` answers the bare value, or null when the key is absent.
+pub async fn state_get(host: &dyn Host, scope: &str, key: &str) -> Result<Option<Value>, String> {
+    let payload = json!({"scope": scope, "key": key});
+    let value = host.call("state::get", payload, STATE_TIMEOUT_MS).await?;
+    Ok(Some(value).filter(|v| !v.is_null()))
+}
+
+/// `state::list` answers the values of the whole scope, without their keys.
+pub async fn state_list(host: &dyn Host, scope: &str) -> Result<Vec<Value>, String> {
+    let payload = json!({"scope": scope});
+    let value = host.call("state::list", payload, STATE_TIMEOUT_MS).await?;
+    serde_json::from_value(value).map_err(|e| format!("state::list answered a non-array: {e}"))
+}
+
+pub async fn state_set(
+    host: &dyn Host,
+    scope: &str,
+    key: &str,
+    value: Value,
+) -> Result<(), String> {
+    let payload = json!({"scope": scope, "key": key, "value": value});
+    host.call("state::set", payload, STATE_TIMEOUT_MS)
+        .await
+        .map(drop)
+}

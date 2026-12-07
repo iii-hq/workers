@@ -874,7 +874,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 9] = [
+const PRIVATE_SCOPES: [&str; 10] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -886,6 +886,9 @@ const PRIVATE_SCOPES: [&str; 9] = [
     // One ring every harness instance updates with compare-and-set; it names
     // every conversation's title, so agents' public state reads never see it.
     crate::autocompact::LOG_SCOPE,
+    // Foreign turn records: a public state write could start or end a turn
+    // that another harness runs.
+    crate::functions::ext_turn::SCOPE,
 ];
 
 fn is_binding_scope(scope: &str) -> bool {
@@ -950,6 +953,11 @@ pub struct QueuedMessage {
     /// is not `direct` from the person's queued-messages strip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<crate::functions::send::DeliveryChannel>,
+    /// What the send named for the turn this message starts, on a session
+    /// another harness runs; absent on iii's rows, which run on the
+    /// session's turn options.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_opts: Option<crate::functions::ext_turn::TurnOpts>,
     pub queued_at: i64,
 }
 
@@ -1341,6 +1349,7 @@ mod tests {
                 entry_id: format!("e_{id}"),
                 origin: None,
                 channel: None,
+                turn_opts: None,
                 queued_at: at,
             }
         }
@@ -1383,6 +1392,7 @@ mod tests {
             IDEM_SCOPE,
             crate::ask_store::SCOPE,
             crate::autocompact::LOG_SCOPE,
+            crate::functions::ext_turn::SCOPE,
         ] {
             assert!(
                 is_binding_scope(scope),

@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { IiiClient } from '@/lib/iii-client'
 import { addHarnessToCompose } from './use-harness-status'
 
-// The add first waits for compose::add to be registered, which reads the
-// engine; here it already is.
+// The wait for `compose::add` reads the function registry through the shared
+// client: without an engine it never answers, with one it reads a real stack.
 vi.mock('@/lib/onboarding/functions', () => ({
   awaitFunctions: vi.fn().mockResolvedValue(undefined),
 }))
