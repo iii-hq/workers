@@ -309,6 +309,13 @@
           }
         ]
       },
+      "deliver_to": {
+        "description": "The namespace of the harness worker that opened the card: its `<namespace>::harness::answer` takes the answer, never a send.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "expires_at": {
         "format": "int64",
         "type": [
