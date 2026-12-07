@@ -173,7 +173,7 @@ fn planned_message(plan: &Plan) -> String {
         format!(" ({})", extra.join("; "))
     };
     format!(
-        "{verb} is planned{extra}. Review it in the ADE: Directory → Kits, or apply it with \
+        "{verb} is planned{extra}. Review it in the ADE: Agents & Skills → Kits, or apply it with \
          `iii call directory::kits::apply plan_id={}`.",
         plan.plan_id
     )

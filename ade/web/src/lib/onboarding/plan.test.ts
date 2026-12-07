@@ -457,14 +457,80 @@ describe('judgePlan', () => {
       path: ['api_key'],
       value: 'secret://OPENAI_API_KEY',
     })
-    expect(plan[3]).toMatchObject({ path: ['provider'], value: 'openai' })
+    // A judge that answered through Codex before goes back to its key.
+    expect(plan[3]).toMatchObject({
+      configuration: 'judge-openai',
+      path: ['auth'],
+      value: 'api_key',
+    })
+    expect(plan[4]).toMatchObject({ path: ['provider'], value: 'openai' })
     expect(plan.map(describeStep)).toEqual([
       'Add the judge-openai worker',
       'Store your OpenAI key encrypted on this machine',
       'Connect Decisions by OpenAI with that key',
-      'Have Judge answer with Decisions by OpenAI',
+      'Have Decisions by OpenAI answer with its own key',
+      'Have the decision worker answer with Decisions by OpenAI',
       'Check that Decisions by OpenAI answers',
     ])
+  })
+
+  it('sets up OpenAI through the Codex sign-in with no key and no secrets worker', () => {
+    const openai = JUDGE_OPTIONS.find((option) => option.id === 'openai')
+    if (!openai) throw new Error('no openai')
+    const plan = judgePlan([{ option: openai, via: true }], new Set())
+    expect(plan).toEqual([
+      {
+        kind: 'add-workers',
+        workers: ['judge', 'judge-openai'],
+        why: expect.any(Object),
+      },
+      {
+        kind: 'set-config',
+        configuration: 'judge-openai',
+        path: ['auth'],
+        value: 'codex',
+        owner: 'Decisions by OpenAI',
+        via: 'Codex',
+      },
+      {
+        kind: 'set-config',
+        configuration: 'judge',
+        path: ['provider'],
+        value: 'openai',
+        owner: 'Decisions by OpenAI',
+      },
+      {
+        kind: 'check-judge',
+        title: 'Decisions by OpenAI',
+        hosted: true,
+        provider: 'openai',
+        via: 'Codex',
+      },
+    ])
+    expect(plan.map(describeStep)).toEqual([
+      'Add 2 workers: judge and judge-openai',
+      'Have Decisions by OpenAI answer through your Codex sign-in',
+      'Have the decision worker answer with Decisions by OpenAI',
+      'Check that Decisions by OpenAI answers',
+    ])
+    expect(plan.map(stepDetail)[1]).toBe('configuration::set judge-openai auth')
+  })
+
+  it('moves a hub that follows a keyless Jev over to Codex', () => {
+    const openai = JUDGE_OPTIONS.find((option) => option.id === 'openai')
+    if (!openai) throw new Error('no openai')
+    const plan = judgePlan(
+      [{ option: openai, via: true }],
+      new Set(['judge', 'judge-typesafe']),
+      { currentDefault: 'typesafe' },
+    )
+    expect(plan.map((step) => step.kind)).toEqual([
+      'add-workers',
+      'set-config',
+      'set-config',
+      'check-judge',
+    ])
+    expect(plan[0]).toMatchObject({ workers: ['judge-openai'] })
   })
 
   it('sets up the hosted judge with its key behind a reference', () => {
@@ -494,7 +560,7 @@ describe('judgePlan', () => {
       'Add 2 workers: judge and judge-typesafe',
       'Store your TypeSafe key encrypted on this machine',
       'Connect Jev by TypeSafe with that key',
-      'Have Judge answer with Jev by TypeSafe',
+      'Have the decision worker answer with Jev by TypeSafe',
       'Check that Jev by TypeSafe answers',
     ])
   })

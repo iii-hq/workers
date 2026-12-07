@@ -268,7 +268,7 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
     label: 'Setup',
     trail: ['Providers'],
     description:
-      'Run the setup wizard again: connect a provider, add Judge, or take the learn-iii tour.',
+      'Run the setup wizard again: connect a provider, add a decision model, or take the learn-iii tour.',
     keywords: [
       'setup',
       'set up',

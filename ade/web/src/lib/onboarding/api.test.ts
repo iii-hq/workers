@@ -808,7 +808,7 @@ describe('runStep check-judge', () => {
     )
     // Attached before the timers run: the step rejects while they advance.
     const failed = expect(runStep(step, context)).rejects.toThrow(
-      /Laya answers, but Judge did not/,
+      /Laya answers, but the decision worker did not/,
     )
     await vi.advanceTimersByTimeAsync(5_000)
     await failed
@@ -1023,7 +1023,7 @@ describe('runStep remove-workers', () => {
     vi.useRealTimers()
   })
 
-  it('lets the judge hub start without a strategy before removing it', async () => {
+  it('lets the decision worker start without a strategy before removing it', async () => {
     // The template's hub waits for Jev (`start_after`): compose refuses to
     // remove judge-typesafe while the file still names it. The reference
     // goes first, through this ADE's compose edit, then the removal.

@@ -358,6 +358,8 @@ export type PlanStep =
       value: string
       /** What the value is for, as the user knows it (`Anthropic`, `Laya`). */
       owner: string
+      /** The sign-in the value selects, when it selects one (`Codex`). */
+      via?: string
     }
   | { kind: 'wait-models'; providerId: string; title: string }
   /** Ask the judge hub for its models: proves the strategy answers, key included. */
@@ -365,7 +367,14 @@ export type PlanStep =
    * Ask the judge hub for `provider`'s models: proves the strategy answers,
    * key included, then that the hub's default follows it.
    */
-  | { kind: 'check-judge'; title: string; hosted: boolean; provider: string }
+  | {
+      kind: 'check-judge'
+      title: string
+      hosted: boolean
+      provider: string
+      /** The sign-in it answers with instead of a key (`Codex`). */
+      via?: string
+    }
 
 export interface ProviderSelection {
   choice: ProviderChoice
@@ -527,6 +536,27 @@ export interface JudgeSelection {
   option: JudgeOption
   /** A hosted option not running yet needs one. */
   key?: KeyInput
+  /**
+   * Answer with the sign-in `option.via` names (Codex) instead of a key:
+   * nothing to paste, nothing stored.
+   */
+  via?: boolean
+}
+
+/**
+ * Whether `option` can answer through a provider's sign-in right now: the
+ * provider it borrows from serves usable models (it is signed in).
+ */
+export function judgeViaReady(
+  option: JudgeOption,
+  providers: readonly ProviderState[] | null | undefined,
+): boolean {
+  if (!option.via) return false
+  const via = option.via
+  return (providers ?? []).some(
+    (provider) =>
+      provider.id === via.providerId && servesUsableModels(provider),
+  )
 }
 
 /**
@@ -573,13 +603,28 @@ export function judgePlan(
     )
   }
   const why: Record<string, string> = {}
-  for (const { option, key } of selections) {
-    Object.assign(why, judgeWorkers(option, installedWorkers, Boolean(key)))
+  for (const { option, key, via } of selections) {
+    Object.assign(
+      why,
+      judgeWorkers(option, installedWorkers, Boolean(key) && !via),
+    )
   }
   const steps: PlanStep[] = []
   const workers = Object.keys(why)
   if (workers.length > 0) steps.push({ kind: 'add-workers', workers, why })
-  for (const { option, key } of selections) {
+  for (const { option, key, via } of selections) {
+    // Through a provider's sign-in: one setting, no key anywhere.
+    if (via && option.via) {
+      steps.push({
+        kind: 'set-config',
+        configuration: option.worker,
+        path: ['auth'],
+        value: option.via.auth,
+        owner: option.title,
+        via: option.via.title,
+      })
+      continue
+    }
     // A running judge that has no key yet (Jev comes in with the hub) gets
     // one the same way as a new one.
     if (!option.envVar || !key) continue
@@ -595,6 +640,16 @@ export function judgePlan(
       value: keyReference(option.envVar, key),
       owner: option.title,
     })
+    // A decision model that answered through a sign-in before goes back to its key.
+    if (option.via) {
+      steps.push({
+        kind: 'set-config',
+        configuration: option.worker,
+        path: ['auth'],
+        value: option.via.keyAuth,
+        owner: option.title,
+      })
+    }
   }
   const primary = selections[0].option
   // An unknown default (the read failed) is never replaced on a guess; a
@@ -610,13 +665,17 @@ export function judgePlan(
       owner: primary.title,
     })
   }
-  const keyed = selections.some(({ option, key }) => option.envVar && key)
+  const keyed = selections.some(
+    ({ option, key, via }) => (option.envVar && key) || (via && option.via),
+  )
   if (workers.length > 0 || changesDefault || keyed || recheck) {
+    const primaryVia = selections[0].via ? primary.via?.title : undefined
     steps.push({
       kind: 'check-judge',
       title: primary.title,
       hosted: primary.envVar !== undefined,
       provider: primary.id,
+      ...(primaryVia ? { via: primaryVia } : {}),
     })
   }
   return [
@@ -655,10 +714,16 @@ export function describeStep(step: PlanStep): string {
         ? `Save your ${step.owner} key in this project’s ${envFile}`
         : `Store your ${step.owner} key encrypted on this machine`
     }
-    case 'set-config':
-      return step.path[step.path.length - 1] === 'api_key'
-        ? `Connect ${step.owner} with that key`
-        : `Have Judge answer with ${step.owner}`
+    case 'set-config': {
+      const leaf = step.path[step.path.length - 1]
+      if (leaf === 'api_key') return `Connect ${step.owner} with that key`
+      if (leaf === 'auth') {
+        return step.via
+          ? `Have ${step.owner} answer through your ${step.via} sign-in`
+          : `Have ${step.owner} answer with its own key`
+      }
+      return `Have the decision worker answer with ${step.owner}`
+    }
     case 'wait-models':
       return `Check that ${step.title} models are ready`
     case 'check-judge':

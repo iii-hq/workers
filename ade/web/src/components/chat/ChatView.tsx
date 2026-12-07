@@ -435,7 +435,7 @@ interface ChatViewProps {
 /** The Judge row while no judge worker's picker is registered. */
 const JUDGE_SETUP_CONTROL: ComposerControlRegistration = {
   id: 'judge-setup',
-  label: 'Judge',
+  label: 'Decision model',
   render: ({ locked }: ComposerControlProps) => (
     <JudgeSetupPill disabled={locked} />
   ),

@@ -166,7 +166,7 @@ function CompactReview({ host, plan }: { host?: Host; plan: Plan }) {
   if (!host || plan.blocking.length || decisionsNeeded) {
     return (
       <p className="dir-ui-empty">
-        Review it in the ADE (Directory → Kits) or apply it with{' '}
+        Review it in the ADE (Agents & Skills → Kits) or apply it with{' '}
         <code>iii call directory::kits::apply plan_id={plan.plan_id}</code>.
       </p>
     )

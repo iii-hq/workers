@@ -64,6 +64,8 @@ export const PREFIX_MODES: Record<string, readonly PaletteKind[]> = {
 
 export interface ParsedQuery {
   prefix: string | null
+  /** Typed with no prefix under the All filter: the search every source that opts in answers. */
+  bare: boolean
   kinds: ReadonlySet<PaletteKind> | null
   text: string
 }
@@ -75,11 +77,17 @@ export function parseQuery(
   const first = raw[0] ?? ''
   const mode = PREFIX_MODES[first]
   if (mode) {
-    return { prefix: first, kinds: new Set(mode), text: raw.slice(1).trim() }
+    return {
+      prefix: first,
+      bare: false,
+      kinds: new Set(mode),
+      text: raw.slice(1).trim(),
+    }
   }
   const text = raw.trim()
   return {
     prefix: null,
+    bare: filter === 'all' && text !== '',
     kinds:
       filter === 'all'
         ? new Set(text ? BARE_SEARCH_KINDS : DEFAULT_KINDS)

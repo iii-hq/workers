@@ -460,7 +460,8 @@ export function PaletteHost({
         id: 'action:setup',
         kind: 'action',
         title: 'Set up models and keys',
-        detail: 'Connect a provider, store API keys and set up Judge',
+        detail:
+          'Connect a provider, store API keys and set up a decision model',
         keywords: [...SETUP_WIZARD_KEYWORDS],
         icon: Sparkles,
         run: () => requestOnboardingWizard(),

@@ -639,7 +639,7 @@ function SlowRow({
   )
 }
 
-function LogGlyph({
+export function LogGlyph({
   status,
   terminal = false,
 }: {

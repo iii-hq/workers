@@ -411,7 +411,7 @@ export function ExploreStep({
   onBack: () => void
   /**
    * Template kits whose install failed before the Directory saved a plan:
-   * nothing else shows them (a planned kit waits in Directory → Kits), so
+   * nothing else shows them (a planned kit waits in Agents & Skills → Kits), so
    * the last step says so and offers to retry. Kits also install again on
    * the next page load.
    */

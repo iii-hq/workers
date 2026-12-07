@@ -714,7 +714,7 @@ export function ConsoleSettingsTab({
           <SettingsRow
             id={GENERAL_ANCHOR.setup}
             label="Setup"
-            description="Run the setup wizard again: connect a provider, add Judge, or take the learn-iii tour."
+            description="Run the setup wizard again: connect a provider, add a decision model, or take the learn-iii tour."
             action={
               <Button
                 variant="outline"

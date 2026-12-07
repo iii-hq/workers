@@ -362,3 +362,13 @@ describe('CompactionMarker', () => {
     expect(html).not.toContain('data-compaction-trigger')
   })
 })
+
+describe('replyProvider', () => {
+  it('names the provider that served a reply, for its logo', async () => {
+    const { replyProvider } = await import('./Message')
+    expect(replyProvider('openrouter/aion-labs/aion-3.5')).toBe('openrouter')
+    expect(replyProvider('claude-code/claude-sonnet-5')).toBe('claude-code')
+    expect(replyProvider('gpt-5')).toBeNull()
+    expect(replyProvider(undefined)).toBeNull()
+  })
+})

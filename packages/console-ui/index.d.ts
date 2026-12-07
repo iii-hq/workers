@@ -276,6 +276,12 @@ export interface PaletteSource {
   kind: 'file' | 'item'
   prefix?: string
   minQuery?: number
+  /**
+   * Answer a typed query in the unfiltered palette too, beside pages and
+   * commands. For a small inventory people look up by name; a large one
+   * stays behind its prefix. Default false.
+   */
+  bare?: boolean
   search(query: string, context: PaletteSearchContext): Promise<readonly PaletteSourceRow[]>
 }
 
