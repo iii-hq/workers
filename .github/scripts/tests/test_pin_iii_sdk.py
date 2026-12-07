@@ -151,10 +151,18 @@ def test_lock_readers(tmp_path: Path) -> None:
     assert pin.lock_names(cargo, pin.RUST_CRATES) == {"iii-sdk": ["0.25.0"]}
 
 
+# `feat/effects` only: `state` runs the iii alpha of iii fx. Remove this when
+# `state` moves back to the release pin.
+ALPHA = {"0.27.1-alpha.1": {"state/Cargo.toml"}}
+
+
 def test_repository_pins_one_sdk_version_in_supported_forms() -> None:
     files = pin.git_files(ROOT)
     assert pin.unsupported_forms(ROOT, files) == []
-    assert len(pin.current_versions(ROOT, files)) == 1
+    versions = pin.current_versions(ROOT, files)
+    for version, paths in ALPHA.items():
+        assert versions.pop(version, set()) <= paths
+    assert len(versions) == 1
 
 
 def test_kit_lists_its_workers() -> None:

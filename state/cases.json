@@ -1,0 +1,66 @@
+{
+  "config": {
+    "adapter": {
+      "name": "kv",
+      "config": { "store_method": "file_based", "file_path": "/tmp/state", "save_interval_ms": 100 }
+    }
+  },
+  "cases": [
+    {
+      "function": "state::set",
+      "payload": { "scope": "fx", "key": "k1", "value": { "n": 1 } }
+    },
+    {
+      "function": "state::set",
+      "name": "a second value in the scope",
+      "payload": { "scope": "fx", "key": "k2", "value": "two" }
+    },
+    {
+      "function": "state::get",
+      "payload": { "scope": "fx", "key": "k1" }
+    },
+    {
+      "function": "state::update",
+      "payload": { "scope": "fx", "key": "k1", "ops": [{ "type": "increment", "path": "n", "by": 1 }] }
+    },
+    {
+      "function": "state::compare-and-set",
+      "payload": { "scope": "fx", "key": "slot", "value": { "owner": "a" } }
+    },
+    {
+      "function": "state::compare-and-set",
+      "name": "the value moved",
+      "payload": { "scope": "fx", "key": "slot", "expected": { "owner": "z" }, "value": { "owner": "b" } }
+    },
+    {
+      "function": "state::list",
+      "payload": { "scope": "fx" }
+    },
+    {
+      "function": "state::list_keys",
+      "payload": { "scope": "fx" }
+    },
+    {
+      "function": "state::list_groups",
+      "payload": {}
+    },
+    {
+      "function": "state::barrier",
+      "payload": { "condition_config": { "id": "join", "expect": 2 }, "event": { "key": "a", "new_value": 1 } }
+    },
+    {
+      "function": "state::barrier",
+      "name": "the last arrival",
+      "payload": { "condition_config": { "id": "join", "expect": 2 }, "event": { "key": "b", "new_value": 2 } }
+    },
+    {
+      "function": "state::delete",
+      "payload": { "scope": "fx", "key": "k2" }
+    },
+    {
+      "function": "state::claim-namespace",
+      "name": "the test is not a worker",
+      "payload": { "functions_prefix": "fx", "scopes": ["fx-private"] }
+    }
+  ]
+}
