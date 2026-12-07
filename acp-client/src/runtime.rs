@@ -46,6 +46,10 @@ pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// What the agent says between turns closes as one message after this long
 /// without a word: a burst of output with no message id of its own.
 pub const QUIET: Duration = Duration::from_secs(2);
+/// How long the worker's shutdown waits for the processes to stop and for
+/// their last writes, which retry for minutes against a hung engine: what
+/// is left is dropped then, which kills the processes at once.
+pub const SHUTDOWN: Duration = Duration::from_secs(8);
 /// What the boot sweep adds to the reply of a turn the worker was running.
 pub const RESTARTED: &str = "acp-client restarted during this turn, so the reply ends here.";
 
@@ -89,6 +93,7 @@ pub struct RunTimings {
     pub turn_idle: Option<Duration>,
     /// Between turns, the open message closes after this much quiet.
     pub quiet: Duration,
+    pub shutdown: Duration,
 }
 
 impl Default for RunTimings {
@@ -104,6 +109,7 @@ impl Default for RunTimings {
             idle: None,
             turn_idle: None,
             quiet: QUIET,
+            shutdown: SHUTDOWN,
         }
     }
 }
@@ -168,7 +174,7 @@ impl Runs {
             .values()
             .filter(|c| c.key == key)
             .filter(|c| {
-                lock(&c.live).is_some()
+                lock(&c.live).as_ref().is_some_and(Parked::is_up)
                     || lock(&c.turn)
                         .as_ref()
                         .is_some_and(|h| h.phase == Phase::Running)
@@ -378,7 +384,7 @@ impl Manager {
                 let _ = h.events.send(TurnEvent::Remove(why.clone()));
             }
         }
-        stop_idle(&gone, self.options.run.stop_grace).await;
+        stop_idle(&gone).await;
     }
 
     /// The worker is stopping: every process stops, and the rows keep the
@@ -395,16 +401,27 @@ impl Manager {
             .collect();
         // An aborted turn leaves its process behind, stopped like an idle
         // one so that its sub-agents end as lost.
-        let grace = self.options.run.stop_grace;
-        let mut stops = JoinSet::new();
-        for h in turns {
-            let _ = h.task.await;
-            if let Some(live) = h.live.lock().await.take() {
-                stops.spawn(live.stop(grace));
+        let run = &self.options.run;
+        let stops = async {
+            let mut stops = JoinSet::new();
+            for h in turns {
+                let _ = h.task.await;
+                let mut live = h.live.lock().await.take();
+                let grace = run.stop_grace;
+                stops.spawn(async move { Live::stop(&mut live, grace).await });
             }
+            stops.join_all().await;
+            stop_idle(&all).await;
+        };
+        if timeout(run.shutdown, stops).await.is_err() {
+            // A parked process no stop reached yet dies with its task.
+            for conv in &all {
+                lock(&conv.live).take();
+            }
+            tracing::warn!(
+                "the agents' last writes did not end in time, so their processes were killed without them"
+            );
         }
-        stops.join_all().await;
-        stop_idle(&all, grace).await;
     }
 
     /// Settles every turn the rows say was in flight when the worker last
@@ -498,16 +515,12 @@ impl Manager {
     }
 }
 
-/// Stops the idle processes of `convs` side by side, each with its grace.
-pub(crate) async fn stop_idle(convs: &[Arc<Conversation>], grace: Duration) {
+/// Stops the idle processes of `convs` side by side.
+pub(crate) async fn stop_idle(convs: &[Arc<Conversation>]) {
     let mut stops = JoinSet::new();
     for conv in convs {
         if let Some(parked) = lock(&conv.live).take() {
-            stops.spawn(async move {
-                if let Some(live) = parked.unpark().await {
-                    live.stop(grace).await;
-                }
-            });
+            stops.spawn(parked.stop());
         }
     }
     stops.join_all().await;

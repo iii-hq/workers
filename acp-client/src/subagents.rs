@@ -27,6 +27,8 @@ const REASON_CHARS: usize = 200;
 /// A status nobody writes again leaves a child `working` for good.
 const STATUS_ATTEMPTS: u32 = 3;
 const STATUS_BACKOFF: Duration = Duration::from_millis(500);
+/// The messages kept while their upserts and chunks come; the oldest goes first.
+const MESSAGES: usize = 256;
 pub const LOST: &str =
     "The agent's process ended while this sub-agent worked, so how it ended is not known.";
 const UNKNOWN: &str = "The agent no longer reports this sub-agent, so how it ended is not known.";
@@ -153,6 +155,8 @@ struct Message {
     /// The text written so far: as a child's task, or as a child's reply in
     /// its own transcript.
     written: Option<String>,
+    /// When it was first seen, to drop the oldest.
+    seq: u64,
 }
 
 /// The children of one agent process, by their ACP session id.
@@ -167,6 +171,10 @@ pub struct Subagents {
     children: HashMap<String, Child>,
     /// By the ACP session they came on (`""`: the conversation's) and id.
     messages: HashMap<(String, String), Message>,
+    /// The messages seen so far.
+    seen: u64,
+    /// The children whose session could not be made yet.
+    unannounced: HashSet<String>,
 }
 
 impl Subagents {
@@ -179,6 +187,8 @@ impl Subagents {
             model: String::new(),
             children: HashMap::new(),
             messages: HashMap::new(),
+            seen: 0,
+            unannounced: HashSet::new(),
         }
     }
 
@@ -394,8 +404,8 @@ impl Subagents {
 
     /// A new child: its iii session, its status, and its card in the
     /// parent's transcript. A child that is already over when announced (an
-    /// earlier one reported again) or whose session existed gets no card.
-    /// `None` when its session could not be made.
+    /// earlier one reported again) or whose session existed gets no card,
+    /// unless an earlier try failed. `None` when its session could not be made.
     async fn announce(
         &mut self,
         parent: Option<&str>,
@@ -405,6 +415,7 @@ impl Subagents {
         mapper: &mut Mapper,
         out: &mut Vec<Write>,
     ) -> Option<Child> {
+        let retried = self.unannounced.remove(id);
         let up = match parent {
             None => Some((self.session_id.clone(), 0)),
             Some(p) => self
@@ -434,7 +445,10 @@ impl Subagents {
         let created = match self.ensure(&child, &parent_session, turn).await {
             Ok(Some(created)) => created,
             Ok(None) => return Some(child),
-            Err(()) => return None,
+            Err(()) => {
+                self.unannounced.insert(id.to_string());
+                return None;
+            }
         };
         child.owned = true;
         child.transcript = Some(Transcript {
@@ -444,13 +458,29 @@ impl Subagents {
         // An agent reports its earlier children again after a load or a
         // resume: an idle one only gets the status it ended with, written
         // by the caller, and an unknown one keeps the stored status.
+        // A retry is not a report again: it gets its card, then ends.
         let state = update.pointer("/state/state").and_then(Value::as_str);
-        let over = matches!(state, Some("idle" | "unknown"));
-        child.working = state != Some("unknown");
+        let over = !retried && matches!(state, Some("idle" | "unknown"));
+        child.working = retried || state != Some("unknown");
+        if retried {
+            // Its reply came while it was not known, and was kept unwritten.
+            let on = parent.unwrap_or_default();
+            let replies = self
+                .messages
+                .iter()
+                .filter(|((key, _), m)| key == on && m.sender.as_deref() == Some(id));
+            let replies = replies.map(|(_, m)| (m.seq, text_of(&m.blocks)));
+            // The latest one, as `message` keeps for a known child.
+            let latest = replies
+                .filter(|(_, t)| !t.is_empty())
+                .max_by_key(|(seq, _)| *seq);
+            child.reply = latest.map(|(_, t)| t);
+        }
         if !over {
             set_status(self.host.as_ref(), &child.session_id, "working", None).await;
         }
-        if created && !over {
+        // An earlier try may have made the session, then timed out.
+        if (created || retried) && !over {
             let card = format!("subagent_{}", child.session_id);
             let writes = mapper.attach(&card, SUBAGENT, child.arguments());
             let message = writes.iter().find_map(|w| match w {
@@ -563,7 +593,8 @@ impl Subagents {
         card.done = true;
         card.text = child.reply.clone().unwrap_or_else(|| outcome.line());
         let content = vec![text(&card.text)];
-        let failed = matches!(outcome, Outcome::Failed(_));
+        // Lost and unknown too: the card must not say finished.
+        let failed = outcome.status().0 == "error";
         let settled = mapper.settle(&card.id, content.clone(), failed);
         // Written in an earlier turn's transcript: its result goes on its own.
         settled.unwrap_or_else(|| {
@@ -590,7 +621,18 @@ impl Subagents {
             return vec![];
         };
         let key = (on.unwrap_or_default().to_string(), message_id.to_string());
-        let m = self.messages.entry(key).or_default();
+        if !self.messages.contains_key(&key) && self.messages.len() >= MESSAGES {
+            let oldest = self.messages.iter().min_by_key(|(_, m)| m.seq);
+            if let Some(oldest) = oldest.map(|(k, _)| k.clone()) {
+                self.messages.remove(&oldest);
+            }
+        }
+        self.seen += 1;
+        let seq = self.seen;
+        let m = self.messages.entry(key).or_insert_with(|| Message {
+            seq,
+            ..Message::default()
+        });
         if update["sessionUpdate"] == "session_message" {
             if let Some(sender) = update.get("senderSessionId") {
                 m.sender = sender.as_str().map(str::to_string);
@@ -632,7 +674,7 @@ impl Subagents {
                 };
                 let writes = match m.written {
                     Some(_) => vec![close],
-                    None if t.mapper.last_text().trim().contains(said.trim()) => vec![],
+                    None if t.mapper.last_text().trim().starts_with(said.trim()) => vec![],
                     None => vec![Write::OpenAssistant { entry_id, content }, close],
                 };
                 if !writes.is_empty() {
@@ -801,6 +843,35 @@ fn text_of(blocks: &[Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::{FunctionDef, Handler, Registration};
+
+    struct NoHost;
+
+    #[async_trait::async_trait]
+    impl Host for NoHost {
+        fn register(&self, _: &FunctionDef, _: Handler) -> Box<dyn Registration> {
+            unreachable!("nothing registers")
+        }
+        async fn call(&self, _: &str, _: Value, _: u64) -> Result<Value, String> {
+            Err("no engine".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn messages_no_child_takes_are_capped_oldest_first() {
+        let mut s = Subagents::new(Arc::new(NoHost), "s1", "acp", Duration::ZERO);
+        for n in 0..=MESSAGES {
+            let update = json!({"sessionUpdate": "session_message", "messageId": format!("m{n}"),
+                                "senderSessionId": "stranger", "content": [{"type": "text", "text": "hi"}]});
+            assert!(s.message(None, &update).await.is_empty());
+        }
+        assert_eq!(s.messages.len(), MESSAGES);
+        assert!(!s.messages.contains_key(&(String::new(), "m0".into())));
+        assert!(
+            s.messages
+                .contains_key(&(String::new(), format!("m{MESSAGES}")))
+        );
+    }
 
     #[test]
     fn a_child_session_id_is_stable_and_in_session_managers_style() {

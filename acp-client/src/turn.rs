@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
-use crate::between::{self, Between};
+use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::AgentEntry;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
@@ -174,12 +174,12 @@ pub(crate) async fn run(
     }
     let report = turn.end(result).await;
     // Back before the report goes out, so the next turn finds it.
-    if let Some(live) = live.take() {
-        between::park(&turn.manager, &conv, live, &turn.req.turn_id).await;
+    if live.is_some() {
+        between::park(&turn.manager, &conv, &mut live, &turn.req.turn_id).await;
         // Checked after the process is back: `stop_agent` runs once the
         // entry is gone, and may have looked before.
         if !turn.manager.is_enabled(&turn.entry.key) {
-            stop_idle(std::slice::from_ref(&conv), turn.timings().stop_grace).await;
+            stop_idle(std::slice::from_ref(&conv)).await;
         }
     }
     let turn_id = turn.req.turn_id.clone();
@@ -218,17 +218,16 @@ impl Turn {
             return Err(Failure::Other(missing.to_string()));
         }
         let cwd = self.folder()?;
-        let parked = lock(&conv.live).take();
-        let left = match parked {
-            Some(parked) => parked.unpark().await,
-            None => None,
-        };
-        let kept = match left {
-            Some(left) => self.reuse(left, &cwd).await,
-            None => None,
-        };
-        let live = match kept {
-            Some(kept) => slot.insert(kept),
+        // The process the task hands back stays in `conv.live` until it is
+        // in `slot`, so a shutdown finds it in one or the other.
+        let answered = lock(&conv.live).as_mut().map(Parked::wake);
+        if let Some(answered) = answered {
+            answered.await;
+        }
+        *slot = lock(&conv.live).take().and_then(Parked::take);
+        self.reuse(slot, &cwd).await;
+        let live = match slot {
+            Some(kept) => kept,
             None => match self.start(&cwd, events).await? {
                 Some(started) => slot.insert(started),
                 None => return Ok(StopReason::Aborted),
@@ -236,8 +235,8 @@ impl Turn {
         };
         if let Err(failure) = self.apply(live).await {
             if live.process.rpc.is_closed() {
-                let mut live = slot.take().expect("the turn's process is up");
-                self.lose(&mut live).await;
+                self.lose(live).await;
+                let live = slot.take().expect("the turn's process is up");
                 return Err(self.exited(live.process).await);
             }
             return Err(failure);
@@ -250,9 +249,7 @@ impl Turn {
         if let Some(event) = pending {
             self.note(&event);
             if let TurnEvent::Remove(why) = event {
-                if let Some(live) = slot.take() {
-                    self.stop_live(live).await;
-                }
+                self.stop_live(slot).await;
                 return Err(Failure::Other(why));
             }
             return Ok(StopReason::Aborted);
@@ -287,27 +284,33 @@ impl Turn {
         Ok(cwd)
     }
 
-    /// The process the last turn left, when it can serve this one; else it
-    /// is stopped.
-    async fn reuse(&self, left: Live, cwd: &str) -> Option<Live> {
-        let same = left.fingerprint == self.entry.fingerprint() && left.cwd == cwd;
-        if same && !left.process.rpc.is_closed() {
-            return Some(left);
+    /// Keeps the process the last turn left in `slot` when it can serve
+    /// this one; else it is stopped.
+    async fn reuse(&self, slot: &mut Option<Live>, cwd: &str) {
+        let fits = slot.as_ref().is_some_and(|left| {
+            left.fingerprint == self.entry.fingerprint()
+                && left.cwd == cwd
+                && !left.process.rpc.is_closed()
+        });
+        if !fits {
+            Live::stop(slot, self.timings().stop_grace).await;
         }
-        left.stop(self.timings().stop_grace).await;
-        None
     }
 
     /// The sub-agents still working end as lost, their cards written in
-    /// this turn: the process is going.
+    /// this turn, and what the agent began between turns ends: the process
+    /// is going.
     async fn lose(&mut self, live: &mut Live) {
         let writes = live.subagents.lose(&mut self.mapper).await;
         self.write(writes).await;
+        live.between.finish().await;
     }
 
-    async fn stop_live(&mut self, mut live: Live) {
-        self.lose(&mut live).await;
-        live.stop(self.timings().stop_grace).await;
+    async fn stop_live(&mut self, slot: &mut Option<Live>) {
+        if let Some(live) = slot.as_mut() {
+            self.lose(live).await;
+        }
+        Live::stop(slot, self.timings().stop_grace).await;
     }
 
     /// `None` when the turn was stopped before the agent was ready; its
@@ -708,15 +711,13 @@ impl Turn {
                 while let Ok(message) = live.inbound.try_recv() {
                     self.route(live, message).await;
                 }
-                let mut live = slot.take().expect("the turn's process is up");
-                self.lose(&mut live).await;
+                self.lose(live).await;
+                let live = slot.take().expect("the turn's process is up");
                 return Err(self.exited(live.process).await);
             }
             Ended::Answer(answer) => answer,
             Ended::Closed | Ended::Killed => {
-                if let Some(live) = slot.take() {
-                    self.stop_live(live).await;
-                }
+                self.stop_live(slot).await;
                 return Ok(StopReason::Aborted);
             }
             Ended::Quiet => {
@@ -724,9 +725,7 @@ impl Turn {
                 let _ = rpc.notify("session/cancel", params);
                 // The cancel gets a moment to reach the agent before the stop.
                 let _ = timeout(grace, &mut answer).await;
-                if let Some(live) = slot.take() {
-                    self.stop_live(live).await;
-                }
+                self.stop_live(slot).await;
                 let message = format!(
                     "{} said nothing for {} s, so acp-client stopped it.",
                     self.entry.name,
@@ -739,9 +738,7 @@ impl Turn {
                 });
             }
             Ended::Removed(why) => {
-                if let Some(live) = slot.take() {
-                    self.stop_live(live).await;
-                }
+                self.stop_live(slot).await;
                 return Err(Failure::Other(why));
             }
         };

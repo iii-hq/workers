@@ -24,6 +24,7 @@ function render(message: FunctionCallMessage, running: boolean, open?: Open): Re
   }
   const args = argsOf(message.input)
   if (!args) return null
+  // No output is not proof of running: a restart leaves a call with none for good.
   const result = running ? undefined : resultOf(message.output)
   if (result === null) return null
   const kind = message.functionId.slice('agent::'.length)

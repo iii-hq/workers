@@ -105,7 +105,8 @@ impl FakeHost {
     }
 
     /// What `Host::call` of `function_id` answers from now on, computed from
-    /// the payload; it wins over `answer`.
+    /// the payload; it wins over `answer`. `Err(HANG)` waits out the call's
+    /// timeout first, as a hung engine does.
     pub fn answer_with(
         &self,
         function_id: &str,
@@ -201,14 +202,21 @@ impl Host for FakeHost {
         &self,
         function_id: &str,
         payload: Value,
-        _timeout_ms: u64,
+        timeout_ms: u64,
     ) -> Result<Value, String> {
-        let mut s = self.state();
-        s.calls.push((function_id.into(), payload.clone()));
-        if let Some(f) = s.answer_fns.get(function_id).cloned() {
-            drop(s);
-            return f(&payload);
+        let f = {
+            let mut s = self.state();
+            s.calls.push((function_id.into(), payload.clone()));
+            s.answer_fns.get(function_id).cloned()
+        };
+        if let Some(f) = f {
+            let answer = f(&payload);
+            if answer.as_ref().is_err_and(|e| e == HANG) {
+                tokio::time::sleep(Duration::from_millis(timeout_ms)).await;
+            }
+            return answer;
         }
+        let mut s = self.state();
         let scope = payload["scope"].as_str().unwrap_or_default().to_string();
         let key = payload["key"].as_str().unwrap_or_default().to_string();
         let at = (scope.clone(), key);
@@ -267,6 +275,9 @@ pub fn raw_question(id: &str, session: Option<&str>) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": params})
 }
 
+/// The `answer_with` error of a call that hangs until its timeout.
+pub const HANG: &str = "hang";
+
 /// Turn timings short enough for a test.
 pub fn fast_run() -> RunTimings {
     RunTimings {
@@ -280,6 +291,7 @@ pub fn fast_run() -> RunTimings {
         idle: Some(Duration::from_secs(30)),
         turn_idle: Some(Duration::from_secs(10)),
         quiet: Duration::from_millis(300),
+        shutdown: Duration::from_secs(8),
     }
 }
 

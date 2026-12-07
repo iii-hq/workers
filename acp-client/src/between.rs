@@ -7,35 +7,90 @@
 //! nobody is shown, and stops the process once it has been idle for the
 //! idle timeout with no sub-agent working.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::elicitation;
 use crate::manager::Manager;
 use crate::permission;
-use crate::process::ExitInfo;
 use crate::rpc::{Inbound, RpcClient};
 use crate::runtime::{CLOSE_TIMEOUT, Conversation, Live, lock};
 use crate::subagents::Subagents;
 use crate::transcript::{End, Mapper, StopReason};
 use crate::writer::TranscriptWriter;
 
-/// The process with no turn, read by its task, which hands it back.
+/// The process with no turn, read by its task, which hands it to the turn
+/// that wakes it and stops it otherwise. It stays in `conv.live` until the
+/// turn holds the process, so a shutdown finds the process in one or the
+/// other. Dropped, it kills the process with its task.
 pub(crate) struct Parked {
-    wake: oneshot::Sender<()>,
-    task: JoinHandle<Option<Live>>,
+    /// Taken by the turn that wakes the task.
+    wake: Option<oneshot::Sender<oneshot::Sender<()>>>,
+    /// `None` once the task was left to finish its stop by itself.
+    task: Option<JoinHandle<()>>,
+    /// Closed once the task handed the process over, or began to stop it.
+    ended: watch::Receiver<()>,
+    /// Where the task leaves the process for the turn that woke it.
+    left: Arc<Mutex<Option<Live>>>,
+    grace: Duration,
 }
 
 impl Parked {
-    /// The process, or `None` when it stopped meanwhile.
-    pub(crate) async fn unpark(self) -> Option<Live> {
-        let _ = self.wake.send(());
-        self.task.await.ok().flatten()
+    /// Asks for the process; once the answer comes, `take` gives it unless
+    /// the task stops it. A turn that comes after another woke the task
+    /// waits for the same answer, so none takes the process mid-handoff.
+    pub(crate) fn wake(&mut self) -> impl Future<Output = ()> + use<> {
+        let (done, held) = oneshot::channel();
+        // The task reads a dropped `held` as a turn that was aborted.
+        let held = self
+            .wake
+            .take()
+            .and_then(|wake| wake.send(done).ok().map(|()| held));
+        let mut ended = self.ended.clone();
+        async move {
+            let _ = ended.changed().await;
+            drop(held);
+        }
+    }
+
+    /// The process the task left for the turn that woke it. A task that is
+    /// stopping the process instead is left to finish that by itself.
+    pub(crate) fn take(mut self) -> Option<Live> {
+        let live = lock(&self.left).take();
+        if live.is_none() {
+            self.task = None;
+        }
+        live
+    }
+
+    /// Done once the task stopped the process, or handed it to a turn.
+    pub(crate) async fn stop(mut self) {
+        // A task not woken yet reads the dropped wake as a stop.
+        drop(self.wake.take());
+        if let Some(task) = self.task.as_mut() {
+            let _ = task.await;
+        }
+        // A turn aborted as the task handed it the process left it here.
+        let mut left = lock(&self.left).take();
+        Live::stop(&mut left, self.grace).await;
+    }
+
+    /// The process is still up.
+    pub(crate) fn is_up(&self) -> bool {
+        self.task.as_ref().is_some_and(|task| !task.is_finished())
+    }
+}
+
+impl Drop for Parked {
+    fn drop(&mut self) {
+        if let Some(task) = &self.task {
+            task.abort();
+        }
     }
 }
 
@@ -102,9 +157,8 @@ impl Between {
         self.writer.apply(writes).await;
     }
 
-    /// The next turn's process, or the process stops: the open message
-    /// closes, and a call still running gets the error result a turn's end
-    /// gives it.
+    /// The process stops: the open message closes, and a call still
+    /// running gets the error result a turn's end gives it.
     pub(crate) async fn finish(&mut self) {
         let writes = self.mapper.finish(End::Stop(StopReason::End));
         self.writer.apply(writes).await;
@@ -114,13 +168,19 @@ impl Between {
 }
 
 impl Live {
-    /// The process stops: what the agent said between turns closes, and
-    /// every sub-agent still working ends as lost.
-    pub(crate) async fn stop(mut self, grace: Duration) -> ExitInfo {
-        let writes = self.subagents.lose(&mut self.between.mapper).await;
-        self.between.writer.apply(writes).await;
-        self.between.finish().await;
-        self.process.stop(grace).await
+    /// The process in `slot` stops: what the agent said between turns
+    /// closes, and every sub-agent still working ends as lost. It stays in
+    /// `slot` until only the kill is left, so a caller aborted meanwhile
+    /// leaves it for the shutdown, which stops it again.
+    pub(crate) async fn stop(slot: &mut Option<Live>, grace: Duration) {
+        if let Some(live) = slot.as_mut() {
+            let writes = live.subagents.lose(&mut live.between.mapper).await;
+            live.between.writer.apply(writes).await;
+            live.between.finish().await;
+        }
+        if let Some(live) = slot.take() {
+            live.process.stop(grace).await;
+        }
     }
 
     pub(crate) async fn tick(&mut self) {
@@ -139,66 +199,102 @@ impl Live {
     }
 }
 
-/// Hands the process to a task until a turn or a stop takes it back, in
-/// `conv.live`.
+/// Hands the process in `slot` to a task until a turn or a stop takes it
+/// back, in `conv.live`. It leaves `slot` only then, so a turn aborted
+/// meanwhile leaves it to the shutdown.
 pub(crate) async fn park(
     manager: &Arc<Manager>,
     conv: &Arc<Conversation>,
-    mut live: Live,
+    slot: &mut Option<Live>,
     turn_id: &str,
 ) {
-    live.between.finish().await;
-    live.between = Between::new(&live.subagents, &format!("{turn_id}_after"));
-    let idle = match manager.options.run.idle {
-        Some(idle) => idle,
-        None => manager.settings().await.0,
-    };
+    let Some(live) = slot.as_mut() else { return };
+    live.between.close().await;
+    // A call still running keeps the mapper that wrote its card.
+    if !live.between.mapper.has_running() {
+        live.between = Between::new(&live.subagents, &format!("{turn_id}_after"));
+    }
+    let run = &manager.options.run;
+    let (idle, turn_idle) = manager.settings().await;
+    let idle = run.idle.unwrap_or(idle);
+    let turn_idle = run.turn_idle.unwrap_or(turn_idle);
     let (wake, woken) = oneshot::channel();
+    let (ending, ended) = watch::channel(());
+    let left = Arc::default();
     // Stored before the task runs: one that stops at once must find it.
-    let mut slot = lock(&conv.live);
-    let task = tokio::spawn(read(manager.clone(), conv.clone(), live, woken, idle));
-    *slot = Some(Parked { wake, task });
+    let mut parked = lock(&conv.live);
+    let live = slot.take().expect("checked above");
+    let task = tokio::spawn(read(
+        manager.clone(),
+        conv.clone(),
+        live,
+        Arc::clone(&left),
+        woken,
+        ending,
+        (idle, turn_idle),
+    ));
+    *parked = Some(Parked {
+        wake: Some(wake),
+        task: Some(task),
+        ended,
+        left,
+        grace: run.stop_grace,
+    });
 }
 
-/// Reads the agent until woken; stops the process and gives `None` once it
-/// sat idle for `idle` with no sub-agent working, or closed its output.
+/// Reads the agent until a turn takes the process; stops it when woken by
+/// a stop, or once it sat idle for `idle` with no sub-agent working, or
+/// closed its output. A sub-agent the agent never ends holds off the idle
+/// stop only until the agent said nothing for `turn_idle`, the silence a
+/// turn is allowed.
 async fn read(
     manager: Arc<Manager>,
     conv: Arc<Conversation>,
     mut live: Live,
-    mut woken: oneshot::Receiver<()>,
-    idle: Duration,
-) -> Option<Live> {
+    left: Arc<Mutex<Option<Live>>>,
+    mut woken: oneshot::Receiver<oneshot::Sender<()>>,
+    ending: watch::Sender<()>,
+    (idle, turn_idle): (Duration, Duration),
+) {
     let timings = manager.options.run.clone();
     let mut last = Instant::now();
-    loop {
+    let (idled, woke) = loop {
         let quiet = live.between.last + timings.quiet;
+        let wait = match live.subagents.working() {
+            true => idle.max(turn_idle),
+            false => idle,
+        };
         tokio::select! {
-            _ = &mut woken => return Some(live),
+            woke = &mut woken => break (false, woke.ok()),
             message = live.inbound.recv() => {
-                let Some(message) = message else { break };
+                let Some(message) = message else { break (true, None) };
                 // What the agent sends between turns is activity.
                 last = Instant::now();
                 handle(&manager, &conv.key, &mut live, message).await;
                 live.tick().await;
             }
-            () = sleep_until(last + idle), if !live.subagents.working() => break,
+            () = sleep_until(last + wait) => break (true, None),
             () = sleep_until(quiet), if live.between.mapper.is_open() => live.between.close().await,
             () = sleep(timings.stream_batch), if live.is_pending() => live.tick().await,
         }
+    };
+    // A wake that came with the idle stop still gets the process.
+    let woke = woke.or_else(|| woken.try_recv().ok());
+    // A turn aborted before the process came back leaves it to the stop.
+    if let Some(done) = woke
+        && !done.is_closed()
+    {
+        *lock(&left) = Some(live);
+        return;
     }
-    // A turn or a stop took the process meanwhile and waits for it.
-    if lock(&conv.live).take().is_none() {
-        let _ = woken.await;
-        return Some(live);
-    }
-    if live.values.caps.close && !live.process.rpc.is_closed() {
+    // A turn that wakes the task from here on starts its own process at once.
+    drop(ending);
+    if idled && live.values.caps.close && !live.process.rpc.is_closed() {
         let params = json!({"sessionId": live.acp_session_id});
         let close = live.process.rpc.request("session/close", params);
         let _ = timeout(CLOSE_TIMEOUT, close).await;
     }
-    live.stop(timings.stop_grace).await;
-    None
+    Live::stop(&mut Some(live), timings.stop_grace).await;
 }
 
 /// One message from the agent while no turn reads it: the task's, and what

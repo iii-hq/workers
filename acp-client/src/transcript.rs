@@ -200,6 +200,11 @@ impl Mapper {
         self.calls.iter().any(|c| c.id == id)
     }
 
+    /// A call still runs that `finish` would end with an error.
+    pub fn has_running(&self) -> bool {
+        self.calls.iter().any(|c| !c.done && !c.detached)
+    }
+
     /// One `session/update`'s `update`. Kinds that are not transcript write nothing.
     pub fn update(&mut self, update: &Value) -> Vec<Write> {
         match update.get("sessionUpdate").and_then(Value::as_str) {
@@ -317,10 +322,10 @@ impl Mapper {
         let Some(call) = self.calls.iter_mut().find(|c| c.id == id) else {
             return out;
         };
-        if let Some(content) = present(update, "content") {
+        if let Some(content) = present(update, "content").filter(|_| !call.done) {
             call.content = Some(content.clone());
         }
-        if let Some(raw) = present(update, "rawOutput") {
+        if let Some(raw) = present(update, "rawOutput").filter(|_| !call.done) {
             call.raw_output = Some(raw.clone());
         }
         match update.get("status").and_then(Value::as_str) {
@@ -329,7 +334,7 @@ impl Mapper {
                 let content = vec![text(&cap(result_text(&merged)))];
                 out.extend(self.result(id, content, Value::Null, status == "failed"));
             }
-            _ if !call.done && update["sessionUpdate"] == "tool_call_update" => {
+            _ if !call.done => {
                 if let Some(content) = present(update, "content") {
                     let progress = json!(cap(content_lines(content).join("\n")));
                     let writes = self.rewrite_call(id, |arguments| {
@@ -442,6 +447,8 @@ impl Mapper {
             return vec![];
         };
         call.done = true;
+        // Read already: a settled call's output is not kept for the mapper's life.
+        (call.content, call.raw_output) = (None, None);
         let function_id = call.function_id.clone();
         let calls = &self.calls;
         self.held
@@ -1164,6 +1171,28 @@ mod tests {
         };
         assert_eq!(content, &vec![text("a.txt\nb.txt")]);
         assert!(m.update(&progress("c1", "late")).is_empty());
+    }
+
+    #[test]
+    fn content_on_the_first_tool_call_is_its_progress() {
+        let mut m = Mapper::new("t1");
+        let mut call = ls_call();
+        call["status"] = json!("in_progress");
+        call["content"] = completed("c1", "a.txt")["content"].clone();
+        let writes = m.update(&call);
+        let Some(Write::Stream { content, .. }) = writes.last() else {
+            panic!("{writes:?}")
+        };
+        assert_eq!(content[0]["arguments"]["progress"], "a.txt");
+    }
+
+    #[test]
+    fn a_settled_call_keeps_no_output() {
+        let mut m = Mapper::new("t1");
+        m.update(&ls_call());
+        m.update(&completed("c1", "a.txt"));
+        m.update(&completed("c1", "late"));
+        assert!(m.calls[0].content.is_none() && m.calls[0].raw_output.is_none());
     }
 
     #[test]
