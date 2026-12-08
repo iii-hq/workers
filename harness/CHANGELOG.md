@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.18.0
+
+### Added
+
+- Once, when a later turn of a root conversation ends with every sub-agent finished, the
+  harness writes the description it wrote after the first turn again, from the first
+  message and that turn's reply, unless the person or the agent changed it since
+  (`harness_description_at_ms` marks the harness's own).
+
+### Changed
+
+- A seeded `<preloaded_functions>` block (the folder preload, a child's contracts) is a
+  prompt-cache section of its own between the stable prefix and the session context, so
+  later conversations on the same profile and policy read it from the cache. Sessions
+  that started with the block in their session context keep it there.
+
+### Fixed
+
+- A title answer without a title is logged (its first 200 characters) and asked once
+  more.
+
 ## 1.17.0
 
 ### Added
