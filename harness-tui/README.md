@@ -84,10 +84,11 @@ carries the mode, the permission mode, running sub-agents, observers,
 queued messages and context use; the hint line below it changes with the
 focus.
 
-A ```` ```mermaid ```` fence is drawn as a text diagram once it closes. It
-shows its source instead, under a faint `mermaid · not drawn: <reason>`
-line, when its type is unsupported, it does not parse, it is over 20 KB or
-the drawing is wider than the window.
+A ```` ```mermaid ```` fence is drawn as a text diagram once it closes; a
+drawing wider than the window is drawn again with its long labels split
+over several lines. It shows its source instead, under a faint
+`mermaid · not drawn: <reason>` line, when its type is unsupported, it
+does not parse, it is over 20 KB or it is still wider than the window.
 
 ## What it covers
 

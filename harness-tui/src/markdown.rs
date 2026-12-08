@@ -558,15 +558,17 @@ mod tests {
     }
 
     #[test]
-    fn a_diagram_wider_than_the_window_shows_its_source_under_a_note() {
-        let lines = plain(&fenced("mermaid", SEQUENCE), 100);
+    fn a_diagram_too_wide_even_wrapped_shows_its_source_under_a_note() {
+        let lines = plain(&fenced("mermaid", SEQUENCE), 40);
+        // The note is cut to the width; mermaid.rs tests its full text.
         assert!(
-            lines[0].starts_with(" mermaid · not drawn: wider than the window ("),
+            lines[0].starts_with(" mermaid · not drawn: wider than"),
             "{}",
             lines[0]
         );
-        assert!(lines[0].ends_with(" > 99 columns)"), "{}", lines[0]);
-        assert_eq!(lines[1..], as_code(SEQUENCE)[..]);
+        assert!(text::width(&lines[0]) <= 40);
+        // The source is drawn as any code block of that width.
+        assert_eq!(lines[1..], plain(&fenced("", SEQUENCE), 40)[..]);
     }
 
     #[test]
