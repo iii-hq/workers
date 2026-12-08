@@ -59,8 +59,13 @@ struct Args {
     #[arg(long)]
     engine_url: Option<String>,
     /// Open this session instead of the last conversation in this folder.
+    /// Wins over --new.
     #[arg(long, short)]
     session: Option<String>,
+    /// Start a new conversation instead of reopening the last one of this
+    /// folder.
+    #[arg(long, short)]
+    new: bool,
     /// Directory the agent's filesystem scope points at (default: the
     /// current directory).
     #[arg(long)]
@@ -79,6 +84,25 @@ struct Args {
     /// wheel no longer scrolls the transcript.
     #[arg(long)]
     no_mouse: bool,
+}
+
+/// What startup opens.
+#[derive(Debug, PartialEq, Eq)]
+enum Start {
+    Session(String),
+    New,
+    /// The folder's last conversation, or a new one when it has none.
+    LastInFolder,
+}
+
+/// `--session` names the conversation, so it wins over `--new`; either one
+/// skips the folder lookup.
+fn start_of(session: Option<&str>, new: bool) -> Start {
+    match (session, new) {
+        (Some(id), _) => Start::Session(id.to_string()),
+        (None, true) => Start::New,
+        (None, false) => Start::LastInFolder,
+    }
 }
 
 /// Button presses and the wheel, in SGR encoding; no motion tracking, so
@@ -263,11 +287,12 @@ async fn main() -> Result<()> {
     let engine = Engine::connect(&url, tx.clone()).await?;
     let cwd_text = cwd.to_string_lossy().into_owned();
 
-    // A named session opens as asked; otherwise the folder's last
-    // conversation, read before the terminal switches to the UI.
-    let (session, notice) = match args.session.clone() {
-        Some(id) => (Some(id), None),
-        None => {
+    // The folder's last conversation is read before the terminal switches
+    // to the UI.
+    let (session, notice) = match start_of(args.session.as_deref(), args.new) {
+        Start::Session(id) => (Some(id), None),
+        Start::New => (None, None),
+        Start::LastInFolder => {
             eprintln!(
                 "harness-tui: opening the last conversation in {}…",
                 cwd.display()
@@ -355,7 +380,30 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::engine_url_from_compose;
+    use clap::Parser;
+
+    use super::{Args, Start, engine_url_from_compose, start_of};
+
+    #[test]
+    fn n_is_short_for_new() {
+        let args = Args::try_parse_from(["harness-tui", "-n"]).map(|a| a.new);
+        assert!(matches!(args, Ok(true)));
+    }
+
+    #[test]
+    fn without_flags_startup_looks_up_the_folder() {
+        assert_eq!(start_of(None, false), Start::LastInFolder);
+    }
+
+    #[test]
+    fn new_skips_the_folder_lookup() {
+        assert_eq!(start_of(None, true), Start::New);
+    }
+
+    #[test]
+    fn session_wins_over_new() {
+        assert_eq!(start_of(Some("s1"), true), Start::Session("s1".to_string()));
+    }
 
     #[test]
     fn compose_url_ignores_yaml_comments() {
