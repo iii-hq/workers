@@ -1038,10 +1038,14 @@ async fn generate_step(
         crate::window::latest_notice_text(&entries, &window, PRELOADED_STALE_NOTICE_KIND)
             != Some(text.as_str())
     });
+    // The read ledger (chat-ux W2.2): a turn's first step checks the files
+    // the session read; a change found then, or before an edit, is told here.
+    let file_changed = crate::file_ledger::step_notice(deps, &session, &record, payload.step).await;
     let step_notices: Vec<(&'static str, Value)> = [
         (REGISTRY_CHANGED_NOTICE_KIND, registry_changed),
         (PRELOADED_STALE_NOTICE_KIND, preloaded_stale),
         (RUNTIME_CONTEXT_NOTICE_KIND, runtime_changed),
+        (crate::file_ledger::FILE_CHANGED, file_changed.clone()),
     ]
     .into_iter()
     .filter_map(|(kind, notice)| Some((kind, notice_message(notice?))))
@@ -1458,6 +1462,9 @@ async fn generate_step(
         if let Some(slot) = source_hints.slots.iter().find(|s| s.entry_id == id) {
             crate::clients::router::generation_capture::remember(&record.session_id, slot);
         }
+    }
+    if file_changed.is_some() {
+        crate::file_ledger::clear_pending(deps, &record.session_id).await;
     }
 
     // A stop that landed during context assembly is visible through the
@@ -2771,6 +2778,12 @@ async fn finish_step(
                 continue;
             }
 
+            // An edit to a file the session read checks it first (chat-ux
+            // W2.2): a change is told to the model at the next step.
+            if namespace == implicit && call.function_id == "coder::update-file" {
+                crate::file_ledger::check_before_edit(deps, &session, &record, &eff_args).await;
+            }
+
             // Checkpoint dispatched before invoking the (at-most-once) target.
             record.calls.insert(
                 call.id.clone(),
@@ -2944,6 +2957,18 @@ async fn finish_step(
             let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
             append_function_result(&session, &record, call, &data, &entry_id, &entry_origin)
                 .await?;
+            if namespace == implicit {
+                crate::file_ledger::record_result(
+                    deps,
+                    &record.session_id,
+                    &call.function_id,
+                    &eff_args,
+                    &data,
+                    &entry_id,
+                    filesystem_root.as_deref(),
+                )
+                .await;
+            }
             call::apply_contract_updates_after_append(
                 &mut record.function_contract_ledger,
                 &call.id,
