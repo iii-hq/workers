@@ -118,6 +118,30 @@ export function healthOf(h: Health, envName: string): { text: string; tone: Tone
 
 // ---- the next-action card ----
 
+/** "$2.11", or "under 1¢". */
+export const dollars = (cents: number) => (cents < 1 ? 'under 1¢' : `$${(cents / 100).toFixed(2)}`)
+
+/** "1.2M tokens", "34k tokens". */
+const tokenWords = (n: number) =>
+  n >= 1_000_000
+    ? `${(n / 1_000_000).toFixed(1)}M tokens`
+    : n >= 1000
+      ? `${Math.round(n / 1000)}k tokens`
+      : `${n} tokens`
+
+/**
+ * The agent at work, said so the person knows what it does and what it costs: its own line or its last call, then how
+ * long, how many steps and the cost so far ("Now: running the tests. Working 51 min in a separate copy, 34 steps,
+ * $2.11 so far. The check runs again when it commits.").
+ */
+export function agentDetail(a: NonNullable<Status['agent']>, now: number): string {
+  const doing = (a.note || a.current)?.replace(/[.\s]+$/, '')
+  const spent = a.cost_cents != null ? dollars(a.cost_cents) : a.tokens ? tokenWords(a.tokens) : null
+  const steps = a.steps ? `, ${plural(a.steps, 'step')}` : ''
+  const so = spent ? `, ${spent} so far` : ''
+  return `${doing ? `Now: ${doing}. ` : ''}Working ${minutesLabel(now - Date.parse(a.started_at))} in a separate copy${steps}${so}. The check runs again when it commits.`
+}
+
 /** What the card at the top of an environment says, one at a time. */
 export type NextState =
   | 'held'
@@ -364,9 +388,7 @@ export function nextAction(
           ? `Your agent is fixing ${plural(fixing, 'problem')} for ${name}`
           : `Your agent is working on ${name}`
         : `A check of ${name} is running`,
-      detail: a
-        ? `Working ${minutesLabel(now - Date.parse(a.started_at))} in a separate copy. The check runs again when it commits.`
-        : 'It runs on this machine. Open it to follow.',
+      detail: a ? agentDetail(a, now) : 'It runs on this machine. Open it to follow.',
       action: { label: 'Open the check', kind: 'go', to: { at: 'deploy', env: envId } },
     }
   }

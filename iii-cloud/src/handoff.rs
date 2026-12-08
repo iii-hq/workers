@@ -751,6 +751,8 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             question_source: None,
             problem_ids: request.problem_ids.clone().unwrap_or_default(),
             draft: request.draft == Some(true),
+            cost_cents: None,
+            tokens: None,
         },
         checked: false,
         pending_text: None,
@@ -1224,6 +1226,26 @@ async fn count_steps(ctx: &Ctx, session: &str, local: &mut Local) {
             Err(_) => return,
         }
     }
+}
+
+/// What the session and its sub-agents have used so far (`harness::metrics`): the cost in US cents (None when no
+/// model priced it) and the input and output tokens. None when the read fails.
+async fn usage_of(ctx: &Ctx, session: &str) -> Option<(Option<u64>, u64)> {
+    let m = ctx
+        .plat
+        .call(
+            "harness::metrics",
+            json!({ "session_id": session, "subtree": true, "omit_context": true, "omit_traces": true }),
+        )
+        .await
+        .ok()?;
+    let totals = m.get("totals")?;
+    let n = |k: &str| totals.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let cents = totals
+        .get("cost_usd")
+        .and_then(Value::as_f64)
+        .map(|usd| (usd * 100.0).round() as u64);
+    Some((cents, n("input_tokens") + n("output_tokens")))
 }
 
 async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
@@ -1755,6 +1777,14 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         }
     }
     agent.state = phase;
+    // The cost moves with the calls: read again when the count or the phase moved (or it never was read), so a quiet
+    // chat isn't read every 5 s. A failed read keeps what was read before.
+    if (local.steps != agent.steps || handoff.agent.state != phase || agent.tokens.is_none())
+        && let Some((cents, tokens)) = usage_of(ctx, &session).await
+    {
+        agent.cost_cents = cents.or(agent.cost_cents);
+        agent.tokens = Some(tokens);
+    }
     agent.steps = local.steps;
     // Nothing is "being done" once it is done.
     let current = if phase == AgentPhase::Done {

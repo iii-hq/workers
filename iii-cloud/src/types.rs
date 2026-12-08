@@ -743,6 +743,13 @@ pub struct AgentState {
     /// marker, the agent has not started.
     #[serde(default)]
     pub draft: bool,
+    /// What the session (and its sub-agents) has cost so far, in US cents, as the harness
+    /// prices it. Absent until it is read, or when its model reports no price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_cents: Option<u64>,
+    /// Tokens the session (and its sub-agents) has used so far: input and output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

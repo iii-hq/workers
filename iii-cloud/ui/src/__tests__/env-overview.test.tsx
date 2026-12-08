@@ -2,7 +2,7 @@
 // and what is no longer on this page (machines, domains, restart, stop).
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { clock } from '../asked'
-import { type Next, nextAction } from '../EnvOverview'
+import { agentDetail, type Next, nextAction } from '../EnvOverview'
 import { valueName, needsYou as youOf } from '../findings'
 import { agent, apiPath, base, check, DEPLOY_BASE, ENV, pr, problems, ready, request, T } from '../fixtures/base'
 import { DEV, devDeploys } from '../fixtures/deploys'
@@ -157,7 +157,25 @@ describe('the next-action card: one state for each combination of Env2', () => {
       action: { label: 'Open the check', kind: 'go', to: { at: 'deploy', env: DEV.id } },
     })
     expect(n.title).toBe('Your agent is fixing 1 problem for dev')
-    expect(n.detail).toMatch(/^Working \d+ min in a separate copy\./)
+    // What it does now (its own line), how long, its steps; no cost read yet, so none is said.
+    expect(n.detail).toMatch(
+      /^Now: Bumping the sdk and regenerating the lock\. Working \d+ min in a separate copy, 14 steps\. The check runs/,
+    )
+  })
+
+  it('the agent card says what the agent does now and what it cost so far', () => {
+    const now = Date.parse(T(17)) + 51 * 60_000
+    const a = { ...agent('working'), note: null, cost_cents: 211, tokens: 123_400 }
+    expect(agentDetail(a, now)).toBe(
+      'Now: Upgrading iii-sdk to 0.27.0 in api/package.json. Working 51 min in a separate copy, 14 steps, $2.11 so far. The check runs again when it commits.',
+    )
+    // No price from the model: the tokens; a fraction of a cent says so.
+    expect(agentDetail({ ...a, cost_cents: null }, now)).toContain(', 123k tokens so far.')
+    expect(agentDetail({ ...a, cost_cents: 0 }, now)).toContain(', under 1¢ so far.')
+    // Nothing to say it does: no "Now:".
+    expect(agentDetail({ ...a, current: null, steps: 0, cost_cents: null, tokens: null }, now)).toBe(
+      'Working 51 min in a separate copy. The check runs again when it commits.',
+    )
   })
 
   it('the check passed on a commit the environment does not serve: Review and deploy', () => {

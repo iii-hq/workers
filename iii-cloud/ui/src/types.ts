@@ -475,6 +475,10 @@ export type AgentRun = {
   problem_ids?: string[]
   /** The message waits in a chat for the person to send it: while `starting`, the agent has not begun. */
   draft?: boolean
+  /** What its session (and sub-agents) cost so far, in US cents; absent until read or when no model priced it. */
+  cost_cents?: number | null
+  /** Its input and output tokens so far. */
+  tokens?: number | null
 }
 
 export type HandoffKind = 'ready' | 'deploy_fix' | 'pull_request' | 'import' | 'auto'
