@@ -6,6 +6,7 @@
 //! The limits mirror the web console's (`ade/web/src/lib/attachments/images.ts`).
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -153,6 +154,9 @@ pub fn placeholder_numbers(text: &str) -> Vec<u32> {
 #[derive(Debug)]
 pub struct ImageStore {
     images: HashMap<u32, Arc<PastedImage>>,
+    /// Numbers by a hash of their image's type and bytes, to find an image
+    /// the store already holds.
+    by_content: HashMap<u64, Vec<u32>>,
     next: u32,
 }
 
@@ -160,17 +164,49 @@ impl Default for ImageStore {
     fn default() -> Self {
         Self {
             images: HashMap::new(),
+            by_content: HashMap::new(),
             next: 1,
         }
     }
+}
+
+/// The lookup key of an image's content; equal keys are confirmed by
+/// comparing the content itself.
+fn content_key(mime: &str, data: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    mime.hash(&mut hasher);
+    data.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl ImageStore {
     /// Keep `image` under the next number, which is returned: a number is
     /// never reused, so a placeholder always names the image it was given.
     pub fn add(&mut self, image: PastedImage) -> u32 {
+        let key = content_key(&image.mime, &image.data);
+        self.insert(key, image)
+    }
+
+    /// Keep an image taken back from a sent message or a saved draft: when
+    /// the store already holds the same picture (type and bytes), its number
+    /// is returned instead, so reopening an edit does not copy its images
+    /// again. Every number handed out stays valid either way.
+    pub fn intern(&mut self, image: PastedImage) -> u32 {
+        let key = content_key(&image.mime, &image.data);
+        let known = self.by_content.get(&key).and_then(|numbers| {
+            numbers.iter().copied().find(|n| {
+                self.images
+                    .get(n)
+                    .is_some_and(|held| held.mime == image.mime && held.data == image.data)
+            })
+        });
+        known.unwrap_or_else(|| self.insert(key, image))
+    }
+
+    fn insert(&mut self, key: u64, image: PastedImage) -> u32 {
         let n = self.next;
         self.next = self.next.saturating_add(1);
+        self.by_content.entry(key).or_default().push(n);
         self.images.insert(n, Arc::new(image));
         n
     }
@@ -258,15 +294,16 @@ pub fn renumber(text: &str, numbers: &[u32], mut fresh: impl FnMut() -> u32) -> 
 }
 
 /// The text an edit of a sent message starts from: its image `blocks`
-/// (mime, base64 data) taken back into `store` under fresh numbers and
-/// its placeholders renumbered to name them, so saving the edit sends those
-/// images, never a local picture that happens to share an old number. Any
+/// (mime, base64 data) taken back into `store` (under the number a block
+/// already has there, else a fresh one) and its placeholders renumbered to
+/// name them, so saving the edit sends those images, never a local picture
+/// that happens to share an old number. Any
 /// other placeholder, in a message with or without images, gets a number
 /// the store keeps empty.
 pub fn import_message(store: &mut ImageStore, text: &str, blocks: &[(&str, &str)]) -> String {
     let numbers: Vec<u32> = blocks
         .iter()
-        .map(|(mime, data)| store.add(import(mime, data)))
+        .map(|(mime, data)| store.intern(import(mime, data)))
         .collect();
     renumber(text, &numbers, || store.reserve())
 }
@@ -784,13 +821,43 @@ mod tests {
     }
 
     fn store(numbers: &[u32]) -> ImageStore {
-        ImageStore {
-            images: numbers
-                .iter()
-                .map(|&n| (n, Arc::new(stored(n as usize))))
-                .collect(),
-            next: numbers.iter().max().map_or(1, |n| n + 1),
+        let mut store = ImageStore::default();
+        for &n in numbers {
+            let image = stored(n as usize);
+            let key = content_key(&image.mime, &image.data);
+            store.by_content.entry(key).or_default().push(n);
+            store.images.insert(n, Arc::new(image));
         }
+        store.next = numbers.iter().max().map_or(1, |n| n + 1);
+        store
+    }
+
+    #[test]
+    fn reopening_a_queued_edit_does_not_copy_its_images_again() {
+        let mut store = store(&[1]);
+        let blocks = [("image/png", "QUEUED")];
+        let first = import_message(&mut store, "see [Image #1]", &blocks);
+        let next = store.next;
+        let again = import_message(&mut store, "see [Image #1]", &blocks);
+        assert_eq!(
+            (first.as_str(), again.as_str(), store.next),
+            ("see [Image #2]", "see [Image #2]", next)
+        );
+    }
+
+    #[test]
+    fn an_image_the_store_holds_keeps_its_number() {
+        // #1 was pasted here and went out; the queued copy comes back.
+        let mut store = store(&[1]);
+        assert_eq!((store.intern(stored(1)), store.next), (1, 2));
+    }
+
+    #[test]
+    fn the_same_bytes_under_another_type_are_another_image() {
+        let mut store = store(&[1]);
+        let mut jpeg = stored(1);
+        jpeg.mime = "image/jpeg".to_string();
+        assert_eq!(store.intern(jpeg), 2);
     }
 
     fn message(text: &str, store: &ImageStore) -> (Value, usize) {

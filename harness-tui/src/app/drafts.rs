@@ -252,7 +252,8 @@ fn restored_text(
     let mut named = HashMap::new();
     let mut unnamed = Vec::new();
     for (original, image) in images {
-        let n = store.add(image);
+        // A draft read again brings the same pictures: no copy each time.
+        let n = store.intern(image);
         if let Some(original) = original {
             named.insert(original, n);
         } else {
