@@ -3428,7 +3428,11 @@ impl App {
                 }
                 Err(e) => self.notify(e, Tone::Error),
             },
-            Reply::Images { images, problem } => self.attach_images(images, problem),
+            Reply::Images {
+                generation,
+                images,
+                problem,
+            } => self.attach_images(generation, images, problem),
             Reply::Done(Ok(message)) => {
                 if !message.is_empty() {
                     self.notify(message, Tone::Info);

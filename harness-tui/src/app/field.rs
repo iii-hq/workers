@@ -56,6 +56,11 @@ pub(crate) struct Field {
     pub(crate) history_pos: Option<usize>,
     /// The content was replaced by an owner change since it was last read.
     owner_changed: bool,
+    /// Bumped by every owner change, the conversation's included: work
+    /// started for the field (a paste being read) applies only while it is
+    /// unchanged. The owner alone repeats (a draft, an edit, the draft
+    /// again), so it cannot tell.
+    generation: u64,
 }
 
 impl Default for Field {
@@ -67,6 +72,7 @@ impl Default for Field {
             insert_snap: false,
             history_pos: None,
             owner_changed: false,
+            generation: 0,
         }
     }
 }
@@ -118,6 +124,16 @@ impl Field {
         self.insert_snap = false;
         self.history_pos = None;
         self.owner_changed = true;
+        self.next_generation();
+    }
+
+    fn next_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Which field this is: it changes with every owner change.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Whether the field's content was replaced since the last call: an
@@ -189,6 +205,7 @@ impl Field {
         match at {
             Some(at) => {
                 self.below.remove(at);
+                self.next_generation();
                 true
             }
             None => false,
@@ -231,7 +248,10 @@ impl Field {
         if answer.is_some() {
             self.pop(composer);
         }
-        (answer, self.end_edit(composer))
+        let edit = self.end_edit(composer);
+        // The draft stays, but in another conversation.
+        self.next_generation();
+        (answer, edit)
     }
 
     /// Ctrl-C discards an ordinary draft: its retry key goes with it, so a
@@ -444,6 +464,40 @@ mod tests {
             (typing, pushed, typed_more, popped, restored),
             (false, true, false, true, true)
         );
+    }
+
+    #[test]
+    fn every_owner_change_starts_a_new_generation_even_back_to_the_same_owner() {
+        let mut field = Field::default();
+        let mut composer = typed("my draft");
+        let mut seen = vec![field.generation()];
+        edit(&mut field, &mut composer, "held-1", "queued");
+        seen.push(field.generation());
+        field.begin_answer(&mut composer, "");
+        seen.push(field.generation());
+        // Removing the suspended edit leaves the answer on top.
+        field.remove_edit(&mut composer, "held-1");
+        seen.push(field.generation());
+        field.end_answer(&mut composer);
+        seen.push(field.generation());
+        field.restore_failed(&mut composer, "s", "hi", "msg-1");
+        seen.push(field.generation());
+        // Another conversation: the draft stays, the field does not.
+        field.leave(&mut composer);
+        seen.push(field.generation());
+        let mut distinct = seen.clone();
+        distinct.dedup();
+        assert_eq!((distinct.len(), field.on_draft()), (seen.len(), true));
+    }
+
+    #[test]
+    fn typing_keeps_the_generation() {
+        let mut field = Field::default();
+        let mut composer = typed("my draft");
+        let before = field.generation();
+        composer.insert_str(" more");
+        field.discard_draft(&mut composer);
+        assert_eq!(field.generation(), before);
     }
 
     #[test]

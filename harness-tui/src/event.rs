@@ -152,6 +152,9 @@ pub enum Reply {
     /// Pasted images read and prepared off the UI thread, in paste order,
     /// and the notice for what could not be attached.
     Images {
+        /// The field generation the paste started in: its placeholders go
+        /// only into that field.
+        generation: u64,
         images: Vec<PastedImage>,
         problem: Option<String>,
     },

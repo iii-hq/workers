@@ -2,7 +2,9 @@
 //! clipboard's image, and a paste that is only paths to image files (a file
 //! dropped on the terminal) reads those; the reply attaches each as an
 //! `[Image #N]` placeholder at the cursor. Reads run off the UI thread: a
-//! clipboard bridge over SSH can take seconds.
+//! clipboard bridge over SSH can take seconds. A read is tied to the field
+//! it started in: when the field changed meanwhile, its placeholder never
+//! lands in the one that took its place.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -10,8 +12,9 @@ use std::time::Duration;
 use crossterm::event::{KeyCode, KeyEvent};
 
 use super::{App, Mode, alt, ctrl};
+use crate::composer::Composer;
 use crate::event::Reply;
-use crate::images::{self, Clipboard, PastedImage};
+use crate::images::{self, Clipboard, ImageStore, PastedImage};
 use crate::model::Tone;
 
 /// The whole clipboard read, every tool tried included.
@@ -23,34 +26,77 @@ pub(super) fn is_image_paste(key: &KeyEvent) -> bool {
     key.code == KeyCode::Char('v') && (ctrl(key) || alt(key))
 }
 
-/// The notice once pasted images arrived: each one attached, then what could
-/// not be.
-fn attached_notice(named: &[String], problem: Option<String>) -> Option<(String, Tone)> {
-    let attached = format!("Attached {}", named.join(", "));
-    match (named.is_empty(), problem) {
-        (true, problem) => problem.map(|problem| (problem, Tone::Warn)),
-        (false, None) => Some((attached, Tone::Info)),
-        (false, Some(problem)) => Some((format!("{attached} · {problem}"), Tone::Warn)),
+/// Pasted images arrived. Each is kept in `store` under its own number in
+/// any case, so it can still be named; its placeholder goes in at the
+/// cursor only when `same_field` says the field is the one the paste started
+/// in. Returns each image's description.
+fn place_images(
+    store: &mut ImageStore,
+    composer: &mut Composer,
+    pasted: Vec<PastedImage>,
+    same_field: bool,
+) -> Vec<String> {
+    if same_field && !pasted.is_empty() {
+        composer.snapshot();
+    }
+    let mut named = Vec::new();
+    for image in pasted {
+        let n = store.add(image);
+        if same_field {
+            composer.insert_placeholder(&images::placeholder(n));
+        }
+        if let Some(image) = store.get(n) {
+            named.push(images::describe(n, image));
+        }
+    }
+    named
+}
+
+/// The notice once pasted images arrived: each one attached (or kept out of
+/// a field that changed meanwhile), then what could not be read.
+fn attached_notice(
+    named: &[String],
+    inserted: bool,
+    problem: Option<String>,
+) -> Option<(String, Tone)> {
+    let images = named.join(", ");
+    let head = match (named.len(), inserted) {
+        (0, _) => return problem.map(|problem| (problem, Tone::Warn)),
+        (_, true) => format!("Attached {images}"),
+        (1, false) => format!(
+            "The pasted image arrived after the field changed and was not inserted: {images}"
+        ),
+        (_, false) => format!(
+            "The pasted images arrived after the field changed and were not inserted: {images}"
+        ),
+    };
+    match problem {
+        Some(problem) => Some((format!("{head} · {problem}"), Tone::Warn)),
+        None if inserted => Some((head, Tone::Info)),
+        None => Some((head, Tone::Warn)),
     }
 }
 
-fn nothing_attached(problem: impl Into<String>) -> Reply {
+fn nothing_attached(generation: u64, problem: impl Into<String>) -> Reply {
     Reply::Images {
+        generation,
         images: Vec::new(),
         problem: Some(problem.into()),
     }
 }
 
 /// Run `job` where blocking is allowed (decoding and resizing are
-/// CPU-bound) and turn what it prepared into the reply that attaches it.
-/// Each error is already a notice.
-async fn prepare_off_thread<F>(job: F) -> Reply
+/// CPU-bound) and turn what it prepared into the reply that attaches it to
+/// field `generation`. Each error is already a notice.
+async fn prepare_off_thread<F>(generation: u64, job: F) -> Reply
 where
     F: FnOnce() -> Vec<Result<PastedImage, String>> + Send + 'static,
 {
     let results = match tokio::task::spawn_blocking(job).await {
         Ok(results) => results,
-        Err(e) => return nothing_attached(format!("The image could not be prepared: {e}")),
+        Err(e) => {
+            return nothing_attached(generation, format!("The image could not be prepared: {e}"));
+        }
     };
     let mut images = Vec::new();
     let mut problems = Vec::new();
@@ -61,6 +107,7 @@ where
         }
     }
     Reply::Images {
+        generation,
         images,
         problem: (!problems.is_empty()).then(|| problems.join("; ")),
     }
@@ -92,13 +139,14 @@ impl App {
         else {
             return false;
         };
+        let generation = self.field.generation();
         self.images_in_flight += 1;
         let notice = match paths.len() {
             1 => "Reading the image…".to_string(),
             count => format!("Reading {count} images…"),
         };
         self.notify(notice, Tone::Info);
-        self.spawn(prepare_off_thread(move || {
+        self.spawn(prepare_off_thread(generation, move || {
             paths.iter().map(|path| read_image_file(path)).collect()
         }));
         true
@@ -111,18 +159,20 @@ impl App {
             self.notify("Still reading an image…", Tone::Info);
             return;
         }
+        let generation = self.field.generation();
         self.images_in_flight += 1;
         self.notify("Reading the clipboard…", Tone::Info);
         self.spawn(async move {
             let Ok(found) = tokio::time::timeout(CLIPBOARD_TIMEOUT, images::read_clipboard()).await
             else {
                 return nothing_attached(
+                    generation,
                     "Reading the clipboard took over 10 s; nothing was attached",
                 );
             };
             match found {
                 Clipboard::Image(bytes) => {
-                    prepare_off_thread(move || {
+                    prepare_off_thread(generation, move || {
                         vec![
                             images::prepare(&bytes)
                                 .map_err(|e| format!("The clipboard image was not attached: {e}")),
@@ -130,42 +180,39 @@ impl App {
                     })
                     .await
                 }
-                Clipboard::NoImage => nothing_attached("No image in the clipboard"),
+                Clipboard::NoImage => nothing_attached(generation, "No image in the clipboard"),
                 Clipboard::Failed(e) => {
-                    nothing_attached(format!("Could not read the clipboard: {e}"))
+                    nothing_attached(generation, format!("Could not read the clipboard: {e}"))
                 }
                 Clipboard::NoTool => nothing_attached(
+                    generation,
                     "No clipboard tool found: install xclip or wl-clipboard to paste images",
                 ),
             }
         });
     }
 
-    /// Pasted images arrived. Each takes the next number of the process's
-    /// counter and is kept for the process's life (a held message, a
-    /// restored draft or history may name it later), and its placeholder
-    /// goes in at the cursor of whatever the field holds now.
-    pub(super) fn attach_images(&mut self, pasted: Vec<PastedImage>, problem: Option<String>) {
+    /// Images pasted in field `generation` arrived. They are kept for the
+    /// process's life (a held message, a restored draft or history may name
+    /// them later); their placeholders go in at the cursor only while the
+    /// field is the one the paste started in.
+    pub(super) fn attach_images(
+        &mut self,
+        generation: u64,
+        pasted: Vec<PastedImage>,
+        problem: Option<String>,
+    ) {
         self.images_in_flight = self.images_in_flight.saturating_sub(1);
-        let mut named = Vec::new();
-        if !pasted.is_empty() {
-            self.composer.snapshot();
-        }
-        for image in pasted {
-            let n = self.images.add(image);
-            self.composer.insert_placeholder(&images::placeholder(n));
-            if let Some(image) = self.images.get(n) {
-                named.push(images::describe(n, image));
-            }
-        }
-        if !named.is_empty() {
+        let same_field = generation == self.field.generation();
+        let named = place_images(&mut self.images, &mut self.composer, pasted, same_field);
+        if same_field && !named.is_empty() {
             if self.mode == Mode::Normal {
                 self.composer.clamp_normal();
             } else {
                 self.update_suggest();
             }
         }
-        if let Some((text, tone)) = attached_notice(&named, problem) {
+        if let Some((text, tone)) = attached_notice(&named, same_field, problem) {
             self.notify(text, tone);
         }
     }
@@ -174,7 +221,25 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::field::Field;
     use crossterm::event::KeyModifiers;
+
+    fn image() -> PastedImage {
+        PastedImage {
+            mime: "image/png".to_string(),
+            data: "AAA".to_string(),
+            width: 2,
+            height: 1,
+            bytes: 3,
+            resized: false,
+        }
+    }
+
+    fn draft(text: &str) -> Composer {
+        let mut composer = Composer::default();
+        composer.set(text);
+        composer
+    }
 
     #[test]
     fn ctrl_v_and_alt_v_paste_an_image() {
@@ -184,13 +249,76 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_in_the_same_field_lands_at_the_cursor() {
+        let field = Field::default();
+        let mut composer = draft("look");
+        let started = field.generation();
+        let mut store = ImageStore::default();
+        place_images(
+            &mut store,
+            &mut composer,
+            vec![image()],
+            field.generation() == started,
+        );
+        assert_eq!(composer.text(), "look [Image #1]");
+    }
+
+    #[test]
+    fn a_paste_that_arrives_after_the_field_changed_stays_out_of_it() {
+        let mut field = Field::default();
+        let mut composer = draft("my draft");
+        let started = field.generation();
+        // While the clipboard is read, the person opens a queued edit.
+        field.begin_edit(
+            &mut composer,
+            "e1".to_string(),
+            Some("s".to_string()),
+            "queued",
+        );
+        let mut store = ImageStore::default();
+        let named = place_images(
+            &mut store,
+            &mut composer,
+            vec![image()],
+            field.generation() == started,
+        );
+        assert_eq!(
+            (composer.text(), named.len(), store.get(1).is_some()),
+            ("queued".to_string(), 1, true)
+        );
+    }
+
+    #[test]
+    fn a_paste_that_arrives_after_a_round_trip_back_to_the_draft_stays_out() {
+        let mut field = Field::default();
+        let mut composer = draft("my draft");
+        let started = field.generation();
+        // An edit opens and ends: the draft owns the field again.
+        field.begin_edit(
+            &mut composer,
+            "e1".to_string(),
+            Some("s".to_string()),
+            "queued",
+        );
+        field.end_edit(&mut composer);
+        let mut store = ImageStore::default();
+        place_images(
+            &mut store,
+            &mut composer,
+            vec![image()],
+            field.generation() == started,
+        );
+        assert_eq!(composer.text(), "my draft");
+    }
+
+    #[test]
     fn the_notice_names_each_attached_image() {
         let named = vec![
             "[Image #1] · PNG".to_string(),
             "[Image #2] · GIF".to_string(),
         ];
         assert_eq!(
-            attached_notice(&named, None),
+            attached_notice(&named, true, None),
             Some((
                 "Attached [Image #1] · PNG, [Image #2] · GIF".to_string(),
                 Tone::Info
@@ -202,9 +330,22 @@ mod tests {
     fn the_notice_warns_about_what_was_not_attached() {
         let named = vec!["[Image #1] · PNG".to_string()];
         assert_eq!(
-            attached_notice(&named, Some("b.png: too large".to_string())),
+            attached_notice(&named, true, Some("b.png: too large".to_string())),
             Some((
                 "Attached [Image #1] · PNG · b.png: too large".to_string(),
+                Tone::Warn
+            ))
+        );
+    }
+
+    #[test]
+    fn the_notice_says_a_late_image_was_not_inserted() {
+        let named = vec!["[Image #3] · PNG".to_string()];
+        assert_eq!(
+            attached_notice(&named, false, None),
+            Some((
+                "The pasted image arrived after the field changed and was not inserted: [Image #3] · PNG"
+                    .to_string(),
                 Tone::Warn
             ))
         );
