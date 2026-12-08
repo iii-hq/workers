@@ -181,6 +181,33 @@ fn skips_subagents_and_side_chats() {
     )));
 }
 
+/// Conversations a person did not start are not named: imported or channel
+/// ones (`external_source`) and automations.
+#[test]
+fn skips_external_and_automation_conversations() {
+    assert!(wants_title(&summary("", json!({}))));
+    assert!(!wants_title(&summary(
+        "",
+        json!({ "external_source": "codex" })
+    )));
+    assert!(!wants_title(&summary(
+        "",
+        json!({ "external_source": null })
+    )));
+    let automation = SessionSummary {
+        kind: Some("automation".into()),
+        ..summary("", json!({}))
+    };
+    assert!(!wants_title(&automation));
+    for kind in ["user", "e2e"] {
+        let person = SessionSummary {
+            kind: Some(kind.into()),
+            ..summary("", json!({}))
+        };
+        assert!(wants_title(&person), "{kind}");
+    }
+}
+
 // ── the whole job, over a fake engine ──
 
 #[derive(Default)]
@@ -193,6 +220,9 @@ struct Data {
     queued: Vec<Result<Value, String>>,
     /// What `session::list` lists (the children).
     sessions: Vec<Value>,
+    /// Applied to `meta` when `router::complete` is called (top-level keys,
+    /// `metadata` merged): someone writing while the model answers.
+    on_complete: Option<Value>,
     state: BTreeMap<(String, String), Value>,
     calls: Vec<(String, Value)>,
 }
@@ -228,6 +258,20 @@ impl Data {
                 json!({ "meta": self.meta })
             }
             "session::list" => json!({ "sessions": self.sessions }),
+            "router::complete" if self.on_complete.is_some() => {
+                let written = self.on_complete.take().unwrap_or_default();
+                for (key, value) in written.as_object().into_iter().flatten() {
+                    if key == "metadata" {
+                        for (field, value) in value.as_object().into_iter().flatten() {
+                            self.meta["metadata"][field] = value.clone();
+                        }
+                    } else {
+                        self.meta[key] = value.clone();
+                    }
+                }
+                self.calls.pop();
+                return self.rpc(function, p);
+            }
             "router::complete" if !self.queued.is_empty() => match self.queued.remove(0) {
                 Ok(answer) => answer,
                 Err(message) => return Err(("router/unavailable".into(), message)),
@@ -526,7 +570,8 @@ async fn failure_keeps_title() {
     assert_eq!(fake.meta()["metadata"]["title_by"], "client");
 }
 
-/// An answer without a title is asked once more; the log shows its start.
+/// An answer without a title is asked once more; the log shows its stop
+/// reason and length, never its text.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_without_a_title_is_asked_again_once() {
     let fake = Fake::new(untitled()).await;
@@ -538,22 +583,103 @@ async fn an_answer_without_a_title_is_asked_again_once() {
     assert_eq!(fake.calls_to("router::complete").len(), 2);
     assert_eq!(fake.meta()["title"], "How nextDelay backs off");
 
-    // Two answers without a title: the error carries the second one's start.
+    // Two answers without a title: the error says how the second ended.
     let fake = Fake::new(untitled()).await;
-    let long = format!("No JSON here. {}", "x".repeat(400));
+    let long = format!("No JSON here. pasted-secret-{}", "x".repeat(400));
     fake.data.lock().unwrap().complete = Some(Ok(completed(&long)));
     let Outcome::Failed(error) = run(&fake.deps, &turn()).await else {
         panic!("expected a failure");
     };
     assert_eq!(fake.calls_to("router::complete").len(), 2);
-    assert!(
-        error.starts_with(
-            "the answer held no title (stop_reason End, 414 characters): \"No JSON here. xxx"
-        ),
-        "{error}"
+    assert_eq!(
+        error,
+        "the answer held no title (stop_reason End, 428 characters)"
     );
-    assert!(error.len() < 300, "{error}");
     assert!(fake.calls_to("session::patch-meta").is_empty());
+}
+
+/// The daily usage row counts only what a title call reports: a failed call
+/// without usage, or an answer without usage, adds no row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_title_call_without_usage_adds_no_usage_row() {
+    let rows = |fake: &Fake| {
+        fake.data
+            .lock()
+            .unwrap()
+            .state
+            .keys()
+            .filter(|(scope, _)| scope == crate::usage_daily::DAILY_SCOPE)
+            .count()
+    };
+    let fake = Fake::new(untitled()).await;
+    let mut errored = completed("");
+    errored["message"]["stop_reason"] = json!("error");
+    errored["message"]["error_message"] = json!("overloaded");
+    errored["message"].as_object_mut().unwrap().remove("usage");
+    fake.data.lock().unwrap().complete = Some(Ok(errored));
+    assert_eq!(
+        run(&fake.deps, &turn()).await,
+        Outcome::Failed("overloaded".into())
+    );
+    assert_eq!(fake.calls_to("router::complete").len(), 2);
+    assert_eq!(rows(&fake), 0, "a failed call without usage adds no row");
+
+    let mut unreported = completed(ANSWER);
+    unreported["message"]
+        .as_object_mut()
+        .unwrap()
+        .remove("usage");
+    fake.data.lock().unwrap().complete = Some(Ok(unreported));
+    assert!(matches!(
+        run(&fake.deps, &turn()).await,
+        Outcome::Written(_)
+    ));
+    assert_eq!(rows(&fake), 0, "an answer without usage adds no row");
+
+    // A failed call that reports usage counts it.
+    let fake = Fake::new(untitled()).await;
+    let mut errored = completed("");
+    errored["message"]["stop_reason"] = json!("error");
+    errored["message"]["error_message"] = json!("overloaded");
+    fake.data.lock().unwrap().queued = vec![Ok(errored)];
+    assert!(matches!(
+        run(&fake.deps, &turn()).await,
+        Outcome::Written(_)
+    ));
+    assert_eq!(rows(&fake), 1);
+}
+
+/// A rename while the model answers is seen by the re-read: nothing is
+/// written. (A rename after that re-read is the known window.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rename_while_the_model_answers_is_kept() {
+    let fake = Fake::new(untitled()).await;
+    fake.data.lock().unwrap().on_complete = Some(json!({
+        "title": "My retry notes",
+        "metadata": { "title_manual": true, "title_by": "user" },
+    }));
+    assert_eq!(
+        run(&fake.deps, &turn()).await,
+        Outcome::Skipped("named meanwhile")
+    );
+    assert_eq!(fake.calls_to("router::complete").len(), 1);
+    assert!(fake.calls_to("session::patch-meta").is_empty());
+    assert_eq!(fake.meta()["title"], "My retry notes");
+    assert_eq!(fake.meta()["metadata"]["title_manual"], true);
+
+    // The refresh: a description written while the model answers stays.
+    let fake = with_children(described(10, 10), "done").await;
+    fake.data.lock().unwrap().on_complete = Some(json!({
+        "description": "My notes on the checks",
+        "metadata": { "description_by": "user", "description_manual": true,
+                      "description_at_ms": 30 },
+    }));
+    assert_eq!(
+        refresh(&fake.deps, &wake_turn()).await,
+        Outcome::Skipped("changed meanwhile")
+    );
+    assert!(fake.calls_to("session::patch-meta").is_empty());
+    assert_eq!(fake.meta()["description"], "My notes on the checks");
 }
 
 fn described(description_at_ms: i64, harness_at_ms: i64) -> Value {

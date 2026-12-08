@@ -1215,8 +1215,10 @@ on like any call step (the reply stays kept for an empty end). A user
 message read after that reply drops it.
 
 **Titles.** When a root conversation's first turn completes (not failed or
-cancelled; not a sub-agent, a side chat or a structured-output turn), the
-harness names it once, in the background: one `router::complete` on the
+cancelled; not a sub-agent, a side chat or a structured-output turn; not a
+conversation a person did not start: one with an `external_source`, imported
+or from a channel, or a `kind: "automation"` session), the harness names it
+once, in the background: one `router::complete` on the
 session's model (and its Claude Code account, no reasoning knobs) reads the
 first user message and the final reply, each cut to 4,000 characters, and
 answers `{ title, description }`. One `session::patch-meta` writes the title
@@ -1226,10 +1228,17 @@ the conversation has none. It acts only while the title is empty or
 `title_by` is `"client"` (a client's provisional title), never over
 `title_manual`, the agent's title or its own; the stored title is read again
 before the write. The call's cost goes into the conversation's daily usage row
-([Usage over a window](#usage-over-a-window)). An answer with no title is
-logged (its stop reason, length and first 200 characters) and asked once more; a failure after that is
-logged and leaves the title as it was. With the description it writes
-`harness_description_at_ms`, equal to `description_at_ms`.
+([Usage over a window](#usage-over-a-window)); a call that reports no usage
+adds none. An answer with no title is logged (its stop reason and length,
+never its text, which can echo what the person pasted) and asked once more; a
+failure after that is logged and leaves the title as it was. With the
+description it writes `harness_description_at_ms`, equal to
+`description_at_ms`.
+
+Known limitation: `session::patch-meta` takes no precondition, so a rename
+that lands between that second read and the write (one RPC) is overwritten by
+the harness's title, with `title_manual` still set. The description refresh
+below has the same window.
 
 The description written after the first turn goes stale in a conversation whose
 sub-agents report later. So once, when a later turn of a root conversation

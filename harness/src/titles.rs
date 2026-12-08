@@ -9,9 +9,20 @@
 //! (`title_by: "client"`) is replaced this once. The description is written
 //! too when agents keep descriptions (`descriptions.agent_writes`) and the
 //! conversation has none. The call's cost goes into the conversation's daily
-//! usage row (`harness::metrics::usage`). Best effort: an answer without a
-//! title is logged (its stop reason, length and first 200 characters) and
-//! asked once more; a failure after that leaves the title as it was.
+//! usage row (`harness::metrics::usage`; a call that reports no usage adds
+//! none). Best effort: an answer without a title is logged (its stop reason
+//! and length, never its text: it can echo what the person pasted) and asked
+//! once more; a failure after that leaves the title as it was. Conversations
+//! that did not start with a person are not named: those with an
+//! `external_source` (imported, or from a channel) and `kind: "automation"`
+//! sessions.
+//!
+//! Known window: the harness re-reads the conversation after the model
+//! answers and writes only when it still wants a title, but
+//! `session::patch-meta` takes no precondition, so a rename that lands
+//! between that re-read and the write (one RPC) is overwritten by the
+//! harness's title, while `title_manual` stays set. The description refresh
+//! has the same window.
 //!
 //! A description the harness wrote from the first turn goes stale in a
 //! conversation whose subagents report later (chat-ux W3.7). So once, at the
@@ -40,8 +51,6 @@ const COMPLETE_TIMEOUT_MS: u64 = 120_000;
 const MAX_OUTPUT_TOKENS: u64 = 300;
 /// One call, and one more when it brings no title.
 const ATTEMPTS: usize = 2;
-/// How much of an answer without a title the log shows.
-const LOGGED_ANSWER_CHARS: usize = 200;
 /// Metadata key: `description_at_ms` of the description the title job wrote.
 /// While the two are equal nobody changed that description since, and the
 /// refresh may replace it, once.
@@ -100,7 +109,11 @@ pub fn wants_title(summary: &SessionSummary) -> bool {
     let metadata = summary.metadata.as_ref().unwrap_or(&empty);
     let is_side_chat = summary.meta_str(crate::side_chat::SIDE_CHAT_OF).is_some();
     let is_child = summary.meta_str("parent_session_id").is_some();
-    if is_side_chat || is_child {
+    // Not started by a person: imported or channel conversations, and
+    // automations.
+    let external = metadata.contains_key("external_source");
+    let automation = summary.kind.as_deref() == Some("automation");
+    if is_side_chat || is_child || external || automation {
         return false;
     }
     if metadata.get("title_manual").and_then(Value::as_bool) == Some(true) {
@@ -305,7 +318,12 @@ async fn ask_once(deps: &Deps, record: &TurnRecord, exchange: &Exchange) -> Resu
         if message.usage.is_none() {
             message.usage = serde_json::from_value(answer["usage"].clone()).ok();
         }
-        crate::usage_daily::record_generation(deps, record, &message, true).await;
+        // A call that reports no usage adds no row; a failed one counts only
+        // what it reports.
+        if message.usage.is_some() {
+            let ok = message.stop_reason != StopReason::Error;
+            crate::usage_daily::record_generation(deps, record, &message, ok).await;
+        }
     }
     let Some(message) = message else {
         return Err(format!("{COMPLETE_ID} answered no message"));
@@ -316,12 +334,12 @@ async fn ask_once(deps: &Deps, record: &TurnRecord, exchange: &Exchange) -> Resu
             .unwrap_or_else(|| format!("{COMPLETE_ID} failed")));
     }
     let text = ContentBlock::join_text(&message.content);
+    // Never the text: it can echo what the person pasted (a key, a token).
     parse(&text).ok_or_else(|| {
         format!(
-            "the answer held no title (stop_reason {:?}, {} characters): {:?}",
+            "the answer held no title (stop_reason {:?}, {} characters)",
             message.stop_reason,
             text.chars().count(),
-            text.chars().take(LOGGED_ANSWER_CHARS).collect::<String>()
         )
     })
 }
@@ -351,7 +369,9 @@ pub async fn run(deps: &Deps, record: &TurnRecord) -> Outcome {
         Ok(named) => named,
         Err(error) => return Outcome::Failed(error),
     };
-    // The person may have renamed it while the model answered.
+    // The person may have renamed it while the model answered. A rename
+    // between this read and the write is not seen (the module's known
+    // window).
     let summary = match session.summary(&record.session_id).await {
         Ok(Some(summary)) if wants_title(&summary) => summary,
         Ok(_) => return Outcome::Skipped("named meanwhile"),

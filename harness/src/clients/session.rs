@@ -163,6 +163,10 @@ pub struct SessionSummary {
     pub created_at: i64,
     #[serde(default)]
     pub updated_at: i64,
+    /// `user`, `automation` or `e2e`; `None` from a session-manager that
+    /// predates it.
+    #[serde(default)]
+    pub kind: Option<String>,
 }
 
 impl SessionSummary {
