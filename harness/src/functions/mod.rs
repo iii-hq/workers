@@ -109,7 +109,9 @@ pub const METRICS_DESC: &str = "Aggregate durable model usage, function outcomes
      for the session tree `root_session_id` belongs to (`session_id` is accepted as an alias, \
      and a sub-agent id is resolved to its root). `complete` is true only after every session \
      in the durable tree has reached a terminal turn. Pass `omit_context: true` when you only \
-     need the counters and cost: each session's context snapshot is then left out.";
+     need the counters and cost: each session's context snapshot is then left out. A forked \
+     session (a side chat) does not count the history it copied: its row reports it apart \
+     as `forked`, and `totals` leave it out.";
 
 pub const TEARDOWN_ID: &str = "harness::teardown";
 pub const TEARDOWN_DESC: &str =

@@ -1412,3 +1412,105 @@ fn the_display_lock_names_the_account_when_the_provider_options_do() {
     lock.provider_options = None;
     assert!(lock.summary().get("account").is_none());
 }
+
+fn metrics_of(root: &str, subtree: bool) -> crate::functions::metrics::SessionMetricsRequestV1 {
+    crate::functions::metrics::SessionMetricsRequestV1 {
+        root_session_id: root.into(),
+        omit_context: true,
+        omit_traces: true,
+        subtree,
+    }
+}
+
+/// Prevents: a side chat's usage counting the conversation it copied, which
+/// the conversation already counts (chat-ux W1.6): its own counters and the
+/// totals leave it out, and `forked` reports it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn side_chat_metrics_exclude_copied_history() {
+    let fake = Fake::with_conversation().await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        for entry in data.entries.get_mut(MAIN).unwrap() {
+            if entry["message"]["role"] == "assistant" {
+                entry["message"]["usage"] =
+                    json!({ "input": 1_000, "output": 100, "cost_usd": 0.01 });
+            }
+        }
+    }
+    let sid = fake.open().await.session_id;
+    {
+        let mut data = fake.data.lock().unwrap();
+        let at = data.tick();
+        let mut reply = assistant("Five, then a dead letter.");
+        reply["timestamp"] = json!(at);
+        reply["usage"] = json!({ "input": 50, "output": 5, "cost_usd": 0.002 });
+        data.entries
+            .get_mut(&sid)
+            .unwrap()
+            .push(json!({ "entry_id": "e_side_a1", "message": reply }));
+    }
+
+    let metrics = crate::functions::metrics::handle(&fake.deps, metrics_of(&sid, false))
+        .await
+        .unwrap();
+    assert_eq!(metrics.root_session_id, sid);
+    assert_eq!(metrics.by_session.len(), 1);
+    let row = &metrics.by_session[0];
+    assert_eq!(row.turns, 1);
+    assert_eq!(row.input_tokens, Some(50));
+    assert_eq!(row.cost_usd, Some(0.002));
+    let forked = row.forked.as_ref().expect("a side chat is a fork");
+    assert_eq!((forked.turns, forked.input_tokens), (2, 2_000));
+    assert_eq!(forked.output_tokens, 200);
+    assert!((forked.cost_usd - 0.02).abs() < 1e-9);
+    assert_eq!(metrics.totals.turns, 1);
+    assert_eq!(metrics.totals.input_tokens, Some(50));
+    assert_eq!(metrics.totals.cost_usd, Some(0.002));
+    let value = serde_json::to_value(row).unwrap();
+    assert_eq!(value["forked"]["turns"], 2);
+}
+
+/// Prevents: a conversation's tree (its metrics, its subtree) taking in the
+/// side chats opened on it or on one of its sub-agents: a fork copies the
+/// spawn links and the side chat drops them (`SPAWN_LINK_KEYS`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn root_subtree_excludes_side_chats() {
+    let fake = Fake::with_conversation().await;
+    {
+        // The conversation is a sub-agent of s_root.
+        let mut data = fake.data.lock().unwrap();
+        data.sessions.insert(
+            "s_root".into(),
+            meta("s_root", "Root", json!({ "project_id": "prj_1" }), 0),
+        );
+        let metadata = data.sessions.get_mut(MAIN).unwrap()["metadata"]
+            .as_object_mut()
+            .unwrap();
+        metadata.insert("parent_session_id".into(), json!("s_root"));
+        metadata.insert("parent_turn_id".into(), json!("t_root"));
+        metadata.insert("depth".into(), json!(1));
+    }
+    let sid = fake.open().await.session_id;
+    assert!(
+        fake.session(&sid)["metadata"]
+            .get("parent_session_id")
+            .is_none()
+    );
+
+    let ids = |metrics: &crate::functions::metrics::SessionMetricsResponseV1| {
+        metrics
+            .by_session
+            .iter()
+            .map(|row| row.session_id.clone())
+            .collect::<Vec<_>>()
+    };
+    let tree = crate::functions::metrics::handle(&fake.deps, metrics_of("s_root", false))
+        .await
+        .unwrap();
+    assert_eq!(ids(&tree), vec!["s_root".to_string(), MAIN.to_string()]);
+    assert_eq!(tree.totals.sessions, 2);
+    let subtree = crate::functions::metrics::handle(&fake.deps, metrics_of(MAIN, true))
+        .await
+        .unwrap();
+    assert_eq!(ids(&subtree), vec![MAIN.to_string()]);
+}

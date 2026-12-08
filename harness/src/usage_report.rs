@@ -40,8 +40,11 @@
 //!   `folded_sessions`) takes its usage so far as a baseline on its first turn
 //!   here: that usage is not counted again, and the session joins
 //!   `sessions_total`.
-//! * A fork (`session::fork`) takes the history it copied as its baseline:
-//!   that usage was counted in the source session.
+//! * A fork (`session::fork`) counts from zero: `harness::metrics` leaves
+//!   the history it copied out of its counters (that usage was counted in
+//!   the source session). A row an older version wrote took the copied
+//!   history as its baseline instead; that baseline is dropped once (see
+//!   [`UsageRow::copied_apart`]), so it is never subtracted twice.
 //! * The usage already counted is kept per session of the tree, so a session
 //!   deleted from the tree (`harness::delete-session-tree`) takes nothing
 //!   from the new usage of the others.
@@ -354,6 +357,24 @@ impl Observed {
     }
 }
 
+/// `folded` without the history the fork `copied` holds: the baseline an
+/// older version took for a fork, which `harness::metrics` now leaves out
+/// of the fork's counters. Never negative.
+fn drop_copied(folded: &mut [Observed], copied: &SessionUsageV1) {
+    let copied = Observed::read(copied, None);
+    let none = ModelUsage::default();
+    for entry in folded
+        .iter_mut()
+        .filter(|entry| entry.session_id == copied.session_id)
+    {
+        entry.total = entry.total.since(&copied.total);
+        for model in &mut entry.by_model {
+            let base = usage_of(&copied.by_model, &model.provider, &model.model).unwrap_or(&none);
+            model.usage = model.usage.since(base);
+        }
+    }
+}
+
 fn session_of<'a>(list: &'a [Observed], session_id: &str) -> Option<&'a Observed> {
     list.iter().find(|s| s.session_id == session_id)
 }
@@ -396,9 +417,44 @@ pub struct UsageRow {
     /// its first turn here takes it as the baseline instead of counting it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folded_sessions: Option<Vec<Observed>>,
+    /// `folded_sessions` leaves out the history a fork copied, as
+    /// `harness::metrics` does since it reports it apart (`forked`). False
+    /// on a row an older version wrote, whose fork baseline included it:
+    /// the next turn drops it once ([`UsageRow::start`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub copied_apart: bool,
+}
+
+/// What [`UsageRow::start`] leaves to do before a turn folds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowStart {
+    /// The row is ready to fold.
+    Ready,
+    /// A row an older version wrote: if the session is a fork, its
+    /// `folded_sessions` still holds the copied history ([`drop_copied`]).
+    DropCopied,
 }
 
 impl UsageRow {
+    /// Get the row ready for a turn. A session this version started has
+    /// nothing folded yet, a real zero, a fork included: its metrics leave
+    /// the copied history out.
+    fn start(&mut self) -> RowStart {
+        if self.is_legacy() {
+            // Takes the metrics as its baseline on this turn.
+            return RowStart::Ready;
+        }
+        if self.folded_sessions.is_none() {
+            self.folded_sessions = Some(Vec::new());
+            self.copied_apart = true;
+        }
+        if self.copied_apart {
+            RowStart::Ready
+        } else {
+            RowStart::DropCopied
+        }
+    }
+
     /// Written by the per-session milestone version: it has reported turns
     /// but no `folded_sessions`.
     fn is_legacy(&self) -> bool {
@@ -584,13 +640,15 @@ pub async fn report(deps: &Deps, record: &TurnRecord, outcome: &str, error_kind:
     let first_turn = row.first_at == 0;
     let legacy = row.is_legacy();
     let mut fork_unread = false;
-    if !legacy && row.folded_sessions.is_none() {
-        // A session this version started. Nothing folded yet is a real zero,
-        // except for a fork: the history it copied was counted in its source.
+    if row.start() == RowStart::DropCopied {
+        // An older version's row: a fork's baseline there includes the
+        // history it copied, which the metrics now leave out. Drop it once.
         match metrics::forked_usage(deps, session_id).await {
             Ok(copied) => {
-                row.folded_sessions =
-                    Some(copied.iter().map(|u| Observed::read(u, None)).collect());
+                if let (Some(copied), Some(folded)) = (copied, row.folded_sessions.as_mut()) {
+                    drop_copied(folded, &copied);
+                }
+                row.copied_apart = true;
             }
             Err(e) => {
                 tracing::debug!(session_id = %session_id, error = %e, "fork history unreadable");
@@ -612,10 +670,12 @@ pub async fn report(deps: &Deps, record: &TurnRecord, outcome: &str, error_kind:
     }
 
     if fork_unread {
-        // An empty baseline would count a fork's copied history again. This
-        // user turn is not counted; the next turn reads the history again as
-        // the session's first.
-        row.first_at = 0;
+        // Folded against the old baseline, this turn's usage would be
+        // subtracted twice. It is not counted; the next turn reads the
+        // history again (as the session's first, if this one was).
+        if first_turn {
+            row.first_at = 0;
+        }
     } else {
         // ponytail: `harness::metrics` re-reads the session tree's usage on every
         // root turn so the machine row can take its delta. It reads the usage
@@ -656,6 +716,7 @@ pub async fn report(deps: &Deps, record: &TurnRecord, outcome: &str, error_kind:
             Ok((before, after)) => {
                 if let Some(now) = observed {
                     row.folded_sessions = Some(merged(&prev, &now));
+                    row.copied_apart = true;
                 }
                 announce(deps, &before, &after, timeout_ms).await;
             }
@@ -1043,6 +1104,7 @@ mod tests {
             unreported_generations: 0,
             by_model: Vec::new(),
             context: None,
+            forked: None,
         }
     }
 
@@ -1473,12 +1535,9 @@ mod tests {
         assert_eq!(back.usage.model_calls, 0);
     }
 
-    /// Prevents: a fork counting the history it copied again on its first
-    /// turn (Anderson's case: 10 copied calls and one new call add 11).
-    #[test]
-    fn a_fork_counts_only_what_it_generates() {
-        let key = ("anthropic", "m1");
-        let copied = SessionUsageV1 {
+    /// The usage a fork copied: 10 calls and 1,000 input tokens on one model.
+    fn copied(session_id: &str, key: (&str, &str)) -> SessionUsageV1 {
+        SessionUsageV1 {
             turns: 10,
             input_tokens: Some(1_000),
             by_model: vec![ModelUsageV1 {
@@ -1494,14 +1553,68 @@ mod tests {
                 cost_usd: Some(0.0),
                 unreported_generations: 0,
             }],
-            ..session_usage("s_fork")
-        };
-        let baseline = [Observed::read(&copied, None)];
-        let now = [on("s_fork", key.0, key.1, usage(11, 1_100, 0.0))];
-        let add = fold_for(true, false, Some(&now), &baseline, key);
+            ..session_usage(session_id)
+        }
+    }
+
+    /// Prevents: a fork's copied history taken off twice, once by
+    /// `harness::metrics` (which leaves it out) and again as the row's
+    /// baseline: a fork this version started counts everything its metrics
+    /// report (Anderson's case: 10 copied calls and one new call add 1).
+    #[test]
+    fn usage_report_does_not_subtract_twice() {
+        let key = ("anthropic", "m1");
+        let mut row = UsageRow::default();
+        assert_eq!(row.start(), RowStart::Ready, "no fork history to read");
+        assert_eq!(row.folded_sessions, Some(Vec::new()));
+        assert!(row.copied_apart);
+        // The metrics: the fork's own call only.
+        let now = [on("s_fork", key.0, key.1, usage(1, 100, 0.0))];
+        let add = fold_for(true, false, Some(&now), &[], key);
         assert_eq!((add.user_turns, add.sessions), (1, 1));
         assert_eq!(add.usage.model_calls, 1);
         assert_eq!(add.usage.input_tokens, 100);
         assert_eq!(add.by_model[0].usage.model_calls, 1);
+        // Stored and loaded again, it stays ready.
+        let mut row: UsageRow =
+            serde_json::from_value(serde_json::to_value(&row).unwrap()).unwrap();
+        assert_eq!(row.start(), RowStart::Ready);
+    }
+
+    /// Prevents: a fork row an older version wrote (its baseline holds the
+    /// copied history) subtracting that history from the metrics that
+    /// already leave it out, or dropping it more than once.
+    #[test]
+    fn legacy_row_baseline_dropped_once() {
+        let key = ("anthropic", "m1");
+        // Written before `copied_apart`: 10 copied calls and 1 of its own
+        // folded, as the metrics counted them then.
+        let mut row: UsageRow = serde_json::from_value(json!({
+            "turns": 1, "first_at": 5,
+            "folded_sessions": [on("s_fork", key.0, key.1, usage(11, 1_100, 0.0))]
+        }))
+        .unwrap();
+        assert_eq!(row.start(), RowStart::DropCopied);
+        let folded = row.folded_sessions.as_mut().unwrap();
+        drop_copied(folded, &copied("s_fork", key));
+        row.copied_apart = true;
+        let prev = row.folded_sessions.clone().unwrap();
+        assert_eq!(prev[0].total.model_calls, 1);
+        assert_eq!(prev[0].by_model[0].usage.input_tokens, 100);
+        // The metrics now: its own 2 calls. One is new.
+        let now = [on("s_fork", key.0, key.1, usage(2, 250, 0.0))];
+        let add = fold_for(false, false, Some(&now), &prev, key);
+        assert_eq!(add.usage.model_calls, 1);
+        assert_eq!(add.usage.input_tokens, 150);
+        assert_eq!(add.by_model[0].usage.model_calls, 1);
+        // Dropped once: the next turn is ready as it is.
+        assert_eq!(row.start(), RowStart::Ready);
+        let mut row: UsageRow =
+            serde_json::from_value(serde_json::to_value(&row).unwrap()).unwrap();
+        assert_eq!(row.start(), RowStart::Ready);
+        // Another session of the tree keeps its entry.
+        let mut other = vec![on("s_child", key.0, key.1, usage(3, 30, 0.0))];
+        drop_copied(&mut other, &copied("s_fork", key));
+        assert_eq!(other[0].total.model_calls, 3);
     }
 }

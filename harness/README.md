@@ -303,8 +303,10 @@ counted through their root session when its turn ends.
   catalog, and `llm.unknown` means the failure has no classification.
 - A session that an earlier harness release ran takes its usage so far as a
   baseline on its first turn after the upgrade. That usage is not counted again.
-- A fork (`session::fork`) takes the history it copied as its baseline, so
-  only the model calls the fork makes are counted.
+- A fork (`session::fork`) counts only the model calls it makes:
+  `harness::metrics` reports the history it copied apart (`forked`). A fork's
+  row written by an earlier release, whose baseline included that history,
+  drops it once.
 - The usage already counted is kept per session of the tree. When a session is
   deleted from the tree, the model calls of the other sessions are still
   counted.

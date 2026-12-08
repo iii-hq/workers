@@ -452,6 +452,20 @@ impl SessionClient {
         }))
     }
 
+    /// Whether a session exists and, for one `session::fork` created, when:
+    /// `Ok(None)` when it does not exist, `Ok(Some(None))` for one the fork
+    /// did not create. One `session::get`, like [`Self::exists`].
+    pub async fn existing_forked_at(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<Option<i64>>, HarnessError> {
+        Ok(self.meta(session_id).await?.map(|meta| {
+            meta.forked_from
+                .is_some()
+                .then_some(meta.created_at)
+        }))
+    }
+
     /// When `session::fork` created this session — `Ok(None)` for a session
     /// it did not create, or one that does not exist.
     pub async fn forked_at(&self, session_id: &str) -> Result<Option<i64>, HarnessError> {
