@@ -133,6 +133,17 @@ struct Flow {
     mode: Mode,
 }
 
+/// What the stack does with a new TCP connection. The proxy dials what the
+/// SYN was admitted for, so a later policy never reroutes it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TcpRoute {
+    Refuse,
+    /// To the destination; the gateway address is the host's loopback.
+    Direct,
+    /// To this port on the host's loopback.
+    Forward(u16),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Tcp,
@@ -239,19 +250,22 @@ impl Observer {
     }
 
     /// Decide a new TCP connection of the guest, and record it.
-    pub fn admit_tcp(&self, dst: SocketAddr, gateway: Ipv4Addr) -> bool {
+    pub fn route_tcp(&self, dst: SocketAddr, gateway: Ipv4Addr) -> TcpRoute {
         let Some(policy) = self.policy() else {
-            return true;
+            return TcpRoute::Direct;
         };
-        let forwarded = self.forward_in(&policy, dst).is_some();
-        let admitted = forwarded || policy.admits(dst, gateway);
-        let action = match (forwarded, admitted) {
-            (true, _) => "forwarded",
-            (false, true) => "allowed",
-            (false, false) => "refused",
+        let (route, action) = match self.forward_in(&policy, dst) {
+            Some(port) => (TcpRoute::Forward(port), "forwarded"),
+            None if policy.admits(dst, gateway) => (TcpRoute::Direct, "allowed"),
+            None => (TcpRoute::Refuse, "refused"),
         };
         self.record_flow(Kind::Tcp, dst, gateway, action, policy.mode);
-        admitted
+        route
+    }
+
+    /// [`Self::route_tcp`], as admitted or not.
+    pub fn admit_tcp(&self, dst: SocketAddr, gateway: Ipv4Addr) -> bool {
+        self.route_tcp(dst, gateway) != TcpRoute::Refuse
     }
 
     /// Decide a UDP datagram of the guest, and record its flow.
@@ -261,15 +275,28 @@ impl Observer {
         };
         let admitted = policy.admits(dst, gateway);
         let now = now_ms();
+        // The window runs from the last recorded event, so a steady flow gets
+        // one event per window, and a refusal after a new policy shows.
         let first_in_window = {
             let mut names = self.names.lock().unwrap_or_else(|e| e.into_inner());
-            if names.udp_seen.len() >= MAX_UDP_SEEN {
-                names
-                    .udp_seen
-                    .retain(|_, last| now.saturating_sub(*last) < UDP_EVENT_WINDOW_MS);
+            let due = names
+                .udp_seen
+                .get(&dst)
+                .is_none_or(|last| now.saturating_sub(*last) >= UDP_EVENT_WINDOW_MS);
+            if due {
+                if names.udp_seen.len() >= MAX_UDP_SEEN {
+                    names
+                        .udp_seen
+                        .retain(|_, last| now.saturating_sub(*last) < UDP_EVENT_WINDOW_MS);
+                    // All in the window: start again rather than scan a full
+                    // table on each new destination.
+                    if names.udp_seen.len() >= MAX_UDP_SEEN {
+                        names.udp_seen.clear();
+                    }
+                }
+                names.udp_seen.insert(dst, now);
             }
-            let last = names.udp_seen.insert(dst, now);
-            last.is_none_or(|last| now.saturating_sub(last) >= UDP_EVENT_WINDOW_MS)
+            due
         };
         if first_in_window {
             let action = if admitted { "allowed" } else { "refused" };
@@ -279,8 +306,9 @@ impl Observer {
     }
 
     /// The port of the host that a TCP connection to `dst` goes to, when a
-    /// forward of the policy names `dst`.
-    pub fn forward_of(&self, dst: SocketAddr) -> Option<u16> {
+    /// forward of the policy names `dst`. The stack uses [`Self::route_tcp`].
+    #[cfg(test)]
+    fn forward_of(&self, dst: SocketAddr) -> Option<u16> {
         self.forward_in(&self.policy()?, dst)
     }
 
@@ -635,6 +663,60 @@ mod tests {
         assert!(!sandbox.observer.admit_udp(dst, GATEWAY));
         assert!(!sandbox.observer.admit_udp(dst, GATEWAY));
         assert_eq!(sandbox.events().len(), 1);
+    }
+
+    /// A datagram every 100ms does not push the window: the flow gets an event
+    /// again once a window has passed since the last one.
+    #[test]
+    fn a_steady_udp_flow_gets_an_event_per_window() {
+        let sandbox = Sandbox::with_policy(json!({"mode": "allow"}));
+        let dst: SocketAddr = "8.8.8.8:443".parse().unwrap();
+        sandbox.observer.admit_udp(dst, GATEWAY);
+        {
+            let mut names = sandbox.observer.names.lock().unwrap();
+            let last = names.udp_seen.get_mut(&dst).unwrap();
+            *last -= UDP_EVENT_WINDOW_MS - 100;
+        }
+        // 100ms before the window ends: no event, and the window stays.
+        assert!(sandbox.observer.admit_udp(dst, GATEWAY));
+        assert_eq!(sandbox.events().len(), 1);
+        *sandbox
+            .observer
+            .names
+            .lock()
+            .unwrap()
+            .udp_seen
+            .get_mut(&dst)
+            .unwrap() -= 100;
+        sandbox.set(json!({"mode": "observe"}));
+        assert!(!sandbox.observer.admit_udp(dst, GATEWAY));
+        let events = sandbox.events();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1]["action"], "refused");
+    }
+
+    #[test]
+    fn the_udp_table_stays_bounded_when_every_flow_is_in_the_window() {
+        let sandbox = Sandbox::with_policy(json!({"mode": "allow"}));
+        for i in 0..(MAX_UDP_SEEN as u32 + 10) {
+            let dst = SocketAddr::new(IpAddr::V4(Ipv4Addr::from(0x0A00_0000 + i)), 53_000);
+            assert!(sandbox.observer.admit_udp(dst, GATEWAY));
+        }
+        assert!(sandbox.observer.names.lock().unwrap().udp_seen.len() <= MAX_UDP_SEEN);
+    }
+
+    #[test]
+    fn the_route_is_what_the_policy_says_at_the_syn() {
+        let sandbox = Sandbox::new();
+        let dst: SocketAddr = "10.1.2.3:5432".parse().unwrap();
+        assert_eq!(sandbox.observer.route_tcp(dst, GATEWAY), TcpRoute::Direct);
+        sandbox.set(json!({"mode": "observe", "forwards": [{"name": "10.1.2.3", "port": 5432, "to_port": 49341}]}));
+        assert_eq!(
+            sandbox.observer.route_tcp(dst, GATEWAY),
+            TcpRoute::Forward(49341)
+        );
+        sandbox.set(json!({"mode": "observe"}));
+        assert_eq!(sandbox.observer.route_tcp(dst, GATEWAY), TcpRoute::Refuse);
     }
 
     #[test]

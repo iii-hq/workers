@@ -53,6 +53,8 @@ struct Connection {
     from_proxy: mpsc::Receiver<Bytes>,
     proxy_channels: Option<ProxyChannels>,
     proxy_spawned: bool,
+    /// The host port the SYN was admitted to go to, for a forward.
+    forward: Option<u16>,
     /// Set once the proxy has nothing more to send: it relayed server EOF
     /// (an empty chunk) or exited (`from_proxy` disconnected).
     proxy_gone: bool,
@@ -73,6 +75,8 @@ struct ProxyChannels {
 /// passes this to the proxy task spawner.
 pub struct NewConnection {
     pub dst: SocketAddr,
+    /// Dial this port on the host's loopback instead of `dst`.
+    pub forward: Option<u16>,
     pub from_smoltcp: mpsc::Receiver<Bytes>,
     pub to_smoltcp: mpsc::Sender<Bytes>,
 }
@@ -100,6 +104,18 @@ impl ConnectionTracker {
         &mut self,
         src: SocketAddr,
         dst: SocketAddr,
+        sockets: &mut SocketSet<'_>,
+    ) -> bool {
+        self.create_tcp_socket_to(src, dst, None, sockets)
+    }
+
+    /// [`Self::create_tcp_socket`] for a connection that goes to `forward`, a
+    /// port on the host's loopback, when it is `Some`.
+    pub fn create_tcp_socket_to(
+        &mut self,
+        src: SocketAddr,
+        dst: SocketAddr,
+        forward: Option<u16>,
         sockets: &mut SocketSet<'_>,
     ) -> bool {
         if self.connections.len() >= self.max_connections {
@@ -164,6 +180,7 @@ impl ConnectionTracker {
                     to_smoltcp: from_proxy_tx,
                 }),
                 proxy_spawned: false,
+                forward,
                 proxy_gone: false,
                 write_buf: None,
                 close_stalled_since: None,
@@ -279,6 +296,7 @@ impl ConnectionTracker {
                 if let Some(channels) = conn.proxy_channels.take() {
                     new.push(NewConnection {
                         dst: conn.dst,
+                        forward: conn.forward,
                         from_smoltcp: channels.from_smoltcp,
                         to_smoltcp: channels.to_smoltcp,
                     });

@@ -19,6 +19,7 @@ use smoltcp::wire::{
 use crate::conn::ConnectionTracker;
 use crate::device::SmoltcpDevice;
 use crate::dns::DnsInterceptor;
+use crate::observe::TcpRoute;
 use crate::proxy;
 use crate::shared::SharedState;
 use crate::udp_relay::UdpRelay;
@@ -147,19 +148,27 @@ pub fn poll_iteration(
                     // post-Listen socket, so this is only harmless while
                     // that socket is still making progress (MOT-3966).
                     tracing::debug!(%src, %dst, "SYN for tracked tuple; passthrough to existing socket");
-                } else if shared
-                    .observer()
-                    .is_none_or(|o| o.admit_tcp(dst, config.gateway_ipv4))
-                {
-                    let created =
-                        state
-                            .conn_tracker
-                            .create_tcp_socket(src, dst, &mut state.sockets);
-                    tracing::debug!(%src, %dst, created, "SYN: new connection");
                 } else {
-                    // No socket for the tuple: smoltcp answers the SYN
-                    // with a RST, and the guest gets "connection refused".
-                    tracing::debug!(%src, %dst, "SYN: refused by the policy");
+                    let route = shared
+                        .observer()
+                        .map_or(TcpRoute::Direct, |o| o.route_tcp(dst, config.gateway_ipv4));
+                    let forward = match route {
+                        TcpRoute::Forward(port) => Some(port),
+                        TcpRoute::Direct | TcpRoute::Refuse => None,
+                    };
+                    if route == TcpRoute::Refuse {
+                        // No socket for the tuple: smoltcp answers the SYN
+                        // with a RST, and the guest gets "connection refused".
+                        tracing::debug!(%src, %dst, "SYN: refused by the policy");
+                    } else {
+                        let created = state.conn_tracker.create_tcp_socket_to(
+                            src,
+                            dst,
+                            forward,
+                            &mut state.sockets,
+                        );
+                        tracing::debug!(%src, %dst, ?forward, created, "SYN: new connection");
+                    }
                 }
                 state
                     .iface
@@ -201,6 +210,7 @@ pub fn poll_iteration(
         proxy::spawn_tcp_proxy(
             tokio_handle,
             conn.dst,
+            conn.forward,
             conn.from_smoltcp,
             conn.to_smoltcp,
             shared.clone(),

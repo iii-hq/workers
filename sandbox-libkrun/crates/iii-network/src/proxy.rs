@@ -32,13 +32,16 @@ const SERVER_READ_BUF_SIZE: usize = 16384;
 pub fn spawn_tcp_proxy(
     handle: &tokio::runtime::Handle,
     dst: SocketAddr,
+    forward: Option<u16>,
     from_smoltcp: mpsc::Receiver<Bytes>,
     to_smoltcp: mpsc::Sender<Bytes>,
     shared: Arc<SharedState>,
     gateway_ipv4: Ipv4Addr,
 ) {
     handle.spawn(async move {
-        if let Err(e) = tcp_proxy_task(dst, from_smoltcp, to_smoltcp, shared, gateway_ipv4).await {
+        if let Err(e) =
+            tcp_proxy_task(dst, forward, from_smoltcp, to_smoltcp, shared, gateway_ipv4).await
+        {
             tracing::debug!(dst = %dst, error = %e, "TCP proxy task ended");
         }
     });
@@ -58,12 +61,14 @@ pub(crate) fn resolve_host_dst(dst: SocketAddr, gateway_ipv4: Ipv4Addr) -> Socke
 
 async fn tcp_proxy_task(
     dst: SocketAddr,
+    forward: Option<u16>,
     mut from_smoltcp: mpsc::Receiver<Bytes>,
     to_smoltcp: mpsc::Sender<Bytes>,
     shared: Arc<SharedState>,
     gateway_ipv4: Ipv4Addr,
 ) -> io::Result<()> {
-    let host_dst = match shared.observer().and_then(|o| o.forward_of(dst)) {
+    // The route the SYN was admitted for: a later policy does not change it.
+    let host_dst = match forward {
         // A forward of the policy: a test answers for this destination.
         Some(port) => SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), port),
         None => resolve_host_dst(dst, gateway_ipv4),
@@ -192,6 +197,7 @@ mod tests {
         let gateway = Ipv4Addr::new(10, 0, 2, 2);
         let _task = tokio::spawn(tcp_proxy_task(
             addr,
+            None,
             to_task_rx,
             from_task_tx,
             shared.clone(),
@@ -227,6 +233,7 @@ mod tests {
         let gateway = Ipv4Addr::new(10, 0, 2, 2);
         let _task = tokio::spawn(tcp_proxy_task(
             addr,
+            None,
             to_task_rx,
             from_task_tx,
             shared.clone(),
@@ -265,6 +272,7 @@ mod tests {
         let shared = Arc::new(SharedState::new(64));
         let _task = tokio::spawn(tcp_proxy_task(
             addr,
+            None,
             to_task_rx,
             from_task_tx,
             shared,
@@ -304,6 +312,7 @@ mod tests {
         let (from_task_tx, from_task_rx) = mpsc::channel(8);
         let task = tokio::spawn(tcp_proxy_task(
             addr,
+            None,
             to_task_rx,
             from_task_tx,
             Arc::new(SharedState::new(64)),
@@ -333,6 +342,7 @@ mod tests {
         let (from_task_tx, mut from_task_rx) = mpsc::channel(8);
         let task = tokio::spawn(tcp_proxy_task(
             addr,
+            None,
             to_task_rx,
             from_task_tx,
             Arc::new(SharedState::new(64)),
@@ -376,6 +386,7 @@ mod tests {
         let (from_task_tx, mut from_task_rx) = mpsc::channel(8);
         let task = tokio::spawn(tcp_proxy_task(
             addr,
+            None,
             to_task_rx,
             from_task_tx,
             Arc::new(SharedState::new(64)),
@@ -400,6 +411,35 @@ mod tests {
             .expect("proxy task leaked after the guest connection was reaped")
             .unwrap()
             .ok();
+    }
+
+    /// The proxy dials the forward the SYN was admitted for, and reads no
+    /// policy: here there is none, and `dst` has no server.
+    #[tokio::test]
+    async fn a_forwarded_connection_dials_the_admitted_port() {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dst = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 1, 2, 3)), 5432);
+        let (to_task_tx, to_task_rx) = mpsc::channel(8);
+        let (from_task_tx, _from_task_rx) = mpsc::channel(8);
+        let _task = tokio::spawn(tcp_proxy_task(
+            dst,
+            Some(port),
+            to_task_rx,
+            from_task_tx,
+            Arc::new(SharedState::new(64)),
+            Ipv4Addr::new(10, 0, 2, 2),
+        ));
+        let (mut server_conn, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .expect("the proxy did not dial the forward")
+            .unwrap();
+        to_task_tx.send(Bytes::from_static(b"ping")).await.unwrap();
+        let mut buf = [0u8; 4];
+        server_conn.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"ping");
     }
 
     #[test]

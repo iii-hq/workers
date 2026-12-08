@@ -246,6 +246,9 @@ pub async fn handle_events(
 /// Event `n` is line `n` of the file; the stack counts the events past its cap in the dropped
 /// file instead. A last line without its newline is still being written and is left for later.
 fn read_events(path: &Path, after: u64) -> Result<NetworkEventsResponse, SandboxError> {
+    // Before the lines: a count above zero means the file was full when it was read, so no
+    // event can land in the file between the two reads and be skipped by `next`.
+    let past_cap = iii_network::observe::read_dropped(path);
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
@@ -272,7 +275,6 @@ fn read_events(path: &Path, after: u64) -> Result<NetworkEventsResponse, Sandbox
             Err(e) => tracing::warn!(event = kept, error = %e, "skipping a network event"),
         }
     }
-    let past_cap = iii_network::observe::read_dropped(path);
     Ok(NetworkEventsResponse {
         events,
         next: kept + past_cap,
