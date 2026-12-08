@@ -439,6 +439,8 @@ interface ComposerProps {
    * `attachments` no attach button. Absent = every control.
    */
   harnessControls?: HarnessCapabilities
+  /** The conversation's harness: one other than iii lists its own `/` commands. */
+  harness?: string
   /**
    * The model picker's groups when the list is not the chat context's (a
    * conversation on another harness, D15): that harness's providers, with
@@ -565,6 +567,7 @@ export function Composer({
   agentPicker,
   harnessPicker,
   harnessControls = ALL_HARNESS_CAPABILITIES,
+  harness,
   modelProviders,
   showSuggestions = false,
   composerControls,
@@ -1177,6 +1180,7 @@ export function Composer({
         disabled={inputDisabled}
         autoFocus={autoFocus}
         slashCompact={harnessControls.compact}
+        slashHarness={harness}
         externalInput={externalInput}
         composerId={composerId}
         initialContent={resolvedInitialContent}

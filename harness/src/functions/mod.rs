@@ -726,6 +726,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register_internal(
         iii,
         deps,
+        harnesses::COMMANDS_ID,
+        harnesses::COMMANDS_DESC,
+        |d, r| async move { harnesses::commands(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
         ext_turn::REPORT_ID,
         ext_turn::REPORT_DESC,
         |d, r| async move { ext_turn::report(&d, r).await },
@@ -896,6 +903,7 @@ mod tests {
             "harness::metrics::account-split",
             "harness::harnesses::list",
             "harness::harnesses::models",
+            "harness::harnesses::commands",
             "harness::harnesses::on-router-changed",
             "harness::harnesses::on-models-changed",
             "harness::turn::report",

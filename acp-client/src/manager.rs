@@ -500,7 +500,7 @@ impl Manager {
             (file, inner.outcomes.get(key).copied())
         };
         let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(&entry));
-        let cache = match missing_adapter(self.options.builtins, &entry) {
+        let mut cache = match missing_adapter(self.options.builtins, &entry) {
             // Nothing to start: failed, so a recheck waits for its file to change.
             Some(missing) => AgentCache {
                 status: ProbeStatus::Failed,
@@ -533,6 +533,15 @@ impl Manager {
                 return;
             }
             *inner.outcomes.entry(key.to_string()).or_default() += 1;
+            // The agent may list its commands after the probe stopped waiting:
+            // the list a restored cache or a live session holds still stands.
+            if cache.available_commands.is_none() {
+                cache.available_commands = inner
+                    .caches
+                    .get(key)
+                    .filter(|old| old.fingerprint == cache.fingerprint)
+                    .and_then(|old| old.available_commands.clone());
+            }
             inner.caches.insert(key.to_string(), cache.clone());
             match file.filter(|_| entry.builtin && cache.status == ProbeStatus::Failed) {
                 Some(file) => inner.failed_files.insert(key.to_string(), file),
@@ -641,6 +650,11 @@ impl Manager {
     pub async fn models(&self, key: &str) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;
         Ok(describe::models(&entry, cache.as_ref()))
+    }
+
+    pub async fn commands(&self, key: &str) -> Result<Value, String> {
+        let (_, cache) = self.snapshot(key)?;
+        Ok(describe::commands(cache.as_ref()))
     }
 
     pub async fn list(&self) -> AgentsList {

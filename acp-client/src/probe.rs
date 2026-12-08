@@ -23,7 +23,8 @@ const MAX_DETAIL_CHARS: usize = 200;
 pub struct ProbeTimings {
     pub initialize: Duration,
     pub session_new: Duration,
-    /// How long to wait for a `usage_update` that tells the context window.
+    /// How long to wait for the `usage_update` that tells the context window
+    /// and the `available_commands_update` that lists the slash commands.
     pub usage_wait: Duration,
     pub close: Duration,
     pub stop_grace: Duration,
@@ -190,7 +191,7 @@ async fn talk(
     };
 
     let deadline = Instant::now() + timings.usage_wait;
-    while cache.context_size.is_none() {
+    while cache.context_size.is_none() || cache.available_commands.is_none() {
         let Ok(Some(message)) = timeout_at(deadline, inbound.recv()).await else {
             break;
         };

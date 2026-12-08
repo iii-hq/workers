@@ -100,6 +100,8 @@ interface LexicalShellProps {
   autoFocus?: boolean
   /** Offer `/compact` in the `/` menu; false when the chat's harness cannot compact. */
   slashCompact?: boolean
+  /** The chat's harness: one other than iii fills the `/` menu with its own commands. */
+  slashHarness?: string
   /**
    * Take inserts and focus requests from other surfaces (on by default). A
    * second composer on screen, such as a side chat's, turns it off so a pick
@@ -821,6 +823,7 @@ export function LexicalShell({
   onHistoryNav,
   mentionContext,
   slashCompact = true,
+  slashHarness,
 }: LexicalShellExtendedProps) {
   /* LexicalComposer reads initialConfig once on mount; lock it behind useMemo
  so the initializer callback identity doesn't trigger a remount on re-render. */
@@ -916,6 +919,7 @@ export function LexicalShell({
           menuOpenRef={menuOpenRef}
           frameRef={menuFrameRef}
           compact={slashCompact}
+          harness={slashHarness}
         />
         <FunctionMentionTransformPlugin />
         <FileMentionTransformPlugin />
