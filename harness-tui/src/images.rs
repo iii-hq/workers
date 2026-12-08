@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -53,7 +54,8 @@ const NOT_AN_IMAGE: &str = "not a PNG, JPEG, WebP or GIF image";
 /// limit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PastedImage {
-    pub mime: &'static str,
+    /// A type of its own when the image came back from a sent message.
+    pub mime: String,
     /// The bytes in base64, without a data-URL prefix: the harness's image
     /// block carries them so.
     pub data: String,
@@ -80,22 +82,144 @@ pub fn parse_placeholder(token: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+/// Each placeholder in `text`: its byte range and the image number it names.
+fn placeholder_spans(text: &str) -> Vec<(Range<usize>, u32)> {
+    let mut spans = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find(PLACEHOLDER_PREFIX) {
+        let start = from + at;
+        let digits_at = start + PLACEHOLDER_PREFIX.len();
+        let end = digits_at
+            + text[digits_at..]
+                .bytes()
+                .take_while(u8::is_ascii_digit)
+                .count();
+        from = digits_at;
+        if end > digits_at
+            && text[end..].starts_with(']')
+            && let Ok(n) = text[digits_at..end].parse()
+        {
+            spans.push((start..end + 1, n));
+            from = end + 1;
+        }
+    }
+    spans
+}
+
 /// The image numbers the placeholders in `text` name, in order, repeats
 /// included.
 pub fn placeholder_numbers(text: &str) -> Vec<u32> {
-    let mut numbers = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find(PLACEHOLDER_PREFIX) {
-        rest = &rest[at + PLACEHOLDER_PREFIX.len()..];
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        if digits > 0
-            && rest[digits..].starts_with(']')
-            && let Ok(n) = rest[..digits].parse()
-        {
-            numbers.push(n);
+    placeholder_spans(text)
+        .into_iter()
+        .map(|(_, n)| n)
+        .collect()
+}
+
+/// Pasted images by placeholder number, kept for the process's life: the
+/// field and every message it becomes carry only `[Image #N]`.
+#[derive(Debug)]
+pub struct ImageStore {
+    images: HashMap<u32, PastedImage>,
+    next: u32,
+}
+
+impl Default for ImageStore {
+    fn default() -> Self {
+        Self {
+            images: HashMap::new(),
+            next: 1,
         }
     }
-    numbers
+}
+
+impl ImageStore {
+    /// Keep `image` under the next number, which is returned: a number is
+    /// never reused, so a placeholder always names the image it was given.
+    pub fn add(&mut self, image: PastedImage) -> u32 {
+        let n = self.next;
+        self.next = self.next.saturating_add(1);
+        self.images.insert(n, image);
+        n
+    }
+
+    pub fn get(&self, n: u32) -> Option<&PastedImage> {
+        self.images.get(&n)
+    }
+}
+
+// ------------------------------------------------------- sent messages
+
+/// An image block of a sent message taken back as a pasted image: the bytes
+/// as they went, their size read from the header when it can be.
+pub fn import(mime: &str, data: &str) -> PastedImage {
+    let bytes = STANDARD.decode(data).ok();
+    let (width, height) = bytes
+        .as_deref()
+        .and_then(|bytes| {
+            ImageReader::new(Cursor::new(bytes))
+                .with_guessed_format()
+                .ok()?
+                .into_dimensions()
+                .ok()
+        })
+        .unwrap_or((0, 0));
+    PastedImage {
+        mime: mime.to_string(),
+        data: data.to_string(),
+        width,
+        height,
+        bytes: bytes.map_or(0, |bytes| bytes.len()),
+        resized: false,
+    }
+}
+
+/// `text` with its placeholders renumbered to `numbers`, the store numbers
+/// a sent message's image blocks were taken back under: the k-th distinct
+/// `[Image #N]` names the k-th block, the order `user_message` writes them
+/// in. Blocks no placeholder names (a message another client sent) get one
+/// appended, so the edit keeps them. A placeholder left without a block
+/// stays as it is.
+pub fn renumber(text: &str, numbers: &[u32]) -> String {
+    let mut mapped: Vec<(u32, u32)> = Vec::new();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (span, old) in placeholder_spans(text) {
+        let new = match mapped.iter().find(|(from, _)| *from == old) {
+            Some(&(_, new)) => Some(new),
+            None => numbers.get(mapped.len()).map(|&new| {
+                mapped.push((old, new));
+                new
+            }),
+        };
+        if let Some(new) = new {
+            out.push_str(&text[copied..span.start]);
+            out.push_str(&placeholder(new));
+            copied = span.end;
+        }
+    }
+    out.push_str(&text[copied..]);
+    let unnamed = numbers.get(mapped.len()..).unwrap_or_default();
+    if !unnamed.is_empty() {
+        if !out.is_empty() && !out.ends_with(char::is_whitespace) {
+            out.push(' ');
+        }
+        let appended: Vec<String> = unnamed.iter().map(|&n| placeholder(n)).collect();
+        out.push_str(&appended.join(" "));
+    }
+    out
+}
+
+/// The text an edit of a sent message starts from: its image `blocks`
+/// (mime, base64 data) taken back into `store` under fresh numbers and
+/// its placeholders renumbered to name them, so saving the edit sends those
+/// images, never a local picture that happens to share an old number. A
+/// message without image blocks keeps its text.
+pub fn import_message(store: &mut ImageStore, text: &str, blocks: &[(&str, &str)]) -> String {
+    let numbers: Vec<u32> = blocks
+        .iter()
+        .map(|(mime, data)| store.add(import(mime, data)))
+        .collect();
+    renumber(text, &numbers)
 }
 
 // ----------------------------------------------------------------- sending
@@ -104,7 +228,7 @@ pub fn placeholder_numbers(text: &str) -> Vec<u32> {
 /// most [`MAX_IMAGES_PER_MESSAGE`]; and how many more it names, which stay
 /// text. A number with no stored image is plain text too: it was typed, or
 /// pasted from another process.
-pub fn attachable(text: &str, store: &HashMap<u32, PastedImage>) -> (Vec<PastedImage>, usize) {
+pub fn attachable(text: &str, store: &ImageStore) -> (Vec<PastedImage>, usize) {
     let mut seen = Vec::new();
     let mut images = Vec::new();
     let mut left_out = 0;
@@ -112,7 +236,7 @@ pub fn attachable(text: &str, store: &HashMap<u32, PastedImage>) -> (Vec<PastedI
         if seen.contains(&n) {
             continue;
         }
-        let Some(image) = store.get(&n) else {
+        let Some(image) = store.get(n) else {
             continue;
         };
         seen.push(n);
@@ -188,7 +312,7 @@ pub fn describe(n: u32, image: &PastedImage) -> String {
     format!(
         "{} · {} {}×{} · {}{resized}",
         placeholder(n),
-        format_label(image.mime),
+        format_label(&image.mime),
         image.width,
         image.height,
         human_size(image.bytes as u64),
@@ -233,7 +357,7 @@ pub fn prepare(source: &[u8]) -> Result<PastedImage, String> {
         .map_err(|e| format!("the image could not be read: {e}"))?;
     if !needs_resize(source.len(), width, height) {
         return Ok(PastedImage {
-            mime,
+            mime: mime.to_string(),
             data: STANDARD.encode(source),
             width,
             height,
@@ -283,7 +407,7 @@ fn shrink(image: DynamicImage) -> Result<PastedImage, String> {
         ("image/jpeg", jpeg)
     };
     Ok(PastedImage {
-        mime,
+        mime: mime.to_string(),
         data: STANDARD.encode(&bytes),
         width,
         height,
@@ -588,7 +712,7 @@ mod tests {
 
     fn stored(n: usize) -> PastedImage {
         PastedImage {
-            mime: "image/png",
+            mime: "image/png".to_string(),
             data: format!("data{n}"),
             width: 1,
             height: 1,
@@ -597,11 +721,14 @@ mod tests {
         }
     }
 
-    fn store(numbers: &[u32]) -> HashMap<u32, PastedImage> {
-        numbers.iter().map(|&n| (n, stored(n as usize))).collect()
+    fn store(numbers: &[u32]) -> ImageStore {
+        ImageStore {
+            images: numbers.iter().map(|&n| (n, stored(n as usize))).collect(),
+            next: numbers.iter().max().map_or(1, |n| n + 1),
+        }
     }
 
-    fn message(text: &str, store: &HashMap<u32, PastedImage>) -> (Value, usize) {
+    fn message(text: &str, store: &ImageStore) -> (Value, usize) {
         let (images, left_out) = attachable(text, store);
         (user_message(text, &images, Vec::new(), 7), left_out)
     }
@@ -731,6 +858,60 @@ mod tests {
     }
 
     #[test]
+    fn an_edited_queued_message_sends_its_own_images_not_a_local_one() {
+        // A local paste took #1; the queued message was sent with its own #1.
+        let mut store = store(&[1]);
+        let text = import_message(&mut store, "see [Image #1]", &[("image/png", "QUEUED")]);
+        let (sent, _) = message(&text, &store);
+        assert_eq!(
+            (text.as_str(), image_data(&sent)),
+            ("see [Image #2]", vec!["QUEUED".to_string()])
+        );
+    }
+
+    #[test]
+    fn queued_images_map_to_distinct_placeholders_in_order() {
+        assert_eq!(
+            renumber("[Image #5] a [Image #3] b [Image #5]", &[11, 12]),
+            "[Image #11] a [Image #12] b [Image #11]"
+        );
+    }
+
+    #[test]
+    fn image_blocks_without_a_placeholder_get_one_appended() {
+        assert_eq!(
+            renumber("from the console", &[7, 8]),
+            "from the console [Image #7] [Image #8]"
+        );
+    }
+
+    #[test]
+    fn a_placeholder_without_a_block_stays_as_it_is() {
+        assert_eq!(
+            renumber("[Image #1] [Image #2]", &[9]),
+            "[Image #9] [Image #2]"
+        );
+    }
+
+    #[test]
+    fn a_plain_queued_message_is_unchanged() {
+        let mut store = store(&[1]);
+        let text = import_message(&mut store, "just [Image #1] text", &[]);
+        assert_eq!((text.as_str(), store.next), ("just [Image #1] text", 2));
+    }
+
+    #[test]
+    fn an_imported_block_keeps_its_bytes_and_reads_its_size() {
+        let source = encoded(&DynamicImage::new_rgb8(5, 2), ImageFormat::Png);
+        let data = STANDARD.encode(&source);
+        let image = import("image/png", &data);
+        assert_eq!(
+            (image.data == data, image.width, image.height, image.bytes),
+            (true, 5, 2, source.len())
+        );
+    }
+
+    #[test]
     fn extra_blocks_follow_the_images() {
         let skill = json!({ "type": "text", "text": "<skill>" });
         let sent = user_message("[Image #1]", &[stored(1)], vec![skill.clone()], 7);
@@ -740,7 +921,7 @@ mod tests {
     #[test]
     fn describe_names_format_size_and_resize() {
         let image = PastedImage {
-            mime: "image/png",
+            mime: "image/png".to_string(),
             data: String::new(),
             width: 1568,
             height: 980,
@@ -784,7 +965,7 @@ mod tests {
         let image = prepare(&source).unwrap();
         assert_eq!(
             (
-                image.mime,
+                image.mime.as_str(),
                 image.width,
                 image.height,
                 image.resized,
@@ -799,7 +980,12 @@ mod tests {
         let source = encoded(&DynamicImage::new_rgb8(3136, 20), ImageFormat::Png);
         let image = prepare(&source).unwrap();
         assert_eq!(
-            (image.mime, image.width, image.height, image.resized),
+            (
+                image.mime.as_str(),
+                image.width,
+                image.height,
+                image.resized
+            ),
             ("image/png", 1568, 10, true)
         );
     }

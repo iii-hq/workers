@@ -26,7 +26,7 @@ use self::sessions::SessionBook;
 use crate::composer::Composer;
 use crate::engine::{Engine, SLOW_CALL_TIMEOUT_MS, Subscription, session_filter};
 use crate::event::{AppEvent, ModeWrite, Reply, Topic};
-use crate::images::{self, MAX_IMAGES_PER_MESSAGE, PastedImage};
+use crate::images::{self, ImageStore, MAX_IMAGES_PER_MESSAGE, PastedImage};
 use crate::model::{
     AgentInfo, Approval, AskLookup, AskQuestion, ContextReport, Entry, Item, ModelInfo,
     ProviderInfo, QueuedMessage, SessionList, SessionMeta, SkillInfo, StatusReport, TailPage, Tone,
@@ -403,11 +403,8 @@ pub struct App {
 
     pub composer: Composer,
     history: Vec<String>,
-    /// Pasted images by placeholder number, kept for the process's life:
-    /// the field and every message it becomes carry only `[Image #N]`.
-    images: HashMap<u32, PastedImage>,
-    /// The number the next pasted image takes.
-    next_image: u32,
+    /// Pasted images by placeholder number, kept for the process's life.
+    images: ImageStore,
     /// Clipboard and pasted-file reads in flight.
     images_in_flight: usize,
 
@@ -702,8 +699,7 @@ impl App {
             fetching: HashSet::new(),
             composer: Composer::default(),
             history: Vec::new(),
-            images: HashMap::new(),
-            next_image: 1,
+            images: ImageStore::default(),
             images_in_flight: 0,
             models: Vec::new(),
             providers: Vec::new(),

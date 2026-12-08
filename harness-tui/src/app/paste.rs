@@ -152,11 +152,11 @@ impl App {
             self.composer.snapshot();
         }
         for image in pasted {
-            let n = self.next_image;
-            self.next_image = self.next_image.saturating_add(1);
+            let n = self.images.add(image);
             self.composer.insert_placeholder(&images::placeholder(n));
-            named.push(images::describe(n, &image));
-            self.images.insert(n, image);
+            if let Some(image) = self.images.get(n) {
+                named.push(images::describe(n, image));
+            }
         }
         if !named.is_empty() {
             if self.mode == Mode::Normal {

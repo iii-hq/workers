@@ -14,6 +14,7 @@ use super::{
     Purpose, View, alt, approval_key, ctrl,
 };
 use crate::composer::Composer;
+use crate::images;
 use crate::model::{Item, Tone};
 use crate::traces;
 
@@ -589,12 +590,17 @@ impl App {
         }
         let last = match self.held_messages().last() {
             Some(held) => Some((held.id.clone(), held.text.clone())),
-            None => self
-                .queued
-                .iter()
-                .rev()
-                .find(|q| q.is_direct())
-                .map(|q| (q.entry_id.clone(), q.text())),
+            None => {
+                let queued = self.queued.iter().rev().find(|q| q.is_direct()).cloned();
+                // A queued message went out with its images: they come back
+                // into the store under fresh numbers, which its text now
+                // names, so saving the edit sends them again.
+                queued.map(|q| {
+                    let text =
+                        images::import_message(&mut self.images, &q.text(), &q.image_blocks());
+                    (q.entry_id, text)
+                })
+            }
         };
         let Some((entry_id, text)) = last else {
             return false;

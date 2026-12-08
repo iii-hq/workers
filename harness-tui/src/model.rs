@@ -887,6 +887,20 @@ impl QueuedMessage {
         content_text(blocks(&self.message))
     }
 
+    /// The image blocks of the message, in order, as (mime, base64 data):
+    /// its text names them by placeholder, and an edit must keep them.
+    pub fn image_blocks(&self) -> Vec<(&str, &str)> {
+        blocks(&self.message)
+            .iter()
+            .filter(|b| str_of(b, "type") == "image")
+            .filter_map(|b| {
+                let mime = b.get("mime")?.as_str()?;
+                let data = b.get("data")?.as_str()?;
+                Some((mime, data))
+            })
+            .collect()
+    }
+
     /// Typed by a person (or a client acting as one), so removable.
     pub fn is_direct(&self) -> bool {
         self.channel.as_deref().is_none_or(|c| c == "direct")
@@ -916,6 +930,22 @@ pub struct Approval {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_queued_message_keeps_its_image_blocks() {
+        let queued = QueuedMessage {
+            entry_id: "e1".to_string(),
+            message: json!({ "role": "user", "content": [
+                { "type": "text", "text": "see [Image #1]" },
+                { "type": "image", "mime": "image/png", "data": "AAA" },
+            ] }),
+            channel: None,
+        };
+        assert_eq!(
+            (queued.text(), queued.image_blocks()),
+            ("see [Image #1]".to_string(), vec![("image/png", "AAA")])
+        );
+    }
 
     fn entry(id: &str, message: Value) -> Entry {
         Entry {
