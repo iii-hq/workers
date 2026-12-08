@@ -125,6 +125,31 @@ Back up the key file, or use `III_SECRETS_KEY` from your CI or container
 secret store. Without the key, stored values cannot be recovered and must be
 entered again.
 
+`secrets::status` answers whatever state the key is in, and its `key` says
+whether the vault can be used now. When it cannot, `reason` names the cause
+and a `KEY_UNAVAILABLE` error ends its message with the same value, as
+`(reason: inside_project)`:
+
+| `reason` | Cause | `fix` |
+|---|---|---|
+| `inside_project` | The key file would sit inside the project directory | `export III_SECRETS_KEY="$(openssl rand -base64 32)"` |
+| `no_location` | No `HOME`, no `XDG_CONFIG_HOME` and no `key_file` | `export XDG_CONFIG_HOME="$HOME/.config"` |
+| `missing` | The vault was sealed with a key file that is gone | none: restore the file, or set the key it was sealed with |
+| `malformed` | `III_SECRETS_KEY` or the key file is not a base64 32-byte key | none |
+| `no_master_key` | Nothing is stored yet; the first value creates the key file. Not a fault | none |
+
+```json
+"key": {"ok": false, "reason": "inside_project",
+        "key_file": "/home/me/project/.iii/secrets.key",
+        "env_var": "III_SECRETS_KEY",
+        "fix": "export III_SECRETS_KEY=\"$(openssl rand -base64 32)\""}
+```
+
+`fix` is one shell line for the engine's host, present only when one line
+repairs the cause and the vault has never sealed a value (a new key cannot
+open values sealed under another). A key that does not match the vault, or a
+key file that cannot be read, gives `ok: false` with no `reason`.
+
 The env store reads `.env` each time a variable is resolved, so an edit made
 by hand applies at once. It never polls the file: the operating system
 reports changes to the project directory (inotify, FSEvents or
@@ -145,7 +170,7 @@ atomically and left owner-only (`0600`).
 | `secrets::delete` | Delete a secret and revoke all access. With `store: "env"`, stops sharing the variable; it stays in `.env` | denied |
 | `secrets::resolve` | Return `{name, value}` for `secret://NAME` or `env://NAME` to a listed consumer | denied |
 | `secrets::get` / `secrets::list` | Metadata: `ref`, `store`, masked `hint`, `fingerprint` (vault), `location` (env), `consumers`, timestamps, last resolver. `get` takes `store` too | allowed |
-| `secrets::status` | Vault path, key source (`env` or `file`) and key path, count, vault format version, the `.env` the env store uses and how many variables it shares | allowed |
+| `secrets::status` | Vault path, key source (`env` or `file`) and key path, count, vault format version, the `.env` the env store uses and how many variables it shares, and the master key's health as `key {ok, reason, key_file, env_var, fix}` (below) | allowed |
 | `secrets::detect` | Where existing values of the given names are, with masked hints and whether each equals the stored value | approval |
 | `secrets::on-changed` | Private: the worker calls it with every change event (below); other workers observe it | denied |
 

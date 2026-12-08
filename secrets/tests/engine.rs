@@ -480,3 +480,80 @@ async fn env_variables_are_shared_written_and_followed() {
     }
     worker.shutdown_async().await;
 }
+
+/// `secrets::status.key` over the engine, for a key file the configuration
+/// puts inside the project, and the reason a refused write carries at the
+/// end of its message, as the apps read it.
+#[tokio::test]
+#[ignore = "requires III_ENGINE_BIN; starts an isolated real engine"]
+async fn status_key_and_the_reason_reach_the_console() {
+    let engine = Engine::start("secrets-key-health").await;
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    let inside = project.join(".iii/secrets.key");
+    let worker = Arc::new(connect(&engine.url, "secrets").await);
+    let store = Arc::new(Store::new(
+        StorePaths {
+            data_dir: project.join("data/secrets"),
+            key_file: Some(inside.clone()),
+            key_dir: None,
+            project_dir: Some(project.clone()),
+            dotenv: None,
+        },
+        EnvKey::default(),
+    ));
+    let ctx = Arc::new(Ctx {
+        iii: worker.clone(),
+        store,
+        callers: CallerDirectory::new(worker.clone()),
+        detector: Detector {
+            process_env: false,
+            dotenv: None,
+            shell: None,
+            shell_timeout: Duration::from_secs(1),
+        },
+        env_watch: Default::default(),
+    });
+    secrets::register(&ctx);
+
+    let console = connect(&engine.url, "ade").await;
+    wait_for(&console, ids::STATUS).await;
+    wait_for(&console, ids::SET).await;
+
+    let status = invoke(&console, ids::STATUS, json!({})).await.unwrap();
+    assert_eq!(
+        status["key"],
+        json!({
+            "ok": false,
+            "reason": "inside_project",
+            "key_file": inside.display().to_string(),
+            "env_var": "III_SECRETS_KEY",
+            "fix": "export III_SECRETS_KEY=\"$(openssl rand -base64 32)\""
+        })
+    );
+
+    let refused = invoke(
+        &console,
+        ids::SET,
+        json!({"name":"OPENAI_API_KEY","value":VALUE}),
+    )
+    .await
+    .unwrap_err();
+    match refused {
+        Error::Remote { code, message, .. } => {
+            assert_eq!(code, "KEY_UNAVAILABLE");
+            assert!(
+                message.ends_with(
+                    "point `key_file` outside it or set III_SECRETS_KEY (reason: inside_project)"
+                ),
+                "{message}"
+            );
+            assert!(!message.contains(VALUE));
+        }
+        other => panic!("expected a remote error, got {other}"),
+    }
+    assert!(!inside.exists());
+
+    console.shutdown_async().await;
+    worker.shutdown_async().await;
+}
