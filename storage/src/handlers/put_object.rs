@@ -3,6 +3,7 @@
 use super::{AppState, INLINE_BODY_CAP, err_to_str, validate_key};
 use crate::backend::PutReq as BackendPutReq;
 use crate::error::{StorageError, backend_error_to_storage};
+use crate::uri::object_uri;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use schemars::JsonSchema;
@@ -31,6 +32,9 @@ pub struct PutResp {
     pub etag: String,
     pub size: u64,
     pub version_id: Option<String>,
+    /// `iii://storage/<bucket>/<key>`: show the person this, not a presigned
+    /// URL.
+    pub uri: String,
 }
 
 pub async fn handle(state: &AppState, req: PutReq) -> Result<PutResp, String> {
@@ -81,6 +85,7 @@ pub async fn handle(state: &AppState, req: PutReq) -> Result<PutResp, String> {
         etag: resp.etag,
         size: resp.size,
         version_id: resp.version_id,
+        uri: object_uri(&req.bucket, &req.key),
     })
 }
 
@@ -130,6 +135,60 @@ mod tests {
             }
             other => panic!("expected Put, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn put_and_head_have_uri() {
+        let (st, mock) = state();
+        {
+            let mut responses = mock.responses.lock().unwrap();
+            responses.head = Some(Ok(crate::backend::HeadResp {
+                metadata: None,
+                checksum_sha256: None,
+                checksum_type: None,
+                content_type: "application/pdf".into(),
+                etag: "\"e\"".into(),
+                last_modified: chrono::Utc::now(),
+                size: 4,
+            }));
+            responses.get = Some(Ok(crate::backend::GetResp {
+                body: b"%PDF".to_vec(),
+                content_type: "application/pdf".into(),
+                etag: "\"e\"".into(),
+                last_modified: chrono::Utc::now(),
+                size: 4,
+                offset: 0,
+            }));
+        }
+        let put = super::handle(
+            &st,
+            req(json!({
+                "bucket": "uploads",
+                "key": "q4/summary.pdf",
+                "body_base64": B64.encode(b"%PDF"),
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(put.uri, "iii://storage/uploads/q4/summary.pdf");
+        let head = crate::handlers::head_object::handle(
+            &st,
+            serde_json::from_value(json!({"bucket": "uploads", "key": "q4/summary.pdf"})).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(head.uri, put.uri);
+        let get = crate::handlers::get_object::handle(
+            &st,
+            serde_json::from_value(json!({"bucket": "uploads", "key": "q4/summary.pdf"})).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(get.uri, put.uri);
+        assert_eq!(
+            serde_json::to_value(&put).unwrap()["uri"],
+            "iii://storage/uploads/q4/summary.pdf"
+        );
     }
 
     #[tokio::test]

@@ -3,6 +3,7 @@
 use super::{AppState, err_to_str, validate_key};
 use crate::backend::HeadReq as BackendHeadReq;
 use crate::error::backend_error_to_storage;
+use crate::uri::object_uri;
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,9 @@ pub struct HeadResp {
     pub etag: String,
     pub last_modified: DateTime<Utc>,
     pub size: u64,
+    /// `iii://storage/<bucket>/<key>`: show the person this, not a presigned
+    /// URL.
+    pub uri: String,
 }
 
 pub async fn handle(state: &AppState, req: HeadReq) -> Result<HeadResp, String> {
@@ -56,6 +60,7 @@ pub async fn handle(state: &AppState, req: HeadReq) -> Result<HeadResp, String> 
         etag: resp.etag,
         last_modified: resp.last_modified,
         size: resp.size,
+        uri: object_uri(&req.bucket, &req.key),
     })
 }
 

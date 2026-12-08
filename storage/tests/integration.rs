@@ -187,6 +187,25 @@ async fn put_then_get_round_trips_via_native_local_storage() {
     let got = B64.decode(got_b64).expect("response body is valid base64");
     assert_eq!(got, body, "round-tripped body must match");
 
+    // Every answer names the object as iii://storage/<bucket>/<key>.
+    let uri = "iii://storage/scratch/integration/hello.txt";
+    assert_eq!(put["uri"], uri);
+    assert_eq!(get["uri"], uri);
+    let listed: serde_json::Value = timeout(
+        Duration::from_secs(10),
+        client.call(CallRequest {
+            function_id: "storage::listObjects".into(),
+            payload: json!({"bucket": "scratch", "prefix": "integration/hello"}),
+            action: None,
+            timeout_ms: Some(8_000),
+        }),
+    )
+    .await
+    .expect("listObjects timed out")
+    .expect("listObjects failed");
+    assert_eq!(listed["objects"][0]["key"], "integration/hello.txt");
+    assert_eq!(listed["objects"][0]["uri"], uri);
+
     // storage::copyObject: two local buckets copy server-side.
     let copy: serde_json::Value = timeout(
         Duration::from_secs(10),

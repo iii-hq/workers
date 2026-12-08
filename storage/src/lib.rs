@@ -12,6 +12,7 @@ pub mod material;
 pub mod redaction;
 pub mod secrets;
 pub mod ui;
+pub mod uri;
 
 pub fn worker_name() -> &'static str {
     "storage"
