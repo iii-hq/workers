@@ -12,12 +12,14 @@ use std::time::Duration;
 use crate::structs::StateValue;
 use async_trait::async_trait;
 use iii_helpers::stream::{StreamSetResult, StreamUpdateResult, UpdateOp};
+use iii_sdk::fx::{Connect, Fx};
 use redis::{AsyncCommands, Client, RedisError, RedisResult, aio::ConnectionManager};
 use serde_json::Value;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
 use crate::config::StateConfig;
+use crate::fx::Redis;
 use crate::store::KvStore;
 
 const DEFAULT_REDIS_URL: &str = "redis://localhost:6379";
@@ -726,6 +728,7 @@ impl RedisAdapter {
         let client = Client::open(redis_url.as_str())?;
         let manager = timeout(REDIS_CONNECTION_TIMEOUT, client.get_connection_manager())
             .await
+            .fx::<Connect<Redis>>()
             .map_err(|_| {
                 anyhow::anyhow!(
                     "Redis connection timed out after {:?}. Please ensure Redis is running at: {}",

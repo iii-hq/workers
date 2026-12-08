@@ -12,8 +12,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::RwLock;
 
+use iii_sdk::fx::{Commutative, Delete, Fx, Idempotent, Read, Write};
+
 use crate::adapters::{CompareAndSetOutcome, StateAdapter};
 use crate::config::StateConfig;
+use crate::fx::Entry;
 use crate::on_changed::{ChangeEmitter, emit_lazy};
 use crate::structs::{
     StateDeleteInput, StateEventData, StateEventType, StateGetGroupInput, StateGetInput,
@@ -284,13 +287,19 @@ async fn private_compare_and_set(
             update.value,
         )
         .await
+        .fx::<Read<Entry>>()
+        .fx::<Write<Entry>>()
         .map_err(|_| Error::Handler("CAS_ERROR: private state update failed".into()))?;
     if input.durable {
         // A previous attempt may have cleared memory but failed to persist it.
         // Flush even when this retry's expected value no longer matches.
-        ctx.adapter.flush().await.map_err(|_| {
-            Error::Handler("FLUSH_ERROR: private state could not be persisted".into())
-        })?;
+        ctx.adapter
+            .flush()
+            .await
+            .fx::<Write<Entry>>()
+            .map_err(|_| {
+                Error::Handler("FLUSH_ERROR: private state could not be persisted".into())
+            })?;
     }
     Ok(match outcome {
         CompareAndSetOutcome::Swapped { .. } => PrivateCompareAndSetResult {
@@ -421,6 +430,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                         .adapter
                         .set(&input.scope, &input.key, input.value)
                         .await
+                        .fx::<Read<Entry>>() // the old value
+                        .fx::<Write<Entry>>()
                         .map_err(|e| {
                             Error::Handler(format!("SET_ERROR: Failed to set value: {e}"))
                         })?;
@@ -437,7 +448,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             })
             .description(
                 "Store or write a value at a key in a state scope; it persists across sessions",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
 
@@ -461,6 +473,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                             input.value.clone(),
                         )
                         .await
+                        .fx::<Read<Entry>>()
+                        .fx::<Write<Entry>>()
                         .map_err(|e| Error::Handler(format!("CAS_ERROR: {e}")))?;
                     match swapped {
                         CompareAndSetOutcome::Swapped { old_value } => {
@@ -497,7 +511,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                 "Atomically set a value only if it currently equals `expected` (omit `expected` \
                  to mean 'only if absent'). Returns { swapped, current }; on a miss `current` is \
                  the stored value, so the caller can recompute and retry.",
-            ),
+            )
+            .fx::<Idempotent>(),
         );
     }
 
@@ -522,6 +537,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                         .adapter
                         .barrier_arrive(crate::barrier::BARRIER_SCOPE, &cfg.id, &cfg, &input.event)
                         .await
+                        .fx::<Read<Entry>>()
+                        .fx::<Write<Entry>>()
                         .map_err(|e| Error::Handler(format!("BARRIER_ERROR: {e}")))?;
                     Ok(decision)
                 }
@@ -546,6 +563,7 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                     ctx.adapter
                         .get(&input.scope, &input.key)
                         .await
+                        .fx::<Read<Entry>>()
                         .map_err(|e| Error::Handler(format!("GET_ERROR: Failed to get value: {e}")))
                 }
             })
@@ -553,7 +571,9 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             .response_format(json_value_or_null_schema(
                 "StateGetResponse",
                 "The raw value stored at scope/key, or null if absent.",
-            )),
+            ))
+            .fx::<Idempotent>()
+            .fx::<Commutative>(),
         );
     }
 
@@ -571,6 +591,7 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                         .adapter
                         .get(&input.scope, &input.key)
                         .await
+                        .fx::<Read<Entry>>()
                         .map_err(|e| {
                             Error::Handler(format!(
                                 "GET_ERROR: Failed to get value before delete: {e}"
@@ -579,6 +600,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                     ctx.adapter
                         .delete(&input.scope, &input.key)
                         .await
+                        .fx::<Delete<Entry>>()
+                        .fx::<Write<Entry>>() // `kv` writes the scope again, without the entry
                         .map_err(|e| {
                             Error::Handler(format!("DELETE_ERROR: Failed to delete value: {e}"))
                         })?;
@@ -597,7 +620,9 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             .response_format(json_value_or_null_schema(
                 "StateDeleteResponse",
                 "The value that was deleted (read before delete), or null if it did not exist.",
-            )),
+            ))
+            .fx::<Idempotent>()
+            .fx::<Commutative>(),
         );
     }
 
@@ -614,6 +639,8 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                         .adapter
                         .update(&input.scope, &input.key, input.ops)
                         .await
+                        .fx::<Read<Entry>>() // the old and the new value
+                        .fx::<Write<Entry>>()
                         .map_err(|e| {
                             Error::Handler(format!("UPDATE_ERROR: Failed to update value: {e}"))
                         })?;
@@ -648,9 +675,14 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                 let ctx = ctx.clone();
                 async move {
                     reject_reserved_scope(&ctx.private, &input.scope)?;
-                    let values = ctx.adapter.list(&input.scope).await.map_err(|e| {
-                        Error::Handler(format!("LIST_ERROR: Failed to list values: {e}"))
-                    })?;
+                    let values = ctx
+                        .adapter
+                        .list(&input.scope)
+                        .await
+                        .fx::<Read<Entry>>()
+                        .map_err(|e| {
+                            Error::Handler(format!("LIST_ERROR: Failed to list values: {e}"))
+                        })?;
                     Ok(Some(values))
                 }
             })
@@ -659,7 +691,9 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                 "StateListResponse",
                 "The values in the given scope, as a JSON array (or null on the \
                  rare serialization failure).",
-            )),
+            ))
+            .fx::<Idempotent>()
+            .fx::<Commutative>(),
         );
     }
 
@@ -674,13 +708,20 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                 let ctx = ctx.clone();
                 async move {
                     reject_reserved_scope(&ctx.private, &input.scope)?;
-                    let keys = ctx.adapter.list_keys(&input.scope).await.map_err(|e| {
-                        Error::Handler(format!("LIST_KEYS_ERROR: Failed to list keys: {e}"))
-                    })?;
+                    let keys = ctx
+                        .adapter
+                        .list_keys(&input.scope)
+                        .await
+                        .fx::<Read<Entry>>()
+                        .map_err(|e| {
+                            Error::Handler(format!("LIST_KEYS_ERROR: Failed to list keys: {e}"))
+                        })?;
                     Ok(StateListKeysResult { keys })
                 }
             })
-            .description("List the keys stored in a state scope"),
+            .description("List the keys stored in a state scope")
+            .fx::<Idempotent>()
+            .fx::<Commutative>(),
         );
     }
 
@@ -692,9 +733,14 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             RegisterFunction::new_async(move |_input: StateListGroupsInput| {
                 let ctx = ctx.clone();
                 async move {
-                    let groups = ctx.adapter.list_groups().await.map_err(|e| {
-                        Error::Handler(format!("LIST_GROUPS_ERROR: Failed to list groups: {e}"))
-                    })?;
+                    let groups = ctx
+                        .adapter
+                        .list_groups()
+                        .await
+                        .fx::<Read<Entry>>()
+                        .map_err(|e| {
+                            Error::Handler(format!("LIST_GROUPS_ERROR: Failed to list groups: {e}"))
+                        })?;
                     let mut normalized: Vec<String> = groups
                         .into_iter()
                         .filter(|scope| !ctx.private.is_reserved(scope))
@@ -705,7 +751,9 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                     Ok(StateListGroupsResult { groups: normalized })
                 }
             })
-            .description("List all state scopes (groups) that hold values"),
+            .description("List all state scopes (groups) that hold values")
+            .fx::<Idempotent>()
+            .fx::<Commutative>(),
         );
     }
 }
@@ -875,7 +923,8 @@ fn register_claim_namespace(iii: &Arc<IIIClient>, ctx: &Arc<StateCtx>) {
              only): its scopes leave public state::* and state::on-changed, and \
              `<prefix>::state::{get, list, compare-and-set}` accessors are registered. \
              Idempotent.",
-        ),
+        )
+        .fx::<Idempotent>(),
     );
 }
 
@@ -932,6 +981,7 @@ async fn persist_claim(
             serde_json::json!({ "functions_prefix": functions_prefix, "scopes": scopes }),
         )
         .await
+        .fx::<Write<Entry>>()
         .map(|_| ())
         .map_err(|e| Error::Handler(format!("CLAIM_PERSIST_ERROR: {e}")))
 }
@@ -946,9 +996,14 @@ pub async fn restore_persisted_claims(
     iii: &Arc<IIIClient>,
     ctx: &Arc<StateCtx>,
 ) -> anyhow::Result<()> {
-    let stored = ctx.adapter.list(CLAIMS_SCOPE).await.map_err(|error| {
-        anyhow::anyhow!("could not read persisted private-namespace claims: {error}")
-    })?;
+    let stored = ctx
+        .adapter
+        .list(CLAIMS_SCOPE)
+        .await
+        .fx::<Read<Entry>>()
+        .map_err(|error| {
+            anyhow::anyhow!("could not read persisted private-namespace claims: {error}")
+        })?;
     for value in stored {
         let Ok(namespace) = <PrivateNamespace as serde::Deserialize>::deserialize(value.as_ref())
         else {
@@ -1007,6 +1062,7 @@ fn register_private_namespace_functions(
                     ctx.adapter
                         .get(&input.scope, &input.key)
                         .await
+                        .fx::<Read<Entry>>()
                         .map_err(|e| Error::Handler(format!("GET_ERROR: {e}")))
                 }
             })
@@ -1036,6 +1092,7 @@ fn register_private_namespace_functions(
                         .adapter
                         .list(&input.scope)
                         .await
+                        .fx::<Read<Entry>>()
                         .map_err(|e| Error::Handler(format!("LIST_ERROR: {e}")))?;
                     Ok(Some(values))
                 }

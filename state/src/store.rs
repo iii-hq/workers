@@ -11,9 +11,11 @@ use std::{
 use indexmap::IndexMap;
 
 use crate::disk_format;
+use crate::fx::Entry;
 use crate::structs::StateValue;
 use anyhow::Context as _;
 use iii_helpers::stream::{StreamDeleteResult, StreamSetResult, StreamUpdateResult, UpdateOp};
+use iii_sdk::fx::{Delete, Fx, Read, Write};
 use serde_json::Value;
 use tokio::sync::RwLock;
 
@@ -132,7 +134,7 @@ fn load_store_from_dir(dir: &Path) -> HashMap<String, Scope> {
                 continue;
             }
         };
-        let value = match disk_format::read_scope::<Scope>(&path) {
+        let value = match disk_format::read_scope::<Scope>(&path).fx::<Read<Entry>>() {
             Ok(value) => value,
             Err(err) => {
                 tracing::warn!(error = format!("{err:#}"), path = %path.display(), "failed to load index file");
@@ -149,15 +151,15 @@ fn load_store_from_dir(dir: &Path) -> HashMap<String, Scope> {
 // file and renames it over the scope file, so a failed write never replaces
 // the last good file; the temporary file is removed on failure.
 fn persist_index_to_disk(dir: &Path, index: &str, value: &Scope) -> anyhow::Result<()> {
-    std::fs::create_dir_all(dir)?;
+    std::fs::create_dir_all(dir).fx::<Write<Entry>>()?;
     let file_name = index_file_name(index);
     let path = dir.join(&file_name);
     let temp_path = dir.join(format!("{}.tmp", file_name));
     let json = serde_json::to_string(value)?;
     let json_len = json.len();
-    let result = write_scope_file(&temp_path, &path, json);
+    let result = write_scope_file(&temp_path, &path, json).fx::<Write<Entry>>();
     if result.is_err() {
-        match std::fs::remove_file(&temp_path) {
+        match std::fs::remove_file(&temp_path).fx::<Delete<Entry>>() {
             Ok(()) => {}
             Err(err) if err.kind() == ErrorKind::NotFound => {}
             Err(err) => {
@@ -182,7 +184,7 @@ fn write_scope_file(temp_path: &Path, path: &Path, json: String) -> anyhow::Resu
 
 fn delete_index_from_disk(dir: &Path, index: &str) -> anyhow::Result<()> {
     let path = dir.join(index_file_name(index));
-    match std::fs::remove_file(&path) {
+    match std::fs::remove_file(&path).fx::<Delete<Entry>>() {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err.into()),
@@ -262,7 +264,7 @@ impl KvStore {
         let file_store_dir = match store_method.as_str() {
             "file_based" => {
                 let dir = file_path;
-                if let Err(err) = std::fs::create_dir_all(&dir) {
+                if let Err(err) = std::fs::create_dir_all(&dir).fx::<Write<Entry>>() {
                     tracing::error!(error = ?err, path = %dir.display(), "failed to create storage directory");
                 }
                 Some(dir)

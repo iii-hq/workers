@@ -26,12 +26,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
+use iii_sdk::fx::{Call, Fx};
 use iii_sdk::{CallRequest, Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
 use serde_json::{Value, json};
 
 use crate::boot::ApplyLock;
 use crate::config::StateConfig;
 use crate::functions::StateCtx;
+use crate::fx::{ConfigurationEnsure, ConfigurationGet, ConfigurationRegister};
 
 pub const DEFAULT_CONFIG_ID: &str = "state";
 
@@ -91,7 +93,11 @@ pub async fn register_config_as(
     let seed = seed.cloned().unwrap_or_default().normalized();
     payload["initial_value"] = seed.to_json();
     initialization::ensure_with(payload, |function, payload| {
+        // `ensure`, or `get` then `register` on an engine without it.
         call_configuration_with_retry(iii, function, payload, CONFIG_BUS_TIMEOUT_MS)
+            .fx::<Call<ConfigurationEnsure>>()
+            .fx::<Call<ConfigurationGet>>()
+            .fx::<Call<ConfigurationRegister>>()
     })
     .await?;
     migrate_stored_entry(iii, id).await

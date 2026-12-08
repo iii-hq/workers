@@ -5,6 +5,7 @@ pub mod config;
 pub mod configuration;
 mod disk_format;
 pub mod functions;
+pub mod fx;
 pub mod manifest;
 pub mod on_changed;
 pub mod store;
