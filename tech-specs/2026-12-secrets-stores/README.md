@@ -1,6 +1,6 @@
 # Where `secrets` keeps values: backends behind the vault
 
-Status: proposed 2026-12-08, for discussion; nothing is implemented.
+Status: proposed 2026-12-08. The design only; the code follows in its own pull requests.
 
 The `secrets` worker keeps each vault secret's value encrypted in `vault.json`
 (`secrets/src/vault.rs`, `SecretRecord.nonce` and `ciphertext`). A team that
@@ -123,14 +123,25 @@ A worker that is not that backend cannot make consumers refetch.
   from the console: each backend's own functions.
 - Keeping the env store's values elsewhere.
 
-## Open questions
+## Decisions
 
-1. Should a backend be able to offer new items (so a secret can be created
-   from the password manager's side), or only report changes to existing ones?
-2. Does `move` copy then delete, or leave the old copy until the person
-   removes it?
-3. Should `status` of a backend feed `secrets::status`'s readiness, so a health
-   check sees one answer?
+1. **A backend reports changes, it does not create secrets.** A secret is
+   created with `secrets::set` (the console's forms) or `compare-and-set`, as
+   today, so who created it and who may read it is always decided in
+   `secrets`. An item added on the password manager's side becomes a secret
+   when someone names it there; a backend may offer its own function that
+   lists its items for that.
+2. **`move` copies, checks, switches, then deletes.** `secrets` reads the
+   value from the old backend, `put`s it in the new one, reads it back and
+   compares fingerprints, switches the record, and only then removes the old
+   copy (`file`: drops `nonce` and `ciphertext`). A failure before the switch
+   leaves the secret where it was.
+3. **`secrets::status` reports backends.** It gains
+   `backends: [{id, ready, reason?, count}]`, one entry per registered backend
+   and per backend that still holds secrets but is not registered
+   (`ready: false`, `reason: "unregistered"`), so a health check reads one
+   answer. The `file` backend's own problems keep their existing field
+   (`key_error`).
 
 ## First implementation
 
