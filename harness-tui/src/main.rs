@@ -9,6 +9,7 @@ mod app;
 mod composer;
 mod engine;
 mod event;
+mod folder;
 mod images;
 mod markdown;
 mod model;
@@ -57,7 +58,7 @@ struct Args {
     /// the nearest worker-compose.yaml, then to ws://127.0.0.1:49134.
     #[arg(long)]
     engine_url: Option<String>,
-    /// Open this session instead of a new conversation.
+    /// Open this session instead of the last conversation in this folder.
     #[arg(long, short)]
     session: Option<String>,
     /// Directory the agent's filesystem scope points at (default: the
@@ -260,10 +261,27 @@ async fn main() -> Result<()> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     eprintln!("harness-tui: connecting to {url}…");
     let engine = Engine::connect(&url, tx.clone()).await?;
+    let cwd_text = cwd.to_string_lossy().into_owned();
+
+    // A named session opens as asked; otherwise the folder's last
+    // conversation, read before the terminal switches to the UI.
+    let (session, notice) = match args.session.clone() {
+        Some(id) => (Some(id), None),
+        None => {
+            eprintln!(
+                "harness-tui: opening the last conversation in {}…",
+                cwd.display()
+            );
+            let found = folder::last_conversation(&engine, &cwd_text)
+                .await
+                .map_err(|error| format!("{error:#}"));
+            folder::after_lookup(found)
+        }
+    };
 
     let config = Config {
-        cwd: cwd.to_string_lossy().into_owned(),
-        session: args.session.clone(),
+        cwd: cwd_text,
+        session,
         model: args.model.clone(),
         agent: args.agent.clone(),
         vim: !args.no_vim,
@@ -278,6 +296,9 @@ async fn main() -> Result<()> {
     let (guard, mut terminal) = TerminalGuard::enter(!args.no_mouse)?;
     spawn_input(tx);
     app.start(config.session);
+    if let Some((text, tone)) = notice {
+        app.notify(text, tone);
+    }
 
     let mut tick = tokio::time::interval(TICK);
     let mut block_cursor: Option<bool> = None;

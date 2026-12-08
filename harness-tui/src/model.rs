@@ -18,6 +18,10 @@ pub struct SessionMeta {
     pub status: String,
     #[serde(default)]
     pub status_reason: Option<String>,
+    /// `user`, `automation` or `e2e`; absent on records older than kinds,
+    /// which session-manager reads back as `user`.
+    #[serde(default)]
+    pub kind: Option<String>,
     #[serde(default)]
     pub metadata: Value,
     #[serde(default)]
@@ -52,6 +56,9 @@ impl SessionMeta {
 pub struct SessionList {
     #[serde(default)]
     pub sessions: Vec<SessionMeta>,
+    /// Present when more pages remain.
+    #[serde(default)]
+    pub next_cursor: Option<String>,
 }
 
 // ------------------------------------------------------------------- entries
