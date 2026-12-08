@@ -102,7 +102,10 @@ fn range_request(session: &str, start: &str, end: &str) -> Value {
     json!({"session_id":session,"from_entry_id":start,"to_entry_id":end,"limit":RANGE_LIMIT,"include_image_data":false})
 }
 
-fn result_for(call: &CallView, file: &Value, at: usize) -> (String, Option<String>) {
+/// The outcome of the `at`th file of an edit call. Coder answers a batch
+/// with one result per input file, in input order: the index, not the path,
+/// pairs them (a path can repeat, and results carry absolute paths).
+fn result_for(call: &CallView, at: usize) -> (String, Option<String>) {
     let Some(result) = &call.result else {
         return ("running".into(), None);
     };
@@ -112,11 +115,7 @@ fn result_for(call: &CallView, file: &Value, at: usize) -> (String, Option<Strin
         .get("results")
         .or_else(|| parsed.as_ref()?.get("results"))
         .and_then(Value::as_array);
-    let row = rows.and_then(|r| {
-        r.iter()
-            .find(|r| r["path"] == file["path"])
-            .or_else(|| r.get(at))
-    });
+    let row = rows.and_then(|r| r.get(at));
     if let Some(row) = row
         && let Some(success) = row["success"].as_bool()
     {
@@ -149,7 +148,7 @@ fn group_edits(items: Vec<Item>) -> Vec<PanelRow> {
             let Some(path) = file["path"].as_str() else {
                 continue;
             };
-            let (status, error) = result_for(&call, file, at);
+            let (status, error) = result_for(&call, at);
             let mut body = format!("{} · {status}", call.function_id);
             if let Some(error) = error {
                 body.push('\n');
@@ -228,5 +227,31 @@ mod tests {
     #[test]
     fn a_turn_is_read_in_pages_as_large_as_the_server_allows() {
         assert_eq!(range_request("s", "e1", "e9")["limit"], 1000);
+    }
+
+    #[test]
+    fn the_same_path_created_twice_reports_each_attempt() {
+        let files = json!([
+            {"path":"a","content":"first","overwrite":false},
+            {"path":"a","content":"second","overwrite":false}
+        ]);
+        let results = json!({"results":[
+            {"path":"/work/a","success":true},
+            {"path":"/work/a","success":false,"error":{"message":"already exists"}}
+        ]});
+        let entries: Vec<Entry> = serde_json::from_value(json!([
+            {"entry_id":"e1","message":{"role":"assistant","content":[{
+                "type":"function_call","id":"c","function_id":"coder::create-file","arguments":{"files":files}
+            }]}},
+            {"entry_id":"e2","message":{"role":"function_result","function_call_id":"c","content":[
+                {"type":"text","text":results.to_string()}
+            ]}}
+        ]))
+        .unwrap();
+        let rows = group_edits(build_items(&entries, false));
+        assert_eq!(
+            (rows.len(), rows[0].detail.as_str()),
+            (1, "applied, failed")
+        );
     }
 }
