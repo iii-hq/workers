@@ -198,12 +198,7 @@ impl Display {
                 }
             }
         }
-        let cell = graphics.cell;
-        let scale = (f64::from(area.width) * f64::from(cell.width) / f64::from(*width))
-            .min(f64::from(area.height) * f64::from(cell.height) / f64::from(*height))
-            .min(1.0);
-        let cols = (f64::from(*width) * scale / f64::from(cell.width)).ceil() as u16;
-        let rows = (f64::from(*height) * scale / f64::from(cell.height)).ceil() as u16;
+        let (cols, rows) = cells(*width, *height, graphics.cell, *area);
         // DECSC/DECRC preserve the editor's real cursor; C=1 suppresses
         // the graphics protocol's default cursor movement.
         write!(
@@ -218,9 +213,27 @@ impl Display {
     }
 }
 
+/// The cells a `width`×`height` image covers in `area`, scaled down to fit
+/// and never up. Rounding up a scale that exactly fits one side can land a
+/// cell past it, so each side is clamped to the area.
+fn cells(width: u32, height: u32, cell: FontSize, area: Rect) -> (u16, u16) {
+    let scale = (f64::from(area.width) * f64::from(cell.width) / f64::from(width))
+        .min(f64::from(area.height) * f64::from(cell.height) / f64::from(height))
+        .min(1.0);
+    let cols = (f64::from(width) * scale / f64::from(cell.width)).ceil() as u16;
+    let rows = (f64::from(height) * scale / f64::from(cell.height)).ceil() as u16;
+    (cols.min(area.width), rows.min(area.height))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_placement_never_spills_past_its_area() {
+        let area = Rect::new(0, 0, 98, 24);
+        assert_eq!(cells(1035, 100, FontSize::new(8, 16), area), (98, 5));
+    }
 
     #[test]
     fn direct_placement_reuses_pixels_on_resize_and_releases_them_on_close() {
