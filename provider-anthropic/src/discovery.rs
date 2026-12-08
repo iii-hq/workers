@@ -49,11 +49,15 @@ fn cap_supported(row: &Value, path: &[&str]) -> Option<bool> {
 /// instead of erroring); Haiku 5.5 reports adaptive, so it thinks.
 /// Rows with no capability data stay (permissive for future shapes); rows
 /// that cannot think at all stay with thinking gated off.
-fn model_from_live(row: &Value) -> Option<Model> {
-    let id = row
-        .get("id")
+/// A row's model id: a non-empty string, or the row is not a model.
+fn row_id(row: &Value) -> Option<&str> {
+    row.get("id")
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())?;
+        .filter(|s| !s.is_empty())
+}
+
+fn model_from_live(row: &Value) -> Option<Model> {
+    let id = row_id(row)?;
     let thinking = cap_supported(row, &["thinking"]);
     let adaptive = cap_supported(row, &["thinking", "types", "adaptive"]);
     let legacy_thinking_only = thinking == Some(true) && adaptive == Some(false);
@@ -122,11 +126,17 @@ fn owned_by_anthropic(owner: &str) -> bool {
 /// Anthropic), rows owned by anyone else are not this provider's. A list
 /// where no row says Anthropic is kept whole: api.anthropic.com sends no
 /// `owned_by`, and some gateways put their own name there on every row.
+/// Only a row with a model id counts towards that: a malformed row is
+/// ignored, as if it were absent.
 pub fn parse_live_models(json: &Value) -> Vec<Model> {
     let Some(rows) = json.get("data").and_then(Value::as_array) else {
         return Vec::new();
     };
-    let mixed = rows.iter().filter_map(owner).any(owned_by_anthropic);
+    let mixed = rows
+        .iter()
+        .filter(|row| row_id(row).is_some())
+        .filter_map(owner)
+        .any(owned_by_anthropic);
     rows.iter()
         .filter(|row| !mixed || owner(row).is_none_or(owned_by_anthropic))
         .filter_map(model_from_live)
@@ -274,6 +284,23 @@ mod tests {
         });
         let ids: Vec<String> = parse_live_models(&json).into_iter().map(|m| m.id).collect();
         assert_eq!(ids, ["claude-haiku-5-5", "claude-sonnet-5-5"]);
+    }
+
+    #[test]
+    fn a_row_without_an_id_does_not_turn_the_vendor_filter_on() {
+        // The Anthropic-owned row is no model (no id, or an empty or
+        // non-string one): the list is read as if it were absent.
+        for malformed in [
+            serde_json::json!({ "owned_by": "anthropic" }),
+            serde_json::json!({ "id": "", "owned_by": "anthropic" }),
+            serde_json::json!({ "id": 7, "owned_by": "anthropic" }),
+        ] {
+            let json = serde_json::json!({
+                "data": [malformed, { "id": "claude-sonnet", "owned_by": "gateway" }]
+            });
+            let ids: Vec<String> = parse_live_models(&json).into_iter().map(|m| m.id).collect();
+            assert_eq!(ids, ["claude-sonnet"]);
+        }
     }
 
     #[test]
