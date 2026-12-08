@@ -60,10 +60,20 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             ..InitOptions::default()
         },
     ));
+    // Where the browser comes back after a sign-in: without it, the address
+    // is 127.0.0.1, which a browser on another machine must paste back. A
+    // value that is not an origin stops the worker: sign-ins would fail.
+    let public_url = match std::env::var("III_MCP_CLIENT_PUBLIC_URL") {
+        Ok(value) if !value.trim().is_empty() => {
+            Some(mcp_client::auth::public_url_from(&value).map_err(anyhow::Error::msg)?)
+        }
+        _ => None,
+    };
     let manager = Manager::new(
         EngineHost::new(iii.clone()),
         ManagerOptions {
             stdio_enabled: stdio_allowed(std::env::var("III_MCP_CLIENT_STDIO").ok().as_deref()),
+            public_url,
             timings: Timings::default(),
             worker_cwd: std::env::current_dir()?,
         },
