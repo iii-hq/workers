@@ -272,7 +272,34 @@ struct ChildFunctions {
 
 /// Most contracts a child is seeded with — the same bound as the listing in
 /// the dispatch-policy aid (`turn_loop::policy_aid`).
-const MAX_SEEDED_CONTRACTS: usize = 30;
+pub(crate) const MAX_SEEDED_CONTRACTS: usize = 30;
+/// Who preloaded a child's seeded contracts, in its block.
+const CHILD_SEED_SCOPE: &str = "this sub-agent task";
+/// Who preloaded a folder conversation's, in its block.
+pub(crate) const FOLDER_SEED_SCOPE: &str = "this conversation's folder";
+
+/// The ids a conversation in a folder is seeded with (chat-ux W3.1): the
+/// configured `folder_preload` the profile does not already preload, so the
+/// two together stay within [`MAX_SEEDED_CONTRACTS`]. `Native` exposure ships
+/// each allowed schema as a tool and seeds nothing.
+pub(crate) fn folder_contract_ids(
+    folder_preload: &[String],
+    policy: Option<&FunctionPolicy>,
+    profile_preloaded: Option<&BTreeMap<String, Option<String>>>,
+) -> Vec<String> {
+    if policy.is_some_and(|p| p.expose != ExposeMode::AgentCall) {
+        return Vec::new();
+    }
+    let room = MAX_SEEDED_CONTRACTS.saturating_sub(profile_preloaded.map_or(0, BTreeMap::len));
+    let mut ids: Vec<String> = Vec::new();
+    for id in folder_preload {
+        if !ids.contains(id) && profile_preloaded.is_none_or(|p| !p.contains_key(id)) {
+            ids.push(id.clone());
+        }
+    }
+    ids.truncate(room);
+    ids
+}
 
 /// Function ids whose contracts a child starts with instead of spending an
 /// `engine::functions::info` round on them (MOT-4851): its whole allow-list
@@ -348,10 +375,11 @@ fn task_function_ids(task: &str) -> Vec<String> {
 /// too is dropped as well: the seeded block names no namespace, so it must be
 /// the only copy, the one a bare call reaches. Best effort: nothing
 /// resolvable seeds nothing.
-async fn seed_contracts(
+pub(crate) async fn seed_contracts(
     deps: &Deps,
     ids: Vec<String>,
     policy: &crate::policy::CompiledPolicy,
+    scope: &str,
 ) -> (Option<String>, BTreeMap<String, Option<String>>) {
     if ids.is_empty() {
         return (None, BTreeMap::new());
@@ -379,8 +407,7 @@ async fn seed_contracts(
     if contracts.is_empty() {
         return (None, BTreeMap::new());
     }
-    let block =
-        crate::agents::render_preloaded_functions(&contracts, &[], &[], "this sub-agent task");
+    let block = crate::agents::render_preloaded_functions(&contracts, &[], &[], scope);
     let digests = digests
         .into_iter()
         .filter(|(_, digest)| digest.is_some())
@@ -590,6 +617,7 @@ async fn seed_child(
             agent.as_ref().map(|a| &a.contract_digests),
         ),
         &preload_policy,
+        CHILD_SEED_SCOPE,
     )
     .await;
     let mut preloaded_contracts = agent.as_ref().map(|a| a.contract_digests.clone());
@@ -2625,7 +2653,7 @@ mod tests {
                 crate::agents::preload_contracts(&deps, &ids, &policy).await;
             assert_eq!(profile.len(), if orchestrator { 2 } else { 1 });
             assert_eq!(unavailable.is_empty(), orchestrator);
-            let (seed, digests) = seed_contracts(&deps, ids, &policy).await;
+            let (seed, digests) = seed_contracts(&deps, ids, &policy, CHILD_SEED_SCOPE).await;
             let seed = seed.unwrap();
             assert!(seed.contains("### `harness::observe`"));
             assert_eq!(seed.contains("### `harness::unobserve`"), orchestrator);
@@ -2639,7 +2667,13 @@ mod tests {
         }
         let denied = crate::policy::CompiledPolicy::from(None);
         assert_eq!(
-            seed_contracts(&deps, vec!["harness::observe".into()], &denied).await,
+            seed_contracts(
+                &deps,
+                vec!["harness::observe".into()],
+                &denied,
+                CHILD_SEED_SCOPE
+            )
+            .await,
             (None, BTreeMap::new())
         );
         // A task-named id only the internal inventory knows is never seeded,
@@ -2657,7 +2691,7 @@ mod tests {
         }));
         let seeded = tokio::time::timeout(
             std::time::Duration::from_millis(100),
-            seed_contracts(&deps, vec![internal.into()], &all),
+            seed_contracts(&deps, vec![internal.into()], &all, CHILD_SEED_SCOPE),
         )
         .await
         .expect("an internal-only id is dropped without a lookup");
@@ -2694,7 +2728,7 @@ mod tests {
         let ids = vec!["shell::exec".into(), "state::get".into(), "fs::read".into()];
         let (seed, digests) = tokio::time::timeout(
             std::time::Duration::from_millis(100),
-            seed_contracts(&deps, ids, &all),
+            seed_contracts(&deps, ids, &all, CHILD_SEED_SCOPE),
         )
         .await
         .expect("no engine lookup");
@@ -2702,5 +2736,153 @@ mod tests {
         assert!(seed.contains("### `state::get`"));
         assert!(!seed.contains("### `shell::exec`") && !seed.contains("### `fs::read`"));
         assert_eq!(digests.keys().collect::<Vec<_>>(), vec!["state::get"]);
+    }
+
+    fn folder_registry() -> Vec<crate::clients::FunctionDescriptor> {
+        let own = crate::clients::engine::own_namespace();
+        [
+            "coder::read-file",
+            "coder::update-file",
+            "coder::create-file",
+            "coder::search",
+            "coder::tree",
+            "coder::list-folder",
+            "shell::exec",
+            "web::fetch",
+            "state::get",
+        ]
+        .into_iter()
+        .map(|id| d(&own, id))
+        .collect()
+    }
+
+    fn folder_options(functions: FunctionPolicy) -> crate::types::turn::TurnOptions {
+        let mut options = crate::types::turn::tests::record().options;
+        options.functions = Some(functions);
+        options.metadata = Some(json!({ "fs_scope": { "root": "/home/demo/work/acme/api" } }));
+        options.preloaded_contracts = None;
+        options.seeded_contracts = None;
+        options
+    }
+
+    fn allow_all() -> FunctionPolicy {
+        FunctionPolicy {
+            allow: vec!["*".into()],
+            ..Default::default()
+        }
+    }
+
+    /// chat-ux W3.1: a conversation in a folder starts with the coder, shell
+    /// and web::fetch contracts, from the registry, without a lookup.
+    #[tokio::test]
+    async fn folder_session_seeds_coder_contracts() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        crate::discovery::apply(&deps.functions, folder_registry()).await;
+        let cfg = WorkerConfig::default();
+        let mut options = folder_options(allow_all());
+        tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            crate::functions::send::seed_folder_contracts(&deps, &cfg, &mut options),
+        )
+        .await
+        .expect("no engine lookup");
+        let block = options.seeded_contracts.expect("seeded");
+        assert!(block.starts_with("<preloaded_functions>"));
+        assert!(block.contains("preloaded for this conversation's folder"));
+        for id in &cfg.folder_preload {
+            assert!(block.contains(&format!("### `{id}`")), "{id} seeded");
+        }
+        assert!(!block.contains("### `state::get`"), "only the folder list");
+        let digests = options.preloaded_contracts.expect("digests");
+        assert_eq!(digests.len(), cfg.folder_preload.len());
+    }
+
+    /// A profile's preload and the folder list merge: no id twice, 30 at most.
+    #[tokio::test]
+    async fn profile_and_folder_preloads_merge() {
+        let folder = WorkerConfig::default().folder_preload;
+        let mut profile: BTreeMap<String, Option<String>> = (0..25)
+            .map(|i| (format!("tool::t{i}"), Some(format!("sha{i}"))))
+            .collect();
+        profile.insert("coder::read-file".into(), Some("sha-read".into()));
+        let ids = folder_contract_ids(&folder, Some(&allow_all()), Some(&profile));
+        assert_eq!(
+            ids,
+            [
+                "coder::update-file",
+                "coder::create-file",
+                "coder::search",
+                "coder::tree"
+            ],
+            "26 preloaded leave room for 4, without the profile's own"
+        );
+        assert_eq!(folder_contract_ids(&folder, None, None), folder);
+
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        crate::discovery::apply(&deps.functions, folder_registry()).await;
+        let mut options = folder_options(allow_all());
+        options.preloaded_contracts = Some(BTreeMap::from([(
+            "coder::read-file".to_string(),
+            Some("sha-read".to_string()),
+        )]));
+        crate::functions::send::seed_folder_contracts(
+            &deps,
+            &WorkerConfig::default(),
+            &mut options,
+        )
+        .await;
+        let block = options.seeded_contracts.unwrap();
+        assert!(
+            !block.contains("### `coder::read-file`"),
+            "the profile has it"
+        );
+        assert!(block.contains("### `coder::update-file`"));
+        let digests = options.preloaded_contracts.unwrap();
+        assert_eq!(digests["coder::read-file"].as_deref(), Some("sha-read"));
+        assert_eq!(digests.len(), folder.len());
+    }
+
+    /// Only the listed functions the engine has and the policy allows are
+    /// seeded; native exposure seeds nothing.
+    #[tokio::test]
+    async fn missing_functions_not_seeded() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        let registry: Vec<_> = folder_registry()
+            .into_iter()
+            .filter(|f| f.function_id != "web::fetch" && f.function_id != "coder::tree")
+            .collect();
+        crate::discovery::apply(&deps.functions, registry).await;
+        let cfg = WorkerConfig::default();
+        let mut options = folder_options(FunctionPolicy {
+            allow: vec!["*".into()],
+            deny: vec!["shell::*".into()],
+            ..Default::default()
+        });
+        crate::functions::send::seed_folder_contracts(&deps, &cfg, &mut options).await;
+        let block = options.seeded_contracts.unwrap();
+        for absent in ["web::fetch", "coder::tree", "shell::exec"] {
+            assert!(!block.contains(&format!("### `{absent}`")), "{absent}");
+        }
+        assert!(block.contains("### `coder::search`"));
+        assert_eq!(options.preloaded_contracts.unwrap().len(), 5);
+
+        let mut native = folder_options(FunctionPolicy {
+            expose: ExposeMode::Native,
+            ..allow_all()
+        });
+        crate::functions::send::seed_folder_contracts(&deps, &cfg, &mut native).await;
+        assert_eq!(native.seeded_contracts, None);
+        let mut none = folder_options(allow_all());
+        crate::functions::send::seed_folder_contracts(
+            &deps,
+            &WorkerConfig {
+                folder_preload: Vec::new(),
+                ..WorkerConfig::default()
+            },
+            &mut none,
+        )
+        .await;
+        assert_eq!(none.seeded_contracts, None);
+        assert_eq!(none.preloaded_contracts, None);
     }
 }

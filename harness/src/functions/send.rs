@@ -760,6 +760,12 @@ async fn start_with_delivery_lock(
     if let (true, Some(prev)) = (inherits_prompt, prev.as_ref()) {
         inherit_prior_system_prompt(&mut options, &prev.options);
     }
+    // A conversation in a folder starts with the folder functions'
+    // contracts preloaded (chat-ux W3.1); later sends carry them with the
+    // prompt.
+    if prev.is_none() && options.filesystem_root().is_some() {
+        seed_folder_contracts(deps, &cfg, &mut options).await;
+    }
     if let (true, Some(prev)) = (
         reasoning_fields_omitted(req.options.as_ref()),
         prev.as_ref(),
@@ -2175,6 +2181,34 @@ pub(crate) async fn prepare_skill_context(
         options.skills_prompt = None;
     }
     Ok(())
+}
+
+/// Seed a folder conversation's first turn with the `folder_preload`
+/// contracts present on the engine and allowed by its policy, next to a
+/// profile's own preload (chat-ux W3.1). Best effort: nothing resolvable
+/// seeds nothing.
+pub(crate) async fn seed_folder_contracts(
+    deps: &Deps,
+    cfg: &WorkerConfig,
+    options: &mut TurnOptions,
+) {
+    let ids = crate::subagent::folder_contract_ids(
+        &cfg.folder_preload,
+        options.functions.as_ref(),
+        options.preloaded_contracts.as_ref(),
+    );
+    let policy = crate::policy::CompiledPolicy::from(options.functions.as_ref());
+    let (block, digests) =
+        crate::subagent::seed_contracts(deps, ids, &policy, crate::subagent::FOLDER_SEED_SCOPE)
+            .await;
+    if block.is_none() {
+        return;
+    }
+    options.seeded_contracts = block;
+    options
+        .preloaded_contracts
+        .get_or_insert_with(BTreeMap::new)
+        .extend(digests);
 }
 
 /// True when the send names neither `system_prompt` nor

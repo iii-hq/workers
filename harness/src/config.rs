@@ -210,6 +210,17 @@ pub struct WorkerConfig {
     /// unset, so an older harness still boots on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<DefaultModel>,
+
+    /// The functions whose contracts a conversation in a folder starts with
+    /// (chat-ux W3.1): seeded as `<preloaded_functions>` on its first send,
+    /// those present on the engine and allowed by its policy. Left out of
+    /// the stored entry while it is the default, so an older harness still
+    /// boots on it.
+    #[serde(
+        default = "default_folder_preload",
+        skip_serializing_if = "is_default_folder_preload"
+    )]
+    pub folder_preload: Vec<String>,
 }
 
 /// [`WorkerConfig::autocompact`]'s mode.
@@ -410,6 +421,23 @@ fn default_max_children() -> u32 {
 fn default_max_validation_retries() -> u32 {
     2
 }
+pub fn default_folder_preload() -> Vec<String> {
+    [
+        "coder::read-file",
+        "coder::update-file",
+        "coder::create-file",
+        "coder::search",
+        "coder::tree",
+        "coder::list-folder",
+        "shell::exec",
+        "web::fetch",
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
+fn is_default_folder_preload(list: &[String]) -> bool {
+    list == default_folder_preload().as_slice()
+}
 fn default_max_transient_resumes() -> u32 {
     // Provider overloads can span several generations of the same turn.
     3
@@ -543,6 +571,7 @@ impl Default for WorkerConfig {
             descriptions: DescriptionsConfig::default(),
             autocompact: AutocompactConfig::default(),
             default_model: None,
+            folder_preload: default_folder_preload(),
         }
     }
 }
@@ -624,6 +653,26 @@ mod tests {
             WorkerConfig::from_json(&serde_json::json!({ "autocompact": { "mode": "sometimes" } }))
                 .is_err()
         );
+    }
+
+    /// The default folder preload stays out of the stored entry: a harness
+    /// older than 1.17 (`deny_unknown_fields`) still boots on it.
+    #[test]
+    fn the_default_folder_preload_is_not_stored() {
+        let cfg = WorkerConfig::default();
+        assert_eq!(cfg.folder_preload.len(), 8);
+        assert!(cfg.to_json().get("folder_preload").is_none());
+        let set = WorkerConfig::from_json(&serde_json::json!({
+            "folder_preload": ["coder::read-file"]
+        }))
+        .unwrap();
+        assert_eq!(set.folder_preload, ["coder::read-file"]);
+        assert_eq!(
+            set.to_json()["folder_preload"],
+            serde_json::json!(["coder::read-file"])
+        );
+        let empty = WorkerConfig::from_json(&serde_json::json!({ "folder_preload": [] })).unwrap();
+        assert!(empty.folder_preload.is_empty());
     }
 
     #[test]
