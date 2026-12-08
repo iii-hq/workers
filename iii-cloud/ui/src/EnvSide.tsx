@@ -1,9 +1,20 @@
 // The environment page's reads beyond its deployments (canvas Env5, Env6): the machines and the logs in the Live now
 // strip, then Workers, Data and Address beside the deployments, and Activity when nothing is live. Every read is a GET
-// through `iii-cloud::api`; a read that fails or answers nothing hides its part.
+// through `iii-cloud::api`; a read that fails or answers nothing hides its part. The machines' own changes (restart a
+// group or the engine, stop, start) are the person's, through `cloudWrite`, each asked first.
 
 import type { Host } from '@iii-dev/console-ui'
-import { EmptyState, Panel, PanelHeader, Skeleton } from '@iii-dev/console-ui'
+import {
+  ConfirmDialog,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  EmptyState,
+  Panel,
+  PanelHeader,
+  Skeleton,
+} from '@iii-dev/console-ui'
 import {
   ArrowRight,
   Box,
@@ -20,14 +31,16 @@ import {
   LoaderCircle,
   type LucideIcon,
   Plus,
+  Power,
   Rocket,
   RotateCw,
   SlidersHorizontal,
   Undo2,
 } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { useCloud } from './api'
+import { cloudWrite, useCloud } from './api'
 import { blockingCount } from './findings'
+import { useLocked } from './hub'
 import { ago, cap, deployOrigin, plural, sha7, type Tone } from './model'
 import { Dot, Mono, monoShas, NewTabHint, SectionCard, StatePill } from './parts'
 import type { Route } from './route'
@@ -110,28 +123,139 @@ export function PlanIssues({ issues }: { issues: PlanIssue[] }) {
 /** A group's workers shown before "Show more": a group of dozens stays a few lines tall. */
 const CHIPS = 12
 
+/** The environment whose machines the Workers panel changes, as the person. */
+export type MachineCtx = { host: Host; status: Status; envId: string; envName: string; onDone?: () => void }
+
+type Ask = { title: string; description: string; label: string; tone?: 'danger'; run: () => Promise<void> }
+
+const and = (xs: string[]) => (xs.length < 2 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`)
+
+/** One machine change (cloud-v1 `machines.*`). A refusal (production needs an Owner or Admin) stays in the dialog. */
+const machineCall = (m: MachineCtx, path: string) => async () => {
+  await cloudWrite(m.host, m.status, m.envId, 'POST', path)
+  m.onDone?.()
+}
+
+/** iii cloud restarts a group, never one worker: the dialog names every worker that restarts with it. */
+export function restartGroupAsk(m: MachineCtx, group: string, workers: string[]): Ask {
+  const many = workers.length > 1
+  return {
+    title: `Restart ${group} on ${m.envName}?`,
+    description: `${many ? `${and(workers)} restart together and read` : `${workers[0] ?? group} restarts and reads`} the environment's variables and secrets again. Calls to ${many ? 'them' : 'it'} fail until ${many ? 'they are' : 'it is'} back.`,
+    label: 'Restart',
+    run: machineCall(m, `/machines/groups/${encodeURIComponent(group)}/restart`),
+  }
+}
+
+const engineAsk = (m: MachineCtx): Ask => ({
+  title: `Restart the engine on ${m.envName}?`,
+  description: 'Calls fail for a few seconds while it restarts. The workers reconnect on their own.',
+  label: 'Restart',
+  run: machineCall(m, '/machines/engine/restart'),
+})
+
+const stopAsk = (m: MachineCtx): Ask => ({
+  title: `Stop ${m.envName}?`,
+  description:
+    'Every group and the engine stop, and nothing answers until you start it again. Its resources and data stay.',
+  label: 'Stop',
+  tone: 'danger',
+  run: machineCall(m, '/machines/stop'),
+})
+
+const startAsk = (m: MachineCtx): Ask => ({
+  title: `Start ${m.envName}?`,
+  description: 'The engine and the current deployment start again, and autoscaling resumes.',
+  label: 'Start',
+  run: machineCall(m, '/machines/start'),
+})
+
+/** The environment's own machine changes: restart the engine, stop it. */
+function MachinesMenu({ m, ask }: { m: MachineCtx; ask: (a: Ask) => void }) {
+  const locked = useLocked(m.host, m.status)
+  return (
+    <DropdownMenu defaultOpen={false}>
+      <DropdownMenuTrigger className="iii-cloud-linkbtn iii-cloud-headlink" disabled={locked}>
+        Machines
+        <ChevronDown aria-hidden />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" aria-label={`${m.envName}'s machines`}>
+        <DropdownMenuItem onSelect={() => ask(engineAsk(m))}>
+          <RotateCw aria-hidden />
+          Restart the engine
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => ask(stopAsk(m))}>
+          <Power aria-hidden />
+          {`Stop ${m.envName}`}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+function GroupRestart({
+  m,
+  group,
+  workers,
+  ask,
+}: {
+  m: MachineCtx
+  group: string
+  workers: string[]
+  ask: (a: Ask) => void
+}) {
+  const locked = useLocked(m.host, m.status)
+  return (
+    <button
+      type="button"
+      className="iii-cloud-linkbtn iii-cloud-headlink"
+      disabled={locked}
+      aria-label={`Restart ${group}`}
+      onClick={() => ask(restartGroupAsk(m, group, workers))}
+    >
+      <RotateCw aria-hidden />
+      Restart
+    </button>
+  )
+}
+
 /** Each worker and whether it is up, the group it runs in, and whether any restarts. */
 export function WorkersPanel({
   health,
   machines,
   restartUrl,
   narrow,
+  act,
 }: {
   health: Health | null
   machines: Machines | null
-  /** The environment in the console: a restart or a new size is made there, never from this page. */
+  /** The environment in the console, where a new size is made. */
   restartUrl?: string | null
   /** A phone (canvas Ov3): the card is one tappable row; its groups open under it. */
   narrow?: boolean
+  /** The person may restart a group or the engine, stop and start the environment here; absent, the panel only reads. */
+  act?: MachineCtx
 }) {
   const [folded, setFolded] = useState(true)
   // The groups whose every worker shows; the others show the first CHIPS, those in trouble first.
   const [opened, setOpened] = useState<string[]>([])
+  const [ask, setAsk] = useState<Ask | null>(null)
+  const dialog = (
+    <ConfirmDialog
+      open={ask !== null}
+      onOpenChange={(o) => (o ? undefined : setAsk(null))}
+      title={ask?.title ?? ''}
+      description={ask?.description}
+      confirmLabel={ask?.label}
+      tone={ask?.tone}
+      onConfirm={() => ask?.run()}
+    />
+  )
+  if (health?.status === 'stopped' && act) return <StoppedPanel m={act} ask={setAsk} dialog={dialog} />
   if (!health?.workers?.length) return null
   const ws = [...health.workers].sort((a, b) => a.worker.localeCompare(b.worker))
   const up = ws.filter((w) => w.ready).length
   const restarts = (w: (typeof ws)[number]) => w.crashloop || (w.restarts ?? 0) > 0
-  const trouble = up < ws.length || ws.some(restarts)
   // One card per machine group, as iii cloud's console shows them: its state, its machines and its workers.
   const groups = [...new Set(ws.map((w) => w.group ?? ''))].sort()
   const groupsOf = (
@@ -152,7 +276,10 @@ export function WorkersPanel({
           <section key={g} className="iii-cloud-wgroup" aria-label={g ? `Group ${g}` : 'No group'}>
             <span className="iii-cloud-wgroup-head">
               <span className="iii-cloud-strong">{g || 'No group'}</span>
-              <StatePill state={state} />
+              <span className="iii-cloud-row">
+                {act && g ? <GroupRestart m={act} group={g} workers={mine.map((w) => w.worker)} ask={setAsk} /> : null}
+                <StatePill state={state} />
+              </span>
             </span>
             {m ? (
               <span className="iii-cloud-desc">{`${plural(m.replicas.current, 'machine')} · ${m.effective_size ?? m.size}`}</span>
@@ -200,20 +327,19 @@ export function WorkersPanel({
         {folded ? null : (
           <>
             {groupsOf}
-            {restartUrl ? (
-              <a
-                className="iii-cloud-linkbtn iii-cloud-headlink iii-cloud-workrow-link"
-                href={restartUrl}
-                target="_blank"
-                rel="noreferrer"
-              >
-                {trouble ? 'Restart in iii cloud' : 'Adjust size in iii cloud'}
-                <ExternalLink aria-hidden />
-                <NewTabHint />
-              </a>
-            ) : null}
+            <span className="iii-cloud-row iii-cloud-workrow-link">
+              {act ? <MachinesMenu m={act} ask={setAsk} /> : null}
+              {restartUrl ? (
+                <a className="iii-cloud-linkbtn iii-cloud-headlink" href={restartUrl} target="_blank" rel="noreferrer">
+                  Adjust size in iii cloud
+                  <ExternalLink aria-hidden />
+                  <NewTabHint />
+                </a>
+              ) : null}
+            </span>
           </>
         )}
+        {dialog}
       </Panel>
     )
   }
@@ -224,14 +350,39 @@ export function WorkersPanel({
           Workers
           <StatePill state={{ label: `${up} of ${ws.length} up`, tone: up === ws.length ? 'ok' : 'alert' }} />
         </span>
-        {restartUrl ? (
-          <a className="iii-cloud-linkbtn iii-cloud-headlink" href={restartUrl} target="_blank" rel="noreferrer">
-            {trouble ? 'Restart in iii cloud' : 'Adjust size in iii cloud'}
-            <NewTabHint />
-          </a>
-        ) : null}
+        <span className="iii-cloud-row">
+          {act ? <MachinesMenu m={act} ask={setAsk} /> : null}
+          {restartUrl ? (
+            <a className="iii-cloud-linkbtn iii-cloud-headlink" href={restartUrl} target="_blank" rel="noreferrer">
+              Adjust size in iii cloud
+              <NewTabHint />
+            </a>
+          ) : null}
+        </span>
       </PanelHeader>
       {groupsOf}
+      {dialog}
+    </Panel>
+  )
+}
+
+/** A stopped environment: nothing answers until the person starts it again. */
+function StoppedPanel({ m, ask, dialog }: { m: MachineCtx; ask: (a: Ask) => void; dialog: ReactNode }) {
+  const locked = useLocked(m.host, m.status)
+  return (
+    <Panel className="iii-cloud-panel" role="region" aria-label="Workers">
+      <PanelHeader className="iii-cloud-panel-head">
+        <span className="iii-cloud-row">
+          Workers
+          <StatePill state={{ label: 'Stopped', tone: 'ghost' }} />
+        </span>
+      </PanelHeader>
+      <EmptyState
+        title={`${m.envName} is stopped`}
+        description="Nothing answers until it starts again. Its resources and data are kept."
+        action={locked ? undefined : { label: `Start ${m.envName}`, onClick: () => ask(startAsk(m)) }}
+      />
+      {dialog}
     </Panel>
   )
 }

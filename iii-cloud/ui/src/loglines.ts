@@ -71,16 +71,22 @@ export const lineKey = (l: LogLine) =>
   [l.time, l.deployment_id, l.worker, l.group, l.span_id, l.level, l.message].join('\u0000')
 
 /**
- * What a row says of a line: the text of a JSON log line (`{"fields":{"message":…}}`, the engine's), or a tracing
- * logger's line without its `<timestamp> LEVEL target: ` (or the http worker's `[time] [LEVEL] target `). The opened line says all of it.
+ * What a row says of a line: the text of a JSON log line (`{"fields":{"message":…}}`, the engine's) with its other
+ * fields as `key=value` ("Function not found function_id=compose::status"), or a tracing logger's line without its
+ * `<timestamp> LEVEL target: ` (or the http worker's `[time] [LEVEL] target `). The opened line says all of it.
  */
 export function plain(raw: string): string {
   const message = raw.replace(ANSI, '')
   if (message.startsWith('{')) {
     try {
-      const j = JSON.parse(message) as { fields?: { message?: unknown }; message?: unknown }
+      const j = JSON.parse(message) as { fields?: Record<string, unknown>; message?: unknown }
       const m = j.fields?.message ?? j.message
-      if (typeof m === 'string' && m) return m
+      if (typeof m === 'string' && m) {
+        const rest = Object.entries(j.fields ?? {})
+          .filter(([k, v]) => k !== 'message' && v !== null && v !== undefined)
+          .map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`)
+        return [m, ...rest].join(' ')
+      }
     } catch {
       // not JSON after all: the line as it is
     }

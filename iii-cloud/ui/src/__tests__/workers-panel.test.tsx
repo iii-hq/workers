@@ -43,7 +43,7 @@ describe('WorkersPanel', () => {
     expect(html).toContain('Adjust size in iii cloud')
   })
 
-  it('a worker down or restarting says so on its group, and the link is the way to restart it', () => {
+  it('a worker down or restarting says so on its group; read only, the panel has no restart', () => {
     const html = renderToStaticMarkup(
       <WorkersPanel
         health={{ workers: [w('api', 'search', { ready: false }), w('jobs', 'queue', { restarts: 3 })] } as never}
@@ -55,7 +55,9 @@ describe('WorkersPanel', () => {
     expect(html).toContain('1 not ready')
     expect(html).toContain('Restarting')
     expect(html).toContain('queue (3)')
-    expect(html).toContain('Restart in iii cloud')
+    expect(html).toContain('Adjust size in iii cloud')
+    expect(html).not.toContain('aria-label="Restart')
+    expect(html).not.toContain('Machines')
   })
 
   it('a group of dozens shows 12, those in trouble first, and Show more', async () => {

@@ -485,7 +485,7 @@ describe('the environment page', () => {
     // Under the card: the workers, then what iii cloud made beside the other environments; the secrets under the list.
     const side = (name: string) => el.querySelector(`[aria-label="${name}"]`)?.textContent ?? ''
     expect(side('Workers')).toContain('11 of 11 up')
-    expect(side('Workers')).toContain('appRunning')
+    expect(side('Workers')).toContain('appRestartRunning')
     expect(side('Data')).toContain('Postgres primaryShared · used by databaseReady')
     expect(side('Data')).toContain('State defaultused by stateReady')
     expect(side('Other environments')).toContain('production')

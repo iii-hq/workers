@@ -157,6 +157,8 @@ Every change is the person's. Name the place:
 | Roll back | You call `iii-cloud::propose {action: "rollback"}`; the card's "Review and roll back" opens the dialog. Also "Roll back" in the environment's Deployments list, on the deploy that was live before |
 | Retry a failed deployment | You call `iii-cloud::propose {action: "retry"}`; the card's "Review and retry" opens the dialog. Also "Retry #N" on the environment's Next card |
 | Set a variable or a secret | "Secrets and variables", under the environment's deployments |
+| Restart a worker, so it reads its variables again | "Restart" on its group in the environment's Workers panel. iii cloud restarts a whole group, never one worker: the dialog names every worker in it |
+| Restart the engine, stop or start the environment | "Machines" in the Workers panel; a stopped environment's panel has "Start <env>". Production needs an Owner or Admin |
 | Open another project or environment | Home (the first crumb of the path) or the project selector at the top of the sidebar |
 | Add a project | "Add a project" on Home; never call `iii-cloud::project::create` |
 | Add an environment | "New environment" in the sidebar (Owners and Admins, signed in with the browser), with its compose file and branch; never call `iii-cloud::project::create_environment`: it is the person's choice and denied to you |
@@ -190,7 +192,7 @@ and always give the environment's own link, never the console's home: from
 `project.cloud_project.slug` + `/` + the environment's name (for example
 `https://cloud.iii.dev/acme/shop-2/dev`).
 
-- Restart, stop or resize machines, and scaling. The page restarts only the groups a changed variable needs, as the person.
+- Resize machines, and scaling ("Adjust size in iii cloud" in the Workers panel).
 - Add or check a domain.
 - Delete an environment or a project; restore a deleted one.
 - Team members and roles, billing.

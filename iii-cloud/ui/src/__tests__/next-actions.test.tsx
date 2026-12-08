@@ -130,12 +130,13 @@ describe('Env7: #20 failed at Build while dev still serves #17', () => {
     ).toBe(true)
   })
 
-  it('the Workers panel sends a new size or a restart to the console: a link, never a button', async () => {
+  it('the Workers panel sends a new size to the console (a link); a restart is on the page, asked first', async () => {
     await board('env-failed')
     await settle()
     const link = byText('a', 'Adjust size in iii cloud')
     expect(link?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/dev')
-    expect(btn('Restart')).toBeNull()
+    expect(el.querySelector('.iii-cloud-wgroup button[aria-label^="Restart "]')).not.toBeNull()
+    expect(btn('Machines')).not.toBeNull()
   })
 })
 

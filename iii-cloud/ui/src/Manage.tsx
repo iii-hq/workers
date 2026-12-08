@@ -402,6 +402,7 @@ function EnvHome({
             machines={machines}
             narrow={narrow}
             restartUrl={env ? envPageUrl(status, '', env.name) : null}
+            act={env ? { host, status, envId, envName: env.name, onDone: reads.health.refetch } : undefined}
           />
         </Guard>
       ) : null}

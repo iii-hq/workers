@@ -391,3 +391,65 @@ describe('page states (Mng9)', () => {
     ])
   })
 })
+
+describe('the machines, as the person: restart a group or the engine, stop, start', () => {
+  const writes = (h: Awaited<ReturnType<typeof mount>>) =>
+    h.calls.filter((c) => c.id === 'iii-cloud::api::write').map((c) => [c.payload?.method, c.payload?.path])
+  const confirm = () => click(el.querySelector('[role=alertdialog] button'))
+  const accepted = { 'iii-cloud::api::write': () => ({ status: 202, body: {} }) }
+
+  it("a group's Restart names every worker that restarts with it, then restarts the group", async () => {
+    const h = await board('manage-home', {}, accepted)
+    await settle()
+    await click(btn('Restart app'))
+    const dialog = el.querySelector('[role=alertdialog]')
+    expect(dialog?.querySelector('b')?.textContent).toBe('Restart app on dev?')
+    expect(dialog?.textContent).toMatch(/restart together and read the environment's variables and secrets again/)
+    expect(writes(h)).toEqual([])
+    await confirm()
+    await settle()
+    expect(writes(h)).toEqual([['POST', apiPath('/machines/groups/app/restart', DEV.id)]])
+  })
+
+  it('the Machines menu restarts the engine and stops the environment, each asked first', async () => {
+    const h = await board('manage-home', {}, accepted)
+    await settle()
+    await click(btn('Machines'))
+    await click(btn('Restart the engine'))
+    await confirm()
+    await settle()
+    await click(btn('Stop dev'))
+    expect(el.querySelector('[role=alertdialog]')?.textContent).toContain('nothing answers until you start it again')
+    await confirm()
+    await settle()
+    expect(writes(h)).toEqual([
+      ['POST', apiPath('/machines/engine/restart', DEV.id)],
+      ['POST', apiPath('/machines/stop', DEV.id)],
+    ])
+  })
+
+  it('a stopped environment says so and starts again from the page', async () => {
+    const stopped = { ...homeCloud, [apiPath('/health', DEV.id)]: { status: 'stopped', workers: [], events: [] } }
+    const h = await mount(home, ctx({ at: 'env', env: '' }), { ...cloudAnswers(stopped), ...accepted })
+    await settle()
+    expect(text()).toContain('dev is stopped')
+    await click(btn('Start dev'))
+    await confirm()
+    await settle()
+    expect(writes(h)).toEqual([['POST', apiPath('/machines/start', DEV.id)]])
+  })
+
+  it("iii cloud's refusal stays in the dialog", async () => {
+    const refused = {
+      'iii-cloud::api::write': () => {
+        throw { code: 'FORBIDDEN', message: 'Production needs an Owner or Admin.' }
+      },
+    }
+    await board('manage-home', {}, refused)
+    await settle()
+    await click(btn('Restart app'))
+    await confirm()
+    await settle()
+    expect(el.querySelector('[role=alertdialog] [role=alert]')?.textContent).toContain('Owner or Admin')
+  })
+})
