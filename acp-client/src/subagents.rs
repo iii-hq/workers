@@ -314,13 +314,12 @@ impl Subagents {
                 out.push(write);
                 continue;
             };
-            if let Some(t) = self
-                .children
-                .get_mut(&parent)
-                .and_then(|p| p.transcript.as_mut())
-            {
+            if let Some(mut t) = self.take_transcript(&parent, mapper.id()) {
                 t.writer.apply(vec![write]).await;
                 t.writer.flush().await;
+                if let Some(p) = self.children.get_mut(&parent) {
+                    p.transcript = Some(t);
+                }
             }
         }
         for id in working {
@@ -329,13 +328,8 @@ impl Subagents {
                 out.extend(self.end(&id, Outcome::Lost, mapper).await);
                 continue;
             };
-            let Some(mut t) = self
-                .children
-                .get_mut(&parent)
-                .and_then(|p| p.transcript.take())
-            else {
-                // An aborted stop took the parent's transcript: the status still ends.
-                let _ = self.end(&id, Outcome::Lost, mapper).await;
+            // A working child's parent is always this worker's.
+            let Some(mut t) = self.take_transcript(&parent, mapper.id()) else {
                 continue;
             };
             let writes = self.end(&id, Outcome::Lost, &mut t.mapper).await;
@@ -346,6 +340,20 @@ impl Subagents {
             }
         }
         out
+    }
+
+    /// Takes the transcript of `id`, a child of this worker's; a new one on
+    /// its stored session when a call cut off while it held it took it.
+    fn take_transcript(&mut self, id: &str, turn: &str) -> Option<Transcript> {
+        let child = self.children.get_mut(id).filter(|c| c.owned)?;
+        if let Some(t) = child.transcript.take() {
+            return Some(t);
+        }
+        let session_id = child.session_id.clone();
+        Some(Transcript {
+            mapper: Mapper::new(turn),
+            writer: self.writer_for(&session_id, turn),
+        })
     }
 
     /// `parent` describes the child the update names: the first update
@@ -690,6 +698,7 @@ impl Subagents {
             seq,
             ..Message::default()
         });
+        let before = text_of(&m.blocks);
         if update["sessionUpdate"] == "session_message" {
             if let Some(sender) = update.get("senderSessionId") {
                 m.sender = sender.as_str().map(str::to_string);
@@ -712,7 +721,10 @@ impl Subagents {
         if said.is_empty() || m.written.as_deref() == Some(said.as_str()) {
             return vec![];
         }
-        m.seq = seq;
+        // A resent upsert does not make an older reply the latest.
+        if said != before {
+            m.seq = seq;
+        }
         // An upsert with content holds the whole text; chunks may hold only its start.
         let whole = update["sessionUpdate"] == "session_message" && update.get("content").is_some();
         // The message id is stable, so a replay or a restart writes it once.

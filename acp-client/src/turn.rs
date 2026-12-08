@@ -245,16 +245,6 @@ impl Turn {
         let model = live.values.model().and_then(|m| m.current);
         self.writer.set_model(model.as_deref().unwrap_or_default());
         live.set_model(model.as_deref().unwrap_or_default());
-        // A turn stopped before its prompt never prompts.
-        let pending = std::iter::from_fn(|| events.try_recv().ok()).find_map(stops);
-        if let Some(event) = pending {
-            self.note(&event);
-            if let TurnEvent::Remove(why) = event {
-                self.stop_live(slot).await;
-                return Err(Failure::Other(why));
-            }
-            return Ok(StopReason::Aborted);
-        }
         self.prompt(slot, events).await
     }
 
@@ -650,6 +640,17 @@ impl Turn {
             between::handle(&self.manager, &self.entry.key, live, message).await;
         }
         live.between.close().await;
+        // A turn stopped before its prompt never prompts.
+        let pending = std::iter::from_fn(|| events.try_recv().ok()).find_map(stops);
+        if let Some(event) = pending {
+            self.note(&event);
+            if let TurnEvent::Remove(why) = event {
+                self.stop_live(slot).await;
+                return Err(Failure::Other(why));
+            }
+            return Ok(StopReason::Aborted);
+        }
+        let live = slot.as_mut().expect("the turn's process is up");
         let mut prompt = prompt_blocks(&self.req.message, live.values.caps.prompt_image);
         // The agent reads a first text block that starts with `/` as a slash
         // command; a note in front would make it plain text.

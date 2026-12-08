@@ -1051,6 +1051,30 @@ async fn a_child_first_made_late_takes_the_reply_whose_text_changed_last() {
 }
 
 #[tokio::test]
+async fn a_child_first_made_late_keeps_its_latest_reply_when_an_older_one_is_sent_again() {
+    let first = json!({"sessionUpdate": "session_message", "messageId": "reply-a",
+                       "senderSessionId": "child-1", "recipientSessionId": CONV,
+                       "content": [{"type": "text", "text": "a"}]});
+    let script = json!({"prompts": [{"updates": [
+        announce("child-1", "Explore"),
+        first.clone(),
+        reply("child-1", "b"),
+        first,
+        state("child-1", finished()),
+    ]}]});
+    let s = start(script, fast_run()).await;
+    first_ensure_times_out(&s);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let id = child("child-1");
+    ended(&s, &id).await;
+    assert_eq!(
+        result_text(&s, "s1", &card_id("child-1")).as_deref(),
+        Some("b")
+    );
+}
+
+#[tokio::test]
 async fn a_childs_new_title_and_description_reach_its_session_and_its_card() {
     let retitle = json!({"sessionUpdate": "subagent_update", "sessionId": "child-1", "title": "Explore auth"});
     let redescribe = json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
@@ -1738,4 +1762,74 @@ async fn a_card_result_cut_off_before_it_is_written_is_written_by_the_stop() {
     // Once the caller wrote it, no stop writes it again.
     subagents.settled();
     assert!(subagents.lose(&mut mapper).await.is_empty());
+}
+
+/// Subagents with `child-1` and its own child `child-2`, both working.
+async fn nested(host: &std::sync::Arc<FakeHost>, mapper: &mut Mapper) -> Subagents {
+    sessions_echo(host);
+    let mut subagents = Subagents::new(host.clone(), "s1", "acp-fake", Duration::ZERO);
+    let announced = announce("child-1", "Explore");
+    subagents.conversation(&announced, Some("t1"), mapper).await;
+    let announced = announce("child-2", "Dig");
+    subagents
+        .child(Some("child-1"), &announced, Some("t1"))
+        .await;
+    subagents
+}
+
+/// The appends of `child-2`'s card result to `child-1`'s session.
+fn nested_results(host: &FakeHost) -> usize {
+    let (on, card) = (child("child-1"), card_id("child-2"));
+    let calls = host.calls().into_iter();
+    calls
+        .filter(|(f, p)| {
+            f == "session::append"
+                && p["session_id"] == on
+                && p["message"]["function_call_id"] == card
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn a_nested_childs_end_cut_off_before_its_status_still_gets_its_card_result() {
+    let host = FakeHost::new();
+    let mut mapper = Mapper::new("t1");
+    let mut subagents = nested(&host, &mut mapper).await;
+    let hung = AtomicBool::new(false);
+    host.answer_with("session::set-status", move |_| {
+        match hung.swap(true, Ordering::SeqCst) {
+            false => Err(HANG.into()),
+            true => Ok(json!({})),
+        }
+    });
+    // A stop aborts the update while it holds `child-1`'s transcript.
+    let finish = state("child-2", finished());
+    let update = subagents.child(Some("child-1"), &finish, Some("t1"));
+    let cut = tokio::time::timeout(Duration::from_millis(200), update);
+    assert!(cut.await.is_err());
+    subagents.lose(&mut mapper).await;
+    assert_eq!(nested_results(&host), 1);
+    assert!(!subagents.working());
+}
+
+#[tokio::test]
+async fn a_nested_card_result_cut_off_before_it_is_written_is_written_by_the_stop() {
+    let host = FakeHost::new();
+    let mut mapper = Mapper::new("t1");
+    let mut subagents = nested(&host, &mut mapper).await;
+    let card = card_id("child-2");
+    let hung = AtomicBool::new(false);
+    host.answer_with("session::append", move |p| {
+        if p["message"]["function_call_id"] != card.as_str() || hung.swap(true, Ordering::SeqCst) {
+            return Ok(json!({}));
+        }
+        Err(HANG.into())
+    });
+    let finish = state("child-2", finished());
+    let update = subagents.child(Some("child-1"), &finish, Some("t1"));
+    let cut = tokio::time::timeout(Duration::from_millis(200), update);
+    assert!(cut.await.is_err());
+    assert_eq!(nested_results(&host), 1);
+    subagents.lose(&mut mapper).await;
+    assert_eq!(nested_results(&host), 2);
 }
