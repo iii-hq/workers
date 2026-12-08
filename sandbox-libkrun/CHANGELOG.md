@@ -11,8 +11,10 @@ rootfs modes.
 - **`network::set`.** Sets the policy of a sandbox created with
   `network: true` (S001 for any other): `allow` lets everything through;
   `observe` refuses every connection but `open_ports` of the host, and answers
-  each `A` query with an address in 198.18.0.0/15, so no query leaves the host
-  and the guest goes on to connect. `forwards` send a TCP destination (a name
+  each `A` query with an address in 198.18.0.0/15 (any other query gets an
+  empty answer), so no query leaves the host and the guest goes on to connect.
+  As before, a UDP datagram to port 53 of any address goes to the sandbox's
+  resolver. `forwards` send a TCP destination (a name
   the guest resolves, or an IPv4 address, and a port) to a port on the host's
   loopback, in both modes. A new policy applies to connections that start
   after it.
