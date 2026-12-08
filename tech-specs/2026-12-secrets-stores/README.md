@@ -117,15 +117,21 @@ cannot make consumers refetch.
 - **Remote calls run outside `secrets`'s lock** (the single `State` mutex in
   `src/store.rs`), with a timeout, so a slow backend stalls only the calls that
   need it.
+- **One write per name at a time.** Every write to a secret held by a backend
+  (`set`, `compare-and-set`, `changed`, `move`, `delete`) first takes a lease on
+  that name under the lock, makes its backend calls, commits the record under
+  the lock, and releases the lease. A second write of the same name waits for
+  the lease, up to its timeout, then fails with `SECRET_BACKEND_UNAVAILABLE`. A
+  lease left by a write that died expires after the backend call timeout.
 - **`compare-and-set`** reads with `get` and writes with `put` and the
   `expected_version` from that read. A `version_mismatch` is a lost race and
   answers `swapped: false`, as today, so callers that retry on `false` keep
   working; a change made in the password manager between the two is one such
   race.
 - **Creating is decided in `secrets`, under its lock.** A create (`set` of a
-  new name, or `compare-and-set` with `expected: null`) first adds the record,
-  marked pending, under the lock; a second create of the same name sees it and
-  answers as today (`swapped: false`). Then `put` without `backend_ref` creates
+  new name, or `compare-and-set` with `expected: null`) takes the lease and adds
+  the record, marked pending, under the lock; a second create of the same name
+  sees it and answers as today (`swapped: false`). Then `put` without `backend_ref` creates
   the item, and the record takes its `backend_ref` and version. If `put` fails,
   the pending record is removed. A pending record resolves as
   `SECRET_NOT_FOUND`.
@@ -162,16 +168,21 @@ cannot make consumers refetch.
    `secrets`. An item added on the password manager's side becomes a secret
    when someone names it there; a backend may offer its own function that
    lists its items for that.
-2. **`move` copies, checks, switches, then deletes, and loses no write.** The
-   record is marked as moving under the lock; while it is, `set` and
-   `compare-and-set` of that name wait for the move, up to its timeout.
-   `secrets` reads the value and its version from the old backend, `put`s it in
-   the new one, and reads it back to compare fingerprints. Under the lock, it
-   switches the record only if the old backend still reports the version it
-   read (a `get` just before). Otherwise, the password manager changed the
-   value meanwhile, so it removes the new copy and starts over. It removes the
-   old copy last, with that version as `expected_version`, so a value written
-   there since is never deleted (`file`: drops `nonce` and `ciphertext`). A
+2. **`move` copies, switches, then deletes, and loses no write.** The move
+   holds the name's lease throughout, so no write through `secrets` is in
+   flight when it starts (it waits for the one holding the lease) or lands
+   during it. `secrets` reads the value and its version `v` from the old
+   backend, `put`s it in the new one, reads it back to compare fingerprints,
+   and switches the record under the lock. A change made in the password
+   manager itself cannot be fenced, so it is reconciled instead: the old copy is
+   removed with `expected_version: v`. A `version_mismatch` there means the old
+   backend's value changed after it was read. The move then reads the newer
+   value, `put`s it in the new backend as a rotation (`secrets::on-changed`,
+   `rotated`), and removes the old copy again with the newer version, until a
+   remove succeeds. So the newer value is never orphaned, and between the
+   switch and that rotation the secret resolves to the value read at `v`, as
+   any secret does until a rotation lands (`file`: the old copy is the
+   record's own `nonce` and `ciphertext`, so there is nothing to reconcile). A
    failure before the switch leaves the secret where it was.
 3. **`secrets::status` reports backends.** It gains
    `backends: [{id, ready, reason?, count}]`, one entry per registered backend
