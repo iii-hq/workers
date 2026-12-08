@@ -104,7 +104,7 @@ pub async fn handle(
             .as_ref()
             .filter(|_| cfg.co_author)
             .map(|record| record.options.model.as_str()),
-        seeded,
+        None,
     );
     let skills = record
         .as_ref()
@@ -133,16 +133,29 @@ pub async fn handle(
         })
         .collect();
 
-    Ok(SystemPromptPreview {
-        parts: build_parts(
-            built_in_name,
-            built_in,
-            req.selected_prompt,
-            skills,
-            runtime,
-            injections,
-        ),
-    })
+    let mut parts = build_parts(
+        built_in_name,
+        built_in,
+        req.selected_prompt,
+        skills,
+        runtime,
+        injections,
+    );
+    // The seeded block is a cache section of its own, between the stable
+    // prefix and the session context (`turn_loop::with_runtime_context`).
+    if let Some(block) = seeded {
+        parts.insert(parts.len() - 1, preloaded_part(block));
+    }
+    Ok(SystemPromptPreview { parts })
+}
+
+/// The seeded `<preloaded_functions>` block as a preview part.
+fn preloaded_part(block: &str) -> SystemPromptPart {
+    SystemPromptPart {
+        kind: SystemPromptPartKind::Runtime,
+        name: Some("preloaded functions".into()),
+        body: block.to_string(),
+    }
 }
 
 /// The effective default identity and its user-facing source label. The

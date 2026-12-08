@@ -950,9 +950,18 @@ async fn generate_step(
     // replayed there on every later step (crate::window).
     let current_generation = functions.generation;
     // The runtime context (session id, working directory, response language,
-    // composer args, dispatch policy, seeded contracts) is frozen into the
-    // system prompt at the session's first step; a later change reaches the
-    // model as a notice.
+    // composer args, dispatch policy) is frozen into the system prompt at the
+    // session's first step; a later change reaches the model as a notice. The
+    // seeded `<preloaded_functions>` block sits before it, in a cache section
+    // of its own (chat-ux W3.7), except in a session whose frozen context
+    // already closes with it (written before 1.18), which keeps it there.
+    let frozen_aid = crate::window::frozen_runtime_context(&entries);
+    let seeded = record.options.seeded_contracts.clone();
+    let seeded_in_aid = seeded_rides_in_aid(frozen_aid.as_deref(), seeded.as_deref());
+    let seeded_section = seeded
+        .as_deref()
+        .filter(|_| !seeded_in_aid)
+        .map(str::to_string);
     let current_aid = runtime_context_aid(
         &record.session_id,
         record.options.filesystem_root(),
@@ -961,9 +970,9 @@ async fn generate_step(
         record.options.composer_args.as_deref(),
         record.options.functions.as_ref(),
         cfg.co_author.then_some(record.options.model.as_str()),
-        record.options.seeded_contracts.as_deref(),
+        seeded.as_deref().filter(|_| seeded_in_aid),
     );
-    let (runtime_aid, runtime_changed) = match crate::window::frozen_runtime_context(&entries) {
+    let (runtime_aid, runtime_changed) = match frozen_aid {
         Some(frozen) => {
             let notice = runtime_change_notice(
                 &frozen,
@@ -997,6 +1006,7 @@ async fn generate_step(
         record.options.system_prompt.clone(),
         &record,
         &static_injections,
+        seeded_section.as_deref(),
         &runtime_aid,
     );
     // Registry-change notice: if a function this session may call changed or
@@ -1602,11 +1612,13 @@ async fn generate_step(
         turn_id: record.turn_id.clone(),
     };
     // Cache seam (MOT-4798): when the final prompt still starts with the
-    // stable prefix, it goes out as two sections plus the prefix digest so
+    // stable prefix, it goes out as sections plus the prefix digest so
     // cache-aware providers keep one entry for every session on the same
-    // profile. Context assembly (summary) and hooks only append, so the split
-    // survives them; a hook that rewrote the head, an empty prefix, or the
-    // config switch falls back to the flat string alone.
+    // profile, and a second one when the seeded block follows (every session
+    // on the same profile, policy and folder preload). Context assembly
+    // (summary) and hooks only append, so the split survives them; a hook that
+    // rewrote the head, an empty prefix, or the config switch falls back to
+    // the flat string alone.
     let split = cfg
         .prompt_cache_sections
         .then_some(gen_system_prompt.as_deref())
@@ -1619,12 +1631,8 @@ async fn generate_step(
         None => Some("prefix_rewritten"),
     };
     let surface_digest = split.map(|(stable, _)| crate::skills::fingerprint(stable));
-    let system_sections = split.map(|(stable, rest)| {
-        json!([
-            { "text": stable, "cache_boundary": true },
-            { "text": rest, "cache_boundary": false },
-        ])
-    });
+    let system_sections =
+        split.map(|(stable, rest)| prompt_sections(stable, rest, seeded_section.as_deref()));
     let cache_intent = surface_digest
         .as_ref()
         .map(|digest| json!({ "surface_digest": digest }));
@@ -5469,11 +5477,16 @@ fn compose_system_prompt(
 /// prompt with the per-session runtime aid after it. The full prompt is
 /// exactly `stable + "\n\n" + aid`, which is what lets the router request
 /// carry both the flat string and the sections (MOT-4798); a hook prompt after
-/// the aid would be paid uncached by every session.
+/// the aid would be paid uncached by every session. A seeded
+/// `<preloaded_functions>` block goes between the two (`stable + "\n\n" +
+/// seeded + "\n\n" + aid`): its bytes depend on the profile, the policy and
+/// the preload list, never on the session, so it is cached as a section of
+/// its own ([`prompt_sections`]) that later conversations read back.
 fn with_runtime_context(
     system_prompt: Option<String>,
     record: &TurnRecord,
     static_injections: &[crate::hooks::HookBinding],
+    seeded: Option<&str>,
     aid: &str,
 ) -> (String, Option<String>) {
     let baseline = record
@@ -5492,8 +5505,37 @@ fn with_runtime_context(
     .unwrap_or_default()
     .trim_end_matches('\n')
     .to_string();
-    let full = compose_system_prompt(Some(&stable), None, Some(aid));
+    let full = compose_system_prompt(Some(&stable), seeded, Some(aid));
     (stable, Some(full))
+}
+
+/// Whether the seeded block rides at the end of the session's frozen runtime
+/// context, as it did before 1.18: such a session keeps that layout, so its
+/// prompt and prompt-cache prefix never move under it.
+fn seeded_rides_in_aid(frozen_aid: Option<&str>, seeded: Option<&str>) -> bool {
+    match (frozen_aid, seeded) {
+        (Some(frozen), Some(block)) => frozen.ends_with(&format!("\n\n{block}")),
+        _ => false,
+    }
+}
+
+/// The `system_sections` of a split prompt: the stable prefix, then the
+/// seeded block as a second boundary when `rest` opens with it (tools, these
+/// two and the messages anchor keep Anthropic's four breakpoints), then the
+/// per-session rest.
+fn prompt_sections(stable: &str, rest: &str, seeded: Option<&str>) -> Value {
+    let after_block = seeded.and_then(|block| rest.strip_prefix(block)?.strip_prefix("\n\n"));
+    match (seeded, after_block) {
+        (Some(block), Some(after)) => json!([
+            { "text": stable, "cache_boundary": true },
+            { "text": block, "cache_boundary": true },
+            { "text": after, "cache_boundary": false },
+        ]),
+        _ => json!([
+            { "text": stable, "cache_boundary": true },
+            { "text": rest, "cache_boundary": false },
+        ]),
+    }
 }
 
 /// The deterministic session context appended to every model-facing prompt.
@@ -5505,9 +5547,10 @@ fn with_runtime_context(
 /// args line (`crate::composer_args`) follows the language, only when the
 /// turn's agent profile has an entry. `co_author`
 /// names the turn's model for the commit trailer line (`co_author` config,
-/// MOT-5364); a model switch reaches the model as the usual notice. A spawned
-/// child's seeded `<preloaded_functions>` block closes it: after the cache
-/// seam, so it never forks the stable prefix sessions share.
+/// MOT-5364); a model switch reaches the model as the usual notice.
+/// `seeded_contracts` closes it only for a session whose frozen context
+/// already holds the block (before 1.18); otherwise the block is a prompt
+/// section of its own before the aid ([`with_runtime_context`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn runtime_context_aid(
     session_id: &str,
@@ -5555,7 +5598,7 @@ const RUNTIME_CONTEXT_CHANGED_NOTICE: &str = "NOTE: the session context changed 
 /// The notice for a runtime context that moved off what the model last saw:
 /// the latest runtime-context notice still in the window, else the frozen
 /// aid. `None` when nothing changed.
-// ponytail: a working-dir-only change re-sends the seeded block in the notice
+// ponytail: in a session from before 1.18 a working-dir-only change re-sends the seeded block in the notice
 fn runtime_change_notice(frozen: &str, current: &str, latest: Option<&str>) -> Option<String> {
     let text = format!("{RUNTIME_CONTEXT_CHANGED_NOTICE}\n{current}");
     match latest {
@@ -7545,10 +7588,12 @@ mod tests {
         assert!(super::provider_tools(super::ExposeMode::Native, &[], Some(&english)).is_empty());
     }
 
-    /// Prevents: a child's seeded contracts forking the stable prefix every
-    /// default-identity session shares (MOT-4851) — they ride after the seam.
+    /// Prevents: a seeded block forking the stable prefix every
+    /// default-identity session shares (MOT-4851), or riding after the
+    /// session id where no other conversation can read it from the cache
+    /// (chat-ux W3.7): it is a cache section of its own between the two.
     #[test]
-    fn seeded_contracts_ride_after_the_cache_seam() {
+    fn seeded_contracts_are_a_cache_section_between_the_stable_prefix_and_the_aid() {
         let record = |seeded: Option<&str>| -> crate::types::turn::TurnRecord {
             serde_json::from_value(serde_json::json!({
                 "turn_id": "t_1", "session_id": "s_1", "status": "running",
@@ -7559,9 +7604,9 @@ mod tests {
             .unwrap()
         };
         let block = "<preloaded_functions>\n### `state::get`\n</preloaded_functions>";
-        let aid = |seeded: Option<&str>| {
+        let aid = |session_id: &str, seeded: Option<&str>| {
             super::runtime_context_aid(
-                "s_1",
+                session_id,
                 None,
                 crate::filesystem_scope::FilesystemBoundary::Workspace,
                 None,
@@ -7571,22 +7616,83 @@ mod tests {
                 seeded,
             )
         };
-        let (plain_stable, plain_full) =
-            super::with_runtime_context(Some("identity".into()), &record(None), &[], &aid(None));
-        let (stable, full) = super::with_runtime_context(
+        let (plain_stable, plain_full) = super::with_runtime_context(
             Some("identity".into()),
-            &record(Some(block)),
+            &record(None),
             &[],
-            &aid(Some(block)),
+            None,
+            &aid("s_1", None),
         );
-        let full = full.unwrap();
-
-        assert_eq!(stable, plain_stable);
         assert!(!plain_full.unwrap().contains("preloaded_functions"));
-        let (head, rest) = super::split_prompt_sections(&full, &stable).unwrap();
-        assert_eq!(head, "identity");
-        assert!(rest.starts_with("Your session id is s_1."));
-        assert!(rest.ends_with(&format!("\n\n{block}")));
+        let sections = |session_id: &str| {
+            let (stable, full) = super::with_runtime_context(
+                Some("identity".into()),
+                &record(Some(block)),
+                &[],
+                Some(block),
+                &aid(session_id, None),
+            );
+            let full = full.unwrap();
+            assert_eq!(stable, plain_stable);
+            assert_eq!(
+                full,
+                format!("identity\n\n{block}\n\n{}", aid(session_id, None))
+            );
+            let (head, rest) = super::split_prompt_sections(&full, &stable).unwrap();
+            let sections = super::prompt_sections(head, rest, Some(block));
+            let joined: Vec<&str> = sections
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|section| section["text"].as_str().unwrap())
+                .collect();
+            assert_eq!(joined.join("\n\n"), full);
+            sections
+        };
+        let one = sections("s_1");
+        assert_eq!(
+            one,
+            serde_json::json!([
+                { "text": "identity", "cache_boundary": true },
+                { "text": block, "cache_boundary": true },
+                { "text": aid("s_1", None), "cache_boundary": false },
+            ])
+        );
+        // Another conversation with the same block shares both cached sections.
+        let two = sections("s_2");
+        assert_eq!(one[0], two[0]);
+        assert_eq!(one[1], two[1]);
+        assert_ne!(one[2], two[2]);
+    }
+
+    /// Prevents: a session whose frozen runtime context already closes with
+    /// the seeded block (before 1.18) getting the block twice, or a moved
+    /// prompt: it keeps the old layout, two sections.
+    #[test]
+    fn a_seeded_block_frozen_in_the_aid_stays_there() {
+        let block = "<preloaded_functions>\n### `state::get`\n</preloaded_functions>";
+        let legacy = format!("Your session id is s_1.\n\n{block}");
+        assert!(super::seeded_rides_in_aid(Some(&legacy), Some(block)));
+        assert!(!super::seeded_rides_in_aid(
+            Some("Your session id is s_1."),
+            Some(block)
+        ));
+        assert!(!super::seeded_rides_in_aid(None, Some(block)));
+        assert!(!super::seeded_rides_in_aid(Some(&legacy), None));
+        assert_eq!(
+            super::prompt_sections("identity", &legacy, Some(block)),
+            serde_json::json!([
+                { "text": "identity", "cache_boundary": true },
+                { "text": legacy, "cache_boundary": false },
+            ])
+        );
+        assert_eq!(
+            super::prompt_sections("identity", "Your session id is s_1.", None),
+            serde_json::json!([
+                { "text": "identity", "cache_boundary": true },
+                { "text": "Your session id is s_1.", "cache_boundary": false },
+            ])
+        );
     }
 
     /// Prevents: the static prompts hooks inject riding after the per-session
@@ -7620,6 +7726,7 @@ mod tests {
             Some("identity".into()),
             &record,
             &bindings,
+            None,
             "Your session id is s_1.",
         );
         assert_eq!(stable, "identity\n\nmemory rules");
@@ -7629,10 +7736,10 @@ mod tests {
         assert_eq!(head, stable);
         assert_eq!(rest, "Your session id is s_1.");
         // Without a profile prompt the hook text still leads the aid.
-        let (stable, full) = super::with_runtime_context(None, &record, &bindings, "aid");
+        let (stable, full) = super::with_runtime_context(None, &record, &bindings, None, "aid");
         assert_eq!(stable, "memory rules");
         assert_eq!(full.as_deref(), Some("memory rules\n\naid"));
-        let (stable, full) = super::with_runtime_context(None, &record, &[], "aid");
+        let (stable, full) = super::with_runtime_context(None, &record, &[], None, "aid");
         assert_eq!((stable.as_str(), full.as_deref()), ("", Some("aid")));
     }
 
@@ -8507,10 +8614,20 @@ mod tests {
         }))
         .unwrap();
         let builtin = crate::prompt::DEFAULT.to_string();
-        let (denied_stable, denied_full) =
-            super::with_runtime_context(Some(builtin.clone()), &record, &[], &aid(Some(&denies)));
-        let (full_stable, _) =
-            super::with_runtime_context(Some(builtin.clone()), &record, &[], &aid(Some(&full)));
+        let (denied_stable, denied_full) = super::with_runtime_context(
+            Some(builtin.clone()),
+            &record,
+            &[],
+            None,
+            &aid(Some(&denies)),
+        );
+        let (full_stable, _) = super::with_runtime_context(
+            Some(builtin.clone()),
+            &record,
+            &[],
+            None,
+            &aid(Some(&full)),
+        );
         assert_eq!(denied_stable, full_stable);
         assert_eq!(denied_stable, builtin.trim_end_matches('\n'));
         let denied_full = denied_full.unwrap();

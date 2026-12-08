@@ -422,17 +422,24 @@ that send's turn only. The default prompt also treats a person's explicit
 request for sub-agents or parallel work as an instruction.
 
 A conversation in a folder (`metadata.fs_scope.root` on its first send) starts
-with the `folder_preload` contracts in a `<preloaded_functions>` block in its
-runtime context (after the cache seam), those the engine lists once in this
-namespace and the policy allows, merged with an agent profile's own preload up
-to 30; later sends carry it with the prompt. The model calls them without a
-discovery round.
+with the `folder_preload` contracts in a `<preloaded_functions>` block, those
+the engine lists once in this namespace and the policy allows, merged with an
+agent profile's own preload up to 30; later sends carry it with the prompt.
+The model calls them without a discovery round. The block sits after the
+stable prefix and before the per-session tail, as a cache section of its own
+(below), so later conversations on the same profile, policy and preload read it
+from the provider's cache.
 
 The prompt reaches `router::chat` in two forms: the flat `system_prompt`,
 and `system_sections` — the STABLE prefix (the frozen profile or identity
-prompt plus the frozen skills index, `cache_boundary: true`) followed by the
-per-session tail (session id, working directory, policy aid, and whatever
-context assembly and hooks append). Two sessions on the same profile send
+prompt plus the frozen skills index, `cache_boundary: true`), then a seeded
+`<preloaded_functions>` block when the session has one (`cache_boundary: true`
+as well: its bytes depend on the profile, the policy and the preload list,
+never on the session), then the per-session tail (session id, working
+directory, policy aid, and whatever context assembly and hooks append). With
+the tools marker and the messages anchor that is Anthropic's four cache
+breakpoints. A session whose frozen runtime context already ends with the
+block (started before 1.18) keeps it there. Two sessions on the same profile send
 the same stable bytes, and `cache_intent.surface_digest` (`sha256:` of that
 section) names them, so cache-aware providers can keep one prefix entry for
 all of them — when the provider supports it and the prefix meets its minimum
@@ -583,9 +590,10 @@ holds, capped at 30 contracts:
 Only ids the child may dispatch are seeded, and only when the registry lists
 them. Discovery grants and ids its profile already preloads are skipped, and
 `expose: native` seeds nothing, because the tools already carry the schemas.
-The block is frozen at spawn and rides after the cache seam (the runtime aid),
-so default-identity sessions keep sharing their stable prefix. Its digests join
-the preloaded-contract stale notice.
+The block is frozen at spawn and rides after the cache seam, in a cache
+section of its own before the runtime aid, so default-identity sessions keep
+sharing their stable prefix and children with the same block share it too. Its
+digests join the preloaded-contract stale notice.
 
 The harness ships one profile of its own, `worker-builder`
 (`agents/worker-builder.md`): an identity that
