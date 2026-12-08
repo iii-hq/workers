@@ -46,19 +46,23 @@ export function rowSummary(message: FunctionCallMessage): FunctionCallRowSummary
     const command = commandOf(args) ?? ''
     const description = descriptionOf(args)
     let outcome: string | undefined
+    // Some agents (Antigravity) settle a command that exited nonzero as a completed call: say it failed.
+    let exited: { failed?: true } = {}
     if (result) {
       const { exitCode } = parseExecute(result.text, result.failed)
       if (exitCode !== undefined) outcome = `exit ${exitCode}`
       else if (result.failed) outcome = 'failed'
+      if (exitCode !== undefined && exitCode !== 0) exited = { failed: true }
     }
     if (description) {
       return {
         title: oneLine(description, ROW_CHARS),
         subtitle: oneLine(outcome ? `${outcome} · ${command}` : command, ROW_CHARS),
+        ...exited,
       }
     }
     const title = oneLine(command, ROW_CHARS)
-    return outcome ? { title, subtitle: outcome } : { title }
+    return outcome ? { title, subtitle: outcome, ...exited } : { title }
   }
 
   const title = oneLine(args.title.trim() ? args.title : kind, ROW_CHARS)

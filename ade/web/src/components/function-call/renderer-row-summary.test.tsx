@@ -107,6 +107,44 @@ describe('rowSummary', () => {
     expect(html).toContain('data-function-status="error"')
   })
 
+  it('a summary that says the settled call failed shows the error status', () => {
+    register({
+      rowSummary: () => ({ title: 'make', subtitle: 'exit 1', failed: true }),
+    })
+    const html = collapsedHtml()
+    expect(html).toContain('data-function-status="error"')
+    expect(html).toContain('data-status="error"')
+    expect(html).toContain('exit 1')
+  })
+
+  it('a failed summary leaves a pending or running row alone', () => {
+    register({
+      rowSummary: () => ({ title: 'make', subtitle: 'exit 1', failed: true }),
+    })
+    expect(
+      collapsedHtml({ pendingApproval: true, output: undefined }),
+    ).toContain('data-function-status="pending"')
+    expect(collapsedHtml({ running: true, output: undefined })).toContain(
+      'data-function-status="running"',
+    )
+  })
+
+  it('a failed summary keeps a gate denial a denial', () => {
+    register({
+      rowSummary: () => ({ title: 'make', subtitle: 'exit 1', failed: true }),
+    })
+    const html = collapsedHtml({
+      output: {
+        error: {
+          kind: 'denied',
+          details: { status: 'denied', denied_by: 'policy', reason: 'no' },
+        },
+      },
+    })
+    expect(html).toContain('Denied by policy')
+    expect(html).not.toContain('exit 1')
+  })
+
   it('a summary with no line shows no digest', () => {
     register({ rowSummary: () => ({ title: 'make' }) })
     const html = collapsedHtml({ output: FAILED })
