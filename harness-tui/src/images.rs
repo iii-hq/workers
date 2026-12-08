@@ -257,7 +257,8 @@ pub fn import(mime: &str, data: &str) -> PastedImage {
 /// `text` with its placeholders renumbered to `numbers`, the store numbers
 /// a sent message's image blocks were taken back under: the k-th distinct
 /// `[Image #N]` names the k-th block, the order `user_message` writes them
-/// in. Blocks no placeholder names (a message another client sent) get one
+/// in; an `[Image #N (not attached)]` reference is no placeholder and stays
+/// text. Blocks no placeholder names (a message another client sent) get one
 /// appended, so the edit keeps them. A placeholder left without a block gets
 /// a `fresh` number that names no image, so it stays text instead of
 /// sending a local picture that happens to share its old number.
@@ -310,42 +311,69 @@ pub fn import_message(store: &mut ImageStore, text: &str, blocks: &[(&str, &str)
 
 // ----------------------------------------------------------------- sending
 
+/// What a message carries out: its text and the images its placeholders
+/// attach.
+#[derive(Debug)]
+pub struct Outgoing {
+    /// The text, with each placeholder that attaches nothing marked
+    /// `[Image #N (not attached)]`: the `[Image #N]` placeholders of a sent
+    /// message then name its image blocks one to one, in order, and an edit
+    /// of it binds them back (`renumber`) without mistaking the others.
+    pub text: String,
+    /// The stored images the placeholders name, in order, each once.
+    pub images: Vec<PastedImage>,
+    /// Stored images named past [`MAX_IMAGES_PER_MESSAGE`].
+    pub left_out: usize,
+}
+
+/// A placeholder as it goes out when it attaches nothing.
+fn not_attached(n: u32) -> String {
+    format!("{PLACEHOLDER_PREFIX}{n} (not attached)]")
+}
+
 /// The stored images `text` names, in placeholder order, each once and at
-/// most [`MAX_IMAGES_PER_MESSAGE`]; and how many more it names, which stay
-/// text. A number with no stored image is plain text too: it was typed, or
-/// pasted from another process.
-pub fn attachable(text: &str, store: &ImageStore) -> (Vec<PastedImage>, usize) {
-    let mut seen = Vec::new();
+/// most [`MAX_IMAGES_PER_MESSAGE`], and the text that goes out with them. A
+/// placeholder with no stored image (typed, or pasted from another process)
+/// or past the cap attaches nothing and is marked so in the text.
+pub fn attachable(text: &str, store: &ImageStore) -> Outgoing {
+    let mut attached: Vec<u32> = Vec::new();
+    let mut beyond: Vec<u32> = Vec::new();
     let mut images = Vec::new();
-    let mut left_out = 0;
-    for n in placeholder_numbers(text) {
-        if seen.contains(&n) {
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (span, n) in placeholder_spans(text) {
+        if attached.contains(&n) {
             continue;
         }
-        let Some(image) = store.get(n) else {
-            continue;
-        };
-        seen.push(n);
-        if images.len() < MAX_IMAGES_PER_MESSAGE {
-            images.push(image.clone());
-        } else {
-            left_out += 1;
+        match store.get(n) {
+            Some(image) if images.len() < MAX_IMAGES_PER_MESSAGE => {
+                attached.push(n);
+                images.push(image.clone());
+                continue;
+            }
+            Some(_) if !beyond.contains(&n) => beyond.push(n),
+            _ => {}
         }
+        out.push_str(&text[copied..span.start]);
+        out.push_str(&not_attached(n));
+        copied = span.end;
     }
-    (images, left_out)
+    out.push_str(&text[copied..]);
+    Outgoing {
+        text: out,
+        images,
+        left_out: beyond.len(),
+    }
 }
 
 /// The `message` of `harness::send` and `harness::edit_queued`: the plain
 /// string when nothing goes with the text, as before images; otherwise the
 /// structured user message the web console sends (`HarnessUserMessage`): the
 /// text first, placeholders kept so the model can tell the pictures apart,
-/// then each image, then `extra` blocks.
-pub fn user_message(
-    text: &str,
-    images: &[PastedImage],
-    extra: Vec<Value>,
-    timestamp: u64,
-) -> Value {
+/// then each image, then `extra` blocks. The text is `outgoing`'s, with the
+/// placeholders that attach nothing marked.
+pub fn user_message(outgoing: &Outgoing, extra: Vec<Value>, timestamp: u64) -> Value {
+    let Outgoing { text, images, .. } = outgoing;
     if images.is_empty() && extra.is_empty() {
         return json!(text);
     }
@@ -861,8 +889,8 @@ mod tests {
     }
 
     fn message(text: &str, store: &ImageStore) -> (Value, usize) {
-        let (images, left_out) = attachable(text, store);
-        (user_message(text, &images, Vec::new(), 7), left_out)
+        let outgoing = attachable(text, store);
+        (user_message(&outgoing, Vec::new(), 7), outgoing.left_out)
     }
 
     fn image_data(message: &Value) -> Vec<String> {
@@ -977,7 +1005,7 @@ mod tests {
     fn an_unknown_image_number_stays_text() {
         assert_eq!(
             message("see [Image #9]", &store(&[1])),
-            (json!("see [Image #9]"), 0)
+            (json!("see [Image #9 (not attached)]"), 0)
         );
     }
 
@@ -1049,9 +1077,61 @@ mod tests {
     }
 
     #[test]
+    fn only_attached_references_bind_to_image_blocks() {
+        let mut store = store(&[1]);
+        let (sent, _) = message("ignore [Image #999]; inspect [Image #1]", &store);
+        let text = sent["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        // The engine's queue gives the message back; the edit reopens it.
+        let reopened = import_message(&mut store, &text, &[("image/png", "data1")]);
+        let (resent, _) = message(&reopened, &store);
+        assert_eq!(
+            (
+                text.as_str(),
+                reopened.as_str(),
+                resent["content"][0]["text"].as_str(),
+                image_data(&resent)
+            ),
+            (
+                "ignore [Image #999 (not attached)]; inspect [Image #1]",
+                "ignore [Image #999 (not attached)]; inspect [Image #1]",
+                Some("ignore [Image #999 (not attached)]; inspect [Image #1]"),
+                vec!["data1".to_string()]
+            )
+        );
+    }
+
+    #[test]
+    fn placeholders_past_the_cap_go_out_marked() {
+        let numbers: Vec<u32> = (1..=9).collect();
+        let text: String = numbers.iter().map(|&n| placeholder(n)).collect();
+        let outgoing = attachable(&text, &store(&numbers));
+        assert!(
+            outgoing
+                .text
+                .ends_with("[Image #8][Image #9 (not attached)]")
+        );
+    }
+
+    #[test]
+    fn a_repeated_attached_placeholder_stays_as_it_is() {
+        let outgoing = attachable("[Image #1] and [Image #1]", &store(&[1]));
+        assert_eq!(
+            (outgoing.text.as_str(), outgoing.images.len()),
+            ("[Image #1] and [Image #1]", 1)
+        );
+    }
+
+    #[test]
     fn extra_blocks_follow_the_images() {
         let skill = json!({ "type": "text", "text": "<skill>" });
-        let sent = user_message("[Image #1]", &[stored(1)], vec![skill.clone()], 7);
+        let sent = user_message(
+            &attachable("[Image #1]", &store(&[1])),
+            vec![skill.clone()],
+            7,
+        );
         assert_eq!(sent["content"][2], skill);
     }
 

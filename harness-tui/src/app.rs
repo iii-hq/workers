@@ -1803,7 +1803,7 @@ impl App {
         self.end_queued_edit();
         // `harness::edit_queued` takes the structured message too: the
         // images the new text names go with it, as with a send.
-        let message = images::user_message(&text, &self.images_for(&text), Vec::new(), now_ms());
+        let message = images::user_message(&self.images_for(&text), Vec::new(), now_ms());
         let engine = self.engine.clone();
         self.spawn(async move {
             let result = engine
@@ -1823,11 +1823,12 @@ impl App {
         });
     }
 
-    /// The pasted images the placeholders of `text` name, to go out with
-    /// it, resolved only now so that every path a message takes carries
-    /// text. Images past the cap stay text, with a notice.
-    fn images_for(&mut self, text: &str) -> Vec<PastedImage> {
-        let (attached, left_out) = images::attachable(text, &self.images);
+    /// `text` as it goes out, with the pasted images its placeholders name,
+    /// resolved only now so that every path a message takes carries text.
+    /// Images past the cap stay text, with a notice.
+    fn images_for(&mut self, text: &str) -> images::Outgoing {
+        let outgoing = images::attachable(text, &self.images);
+        let left_out = outgoing.left_out;
         if left_out > 0 {
             self.notify(
                 format!(
@@ -1836,7 +1837,7 @@ impl App {
                 Tone::Warn,
             );
         }
-        attached
+        outgoing
     }
 
     /// Enter on the draft: a command, or a message.
@@ -2216,7 +2217,7 @@ impl App {
             }
             // Images and skills go with the text in one structured message;
             // with neither it stays the plain string.
-            request["message"] = images::user_message(&text, &attached, skill_blocks, now_ms());
+            request["message"] = images::user_message(&attached, skill_blocks, now_ms());
             Reply::Prepared {
                 session_id,
                 message_id,

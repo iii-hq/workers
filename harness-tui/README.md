@@ -121,8 +121,9 @@ images, and any other paste is text. Each image becomes an `[Image #N]`
 placeholder at the cursor, which Backspace and Delete remove whole. When the
 message is sent, the images its placeholders name (at most 8) go with it as
 image blocks of a structured `harness::send` message, as from the web
-console. An image over 3.5 MB or 1568 px on its longest edge is downscaled
-first; a file over 32 MB is refused.
+console; a placeholder that attaches nothing goes out as
+`[Image #N (not attached)]`. An image over 3.5 MB or 1568 px on its longest
+edge is downscaled first; a file over 32 MB is refused.
 
 The clipboard read is the one of the machine the TUI runs on, with `xclip`,
 then `wl-paste` (wl-clipboard), then `pngpaste` on macOS. Over SSH, a
