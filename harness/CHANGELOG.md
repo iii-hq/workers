@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.17.0
+
+### Added
+
+- A conversation in a folder starts with the coder, shell and web::fetch contracts
+  preloaded (`folder_preload`).
+- After a conversation's first turn the harness writes its title once
+  (`title_by: "harness"`), unless the person or the agent named it; a client's
+  provisional title (`title_by: "client"`) may be replaced. Chat settings say
+  `titles: "harness"`.
+- `harness::context-items` links include the pages the agent fetched
+  (`source: "fetched"`, `title`, `session_id`).
+- An explicit request for sub-agents is treated as an instruction; `harness::send`
+  `options.parallel` asks the agent to split the request into sub-agents.
+- Retrying a sub-agent's failed turn wakes its parent again when it ends
+  (`harness::retry` `report_to_parent`, default true).
+- A child report's wake carries `origin.child_report`: `child_session_id`, `name`,
+  `status` (`done` or `failed`), `duration_ms`, and `error`, `reply_first_line` and
+  `stop_reason` when known.
+
+### Changed
+
+- `harness::set-description` may replace a client's provisional title
+  (`title_by: "client"`).
+
 ## 1.16.0
 
 ### Added

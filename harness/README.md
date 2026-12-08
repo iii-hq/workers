@@ -251,6 +251,15 @@ autocompact:                     # the global autocompact setting (harness::chat
 default_model:                   # the model new conversations start with on this engine (harness::chat-settings::set changes it); absent: none
   model: anthropic::claude-haiku-5-5  # the catalogue key <provider>::<id>
   thinking_level: low            # or null
+folder_preload:                  # contracts a conversation in a folder starts with, as <preloaded_functions> (those present and allowed); default below
+  - coder::read-file
+  - coder::update-file
+  - coder::create-file
+  - coder::search
+  - coder::tree
+  - coder::list-folder
+  - shell::exec
+  - web::fetch
 sweep_expression: "0 * * * * *"  # cron for the pending-call expiry sweep
 ```
 
@@ -402,6 +411,22 @@ fails the send when the router has no catalog row for
 the model, and the send response reports the choice as `reasoning`
 (`thinking_level` and the native `reasoning_effort`). Later sends inherit it
 like any explicit effort, and it beats an agent profile's `reasoning_effort`.
+
+`options.parallel: true` asks the agent to run the request in parallel: the
+turn's first step carries a `parallel-request` notice ("split it into the
+independent parts it names and start one sub-agent per part with
+harness::spawn in this turn"), once. It is ignored, with no error, on a session
+that may not start sub-agents (its policy denies `harness::spawn`, as a leaf
+child's does, or its depth is at `max_depth`) and on `/compact`; it applies to
+that send's turn only. The default prompt also treats a person's explicit
+request for sub-agents or parallel work as an instruction.
+
+A conversation in a folder (`metadata.fs_scope.root` on its first send) starts
+with the `folder_preload` contracts in a `<preloaded_functions>` block in its
+runtime context (after the cache seam), those the engine lists once in this
+namespace and the policy allows, merged with an agent profile's own preload up
+to 30; later sends carry it with the prompt. The model calls them without a
+discovery round.
 
 The prompt reaches `router::chat` in two forms: the flat `system_prompt`,
 and `system_sections` — the STABLE prefix (the frozen profile or identity
@@ -1155,9 +1180,9 @@ allows it. The turn loop answers it for the turn's own session, next to
 whitespace collapsed and cut at 140 characters; one `session::patch-meta`
 writes `description`, `description_by: "agent"`, `description_at_ms` and
 `description_history` (the previous one pushed in, newest first, five kept).
-`title` is written once, while `title_manual` is not set and the agent never
-named the conversation (`title_by: "agent"`), else the result carries
-`title_ignored: true`. A description the user wrote (`description_manual`)
+`title` is written once, while `title_manual` is not set and nobody but a
+client named the conversation (`title_by` absent or `"client"`), else the
+result carries `title_ignored: true`. A description the user wrote (`description_manual`)
 is refused with `The user wrote this description; leave it.`, an empty one
 with `empty`, and the same text is a no-op. A step whose only calls are
 `harness::set-description`, beside reply text, ends the turn on that text
@@ -1169,9 +1194,26 @@ the turn's result; a next step that is only descriptions with no text goes
 on like any call step (the reply stays kept for an empty end). A user
 message read after that reply drops it.
 
+**Titles.** When a root conversation's first turn completes (not failed or
+cancelled; not a sub-agent, a side chat or a structured-output turn), the
+harness names it once, in the background: one `router::complete` on the
+session's model (and its Claude Code account, no reasoning knobs) reads the
+first user message and the final reply, each cut to 4,000 characters, and
+answers `{ title, description }`. One `session::patch-meta` writes the title
+(60 characters at most) with `title_by: "harness"`, and the description (200
+at most, `description_by: "agent"`) when `descriptions.agent_writes` is on and
+the conversation has none. It acts only while the title is empty or
+`title_by` is `"client"` (a client's provisional title), never over
+`title_manual`, the agent's title or its own; the stored title is read again
+before the write. The call's cost goes into the conversation's daily usage row
+([Usage over a window](#usage-over-a-window)). A failure is logged and leaves
+the title as it was.
+
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
-default_model: { model, thinking_level } | null }`;
+default_model: { model, thinking_level } | null, titles: "harness" }`
+(`titles` is a constant, not settable: the probe that this harness names
+conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
 `harness` configuration on the server (an `autocompact` field set to `null`
 is removed; `tokens` and `instructions` stay while the mode is `off`; the
@@ -1198,8 +1240,13 @@ count), `pull_requests` (GitHub PR URLs in user and assistant text and in
 function results, `source: created` for `github::pr::create`; `state` and
 `checks` read through `github::exec` when the github worker is present,
 cached 120 s, at most 3 s per call; `context_dismissed_prs` left out), `links`
-(http(s) URLs in user and assistant text, with a `count` and the Markdown link
-text as `title`), `attachments` and `images` (`direction: sent` in a user
+(http(s) URLs in user and assistant text, `source: "text"`, with a `count` and
+the Markdown link text as `title`; and the pages a successful `web::fetch` of
+the conversation or of its subagents read, `source: "fetched"`: the response's
+`final_url` after redirects, else the request URL, the first Markdown heading
+of a `format: "markdown"` body as `title`, the call's result as `entry_id`,
+and `session_id` when only a subagent fetched it; a URL both named and fetched
+is one `fetched` row), `attachments` and `images` (`direction: sent` in a user
 message, `received` otherwise; files the agent wrote outside its working
 folder count as received), and `side_chats` (see [Side chats](#side-chats)). Links,
 attachments and images stop at 200 / 100 / 200 and `truncated` says so. The
@@ -1386,7 +1433,7 @@ window?, resets_at_ms?, account }`. The lean status leaves `details` out.
 
 | Function | Request | Response |
 |---|---|---|
-| `harness::retry` | `{ session_id }` | `{ turn_id }` |
+| `harness::retry` | `{ session_id, report_to_parent? }` | `{ turn_id }` |
 | `harness::metrics::account-split` | `{}` | `[{ account, week_percent, resets_at_ms?, outside_measured, segments }]` |
 
 Both are internal, and agents are denied them.
@@ -1399,8 +1446,12 @@ those a send naming nothing would take: the last turn's model, provider,
 reasoning, prompt, skills and policy, the configured per-turn limits, and its
 working folder but none of its send's own metadata; the failed turn's output
 contract stays. A sub-agent's account resolves from its parent's current turn. A turn that had streamed part of an answer continues with the
-same nudge as a transient resume. Refusals: `nothing_to_retry` (no turn, or
-the last one did not fail) and `busy` (a turn is running).
+same nudge as a transient resume. A sub-agent spawned by its parent's turn,
+whose parent still exists and already heard it end, gets a new once report on
+the parent before the retried turn is seeded, so the parent wakes again when
+it ends; `report_to_parent: false` skips it, and an unfired report already on
+the child reports the retried end itself. Refusals: `nothing_to_retry` (no
+turn, or the last one did not fail) and `busy` (a turn is running).
 
 **The ledger.** `claude-code` turns have no price, so each model response's
 tokens (`input`, `output`, `cache_read`, `cache_write`) are added to the
@@ -1791,7 +1842,11 @@ backed by an engine observer on the private event `harness::child-report`. The
 child's end delivers its final reply through it. `harness::observers::list`
 shows it, and so does `harness::status { verbose }` `armed_wakes` when it parks
 the turn (`report: "all"`); disposing a parking one wakes the parent with a
-`wake removed` notice; agents cannot observe it.
+`wake removed` notice; agents cannot observe it. The wake message's origin is
+`{ notification: true, binding, child_report? }`, where `child_report` is
+`{ child_session_id, name, status: "done" | "failed", duration_ms, error?,
+reply_first_line?, stop_reason? }` read from the child's final record (`failed`
+also for a turn that ran out of steps, with `stop_reason: "max_turns"`).
 
 The harness also observes, for its own plumbing: `engine::on-workers-changed`,
 `engine::on-functions-changed`, `directory::skills::on-change`, `cron::on-tick`
