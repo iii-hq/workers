@@ -50,7 +50,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "Slack",
-        "description": "Connect a Slack bot and set chat defaults.",
+        "description": "Connect Slack workspaces, with a bot or your own user token, and set chat defaults.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });

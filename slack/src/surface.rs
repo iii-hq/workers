@@ -109,7 +109,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         api::<pins::PinsListReq>("slack::pins::list", "List pins."),
         api::<pins::BookmarkAddReq>("slack::bookmarks::add", "Add a bookmark."),
         // search
-        raw::<crate::functions::search::MessagesReq>("slack::search::messages", "Search messages."),
+        raw::<crate::functions::InWorkspace<crate::functions::search::MessagesReq>>(
+            "slack::search::messages",
+            "Search messages.",
+        ),
         // assistant
         api::<crate::functions::assistant::SetStatusReq>(
             "slack::assistant::set-status",

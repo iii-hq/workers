@@ -11,6 +11,14 @@
       },
       "user": {
         "type": "string"
+      },
+      "workspace": {
+        "default": null,
+        "description": "The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [

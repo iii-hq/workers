@@ -14,10 +14,11 @@ use std::time::Duration;
 
 use iii_sdk::{IIIClient, ObserverHandle, Source};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use crate::clients::socket;
-use crate::config::{EVENTS_API_PATH, INTERACTIONS_API_PATH};
+use crate::config::{EVENTS_API_PATH, INTERACTIONS_API_PATH, WorkerConfig};
 use crate::deps::Deps;
 use crate::functions::{events::EVENTS_ID, interactions::INTERACTIONS_ID};
 
@@ -29,54 +30,160 @@ const ROUTE_READY_WAIT: Duration = Duration::from_secs(10);
 
 /// Reconcile both inbound transports to the current config, and refresh the
 /// cached Slack identity (the bot user id the bridge needs for mention handling).
+/// Applies are serialized, and each does all three from the configuration as it
+/// is once `auth.test` has answered, so an older apply can neither undo a newer
+/// one's transports (say, a reload adding an `app_token` during boot) nor store
+/// its identity over a newer one's.
 pub async fn apply(deps: &Arc<Deps>) {
+    let _apply = deps.ingress_apply.lock().await;
+    refresh_identity(deps).await;
+    let cfg = deps.cfg().await;
+    reconcile_socket(deps, SocketIdentity::of(&cfg)).await;
+    reconcile_http(deps, cfg.http_bridge_enabled()).await;
+}
+
+/// Which bot an identity is for: the default workspace's name, its API root and
+/// a fingerprint of its configured bot token (the literal or its reference).
+pub fn bot_key(cfg: &WorkerConfig) -> [u8; 32] {
+    let ws = cfg.default_ws();
+    let mut hash = Sha256::new();
+    for part in [
+        ws.name,
+        ws.api_base_url.trim(),
+        ws.bot_token.unwrap_or_default().trim(),
+    ] {
+        hash.update(part.as_bytes());
+        hash.update([0]);
+    }
+    hash.finalize().into()
+}
+
+/// Refresh the bot identity with `auth.test`. A failure keeps the cached identity
+/// only while it is still the same bot's (a transient error must not blind
+/// mention and self detection); when the default workspace or its bot token
+/// changed, the old bot's identity is cleared instead of being applied to the new
+/// workspace's events.
+async fn refresh_identity(deps: &Arc<Deps>) {
     let cfg = deps.cfg().await;
     if !cfg.has_bot() {
         // The bridge acts as the bot: with only a user token it stays off.
         *deps.identity.write().await = None;
+        *deps.identity_bot.lock().await = None;
         if let Some(reason) = cfg.bridge_blocked() {
             tracing::warn!(reason, "slack bridge stays off");
         }
-    } else {
-        match crate::clients::slack::auth_test(deps).await {
-            Ok(id) => *deps.identity.write().await = Some(id),
-            Err(e) => {
-                // Keep the last-known-good identity: a transient auth.test failure on
-                // reload must not blind mention/self detection. An explicit token
-                // problem surfaces via `slack::config-status` (which does clear it).
+        return;
+    }
+    let key = bot_key(&cfg);
+    match crate::clients::slack::auth_test(deps).await {
+        Ok(id) => {
+            *deps.identity.write().await = Some(id);
+            *deps.identity_bot.lock().await = Some(key);
+        }
+        Err(e) => {
+            let mut bot = deps.identity_bot.lock().await;
+            if *bot == Some(key) {
                 tracing::warn!(error = %e, "failed to refresh Slack identity (keeping cached)");
+            } else {
+                *deps.identity.write().await = None;
+                *bot = None;
+                tracing::warn!(error = %e, "failed to read the new bot's Slack identity; cleared the previous one");
             }
         }
     }
-    // Reconcile from the configuration as it is now, not the snapshot taken
-    // before auth.test: a reload that landed meanwhile (say, one adding an
-    // app_token during boot) must not be undone by this older apply. Applies
-    // are serialized, and each reads the configuration under the lock, so
-    // whichever runs last reconciles to the newest configuration.
-    let _apply = deps.ingress_apply.lock().await;
-    let cfg = deps.cfg().await;
-    reconcile_socket(deps, cfg.socket_enabled()).await;
-    reconcile_http(deps, cfg.http_bridge_enabled()).await;
 }
 
-async fn reconcile_socket(deps: &Arc<Deps>, enabled: bool) {
-    let mut guard = deps.socket_cancel.lock().await;
-    match (enabled, guard.is_some()) {
-        (true, false) => {
-            let cancel = CancellationToken::new();
-            let child = cancel.clone();
-            let deps = deps.clone();
-            tokio::spawn(async move { socket::run(deps, child).await });
-            *guard = Some(cancel);
-            tracing::info!("socket mode enabled (no public URL required)");
+/// What a Socket Mode connection is for: the default workspace it serves, the
+/// app token it was opened with (a fingerprint of the configured value, which
+/// may be a literal token or a `secret://` / `env://` reference) and the API
+/// root it opened it through. A connection whose identity is no longer the
+/// configured one would deliver another workspace's events.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SocketIdentity {
+    workspace: String,
+    app_token: [u8; 32],
+    api_base_url: String,
+}
+
+impl SocketIdentity {
+    /// The identity the configuration asks for; `None` when Socket Mode is off.
+    pub fn of(cfg: &WorkerConfig) -> Option<Self> {
+        if !cfg.socket_enabled() {
+            return None;
         }
-        (false, true) => {
-            if let Some(cancel) = guard.take() {
-                cancel.cancel();
+        let ws = cfg.default_ws();
+        let app_token = cfg.app_token.as_deref().unwrap_or_default().trim();
+        Some(Self {
+            workspace: ws.name.to_string(),
+            app_token: Sha256::digest(app_token.as_bytes()).into(),
+            api_base_url: ws.api_base_url.trim().trim_end_matches('/').to_string(),
+        })
+    }
+}
+
+/// Never prints the app token, not even its fingerprint.
+impl std::fmt::Debug for SocketIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SocketIdentity")
+            .field("workspace", &self.workspace)
+            .field("api_base_url", &self.api_base_url)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The running Socket Mode loop and what it is connected for.
+pub struct RunningSocket {
+    pub identity: SocketIdentity,
+    cancel: CancellationToken,
+}
+
+impl RunningSocket {
+    fn start(deps: &Arc<Deps>, identity: SocketIdentity) -> Self {
+        let cancel = CancellationToken::new();
+        let child = cancel.clone();
+        let deps = deps.clone();
+        tokio::spawn(async move { socket::run(deps, child).await });
+        Self { identity, cancel }
+    }
+
+    /// Closes the connection now (a close frame, then the socket), without
+    /// waiting for Slack to disconnect it.
+    fn stop(self) {
+        self.cancel.cancel();
+    }
+}
+
+/// Make the running Socket Mode connection match `wanted`: start it, leave it
+/// when its identity is unchanged, replace it at once when the default
+/// workspace, the app token or the API root changed, stop it when disabled.
+/// Runs under the apply lock.
+async fn reconcile_socket(deps: &Arc<Deps>, wanted: Option<SocketIdentity>) {
+    let mut guard = deps.socket.lock().await;
+    let unchanged = match (&wanted, guard.as_ref()) {
+        (Some(wanted), Some(running)) => running.identity == *wanted,
+        (None, None) => true,
+        _ => false,
+    };
+    if unchanged {
+        return;
+    }
+    let was_running = guard.is_some();
+    if let Some(running) = guard.take() {
+        running.stop();
+    }
+    match wanted {
+        Some(identity) => {
+            if was_running {
+                tracing::info!(
+                    workspace = %identity.workspace,
+                    "socket mode reconnecting: the default workspace, app token or API root changed"
+                );
+            } else {
+                tracing::info!(workspace = %identity.workspace, "socket mode enabled (no public URL required)");
             }
-            tracing::info!("socket mode disabled");
+            *guard = Some(RunningSocket::start(deps, identity));
         }
-        _ => {}
+        None => tracing::info!("socket mode disabled"),
     }
 }
 
@@ -102,8 +209,8 @@ async fn reconcile_http(deps: &Arc<Deps>, enabled: bool) {
 
 /// Stop both transports on shutdown.
 pub async fn shutdown(deps: &Arc<Deps>) {
-    if let Some(cancel) = deps.socket_cancel.lock().await.take() {
-        cancel.cancel();
+    if let Some(running) = deps.socket.lock().await.take() {
+        running.stop();
     }
     let mut guard = deps.bridge_routes.lock().await;
     dispose_routes(guard.drain(..)).await;
@@ -153,6 +260,35 @@ async fn dispose_routes(routes: impl Iterator<Item = ObserverHandle>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_socket_identity_follows_workspace_app_token_and_api_root() {
+        let base = WorkerConfig {
+            bot_token: "xoxb-a".into(),
+            app_token: Some("xapp-a".into()),
+            ..WorkerConfig::default()
+        };
+        let id = |cfg: &WorkerConfig| SocketIdentity::of(cfg);
+        assert!(id(&base).is_some());
+        assert_eq!(id(&base), id(&base.clone()));
+        let other_token = WorkerConfig {
+            app_token: Some("xapp-b".into()),
+            ..base.clone()
+        };
+        assert_ne!(id(&base), id(&other_token));
+        let other_root = WorkerConfig {
+            api_base_url: "https://slack-gov.com/api".into(),
+            ..base.clone()
+        };
+        assert_ne!(id(&base), id(&other_root));
+        let off = WorkerConfig {
+            app_token: None,
+            ..base.clone()
+        };
+        assert_eq!(id(&off), None);
+        let shown = format!("{:?}", id(&base).unwrap());
+        assert!(!shown.contains("xapp"), "{shown}");
+    }
 
     #[test]
     fn routes_are_posts_under_the_slack_prefix() {

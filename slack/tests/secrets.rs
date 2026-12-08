@@ -71,7 +71,7 @@ async fn a_literal_token_keeps_working() {
         Arc::default(),
     );
     client::call(&deps, "auth.test", json!({})).await.unwrap();
-    client::call_user(&deps, "search.messages", json!({ "query": "q" }))
+    client::call_user(&deps, None, "search.messages", json!({ "query": "q" }))
         .await
         .unwrap();
     let auth: Vec<_> = slack
@@ -101,7 +101,7 @@ async fn an_unresolved_reference_fails_the_call_without_a_fallback_or_a_token() 
         answers,
     );
 
-    let error = client::call_user(&deps, "search.messages", json!({}))
+    let error = client::call_user(&deps, None, "search.messages", json!({}))
         .await
         .unwrap_err()
         .to_string();

@@ -117,6 +117,19 @@ pub struct WorkerConfig {
     /// Timeout for Slack Web API and engine RPCs (ms).
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
+
+    /// More Slack workspaces, by name (`^[a-z0-9][a-z0-9_-]{0,63}$`). Each has
+    /// its own `bot_token` and/or `user_token` and optionally `api_base_url`.
+    /// Functions pick one with their `workspace` argument. The top-level tokens
+    /// remain the default workspace.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub workspaces: crate::workspaces::Workspaces,
+
+    /// Names the entry of `workspaces` that is the default workspace (used when
+    /// a call names none, and by the bridge) instead of the top-level tokens,
+    /// which must then be empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_workspace: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -156,6 +169,8 @@ impl Default for WorkerConfig {
             system_prompt: None,
             functions_allow: default_functions_allow(),
             timeout_ms: default_timeout_ms(),
+            workspaces: Default::default(),
+            default_workspace: None,
         }
     }
 }
@@ -192,6 +207,18 @@ impl WorkerConfig {
         self.signing_secret = self.signing_secret.map(|v| expand_env_with(&v, &lookup));
         self.public_base_url = self.public_base_url.map(|v| expand_env_with(&v, &lookup));
         self.api_base_url = expand_env_with(&self.api_base_url, &lookup);
+        self.default_workspace = self.default_workspace.map(|v| expand_env_with(&v, &lookup));
+        for entry in self.workspaces.values_mut() {
+            entry.bot_token = entry.bot_token.take().map(|v| expand_env_with(&v, &lookup));
+            entry.user_token = entry
+                .user_token
+                .take()
+                .map(|v| expand_env_with(&v, &lookup));
+            entry.api_base_url = entry
+                .api_base_url
+                .take()
+                .map(|v| expand_env_with(&v, &lookup));
+        }
         self.default_channel = self.default_channel.map(|v| expand_env_with(&v, &lookup));
         self.allowed_channels = self
             .allowed_channels
@@ -221,6 +248,8 @@ impl WorkerConfig {
     ///
     /// Explicit non-empty values from configuration always take precedence so
     /// console edits and hot-reloads continue to override the process environment.
+    /// With `default_workspace` set, the top level holds no tokens, so
+    /// `SLACK_BOT_TOKEN` and `SLACK_USER_TOKEN` are not used for it.
     pub fn with_env_fallback(self) -> Self {
         self.with_env_lookup(|name| std::env::var(name).ok())
     }
@@ -229,20 +258,29 @@ impl WorkerConfig {
     where
         F: Fn(&str) -> Option<String>,
     {
+        // A blank `default_workspace` (a cleared field, an unset template) is unset.
+        self.default_workspace = self
+            .default_workspace
+            .take()
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty());
         let non_empty_env = |name: &str| {
             lookup(name)
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
         };
-        if self.bot_token.trim().is_empty()
+        let top_level_tokens = self.default_workspace.is_none();
+        if top_level_tokens
+            && self.bot_token.trim().is_empty()
             && let Some(token) = non_empty_env(BOT_TOKEN_ENV)
         {
             self.bot_token = token;
         }
-        if !self
-            .user_token
-            .as_deref()
-            .is_some_and(|v| !v.trim().is_empty())
+        if top_level_tokens
+            && !self
+                .user_token
+                .as_deref()
+                .is_some_and(|v| !v.trim().is_empty())
         {
             self.user_token = non_empty_env(USER_TOKEN_ENV);
         }
@@ -292,32 +330,27 @@ impl WorkerConfig {
     /// hot-reload. A `secret://` reference counts as set; whether it resolves is
     /// checked when it is used.
     pub fn validate(&self) -> Result<(), String> {
-        if !self.has_bot() && !self.has_user() {
-            return Err(format!(
-                "set bot_token or user_token (or both) in configuration, or export {BOT_TOKEN_ENV} or {USER_TOKEN_ENV}"
-            ));
-        }
         api_base(&self.api_base_url).map_err(|e| format!("api_base_url: {e}"))?;
-        Ok(())
+        self.validate_workspaces()
     }
 
-    /// A bot token is configured (literal or reference).
+    /// The default workspace has a bot token (literal or reference).
     pub fn has_bot(&self) -> bool {
-        !self.bot_token.trim().is_empty()
+        self.default_ws().has_bot()
     }
 
-    /// A user token is configured (literal or reference).
+    /// The default workspace has a user token (literal or reference).
     pub fn has_user(&self) -> bool {
-        self.user_token
-            .as_deref()
-            .is_some_and(|t| !t.trim().is_empty())
+        self.default_ws().has_user()
     }
 
     /// Why a configured bridge transport stays off, if it does: the bridge
-    /// posts, streams and approves as the bot, so it needs a bot token.
+    /// posts, streams and approves as the default workspace's bot, so it needs
+    /// that bot token.
     pub fn bridge_blocked(&self) -> Option<&'static str> {
-        (!self.has_bot() && self.bridge_transport_configured())
-            .then_some("the bridge needs a bot_token; it stays off while only a user_token is set")
+        (!self.has_bot() && self.bridge_transport_configured()).then_some(
+            "the bridge needs a bot_token in the default workspace; it stays off while only a user_token is set",
+        )
     }
 
     fn bridge_transport_configured(&self) -> bool {
@@ -329,11 +362,6 @@ impl WorkerConfig {
                 .as_deref()
                 .is_some_and(|s| !s.trim().is_empty())
                 && self.public_base_url().is_some())
-    }
-
-    /// The validated Slack Web API root, without a trailing slash.
-    pub fn api_base(&self) -> Result<String, String> {
-        api_base(&self.api_base_url).map_err(|e| format!("api_base_url: {e}"))
     }
 
     /// Socket Mode is active when an app-level token (`xapp-`) and a bot token
@@ -619,7 +647,7 @@ mod tests {
     #[test]
     fn api_base_accepts_only_slack_roots_and_loopback_http() {
         assert_eq!(
-            WorkerConfig::default().api_base().as_deref(),
+            WorkerConfig::default().default_ws().api_base().as_deref(),
             Ok("https://slack.com/api")
         );
         for (ok, canonical) in [
@@ -794,5 +822,83 @@ mod api_base_env_tests {
         .expand_process_env_with(env);
         assert_eq!(cfg.api_base_url, "https://slack-gov.com/api");
         cfg.validate().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod workspace_env_tests {
+    use super::*;
+    use crate::workspaces::WorkspaceConfig;
+
+    fn env(name: &str) -> Option<String> {
+        match name {
+            BOT_TOKEN_ENV => Some("xoxb-from-env".into()),
+            USER_TOKEN_ENV => Some("xoxp-from-env".into()),
+            "ACME_USER" => Some("xoxp-acme".into()),
+            _ => None,
+        }
+    }
+
+    fn named() -> WorkerConfig {
+        WorkerConfig {
+            default_workspace: Some("acme".into()),
+            workspaces: [(
+                "acme".to_string(),
+                WorkspaceConfig {
+                    bot_token: None,
+                    user_token: Some("${ACME_USER}".into()),
+                    api_base_url: None,
+                },
+            )]
+            .into(),
+            ..WorkerConfig::default()
+        }
+    }
+
+    #[test]
+    fn an_exported_token_does_not_fill_the_top_level_of_a_named_default() {
+        let cfg = named().expand_process_env_with(env).with_env_lookup(env);
+        assert_eq!(cfg.bot_token, "");
+        assert_eq!(cfg.user_token, None);
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn a_default_workspace_template_expands_against_the_worker_env() {
+        let env = |name: &str| match name {
+            "SLACK_DEFAULT_WORKSPACE" => Some("acme".into()),
+            "ACME_USER" => Some("xoxp-acme".into()),
+            _ => None,
+        };
+        let cfg = WorkerConfig {
+            default_workspace: Some("${SLACK_DEFAULT_WORKSPACE}".into()),
+            ..named()
+        }
+        .expand_process_env_with(env)
+        .with_env_lookup(env);
+        assert_eq!(cfg.default_workspace.as_deref(), Some("acme"));
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn a_blank_default_workspace_is_unset() {
+        let cfg = WorkerConfig {
+            default_workspace: Some("  ".into()),
+            ..WorkerConfig::default()
+        }
+        .with_env_lookup(env);
+        assert_eq!(cfg.default_workspace, None);
+        // So the env fallback fills the top level, and it validates.
+        assert_eq!(cfg.bot_token, "xoxb-from-env");
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn templates_in_a_workspace_entry_expand_against_the_worker_env() {
+        let cfg = named().expand_process_env_with(env);
+        assert_eq!(
+            cfg.workspaces["acme"].user_token.as_deref(),
+            Some("xoxp-acme")
+        );
     }
 }
