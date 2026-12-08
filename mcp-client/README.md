@@ -97,7 +97,7 @@ An entry with `command` instead of `url` runs a local process: see stdio servers
 
 A server that leaves `ready` keeps its functions registered. Until it is back, a call answers `` `<server>` MCP unavailable (`<state>`) `` with how long it has been so.
 
-**Fixed limits**, none configurable: 120 s per call, after which the outcome is unknown; 120 KiB per result's `content`, longer text is cut and ends with a hint to narrow the query (a tool with a view or an `outputSchema` may add `structuredContent` and `_meta` of up to 120 KiB each, see [Views and typed results](#views-and-typed-results)); reconnect backoff from 1 s, doubling to 60 s.
+**Fixed limits**, none configurable: 120 s per call, after which the outcome is unknown; 120 KiB per result's `content`, longer text is cut and ends with a hint to narrow the query (a tool with a view or an `outputSchema` may add `structuredContent` and `_meta`, see [Views and typed results](#views-and-typed-results)); reconnect backoff from 1 s, doubling to 60 s.
 
 ## Authentication
 
@@ -144,11 +144,9 @@ iii call mcp-client::login::start --json '{"server": "linear-me"}'
 
 The sign-in waits 10 minutes; `mcp-client::login::cancel` drops it. After you sign in, the browser comes back to the callback route on the http worker, which shows the result and what to do next (connected, authorization received but connection not confirmed, access denied, or could not complete), and the server turns `ready`.
 
-**The redirect URI to register** with a provider that needs a fixed one is `http://127.0.0.1:<http worker port>/mcp-client/oauth/callback` (or the public URL's, below), port 3111 unless the [http worker](https://github.com/iii-hq/workers/blob/main/http/README.md) is configured otherwise. `mcp-client::servers::list` returns the exact value as `callback_url`.
+**The redirect URI to register** with a provider that needs a fixed one is `http://127.0.0.1:<http worker port>/mcp-client/oauth/callback`, port 3111 unless the [http worker](https://github.com/iii-hq/workers/blob/main/http/README.md) is configured otherwise. `mcp-client::servers::list` returns the exact value as `callback_url`.
 
-**When people sign in from other machines,** set `III_MCP_CLIENT_PUBLIC_URL` in the worker's environment to the origin their browsers reach the http worker at, such as `https://engine.example.com:3111` (https, or http on a loopback host; no path). The redirect URI becomes `<that origin>/mcp-client/oauth/callback`, the browser comes straight back to the engine, and nothing is pasted. A value that is not such an origin stops the worker at start. The provider never calls that address, so it may be one only your own network reaches. A server that signs in with a `client_id` you registered, or a `client_metadata_url` document, needs the new address added to that registration or document; dynamic registration picks it up by itself.
-
-**When the browser is on another machine** and no public URL is set, it cannot reach that address. Sign in anyway, then paste the whole address the browser ended on into the MCP client page, or call:
+**When the browser is on another machine**, it cannot reach that address. Sign in anyway, then paste the whole address the browser ended on into the MCP client page, or call:
 
 ```bash
 iii call mcp-client::login::complete --json '{"callback_url": "<the address the browser ended on>"}'
@@ -168,7 +166,7 @@ The same path works when the http worker is not installed. The worker then logs 
 - Removing a server clears its session; disabling it does not.
 - Without `client_id` or `client_metadata_url`, each sign-in registers a new client with the provider.
 
-**The callback route is reachable from the network** when the http worker binds `0.0.0.0`, its default. That grants nothing: a request does something only with the `state` of a sign-in this worker started less than 10 minutes ago, and the code it carries is useless without a verifier that never leaves this worker's memory. A wrong or missing `state` consumes nothing. Every request gets one of four fixed pages, none of which repeats anything from the request or is cached; a wrong, missing, expired or reused `state` gets the same generic one. The route answers within 20 s of the request unless the provider's token endpoint is slower; a connection still starting then is reported as not confirmed. The redirect URI names `127.0.0.1`, or the public URL when `III_MCP_CLIENT_PUBLIC_URL` is set.
+**The callback route is reachable from the network** when the http worker binds `0.0.0.0`, its default. That grants nothing: a request does something only with the `state` of a sign-in this worker started less than 10 minutes ago, and the code it carries is useless without a verifier that never leaves this worker's memory. A wrong or missing `state` consumes nothing. Every request gets one of four fixed pages, none of which repeats anything from the request or is cached; a wrong, missing, expired or reused `state` gets the same generic one. The route answers within 20 s of the request unless the provider's token endpoint is slower; a connection still starting then is reported as not confirmed. The redirect URI always names `127.0.0.1`.
 
 ## stdio servers
 
