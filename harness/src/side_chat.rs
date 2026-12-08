@@ -698,7 +698,32 @@ async fn tag(
         "open",
     );
     lock.account = parent.account.clone();
-    crate::state::put_turn(&deps.iii, &seeded_record(parent, side_chat_id), timeout).await?;
+    let mut seeded = seeded_record(parent, side_chat_id);
+    // The side chat's context meter starts at its conversation's (W1.5):
+    // the newer of the turn's snapshot and the stored one, as
+    // `harness::status` reads it. None yet: no snapshot, as before.
+    let stored = match crate::context_snapshot::get(&deps.iii, &parent.session_id, timeout).await {
+        Ok(stored) => stored,
+        Err(error) => {
+            tracing::warn!(session_id = %parent.session_id, %error, "conversation's context snapshot unreadable; the side chat starts without one");
+            None
+        }
+    };
+    let inherited =
+        crate::context_snapshot::newest(parent.context_snapshot.clone(), stored).map(|snapshot| {
+            crate::context_snapshot::inherited(
+                &snapshot,
+                side_chat_id,
+                &seeded.turn_id,
+                entry_id,
+                seeded.created_at,
+            )
+        });
+    seeded.context_snapshot = inherited.clone();
+    crate::state::put_turn(&deps.iii, &seeded, timeout).await?;
+    if let Some(snapshot) = &inherited {
+        crate::context_snapshot::put(&deps.iii, snapshot, timeout).await?;
+    }
     save_lock(deps, &lock).await?;
     let mut patch = MetaPatch {
         description: Some(String::new()),

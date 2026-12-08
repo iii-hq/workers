@@ -969,6 +969,7 @@ pub(crate) fn foreign_snapshot(rec: &ExtTurnRecord) -> Option<ContextSnapshotV1>
         prompt_sections_fallback: None,
         prefix_divergences: Vec::new(),
         autocompact: None,
+        inherited: None,
         timestamp: rec.last_report_at.unwrap_or(rec.started_at),
     })
 }

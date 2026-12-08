@@ -531,6 +531,64 @@ async fn open_forks_at_the_last_reply_and_locks_the_conversations_turn() {
     assert!(fake.calls_to("session::append").is_empty());
 }
 
+/// chat-ux W1.5: the side chat's meter starts at its conversation's
+/// numbers, marked `inherited`, at a cost of its own of 0.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn side_chat_opens_with_the_parent_snapshot() {
+    let fake = Fake::with_conversation().await;
+    let parent: crate::context_snapshot::ContextSnapshotV1 = serde_json::from_value(json!({
+        "session_id": MAIN, "turn_id": "t_main", "step": 4, "model": "claude-opus-5-5",
+        "provider": "anthropic", "usable": 852_000, "effective_max_output_tokens": 64_000,
+        "total": 41_000, "free": 811_000,
+        "categories": {
+            "system_prompt": 8_000, "summary": 0, "skills": 5_400, "tools": 1_100,
+            "messages": { "user": 9_000, "assistant": 9_000, "function_result": 8_000, "custom": 200 },
+            "overhead": 1_000, "hook_guidance": 300
+        },
+        "compacted": false,
+        "usage": { "input": 40_100, "output": 900, "cost_usd": 0.004 },
+        "session_cost_usd": 0.022,
+        "autocompact": { "rule": { "scope": "global" }, "setting_tokens": 40_000 },
+        "timestamp": 5_000
+    }))
+    .unwrap();
+    crate::context_snapshot::put(&fake.deps.iii, &parent, TIMEOUT)
+        .await
+        .unwrap();
+    let sid = fake.open().await.session_id;
+
+    let stored = fake.state("harness_context", &sid);
+    assert_eq!(
+        stored["inherited"],
+        json!({ "tokens": 41_000, "session_id": MAIN, "entry_id": "e_a2" })
+    );
+    assert_eq!(stored["session_id"], sid.as_str());
+    assert_eq!(stored["total"], 41_000);
+    assert_eq!(
+        stored["categories"],
+        serde_json::to_value(&parent.categories).unwrap()
+    );
+    assert_eq!(stored["session_cost_usd"], 0.0);
+    assert!(stored.get("usage").is_none());
+    assert_eq!(stored["autocompact"]["setting_tokens"], 40_000);
+    let seeded = fake.turn(&sid).await.unwrap();
+    let snapshot = seeded.context_snapshot.expect("the record carries it too");
+    assert_eq!(snapshot.turn_id, seeded.turn_id);
+    assert_eq!(serde_json::to_value(&snapshot).unwrap(), stored);
+    // The conversation's own snapshot is untouched.
+    assert!(
+        fake.state("harness_context", MAIN)
+            .get("inherited")
+            .is_none()
+    );
+
+    // Without a conversation snapshot, none (as before).
+    let bare = Fake::with_conversation().await;
+    let sid = bare.open().await.session_id;
+    assert_eq!(bare.state("harness_context", &sid), Value::Null);
+    assert!(bare.turn(&sid).await.unwrap().context_snapshot.is_none());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_at_an_entry_with_a_quote() {
     let fake = Fake::with_conversation().await;

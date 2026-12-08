@@ -176,7 +176,60 @@ pub struct ContextSnapshotV1 {
     /// predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autocompact: Option<crate::autocompact::SnapshotAutocompactV1>,
+    /// A side chat's context came from its conversation: the conversation's
+    /// snapshot at the fork, carried into each next snapshot of the side
+    /// chat until a compaction replaces the copied history (chat-ux W1.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited: Option<InheritedV1>,
     pub timestamp: i64,
+}
+
+/// Where a side chat's context came from (chat-ux W1.5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct InheritedV1 {
+    /// The conversation's context total when the side chat opened.
+    pub tokens: u64,
+    /// The conversation.
+    pub session_id: String,
+    /// The conversation's entry the side chat was forked at.
+    pub entry_id: String,
+}
+
+/// A side chat's first snapshot: its conversation's, under the side chat's
+/// session and turn, marked `inherited`, with its own cost at 0 and no
+/// usage of its own yet. The conversation's autocompact setting stays: a
+/// side chat follows its conversation's rule.
+pub fn inherited(
+    parent: &ContextSnapshotV1,
+    session_id: &str,
+    turn_id: &str,
+    entry_id: &str,
+    timestamp: i64,
+) -> ContextSnapshotV1 {
+    ContextSnapshotV1 {
+        session_id: session_id.to_string(),
+        turn_id: turn_id.to_string(),
+        step: 0,
+        session_cost_usd: Some(0.0),
+        usage: None,
+        prefix_divergences: Vec::new(),
+        inherited: Some(InheritedV1 {
+            tokens: parent.total,
+            session_id: parent.session_id.clone(),
+            entry_id: entry_id.to_string(),
+        }),
+        timestamp,
+        ..parent.clone()
+    }
+}
+
+/// What a step's snapshot takes from the session's previous one: the
+/// rewritten-row log and a side chat's `inherited` mark.
+pub fn carry_forward(next: &mut ContextSnapshotV1, prior: Option<&ContextSnapshotV1>) {
+    next.prefix_divergences = prior
+        .map(|prior| prior.prefix_divergences.clone())
+        .unwrap_or_default();
+    next.inherited = prior.and_then(|prior| prior.inherited.clone());
 }
 
 /// One generation that rewrote a row an earlier request of the session had
@@ -403,6 +456,8 @@ pub fn after_compaction(
     next.compacted = true;
     next.summarized_head_tokens = Some(summarized_head_tokens);
     next.usage = None;
+    // The copied history is summarised now: the window is the side chat's.
+    next.inherited = None;
     next.timestamp = timestamp;
     next
 }
@@ -988,6 +1043,83 @@ mod tests {
         );
     }
 
+    fn parent_snapshot() -> ContextSnapshotV1 {
+        let mut parent = step_snapshot(true);
+        parent.session_id = "s_main".into();
+        parent.session_cost_usd = Some(0.42);
+        parent.usage = Some(Usage {
+            input: Some(480_000),
+            output: Some(900),
+            ..Default::default()
+        });
+        parent
+    }
+
+    /// chat-ux W1.5: a side chat opens with its conversation's numbers,
+    /// marked, at its own cost of 0.
+    #[test]
+    fn side_chat_cost_starts_at_zero() {
+        let parent = parent_snapshot();
+        let side = inherited(&parent, "s_side", "t_side", "e_a2", 9_000);
+        assert_eq!(side.session_id, "s_side");
+        assert_eq!((side.turn_id.as_str(), side.step), ("t_side", 0));
+        assert_eq!(side.session_cost_usd, Some(0.0));
+        assert_eq!(side.usage, None);
+        assert_eq!(side.total, parent.total);
+        assert_eq!(side.categories, parent.categories);
+        assert_eq!(side.autocompact, parent.autocompact);
+        assert_eq!(
+            side.inherited,
+            Some(InheritedV1 {
+                tokens: parent.total,
+                session_id: "s_main".into(),
+                entry_id: "e_a2".into(),
+            })
+        );
+        let wire = serde_json::to_value(&side).unwrap();
+        assert_eq!(
+            wire["inherited"],
+            json!({ "tokens": parent.total, "session_id": "s_main", "entry_id": "e_a2" })
+        );
+        assert_eq!(wire["session_cost_usd"], 0.0);
+        assert!(wire.get("usage").is_none());
+        // A conversation's own snapshot carries no mark.
+        assert!(
+            serde_json::to_value(&parent)
+                .unwrap()
+                .get("inherited")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn inherited_is_carried_forward() {
+        let side = inherited(&parent_snapshot(), "s_side", "t_side", "e_a2", 9_000);
+        let mut next = step_snapshot(false);
+        next.session_id = "s_side".into();
+        carry_forward(&mut next, Some(&side));
+        assert_eq!(next.inherited, side.inherited);
+        // Absent in the store (an ordinary conversation), absent after.
+        let mut plain = step_snapshot(false);
+        carry_forward(&mut plain, Some(&step_snapshot(false)));
+        assert_eq!(plain.inherited, None);
+        carry_forward(&mut plain, None);
+        assert_eq!(plain.inherited, None);
+    }
+
+    #[test]
+    fn inherited_dropped_after_compaction() {
+        let side = inherited(&parent_snapshot(), "s_side", "t_side", "e_a2", 9_000);
+        let next = after_compaction(&side, SnapshotMessagesV1::default(), 2_500, 3_000, 1, 9_500);
+        assert_eq!(next.inherited, None);
+        assert!(
+            serde_json::to_value(&next)
+                .unwrap()
+                .get("inherited")
+                .is_none()
+        );
+    }
+
     #[test]
     fn the_newer_snapshot_wins() {
         let old = step_snapshot(false);
@@ -1062,6 +1194,7 @@ mod tests {
             prompt_sections_fallback: None,
             prefix_divergences: Vec::new(),
             autocompact: None,
+            inherited: None,
             timestamp: 1,
         };
 
@@ -1144,6 +1277,7 @@ mod tests {
                 cache_read: Some(7_000),
             }],
             autocompact: None,
+            inherited: None,
             timestamp: 1_722_700_000_000,
         };
         let mut value = serde_json::to_value(&snapshot).unwrap();

@@ -1800,11 +1800,7 @@ async fn generate_step(
                 .unwrap_or(0.0)
                 + step_cost
         });
-        snapshot.prefix_divergences = prior
-            .ok()
-            .flatten()
-            .map(|p| p.prefix_divergences)
-            .unwrap_or_default();
+        crate::context_snapshot::carry_forward(snapshot, prior.ok().flatten().as_ref());
         let provider_note = outcome
             .message
             .warnings
@@ -5381,6 +5377,7 @@ fn build_context_snapshot(
             .autocompact
             .as_ref()
             .map(|autocompact| autocompact.snapshot(assembled.usable)),
+        inherited: None,
         timestamp: AgentMessage::now_ms(),
     }
 }
