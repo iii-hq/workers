@@ -1556,6 +1556,7 @@ export function ChatView({
   const modelSwitch = useModelSwitch({
     backend,
     sessionId: conversation.id,
+    harness: harnessId,
     currentModel: effectiveModel,
     models: modelOptions,
     draft: conversation.draft === true,
