@@ -915,6 +915,38 @@ pub async fn resolve_route(
 mod tests {
     use super::*;
 
+    /// chat-ux W1.2: llm-router's `pricing.tiers` (1.7.0) reaches the Chat
+    /// untouched: rows are passed through, not retyped.
+    #[test]
+    fn harnesses_models_keeps_pricing_tiers() {
+        let pricing = json!({
+            "input": 0.1, "output": 0.5, "cache_read": 0.01, "cache_write": 0.125,
+            "tiers": [{
+                "above_prompt_tokens": 100_000,
+                "input": 0.5, "output": 2.5, "cache_read": 0.05, "cache_write": 0.625
+            }]
+        });
+        let row = json!({
+            "id": "claude-haiku-5-5", "provider": "anthropic",
+            "display_name": "Claude Haiku 5.5", "context_window": 1_000_000,
+            "max_output_tokens": 128_000, "pricing": pricing,
+            "a_field_from_a_later_router": { "kept": true }
+        });
+        let list = model_list(
+            III.to_string(),
+            Some(&json!([{ "id": "anthropic", "display_name": "Anthropic" }])),
+            Some(&json!([row.clone()])),
+            "llm-router",
+        );
+        assert_eq!(list.models.len(), 1);
+        let wire = serde_json::to_value(&list).unwrap();
+        assert_eq!(wire["models"][0], row);
+        assert_eq!(
+            wire["models"][0]["pricing"]["tiers"][0]["above_prompt_tokens"],
+            100_000
+        );
+    }
+
     fn codex(state: &str) -> Value {
         json!({
             "id": "codex",
