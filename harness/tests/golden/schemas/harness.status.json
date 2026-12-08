@@ -438,7 +438,7 @@
             "$ref": "#/definitions/SnapshotCategoriesV1"
           },
           "compacted": {
-            "description": "The context carries a conversation summary: compacted on this step, or anchored on an earlier compaction entry (a previous step, the console's `/compact`). The summary's tokens count in `system_prompt`.",
+            "description": "The context carries a conversation summary: compacted on this step, or anchored on an earlier compaction entry (a previous step, the console's `/compact`). The summary's tokens count in `categories.summary`, or in `system_prompt` without it.",
             "type": "boolean"
           },
           "effective_max_output_tokens": {
@@ -926,8 +926,17 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "summary": {
+            "description": "The compaction summary section of the system prompt, apart from `system_prompt` (0 without a summary). Absent when the context-manager predates `breakdown.summary_tokens` (1.4.0): the summary then counts in `system_prompt`, as before.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "system_prompt": {
-            "description": "Final assembled system prompt excluding tokens attributed to `skills`: identity, per-step aids, and any compaction summary section.",
+            "description": "Final assembled system prompt excluding tokens attributed to `skills` and `summary`: identity, per-step aids, and the compaction summary section only when the context-manager does not report it apart.",
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
