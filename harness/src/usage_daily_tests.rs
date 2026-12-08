@@ -317,3 +317,113 @@ fn usage_request_takes_the_engine_caller_field() {
         serde_json::from_value(json!({ "_caller_worker_id": "w_1", "from_ms": 5 })).unwrap();
     assert_eq!((req.from_ms, req.to_ms), (Some(5), None));
 }
+
+/// Prevents: a conversation with hundreds of sub-agents growing its row
+/// without end. The first 50 are listed (each once); past them a sub-agent
+/// counts once per turn it runs.
+#[test]
+fn subagent_ids_are_bounded() {
+    let mut day = DailyRow::default();
+    for i in 0..SUBAGENTS_LISTED {
+        let child = format!("s_child_{i}");
+        day.add_generation_of_turn(HAIKU, Some(&usage(10, 1, Some(0.001))), Some(&child), true);
+        day.add_generation_of_turn(HAIKU, Some(&usage(10, 1, Some(0.001))), Some(&child), false);
+    }
+    assert_eq!(day.subagents.sessions.len(), SUBAGENTS_LISTED);
+    assert_eq!(day.subagents.count(), 50);
+    // Past the list: one per turn, not per generation; a listed one adds none.
+    day.add_generation_of_turn(
+        HAIKU,
+        Some(&usage(10, 1, Some(0.001))),
+        Some("s_late"),
+        true,
+    );
+    day.add_generation_of_turn(
+        HAIKU,
+        Some(&usage(10, 1, Some(0.001))),
+        Some("s_late"),
+        false,
+    );
+    day.add_generation_of_turn(
+        HAIKU,
+        Some(&usage(10, 1, Some(0.001))),
+        Some("s_child_0"),
+        true,
+    );
+    assert_eq!(day.subagents.sessions.len(), SUBAGENTS_LISTED);
+    assert_eq!(day.subagents.count(), 51);
+    assert!(close(day.subagents.cost_usd, 0.103));
+    let stored = serde_json::to_value(&day).unwrap();
+    assert_eq!(stored["subagents"]["count"], 51);
+    // Over two days: listed ids once, the unlisted added.
+    let mut next = DailyRow::default();
+    next.add_generation_of_turn(
+        HAIKU,
+        Some(&usage(10, 1, Some(0.001))),
+        Some("s_child_0"),
+        true,
+    );
+    let answer = run(vec![(0, "s_main", day), (1, "s_main", next)]);
+    assert_eq!(answer.conversations[0].subagents.count, 51);
+    // A row from 1.18.0 (every id, no count) reads as before.
+    let old: DailyRow = serde_json::from_value(json!({
+        "models": {}, "subagents": { "sessions": ["a", "b", "c"], "cost_usd": 0.0 } }))
+    .unwrap();
+    assert_eq!(old.subagents.count(), 3);
+}
+
+/// Rows older than 400 days are dropped; others and foreign keys stay.
+#[test]
+fn rows_older_than_400_days_are_dropped() {
+    let today = 20_000;
+    let keys = vec![
+        row_key(today, "s_a"),
+        row_key(today - KEPT_DAYS, "s_b"),
+        row_key(today - KEPT_DAYS - 1, "s_c"),
+        row_key(today - 2_000, "s_d"),
+        "not-a-row".to_string(),
+    ];
+    let past: Vec<&String> = keys_past(&keys, today);
+    assert_eq!(past, [&keys[2], &keys[3]]);
+}
+
+/// A window is at most 366 days: longer is refused before anything is read.
+#[tokio::test]
+async fn usage_window_capped() {
+    let request = |from_ms: i64, to_ms: i64| UsageRequestV1 {
+        from_ms: Some(from_ms),
+        to_ms: Some(to_ms),
+    };
+    assert_eq!(
+        window(&request(0, MAX_WINDOW_DAYS * DAY_MS), 0).unwrap(),
+        (0, MAX_WINDOW_DAYS * DAY_MS)
+    );
+    let now = 400 * DAY_MS;
+    assert_eq!(
+        window(&UsageRequestV1::default(), now).unwrap(),
+        (now - 30 * DAY_MS, now)
+    );
+    for refused in [
+        request(0, MAX_WINDOW_DAYS * DAY_MS + 1),
+        request(i64::MIN, DAY_MS),
+        request(DAY_MS, 0),
+        UsageRequestV1 {
+            from_ms: Some(0),
+            to_ms: None,
+        },
+    ] {
+        assert!(
+            matches!(window(&refused, now), Err(HarnessError::InvalidRequest(_))),
+            "{refused:?}"
+        );
+    }
+    // The handler refuses before reading anything.
+    let deps = crate::functions::observe::tests::disconnected_deps();
+    let error = super::usage(&deps, request(0, (MAX_WINDOW_DAYS + 1) * DAY_MS))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, HarnessError::InvalidRequest(m) if m.contains("366 days")),
+        "{error:?}"
+    );
+}

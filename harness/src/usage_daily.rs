@@ -10,12 +10,14 @@
 //!  "models": {"anthropic::claude-haiku-5-5": {"turns": 3, "input_tokens": 41000,
 //!             "output_tokens": 900, "cache_read_tokens": 0, "cache_write_tokens": 0,
 //!             "cost_usd": 0.004}},
-//!  "subagents": {"sessions": ["s_child"], "cost_usd": 0.001}}
+//!  "subagents": {"sessions": ["s_child"], "count": 1, "cost_usd": 0.001}}
 //! ```
 //!
 //! * Each generation adds its usage when it ends (the usage its context
 //!   snapshot is stamped with), under its provider and model. A sub-agent's
-//!   generation goes to its root's row, and to `subagents` too.
+//!   generation goes to its root's row, and to `subagents` too: its session
+//!   is listed once, the first 50 of a row only; past those, `count` adds
+//!   one per turn a sub-agent not listed runs.
 //! * A root turn (a conversation's or a side chat's) adds one `turns` when it
 //!   ends, under the model it ran on: `turns` count root turns.
 //! * A generation whose cost the provider did not report adds 0 and is
@@ -26,7 +28,13 @@
 //!   as a conversation, a conversation moved to another project).
 //!
 //! The ledger starts with this version: a window that begins before its first
-//! day is not `complete`.
+//! day is not `complete`. A window is at most 366 days, and rows older than
+//! 400 days are dropped (the first write of each UTC day in a process lists
+//! the scope's keys).
+//!
+//! Rows are read, changed and written under a lock of this process: the
+//! ledger assumes one harness process per engine. Two at once (an overlap
+//! during a redeploy) can lose an increment.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, OnceLock};
@@ -52,7 +60,8 @@ pub const USAGE_DESC: &str = "Internal control-plane: tokens and cost over a win
      count, cost_usd }), conversations_truncated, side_chats { count, cost_usd }, projects: [{ project_id \
      (null: no project), name, conversations, cost_usd }] }. Every counter row is { turns (root turns), \
      input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd }. `complete` is false \
-     when the window starts before the ledger's first day or a provider left a cost unreported (counted 0).";
+     when the window starts before the ledger's first day or a provider left a cost unreported (counted 0). \
+     A window over 366 days is refused (invalid_request).";
 
 /// The daily ledger's state scope.
 pub const DAILY_SCOPE: &str = "harness_usage_daily";
@@ -65,6 +74,12 @@ pub const CONVERSATIONS_SHOWN: usize = 50;
 pub const NO_PROJECT_NAME: &str = "No project";
 /// Rows read at once.
 const READ_CONCURRENCY: usize = 16;
+/// The longest window, in days.
+pub const MAX_WINDOW_DAYS: i64 = 366;
+/// Rows older than this many days are dropped.
+pub const KEPT_DAYS: i64 = 400;
+/// Sub-agent sessions a row lists; past them, `count` alone grows.
+pub const SUBAGENTS_LISTED: usize = 50;
 
 // ── the ledger ──
 
@@ -111,11 +126,29 @@ fn is_zero(value: &u64) -> bool {
 /// The sub-agents' share of a row.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SubagentLedger {
-    /// The sub-agent sessions that generated, each once.
+    /// The sub-agent sessions that generated, each once, the first
+    /// [`SUBAGENTS_LISTED`] only.
     #[serde(default)]
     pub sessions: Vec<String>,
+    /// Sub-agents counted: the listed ones, and past them one per turn of a
+    /// sub-agent not listed. Absent (0) in a row written before 1.18.1,
+    /// which lists every one: [`SubagentLedger::count`] reads either.
+    #[serde(default, rename = "count", skip_serializing_if = "is_zero")]
+    pub counted: u64,
     #[serde(default)]
     pub cost_usd: f64,
+}
+
+impl SubagentLedger {
+    /// The sub-agents of the row.
+    pub fn count(&self) -> u64 {
+        self.counted.max(self.sessions.len() as u64)
+    }
+
+    /// The ones counted past the listed sessions.
+    fn unlisted(&self) -> u64 {
+        self.count() - self.sessions.len() as u64
+    }
 }
 
 impl Counters {
@@ -159,12 +192,30 @@ impl DailyRow {
     /// A generation's usage, under `model`; `subagent` names the sub-agent
     /// session that generated it, `None` for the root itself.
     pub fn add_generation(&mut self, model: &str, usage: Option<&Usage>, subagent: Option<&str>) {
+        self.add_generation_of_turn(model, usage, subagent, false);
+    }
+
+    /// [`DailyRow::add_generation`]; `turn_start` says it is the first
+    /// generation of its turn, which counts a sub-agent past the listed ones.
+    pub fn add_generation_of_turn(
+        &mut self,
+        model: &str,
+        usage: Option<&Usage>,
+        subagent: Option<&str>,
+        turn_start: bool,
+    ) {
         let counters = Counters::of_generation(usage);
         if let Some(session_id) = subagent {
-            if !self.subagents.sessions.iter().any(|s| s == session_id) {
-                self.subagents.sessions.push(session_id.to_string());
+            let ledger = &mut self.subagents;
+            if !ledger.sessions.iter().any(|s| s == session_id) {
+                if ledger.sessions.len() < SUBAGENTS_LISTED {
+                    ledger.counted = ledger.count() + 1;
+                    ledger.sessions.push(session_id.to_string());
+                } else if turn_start {
+                    ledger.counted = ledger.count() + 1;
+                }
             }
-            self.subagents.cost_usd += counters.cost_usd;
+            ledger.cost_usd += counters.cost_usd;
         }
         self.models
             .entry(model.to_string())
@@ -282,6 +333,37 @@ async fn root_of(deps: &Deps, record: &TurnRecord) -> Result<String, HarnessErro
     Ok(root)
 }
 
+/// The keys of rows older than [`KEPT_DAYS`] before `today`.
+pub fn keys_past(keys: &[String], today: i64) -> Vec<&String> {
+    keys.iter()
+        .filter(|key| parse_key(key).is_some_and(|(day, _)| day < today - KEPT_DAYS))
+        .collect()
+}
+
+/// Whether this write prunes the ledger: the first of each UTC day in this
+/// process.
+fn prune_due(today: i64) -> bool {
+    static PRUNED_ON: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(i64::MIN);
+    PRUNED_ON.swap(today, std::sync::atomic::Ordering::Relaxed) != today
+}
+
+/// Drop the rows older than [`KEPT_DAYS`]. Best effort.
+async fn prune_rows(deps: &Deps, today: i64, timeout: u64) {
+    let keys = match crate::state::list_keys(&deps.iii, DAILY_SCOPE, timeout).await {
+        Ok(keys) => keys,
+        Err(error) => {
+            tracing::debug!(%error, "could not list the daily usage rows");
+            return;
+        }
+    };
+    for key in keys_past(&keys, today) {
+        if let Err(error) = crate::state::state_delete(&deps.iii, DAILY_SCOPE, key, timeout).await {
+            tracing::debug!(%error, key, "could not drop an old daily usage row");
+            return;
+        }
+    }
+}
+
 /// Read, change and write `root`'s row of today. A new row takes the root's
 /// side-chat mark and project from its session.
 async fn update_row(
@@ -290,8 +372,12 @@ async fn update_row(
     change: impl FnOnce(&mut DailyRow),
 ) -> Result<(), HarnessError> {
     let now = AgentMessage::now_ms();
-    let key = row_key(now.div_euclid(DAY_MS), root);
+    let today = now.div_euclid(DAY_MS);
+    let key = row_key(today, root);
     let timeout = deps.cfg().await.session_timeout_ms;
+    if prune_due(today) {
+        prune_rows(deps, today, timeout).await;
+    }
     let _guard = deps.locks.guard(&format!("usage_daily:{key}")).await;
     let stored = crate::state::state_get(&deps.iii, DAILY_SCOPE, &key, timeout).await?;
     let mut row = match stored {
@@ -351,8 +437,9 @@ pub async fn record_generation(
         };
         let key = model_key(provider, model);
         let subagent = (root != record.session_id).then_some(record.session_id.as_str());
+        let turn_start = record.turn_count == 0;
         update_row(deps, &root, |row| {
-            row.add_generation(&key, message.usage.as_ref(), subagent);
+            row.add_generation_of_turn(&key, message.usage.as_ref(), subagent, turn_start);
         })
         .await
     }
@@ -487,8 +574,10 @@ pub struct ProjectUsageV1 {
     pub cost_usd: f64,
 }
 
-pub async fn usage(deps: &Deps, req: UsageRequestV1) -> Result<UsageResponseV1, HarnessError> {
-    let to_ms = req.to_ms.unwrap_or_else(AgentMessage::now_ms);
+/// The request's window `(from_ms, to_ms)`, checked: in order and at most
+/// [`MAX_WINDOW_DAYS`] long.
+pub fn window(req: &UsageRequestV1, now_ms: i64) -> Result<(i64, i64), HarnessError> {
+    let to_ms = req.to_ms.unwrap_or(now_ms);
     let from_ms = req
         .from_ms
         .unwrap_or_else(|| to_ms.saturating_sub(DEFAULT_WINDOW_MS));
@@ -497,6 +586,16 @@ pub async fn usage(deps: &Deps, req: UsageRequestV1) -> Result<UsageResponseV1, 
             "from_ms must not be after to_ms".into(),
         ));
     }
+    if to_ms.saturating_sub(from_ms) > MAX_WINDOW_DAYS * DAY_MS {
+        return Err(HarnessError::InvalidRequest(format!(
+            "the window is at most {MAX_WINDOW_DAYS} days"
+        )));
+    }
+    Ok((from_ms, to_ms))
+}
+
+pub async fn usage(deps: &Deps, req: UsageRequestV1) -> Result<UsageResponseV1, HarnessError> {
+    let (from_ms, to_ms) = window(&req, AgentMessage::now_ms())?;
     let timeout = deps.cfg().await.session_timeout_ms;
     let keys = crate::state::list_keys(&deps.iii, DAILY_SCOPE, timeout).await?;
     let (first, last) = window_days(from_ms, to_ms);
@@ -593,6 +692,8 @@ struct RootUsage {
     project_id: Option<String>,
     models: BTreeMap<String, Counters>,
     subagents: BTreeSet<String>,
+    /// Counted past the listed sessions, over the days.
+    subagents_unlisted: u64,
     subagents_cost: f64,
 }
 
@@ -630,6 +731,7 @@ fn aggregate(
         usage
             .subagents
             .extend(row.subagents.sessions.iter().cloned());
+        usage.subagents_unlisted += row.subagents.unlisted();
         usage.subagents_cost += row.subagents.cost_usd;
     }
     for (root, usage) in &mut by_root {
@@ -663,7 +765,7 @@ fn aggregate(
             project_id: usage.project_id.clone(),
             counters: total.public(),
             subagents: CostCountV1 {
-                count: usage.subagents.len() as u64,
+                count: usage.subagents.len() as u64 + usage.subagents_unlisted,
                 cost_usd: usage.subagents_cost,
             },
         });

@@ -1526,7 +1526,8 @@ is `[]`; a failing tmux is `tmux_unavailable`.
 
 `harness::metrics::usage { from_ms?, to_ms? }` (internal, agents are denied
 it) answers the tokens and cost spent in a window, by default the 30 days
-before now, counted in whole UTC days:
+before now, counted in whole UTC days. A window is at most 366 days; a longer
+one is refused with `invalid_request`.
 
 ```json
 { "from_ms": 1762608000000, "to_ms": 1765200000000, "complete": true,
@@ -1558,19 +1559,29 @@ before now, counted in whole UTC days:
   side-chat mark are the session's when it is read; a session deleted since
   keeps those of the ledger, with `title: null`.
 - `complete` is false when the window starts before the ledger's first day
-  (usage from before harness 1.15 is not in it), a provider left a cost
-  unreported (counted 0), or a ledger row could not be read.
+  (usage from before harness 1.15 is not in it, nor rows dropped after 400
+  days), a provider left a cost unreported (counted 0), or a ledger row could
+  not be read.
+- Titles are read with one `session::list` of the newest root sessions (up to
+  500); a conversation not among them, deleted or older, has `title: null`.
 
 **The daily ledger.** Each generation adds its usage, when it ends, to the
 `state` scope `harness_usage_daily`, one row per UTC day and root
 conversation (`<yyyy-mm-dd>/<root session id>`): `{ side_chat, project_id?,
 models: { "<provider>::<model>": { turns, input_tokens, output_tokens,
 cache_read_tokens, cache_write_tokens, cost_usd, cost_unreported? } },
-subagents: { sessions, cost_usd } }`. A sub-agent's generation goes to its
-root's row and to `subagents`; a root turn adds one `turns` when it ends,
-under the model it ran on; a failed generation with no usage adds nothing. A
-row takes its root's side-chat mark and project when it is made. Rows are
-kept.
+subagents: { sessions, count?, cost_usd } }`. A sub-agent's generation goes
+to its root's row and to `subagents`, which lists the first 50 sub-agent
+sessions (each once) and past them counts one per turn of a sub-agent not
+listed; a root turn adds one `turns` when it ends, under the model it ran on;
+a failed generation with no usage adds nothing. A row takes its root's
+side-chat mark and project when it is made. Rows older than 400 days are
+dropped: the first write of each UTC day lists the scope's keys.
+
+The ledger assumes one harness process per engine: a row is read, changed and
+written under a lock of this process, and `state::set` has no
+compare-and-set, so two harness processes writing at once (an overlap during
+a redeploy or a rollback) can lose an increment.
 
 ## Harnesses
 

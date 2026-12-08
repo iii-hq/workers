@@ -220,6 +220,8 @@ struct Data {
     queued: Vec<Result<Value, String>>,
     /// What `session::list` lists (the children).
     sessions: Vec<Value>,
+    /// The `next_cursor` every `session::list` page carries.
+    list_cursor: Option<String>,
     /// Applied to `meta` when `router::complete` is called (top-level keys,
     /// `metadata` merged): someone writing while the model answers.
     on_complete: Option<Value>,
@@ -257,7 +259,9 @@ impl Data {
                 }
                 json!({ "meta": self.meta })
             }
-            "session::list" => json!({ "sessions": self.sessions }),
+            "session::list" => {
+                json!({ "sessions": self.sessions, "next_cursor": self.list_cursor })
+            }
             "router::complete" if self.on_complete.is_some() => {
                 let written = self.on_complete.take().unwrap_or_default();
                 for (key, value) in written.as_object().into_iter().flatten() {
@@ -833,4 +837,40 @@ async fn no_refresh_while_a_subagent_works_or_someone_wrote_one() {
         assert!(fake.calls_to("router::complete").is_empty());
         assert!(fake.calls_to("session::patch-meta").is_empty());
     }
+}
+
+// ── the usage answer's titles (W1.9), over the same fake ──
+
+/// One `session::list` page, whatever is missing: a deleted conversation's
+/// title reads null instead of walking every page of roots.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn root_summaries_read_one_page() {
+    let fake = Fake::new(untitled()).await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        data.sessions = vec![
+            json!({ "session_id": "s_a", "title": "Retry policy" }),
+            json!({ "session_id": "s_b", "title": "Other" }),
+        ];
+        data.list_cursor = Some("c_more".into());
+    }
+    let wanted = ["s_a", "s_gone"].map(String::from).into_iter().collect();
+    let found = fake
+        .deps
+        .session()
+        .await
+        .root_summaries(&wanted)
+        .await
+        .unwrap();
+    assert_eq!(found.keys().collect::<Vec<_>>(), ["s_a"]);
+    assert_eq!(found["s_a"].title, "Retry policy");
+    let lists = fake.calls_to("session::list");
+    assert_eq!(
+        lists.len(),
+        1,
+        "one page, even with a cursor and an id missing"
+    );
+    assert_eq!(lists[0]["limit"], crate::clients::session::ROOT_PAGE);
+    assert_eq!(lists[0]["roots"], true);
+    assert!(lists[0].get("cursor").is_none());
 }
