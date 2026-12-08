@@ -289,6 +289,12 @@ pub struct AssembleBreakdown {
     /// Estimated tokens of the returned system prompt (any compaction
     /// summary section included).
     pub system_prompt_tokens: u64,
+    /// The compaction summary's share of `system_prompt_tokens`: the summary
+    /// section with its heading, whether it came from
+    /// `options.previous_summary` or from this call's compaction. 0 without
+    /// a summary. Already counted in `system_prompt_tokens`, never added
+    /// to the total a second time.
+    pub summary_tokens: u64,
     /// Estimated tokens of the invocation schemas.
     pub tools_tokens: u64,
     /// The returned messages' tokens by role.
@@ -459,6 +465,9 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
         }
     };
     let (mut system_prompt, mut summary_span) = render(options.previous_summary.as_deref());
+    // The prompt without any summary, so the summary's share of the prompt
+    // is the difference (`breakdown.summary_tokens`).
+    let base_prompt_tokens = estimator.text(&render_system_prompt(base_prompt, None));
     let mut summarized_indices = None;
     let tools = req.tools.as_deref().unwrap_or_default();
     let request_overhead_tokens = options.request_overhead_tokens.unwrap_or(0);
@@ -752,6 +761,7 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
         applied,
         breakdown: AssembleBreakdown {
             system_prompt_tokens: prompt_tokens,
+            summary_tokens: prompt_tokens.saturating_sub(base_prompt_tokens),
             tools_tokens: tool_tokens,
             by_role: by_role.into(),
             by_part,

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.0
+
+### Added
+
+- **The summary's share of the system prompt.** `context::assemble`'s
+  breakdown reports `summary_tokens`, the compaction summary's share of the
+  system prompt: the summary section with its heading, whether it came from
+  `options.previous_summary` or from the call's own compaction; 0 without a
+  summary. `system_prompt_tokens` still includes it, so a reader that sums the
+  breakdown gets the same total as before.
+
 ## 1.3.0
 
 A caller can ask for compaction before the model's limit, on the

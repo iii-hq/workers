@@ -1082,6 +1082,12 @@
           "estimator": {
             "$ref": "#/definitions/EstimatorName"
           },
+          "summary_tokens": {
+            "description": "The compaction summary's share of `system_prompt_tokens`: the summary section with its heading, whether it came from `options.previous_summary` or from this call's compaction. 0 without a summary. Already counted in `system_prompt_tokens`, never added to the total a second time.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "system_prompt_tokens": {
             "description": "Estimated tokens of the returned system prompt (any compaction summary section included).",
             "format": "uint64",
@@ -1098,6 +1104,7 @@
         "required": [
           "by_role",
           "estimator",
+          "summary_tokens",
           "system_prompt_tokens",
           "tools_tokens"
         ],
